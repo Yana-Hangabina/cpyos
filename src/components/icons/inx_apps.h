@@ -266,10 +266,30 @@ constexpr Bitmap calculator() {
   return icon;
 }
 
+// Bespoke because get() has no Book artwork: the INX grid would draw nothing.
+constexpr Bitmap jjwxc() {
+  Bitmap icon;
+  icon.line(16, 7, 16, 25);
+  icon.line(16, 7, 4, 11);
+  icon.line(4, 11, 4, 26);
+  icon.line(4, 26, 16, 25);
+  icon.line(16, 7, 28, 11);
+  icon.line(28, 11, 28, 26);
+  icon.line(28, 26, 16, 25);
+  icon.line(7, 15, 13, 14);
+  icon.line(7, 19, 13, 18);
+  icon.line(19, 14, 25, 15);
+  icon.line(19, 18, 25, 19);
+  return icon;
+}
+
 inline constexpr Icon ReadingHeatmap = readingHeatmap().data;
 inline constexpr Icon ReadingProfile = readingProfile().data;
 inline constexpr Icon Achievements = achievements().data;
 inline constexpr Icon Calculator = calculator().data;
+#ifdef ENABLE_CHINESE_VERSION
+inline constexpr Icon Jjwxc = jjwxc().data;
+#endif
 
 constexpr const uint8_t* get(const UIIcon icon) {
   switch (icon) {
@@ -296,6 +316,8 @@ constexpr const uint8_t* get(const UIIcon icon) {
       return ChineseChess.data();
     case UIIcon::WeRead:
       return WeRead.data();
+    case UIIcon::Jjwxc:
+      return Jjwxc.data();
 #endif
     case UIIcon::Minesweeper:
       return Minesweeper.data();

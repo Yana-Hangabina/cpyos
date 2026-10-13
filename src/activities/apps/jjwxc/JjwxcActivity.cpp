@@ -1,0 +1,3266 @@
+#include "JjwxcActivity.h"
+
+#include <HalStorage.h>
+#include <I18n.h>
+#include <LibraryBuilder.h>
+#include <Logging.h>
+#include <Memory.h>
+
+#include <Arduino.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <ctime>
+#include <strings.h>
+
+#include "CrossPointState.h"
+#include "NetworkStartup.h"
+#include "SilentRestart.h"
+#include "activities/ActivityManager.h"
+#include "activities/network/WifiSelectionActivity.h"
+#include "activities/util/ConfirmationActivity.h"
+#include "activities/util/KeyboardEntryActivity.h"
+#include "components/UITheme.h"
+#include "fontIds.h"
+#include "util/BookCacheUtils.h"
+
+#include "JjwxcEpub.h"
+
+#ifdef ARDUINO
+#include <WiFi.h>
+#include <esp_random.h>
+#include <esp_wifi.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#define JJWXC_RANDOM32() esp_random()
+#else
+#include <cstdlib>
+#define JJWXC_RANDOM32() (static_cast<uint32_t>(rand()))
+#endif
+
+namespace {
+
+constexpr const char* kTag = "JJWXC";
+
+constexpr int kBodyFont = NOTOSANS_16_FONT_ID;
+constexpr int kSmallFont = UI_10_FONT_ID;
+constexpr int kListFont = NOTOSANS_14_FONT_ID;
+
+// Gap between the header-adjacent info block and the first list row. Rule #14
+// wants at least 6 px of visible space between interactive controls; the block
+// itself is inert text, and 12 px keeps it clear of the selection background.
+constexpr int kInfoBlockGap = 12;
+// Longest composed info-block line: label + a 96-byte NovelInfo text field.
+constexpr size_t kInfoLineBytes = 192;
+
+// Same 5% bucketing WeRead uses for chapter progress
+// (WeReadActivity.cpp:102-106): a 300-chapter download then asks the panel for
+// ~20 refreshes instead of 300.
+constexpr uint8_t progressBucket(const size_t completed, const size_t total, const uint8_t bucketCount) {
+  if (total == 0 || bucketCount == 0) return 0;
+  const uint64_t bucket = (static_cast<uint64_t>(completed) * bucketCount) / total;
+  return static_cast<uint8_t>(std::min<uint64_t>(bucket, bucketCount));
+}
+
+static_assert(progressBucket(0, 100, 20) == 0);
+static_assert(progressBucket(4, 100, 20) == 0);
+static_assert(progressBucket(5, 100, 20) == 1);
+static_assert(progressBucket(99, 100, 20) == 19);
+static_assert(progressBucket(100, 100, 20) == 20);
+static_assert(progressBucket(7, 0, 20) == 0);
+
+uint32_t random32() { return JJWXC_RANDOM32(); }
+
+// Parses a keyboard entry as a 1-based chapter ordinal. Anything that is not a
+// plain positive decimal is rejected rather than partially interpreted, so "12a"
+// cannot silently become 12.
+int parseOrdinal(const std::string& text, const int maximum) {
+  if (text.empty() || text.size() > 7) return -1;
+  int value = 0;
+  for (const char c : text) {
+    if (c < '0' || c > '9') return -1;
+    value = value * 10 + (c - '0');
+  }
+  if (value < 1 || value > maximum) return -1;
+  return value;
+}
+
+// Truncates a UTF-8 string in place so it fits `maxWidth` px, never splitting a
+// code point. renderer.truncatedText() would do this but returns a std::string,
+// and this runs inside render(), which must stay allocation-free.
+void truncateToWidth(const GfxRenderer& renderer, const int fontId, char* buf, const int maxWidth) {
+  if (buf == nullptr) return;
+  if (maxWidth <= 0 || buf[0] == '\0') {
+    buf[0] = '\0';
+    return;
+  }
+  const size_t total = strlen(buf);
+  int width = 0;
+  size_t i = 0;
+  while (i < total) {
+    // Length of the code point starting at i, from its lead byte.
+    const auto lead = static_cast<unsigned char>(buf[i]);
+    size_t len = 1;
+    if (lead >= 0xF0) len = 4;
+    else if (lead >= 0xE0) len = 3;
+    else if (lead >= 0xC0) len = 2;
+    if (i + len > total) len = total - i;  // truncated tail: take what is left
+
+    char glyph[8] = {};
+    if (len >= sizeof(glyph)) break;
+    memcpy(glyph, buf + i, len);
+    const int advance = renderer.getTextAdvanceX(fontId, glyph, EpdFontFamily::REGULAR);
+    if (width + advance > maxWidth) {
+      buf[i] = '\0';
+      return;
+    }
+    width += advance;
+    i += len;
+  }
+}
+
+// The catalogue sink needs both the activity (for the in-memory list) and the
+// merger that is streaming toc.bin, so it gets one context carrying both. The
+// merger lives on the worker task's stack for the duration of the fetch.
+struct ChapterListCtx {
+  JjwxcActivity* self;
+  JjwxcStore::TocMerger* merger;
+};
+
+// Bridges jjwxc::fetchChapter's text sink onto the XHTML writer for ONE chapter.
+struct ChapterSinkCtx {
+  JjwxcEpub::ChapterWriter* writer;
+  bool failed = false;
+};
+
+struct CoverSinkCtx {
+  HalFile* file = nullptr;
+  size_t bytes = 0;
+  bool failed = false;
+};
+
+struct CoverHeaderCtx {
+  // Longest cover URL seen in NovelInfo::coverUrl is 191 bytes; a redirect target
+  // gets the same budget.
+  char location[256] = {};
+};
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// Worker task
+//
+// A chapter download can take tens of seconds. Running it inside loop() would
+// stop main.cpp from calling yield(), so the idle task on this core would starve
+// and the task watchdog would fire. Everything that touches the network or the
+// SD card therefore runs on a pinned worker task; loop() only polls jobDone_.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// The task never deletes itself. The owning activity deletes the handle exactly
+// once in reapJob(), which removes the race between self-deletion and a forced
+// delete of the same handle -- and any code after vTaskDelete(nullptr) would be
+// unreachable anyway.
+void jobTrampoline(void* param) {
+  auto* self = static_cast<JjwxcActivity*>(param);
+  self->runJobBody();
+  self->signalJobDone();
+  vTaskSuspend(nullptr);
+}
+
+}  // namespace
+
+void JjwxcActivity::onEnter() {
+  Activity::onEnter();
+  renderer.setOrientation(GfxRenderer::Orientation::Portrait);
+  // Reclaims the SD font and the renderer font cache when PSRAM/internal
+  // headroom is low, before the Wi-Fi driver starts allocating. This board needs
+  // ~45 KB of *contiguous* internal RAM for the display DMA and a dead panel
+  // reports nothing, so the same call WeRead makes on entry
+  // (WeReadActivity.cpp:482) applies here: it is a no-op while headroom is
+  // healthy (NetworkStartup.cpp:71-82).
+  NetworkStartup::prepare(renderer);
+
+  if (!scratch_) {
+    auto buf = memory::makePsramByteBufferUninitializedNoThrow(kScratchBytes);
+    if (buf) {
+      scratch_ = buf.release();
+      scratchCap_ = kScratchBytes;
+    } else {
+      LOG_ERR(kTag, "PSRAM scratch alloc failed (%u bytes)", (unsigned)kScratchBytes);
+    }
+  }
+  JjwxcStore::ensureRoot();
+  // One-shot migration off the pre-EPUB TXT products. Nothing reads them any more
+  // and the reader progress they anchored is discarded by design, so this only
+  // reclaims card space. It is idempotent (a missing directory is success) and a
+  // failure here must never keep the app from starting.
+  if (!JjwxcStore::cleanupLegacyBooks()) {
+    LOG_ERR(kTag, "legacy TXT cleanup incomplete; will retry on next entry");
+  }
+  JjwxcStore::loadCredentials(cred_);
+  // The fingerprint outlives the session: a logout removes `credentials` and must
+  // not cost us the identity that stops JJWXC treating every login as a new device.
+  JjwxcStore::DeviceIdentity device;
+  if (JjwxcStore::loadDevice(device)) {
+    if (!cred_.hasIdentifiers()) snprintf(cred_.identifiers, sizeof(cred_.identifiers), "%s", device.identifiers);
+    if (cred_.readerId[0] == '\0') snprintf(cred_.readerId, sizeof(cred_.readerId), "%s", device.readerId);
+  }
+  // The login shortcut is a separate file from the session on purpose, so it is
+  // read separately: a logout clears the token and deliberately leaves this one.
+  if (!JjwxcStore::loadAccount(savedAccount_)) savedAccount_ = JjwxcStore::SavedAccount{};
+  // A saved scope is the next default; with nothing saved, preselect the middle
+  // option so the password stays opt-in.
+  saveScope_ = savedAccount_.valid() ? savedAccount_.scope : JjwxcStore::SaveScope::AccountOnly;
+  // Never carry a plaintext password across an entry into the app.
+  password_.clear();
+  jobAccountPersisted_.store(false);
+
+  busyScreen_ = false;
+  sleepHoldoffUntil_ = 0;
+  lastProgressBucket_ = 0;
+  lastProgressPhase_ = 0;
+  dlPhase_ = 0;
+  openAfterJob_ = false;
+  cacheMode_ = CacheMode::Incremental;
+  refreshPending_ = false;
+  appendOnlyRun_ = true;
+  jobPackageFailed_ = false;
+  jobConsentNeeded_.store(0);
+  jobStoppedAtPurchase_ = false;
+  jobStoppedOrdinal_ = 0;
+  jobTargetSpine_ = -1;
+  dlSkipped_ = 0;
+  JjwxcStore::loadAutoBuy(autoBuy_);
+  autoBuyStored_ = autoBuy_;
+  tokenProbed_ = false;
+  tokenLiveness_ = jjwxc::TokenLiveness::Alive;
+  probeStatus_ = jjwxc::Status::Ok;
+  dlPath_.clear();
+  novel_ = JjwxcStore::NovelRecord{};
+  tocSummary_ = JjwxcStore::TocSummary{};
+  optionPopup_.dismiss();
+  optionPopupClosing_ = false;
+
+  enter(JjwxcStore::isDisclaimerAccepted() ? State::Menu : State::Disclaimer);
+}
+
+void JjwxcActivity::onExit() {
+  // Rule #9: the worker task must be gone before the activity is destroyed, and
+  // the popup must not outlive the screen that owns it.
+  optionPopup_.dismiss();
+  stopJob();
+  transport_.resetSession();
+  // Drop TLS before the radio, and only tear Wi-Fi down if this activity brought
+  // it up -- a connection the user already had is not ours to close.
+  if (wifiSessionActive_ && WiFi.getMode() != WIFI_MODE_NULL) {
+    WiFi.disconnect(false);
+    delay(100);
+    WiFi.mode(WIFI_OFF);
+    esp_wifi_deinit();
+  }
+  wifiSessionActive_ = false;
+  if (scratch_) {
+    free(scratch_);
+    scratch_ = nullptr;
+    scratchCap_ = 0;
+  }
+  // The PSRAM-backed catalogues need no explicit release here: exitActivity()
+  // destroys this activity immediately after onExit() returns
+  // (ActivityManager.cpp:442-450), so their destructors give the memory back.
+  Activity::onExit();
+}
+
+// A long download can outlast the auto-sleep window: main.cpp keeps accumulating
+// inactivity while preventAutoSleep() holds the timer off (main.cpp:1223), so
+// without a grace window the device would sleep the instant the result appeared.
+// The window is bounded and loop() drops it on the first real input, so a device
+// nobody comes back to still sleeps.
+bool JjwxcActivity::preventAutoSleep() {
+  if (jobRunning_) return true;
+  return sleepHoldoffUntil_ != 0 && static_cast<int32_t>(millis() - sleepHoldoffUntil_) < 0;
+}
+
+void JjwxcActivity::enter(State next) {
+  state_ = next;
+  selected_ = 0;
+  scroll_ = 0;
+  infoLineCount_ = -1;
+  optionPopup_.dismiss();
+  optionPopupClosing_ = false;
+  // A download finishes by entering Library directly, so the on-disk list has to
+  // be re-read here rather than only in loadLibrary().
+  if (next == State::Library) loadLibrary();
+  if (next == State::BookDetail && novel_.novelId[0] != '\0') {
+    // Re-read what the card holds: a cache job that just finished changed the
+    // counts and, on a first download, the title the artefact's path is built
+    // from. One 380-byte record -- deliberately not readTocSummary(), whose walk
+    // of a 4000-chapter index has no business running inside an input handler.
+    char keepId[16];
+    snprintf(keepId, sizeof(keepId), "%s", novel_.novelId);
+    if (JjwxcStore::loadNovel(keepId, novel_)) {
+      snprintf(novel_.novelId, sizeof(novel_.novelId), "%s", keepId);
+    }
+  }
+  // Refresh only applies to the range screen the confirmation led to.
+  if (next != State::DownloadRange) refreshPending_ = false;
+  armInputBarrier();
+  rebuildRows();
+  requestUpdate();
+}
+
+void JjwxcActivity::armInputBarrier() {
+  // The gesture that caused a transition is still in this frame's shared input
+  // snapshot, so the frame is dropped whole; then wait out any physical button
+  // that is genuinely still held. One gesture must produce one action.
+  entryFrame_ = true;
+  fullRefreshPending_ = true;
+  waitForConfirmRelease_ = mappedInput.isPressed(MappedInputManager::Button::Confirm);
+  waitForBackRelease_ = mappedInput.isPressed(MappedInputManager::Button::Back);
+}
+
+void JjwxcActivity::showMessage(std::string text, State returnTo, std::string heading) {
+  message_ = std::move(text);
+  messageHeading_ = std::move(heading);
+  returnState_ = returnTo;
+  state_ = State::Message;
+  infoLineCount_ = -1;
+  busyScreen_ = false;
+  armInputBarrier();
+  requestUpdate();
+}
+
+// Maps a protocol status onto a translated, actionable message. The library's
+// statusText() returns hardcoded Chinese and stays a logging helper only: every
+// user-visible string has to come from tr() (AGENTS.md rule #3).
+StrId JjwxcActivity::statusMessageId(jjwxc::Status s) {
+  switch (s) {
+    case jjwxc::Status::Ok:
+      return StrId::STR_JJWXC_LOADING;  // never shown; keeps the switch total
+    case jjwxc::Status::NeedLogin:
+      return StrId::STR_JJWXC_NEED_LOGIN;
+    case jjwxc::Status::NeedDeviceCode:
+      return StrId::STR_JJWXC_ERR_DEVICE_CODE;
+    case jjwxc::Status::BadCredentials:
+      return StrId::STR_JJWXC_ERR_BAD_CREDENTIALS;
+    case jjwxc::Status::BadUserAgent:
+    case jjwxc::Status::BadVersion:
+    case jjwxc::Status::WrongCredentialSource:
+    case jjwxc::Status::SignError:
+      return StrId::STR_JJWXC_ERR_CLIENT_REJECTED;
+    case jjwxc::Status::EmptyResult:
+      return StrId::STR_JJWXC_ERR_EMPTY;
+    case jjwxc::Status::PurchaseRequired:
+      return StrId::STR_JJWXC_ERR_PURCHASE;
+    case jjwxc::Status::Server:
+      return StrId::STR_JJWXC_ERR_SERVER;
+    case jjwxc::Status::Network:
+    case jjwxc::Status::NoNetwork:
+      return StrId::STR_JJWXC_ERR_NETWORK;
+    case jjwxc::Status::Protocol:
+      return StrId::STR_JJWXC_ERR_PROTOCOL;
+    case jjwxc::Status::Decrypt:
+      return StrId::STR_JJWXC_ERR_DECRYPT;
+    case jjwxc::Status::TooLarge:
+      return StrId::STR_JJWXC_ERR_TOO_LARGE;
+    case jjwxc::Status::Cancelled:
+      return StrId::STR_JJWXC_CANCELLED;
+  }
+  return StrId::STR_JJWXC_ERR_UNKNOWN;
+}
+
+void JjwxcActivity::fail(jjwxc::Status s) {
+  LOG_ERR(kTag, "%s -> %s (code=%ld)", jobWhat_.c_str(), jjwxc::statusText(s), jobDetailCode_);
+  StrId id = statusMessageId(s);
+  switch (jobFailKind_) {
+    case FailKind::StorageWrite:
+      // "Check the free space and the SD card" is the only actionable advice for
+      // a write failure; a generic server error would send the user looking in
+      // the wrong place.
+      id = StrId::STR_JJWXC_ERR_STORAGE;
+      break;
+    case FailKind::OutOfMemory:
+      id = StrId::STR_JJWXC_ERR_MEMORY;
+      break;
+    case FailKind::Protocol:
+      if (s == jjwxc::Status::NoNetwork) id = StrId::STR_JJWXC_NO_WIFI;
+      break;
+  }
+  // The failed operation becomes the heading, so no translated fragment is ever
+  // concatenated into a sentence.
+  std::string text = I18N.get(id);
+  // Append the service's own numeric code when it gave one. It is a number, not a
+  // word, so this splices no untranslated text into the message -- and for any code
+  // statusFromCode() does not know it is the only part of the screen that says
+  // what actually happened.
+  if (jobDetailCode_ != 0) {
+    char code[24];
+    snprintf(code, sizeof(code), "%ld", jobDetailCode_);
+    text += " (";
+    text += code;
+    text += ")";
+  }
+  showMessage(std::move(text), returnState_, jobWhat_);
+}
+
+const char* JjwxcActivity::stateLabel(const uint8_t rawState) {
+  switch (static_cast<JjwxcStore::ChapterState>(rawState)) {
+    case JjwxcStore::ChapterState::Cached:
+      return tr(STR_JJWXC_STATE_CACHED);
+    case JjwxcStore::ChapterState::Unpurchased:
+      return tr(STR_JJWXC_CHAPTER_UNPURCHASED);
+    case JjwxcStore::ChapterState::Locked:
+      return tr(STR_JJWXC_STATE_LOCKED);
+    case JjwxcStore::ChapterState::Missing:
+      break;
+  }
+  return tr(STR_JJWXC_STATE_MISSING);
+}
+
+const char* JjwxcActivity::autoBuyPolicyLabel(const JjwxcStore::AutoBuy policy) {
+  switch (policy) {
+    case JjwxcStore::AutoBuy::Continue:
+      return tr(STR_JJWXC_AUTOBUY_CONTINUE);
+    case JjwxcStore::AutoBuy::Stop:
+      return tr(STR_JJWXC_AUTOBUY_STOP);
+    case JjwxcStore::AutoBuy::Ask:
+      break;
+  }
+  return tr(STR_JJWXC_AUTOBUY_ASK);
+}
+
+// ---------------------------------------------------------------------------
+// Row model
+// ---------------------------------------------------------------------------
+
+void JjwxcActivity::rebuildRows() {
+  rows_.clear();
+  rowIds_.clear();
+  char sub[128];
+  switch (state_) {
+    case State::Disclaimer:
+      break;
+    case State::Menu:
+      rows_.push_back({tr(STR_JJWXC_SHELF), cred_.valid() ? tr(STR_JJWXC_SHELF_HINT) : tr(STR_JJWXC_NEED_LOGIN)});
+      rowIds_.push_back("shelf");
+      rows_.push_back({tr(STR_JJWXC_SEARCH), tr(STR_JJWXC_SEARCH_HINT)});
+      rowIds_.push_back("search");
+      rows_.push_back({tr(STR_JJWXC_LIBRARY), tr(STR_JJWXC_LIBRARY_HINT)});
+      rowIds_.push_back("library");
+      rows_.push_back({tr(STR_JJWXC_ACCOUNT),
+                       cred_.valid() ? (cred_.nickName[0] ? cred_.nickName : tr(STR_JJWXC_LOGGED_IN))
+                                     : tr(STR_JJWXC_NOT_LOGGED_IN)});
+      rowIds_.push_back("account");
+      break;
+    case State::Account: {
+      // Two distinct entry points rather than one "Login" that silently reuses the
+      // saved name: the user has to be able to tell whether confirming will log in
+      // immediately, ask for a password, or ask for an account too. The subtitle
+      // answers that before the key is pressed.
+      if (savedAccount_.valid()) {
+        snprintf(sub, sizeof(sub), "%s · %s", savedAccount_.loginName.c_str(),
+                 savedAccount_.hasPassword() ? tr(STR_JJWXC_SAVED_PASSWORD) : tr(STR_JJWXC_NEEDS_PASSWORD));
+        rows_.push_back({tr(STR_JJWXC_LOGIN_LAST), sub});
+        rowIds_.push_back("last");
+      }
+      const char* loginLabel = tr(STR_JJWXC_LOGIN);
+      if (savedAccount_.valid()) {
+        loginLabel = tr(STR_JJWXC_LOGIN_MANUAL);
+      } else if (cred_.valid()) {
+        loginLabel = tr(STR_JJWXC_RELOGIN);
+      }
+      rows_.push_back({loginLabel, tr(STR_JJWXC_LOGIN_HINT)});
+      rowIds_.push_back("login");
+      if (cred_.valid()) {
+        rows_.push_back({tr(STR_JJWXC_LOGOUT), tr(STR_JJWXC_LOGOUT_HINT)});
+        rowIds_.push_back("logout");
+      }
+      // Separate from logout: clearing the shortcut is the only way to get a
+      // stored password off the card, and logging out must not do it by surprise.
+      if (savedAccount_.valid()) {
+        rows_.push_back({tr(STR_JJWXC_CLEAR_ACCOUNT), tr(STR_JJWXC_CLEAR_ACCOUNT_HINT)});
+        rowIds_.push_back("clearaccount");
+      }
+      break;
+    }
+    case State::Shelf:
+      for (const auto& b : shelf_) {
+        snprintf(sub, sizeof(sub), "%s · %lu章%s", b.authorName, static_cast<unsigned long>(b.chapterCount),
+                 b.renewStatus ? " · 有更新" : "");
+        rows_.push_back({b.novelName, sub});
+        rowIds_.push_back(b.novelId);
+      }
+      break;
+    case State::SearchResults:
+      for (const auto& s : search_) {
+        snprintf(sub, sizeof(sub), "%s · %s", s.authorName, s.sizeText);
+        rows_.push_back({s.novelName, sub});
+        rowIds_.push_back(s.novelId);
+      }
+      break;
+    case State::BookDetail: {
+      // The book's facts live in the info block above these rows (renderInfoBlock),
+      // so the rows themselves are pure actions and carry no subtitle.
+      rows_.push_back({tr(STR_JJWXC_CACHE_CHAPTERS), std::string()});
+      rowIds_.push_back("cache");
+      rows_.push_back({tr(STR_JJWXC_CHAPTERS), std::string()});
+      rowIds_.push_back("chapters");
+      // Gated on a chapter that can actually be read, not on the artefact merely
+      // existing: a book whose every entry is a purchase stub used to offer itself
+      // here and then page through nothing but refusals.
+      if (novel_.cachedChapterCount > 0 && Storage.exists(JjwxcStore::finalBookPath(novel_).c_str())) {
+        rows_.push_back({tr(STR_JJWXC_OPEN_LOCAL), std::string()});
+        rowIds_.push_back("open");
+      }
+      // Refreshing is an explicit action, never a side effect of the artefact
+      // already existing: that is the half of WeRead's `refreshingBook` logic this
+      // app deliberately does not have.
+      if (novel_.packagedChapterCount > 0) {
+        rows_.push_back({tr(STR_JJWXC_REFRESH_CACHE), std::string()});
+        rowIds_.push_back("refresh");
+      }
+      break;
+    }
+    case State::DownloadRange: {
+      // Presets instead of the old "walk the endpoints one key press at a time"
+      // picker: the common cases are one confirm, and the custom case is two
+      // keyboard entries rather than N direction-key presses.
+      snprintf(sub, sizeof(sub), "%lu", static_cast<unsigned long>(tocSummary_.count));
+      rows_.push_back({tr(STR_JJWXC_RANGE_WHOLE), sub});
+      rowIds_.push_back("whole");
+
+      snprintf(sub, sizeof(sub), "%d", firstN_);
+      rows_.push_back({tr(STR_JJWXC_RANGE_FIRST_N), sub});
+      rowIds_.push_back("firstn");
+
+      // "Not cached yet" spans every chapter without a real body, refused ones
+      // included. The old Missing-only range is what made a book whose tail was 72
+      // purchase stubs offer nothing to do and report itself fully cached.
+      if (tocSummary_.hasPending) {
+        snprintf(sub, sizeof(sub), "%lu - %lu", static_cast<unsigned long>(tocSummary_.firstPending + 1),
+                 static_cast<unsigned long>(tocSummary_.lastPending + 1));
+      } else {
+        snprintf(sub, sizeof(sub), "%s", tr(STR_JJWXC_ALL_CACHED));
+      }
+      rows_.push_back({tr(STR_JJWXC_RANGE_UNCACHED), sub});
+      rowIds_.push_back("uncached");
+
+      if (tocSummary_.unpurchased > 0) {
+        // Re-requesting a recorded refusal is the only way a chapter bought later,
+        // on the phone, ever reaches the card -- and the only action here that can
+        // spend money again, so it is separate from the presets and says how many.
+        snprintf(sub, sizeof(sub), "%lu", static_cast<unsigned long>(tocSummary_.unpurchased));
+        rows_.push_back({tr(STR_JJWXC_RETRY_UNPURCHASED), sub});
+        rowIds_.push_back("retry");
+      }
+
+      snprintf(sub, sizeof(sub), "%s", autoBuyPolicyLabel(autoBuyStored_));
+      rows_.push_back({tr(STR_JJWXC_AUTOBUY_ROW), sub});
+      rowIds_.push_back("autobuy");
+
+      if (rangeFrom_ >= 0 && rangeTo_ >= 0) {
+        snprintf(sub, sizeof(sub), "%d - %d", rangeFrom_ + 1, rangeTo_ + 1);
+      } else {
+        sub[0] = '\0';
+      }
+      rows_.push_back({tr(STR_JJWXC_RANGE_CUSTOM), sub});
+      rowIds_.push_back("custom");
+      break;
+    }
+    case State::ChapterList:
+      // Capped: each Row owns two heap std::strings in internal RAM. The cache
+      // state comes from chapterStates_, filled by the same sink that filled
+      // chapters_, so a row never costs a Storage.exists() per frame.
+      for (size_t i = 0; i < chapters_.size() && rows_.size() < kMaxRows; ++i) {
+        const auto& c = chapters_[i];
+        const uint8_t rawState = i < chapterStates_.size() ? chapterStates_[i] : 0;
+        const bool haveRange = rangeFrom_ >= 0 && rangeTo_ >= 0;
+        const bool inRange =
+            haveRange && static_cast<int>(i) >= std::min(rangeFrom_, rangeTo_) &&
+            static_cast<int>(i) <= std::max(rangeFrom_, rangeTo_);
+        snprintf(sub, sizeof(sub), "%s%lu · %s%s · %lu字", inRange ? "● " : "", static_cast<unsigned long>(i + 1),
+                 stateLabel(rawState), c.isVip ? " · VIP" : "", static_cast<unsigned long>(c.size));
+        rows_.push_back({c.name, sub});
+        rowIds_.push_back(std::to_string(c.chapterId));
+      }
+      if (chapters_.size() > kMaxRows) {
+        LOG_ERR(kTag, "chapter list truncated: %u chapters, %u rows shown", (unsigned)chapters_.size(),
+                (unsigned)kMaxRows);
+      }
+      break;
+    case State::Library:
+      for (const auto& b : books_) {
+        // readable/remote. A record written before the split has the two equal (see
+        // loadNovel()'s compatibility note), so the extra clause simply does not fire.
+        const uint32_t blocked = b.packagedChapterCount > b.cachedChapterCount
+                                     ? b.packagedChapterCount - b.cachedChapterCount
+                                     : 0;
+        if (b.remoteChapterCount > 0) {
+          snprintf(sub, sizeof(sub), "%s · %lu/%lu", b.author, static_cast<unsigned long>(b.cachedChapterCount),
+                   static_cast<unsigned long>(b.remoteChapterCount));
+        } else {
+          // A zero denominator reads as a bug, so show only what is known.
+          snprintf(sub, sizeof(sub), "%s · %lu", b.author, static_cast<unsigned long>(b.cachedChapterCount));
+        }
+        if (blocked > 0) {
+          const size_t used = strlen(sub);
+          snprintf(sub + used, sizeof(sub) - used, " · %s%lu", tr(STR_JJWXC_DETAIL_BLOCKED_SHORT),
+                   static_cast<unsigned long>(blocked));
+        }
+        rows_.push_back({b.title, sub});
+        rowIds_.push_back(b.novelId);
+      }
+      break;
+    case State::Downloading:
+    case State::Message:
+      break;
+  }
+  if (selected_ >= static_cast<int>(rows_.size())) selected_ = rows_.empty() ? 0 : static_cast<int>(rows_.size()) - 1;
+}
+
+void JjwxcActivity::moveSelection(int delta) {
+  if (rows_.empty()) return;
+  selected_ = (selected_ + delta + static_cast<int>(rows_.size())) % static_cast<int>(rows_.size());
+  ensureVisible();
+  requestUpdate();
+}
+
+// ---------------------------------------------------------------------------
+// Network / SD jobs
+// ---------------------------------------------------------------------------
+
+// Brings Wi-Fi up when needed, then runs `job` -- inline if already connected,
+// otherwise from the Wi-Fi activity's result callback. Mirrors WeRead's
+// connectThen(): the autoConnect flag is what makes WifiSelectionActivity reuse
+// the credentials already saved in WifiCredentialStore instead of presenting a
+// network picker, so a configured device connects without user interaction.
+void JjwxcActivity::withNetwork(std::function<void()> job, const State onCancel) {
+  if (transport_.networkReady()) {
+    job();
+    return;
+  }
+  auto wifi = makeUniqueNoThrow<WifiSelectionActivity>(renderer, mappedInput, true);
+  if (!wifi) {
+    LOG_ERR(kTag, "OOM: Wi-Fi activity");
+    showMessage(tr(STR_JJWXC_NO_WIFI), onCancel);
+    return;
+  }
+  wifiSessionActive_ = true;
+  startActivityForResult(std::move(wifi), [this, job, onCancel](const ActivityResult& result) {
+    // The child can close on a key edge; arm the release barrier so that same
+    // edge cannot also drive this activity.
+    waitForBackRelease_ = mappedInput.isPressed(MappedInputManager::Button::Back);
+    waitForConfirmRelease_ = mappedInput.isPressed(MappedInputManager::Button::Confirm);
+    if (!result.isCancelled && transport_.networkReady()) {
+      job();
+      return;
+    }
+    // Back to where the user was, not to the main menu: they backed out of the
+    // Wi-Fi page, they did not ask to leave the book.
+    showMessage(tr(STR_JJWXC_NO_WIFI), onCancel);
+  });
+}
+
+bool JjwxcActivity::startJob(std::function<void()> body, const char* busyText, const bool openAfter) {
+  if (jobRunning_) return false;
+  jobBody_ = std::move(body);
+  jobDone_.store(false);
+  jobStatus_ = jjwxc::Status::Ok;
+  // Without the PSRAM scratch buffer an envelope-shaped response cannot be
+  // decoded at all, so every failure of that job is reported as a memory problem
+  // rather than as a server one.
+  jobFailKind_ = scratch_ != nullptr ? FailKind::Protocol : FailKind::OutOfMemory;
+  jobReplacedTarget_ = false;
+  jobPackageFailed_ = false;
+  jobRangeUnreadable_ = false;
+  jobDetailCode_ = 0;
+  jobAccountPersisted_.store(false);
+  jobConsentNeeded_.store(0);
+  openAfterJob_ = openAfter;
+  jobRunning_ = true;
+  busyText_ = busyText ? busyText : "";
+  // Pinned to core 0 so the UI core keeps yielding and feeding the watchdog.
+  const BaseType_t ok = xTaskCreatePinnedToCore(jobTrampoline, "jjwxcJob", kJobStackBytes, this, 1, &jobTask_, 0);
+  if (ok != pdPASS) {
+    jobTask_ = nullptr;
+    jobRunning_ = false;
+    LOG_ERR(kTag, "xTaskCreatePinnedToCore failed");
+    return false;
+  }
+  // The busy page replaces whatever was on screen, so the job owns the display
+  // from here on; loop() gates every other input while it is up.
+  busyScreen_ = true;
+  requestUpdate();
+  return true;
+}
+
+bool JjwxcActivity::launchJob(std::function<void()> body, const char* busyText, const bool openAfter) {
+  if (startJob(std::move(body), busyText, openAfter)) return true;
+  // startJob() failed, so jobRunning_ is false and pollJob() will never run:
+  // leaving busyScreen_ up here would strand the user on a page with no way out.
+  // A task-creation failure means the 12 KB internal-RAM stack was not
+  // available, which is a memory condition, not a server one.
+  busyScreen_ = false;
+  LOG_ERR(kTag, "job launch failed for %s", jobWhat_.c_str());
+  showMessage(tr(STR_JJWXC_JOB_START_FAILED), returnState_);
+  return false;
+}
+
+void JjwxcActivity::runJobBody() {
+  if (jobBody_) jobBody_();
+}
+
+void JjwxcActivity::signalJobDone() { jobDone_.store(true); }
+
+void JjwxcActivity::reapJob() {
+  if (jobTask_) {
+    vTaskDelete(jobTask_);
+    jobTask_ = nullptr;
+  }
+  jobRunning_ = false;
+  busyScreen_ = false;
+  jobDone_.store(false);
+  // Whatever the job cost, give the user a bounded window to see the result
+  // before the inactivity timer can sleep the device.
+  sleepHoldoffUntil_ = millis() + kSleepHoldoffMs;
+}
+
+void JjwxcActivity::stopJob() {
+  if (!jobRunning_) return;
+  // The job holds no locks, so waiting for it to notice jobCancel_ is enough.
+  jobCancel_.store(true);
+  const uint32_t deadline = millis() + kJobStopTimeoutMs;
+  while (!jobDone_.load() && millis() < deadline) {
+    delay(20);
+  }
+  if (!jobDone_.load()) {
+    // A blocking TLS read can outlast the deadline. reapJob() deletes the task
+    // either way, so it can no longer touch this activity or scratch_ once
+    // onExit() frees them. Whatever it held inside the HTTP client dies with it,
+    // which is why onExit() also drops the session.
+    LOG_ERR(kTag, "job did not stop within %ums; deleting task", (unsigned)kJobStopTimeoutMs);
+  }
+  jobCancel_.store(false);
+  reapJob();
+}
+
+void JjwxcActivity::pollJob() {
+  if (!jobRunning_ || !jobDone_.load()) return;
+  reapJob();
+  // Published by the login job; ordered after jobDone_, which is what makes the
+  // flag safe to read here.
+  applyPersistedAccount();
+  const bool cancelled = jobCancel_.exchange(false);
+  const State after = jobNextState_;
+  const bool openAfter = openAfterJob_;
+  openAfterJob_ = false;
+
+  // A cache job parked before its first request. Its range holds VIP chapters this
+  // account may not own, and merely asking the server about one runs the account's
+  // own auto-purchase setting (measured: code 1013 "余额不足，自动购买失败"), so the
+  // run waits for an answer instead of starting. Nothing was fetched and nothing was
+  // written, so there is no partial state to report.
+  const uint32_t consent = jobConsentNeeded_.exchange(0);
+  if (!cancelled && consent > 0) {
+    promptAutoBuy(consent);
+    return;
+  }
+  const bool wasCache = jobWasCache_;
+  jobWasCache_ = false;
+  cacheMode_ = CacheMode::Incremental;
+  // A "this time only" answer applied to the run that just finished and to nothing
+  // else.
+  autoBuy_ = autoBuyStored_;
+
+  if (cancelled) {
+    // Keep what the stream already delivered instead of discarding it: a
+    // cancelled shelf, search or catalogue fetch still has usable rows, and a
+    // cancelled download keeps every chapter that reached the card. Landing a
+    // cancelled download back on the chapter list is deliberate -- its per-chapter
+    // states were updated in place, so the list itself is the report of what got
+    // cached, and the busy page already said "cancelled" the moment Back was
+    // pressed.
+    const size_t streamed = after == State::Shelf           ? shelf_.size()
+                            : after == State::SearchResults ? search_.size()
+                            : after == State::ChapterList   ? chapters_.size()
+                                                            : 0;
+    if (streamed > 0) {
+      enter(after);
+      return;
+    }
+    showMessage(tr(STR_JJWXC_CANCELLED), returnState_);
+    return;
+  }
+  if (needDeviceCode_) {
+    needDeviceCode_ = false;
+    const bool email = pendingCheckType_ == "email";
+    // Ask the server to send the code, then collect it on the keyboard.
+    jobWhat_ = tr(STR_JJWXC_DEVICE_CODE);
+    jobNextState_ = State::Account;
+    returnState_ = State::Account;
+    // promptDeviceCode() is issued once the send job reports back.
+    pendingPromptDeviceCode_ = true;
+    launchJob(
+        [this, email] {
+          jjwxc::Scratch scratch{scratch_, scratchCap_};
+          jjwxc::DeviceCodeResult res;
+          jobStatus_ = jjwxc::sendDeviceCode(transport_, accountName_.c_str(), email ? "email" : "phone", scratch, res);
+        },
+        tr(STR_JJWXC_SENDING_CODE));
+    return;
+  }
+  if (pendingPromptDeviceCode_) {
+    pendingPromptDeviceCode_ = false;
+    if (jobStatus_ != jjwxc::Status::Ok) {
+      fail(jobStatus_);
+      return;
+    }
+    promptDeviceCode();
+    return;
+  }
+  // A packaging failure is not a protocol status, so it gets its own wording: the
+  // chapters are on the card and only the assembly step failed, which tells the
+  // user a retry is cheap.
+  if (jobPackageFailed_) {
+    jobPackageFailed_ = false;
+    LOG_ERR(kTag, "%s -> packaging failed", jobWhat_.c_str());
+    showMessage(tr(STR_JJWXC_EPUB_FAILED), returnState_, jobWhat_);
+    return;
+  }
+  if (jobStatus_ != jjwxc::Status::Ok) {
+    fail(jobStatus_);
+    return;
+  }
+  if (openAfter && !dlPath_.empty()) {
+    if (jobRangeUnreadable_) {
+      // "Cache and read this chapter" was aimed at a chapter this account cannot
+      // read. The book was still packaged -- every other cached chapter belongs in
+      // it -- but opening it would drop the reader into a document that does not
+      // contain what they asked for, so say what happened instead.
+      jobRangeUnreadable_ = false;
+      jobTargetSpine_ = -1;
+      showMessage(tr(STR_JJWXC_ERR_PURCHASE), returnState_, jobWhat_);
+      return;
+    }
+    // The EPUB is complete and closed, so hand it to the reader instead of
+    // entering a list state. One artefact per novel means this is the same file a
+    // whole-book cache produces. jobTargetSpine_ is what makes "read this chapter"
+    // land on that chapter: without it the reader restores progress.bin, so a tap
+    // on chapter 50 of a book last read at chapter 120 reopened chapter 120.
+    if (jobTargetSpine_ >= 0) writeReaderSpineTarget(dlPath_, static_cast<uint32_t>(jobTargetSpine_));
+    jobTargetSpine_ = -1;
+    handOffToReader(dlPath_);
+    return;
+  }
+  jobRangeUnreadable_ = false;
+  jobTargetSpine_ = -1;
+  jobNextState_ = State::Menu;
+  if (wasCache) {
+    showMessage(cacheSummary(), after, jobWhat_);
+    return;
+  }
+  enter(after);
+}
+
+// ---- individual jobs -------------------------------------------------------
+
+void JjwxcActivity::loadShelf() {
+  if (!cred_.valid()) {
+    showMessage(tr(STR_JJWXC_NEED_LOGIN), State::Menu);
+    return;
+  }
+  withNetwork([this] {
+    jobWhat_ = tr(STR_JJWXC_SHELF);
+    jobNextState_ = State::Shelf;
+    // A failed request must not cost the user the shelf they already had, so the
+    // vector is only cleared once the first entry of the new response arrives
+    // (onShelfEntry). WeRead follows the same rule: it swaps in a result only
+    // when the fetch completed.
+    returnState_ = shelf_.empty() ? State::Menu : State::Shelf;
+    launchJob(
+        [this] {
+          jjwxc::Scratch scratch{scratch_, scratchCap_};
+          jobStatus_ = jjwxc::fetchShelf(transport_, cred_, &JjwxcActivity::onShelfEntry, this, kMaxRows, scratch);
+        },
+        tr(STR_JJWXC_LOADING));
+  });
+}
+
+bool JjwxcActivity::onShelfEntry(void* ctx, const jjwxc::ShelfEntry& e, size_t) {
+  auto* self = static_cast<JjwxcActivity*>(ctx);
+  if (self->jobCancel_.load()) return false;
+  // Only the worker task touches shelf_ while a job runs: loop() returns early on
+  // busyScreen_ and rebuildRows() never sees State::Shelf until pollJob() enters
+  // it, so this needs no lock. jobReplacedTarget_ is written here and reset by
+  // startJob() on the UI task before the task is created.
+  if (!self->jobReplacedTarget_) {
+    self->shelf_.clear();
+    self->jobReplacedTarget_ = true;
+  }
+  if (self->shelf_.size() < kMaxRows) self->shelf_.push_back(e);
+  return true;
+}
+
+void JjwxcActivity::promptSearchKeyword() {
+  auto handler = [this](const ActivityResult& result) {
+    if (result.isCancelled) {
+      requestUpdate();
+      return;
+    }
+    const auto& kb = std::get<KeyboardResult>(result.data);
+    keyword_ = kb.text;
+    runSearch();
+  };
+  startActivityForResultWith<KeyboardEntryActivity>(handler, tr(STR_JJWXC_SEARCH), keyword_, 32, InputType::Text);
+}
+
+void JjwxcActivity::runSearch() {
+  if (keyword_.empty()) return;
+  if (!cred_.valid()) {
+    showMessage(tr(STR_JJWXC_NEED_LOGIN), State::Menu);
+    return;
+  }
+  withNetwork([this] {
+    jobWhat_ = tr(STR_JJWXC_SEARCH);
+    jobNextState_ = State::SearchResults;
+    // Same rule as loadShelf(): the previous result survives a failed request.
+    returnState_ = search_.empty() ? State::Menu : State::SearchResults;
+    launchJob(
+        [this] {
+          jjwxc::Scratch scratch{scratch_, scratchCap_};
+          jobStatus_ = jjwxc::fetchSearch(transport_, cred_, keyword_.c_str(), &JjwxcActivity::onSearchEntry, this,
+                                          kMaxRows, scratch, searchTotal_);
+        },
+        tr(STR_JJWXC_LOADING));
+  });
+}
+
+bool JjwxcActivity::onSearchEntry(void* ctx, const jjwxc::SearchItem& item, size_t) {
+  auto* self = static_cast<JjwxcActivity*>(ctx);
+  if (self->jobCancel_.load()) return false;
+  if (!self->jobReplacedTarget_) {
+    self->search_.clear();
+    self->jobReplacedTarget_ = true;
+  }
+  if (self->search_.size() < kMaxRows) self->search_.push_back(item);
+  return true;
+}
+
+void JjwxcActivity::openBook(const std::string& novelId) {
+  // Copied out before the network step: `novelId` usually aliases an element of
+  // rowIds_, which a rebuild can invalidate while the Wi-Fi activity is up.
+  novelId_ = novelId;
+  // Where Back and a failed fetch return to. Captured before any state change so
+  // it names the list the user actually tapped, whether that was the online shelf
+  // or the search results.
+  bookDetailOrigin_ = (state_ == State::SearchResults) ? State::SearchResults : State::Shelf;
+  info_ = jjwxc::NovelInfo{};
+  novel_ = JjwxcStore::NovelRecord{};
+  snprintf(novel_.novelId, sizeof(novel_.novelId), "%s", novelId.c_str());
+  // Read the persisted record first: it is what makes the cached-chapter count and
+  // the "open local copy" row correct before any network step, and what
+  // finalBookPath() is derived from.
+  JjwxcStore::loadNovel(novelId.c_str(), novel_);
+  snprintf(novel_.novelId, sizeof(novel_.novelId), "%s", novelId.c_str());
+  tocSummary_ = JjwxcStore::TocSummary{};
+  chapters_.clear();
+  chapterStates_.clear();
+  rangeFrom_ = -1;
+  rangeTo_ = -1;
+  infoLineCount_ = -1;
+  // Offline with this novel already on the card, the detail page still has a title,
+  // an author and every cached chapter to offer. The fallback buried in the job below
+  // cannot deliver that: withNetwork() stops at the Wi-Fi page and never launches the
+  // job, so a downloaded book was unreachable without a network. Same fast path
+  // loadChapters() uses, and a job for the same reason -- walking toc.bin must not
+  // happen inside an input handler.
+  if (!transport_.networkReady() && Storage.exists(JjwxcStore::tocPath(novelId.c_str()).c_str())) {
+    jobWhat_ = tr(STR_JJWXC_BOOK_INFO);
+    jobNextState_ = State::BookDetail;
+    returnState_ = bookDetailOrigin_;
+    launchJob(
+        [this] {
+          if (!loadTocIntoMemory()) jobStatus_ = jjwxc::Status::EmptyResult;
+        },
+        tr(STR_JJWXC_LOADING));
+    return;
+  }
+  withNetwork(
+      [this] {
+        jobWhat_ = tr(STR_JJWXC_BOOK_INFO);
+        jobNextState_ = State::BookDetail;
+        returnState_ = bookDetailOrigin_;
+        launchJob(
+            [this] {
+              jjwxc::Scratch scratch{scratch_, scratchCap_};
+              jobStatus_ = jjwxc::fetchNovelInfo(transport_, cred_, novelId_.c_str(), scratch, info_);
+              // A card that already holds this novel stays usable without a network:
+              // the detail page loses the fields only novelbasicinfo provides, but the
+              // catalogue, the chapter states and the cached chapters are all local, so
+              // browsing and repackaging still work. Without this the "Downloaded" list
+              // would be a dead end offline.
+              if (jobStatus_ != jjwxc::Status::Ok && loadTocIntoMemory()) {
+                LOG_INF(kTag, "novelbasicinfo unavailable; using the cached catalogue");
+                jobStatus_ = jjwxc::Status::Ok;
+              }
+            },
+            tr(STR_JJWXC_LOADING));
+      },
+      bookDetailOrigin_);
+}
+
+bool JjwxcActivity::loadTocIntoMemory() {
+  JjwxcStore::TocReader toc;
+  if (!toc.open(novelId_.c_str())) return false;
+  chapters_.clear();
+  chapterStates_.clear();
+  const size_t cap = std::min<size_t>(toc.count(), kMaxChapters);
+  chapters_.reserve(cap);
+  chapterStates_.reserve(cap);
+  JjwxcStore::TocRecord rec;
+  for (size_t i = 0; i < cap; ++i) {
+    if (!toc.read(static_cast<uint32_t>(i), rec)) break;
+    jjwxc::ChapterEntry entry{};
+    entry.chapterId = rec.chapterId;
+    snprintf(entry.name, sizeof(entry.name), "%s", rec.title);
+    entry.size = rec.remoteSize;
+    entry.isVip = rec.isVip;
+    chapters_.push_back(entry);
+    chapterStates_.push_back(rec.state);
+  }
+  toc.close();
+  uint32_t highest = 0;
+  if (!JjwxcStore::readTocSummary(novelId_.c_str(), tocSummary_, highest)) tocSummary_.count = 0;
+  return !chapters_.empty();
+}
+
+// Fetches the catalogue and rewrites toc.bin in the same pass, merging the cache
+// state of the previous index in. `after` is the screen the user asked for: the
+// range presets or the annotated chapter list.
+void JjwxcActivity::loadChapters(const State after) {
+  jobWhat_ = tr(STR_JJWXC_CHAPTERS);
+  jobNextState_ = after;
+  returnState_ = State::BookDetail;
+  // Offline with a catalogue already on the card: browse it and repackage from the
+  // cached chapters instead of demanding a network the user does not have. Runs as
+  // a job because walking toc.bin must not happen inside an input handler.
+  if (!transport_.networkReady() && Storage.exists(JjwxcStore::tocPath(novelId_.c_str()).c_str())) {
+    launchJob(
+        [this] {
+          if (!loadTocIntoMemory()) jobStatus_ = jjwxc::Status::EmptyResult;
+        },
+        tr(STR_JJWXC_LOADING));
+    return;
+  }
+  withNetwork([this, after] {
+    chapters_.clear();
+    chapterStates_.clear();
+    chapters_.reserve(std::min<size_t>(kMaxChapters, info_.chapterCount ? info_.chapterCount : 64));
+    chapterStates_.reserve(std::min<size_t>(kMaxChapters, info_.chapterCount ? info_.chapterCount : 64));
+    chapterTotal_ = 0;
+    chapterVipStart_ = 0;
+    launchJob(
+        [this, after] {
+          jjwxc::Scratch scratch{scratch_, scratchCap_};
+          JjwxcStore::TocMerger merger;
+          if (!merger.begin(novelId_.c_str())) {
+            jobStatus_ = jjwxc::Status::Protocol;
+            jobFailKind_ = FailKind::StorageWrite;
+            return;
+          }
+          ChapterListCtx ctx{this, &merger};
+          // kMaxTocEntries, not kMaxChapters: the merger writes each record straight
+          // to SD and keeps none of them, so the on-card index can and should cover
+          // the whole catalogue. Capping the stream at kMaxChapters used to truncate
+          // toc.bin silently -- CapSink reports a hit cap as a normal end of stream,
+          // so a 4000-chapter novel came back Ok with 1500 records and "whole book"
+          // quietly meant "first 1500". onChapterEntry still bounds the in-memory
+          // mirror at kMaxChapters, which is the constraint that actually costs RAM.
+          jobStatus_ = jjwxc::fetchChapterList(transport_, cred_, novelId_.c_str(), &JjwxcActivity::onChapterEntry,
+                                               &ctx, kMaxTocEntries, scratch, chapterTotal_, chapterVipStart_);
+          const bool cancelled = jobCancel_.load();
+          if (jobStatus_ != jjwxc::Status::Ok || cancelled || chapters_.empty()) {
+            // Never replace a good index with a partial one: abort() drops
+            // toc.bin.part and leaves the previous toc.bin untouched.
+            merger.abort();
+            if (jobStatus_ == jjwxc::Status::Ok) jobStatus_ = jjwxc::Status::EmptyResult;
+            loadTocIntoMemory();
+            return;
+          }
+          JjwxcStore::TocSummary summary;
+          if (!merger.finish(summary)) {
+            jobStatus_ = jjwxc::Status::Protocol;
+            jobFailKind_ = FailKind::StorageWrite;
+            return;
+          }
+          tocSummary_ = summary;
+          // Persist the metadata the packager and the "Downloaded" list need while
+          // offline. A failure here does not invalidate the catalogue that was
+          // just written, so it is logged rather than surfaced.
+          novel_ = buildNovelRecord(summary, summary.count);
+          if (!JjwxcStore::saveNovel(novel_)) {
+            LOG_ERR(kTag, "saveNovel failed for %s", novelId_.c_str());
+          }
+          if (rangeFrom_ < 0 || rangeTo_ < 0) {
+            // Default the custom range to the next 20 chapters, which is what a
+            // reader usually wants; the presets do not use it.
+            rangeFrom_ = 0;
+            rangeTo_ = static_cast<int>(std::min<uint32_t>(summary.count, 20)) - 1;
+          }
+        },
+        tr(STR_JJWXC_LOADING));
+  },
+      State::BookDetail);
+}
+
+bool JjwxcActivity::onChapterEntry(void* ctx, const jjwxc::ChapterEntry& e, size_t) {
+  auto* c = static_cast<ChapterListCtx*>(ctx);
+  JjwxcActivity* self = c->self;
+  if (self->jobCancel_.load()) return false;
+
+  JjwxcStore::TocRecord record;
+  if (!c->merger->add(e, record)) return false;
+
+  // The in-memory mirrors are capped, toc.bin is not: a 4000-chapter novel gets a
+  // complete index on the card and a truncated but still usable list on screen.
+  if (self->chapters_.size() < kMaxChapters) {
+    self->chapters_.push_back(e);
+    self->chapterStates_.push_back(record.state);
+  }
+  return true;
+}
+
+bool JjwxcActivity::onChapterText(void* ctx, const char* utf8, size_t len) {
+  auto* c = static_cast<ChapterSinkCtx*>(ctx);
+  if (!c->writer->feed(utf8, len)) {
+    c->failed = true;
+    return false;
+  }
+  return true;
+}
+
+bool JjwxcActivity::onNovelEntry(void* ctx, const JjwxcStore::NovelRecord& rec, size_t) {
+  auto* self = static_cast<JjwxcActivity*>(ctx);
+  if (self->books_.size() < kMaxLocalBooks) self->books_.push_back(rec);
+  return true;
+}
+
+bool JjwxcActivity::onPackageCancelled(void* ctx) { return static_cast<JjwxcActivity*>(ctx)->jobCancel_.load(); }
+
+void JjwxcActivity::onPackageProgress(void* ctx) {
+  auto* self = static_cast<JjwxcActivity*>(ctx);
+  self->dlDone_ = self->dlDone_.load() + 1;
+}
+
+// ---------------------------------------------------------------------------
+// Caching
+// ---------------------------------------------------------------------------
+
+JjwxcStore::NovelRecord JjwxcActivity::buildNovelRecord(const JjwxcStore::TocSummary& sum,
+                                                        const uint32_t remoteCount) const {
+  JjwxcStore::NovelRecord rec = novel_;
+  snprintf(rec.novelId, sizeof(rec.novelId), "%s", novelId_.c_str());
+  // The server's own fields win, but an offline run keeps whatever was persisted
+  // last time rather than blanking the title out of the finished EPUB's name.
+  if (info_.novelName[0]) snprintf(rec.title, sizeof(rec.title), "%s", info_.novelName);
+  if (info_.authorName[0]) snprintf(rec.author, sizeof(rec.author), "%s", info_.authorName);
+  if (info_.coverUrl[0]) snprintf(rec.coverUrl, sizeof(rec.coverUrl), "%s", info_.coverUrl);
+  if (rec.title[0] == '\0') snprintf(rec.title, sizeof(rec.title), "%s", novelId_.c_str());
+  rec.remoteChapterCount = remoteCount ? remoteCount : chapterTotal_;
+  rec.cachedChapterCount = sum.readable;
+  rec.packagedChapterCount = sum.packaged;
+  rec.savedAt = static_cast<uint32_t>(time(nullptr));
+  return rec;
+}
+
+bool JjwxcActivity::writeChapterStub(const std::string& path, const JjwxcStore::TocRecord& rec, const bool locked) {
+  // The stub is composed from THIS record's own title plus a fixed localised
+  // note. There is no code path that copies a fetched body into it, which is the
+  // structural guarantee against one chapter's text appearing in another: the
+  // writer that received the rejected response was aborted and its part file
+  // removed before this is called.
+  return JjwxcEpub::writePlaceholder(path, rec.title,
+                                     locked ? tr(STR_JJWXC_CHAPTER_LOCKED) : tr(STR_JJWXC_CHAPTER_UNPURCHASED));
+}
+
+// Downloads NovelInfo::coverUrl into cover.source.jpg. Best effort: a book
+// without a cover still packages, still opens and still reaches the shelf, it
+// just has no thumbnail.
+bool JjwxcActivity::downloadCover() {
+  if (novel_.coverUrl[0] == '\0') return false;
+  const std::string finalPath = JjwxcStore::coverSourcePath(novelId_.c_str());
+  const std::string partPath = finalPath + ".part";
+
+  char url[256];
+  // The firmware's HTTP client is wolfSSL-backed and cannot speak plain HTTP
+  // (JjwxcProtocol.h:22-24), so an http:// cover URL is upgraded rather than
+  // failing outright. A host with no TLS listener simply fails here and the book
+  // ships without a cover.
+  if (strncmp(novel_.coverUrl, "http://", 7) == 0) {
+    snprintf(url, sizeof(url), "https://%s", novel_.coverUrl + 7);
+  } else {
+    snprintf(url, sizeof(url), "%s", novel_.coverUrl);
+  }
+
+  // No Referer here. The image CDN allow-lists jjwxc.net referers but rejects any
+  // that carry a query string, and kReferer is exactly that
+  // (`http://android.jjwxc.net?v=381`), which made every cover a 403. Measured
+  // against i5-static.jjwxc.net: no Referer 200, `http://android.jjwxc.net` 200,
+  // `http://android.jjwxc.net?v=381` 403. The API hosts want kReferer, so this is
+  // deliberately narrower than the rest of the app.
+  const jjwxc::RequestHeader headers[] = {{"User-Agent", jjwxc::kUserAgent}};
+  for (int redirect = 0; redirect < 3; ++redirect) {
+    if (jobCancel_.load()) return false;
+    if (Storage.exists(partPath.c_str())) Storage.remove(partPath.c_str());
+    HalFile file;
+    if (!Storage.openFileForWrite(kTag, partPath, file)) {
+      LOG_ERR(kTag, "cannot open %s", partPath.c_str());
+      return false;
+    }
+    CoverSinkCtx body{&file, 0, false};
+    CoverHeaderCtx headerCtx;
+    const int status = transport_.request("GET", url, headers, 1, nullptr, 0, &JjwxcActivity::onCoverBody, &body,
+                                          &JjwxcActivity::onCoverHeader, &headerCtx);
+    file.flush();
+    // Explicit close before the remove/rename below (rule #5).
+    file.close();
+
+    if (status == 200 && !body.failed && body.bytes > 0) {
+      // The decoder is chosen from the entry's extension (lib/Epub/Epub.cpp:62),
+      // so a payload that is not an image must not be packaged under one.
+      HalFile check;
+      uint8_t magic[3] = {};
+      const bool isImage = Storage.openFileForRead(kTag, partPath, check) &&
+                           check.read(magic, sizeof(magic)) == static_cast<int>(sizeof(magic)) &&
+                           ((magic[0] == 0xFF && magic[1] == 0xD8 && magic[2] == 0xFF) ||
+                            (magic[0] == 0x89 && magic[1] == 'P' && magic[2] == 'N'));
+      if (isImage) {
+        if (WeReadStore::atomicReplace(partPath, finalPath)) {
+          LOG_INF(kTag, "cover saved: %u bytes", (unsigned)body.bytes);
+          return true;
+        }
+      } else {
+        LOG_ERR(kTag, "cover payload is not an image (%u bytes)", (unsigned)body.bytes);
+      }
+      Storage.remove(partPath.c_str());
+      return false;
+    }
+    const bool redirectStatus = status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
+    Storage.remove(partPath.c_str());
+    if (!redirectStatus || strncmp(headerCtx.location, "http", 4) != 0) {
+      LOG_ERR(kTag, "cover download failed: status=%d url=%.80s", status, url);
+      return false;
+    }
+    snprintf(url, sizeof(url), "%s", headerCtx.location);
+  }
+  LOG_ERR(kTag, "cover download gave up after redirects");
+  return false;
+}
+
+bool JjwxcActivity::onCoverBody(void* ctx, const uint8_t* data, size_t len) {
+  auto* c = static_cast<CoverSinkCtx*>(ctx);
+  if (c->bytes + len > kMaxCoverBytes) {
+    LOG_ERR(kTag, "cover exceeds %u bytes", (unsigned)kMaxCoverBytes);
+    c->failed = true;
+    return false;
+  }
+  if (c->file->write(data, len) != len) {
+    c->failed = true;
+    return false;
+  }
+  c->bytes += len;
+  return true;
+}
+
+void JjwxcActivity::onCoverHeader(void* ctx, const char* name, size_t nameLen, const char* value, size_t) {
+  auto* c = static_cast<CoverHeaderCtx*>(ctx);
+  // Header names are not case-normalised by the transport (JjwxcTransport.h:26).
+  if (nameLen == 8 && strncasecmp(name, "location", 8) == 0 && value) {
+    snprintf(c->location, sizeof(c->location), "%s", value);
+  }
+}
+
+void JjwxcActivity::invalidateReaderCache(const std::string& path) {
+  // book.bin and section.bin are keyed on the path alone and carry no source size
+  // or modification time (docs/file-formats.md#book-bin), so a repackaged EPUB at
+  // the same path would otherwise be served from the previous pagination.
+  const std::string cacheDir = bookCachePath(path);
+  uint8_t saved[16] = {};
+  int savedLen = 0;
+  // progress.bin is [spineIndex, pageNumber, chapterTotalPageCount,
+  // visibleTextOffset] (EpubReaderActivity.cpp:393-414). An append-only run
+  // changes none of those for the spine entries that already existed, so the
+  // position can be carried across; anything else shifts pages and starts fresh.
+  if (appendOnlyRun_ && !cacheDir.empty()) {
+    HalFile progress;
+    if (Storage.openFileForRead(kTag, cacheDir + "/progress.bin", progress)) {
+      const int got = progress.read(saved, sizeof(saved));
+      if (got == 4 || got == 6 || got == 10) savedLen = got;
+    }
+  }
+  if (!clearBookCache(path)) LOG_ERR(kTag, "cannot clear the reader cache for %s", path.c_str());
+  if (savedLen <= 0 || !Storage.ensureDirectoryExists(cacheDir.c_str())) return;
+  HalFile restored;
+  if (!Storage.openFileForWrite(kTag, cacheDir + "/progress.bin", restored)) {
+    LOG_ERR(kTag, "cannot restore reading progress for %s", path.c_str());
+    return;
+  }
+  restored.write(saved, static_cast<size_t>(savedLen));
+  restored.flush();
+  LOG_INF(kTag, "carried %d bytes of reading progress across the repackage", savedLen);
+}
+
+// Points the reader at one chapter. progress.bin is
+// [spineIndex lo, spineIndex hi, pageNumber lo, pageNumber hi] and a 4-byte file is
+// accepted as-is (EpubReaderActivity.cpp:393-405), so writing page 0 of the target
+// spine entry is enough. Written after invalidateReaderCache(), which would
+// otherwise delete it along with the rest of the cache.
+void JjwxcActivity::writeReaderSpineTarget(const std::string& path, const uint32_t spineIndex) {
+  const std::string cacheDir = bookCachePath(path);
+  if (cacheDir.empty()) {
+    LOG_ERR(kTag, "no cache directory for %s; cannot target a chapter", path.c_str());
+    return;
+  }
+  if (!Storage.ensureDirectoryExists(cacheDir.c_str())) {
+    LOG_ERR(kTag, "cannot create %s", cacheDir.c_str());
+    return;
+  }
+  const uint16_t clamped = static_cast<uint16_t>(std::min<uint32_t>(spineIndex, 0xFFFFu));
+  const uint8_t data[4] = {static_cast<uint8_t>(clamped & 0xFF), static_cast<uint8_t>(clamped >> 8), 0, 0};
+  HalFile file;
+  if (!Storage.openFileForWrite(kTag, cacheDir + "/progress.bin", file)) {
+    LOG_ERR(kTag, "cannot write the reading target for %s", path.c_str());
+    return;
+  }
+  file.write(data, sizeof(data));
+  file.flush();
+  LOG_INF(kTag, "reader will open %s at spine %u", path.c_str(), (unsigned)clamped);
+}
+
+std::string JjwxcActivity::cacheSummary() const {
+  char buf[kInfoLineBytes];
+  const unsigned long readable = tocSummary_.readable;
+  const unsigned long total = tocSummary_.count;
+  const unsigned long blocked = tocSummary_.unpurchased + tocSummary_.locked;
+  const unsigned long added = jobNewlyCached_.load();
+  const unsigned long skipped = dlSkipped_.load();
+  // renderMessage() wraps greedily and has no notion of a newline, so the parts are
+  // joined into one sentence rather than laid out on separate lines.
+  int n = snprintf(buf, sizeof(buf), "%s %lu/%lu", tr(STR_JJWXC_SUM_CACHED), readable, total);
+  // Built first: the buffer it lands in is not `buf`, so the append below cannot
+  // overwrite a source it is still reading.
+  char stopped[64];
+  snprintf(stopped, sizeof(stopped), tr(STR_JJWXC_SUM_STOPPED_FMT), static_cast<unsigned long>(jobStoppedOrdinal_ + 1));
+  const auto append = [&buf, &n](const char* label, unsigned long value) {
+    if (n <= 0 || static_cast<size_t>(n) >= sizeof(buf)) return;
+    n += snprintf(buf + n, sizeof(buf) - static_cast<size_t>(n), " · %s %lu", label, value);
+  };
+  if (blocked > 0) append(tr(STR_JJWXC_SUM_UNPURCHASED), blocked);
+  if (added > 0) append(tr(STR_JJWXC_SUM_ADDED), added);
+  if (skipped > 0) append(tr(STR_JJWXC_SUM_SKIPPED), skipped);
+  if (jobStoppedAtPurchase_ && n > 0 && static_cast<size_t>(n) < sizeof(buf)) {
+    // Its own sentence rather than a "label value" pair, because the ordinal belongs
+    // inside the phrase in every language this ships in.
+    n += snprintf(buf + n, sizeof(buf) - static_cast<size_t>(n), " · %s", stopped);
+  }
+  if (n <= 0 || static_cast<size_t>(n) >= sizeof(buf)) {
+    // Truncated by the buffer rather than by the renderer: say the one number that
+    // matters instead of showing a half sentence.
+    snprintf(buf, sizeof(buf), "%s %lu/%lu", tr(STR_JJWXC_SUM_CACHED), readable, total);
+  }
+  return std::string(buf);
+}
+
+bool JjwxcActivity::chapterLooksVip(const JjwxcStore::TocRecord& rec) const {
+  if (rec.isVip != 0) return true;
+  // Fallback for a catalogue that omits the per-chapter flag. `vipChapterId` is
+  // the novel's first VIP chapter (JjwxcProtocol.h:106), so every chapter at or
+  // above it is paid and every one below it is free: this cannot turn a free
+  // chapter into a paid one. Two sources because only one of them is populated on
+  // an offline run.
+  const uint32_t vipStart = info_.vipChapterId != 0 ? info_.vipChapterId : chapterVipStart_;
+  return vipStart != 0 && rec.chapterId >= vipStart;
+}
+
+jjwxc::TokenLiveness JjwxcActivity::tokenLiveness() {
+  if (tokenProbed_) return tokenLiveness_;
+  tokenProbed_ = true;
+  probeStatus_ = jjwxc::Status::Ok;
+  if (!cred_.valid()) {
+    tokenLiveness_ = jjwxc::TokenLiveness::Dead;
+    probeStatus_ = jjwxc::Status::NeedLogin;
+    LOG_ERR(kTag, "token liveness: no credential held");
+    return tokenLiveness_;
+  }
+  const jjwxc::Scratch scratch{scratch_, scratchCap_};
+  const jjwxc::Status s = jjwxc::probeTokenAlive(transport_, cred_, scratch);
+  if (s == jjwxc::Status::Ok) {
+    tokenLiveness_ = jjwxc::TokenLiveness::Alive;
+    LOG_INF(kTag, "token liveness probe: session accepted");
+    return tokenLiveness_;
+  }
+  if (s == jjwxc::Status::NeedLogin) {
+    tokenLiveness_ = jjwxc::TokenLiveness::Dead;
+    probeStatus_ = jjwxc::Status::NeedLogin;
+    LOG_ERR(kTag, "token liveness probe: session rejected");
+    return tokenLiveness_;
+  }
+  // No verdict. Neither guess is safe: "not purchased" would stamp a wrong
+  // placeholder that TocMerger then remembers until an explicit refresh, and
+  // "session over" would send the user to re-login with a token that works.
+  tokenLiveness_ = jjwxc::TokenLiveness::Inconclusive;
+  probeStatus_ = s;
+  LOG_ERR(kTag, "token liveness probe inconclusive: %s", jjwxc::statusText(s));
+  return tokenLiveness_;
+}
+
+// The cache job. Fetches only what is missing, then rebuilds the single EPUB from
+// everything on the card.
+void JjwxcActivity::cacheChapterRange(uint32_t fromOrdinal, uint32_t toOrdinal) {
+  jobStatus_ = jjwxc::Status::Ok;
+  jobPackageFailed_ = false;
+  jobRangeUnreadable_ = false;
+  jobDetailCode_ = 0;
+  // One probe per job, never one per chapter.
+  tokenProbed_ = false;
+  tokenLiveness_ = jjwxc::TokenLiveness::Alive;
+  probeStatus_ = jjwxc::Status::Ok;
+  dlPath_.clear();
+
+  const auto storageFail = [this] {
+    jobStatus_ = jjwxc::Status::Protocol;
+    jobFailKind_ = FailKind::StorageWrite;
+  };
+
+  if (!JjwxcStore::ensureNovelRoot(novelId_.c_str())) {
+    storageFail();
+    return;
+  }
+  if (!JjwxcStore::reclaimNovelTempFiles(novelId_.c_str())) {
+    LOG_ERR(kTag, "temp file reclamation incomplete before caching");
+  }
+
+  JjwxcStore::TocSummary before;
+  uint32_t highestPackaged = 0;
+  if (!JjwxcStore::readTocSummary(novelId_.c_str(), before, highestPackaged) || before.count == 0) {
+    jobStatus_ = jjwxc::Status::EmptyResult;
+    return;
+  }
+  if (fromOrdinal >= before.count) {
+    jobStatus_ = jjwxc::Status::EmptyResult;
+    return;
+  }
+  if (toOrdinal >= before.count) toOrdinal = before.count - 1;
+  // Appending after the last chapter already in the book leaves every existing
+  // spine index and page count untouched, so the reader's position survives the
+  // cache invalidation a repackage needs. A refresh, or filling a gap in the
+  // middle, moves pages and therefore does not.
+  //
+  // `before.packaged == 0` is deliberately NOT treated as append-only. There is no
+  // existing book to append to in that case, so the only progress.bin that could be
+  // carried over is a stale one left behind by a deleted or renamed artefact -- and
+  // restoring it would drop the reader at a spine index this newly built book does
+  // not have. Requiring a real predecessor makes the judgement strictly safer and
+  // costs nothing: a genuine first package has no progress.bin to save anyway.
+  appendOnlyRun_ = cacheMode_ == CacheMode::Incremental && before.packaged > 0 && fromOrdinal > highestPackaged;
+
+  JjwxcStore::TocReader toc;
+  if (!toc.openForUpdate(novelId_.c_str())) {
+    storageFail();
+    return;
+  }
+
+  // Consent gate, and it has to be here rather than in startCaching(): deciding
+  // whether the range holds purchasable chapters means reading its toc records,
+  // and an input handler must not walk the card. Asking the server is what can
+  // spend money, so the run parks before its first request and pollJob() turns the
+  // count into a prompt. A parked run has written nothing.
+  if (autoBuy_ == JjwxcStore::AutoBuy::Ask && cacheMode_ != CacheMode::RetryBlocked) {
+    uint32_t vipPending = 0;
+    JjwxcStore::TocRecord scan;
+    for (uint32_t i = fromOrdinal; i <= toOrdinal; ++i) {
+      if (!toc.read(i, scan)) break;
+      if (JjwxcStore::isReadable(scan.state)) continue;
+      // A recorded refusal is never re-requested below, so it cannot trigger a
+      // purchase and must not be counted here either.
+      if (scan.state == static_cast<uint8_t>(JjwxcStore::ChapterState::Unpurchased)) continue;
+      if (chapterLooksVip(scan)) ++vipPending;
+    }
+    if (vipPending > 0) {
+      toc.close();
+      jobConsentNeeded_.store(vipPending);
+      LOG_INF(kTag, "cache parked: %lu VIP chapter(s) in range may trigger auto-purchase",
+              static_cast<unsigned long>(vipPending));
+      return;
+    }
+  }
+
+  jjwxc::Scratch scratch{scratch_, scratchCap_};
+  const uint32_t now = static_cast<uint32_t>(time(nullptr));
+  uint32_t written = 0;
+  uint32_t stubs = 0;
+  uint32_t skipped = 0;
+  // Spine index the reader must open at when this run was asked to hand over one
+  // particular chapter: the number of packaged records ahead of it, which is the
+  // same predicate JjwxcEpub uses to build the spine. -1 while the target is not
+  // in the range or has turned out to be unreadable.
+  int targetSpine = -1;
+  uint32_t packagedBefore = 0;
+  // Spine indices are absolute over the whole book, so the running count has to
+  // start at the packaged records *ahead of* the range, not at zero. Only paid for
+  // when this run actually aims the reader at one chapter.
+  if (jobTargetOrdinal_ >= 0) {
+    JjwxcStore::TocRecord ahead;
+    for (uint32_t i = 0; i < fromOrdinal; ++i) {
+      if (!toc.read(i, ahead)) break;
+      if (JjwxcStore::isPackaged(ahead.state) &&
+          Storage.exists(JjwxcStore::chapterPath(novelId_.c_str(), ahead.chapterId).c_str())) {
+        ++packagedBefore;
+      }
+    }
+  }
+  // Chapters in the requested range that ended up with a real body, whether
+  // fetched now or already on the card. Zero of them means the range produced
+  // nothing but placeholders, which is what stops a "cache and read this chapter"
+  // tap from opening a book that does not contain it.
+  uint32_t readableInRange = 0;
+  // Consecutive refusals carrying a code this library does not know. Bounded by
+  // kUnknownRefusalLimit; a known refusal or a success resets it.
+  uint32_t unknownRefusalStreak = 0;
+
+  for (uint32_t i = fromOrdinal; i <= toOrdinal; ++i) {
+    if (jobCancel_.load()) {
+      jobStatus_ = jjwxc::Status::Cancelled;
+      break;
+    }
+    JjwxcStore::TocRecord rec;
+    if (!toc.read(i, rec)) {
+      toc.close();
+      storageFail();
+      return;
+    }
+    const std::string path = JjwxcStore::chapterPath(novelId_.c_str(), rec.chapterId);
+    const bool haveFile = Storage.exists(path.c_str());
+    const auto state = static_cast<JjwxcStore::ChapterState>(rec.state);
+    const bool wantsTarget = (i == fromOrdinal) && jobTargetOrdinal_ >= 0 && i == static_cast<uint32_t>(jobTargetOrdinal_);
+
+    // Incremental: a chapter whose file is on the card and whose remote size has
+    // not changed is never refetched. This is the whole point of the chapter-level
+    // cache, and the reason there is no "the artefact exists, so pull everything
+    // again" path.
+    if (cacheMode_ != CacheMode::Refresh && state == JjwxcStore::ChapterState::Cached && haveFile) {
+      ++readableInRange;
+      unknownRefusalStreak = 0;
+      if (wantsTarget) targetSpine = static_cast<int>(packagedBefore);
+      ++packagedBefore;
+      dlDone_ = i - fromOrdinal + 1;
+      continue;
+    }
+    if (cacheMode_ == CacheMode::RetryBlocked && state != JjwxcStore::ChapterState::Unpurchased &&
+        state != JjwxcStore::ChapterState::Locked) {
+      // "Retry the chapters that were refused" must not re-download the ones that
+      // were not, and must not touch a chapter that has never been attempted: that
+      // is what the other two modes are for.
+      ++skipped;
+      if (JjwxcStore::isPackaged(rec.state)) ++packagedBefore;
+      dlSkipped_ = skipped;
+      dlDone_ = i - fromOrdinal + 1;
+      continue;
+    }
+    if (state == JjwxcStore::ChapterState::Unpurchased || state == JjwxcStore::ChapterState::Locked) {
+      // Already known to be unreadable: keep the stub, do not ask the server
+      // again. Only a refresh or an explicit retry re-requests these.
+      if (cacheMode_ == CacheMode::Incremental) {
+        if (!haveFile) {
+          const bool locked = state == JjwxcStore::ChapterState::Locked;
+          if (!writeChapterStub(path, rec, locked)) {
+            toc.close();
+            storageFail();
+            return;
+          }
+          ++stubs;
+        }
+        // A stub is packaged but not readable, so it still occupies a spine slot.
+        ++packagedBefore;
+        ++skipped;
+        dlSkipped_ = skipped;
+        dlDone_ = i - fromOrdinal + 1;
+        continue;
+      }
+    }
+
+    // One writer per chapter, on its own part file. fetchChapter streams the body
+    // while the response is still being parsed, so a rejected chapter can emit
+    // bytes before its `code` is known (JjwxcProtocol.h:373-378); aborting the
+    // writer discards all of them and the stub below is composed from this
+    // record alone. Nothing is ever rolled back into a shared file.
+    JjwxcEpub::ChapterWriter writer;
+    if (!writer.begin(path, rec.title)) {
+      toc.close();
+      storageFail();
+      return;
+    }
+    ChapterSinkCtx sink{&writer, false};
+    jjwxc::ChapterMeta meta;
+    const jjwxc::Status s = jjwxc::fetchChapter(transport_, cred_, novelId_.c_str(), rec.chapterId, scratch, meta,
+                                                &JjwxcActivity::onChapterText, &sink, nullptr, nullptr);
+    if (s == jjwxc::Status::Ok && !sink.failed) {
+      // Cross-check that costs nothing and makes a routing regression visible in
+      // the log instead of in the book: the body's own chapter name must match the
+      // catalogue entry it was requested for.
+      if (meta.name[0] != '\0' && strcmp(meta.name, rec.title) != 0) {
+        LOG_ERR(kTag, "chapter %lu body reports a different title: list='%s' body='%s'",
+                static_cast<unsigned long>(rec.chapterId), rec.title, meta.name);
+      }
+      uint32_t bytes = 0;
+      if (!writer.finish(bytes)) {
+        toc.close();
+        storageFail();
+        return;
+      }
+      rec.state = static_cast<uint8_t>(JjwxcStore::ChapterState::Cached);
+      rec.localBytes = bytes;
+      rec.savedAt = now;
+      if (meta.size != 0) rec.remoteSize = meta.size;
+      if (!toc.update(i, rec)) {
+        toc.close();
+        storageFail();
+        return;
+      }
+      if (i < chapterStates_.size()) chapterStates_[i] = rec.state;
+      ++written;
+      ++readableInRange;
+      unknownRefusalStreak = 0;
+      if (wantsTarget) targetSpine = static_cast<int>(packagedBefore);
+      ++packagedBefore;
+      dlBytes_ = dlBytes_.load() + bytes;
+      // Polite pacing. JJWXC publishes no rate limit, but sustained machine-speed
+      // fetching is exactly what its risk control looks for. Skipped chapters are
+      // not requests and are not paced.
+      if (i != toOrdinal) vTaskDelay(pdMS_TO_TICKS(kChapterDelayMs));
+    } else {
+      writer.abort();
+
+      // Decide between "this chapter is not readable by this account" (skip it,
+      // leave a placeholder, carry on) and "this run cannot continue" (stop now and
+      // say why). Getting it wrong in the first direction costs the user a book
+      // full of lies; in the second, it costs them the whole download.
+      //
+      // The bug this replaces: a chapter the account cannot read was only skipped
+      // when the status was PurchaseRequired, i.e. code 70200 -- which belongs to
+      // the `buy` endpoint and has never been seen from chapterContent. Every
+      // refusal the service actually sends took the abort path instead, so a
+      // whole-book cache died at the first unreadable chapter. Measured live on
+      // novelId=4465668 with a valid token, the refusals were 1013 (auto-
+      // subscription failed, balance too low) and the STRING "1010" (already
+      // subscribed / order in flight); statusFromCode() knew neither, so both fell
+      // into its `default` arm and reached the screen as "晋江服务端错误". On
+      // novelId=3157187 the same situation arrives as 1004, which chapterContent
+      // also uses for a dead token -- hence the probe.
+      //
+      // The rule itself is a pure function in the library so the host tests can pin
+      // it; only the probe and the unknown-code streak are stateful.
+      const bool vip = chapterLooksVip(rec);
+      const jjwxc::TokenLiveness liveness =
+          (meta.businessCode == 1004 && vip) ? tokenLiveness() : jjwxc::TokenLiveness::Alive;
+      const jjwxc::RefusalVerdict verdict =
+          jjwxc::classifyChapterRefusal(s, meta.businessCode, vip, liveness);
+      jobDetailCode_ = meta.businessCode;
+
+      const bool skipChapter = (verdict == jjwxc::RefusalVerdict::Unpurchased ||
+                                verdict == jjwxc::RefusalVerdict::UnknownRefusal);
+      if (verdict == jjwxc::RefusalVerdict::UnknownRefusal) {
+        // An unknown code is treated as per-chapter because the last two surprises
+        // (1013, 1010) were exactly that -- but bounded, so a rate limit or a
+        // client rejection that happens to wear an unknown number cannot be stamped
+        // into every remaining chapter of the book.
+        if (++unknownRefusalStreak >= kUnknownRefusalLimit) {
+          LOG_ERR(kTag, "%d consecutive chapters refused with unknown code %ld; treating it as a run-level failure",
+                  (int)unknownRefusalStreak, meta.businessCode);
+          jobStatus_ = s;
+          break;
+        }
+      } else {
+        unknownRefusalStreak = 0;
+      }
+
+      if (skipChapter) {
+        // A chapter the catalogue already called author-locked keeps that state:
+        // only a refresh re-asks the server about one, and the answer must not
+        // silently reclassify it as a purchase problem.
+        const bool locked = (state == JjwxcStore::ChapterState::Locked);
+        if (!writeChapterStub(path, rec, locked)) {
+          toc.close();
+          storageFail();
+          return;
+        }
+        rec.state = static_cast<uint8_t>(locked ? JjwxcStore::ChapterState::Locked
+                                                : JjwxcStore::ChapterState::Unpurchased);
+        rec.savedAt = now;
+        rec.localBytes = 0;
+        if (!toc.update(i, rec)) {
+          toc.close();
+          storageFail();
+          return;
+        }
+        if (i < chapterStates_.size()) chapterStates_[i] = rec.state;
+        // A stub is packaged but NOT readable: counting it as written is what made
+        // a book of 114 real chapters and 72 stubs announce itself as fully cached.
+        ++stubs;
+        ++skipped;
+        ++packagedBefore;
+        dlSkipped_ = skipped;
+        LOG_INF(kTag, "chapter %lu refused (code=%ld, %s); placeholder written, continuing",
+                static_cast<unsigned long>(rec.chapterId), meta.businessCode, jjwxc::statusText(s));
+        if (autoBuy_ == JjwxcStore::AutoBuy::Stop) {
+          // One purchase attempt per run, not one per remaining VIP chapter. The
+          // chapters after this ordinal stay Missing, so a later run -- or a custom
+          // range that starts past the gap -- picks them up without a re-download.
+          jobStoppedAtPurchase_ = true;
+          jobStoppedOrdinal_ = i;
+          skipped += toOrdinal - i;
+          dlSkipped_ = skipped;
+          dlDone_ = i - fromOrdinal + 1;
+          LOG_INF(kTag, "auto-purchase policy is Stop; ending the run at ordinal %lu", static_cast<unsigned long>(i));
+          break;
+        }
+      } else {
+        // A dead session, an inconclusive probe, a client-level code, or a
+        // transport/decrypt failure: not a property of this chapter. Stop here, keep
+        // everything already cached, and let the user act on the real cause.
+        const jjwxc::Status cause = (verdict == jjwxc::RefusalVerdict::Inconclusive) ? probeStatus_
+                                    : (verdict == jjwxc::RefusalVerdict::NeedLogin)   ? jjwxc::Status::NeedLogin
+                                                                                      : s;
+        LOG_ERR(kTag, "chapter %lu failed: code=%ld %s (verdict=%d textBytes=%u)",
+                static_cast<unsigned long>(rec.chapterId), meta.businessCode, jjwxc::statusText(cause),
+                static_cast<int>(verdict), (unsigned)meta.textBytes);
+        jobStatus_ = cause;
+        break;
+      }
+    }
+    dlDone_ = i - fromOrdinal + 1;
+  }
+  toc.close();
+
+  // Nothing readable came out of the range. Recorded rather than acted on here:
+  // the run may still be worth packaging (other chapters are already on the card),
+  // but pollJob() must not then hand the reader a book that lacks the chapter the
+  // user asked to read.
+  jobRangeUnreadable_ = (readableInRange == 0);
+  jobNewlyCached_ = written;
+  jobTargetSpine_ = targetSpine;
+
+  // The cover comes from a different host than the API, so it is fetched after
+  // the last chapter rather than interleaved with them: one host switch instead of
+  // two per chapter. Failure is not fatal -- a book without a cover still
+  // packages, opens and reaches the shelf.
+  bool coverChanged = false;
+  if (!jobCancel_.load() && !Storage.exists(JjwxcStore::coverSourcePath(novelId_.c_str()).c_str())) {
+    coverChanged = downloadCover();
+  }
+  // The remaining phases are SD-only; holding a socket across them fragments the
+  // heap (the same rule WeRead follows at Phase::PackageBook).
+  transport_.resetSession();
+
+  JjwxcStore::TocSummary after;
+  uint32_t highest = 0;
+  if (!JjwxcStore::readTocSummary(novelId_.c_str(), after, highest)) {
+    after = before;
+  }
+  tocSummary_ = after;
+  const JjwxcStore::NovelRecord rec = buildNovelRecord(after, after.count);
+  dlPath_ = JjwxcStore::finalBookPath(rec);
+
+  if (jobStatus_ != jjwxc::Status::Ok) {
+    // Cancelled or failed: the chapters that reached the card stay cached and the
+    // next run picks up from them. The metadata is still worth persisting so the
+    // "Downloaded" list reports the right count.
+    if (!JjwxcStore::saveNovel(rec)) LOG_ERR(kTag, "saveNovel failed for %s", rec.novelId);
+    dlPath_.clear();
+    return;
+  }
+
+  if (written == 0 && stubs == 0 && !coverChanged && Storage.exists(dlPath_.c_str())) {
+    // Nothing changed and the artefact is already there: repackaging would only
+    // cost SD bandwidth and throw away the reader's pagination for no gain. A new
+    // stub counts as a change even though it added no readable chapter, because it
+    // adds a spine entry.
+    LOG_INF(kTag, "cache unchanged; keeping %s", dlPath_.c_str());
+    if (!JjwxcStore::saveNovel(rec)) LOG_ERR(kTag, "saveNovel failed for %s", rec.novelId);
+    return;
+  }
+
+  if (after.readable == 0) {
+    // A book whose every entry would be a "[本章未购买]" stub is not a book: it
+    // would take a shelf slot, a Recent entry and a thumbnail, and paging through
+    // it would show nothing but refusals. Not an error status -- the summary the
+    // message page is about to show explains it far better than "no content".
+    LOG_ERR(kTag, "nothing readable to package: %lu packaged, %lu readable, %lu unpurchased",
+            static_cast<unsigned long>(after.packaged), static_cast<unsigned long>(after.readable),
+            static_cast<unsigned long>(after.unpurchased));
+    dlPath_.clear();
+    return;
+  }
+
+  dlPhase_ = static_cast<uint8_t>(JobPhase::Packaging);
+  dlTotal_ = after.packaged;
+  dlDone_ = 0;
+  // The 4 KB copy buffer is a slice of the PSRAM scratch that held the last
+  // response: packaging runs after the final fetchChapter, so the two never
+  // overlap and no second buffer is allocated.
+  const JjwxcEpub::Result packaged = JjwxcEpub::packageBook(rec, scratch_, kZipBufferBytes, &onPackageCancelled, this,
+                                                            &onPackageProgress, this);
+  switch (packaged) {
+    case JjwxcEpub::Result::Ok:
+      break;
+    case JjwxcEpub::Result::Cancelled:
+      jobStatus_ = jjwxc::Status::Cancelled;
+      dlPath_.clear();
+      return;
+    case JjwxcEpub::Result::Empty:
+      jobStatus_ = jjwxc::Status::EmptyResult;
+      dlPath_.clear();
+      return;
+    case JjwxcEpub::Result::Integrity:
+    case JjwxcEpub::Result::StorageWrite:
+      jobPackageFailed_ = true;
+      jobStatus_ = jjwxc::Status::Protocol;
+      jobFailKind_ = FailKind::StorageWrite;
+      dlPath_.clear();
+      return;
+  }
+
+  if (!JjwxcStore::saveNovel(rec)) {
+    LOG_ERR(kTag, "saveNovel failed for %s", rec.novelId);
+    storageFail();
+    return;
+  }
+  invalidateReaderCache(dlPath_);
+  // A new or changed book has to reach the shelf: LibraryBuilder only re-walks
+  // the card when the dirty marker is set (LibraryBuilder.cpp:1046-1062). WeRead
+  // never marked it, which is why its EPUBs only showed up once something else
+  // happened to dirty the index.
+  if (!library::markLibraryIndexDirty()) LOG_ERR(kTag, "cannot mark the library index dirty");
+  LOG_INF(kTag, "cached %lu new (%lu readable, %lu stubs, %lu skipped), %lu in book: %s",
+          static_cast<unsigned long>(written), static_cast<unsigned long>(after.readable),
+          static_cast<unsigned long>(stubs), static_cast<unsigned long>(skipped),
+          static_cast<unsigned long>(after.packaged), dlPath_.c_str());
+}
+
+// Launches a cache job for a closed range of 0-based toc ordinals.
+void JjwxcActivity::startCaching(uint32_t fromOrdinal, uint32_t toOrdinal, const bool openAfter,
+                                 const CacheMode mode) {
+  if (tocSummary_.count == 0) {
+    showMessage(tr(STR_JJWXC_NO_CATALOGUE), State::BookDetail);
+    return;
+  }
+  if (fromOrdinal > toOrdinal) std::swap(fromOrdinal, toOrdinal);
+  if (toOrdinal >= tocSummary_.count) toOrdinal = tocSummary_.count - 1;
+  if (fromOrdinal > toOrdinal) {
+    showMessage(tr(STR_JJWXC_RANGE_INVALID), State::DownloadRange);
+    return;
+  }
+  // Consumed here rather than on leaving the range page. enter() only drops it when
+  // the next state is not DownloadRange, so a confirmed refresh survived its own run:
+  // the page title stayed "刷新缓存" afterwards and every later preset became an
+  // unconfirmed full re-download, which also re-triggered a purchase attempt on
+  // every refused chapter.
+  refreshPending_ = false;
+  // No token check here on purpose: scanning the range for a VIP chapter would
+  // mean up to N SD reads inside an input handler. The job decides per chapter
+  // instead -- an unpurchased VIP chapter becomes a placeholder and the run
+  // continues, while a session the server rejects stops it with "sign in first"
+  // (cacheChapterRange's refusal branch and jjwxc::probeTokenAlive).
+
+  const State origin = state_ == State::ChapterList ? State::ChapterList : State::DownloadRange;
+  withNetwork([this, fromOrdinal, toOrdinal, openAfter, mode, origin] {
+    launchCacheJob(fromOrdinal, toOrdinal, openAfter, mode, origin);
+  },
+              origin);
+}
+
+void JjwxcActivity::launchCacheJob(const uint32_t fromOrdinal, const uint32_t toOrdinal, const bool openAfter,
+                                   const CacheMode mode, const State origin) {
+  dlTotal_ = toOrdinal - fromOrdinal + 1;
+  dlDone_ = 0;
+  dlBytes_ = 0;
+  dlSkipped_ = 0;
+  jobNewlyCached_ = 0;
+  dlPhase_ = 0;
+  lastProgressBucket_ = 0;
+  lastProgressPhase_ = 0;
+  dlTitle_ = novel_.title[0] ? novel_.title : (info_.novelName[0] ? info_.novelName : novelId_);
+  jobWhat_ = tr(STR_JJWXC_DOWNLOAD);
+  jobNextState_ = origin;
+  returnState_ = origin;
+  busyText_ = tr(STR_JJWXC_DOWNLOADING);
+  cacheMode_ = mode;
+  jobFrom_ = fromOrdinal;
+  jobTo_ = toOrdinal;
+  jobOpenAfter_ = openAfter;
+  jobOrigin_ = origin;
+  jobWasCache_ = true;
+  jobStoppedAtPurchase_ = false;
+  jobStoppedOrdinal_ = 0;
+  jobTargetSpine_ = -1;
+  // Only a single-chapter run aims the reader at one place. A range opens wherever
+  // the last session left off, which is what progress.bin is for.
+  jobTargetOrdinal_ = (openAfter && fromOrdinal == toOrdinal) ? static_cast<int>(fromOrdinal) : -1;
+  state_ = State::Downloading;
+  infoLineCount_ = -1;
+  fullRefreshPending_ = true;
+  requestUpdate();
+
+  launchJob([this, fromOrdinal, toOrdinal] { cacheChapterRange(fromOrdinal, toOrdinal); },
+            tr(STR_JJWXC_DOWNLOADING), openAfter);
+}
+
+// The parked run's question. Asked from pollJob() rather than from startCaching()
+// because answering it needs a walk of the range's toc records, and asked before
+// the first request because the request is what can spend money.
+void JjwxcActivity::promptAutoBuy(const uint32_t pendingCount) {
+  // Off the busy page and back on the list the run started from, so the dialog has
+  // a sensible background and Back from it lands somewhere useful. enter() dismisses
+  // any popup, so it has to come first. reapJob() already dropped busyScreen_.
+  enter(jobOrigin_);
+
+  char body[kInfoLineBytes];
+  snprintf(body, sizeof(body), tr(STR_JJWXC_AUTOBUY_BODY_FMT), static_cast<unsigned long>(pendingCount));
+  const char* options[] = {tr(STR_JJWXC_AUTOBUY_CONTINUE_ONCE), tr(STR_JJWXC_AUTOBUY_STOP_ONCE),
+                           tr(STR_JJWXC_AUTOBUY_CONTINUE_ALWAYS), tr(STR_JJWXC_AUTOBUY_STOP_ALWAYS)};
+  optionPopup_.showMessage(tr(STR_JJWXC_AUTOBUY_TITLE), body, options,
+                           static_cast<int>(sizeof(options) / sizeof(options[0])), 0, [this](const int index) {
+                             JjwxcStore::AutoBuy resolved;
+                             bool remember = false;
+                             switch (index) {
+                               case 0:
+                                 resolved = JjwxcStore::AutoBuy::Continue;
+                                 break;
+                               case 1:
+                                 resolved = JjwxcStore::AutoBuy::Stop;
+                                 break;
+                               case 2:
+                                 resolved = JjwxcStore::AutoBuy::Continue;
+                                 remember = true;
+                                 break;
+                               case 3:
+                                 resolved = JjwxcStore::AutoBuy::Stop;
+                                 remember = true;
+                                 break;
+                               default:
+                                 // Back dismisses without firing the callback, so this
+                                 // only guards against a future option count change.
+                                 return;
+                             }
+                             autoBuy_ = resolved;
+                             if (remember) {
+                               autoBuyStored_ = resolved;
+                               if (!JjwxcStore::saveAutoBuy(resolved)) LOG_ERR(kTag, "saveAutoBuy failed");
+                             }
+                             // The run was parked before its first request and wrote
+                             // nothing, so relaunching it is a clean start rather than
+                             // a resume.
+                             withNetwork(
+                                 [this] { launchCacheJob(jobFrom_, jobTo_, jobOpenAfter_, cacheMode_, jobOrigin_); },
+                                 jobOrigin_);
+                           });
+  requestUpdate();
+}
+
+// The remembered answer, editable from the range page. Three options rather than
+// promptAutoBuy()'s four: there is no run in flight, so "this time only" would mean
+// nothing here.
+void JjwxcActivity::promptAutoBuyPolicy() {
+  const char* options[] = {tr(STR_JJWXC_AUTOBUY_ASK), tr(STR_JJWXC_AUTOBUY_CONTINUE), tr(STR_JJWXC_AUTOBUY_STOP)};
+  int initial = static_cast<int>(autoBuyStored_);
+  if (initial < 0 || initial > static_cast<int>(JjwxcStore::AutoBuy::Stop)) initial = 0;
+  optionPopup_.showMessage(tr(STR_JJWXC_AUTOBUY_TITLE), tr(STR_JJWXC_AUTOBUY_POLICY_HINT), options,
+                           static_cast<int>(sizeof(options) / sizeof(options[0])), initial, [this](const int index) {
+                             JjwxcStore::AutoBuy resolved;
+                             switch (index) {
+                               case 1:
+                                 resolved = JjwxcStore::AutoBuy::Continue;
+                                 break;
+                               case 2:
+                                 resolved = JjwxcStore::AutoBuy::Stop;
+                                 break;
+                               case 0:
+                                 resolved = JjwxcStore::AutoBuy::Ask;
+                                 break;
+                               default:
+                                 return;
+                             }
+                             autoBuy_ = resolved;
+                             autoBuyStored_ = resolved;
+                             if (!JjwxcStore::saveAutoBuy(resolved)) {
+                               showMessage(tr(STR_JJWXC_ERR_STORAGE), State::DownloadRange);
+                               return;
+                             }
+                             // The policy is a row subtitle, so the rows have to be
+                             // rebuilt for the new answer to show.
+                             infoLineCount_ = -1;
+                             rebuildRows();
+                             requestUpdate();
+                           });
+  requestUpdate();
+}
+
+void JjwxcActivity::cacheSingleChapter(const uint32_t ordinal, const bool openAfter) {
+  startCaching(ordinal, ordinal, openAfter, CacheMode::Incremental);
+}
+
+// ---------------------------------------------------------------------------
+// Geometry
+// ---------------------------------------------------------------------------
+
+int JjwxcActivity::listTop() const {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, true);
+  return safe.y + metrics.headerHeight + metrics.verticalSpacing;
+}
+
+int JjwxcActivity::infoBlockHeight() const {
+  const int lines = infoLineCount();
+  if (lines <= 0) return 0;
+  return lines * renderer.getLineHeight(kSmallFont) + kInfoBlockGap;
+}
+
+int JjwxcActivity::infoLineCount() const {
+  if (infoLineCount_ < 0) {
+    // Walks infoLine() once per state change instead of once per row per frame.
+    // The probe buffer is deliberately tiny: infoLine() decides whether a line
+    // exists from the source field, not from how much of it fitted.
+    char probe[8];
+    int count = 0;
+    while (infoLine(count, probe, sizeof(probe))) ++count;
+    infoLineCount_ = count;
+  }
+  return infoLineCount_;
+}
+
+bool JjwxcActivity::infoLine(const int index, char* buf, const size_t bufSize) const {
+  if (buf != nullptr && bufSize > 0) buf[0] = '\0';
+  if (index < 0) return false;
+
+  char line[kInfoLineBytes];
+  // Only ever holds a formatted integer; the text fields are passed straight to
+  // compose() from NovelInfo's own fixed buffers.
+  char value[24];
+  line[0] = '\0';
+  int n = 0;
+
+  // "label  value", or an empty line when the field is absent, so a
+  // novelbasicinfo response that omits a field never shows a dangling label.
+  // Two spaces rather than punctuation: the separator has to read the same in
+  // every language and cannot itself be a translated string.
+  const auto compose = [&line](const StrId label, const char* text) {
+    if (text == nullptr || text[0] == '\0') {
+      line[0] = '\0';
+      return;
+    }
+    snprintf(line, sizeof(line), "%s  %s", I18N.get(label), text);
+  };
+  // One walk answers both "how many lines are there" (infoLineCount, and so the
+  // block height, and so rowTop()/visibleRows()) and "what is line i"
+  // (renderInfoBlock). Drawing and layout therefore cannot drift apart, which is
+  // what AGENTS.md rule #14 requires of anything the rows below are measured
+  // against.
+  const auto emit = [&n, &line, index, buf, bufSize]() {
+    if (line[0] == '\0') return false;
+    if (n++ != index) return false;
+    if (buf != nullptr && bufSize > 0) snprintf(buf, bufSize, "%s", line);
+    return true;
+  };
+
+  switch (state_) {
+    case State::BookDetail:
+      compose(StrId::STR_JJWXC_DETAIL_AUTHOR, info_.authorName[0] ? info_.authorName : novel_.author);
+      if (emit()) return true;
+      compose(StrId::STR_JJWXC_DETAIL_CLASS, info_.novelClass);
+      if (emit()) return true;
+
+      value[0] = '\0';
+      if (info_.chapterCount != 0) {
+        snprintf(value, sizeof(value), "%lu", static_cast<unsigned long>(info_.chapterCount));
+      }
+      compose(StrId::STR_JJWXC_DETAIL_CHAPTERS, value);
+      if (emit()) return true;
+
+      snprintf(value, sizeof(value), "%lu/%lu", static_cast<unsigned long>(novel_.cachedChapterCount),
+               static_cast<unsigned long>(novel_.remoteChapterCount));
+      compose(StrId::STR_JJWXC_DETAIL_CACHED, value);
+      if (emit()) return true;
+
+      if (novel_.packagedChapterCount > novel_.cachedChapterCount) {
+        snprintf(value, sizeof(value), "%lu",
+                 static_cast<unsigned long>(novel_.packagedChapterCount - novel_.cachedChapterCount));
+        compose(StrId::STR_JJWXC_DETAIL_BLOCKED, value);
+        if (emit()) return true;
+      }
+
+      compose(StrId::STR_JJWXC_DETAIL_SIZE, info_.sizeText);
+      if (emit()) return true;
+
+      if (info_.vipChapterId != 0) {
+        snprintf(value, sizeof(value), "%lu", static_cast<unsigned long>(info_.vipChapterId));
+        compose(StrId::STR_JJWXC_DETAIL_VIP_FROM, value);
+      } else if (info_.chapterCount != 0) {
+        snprintf(line, sizeof(line), "%s", tr(STR_JJWXC_DETAIL_ALL_FREE));
+      }
+      if (emit()) return true;
+
+      compose(StrId::STR_JJWXC_DETAIL_LATEST, info_.lastChapterName);
+      if (emit()) return true;
+      compose(StrId::STR_JJWXC_DETAIL_UPDATED, info_.renewDate);
+      if (emit()) return true;
+      compose(StrId::STR_JJWXC_DETAIL_TAGS, info_.novelTags);
+      if (emit()) return true;
+      compose(StrId::STR_JJWXC_DETAIL_INTRO, info_.introShort);
+      if (emit()) return true;
+      return false;
+
+    case State::DownloadRange:
+      snprintf(value, sizeof(value), "%lu", static_cast<unsigned long>(tocSummary_.count));
+      compose(StrId::STR_JJWXC_DETAIL_CHAPTERS, value);
+      if (emit()) return true;
+      // readable/total, never packaged/total: a "[本章未购买]" stub is in the book
+      // but cannot be read, and reporting it as cached is what made a book of 114
+      // real chapters and 72 stubs claim to be complete.
+      snprintf(value, sizeof(value), "%lu/%lu", static_cast<unsigned long>(tocSummary_.readable),
+               static_cast<unsigned long>(tocSummary_.count));
+      compose(StrId::STR_JJWXC_DETAIL_CACHED, value);
+      if (emit()) return true;
+      if (tocSummary_.unpurchased + tocSummary_.locked > 0) {
+        snprintf(value, sizeof(value), "%lu", static_cast<unsigned long>(tocSummary_.unpurchased + tocSummary_.locked));
+        compose(StrId::STR_JJWXC_DETAIL_BLOCKED, value);
+        if (emit()) return true;
+      }
+      return false;
+
+    case State::ChapterList: {
+      snprintf(value, sizeof(value), "%lu/%lu", static_cast<unsigned long>(tocSummary_.readable),
+               static_cast<unsigned long>(tocSummary_.count));
+      compose(StrId::STR_JJWXC_DETAIL_CACHED, value);
+      if (emit()) return true;
+      if (tocSummary_.unpurchased + tocSummary_.locked > 0) {
+        snprintf(value, sizeof(value), "%lu", static_cast<unsigned long>(tocSummary_.unpurchased + tocSummary_.locked));
+        compose(StrId::STR_JJWXC_DETAIL_BLOCKED, value);
+        if (emit()) return true;
+      }
+      if (chapters_.empty()) return false;
+      const int last = static_cast<int>(chapters_.size()) - 1;
+      const bool hasRange = rangeFrom_ >= 0 && rangeTo_ >= 0;
+      const int from = std::clamp(hasRange ? rangeFrom_ : 0, 0, last);
+      const int to = std::clamp(hasRange ? rangeTo_ : 0, 0, last);
+      // The endpoints live in this block now; the one-line header subtitle is
+      // used for the action hint instead. Ordinals (+1), not chapterIds: every
+      // other place a range is entered or shown -- the custom-range row, both
+      // keyboard prompts and startCaching() itself -- speaks ordinals, and the two
+      // diverge as soon as the server skips or renumbers a chapter.
+      snprintf(line, sizeof(line), "%s  %d    %s  %d", tr(STR_JJWXC_FROM), from + 1, tr(STR_JJWXC_TO), to + 1);
+      if (emit()) return true;
+      return false;
+    }
+
+    default:
+      return false;
+  }
+}
+
+int JjwxcActivity::rowTop() const { return listTop() + infoBlockHeight(); }
+
+int JjwxcActivity::rowHeight() const {
+  return renderer.getLineHeight(kListFont) + renderer.getLineHeight(kSmallFont) + 10;
+}
+
+int JjwxcActivity::visibleRows() const {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, true);
+  const int bottom = safe.y + safe.height - metrics.verticalSpacing;
+  const int h = rowHeight();
+  return h > 0 ? std::max(1, (bottom - rowTop()) / h) : 1;
+}
+
+void JjwxcActivity::ensureVisible() {
+  const int vis = visibleRows();
+  if (selected_ < scroll_) scroll_ = selected_;
+  else if (selected_ >= scroll_ + vis) scroll_ = selected_ - vis + 1;
+  if (scroll_ < 0) scroll_ = 0;
+}
+
+// ---------------------------------------------------------------------------
+// Rendering
+// ---------------------------------------------------------------------------
+
+void JjwxcActivity::renderHeader(const char* title, const char* subtitle) const {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, true);
+  const Rect header{safe.x, safe.y, safe.width, metrics.headerHeight};
+  GUI.drawHeader(renderer, header, title);
+  if (subtitle && subtitle[0]) {
+    renderer.drawText(kSmallFont, safe.x + metrics.contentSidePadding,
+                      header.y + header.height - renderer.getLineHeight(kSmallFont), subtitle, true);
+  }
+}
+
+void JjwxcActivity::renderRows() const {
+  if (rows_.empty()) {
+    renderer.drawCenteredText(kBodyFont, rowTop() + rowHeight(), tr(STR_JJWXC_EMPTY));
+    return;
+  }
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, true);
+  const int x = safe.x + metrics.contentSidePadding;
+  const int h = rowHeight();
+  const int vis = visibleRows();
+  const int last = std::min(scroll_ + vis, static_cast<int>(rows_.size()));
+
+  for (int i = scroll_; i < last; ++i) {
+    const int y = rowTop() + (i - scroll_) * h;
+    const Rect rowRect{safe.x, y, safe.width, h};
+    const bool selected = (i == selected_);
+    bool foregroundBlack = true;
+    if (selected) foregroundBlack = GUI.drawSelectionBackground(renderer, rowRect);
+
+    const int textY = y + 5;
+    renderer.drawText(kListFont, x, textY, rows_[i].title.c_str(), foregroundBlack,
+                      selected ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
+    if (!rows_[i].subtitle.empty()) {
+      renderer.drawText(kSmallFont, x, textY + renderer.getLineHeight(kListFont) + 2, rows_[i].subtitle.c_str(),
+                        foregroundBlack);
+    }
+  }
+
+  // Scroll hints, since a list can be far longer than one screen.
+  if (scroll_ > 0) renderer.drawText(kSmallFont, x, rowTop() - renderer.getLineHeight(kSmallFont), "▲", true);
+  if (last < static_cast<int>(rows_.size())) {
+    char hint[48];
+    snprintf(hint, sizeof(hint), "▼ %d/%zu", selected_ + 1, rows_.size());
+    renderer.drawText(kSmallFont, x, rowTop() + (last - scroll_) * h + 2, hint, true);
+  }
+}
+
+void JjwxcActivity::renderDisclaimer() const {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, true);
+  const int x = safe.x + metrics.contentSidePadding;
+  int y = safe.y + metrics.verticalSpacing;
+  renderer.drawText(kBodyFont, x, y, tr(STR_JJWXC_DISCLAIMER_TITLE), true, EpdFontFamily::BOLD);
+  y += renderer.getLineHeight(kBodyFont) + 8;
+
+  // Fixed lines rather than a wrapped paragraph: the wording is short and this
+  // avoids pulling in the reader's layout engine for one screen.
+  const char* lines[] = {tr(STR_JJWXC_DISCLAIMER_1), tr(STR_JJWXC_DISCLAIMER_2), tr(STR_JJWXC_DISCLAIMER_3),
+                         tr(STR_JJWXC_DISCLAIMER_4)};
+  for (const char* line : lines) {
+    if (!line || !line[0]) continue;
+    renderer.drawText(kListFont, x, y, line, true);
+    y += renderer.getLineHeight(kListFont) + 6;
+  }
+  y += 12;
+  const Rect acceptRect{safe.x, y, safe.width, rowHeight()};
+  // Cached so the input handler hit-tests the same geometry it drew.
+  disclaimerAcceptY_ = y;
+  const bool fg = GUI.drawSelectionBackground(renderer, acceptRect);
+  renderer.drawText(kBodyFont, x, y + 6, tr(STR_JJWXC_ACCEPT), fg, EpdFontFamily::BOLD);
+}
+
+void JjwxcActivity::renderInfoBlock() const {
+  const int count = infoLineCount();
+  if (count <= 0) return;
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, true);
+  const int x = safe.x + metrics.contentSidePadding;
+  const int maxWidth = safe.width - 2 * metrics.contentSidePadding;
+  const int lineH = renderer.getLineHeight(kSmallFont);
+  int y = listTop();
+  char buf[kInfoLineBytes];
+  for (int i = 0; i < count; ++i) {
+    if (!infoLine(i, buf, sizeof(buf))) break;
+    // Clipped rather than wrapped: the block's height is what rowTop() reports to
+    // both the drawing loop and the row hit-test, so it must stay exactly
+    // infoLineCount() lines tall.
+    truncateToWidth(renderer, kSmallFont, buf, maxWidth);
+    renderer.drawText(kSmallFont, x, y, buf, true);
+    y += lineH;
+  }
+}
+
+void JjwxcActivity::renderMessage() const {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, true);
+  const int x = safe.x + metrics.contentSidePadding;
+  const int maxWidth = safe.width - 2 * metrics.contentSidePadding;
+  int y = safe.y + safe.height / 4;
+
+  // The failed operation is a bold heading, so fail() never has to splice two
+  // translated strings into one sentence.
+  if (!messageHeading_.empty()) {
+    char heading[kInfoLineBytes];
+    snprintf(heading, sizeof(heading), "%s", messageHeading_.c_str());
+    truncateToWidth(renderer, kBodyFont, heading, maxWidth);
+    renderer.drawText(kBodyFont, x, y, heading, true, EpdFontFamily::BOLD);
+    y += renderer.getLineHeight(kBodyFont) + 10;
+  }
+
+  const int lineH = renderer.getLineHeight(kBodyFont);
+  const int bottom = safe.y + safe.height - 3 * lineH;
+  const int maxLines = std::max(1, (bottom - y) / (lineH + 4));
+  size_t pos = 0;
+  for (int i = 0; i < maxLines && pos < message_.size(); ++i) {
+    // Greedy fill from a stack buffer. getTextWidth() needs a NUL-terminated
+    // string, and the previous implementation built a std::string for every
+    // candidate byte, i.e. hundreds of tiny render-path allocations per frame;
+    // truncateToWidth() cuts on a code-point boundary in place instead.
+    char lineBuf[kInfoLineBytes];
+    const size_t take = std::min(message_.size() - pos, sizeof(lineBuf) - 1);
+    memcpy(lineBuf, message_.data() + pos, take);
+    lineBuf[take] = '\0';
+    truncateToWidth(renderer, kBodyFont, lineBuf, maxWidth);
+    size_t used = strlen(lineBuf);
+    if (used == 0) {
+      // Nothing at all fits: advance one whole code point so the loop terminates.
+      used = 1;
+      while (pos + used < message_.size() && (static_cast<unsigned char>(message_[pos + used]) & 0xC0) == 0x80) ++used;
+    } else {
+      renderer.drawText(kBodyFont, x, y, lineBuf, true);
+    }
+    y += lineH + 4;
+    pos += used;
+  }
+  y += 10;
+  renderer.drawCenteredText(kSmallFont, y, tr(STR_JJWXC_PRESS_OK));
+}
+
+// Generic "a job owns the screen" page. State::Downloading keeps its own page
+// with a bar; every other network or SD job shares this one, so a request that
+// takes seconds can never look like a hang.
+void JjwxcActivity::renderBusy() const {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, true);
+  const int maxWidth = safe.width - 2 * metrics.contentSidePadding;
+  int y = safe.y + safe.height / 3;
+
+  char line[kInfoLineBytes];
+  snprintf(line, sizeof(line), "%s", busyText_.empty() ? tr(STR_JJWXC_LOADING) : busyText_.c_str());
+  truncateToWidth(renderer, kBodyFont, line, maxWidth);
+  renderer.drawCenteredText(kBodyFont, y, line, true, EpdFontFamily::BOLD);
+  y += renderer.getLineHeight(kBodyFont) + 12;
+
+  renderer.drawCenteredText(kSmallFont, y, tr(STR_JJWXC_BUSY_HINT), true);
+  y += renderer.getLineHeight(kSmallFont) + 24;
+  renderer.drawCenteredText(kSmallFont, y, tr(STR_JJWXC_CANCEL_HINT), true);
+}
+
+void JjwxcActivity::renderProgress() const {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, true);
+  const int x = safe.x + metrics.contentSidePadding;
+  int y = safe.y + safe.height / 3;
+
+  // The packaging half of the job has its own label: it is SD-bound, usually
+  // short, and showing "Downloading" while nothing is on the network would be a
+  // lie about what the device is doing.
+  const bool packaging = dlPhase_.load() == static_cast<uint8_t>(JobPhase::Packaging);
+  const char* headline = packaging ? tr(STR_JJWXC_PACKAGING) : busyText_.c_str();
+  renderer.drawCenteredText(kBodyFont, y, headline, true, EpdFontFamily::BOLD);
+  y += renderer.getLineHeight(kBodyFont) + 14;
+
+  char line[160];
+  const size_t done = dlDone_.load();
+  const size_t total = dlTotal_.load();
+  if (total > 0) {
+    if (packaging) {
+      snprintf(line, sizeof(line), "%zu / %zu", done, total);
+    } else {
+      // The skipped count is part of the line rather than a footnote: without it a
+      // run that is sailing through purchase stubs reads as a successful download,
+      // and the bar reaches 100% either way.
+      const size_t skipped = dlSkipped_.load();
+      if (skipped > 0) {
+        snprintf(line, sizeof(line), "%zu / %zu · %zu KB · %s %zu", done, total, dlBytes_.load() / 1024,
+                 tr(STR_JJWXC_SUM_SKIPPED), skipped);
+      } else {
+        snprintf(line, sizeof(line), "%zu / %zu · %zu KB", done, total, dlBytes_.load() / 1024);
+      }
+    }
+    renderer.drawCenteredText(kListFont, y, line, true);
+    y += renderer.getLineHeight(kListFont) + 12;
+    const int barW = safe.width - 2 * metrics.contentSidePadding;
+    const int filled = static_cast<int>(barW * std::min(done, total) / total);
+    renderer.drawRect(x, y, barW, 10, true);
+    if (filled > 0) renderer.fillRect(x + 1, y + 1, std::max(0, filled - 2), 8, true);
+    y += 26;
+  } else {
+    renderer.drawCenteredText(kListFont, y, tr(STR_JJWXC_BUSY_HINT), true);
+    y += renderer.getLineHeight(kListFont) + 12;
+  }
+  if (!dlTitle_.empty()) renderer.drawCenteredText(kSmallFont, y, dlTitle_.c_str(), true);
+  y += renderer.getLineHeight(kSmallFont) + 16;
+  renderer.drawCenteredText(kSmallFont, y, tr(STR_JJWXC_CANCEL_HINT));
+}
+
+void JjwxcActivity::render(RenderLock&&) {
+  // The option dialog paints over the retained framebuffer, so it has to be
+  // offered before anything clears the screen (WeReadActivity::render() uses the
+  // same order).
+  if (optionPopup_.processRender(renderer, mappedInput)) return;
+
+  renderer.setOrientation(GfxRenderer::Orientation::Portrait);
+  renderer.clearScreen();
+
+  switch (state_) {
+    case State::Disclaimer:
+      renderDisclaimer();
+      break;
+    case State::Downloading:
+      renderProgress();
+      break;
+    case State::Message:
+      renderMessage();
+      break;
+    default: {
+      if (busyScreen_) {
+        renderBusy();
+        break;
+      }
+      const char* title = tr(STR_JJWXC_TITLE);
+      switch (state_) {
+        case State::Shelf: title = tr(STR_JJWXC_SHELF); break;
+        case State::SearchResults: title = tr(STR_JJWXC_SEARCH); break;
+        case State::Library: title = tr(STR_JJWXC_LIBRARY); break;
+        case State::Account: title = tr(STR_JJWXC_ACCOUNT); break;
+        case State::BookDetail:
+          // The live response wins over the persisted record so a rename shows up
+          // at once; the persisted one keeps the header correct offline.
+          if (info_.novelName[0]) title = info_.novelName;
+          else if (novel_.title[0]) title = novel_.title;
+          break;
+        case State::DownloadRange:
+          title = refreshPending_ ? tr(STR_JJWXC_REFRESH_CACHE) : tr(STR_JJWXC_PICK_RANGE);
+          break;
+        case State::ChapterList: title = tr(STR_JJWXC_CHAPTERS); break;
+        default: break;
+      }
+      char subtitle[96] = {};
+      if (state_ == State::ChapterList && !chapters_.empty()) {
+        // The range endpoints moved into the info block, so the one header line
+        // is free to say how a chapter is activated -- which differs by hardware,
+        // because ReadPico has no physical Confirm key at all.
+        snprintf(subtitle, sizeof(subtitle), "%s",
+                 mappedInput.hasTouch() ? tr(STR_JJWXC_TAP_CHAPTER_HINT) : tr(STR_JJWXC_KEY_CHAPTER_HINT));
+      } else if (state_ == State::SearchResults && searchTotal_ > 0) {
+        snprintf(subtitle, sizeof(subtitle), "%s  %lu", tr(STR_JJWXC_SEARCH), static_cast<unsigned long>(searchTotal_));
+      }
+      renderHeader(title, subtitle[0] ? subtitle : nullptr);
+      renderInfoBlock();
+      renderRows();
+      break;
+    }
+  }
+
+  // Every Activity flushes its own framebuffer; ActivityManager does not. Without
+  // this the panel keeps showing whatever came before, so the app looks like a
+  // blank, unresponsive white screen.
+  const bool full = fullRefreshPending_;
+  fullRefreshPending_ = false;
+  renderer.displayBuffer(full ? HalDisplay::FULL_REFRESH : HalDisplay::FAST_REFRESH);
+}
+
+// ---------------------------------------------------------------------------
+// Input
+// ---------------------------------------------------------------------------
+
+void JjwxcActivity::loop() {
+  pollJob();
+
+  if (entryFrame_) {
+    entryFrame_ = false;
+    return;  // Drop the frame whose snapshot still carries the triggering gesture.
+  }
+  if (waitForBackRelease_ || waitForConfirmRelease_) {
+    waitForBackRelease_ = waitForBackRelease_ && mappedInput.isPressed(MappedInputManager::Button::Back);
+    waitForConfirmRelease_ = waitForConfirmRelease_ && mappedInput.isPressed(MappedInputManager::Button::Confirm);
+    return;  // Consume the release frame too.
+  }
+
+  // The first real input ends the post-job auto-sleep grace window. main.cpp
+  // restarts its own inactivity clock on exactly these events (main.cpp:1149).
+  if (sleepHoldoffUntil_ != 0 &&
+      (mappedInput.wasAnyPressed() || mappedInput.wasAnyReleased() || mappedInput.wasScreenTouchReleased())) {
+    sleepHoldoffUntil_ = 0;
+  }
+
+  if (optionPopup_.handleInput(mappedInput, [this] { requestUpdate(); })) {
+    optionPopupClosing_ = !optionPopup_.isActive();
+    return;
+  }
+  if (optionPopupClosing_) {
+    // Rule #13: the gesture that dismissed the dialog belongs to the dialog, so
+    // gate the inherited hold and consume the triggering release.
+    if (mappedInput.isPressed(MappedInputManager::Button::Back) ||
+        mappedInput.isPressed(MappedInputManager::Button::Confirm)) {
+      return;
+    }
+    optionPopupClosing_ = false;
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back) ||
+        mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+      return;
+    }
+  }
+
+  // While a job owns the screen the only accepted input is cancel. Without this
+  // gate a tap would still hit-test the stale rows underneath the busy page.
+  if (busyScreen_ || state_ == State::Downloading) {
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+      jobCancel_.store(true);
+      // A streaming fetch stops at its next chunk, but a single-request job
+      // (novelbasicinfo, login, sendDeviceCode) has no sink to poll and only ends
+      // at the transport's own timeout. Acknowledge the cancel on the page rather
+      // than leaving it looking frozen for up to 45 s.
+      busyText_ = tr(STR_JJWXC_CANCELLED);
+      requestUpdate();
+      return;
+    }
+    if (state_ == State::Downloading) {
+      // Redraw only when the bar crosses into the next 5% bucket, not once per
+      // second: WeReadActivity.cpp:885 buckets the same way, and a 300-chapter
+      // download would otherwise ask the panel for a refresh per chapter. The
+      // phase change is a bucket of its own, so switching to packaging repaints
+      // immediately.
+      const uint8_t bucket = progressBucket(dlDone_.load(), dlTotal_.load(), kProgressBuckets);
+      const uint8_t phase = dlPhase_.load();
+      if (bucket != lastProgressBucket_ || phase != lastProgressPhase_) {
+        lastProgressBucket_ = bucket;
+        lastProgressPhase_ = phase;
+        requestUpdate();
+      }
+    }
+    return;
+  }
+
+  if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+    switch (state_) {
+      case State::Disclaimer:
+        activityManager.goToApps();
+        return;
+      case State::Menu:
+        activityManager.goToApps();
+        return;
+      case State::Message:
+        enter(returnState_);
+        return;
+      case State::Account:
+      case State::Library:
+        enter(State::Menu);
+        return;
+      case State::Shelf:
+      case State::SearchResults:
+        enter(State::Menu);
+        return;
+      case State::BookDetail:
+        enter(bookDetailOrigin_);
+        return;
+      case State::DownloadRange:
+      case State::ChapterList:
+        enter(State::BookDetail);
+        return;
+      default:
+        enter(State::Menu);
+        return;
+    }
+  }
+
+  if (state_ == State::Disclaimer) {
+    const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, true);
+    const bool tappedAccept =
+        disclaimerAcceptY_ >= 0 && mappedInput.wasTapInRect(safe.x, disclaimerAcceptY_, safe.width, rowHeight());
+    if (mappedInput.wasReleased(MappedInputManager::Button::Confirm) || tappedAccept) {
+      if (!JjwxcStore::acceptDisclaimer()) {
+        // The marker did not reach the card, so the next entry would ask again.
+        // Say so instead of silently pretending it was recorded.
+        LOG_ERR(kTag, "acceptDisclaimer failed to persist");
+        showMessage(tr(STR_JJWXC_ERR_STORAGE), State::Disclaimer);
+        return;
+      }
+      enter(State::Menu);
+    }
+    return;
+  }
+
+  if (state_ == State::Message) {
+    int x, y;
+    if (mappedInput.wasReleased(MappedInputManager::Button::Confirm) || mappedInput.wasScreenTapped(x, y)) {
+      enter(returnState_);
+    }
+    return;
+  }
+
+  // Swipes page the list, matching every other long list in the repo
+  // (WifiSelectionActivity.cpp:898, UiListActivity.cpp:87). Checked before the
+  // row hit-test because a swipe ends in a release that wasScreenTapped never
+  // reports, so the two cannot both claim one contact.
+  const auto swipe = mappedInput.wasSwipe();
+  if (swipe == MappedInputManager::SwipeDir::Up || swipe == MappedInputManager::SwipeDir::Down) {
+    moveSelectionByPage(swipe == MappedInputManager::SwipeDir::Up ? 1 : -1);
+    return;
+  }
+
+  int row = -1;
+  const auto touch = mappedInput.rowTouch(row, rowTop(), rowHeight(), static_cast<int>(rows_.size()));
+  if (touch == MappedInputManager::RowTouch::Down && row >= 0 && row != selected_) {
+    RenderLock lock(*this);
+    selected_ = row;
+    ensureVisible();
+    lock.unlock();
+    requestUpdate();
+    return;
+  }
+  if (touch == MappedInputManager::RowTouch::Tap && row >= 0) {
+    RenderLock lock(*this);
+    selected_ = row;
+    lock.unlock();
+    onListConfirm();
+    return;
+  }
+
+  if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+    onListConfirm();
+    return;
+  }
+
+  navigateListButtons();
+}
+
+// One shared navigation path for every list state.
+//
+// ReadPico's three strip keys publish BTN_UP / BTN_BACK / BTN_DOWN
+// (freeink-sdk/libs/hardware/BoardReadPico/src/BoardReadPico.cpp:447-449), and
+// MappedInputManager maps Button::PageBack / Button::PageForward onto those very
+// same BTN_UP / BTN_DOWN pins (MappedInputManager.cpp:112-140). A
+// wasReleased(PageForward) test placed after wasReleased(Down) can therefore
+// never fire: the single-step branch consumes the edge first. That is why the old
+// `moveSelection(+-visibleRows())` code was dead on every board.
+//
+// The repo's own answer is ButtonNavigator -- short press moves one row, holding
+// the same key repeats by a full page (docs/engineering/ui-and-input.md, "Input
+// Frames and Event Semantics"; UiListActivity::navigateButtons and
+// WifiSelectionActivity::loop do exactly this).
+void JjwxcActivity::navigateListButtons() {
+  buttonNavigator_.onPreviousPress([this] { moveSelection(-1); });
+  buttonNavigator_.onNextPress([this] { moveSelection(1); });
+  buttonNavigator_.onPreviousContinuous([this] { moveSelectionByPage(-1); });
+  buttonNavigator_.onNextContinuous([this] { moveSelectionByPage(1); });
+}
+
+void JjwxcActivity::moveSelectionByPage(const int pages) {
+  const int count = static_cast<int>(rows_.size());
+  if (count == 0) return;
+  const int perPage = visibleRows();
+  const int next = pages > 0 ? ButtonNavigator::nextPageIndex(selected_, count, perPage)
+                             : ButtonNavigator::previousPageIndex(selected_, count, perPage);
+  if (next == selected_) return;
+  selected_ = next;
+  ensureVisible();
+  requestUpdate();
+}
+
+void JjwxcActivity::onListConfirm() {
+  switch (state_) {
+    case State::Menu: onMenuConfirm(); return;
+    case State::Account: onAccountConfirm(); return;
+    case State::Shelf:
+    case State::SearchResults:
+      if (selected_ >= 0 && static_cast<size_t>(selected_) < rowIds_.size()) openBook(rowIds_[selected_]);
+      return;
+    case State::Library:
+      if (selected_ >= 0 && static_cast<size_t>(selected_) < rowIds_.size()) openLocalBook(rowIds_[selected_]);
+      return;
+    case State::BookDetail: showBookActions(); return;
+    case State::DownloadRange: {
+      if (selected_ < 0 || static_cast<size_t>(selected_) >= rowIds_.size()) return;
+      const std::string& id = rowIds_[static_cast<size_t>(selected_)];
+      const CacheMode mode = refreshPending_ ? CacheMode::Refresh : CacheMode::Incremental;
+      if (id == "whole") {
+        startCaching(0, tocSummary_.count > 0 ? tocSummary_.count - 1 : 0, /*openAfter=*/false, mode);
+      } else if (id == "firstn") {
+        promptFirstN();
+      } else if (id == "uncached") {
+        if (!tocSummary_.hasPending) {
+          showMessage(tr(STR_JJWXC_ALL_CACHED), State::DownloadRange);
+          return;
+        }
+        startCaching(tocSummary_.firstPending, tocSummary_.lastPending, /*openAfter=*/false, mode);
+      } else if (id == "retry") {
+        // Explicitly asked for, so the range is the refused chapters only and the
+        // mode is what makes the run touch nothing else. This is the one path that
+        // re-requests a recorded refusal, and therefore the one that can spend money
+        // again -- which is why it is its own row rather than part of "uncached".
+        startCaching(tocSummary_.firstPending, tocSummary_.lastPending, /*openAfter=*/false, CacheMode::RetryBlocked);
+      } else if (id == "autobuy") {
+        promptAutoBuyPolicy();
+      } else if (id == "custom") {
+        promptRangeStart();
+      }
+      return;
+    }
+    case State::ChapterList: showChapterActions(); return;
+    default: return;
+  }
+}
+
+void JjwxcActivity::onMenuConfirm() {
+  if (selected_ < 0 || static_cast<size_t>(selected_) >= rowIds_.size()) return;
+  const std::string& id = rowIds_[selected_];
+  if (id == "shelf") loadShelf();
+  else if (id == "search") promptSearchKeyword();
+  else if (id == "library") enter(State::Library);
+  else if (id == "account") enter(State::Account);
+}
+
+void JjwxcActivity::onAccountConfirm() {
+  if (selected_ < 0 || static_cast<size_t>(selected_) >= rowIds_.size()) return;
+  const std::string& id = rowIds_[selected_];
+  if (id == "last") loginWithSavedAccount();
+  else if (id == "login") {
+    // Prefilled from the saved shortcut: an on-screen keyboard on e-ink is slow and
+    // the common case is the same account with a fresh password, not a different
+    // person. Clearing the field is one key press.
+    if (accountName_.empty() && savedAccount_.valid()) accountName_ = savedAccount_.loginName;
+    promptAccountName();
+  }
+  else if (id == "logout") promptLogout();
+  else if (id == "clearaccount") promptClearAccount();
+}
+
+void JjwxcActivity::loadLibrary() {
+  books_.clear();
+  JjwxcStore::listNovels(&JjwxcActivity::onNovelEntry, this, kMaxLocalBooks);
+}
+
+// Hands a finished file to the built-in reader. While Wi-Fi is up this mirrors
+// WeReadActivity::openBook() (WeReadActivity.cpp:1357-1380) exactly: persist the
+// target and silent-restart into the reader. The restart is not cosmetic -- it is
+// what reclaims the radio's heap for the reader and what restarts main.cpp's
+// inactivity clock, so a download that outlasted the sleep timeout does not put
+// the device straight back to sleep on the reader's first frame.
+void JjwxcActivity::handOffToReader(const std::string& path) {
+  // Reading is offline: drop the TLS session first so the reader gets the heap back.
+  transport_.resetSession();
+#ifdef CROSSPOINT_EMULATED
+  activityManager.goToReader(path);
+#else
+  if (WiFi.getMode() == WIFI_MODE_NULL) {
+    activityManager.goToReader(path);
+    return;
+  }
+
+  APP_STATE.openEpubPath = path;
+  APP_STATE.readerActivityLoadCount = 0;
+  if (!APP_STATE.saveToFile()) {
+    LOG_ERR(kTag, "failed to persist reader target; opening without restart");
+    activityManager.goToReader(path);
+    return;
+  }
+
+  WiFi.disconnect(false);
+  delay(30);
+  silentRestartToReader();
+#endif
+}
+
+void JjwxcActivity::openLocalBook(const std::string& novelId) {
+  JjwxcStore::NovelRecord rec;
+  if (!JjwxcStore::loadNovel(novelId.c_str(), rec)) {
+    showMessage(tr(STR_JJWXC_NOT_DOWNLOADED), State::Library);
+    return;
+  }
+  const std::string path = JjwxcStore::finalBookPath(rec);
+  if (!Storage.exists(path.c_str())) {
+    LOG_ERR(kTag, "novel.bin present but the EPUB is not: %s", path.c_str());
+    showMessage(tr(STR_JJWXC_NOT_DOWNLOADED), State::Library);
+    return;
+  }
+  // Reading is offline and the reader wants the heap: no network step, no job.
+  handOffToReader(path);
+}
+
+// Second confirmation, then the two failure modes WeRead separates in
+// performLogout() (WeReadActivity.cpp:1507): a token that could not be deleted is
+// retryable and must not be reported as "signed out".
+void JjwxcActivity::promptLogout() {
+  // ActivityManager owns the child across frames, so this has to be a fallible
+  // heap allocation rather than a stack object (AGENTS.md rule #2).
+  auto confirmation = makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, tr(STR_JJWXC_LOGOUT_CONFIRM),
+                                                              tr(STR_JJWXC_LOGOUT_KEEP_DOWNLOADS));
+  if (!confirmation) {
+    LOG_ERR(kTag, "OOM: logout confirmation (%u bytes)", (unsigned)sizeof(ConfirmationActivity));
+    return;
+  }
+  startActivityForResult(std::move(confirmation), [this](const ActivityResult& result) {
+    // The child can close on a key edge; arm the release barrier so that same
+    // edge cannot also drive this activity (rule #13).
+    waitForBackRelease_ = mappedInput.isPressed(MappedInputManager::Button::Back);
+    waitForConfirmRelease_ = mappedInput.isPressed(MappedInputManager::Button::Confirm);
+    if (result.isCancelled) {
+      requestUpdate();
+      return;
+    }
+    performLogout();
+  });
+}
+
+void JjwxcActivity::performLogout() {
+  if (!JjwxcStore::clearCredentials()) {
+    // The token is still on the card, so the session is NOT over. Keep cred_ and
+    // send the user back to the account page, where signing out again retries.
+    LOG_ERR(kTag, "clearCredentials failed");
+    showMessage(tr(STR_JJWXC_LOGOUT_FAILED), State::Account);
+    return;
+  }
+  cred_ = jjwxc::Credentials{};
+  // Dropping the whole struct would drop the fingerprint with it, and signing in
+  // again without leaving the app never re-runs onEnter() -- so startLogin() would
+  // mint a fresh identity and overwrite the device file. Reload it here for the same
+  // reason it lives in its own file: reusing one fingerprint is what stops JJWXC
+  // demanding a verification code on every login.
+  JjwxcStore::DeviceIdentity device;
+  if (JjwxcStore::loadDevice(device)) {
+    snprintf(cred_.identifiers, sizeof(cred_.identifiers), "%s", device.identifiers);
+    snprintf(cred_.readerId, sizeof(cred_.readerId), "%s", device.readerId);
+  }
+  // The previous account's lists must not survive the sign-out. The chapter cache,
+  // the generated EPUBs and the disclaimer acceptance record are deliberately kept,
+  // and so is savedAccount_ -- it is the login shortcut, and "清除已保存的账号" is
+  // its own explicit action, so a logout never takes a stored password with it by
+  // accident.
+  shelf_.clear();
+  search_.clear();
+  searchTotal_ = 0;
+  showMessage(tr(STR_JJWXC_LOGGED_OUT), State::Menu);
+}
+
+// The only path that removes a stored password. Confirmed separately because it
+// is not reversible and because the file is obfuscated rather than encrypted: the
+// point of the action is to make it gone, not unreadable.
+void JjwxcActivity::promptClearAccount() {
+  if (!savedAccount_.valid()) {
+    enter(State::Account);
+    return;
+  }
+  auto confirmation = makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, tr(STR_JJWXC_CLEAR_ACCOUNT_CONFIRM),
+                                                              savedAccount_.loginName.c_str());
+  if (!confirmation) {
+    LOG_ERR(kTag, "OOM: clear-account confirmation (%u bytes)", (unsigned)sizeof(ConfirmationActivity));
+    return;
+  }
+  startActivityForResult(std::move(confirmation), [this](const ActivityResult& result) {
+    waitForBackRelease_ = mappedInput.isPressed(MappedInputManager::Button::Back);
+    waitForConfirmRelease_ = mappedInput.isPressed(MappedInputManager::Button::Confirm);
+    if (result.isCancelled) {
+      requestUpdate();
+      return;
+    }
+    // The file is a few dozen bytes and this is a one-off action, so the SD write
+    // stays on the UI thread instead of costing a worker task.
+    if (!JjwxcStore::clearAccount()) {
+      showMessage(tr(STR_JJWXC_CLEAR_ACCOUNT_FAILED), State::Account);
+      return;
+    }
+    savedAccount_ = JjwxcStore::SavedAccount{};
+    password_.clear();
+    saveScope_ = JjwxcStore::SaveScope::AccountOnly;
+    showMessage(tr(STR_JJWXC_CLEAR_ACCOUNT_DONE), State::Account);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Book / chapter actions
+// ---------------------------------------------------------------------------
+
+void JjwxcActivity::showBookActions() {
+  if (selected_ < 0 || static_cast<size_t>(selected_) >= rowIds_.size()) return;
+  const std::string id = rowIds_[static_cast<size_t>(selected_)];
+  if (id == "cache") {
+    loadChapters(State::DownloadRange);
+  } else if (id == "chapters") {
+    loadChapters(State::ChapterList);
+  } else if (id == "open") {
+    openLocalBook(novelId_);
+  } else if (id == "refresh") {
+    promptRefresh();
+  }
+}
+
+// Refresh is an explicit choice, never a consequence of the EPUB already
+// existing. It refetches every chapter in range, including the ones recorded as
+// unpurchased or locked, and updates savedAt/remoteSize per chapter.
+void JjwxcActivity::promptRefresh() {
+  auto confirmation = makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, tr(STR_JJWXC_REFRESH_CONFIRM),
+                                                              tr(STR_JJWXC_REFRESH_BODY));
+  if (!confirmation) {
+    LOG_ERR(kTag, "OOM: refresh confirmation (%u bytes)", (unsigned)sizeof(ConfirmationActivity));
+    return;
+  }
+  startActivityForResult(std::move(confirmation), [this](const ActivityResult& result) {
+    waitForBackRelease_ = mappedInput.isPressed(MappedInputManager::Button::Back);
+    waitForConfirmRelease_ = mappedInput.isPressed(MappedInputManager::Button::Confirm);
+    if (result.isCancelled) {
+      requestUpdate();
+      return;
+    }
+    // The catalogue is refetched first so remoteSize changes are merged in before
+    // anything is re-downloaded.
+    refreshPending_ = true;
+    loadChapters(State::DownloadRange);
+  });
+}
+
+void JjwxcActivity::promptFirstN() {
+  if (tocSummary_.count == 0) {
+    showMessage(tr(STR_JJWXC_NO_CATALOGUE), State::BookDetail);
+    return;
+  }
+  const int maximum = static_cast<int>(std::min<uint32_t>(tocSummary_.count, 999999));
+  auto handler = [this, maximum](const ActivityResult& result) {
+    waitForBackRelease_ = mappedInput.isPressed(MappedInputManager::Button::Back);
+    waitForConfirmRelease_ = mappedInput.isPressed(MappedInputManager::Button::Confirm);
+    if (result.isCancelled) {
+      enter(State::DownloadRange);
+      return;
+    }
+    const auto& kb = std::get<KeyboardResult>(result.data);
+    const int n = parseOrdinal(kb.text, maximum);
+    if (n < 0) {
+      showMessage(tr(STR_JJWXC_RANGE_INVALID), State::DownloadRange);
+      return;
+    }
+    firstN_ = n;
+    startCaching(0, static_cast<uint32_t>(n) - 1, /*openAfter=*/false,
+                 refreshPending_ ? CacheMode::Refresh : CacheMode::Incremental);
+  };
+  char initial[8];
+  snprintf(initial, sizeof(initial), "%d", firstN_);
+  startActivityForResultWith<KeyboardEntryActivity>(handler, tr(STR_JJWXC_RANGE_COUNT), initial, 6, InputType::Text);
+}
+
+void JjwxcActivity::promptRangeStart() {
+  if (tocSummary_.count == 0) {
+    showMessage(tr(STR_JJWXC_NO_CATALOGUE), State::BookDetail);
+    return;
+  }
+  const int maximum = static_cast<int>(tocSummary_.count);
+  auto handler = [this, maximum](const ActivityResult& result) {
+    waitForBackRelease_ = mappedInput.isPressed(MappedInputManager::Button::Back);
+    waitForConfirmRelease_ = mappedInput.isPressed(MappedInputManager::Button::Confirm);
+    if (result.isCancelled) {
+      enter(State::DownloadRange);
+      return;
+    }
+    const auto& kb = std::get<KeyboardResult>(result.data);
+    const int from = parseOrdinal(kb.text, maximum);
+    if (from < 0) {
+      showMessage(tr(STR_JJWXC_RANGE_INVALID), State::DownloadRange);
+      return;
+    }
+    rangeFrom_ = from - 1;
+    if (rangeTo_ < rangeFrom_) rangeTo_ = rangeFrom_;
+    promptRangeEnd();
+  };
+  char initial[8];
+  snprintf(initial, sizeof(initial), "%d", rangeFrom_ >= 0 ? rangeFrom_ + 1 : 1);
+  startActivityForResultWith<KeyboardEntryActivity>(handler, tr(STR_JJWXC_RANGE_START), initial, 6, InputType::Text);
+}
+
+void JjwxcActivity::promptRangeEnd() {
+  const int maximum = static_cast<int>(tocSummary_.count);
+  auto handler = [this, maximum](const ActivityResult& result) {
+    waitForBackRelease_ = mappedInput.isPressed(MappedInputManager::Button::Back);
+    waitForConfirmRelease_ = mappedInput.isPressed(MappedInputManager::Button::Confirm);
+    if (result.isCancelled) {
+      enter(State::DownloadRange);
+      return;
+    }
+    const auto& kb = std::get<KeyboardResult>(result.data);
+    const int to = parseOrdinal(kb.text, maximum);
+    if (to < 0) {
+      showMessage(tr(STR_JJWXC_RANGE_INVALID), State::DownloadRange);
+      return;
+    }
+    rangeTo_ = to - 1;
+    startCaching(static_cast<uint32_t>(rangeFrom_), static_cast<uint32_t>(rangeTo_), /*openAfter=*/false,
+                 refreshPending_ ? CacheMode::Refresh : CacheMode::Incremental);
+  };
+  char initial[8];
+  snprintf(initial, sizeof(initial), "%d", rangeTo_ >= 0 ? rangeTo_ + 1 : maximum);
+  startActivityForResultWith<KeyboardEntryActivity>(handler, tr(STR_JJWXC_RANGE_END), initial, 6, InputType::Text);
+}
+
+// Chapter actions. ReadPico maps its three strip keys to BTN_UP / BTN_BACK /
+// BTN_DOWN only (freeink-sdk BoardReadPico.cpp:447-449), so there is no physical
+// Confirm on that board and a tap is the only way in -- which is why the popup,
+// not a key sequence, owns every chapter action.
+void JjwxcActivity::showChapterActions() {
+  if (selected_ < 0 || static_cast<size_t>(selected_) >= chapters_.size()) return;
+  // OptionPopup copies every label into its own std::string during show(), so
+  // these tr() pointers only have to stay alive for the call.
+  const char* options[] = {tr(STR_JJWXC_CHAPTER_READ), tr(STR_JJWXC_CHAPTER_CACHE), tr(STR_JJWXC_CHAPTER_FROM),
+                           tr(STR_JJWXC_CHAPTER_TO),   tr(STR_JJWXC_CHAPTER_DOWNLOAD_RANGE)};
+  const uint32_t row = static_cast<uint32_t>(selected_);
+  // The chapter name is the dialog's subject line, so the user can see which
+  // chapter the actions apply to.
+  optionPopup_.show(tr(STR_JJWXC_CHAPTER_ACTION), chapters_[static_cast<size_t>(row)].name, options,
+                    static_cast<int>(sizeof(options) / sizeof(options[0])), 0, [this, row](const int index) {
+                      switch (index) {
+                        case 0:
+                          // Caches this one chapter and then opens the same single
+                          // EPUB a whole-book cache produces: one artefact per
+                          // novel, whatever the entry point.
+                          cacheSingleChapter(row, /*openAfter=*/true);
+                          return;
+                        case 1:
+                          cacheSingleChapter(row, /*openAfter=*/false);
+                          return;
+                        case 2:
+                          rangeFrom_ = static_cast<int>(row);
+                          if (rangeTo_ < rangeFrom_) rangeTo_ = rangeFrom_;
+                          break;
+                        case 3:
+                          rangeTo_ = static_cast<int>(row);
+                          if (rangeFrom_ < 0 || rangeFrom_ > rangeTo_) rangeFrom_ = rangeTo_;
+                          break;
+                        case 4:
+                          if (rangeFrom_ < 0 || rangeTo_ < 0) {
+                            showMessage(tr(STR_JJWXC_RANGE_INVALID), State::ChapterList);
+                            return;
+                          }
+                          startCaching(static_cast<uint32_t>(rangeFrom_), static_cast<uint32_t>(rangeTo_),
+                                       /*openAfter=*/false, CacheMode::Incremental);
+                          return;
+                        default:
+                          return;
+                      }
+                      // The "●" range markers are row subtitles, so the rows have
+                      // to be rebuilt for the new endpoints to show.
+                      selected_ = static_cast<int>(row);
+                      infoLineCount_ = -1;
+                      rebuildRows();
+                      ensureVisible();
+                      requestUpdate();
+                    });
+  requestUpdate();
+}
+
+// ---------------------------------------------------------------------------
+// Login
+//
+// JJWXC demands a device verification code for any client it has not seen
+// before, so the flow is: account -> password -> attempt -> if the server asks
+// for a code (221003), send one to the bound email/phone and retry with it.
+// ---------------------------------------------------------------------------
+
+void JjwxcActivity::promptAccountName() {
+  auto handler = [this](const ActivityResult& result) {
+    if (!result.isCancelled) {
+      const auto& kb = std::get<KeyboardResult>(result.data);
+      accountName_ = kb.text;
+    }
+    if (accountName_.empty()) {
+      enter(State::Account);
+      return;
+    }
+    promptPassword();
+  };
+  startActivityForResultWith<KeyboardEntryActivity>(handler, tr(STR_JJWXC_ACCOUNT_NAME), accountName_, 64,
+                                                    InputType::Text);
+}
+
+void JjwxcActivity::promptPassword() {
+  auto handler = [this](const ActivityResult& result) {
+    if (!result.isCancelled) {
+      const auto& kb = std::get<KeyboardResult>(result.data);
+      password_ = kb.text;
+    }
+    if (password_.empty()) {
+      enter(State::Account);
+      return;
+    }
+    promptSaveScope();
+  };
+  startActivityForResultWith<KeyboardEntryActivity>(handler, tr(STR_PASSWORD), "", 64, InputType::Password);
+}
+
+// "用上次账号登录". The whole point of the shortcut is to skip the keyboard, so a
+// stored password goes straight to startLogin(); only the scope prompt is skipped
+// too, because the answer is already on the card.
+void JjwxcActivity::loginWithSavedAccount() {
+  if (!savedAccount_.valid()) {
+    enter(State::Account);
+    return;
+  }
+  accountName_ = savedAccount_.loginName;
+  if (!savedAccount_.hasPassword()) {
+    promptPassword();
+    return;
+  }
+  password_ = savedAccount_.password;
+  saveScope_ = savedAccount_.scope;
+  startLogin(false);
+}
+
+// Asked once per manual login, before the request rather than after: the answer
+// decides what lands on the card, and asking afterwards would mean a failed login
+// had already written a password that was never verified.
+void JjwxcActivity::promptSaveScope() {
+  const char* options[] = {tr(STR_JJWXC_SAVE_NOTHING), tr(STR_JJWXC_SAVE_ACCOUNT), tr(STR_JJWXC_SAVE_BOTH)};
+  int initial = static_cast<int>(saveScope_);
+  if (initial < 0 || initial > static_cast<int>(JjwxcStore::SaveScope::AccountAndPassword)) {
+    initial = static_cast<int>(JjwxcStore::SaveScope::AccountOnly);
+  }
+  optionPopup_.showMessage(tr(STR_JJWXC_SAVE_SCOPE), tr(STR_JJWXC_SAVE_SCOPE_HINT), options,
+                           static_cast<int>(sizeof(options) / sizeof(options[0])), initial, [this](const int index) {
+                             switch (index) {
+                               case 0:
+                                 saveScope_ = JjwxcStore::SaveScope::Nothing;
+                                 break;
+                               case 1:
+                                 saveScope_ = JjwxcStore::SaveScope::AccountOnly;
+                                 break;
+                               case 2:
+                                 saveScope_ = JjwxcStore::SaveScope::AccountAndPassword;
+                                 break;
+                               default:
+                                 // Back dismisses without firing the callback, so an
+                                 // out-of-range index cannot reach here; treat it as
+                                 // "abort" rather than as a silent scope change.
+                                 return;
+                             }
+                             startLogin(false);
+                           });
+  requestUpdate();
+}
+
+void JjwxcActivity::promptDeviceCode() {
+  auto handler = [this](const ActivityResult& result) {
+    if (result.isCancelled) {
+      enter(State::Account);
+      return;
+    }
+    const auto& kb = std::get<KeyboardResult>(result.data);
+    const std::string code = kb.text;
+    if (code.empty()) {
+      enter(State::Account);
+      return;
+    }
+    pendingDeviceCode_ = code;
+    startLogin(true);
+  };
+  startActivityForResultWith<KeyboardEntryActivity>(handler, tr(STR_JJWXC_DEVICE_CODE), "", 8, InputType::Text);
+}
+
+void JjwxcActivity::startLogin(bool withDeviceCode) {
+  if (!cred_.hasIdentifiers()) {
+    // Persisted and reused across logins; a fresh fingerprint every time makes
+    // the server treat each attempt as a new device.
+    char ids[64];
+    jjwxc::makeIdentifiers(random32, ids);
+    snprintf(cred_.identifiers, sizeof(cred_.identifiers), "%s", ids);
+    // Saved before the request rather than after: a login that fails must not leave
+    // the next attempt presenting a different identity again. This used to live
+    // inside `credentials`, so logging out deleted it along with the token and every
+    // following login looked like a brand-new device -- which is why the server kept
+    // demanding an emailed verification code.
+    JjwxcStore::DeviceIdentity device;
+    snprintf(device.identifiers, sizeof(device.identifiers), "%s", cred_.identifiers);
+    if (!JjwxcStore::saveDevice(device)) LOG_ERR(kTag, "saveDevice failed; the next login will need a new code");
+  }
+  const std::string checkType = withDeviceCode ? pendingCheckType_ : std::string();
+  const std::string code = withDeviceCode ? pendingDeviceCode_ : std::string();
+
+  withNetwork([this, checkType, code] {
+    jobWhat_ = tr(STR_JJWXC_LOGIN);
+    jobNextState_ = State::Account;
+    returnState_ = State::Account;
+    busyText_ = tr(STR_JJWXC_LOGINING);
+    launchJob(
+        [this, checkType, code] {
+          jjwxc::Scratch scratch{scratch_, scratchCap_};
+          jjwxc::LoginResult result;
+          // Captured before the call: `cred_` is overwritten from the response below,
+          // and a response that omits the fingerprint must not lose the one we sent.
+          const std::string sentIdentifiers = cred_.identifiers;
+          jobStatus_ = jjwxc::login(transport_, accountName_.c_str(), password_.c_str(), cred_.identifiers,
+                                    checkType.c_str(), code.c_str(), scratch, result);
+          if (result.status == jjwxc::Status::Ok && result.credentials.valid()) {
+            cred_ = result.credentials;
+            if (!cred_.hasIdentifiers()) {
+              // The server did not echo the fingerprint back; keep the one we sent,
+              // or the next login would generate a third identity.
+              snprintf(cred_.identifiers, sizeof(cred_.identifiers), "%s", sentIdentifiers.c_str());
+            }
+            JjwxcStore::saveCredentials(cred_);
+            // The readerId is part of the device identity as far as the server is
+            // concerned (it prefixes the token), so it belongs in the file that
+            // survives a logout too.
+            JjwxcStore::DeviceIdentity device;
+            snprintf(device.identifiers, sizeof(device.identifiers), "%s", cred_.identifiers);
+            snprintf(device.readerId, sizeof(device.readerId), "%s", cred_.readerId);
+            if (!JjwxcStore::saveDevice(device)) LOG_ERR(kTag, "saveDevice failed after login");
+            // Only a login the server accepted may write the shortcut: saving a
+            // mistyped password would make the next "last account" login fail too,
+            // and the user would have no idea why.
+            persistSavedAccount();
+          } else if (result.status == jjwxc::Status::NeedDeviceCode) {
+            jobStatus_ = jjwxc::Status::Ok;
+            pendingCheckType_ = result.offersEmail ? "email" : (result.offersPhone ? "phone" : "email");
+            needDeviceCode_ = true;
+          } else {
+            jobStatus_ = result.status;
+          }
+        },
+        tr(STR_JJWXC_LOGINING));
+  },
+              State::Account);
+}
+
+// Worker task. Reads accountName_/password_/saveScope_, which the UI thread filled
+// in before launching and cannot touch while busyScreen_ owns the input, and
+// publishes only an atomic flag: savedAccount_ owns std::strings that rebuildRows()
+// walks, so the copy happens in applyPersistedAccount() on the UI thread.
+bool JjwxcActivity::persistSavedAccount() {
+  JjwxcStore::SavedAccount acc;
+  acc.scope = saveScope_;
+  if (saveScope_ != JjwxcStore::SaveScope::Nothing) {
+    acc.loginName = accountName_;
+    if (saveScope_ == JjwxcStore::SaveScope::AccountAndPassword) acc.password = password_;
+  }
+  const bool ok = JjwxcStore::saveAccount(acc);
+  if (!ok) {
+    // Not fatal: the session itself is already on the card, so this login still
+    // worked. It only means the shortcut will not be there next time.
+    LOG_ERR(kTag, "saveAccount failed (scope=%d)", (int)saveScope_);
+    return false;
+  }
+  jobAccountPersisted_.store(true);
+  return true;
+}
+
+void JjwxcActivity::applyPersistedAccount() {
+  if (!jobAccountPersisted_.exchange(false)) return;
+  savedAccount_ = JjwxcStore::SavedAccount{};
+  if (saveScope_ == JjwxcStore::SaveScope::Nothing) {
+    // The user declined to store the password, so do not keep the plaintext alive
+    // in RAM for the rest of the session either.
+    password_.clear();
+    return;
+  }
+  savedAccount_.scope = saveScope_;
+  savedAccount_.loginName = accountName_;
+  if (saveScope_ == JjwxcStore::SaveScope::AccountAndPassword) {
+    savedAccount_.password = password_;
+  } else {
+    password_.clear();
+  }
+}

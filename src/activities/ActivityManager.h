@@ -151,6 +151,9 @@ class ActivityManager {
 #endif
 #ifdef ENABLE_CHINESE_VERSION
   void goToWeRead();
+#ifdef BOARD_HAS_PSRAM
+  void goToJjwxc();
+#endif
 #endif
   void goHome(HomeMenuItem initialMenuItem = HomeMenuItem::NONE);
   MainTabFocus getMainTabFocus() const { return mainTabFocus; }

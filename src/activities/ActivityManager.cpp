@@ -25,6 +25,9 @@
 #include "apps/chinese-chess/ChineseChessMenuActivity.h"
 #endif
 #ifdef ENABLE_CHINESE_VERSION
+#ifdef BOARD_HAS_PSRAM
+#include "apps/jjwxc/JjwxcActivity.h"
+#endif
 #include "apps/weread/WeReadActivity.h"
 #endif
 #include "apps/gomoku/GomokuMenuActivity.h"
@@ -633,6 +636,9 @@ void ActivityManager::goToChineseChess() { replaceActivityWith<ChineseChessMenuA
 
 #ifdef ENABLE_CHINESE_VERSION
 void ActivityManager::goToWeRead() { replaceActivityWith<WeReadActivity>(); }
+#ifdef BOARD_HAS_PSRAM
+void ActivityManager::goToJjwxc() { replaceActivityWith<JjwxcActivity>(); }
+#endif
 #endif
 
 void ActivityManager::pushActivity(std::unique_ptr<Activity>&& activity) {

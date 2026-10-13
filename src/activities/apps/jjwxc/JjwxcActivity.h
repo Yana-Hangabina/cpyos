@@ -1,0 +1,518 @@
+#pragma once
+
+#include <JjwxcProtocol.h>
+
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "activities/Activity.h"
+#include "components/OptionPopup.h"
+#include "util/ButtonNavigator.h"
+
+#include "JjwxcHttpTransport.h"
+#include "JjwxcPsramAllocator.h"
+#include "JjwxcStore.h"
+
+class HalFile;
+
+// JJWXC (晋江文学城) reader app.
+//
+// Flow: disclaimer -> menu -> {online shelf, search, downloaded, account}.
+//
+// One novel is one EPUB at one fixed path (/JJWXC/<title>-<novelId>.epub), and
+// that file is rebuilt from *every* chapter currently on the card. Caching a
+// single chapter, a range or the whole book therefore all converge on the same
+// artefact instead of forking the library: RecentBooksStore keys on the path
+// (src/RecentBooksStore.h:8-15), so the old per-chapter `preview-<novelId>-
+// <chapterId>.txt` files each became their own "book", and LibraryBuilder skips
+// dot-directories entirely (lib/LibraryIndex/LibraryBuilder.cpp:196), so nothing
+// under /.crosspoint could reach the shelf at all. EPUB also carries the title,
+// author and cover that a TXT could not (BookCoverLoader only builds thumbnails
+// for EPUB/XTC).
+//
+// Downloads are incremental: toc.bin records a per-chapter state, and a chapter
+// whose file is on the card with a matching remote size is never refetched.
+// There is deliberately no WeRead-style `refreshingBook` half-logic that makes an
+// existing artefact trigger a full re-pull; refreshing is an explicit menu item.
+//
+// Network rules that are easy to get wrong and are therefore enforced here:
+//   - free endpoints use https://app-cdn.jjwxc.net and carry no token;
+//   - anything carrying the token uses https://app.jjwxc.net, never HTTP;
+//   - only one TLS session is held, and it is dropped before SD-heavy phases.
+class JjwxcActivity final : public Activity {
+ public:
+  JjwxcActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
+      : Activity("Jjwxc", renderer, mappedInput) {}
+
+  void onEnter() override;
+  void onExit() override;
+  void loop() override;
+  void render(RenderLock&&) override;
+  bool preventAutoSleep() override;
+
+  // Called by the worker-task trampoline; not part of the public surface.
+  void runJobBody();
+  void signalJobDone();
+
+ private:
+  enum class State : uint8_t {
+    Disclaimer,
+    Menu,
+    Account,
+    Shelf,
+    SearchResults,
+    BookDetail,
+    DownloadRange,
+    ChapterList,
+    Downloading,
+    Library,
+    Message,
+  };
+
+  // Which half of the download page is on screen. Written by the worker task and
+  // read by render(), so it is atomic: the chapter phase has a real denominator,
+  // the packaging phase is SD-bound and shows its label instead of a fake bar.
+  enum class JobPhase : uint8_t { Chapters, Packaging };
+
+  // Why a job failed, so the message page can give actionable advice instead of
+  // one generic string. Mirrors WeReadActivity::errorMessage()'s split between
+  // storage, memory and network failures (WeReadActivity.cpp:1978).
+  // The enumerator names avoid `Storage`: that identifier is a macro expanding to
+  // HalStorage::getInstance(), so `FailKind::Storage` would not compile.
+  enum class FailKind : uint8_t { Protocol, StorageWrite, OutOfMemory };
+
+  // Which chapters a cache run is allowed to touch. One enum rather than two
+  // booleans, because the three combinations that matter are mutually exclusive
+  // and "refresh + retry blocked" would be meaningless.
+  enum class CacheMode : uint8_t {
+    Incremental,  // fetch what is missing; never re-ask about a known refusal
+    Refresh,      // re-fetch everything in the range, stubs included
+    RetryBlocked, // re-fetch ONLY the chapters a previous run recorded as refused
+  };
+
+
+  // A uniform row model so one renderer and one hit-tester serve every list.
+  struct Row {
+    std::string title;
+    std::string subtitle;
+  };
+
+  void enter(State next);
+  void armInputBarrier();
+  void rebuildRows();
+  void showMessage(std::string text, State returnTo = State::Menu, std::string heading = std::string());
+  void fail(jjwxc::Status s);
+  static StrId statusMessageId(jjwxc::Status s);
+  static const char* stateLabel(uint8_t rawState);
+  static const char* autoBuyPolicyLabel(JjwxcStore::AutoBuy policy);
+
+  // Job runner. `openAfter` marks the job as one that hands the finished EPUB
+  // straight to the reader; it is a launch parameter rather than a field the
+  // caller sets beforehand so a withNetwork() that never reaches the launch
+  // cannot leave a stale flag behind for the next, unrelated job to act on.
+  bool startJob(std::function<void()> body, const char* busyText, bool openAfter = false);
+  // startJob() plus the failure path every caller needs: when the worker task
+  // cannot be created, jobRunning_ stays false and pollJob() returns at once, so
+  // a caller that ignored the result would leave the user on a busy page that
+  // never clears.
+  bool launchJob(std::function<void()> body, const char* busyText, bool openAfter = false);
+  void stopJob();
+  void reapJob();
+  void pollJob();
+  // `onCancel` is where a Wi-Fi page the user backed out of (or that failed to
+  // connect) leaves them. Without it every network entry point dumped the user on
+  // the main menu, losing the book they had just opened or the range they had just
+  // picked.
+  void withNetwork(std::function<void()> job, State onCancel = State::Menu);
+
+  // Actions
+  void onMenuConfirm();
+  void onAccountConfirm();
+  void onListConfirm();
+  void promptAccountName();
+  void promptPassword();
+  void promptDeviceCode();
+  void promptSearchKeyword();
+  void startLogin(bool withDeviceCode);
+  // "用上次账号登录": logs straight in when the password was saved, otherwise asks
+  // for it. Never re-prompts for the login name.
+  void loginWithSavedAccount();
+  // Asks what may be kept on the card, then logs in. The choice is remembered as
+  // the next default, so a repeat login is one confirm rather than a fresh decision.
+  void promptSaveScope();
+  void promptClearAccount();
+  void promptLogout();
+  void performLogout();
+  void openBook(const std::string& novelId);
+  void loadShelf();
+  void runSearch();
+  void loadChapters(State after);
+  void showBookActions();
+  void showChapterActions();
+  void promptRefresh();
+  void promptFirstN();
+  void promptRangeStart();
+  void promptRangeEnd();
+  void startCaching(uint32_t fromOrdinal, uint32_t toOrdinal, bool openAfter, CacheMode mode);
+  // Shared by startCaching() and by the consent prompt's relaunch, so a run that was
+  // parked for a question resumes with exactly the parameters the user picked.
+  void launchCacheJob(uint32_t fromOrdinal, uint32_t toOrdinal, bool openAfter, CacheMode mode, State origin);
+  void cacheSingleChapter(uint32_t ordinal, bool openAfter);
+  void cacheChapterRange(uint32_t fromOrdinal, uint32_t toOrdinal);
+  // Asks what a run may do about VIP chapters the account has not bought, then
+  // relaunches the run that was waiting. Reached only from pollJob(), because the
+  // question has to be asked before the first request rather than after a refusal.
+  void promptAutoBuy(uint32_t pendingCount);
+  // The range page's own row for changing the remembered answer without waiting for
+  // a run to ask.
+  void promptAutoBuyPolicy();
+  // Points the reader at one chapter instead of at whatever progress.bin last held.
+  // Written after invalidateReaderCache() and before handOffToReader().
+  void writeReaderSpineTarget(const std::string& path, uint32_t spineIndex);
+  // One line for the message page: what the book holds now and what this run did to
+  // it. renderMessage() wraps greedily and has no notion of a newline, so the parts
+  // are joined with a separator rather than laid out on separate lines.
+  std::string cacheSummary() const;
+  // Both run on the worker task.
+  bool downloadCover();
+  bool writeChapterStub(const std::string& path, const JjwxcStore::TocRecord& rec, bool locked);
+  // True when a toc record describes a paid chapter. `isVip` is the server's own
+  // per-chapter flag; `vipChapterId` (the novel-level "first VIP chapter") is the
+  // fallback for a catalogue that omits it, and cannot misclassify a free chapter
+  // because every chapter below that id is free by definition.
+  bool chapterLooksVip(const JjwxcStore::TocRecord& rec) const;
+  // Worker-task only. Probes at most once per cache job and caches the verdict in
+  // tokenLiveness_/probeStatus_.
+  jjwxc::TokenLiveness tokenLiveness();
+  void invalidateReaderCache(const std::string& path);
+  JjwxcStore::NovelRecord buildNovelRecord(const JjwxcStore::TocSummary& sum, uint32_t remoteCount) const;
+  // Worker task only: writes kAccountPath to match saveScope_ and records whether
+  // the card now agrees with it.
+  bool persistSavedAccount();
+  // UI thread only, from pollJob() after jobDone_: mirrors the persisted scope into
+  // savedAccount_. Split from persistSavedAccount() because savedAccount_ owns two
+  // std::strings that rebuildRows() reads, and assigning them from the worker would
+  // race with the render of the account page.
+  void applyPersistedAccount();
+  // Fills chapters_/chapterStates_ from the toc already on the card, so a book
+  // that was catalogued before stays browsable when the network is not up.
+  bool loadTocIntoMemory();
+  void openLocalBook(const std::string& novelId);
+  void handOffToReader(const std::string& path);
+  void loadLibrary();
+
+  // Streaming sinks (static: the C API takes a function pointer + context)
+  static bool onShelfEntry(void* ctx, const jjwxc::ShelfEntry& e, size_t index);
+  static bool onSearchEntry(void* ctx, const jjwxc::SearchItem& item, size_t index);
+  static bool onChapterEntry(void* ctx, const jjwxc::ChapterEntry& e, size_t index);
+  static bool onChapterText(void* ctx, const char* utf8, size_t len);
+  static bool onNovelEntry(void* ctx, const JjwxcStore::NovelRecord& rec, size_t index);
+  static bool onPackageCancelled(void* ctx);
+  static void onPackageProgress(void* ctx);
+  static bool onCoverBody(void* ctx, const uint8_t* data, size_t len);
+  static void onCoverHeader(void* ctx, const char* name, size_t nameLen, const char* value, size_t valueLen);
+
+  // Rendering
+  void renderHeader(const char* title, const char* subtitle) const;
+  void renderRows() const;
+  void renderDisclaimer() const;
+  void renderMessage() const;
+  void renderProgress() const;
+  void renderBusy() const;
+  void renderInfoBlock() const;
+  // Text lines drawn between the header and the first list row. One function
+  // feeds both the block height (so rowTop()/visibleRows() and therefore the row
+  // hit-test move down with it) and the drawing loop, which is what keeps
+  // drawing and hit-testing on one geometry source (AGENTS.md rule #14).
+  bool infoLine(int index, char* buf, size_t bufSize) const;
+  int infoLineCount() const;
+  int infoBlockHeight() const;
+  void moveSelection(int delta);
+  void moveSelectionByPage(int pages);
+  void navigateListButtons();
+  void ensureVisible();
+  int visibleRows() const;
+  int listTop() const;
+  int rowTop() const;
+  int rowHeight() const;
+
+  // ---- state ----
+  State state_ = State::Disclaimer;
+  State returnState_ = State::Menu;
+  std::vector<Row> rows_;
+  std::vector<std::string> rowIds_;
+  int selected_ = 0;
+  int scroll_ = 0;
+  std::string message_;
+  // Optional bold line above message_; carries the name of the operation that
+  // failed so fail() never has to concatenate translated fragments.
+  std::string messageHeading_;
+  std::string busyText_;
+  // True while a network/SD job owns the screen. render() then draws the generic
+  // busy page instead of the (stale) list underneath, and loop() accepts nothing
+  // but cancel. Without it a request that takes seconds looks like a hang.
+  bool busyScreen_ = false;
+  // The frame a state is entered on still carries the gesture that triggered the
+  // transition, so loop() drops that frame whole.
+  bool entryFrame_ = true;
+  // Physical-button release barrier, armed from the held state rather than an
+  // edge query (docs/engineering/ui-and-input.md). Touch is deliberately
+  // excluded: it stays independent, and gating on it latches the barrier shut.
+  bool waitForConfirmRelease_ = false;
+  bool waitForBackRelease_ = false;
+  // A newly entered screen gets one full waveform to clear the previous state's
+  // ghosting; selection-only updates then use the fast LUT.
+  bool fullRefreshPending_ = true;
+  // Accept-button top edge recorded by renderDisclaimer(), so input hit-tests
+  // the geometry that was actually drawn. -1 until the first render.
+  mutable int disclaimerAcceptY_ = -1;
+  // infoLineCount() walks infoLine() once per state change rather than once per
+  // row per frame; -1 means "recompute". Reset by enter().
+  mutable int infoLineCount_ = -1;
+
+  OptionPopup optionPopup_;
+  // Rule #13: the popup can close on a key edge, so the resumed screen gates the
+  // inherited hold and consumes that release (same pattern as
+  // WeReadActivity::loop()'s optionPopupClosing_).
+  bool optionPopupClosing_ = false;
+  ButtonNavigator buttonNavigator_;
+
+  // ---- session ----
+  jjwxc::Credentials cred_;
+  std::string accountName_;
+  std::string password_;
+  std::string pendingCheckType_;
+  std::string pendingDeviceCode_;
+  // The login shortcut kept on the card, and what the user last allowed us to keep.
+  // savedAccount_ is read by rebuildRows() and written only on the UI thread; the
+  // login job publishes through jobAccountPersisted_ instead of touching it.
+  JjwxcStore::SavedAccount savedAccount_;
+  JjwxcStore::SaveScope saveScope_ = JjwxcStore::SaveScope::AccountOnly;
+  std::atomic<bool> jobAccountPersisted_{false};
+  // Set by the login job when the server answered 221003; pollJob() turns it
+  // into a request for the emailed/SMSed code and retries.
+  bool needDeviceCode_ = false;
+  bool pendingPromptDeviceCode_ = false;
+  JjwxcHttpTransport transport_;
+  uint8_t* scratch_ = nullptr;
+  size_t scratchCap_ = 0;
+  // True once this activity brought Wi-Fi up itself, so onExit() tears it down
+  // again instead of leaving the radio on behind the user's back.
+  bool wifiSessionActive_ = false;
+
+  // ---- worker task ----
+  std::function<void()> jobBody_;
+  std::atomic<bool> jobDone_{false};
+  std::atomic<bool> jobCancel_{false};
+  bool jobRunning_ = false;
+  TaskHandle_t jobTask_ = nullptr;
+  jjwxc::Status jobStatus_ = jjwxc::Status::Ok;
+  FailKind jobFailKind_ = FailKind::Protocol;
+  std::string jobWhat_;
+  State jobNextState_ = State::Menu;
+  // Set by the streaming sinks on their first entry. Clearing the target vector
+  // before the request instead would throw away the last good shelf/search when
+  // the request fails, which is exactly what WeRead avoids by only swapping in a
+  // complete result.
+  bool jobReplacedTarget_ = false;
+  // Set by a packaging failure, which is not a jjwxc::Status and so cannot ride
+  // jobStatus_ without inventing a mapping.
+  bool jobPackageFailed_ = false;
+  // Set by cacheChapterRange when the requested range produced nothing readable --
+  // every chapter in it is an "unpurchased"/"locked" placeholder. Handing the
+  // reader a book then would drop the user into a document that does not contain
+  // the chapter they asked to read, so the message page says so instead.
+  bool jobRangeUnreadable_ = false;
+  // The raw JJWXC business code behind the current failure, 0 when there was none.
+  // statusFromCode()'s `default` arm folds every code it does not know into
+  // Status::Server, and that catch-all has repeatedly hidden the real answer (code
+  // 200 read as a failure, then 1013/1010 read as "the server is broken", each
+  // costing a flashing cycle to find out). Showing the number costs one snprintf
+  // and makes the next unknown code diagnosable from a photo of the screen.
+  long jobDetailCode_ = 0;
+  // Whether the server still accepts this session, for the running cache job.
+  //
+  // A whole-book cache has to keep going past a chapter the account has not bought,
+  // but it must NOT keep going past a dead token: the first leaves one placeholder,
+  // the second leaves hundreds of them and tells the user to buy chapters they
+  // already own. chapterContent reports both as code 1004 with an identical body,
+  // and it serves a FREE chapter even to a dead token, so neither the status nor a
+  // free-chapter retry can separate them (both verified live; see
+  // jjwxc::probeTokenAlive). One `favorite` request per job can, and its verdict is
+  // cached here so a book whose tail is all unpurchased VIP chapters costs one
+  // probe, not one per chapter. Reset per job: a token that was alive an hour ago
+  // may not be now. Worker task only, so no atomic.
+  jjwxc::TokenLiveness tokenLiveness_ = jjwxc::TokenLiveness::Alive;
+  bool tokenProbed_ = false;
+  // The status an inconclusive probe returned, so the run reports the real cause
+  // instead of a bare "sign in again".
+  jjwxc::Status probeStatus_ = jjwxc::Status::Ok;
+
+  // ---- data ----
+  // PSRAM-backed: a long novel's chapter list is hundreds of KB, and internal
+  // RAM has ~106 KB free after boot. These element types are trivially
+  // copyable, which is what the allocator requires.
+  std::vector<jjwxc::ShelfEntry, jjwxc::PsramAllocator<jjwxc::ShelfEntry>> shelf_;
+  std::vector<jjwxc::SearchItem, jjwxc::PsramAllocator<jjwxc::SearchItem>> search_;
+  uint32_t searchTotal_ = 0;
+  std::vector<jjwxc::ChapterEntry, jjwxc::PsramAllocator<jjwxc::ChapterEntry>> chapters_;
+  // Parallel to chapters_ and filled from the same sink: the JXT1 state byte per
+  // chapter, so the list can say which chapters are already on the card without
+  // a Storage.exists() per row per frame.
+  std::vector<uint8_t, jjwxc::PsramAllocator<uint8_t>> chapterStates_;
+  uint32_t chapterTotal_ = 0;
+  uint32_t chapterVipStart_ = 0;
+  std::vector<JjwxcStore::NovelRecord, jjwxc::PsramAllocator<JjwxcStore::NovelRecord>> books_;
+
+  // ---- current book ----
+  std::string novelId_;
+  // Which list the book was opened from, so Back returns there. Guessing it from
+  // "is the shelf non-empty" sent a user who arrived via Search back to the shelf
+  // (or to the main menu), which is the kind of back-key surprise that makes a
+  // state machine feel broken.
+  State bookDetailOrigin_ = State::Menu;
+  jjwxc::NovelInfo info_{};
+  // Persisted metadata of the novel being viewed; also what finalBookPath() is
+  // derived from, so the artefact's name cannot drift with a server-side rename.
+  JjwxcStore::NovelRecord novel_{};
+  // What toc.bin holds. Its `count` can exceed chapters_.size(): the in-memory
+  // catalogue is capped at kMaxChapters while the index on the card is not.
+  JjwxcStore::TocSummary tocSummary_{};
+  // Closed range of 0-based toc ordinals. -1 means "not chosen yet", which is
+  // what keeps an unset custom range from silently meaning chapter 1.
+  int rangeFrom_ = -1;
+  int rangeTo_ = -1;
+  // Value the "first N chapters" preset was last confirmed with.
+  int firstN_ = 20;
+
+  // ---- download progress ----
+  // Written by the worker task, read by render(): atomic so the progress bar
+  // can never observe a torn value.
+  std::atomic<size_t> dlDone_{0};
+  std::atomic<size_t> dlTotal_{0};
+  std::atomic<size_t> dlBytes_{0};
+  std::atomic<uint8_t> dlPhase_{0};
+  std::string dlTitle_;
+  // Finished EPUB, written by the worker and read only by pollJob() after it has
+  // observed jobDone_ -- the same ordering jobStatus_/jobWhat_ already rely on.
+  std::string dlPath_;
+  // True while the running job hands the EPUB to the reader on success instead of
+  // entering a list state.
+  bool openAfterJob_ = false;
+  // Which chapters the running job may touch.
+  CacheMode cacheMode_ = CacheMode::Incremental;
+  // Parameters of the running cache job. Kept in members rather than only in the
+  // job lambda because a run parked on the auto-purchase question has to be
+  // relaunched by pollJob(), which no longer has that lambda.
+  uint32_t jobFrom_ = 0;
+  uint32_t jobTo_ = 0;
+  bool jobOpenAfter_ = false;
+  State jobOrigin_ = State::DownloadRange;
+  // Non-zero while a cache job is parked waiting for the auto-purchase question to
+  // be answered: the number of chapters in its range that would trigger a purchase
+  // attempt. Written by the worker, read by pollJob().
+  std::atomic<uint32_t> jobConsentNeeded_{0};
+  // Chapters the running job left alone: a known refusal it did not re-request, or
+  // everything after the refusal that ended a Stop run. Shown in the progress page
+  // and the completion summary, because "done" alone would read as "cached".
+  std::atomic<uint32_t> dlSkipped_{0};
+  // Chapters that got a real body during the running job. Distinct from dlSkipped_
+  // and from tocSummary_.readable, which counts the whole book rather than the run.
+  std::atomic<uint32_t> jobNewlyCached_{0};
+  // True while the running job is a cache run, so pollJob() ends it with the count
+  // summary instead of silently re-entering the range page.
+  bool jobWasCache_ = false;
+  // Set when a Stop run ended at the first refusal instead of reaching the end of
+  // the range, plus where it ended, so the summary can say so.
+  bool jobStoppedAtPurchase_ = false;
+  uint32_t jobStoppedOrdinal_ = 0;
+  // Spine index the reader should open at, or -1 to leave progress.bin alone.
+  int jobTargetSpine_ = -1;
+  // Toc ordinal the reader should open at, or -1 for "wherever progress.bin says".
+  // Only a single-chapter run sets it; the worker turns it into jobTargetSpine_
+  // once it knows how many packaged chapters sit ahead of it.
+  int jobTargetOrdinal_ = -1;
+  // Persisted in /.crosspoint/jjwxc/autobuy. `autoBuy_` is what the running job
+  // consults and may carry a one-off "this time only" answer; `autoBuyStored_` is
+  // what the card holds and what the range page displays. pollJob() restores the
+  // former from the latter once a cache run ends.
+  JjwxcStore::AutoBuy autoBuy_ = JjwxcStore::AutoBuy::Ask;
+  JjwxcStore::AutoBuy autoBuyStored_ = JjwxcStore::AutoBuy::Ask;
+  // Set by the refresh confirmation and consumed by whichever range preset the
+  // user then picks; enter() drops it as soon as the range screen is left, so a
+  // refresh can never leak into an unrelated later download.
+  bool refreshPending_ = false;
+  // True when this run only added chapters after the last one already in the
+  // book, which is what makes it safe to carry the reader's progress across the
+  // cache invalidation a repackage needs.
+  bool appendOnlyRun_ = true;
+
+  // ---- search ----
+  std::string keyword_;
+
+  // Last progress bucket the panel was asked to redraw, so a 300-chapter
+  // download does not request a refresh per chapter (WeRead uses the same 5%
+  // bucketing, WeReadActivity.cpp:102 and :885).
+  uint8_t lastProgressBucket_ = 0;
+  // Phase the panel was last asked to redraw for, so the switch from downloading to
+  // packaging repaints at once instead of waiting for the next 5% bucket. Written
+  // only by loop(), unlike the atomics the worker publishes.
+  uint8_t lastProgressPhase_ = 0;
+  // millis() deadline until which auto-sleep stays blocked after a job ends.
+  // main.cpp's inactivity clock keeps running while preventAutoSleep() holds the
+  // timer off, so a download longer than the sleep timeout would otherwise sleep
+  // the device the instant the result appeared.
+  uint32_t sleepHoldoffUntil_ = 0;
+
+  static constexpr size_t kScratchBytes = 384 * 1024;
+  static constexpr size_t kMaxRows = 300;
+  // 1500 x sizeof(ChapterEntry) is ~216 KB of PSRAM. The old 6000 wanted 864 KB
+  // from internal RAM, which has ~106 KB free: reserve() would bad_alloc and,
+  // under -fno-exceptions, abort() the device on any long novel.
+  static constexpr size_t kMaxChapters = 1500;
+  // Cap on the CATALOGUE STREAM, which is a different thing from kMaxChapters. The
+  // in-memory mirror is bounded because it costs RAM; toc.bin is bounded only by
+  // the card, because TocMerger writes each record straight out and keeps none of
+  // them. Passing kMaxChapters here -- as this used to -- silently truncated the
+  // index of any longer novel: CapSink reports a hit cap as a normal end of stream
+  // (JjwxcProtocol.cpp's `cap.capped`), so a 4000-chapter book came back Ok with
+  // 1500 records, "whole book" then meant "first 1500", and nothing logged it.
+  // 20000 records is 2.3 MB of toc.bin, far past any real novel, and still bounds
+  // a runaway response.
+  static constexpr size_t kMaxTocEntries = 20000;
+  // The "Downloaded" list is a NovelRecord (368 B) per entry in PSRAM. 96 novels
+  // is 35 KB of PSRAM and far more than a card realistically holds; the row
+  // renderer caps at kMaxRows anyway.
+  static constexpr size_t kMaxLocalBooks = 96;
+  // Slice of scratch_ handed to StoreOnlyZipWriter as its copy buffer. Packaging
+  // runs after the last fetchChapter of the job, so the two never overlap and no
+  // second buffer is allocated.
+  static constexpr size_t kZipBufferBytes = 4096;
+  // wolfSSL is built with WOLFSSL_SMALL_STACK, but the HTTP line buffer and the
+  // TLS record still need real headroom; 12 KB matches what other networked
+  // activities in this project use.
+  static constexpr uint32_t kJobStackBytes = 12 * 1024;
+  // Must exceed the transport's own timeout (45 s in JjwxcHttpTransport), or a
+  // request that is merely slow would always reach the forced-delete path --
+  // and deleting a task mid-SD-write can corrupt the filesystem.
+  static constexpr uint32_t kJobStopTimeoutMs = 60000;
+  static constexpr uint32_t kChapterDelayMs = 1500;
+  // How many consecutive chapters may be refused with a business code this library
+  // does not know before the run gives up. An unknown code is treated as
+  // per-chapter because the last two surprises (1013 "auto-subscription failed,
+  // balance too low" and 1010 "already subscribed / order in flight") were exactly
+  // that -- but a rate limit or a client rejection wearing an unknown number would
+  // otherwise be stamped into every remaining chapter's placeholder. Three in a row
+  // is well past a single odd chapter and well short of a book.
+  static constexpr uint32_t kUnknownRefusalLimit = 3;
+  // Progress buckets, matching WeRead's kChapterProgressBucketCount.
+  static constexpr uint8_t kProgressBuckets = 20;
+  // Bounded auto-sleep grace after a job ends. Long enough to read the result and
+  // press a key, short enough that a device left alone still sleeps.
+  static constexpr uint32_t kSleepHoldoffMs = 120000;
+  // Covers are small; this only stops a mis-pointed URL from filling the card.
+  static constexpr size_t kMaxCoverBytes = 512 * 1024;
+};

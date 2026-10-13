@@ -166,6 +166,7 @@ enum UIIcon {
 #ifdef ENABLE_CHINESE_VERSION
   ChineseChess,
   WeRead,
+  Jjwxc,
 #endif
   Minesweeper,
   Avatar,

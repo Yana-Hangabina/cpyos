@@ -34,6 +34,12 @@ constexpr AppEntry kAppEntries[] = {
     {AppId::OpdsBrowser, StrId::STR_OPDS_BROWSER, UIIcon::Opds, &ActivityManager::goToBrowser},
 #ifdef ENABLE_CHINESE_VERSION
     {AppId::WeRead, StrId::STR_WEREAD_TITLE, UIIcon::WeRead, &ActivityManager::goToWeRead},
+#ifdef BOARD_HAS_PSRAM
+    // Requires PSRAM: the catalogue scratch buffer and the chapter/shelf vectors
+    // are far larger than the C3's ~380 KB internal-RAM budget, and a failed
+    // allocation aborts under -fno-exceptions rather than degrading.
+    {AppId::Jjwxc, StrId::STR_JJWXC_TITLE, UIIcon::Jjwxc, &ActivityManager::goToJjwxc},
+#endif
 #endif
     {AppId::AirPage, StrId::STR_AIRPAGE_TITLE, UIIcon::AirPage, &ActivityManager::goToAirPage},
     {AppId::ReadingStats, StrId::STR_READING_STATS, UIIcon::ReadingStats, &ActivityManager::goToReadingStatsMenu},
