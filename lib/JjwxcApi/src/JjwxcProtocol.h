@@ -153,6 +153,12 @@ struct LoginResult {
   // Populated when status == NeedDeviceCode: which channels the account offers.
   bool offersEmail = false;
   bool offersPhone = false;
+  // The raw business code, exactly as the service sent it. `status` is lossy:
+  // statusFromCode() folds every code it does not know into Status::Server, so
+  // without this a rejection the library has not seen before is indistinguishable
+  // from "the server is broken" -- which has now sent four debugging sessions in
+  // the wrong direction (code 200, then 1013, then the string "1010", then this).
+  long code = 0;
   char message[128] = {};
 };
 

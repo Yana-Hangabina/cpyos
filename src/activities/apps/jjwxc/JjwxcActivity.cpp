@@ -373,6 +373,7 @@ StrId JjwxcActivity::statusMessageId(jjwxc::Status s) {
 
 void JjwxcActivity::fail(jjwxc::Status s) {
   LOG_ERR(kTag, "%s -> %s (code=%ld)", jobWhat_.c_str(), jjwxc::statusText(s), jobDetailCode_);
+  if (jobServerMessage_[0] != '\0') LOG_ERR(kTag, "server said: %s", jobServerMessage_);
   StrId id = statusMessageId(s);
   switch (jobFailKind_) {
     case FailKind::StorageWrite:
@@ -391,6 +392,12 @@ void JjwxcActivity::fail(jjwxc::Status s) {
   // The failed operation becomes the heading, so no translated fragment is ever
   // concatenated into a sentence.
   std::string text = I18N.get(id);
+  // "Server error" is the arm statusFromCode() falls into for every code it does not
+  // know, so on its own it says nothing -- and it has sent four debugging sessions
+  // looking for a broken server instead of an unrecognised answer. Where the service
+  // did send a sentence, that sentence replaces the generic one; the numeric code is
+  // still appended below, so an empty message is still diagnosable from the screen.
+  if (id == StrId::STR_JJWXC_ERR_SERVER && jobServerMessage_[0] != '\0') text = jobServerMessage_;
   // Append the service's own numeric code when it gave one. It is a number, not a
   // word, so this splices no untranslated text into the message -- and for any code
   // statusFromCode() does not know it is the only part of the screen that says
@@ -676,6 +683,7 @@ bool JjwxcActivity::startJob(std::function<void()> body, const char* busyText, c
   jobPackageFailed_ = false;
   jobRangeUnreadable_ = false;
   jobDetailCode_ = 0;
+  jobServerMessage_[0] = '\0';
   jobAccountPersisted_.store(false);
   jobConsentNeeded_.store(0);
   openAfterJob_ = openAfter;
@@ -3195,6 +3203,11 @@ void JjwxcActivity::startLogin(bool withDeviceCode) {
   }
   const std::string checkType = withDeviceCode ? pendingCheckType_ : std::string();
   const std::string code = withDeviceCode ? pendingDeviceCode_ : std::string();
+  // Length only, never the value. An empty fingerprint here means the sign plaintext
+  // was "<millis>__" and any rejection is our bug, not the service's -- which is a
+  // different failure from every business code and must not be confused with one.
+  LOG_INF(kTag, "login: %u bytes of identifiers, checktype='%s'", (unsigned)strlen(cred_.identifiers),
+          checkType.c_str());
 
   withNetwork([this, checkType, code] {
     jobWhat_ = tr(STR_JJWXC_LOGIN);
@@ -3235,6 +3248,14 @@ void JjwxcActivity::startLogin(bool withDeviceCode) {
             needDeviceCode_ = true;
           } else {
             jobStatus_ = result.status;
+            // statusFromCode() folds every code it does not know into Server, so the
+            // raw number and the service's own sentence are the only evidence of what
+            // actually happened. Both go to the log unconditionally; fail() puts them
+            // on screen whenever the mapped status is that catch-all.
+            jobDetailCode_ = result.code;
+            snprintf(jobServerMessage_, sizeof(jobServerMessage_), "%s", result.message);
+            LOG_ERR(kTag, "login refused: code=%ld status=%s message='%s'", result.code,
+                    jjwxc::statusText(result.status), result.message);
           }
         },
         tr(STR_JJWXC_LOGINING));

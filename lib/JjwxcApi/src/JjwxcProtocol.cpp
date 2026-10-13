@@ -979,7 +979,10 @@ void lgStr(void* c, const char* v, size_t len) {
     case LG_token: copyField(o.credentials.token, sizeof(o.credentials.token), v, len); break;
     case LG_readerId: copyField(o.credentials.readerId, sizeof(o.credentials.readerId), v, len); break;
     case LG_nickName: copyField(o.credentials.nickName, sizeof(o.credentials.nickName), v, len); break;
-    case LG_code: o.status = statusFromCode(toLong(v, len)); break;
+    case LG_code:
+      o.code = toLong(v, len);
+      o.status = statusFromCode(o.code);
+      break;
     case LG_message: copyField(o.message, sizeof(o.message), v, len); break;
     case LG_type:
       if (keyIs(v, len, "email")) o.offersEmail = true;
@@ -991,7 +994,10 @@ void lgStr(void* c, const char* v, size_t len) {
 }
 void lgNum(void* c, const char* v, size_t len) {
   auto* ctx = static_cast<LoginCtx*>(c);
-  if (ctx->field == LG_code) ctx->out->status = statusFromCode(toLong(v, len));
+  if (ctx->field == LG_code) {
+    ctx->out->code = toLong(v, len);
+    ctx->out->status = statusFromCode(ctx->out->code);
+  }
   ctx->field = LG_None;
 }
 void lgArrStart(void* c) {

@@ -333,6 +333,11 @@ class JjwxcActivity final : public Activity {
   // costing a flashing cycle to find out). Showing the number costs one snprintf
   // and makes the next unknown code diagnosable from a photo of the screen.
   long jobDetailCode_ = 0;
+  // The service's own words, when it sent any. Shown only where the mapped status
+  // would otherwise be the catch-all "server error": that mapping is lossy, and the
+  // sentence the server actually returned is the one thing that says what happened.
+  // Written by the worker, read by fail() after pollJob() observed jobDone_.
+  char jobServerMessage_[128] = {};
   // Whether the server still accepts this session, for the running cache job.
   //
   // A whole-book cache has to keep going past a chapter the account has not bought,
