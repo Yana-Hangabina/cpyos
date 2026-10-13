@@ -44,6 +44,34 @@ struct Des {
                                    uint8_t* buf, size_t bufLen);
 };
 
+// ---------------------------------------------------------------- AES ------
+// AES-128-CBC, decrypt only, PKCS#7. The WAP VIP pages key their body with this
+// (CryptoJS.AES.decrypt, which defaults to CBC+PkCS7 and -- because the
+// ciphertext does not start with "Salted__" -- applies no KDF and no salt, so the
+// key and IV are the raw 16 UTF-8 bytes the page's own KDF produced).
+//
+// Decrypt-only on purpose: nothing in this project encrypts with AES, and dropping
+// the forward direction keeps the code and its tables to roughly half. wolfSSL's
+// aes.c is already linked into the firmware image, but reaching for it would put a
+// wolfSSL include in this library, which is what keeps JjwxcApi compilable and
+// testable on a host.
+struct Aes128 {
+  static constexpr size_t kBlockSize = 16;
+  static constexpr size_t kKeyLen = 16;
+
+  // Decrypts `inLen` bytes (a multiple of kBlockSize) into `out` and strips PKCS#7
+  // padding. Returns the plaintext length, or -1 on bad alignment or padding.
+  // `out` and `in` must not overlap; use cbcDecryptInPlace to work over a buffer.
+  static int32_t cbcDecrypt(const uint8_t key[kKeyLen], const uint8_t iv[kKeyLen], const uint8_t* in, size_t inLen,
+                            uint8_t* out, size_t outCap);
+
+  // Same, overwriting `buf`. Each block's ciphertext is copied out before the block
+  // is decrypted, so the CBC chain survives. That matters here: the caller's buffer
+  // is a slice of one shared PSRAM scratch region, and a 36 KB VIP body has nowhere
+  // else to go.
+  static int32_t cbcDecryptInPlace(const uint8_t key[kKeyLen], const uint8_t iv[kKeyLen], uint8_t* buf, size_t bufLen);
+};
+
 // ------------------------------------------------------------- Base64 ------
 struct Base64 {
   // Standard alphabet with '=' padding. Returns decoded length, or -1 on
