@@ -488,6 +488,15 @@ bool KeyboardEntryActivity::cursorPositionFromPoint(const int x, const int y, si
                                                                    toggleGap
                                                              : 0;
   const int textAreaWidth = pageWidth - 2 * effectiveMargin - toggleReserve;
+  // The [abc] toggle is drawn one line below the last text line, so that line's
+  // hit rect -- which extends verticalSpacing past the glyphs -- overlaps it, and
+  // `x >= lineStartX + textWidth` would swallow the tap as an end-of-line cursor
+  // placement before the toggle test below ever runs. Masked text is short, so
+  // that branch always won. Text never reaches this column (textAreaWidth already
+  // reserves it), so excluding the column costs nothing and keeps the two hit
+  // regions disjoint.
+  const bool hasToggleColumn = (inputType == InputType::Password);
+  const int toggleColumnX = pageWidth - effectiveMargin - (toggleReserve - toggleGap) - 4;
   const int maxLineWidth = textAreaWidth;
   const bool centerText = metrics.keyboardCenteredText;
   std::string displayText = displayTextForCurrentState();
@@ -510,7 +519,8 @@ bool KeyboardEntryActivity::cursorPositionFromPoint(const int x, const int y, si
     lastLineStartX = lineStartX;
     lastLineWidth = textWidth;
 
-    if (y >= lineY - metrics.verticalSpacing && y < lineY + lineHeight + metrics.verticalSpacing) {
+    if (y >= lineY - metrics.verticalSpacing && y < lineY + lineHeight + metrics.verticalSpacing &&
+        !(hasToggleColumn && x >= toggleColumnX)) {
       if (x <= lineStartX) {
         position = static_cast<size_t>(isRtl ? lineEndIdx : lineStartIdx);
         return true;
