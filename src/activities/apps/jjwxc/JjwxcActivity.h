@@ -296,6 +296,13 @@ class JjwxcActivity final : public Activity {
   // into a request for the emailed/SMSed code and retries.
   bool needDeviceCode_ = false;
   bool pendingPromptDeviceCode_ = false;
+  // One code send per user-initiated login. The service can answer "supply a
+  // verification code" again after we have supplied one -- 6018 is not documented
+  // and its exact meaning is not confirmed -- and without this bound each answer
+  // would email the user again and re-prompt, forever. Reset by startLogin(false),
+  // i.e. by a fresh attempt that carries no code, which is the only thing that
+  // legitimately starts a new sequence.
+  bool deviceCodeSent_ = false;
   JjwxcHttpTransport transport_;
   uint8_t* scratch_ = nullptr;
   size_t scratchCap_ = 0;

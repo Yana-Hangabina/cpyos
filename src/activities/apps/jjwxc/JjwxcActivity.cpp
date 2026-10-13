@@ -217,6 +217,10 @@ void JjwxcActivity::onEnter() {
   // Never carry a plaintext password across an entry into the app.
   password_.clear();
   jobAccountPersisted_.store(false);
+  // A half-finished verification sequence must not survive leaving the app.
+  needDeviceCode_ = false;
+  pendingPromptDeviceCode_ = false;
+  deviceCodeSent_ = false;
 
   busyScreen_ = false;
   sleepHoldoffUntil_ = 0;
@@ -397,7 +401,9 @@ void JjwxcActivity::fail(jjwxc::Status s) {
   // looking for a broken server instead of an unrecognised answer. Where the service
   // did send a sentence, that sentence replaces the generic one; the numeric code is
   // still appended below, so an empty message is still diagnosable from the screen.
-  if (id == StrId::STR_JJWXC_ERR_SERVER && jobServerMessage_[0] != '\0') text = jobServerMessage_;
+  if ((id == StrId::STR_JJWXC_ERR_SERVER || id == StrId::STR_JJWXC_ERR_DEVICE_CODE) && jobServerMessage_[0] != '\0') {
+    text = jobServerMessage_;
+  }
   // Append the service's own numeric code when it gave one. It is a number, not a
   // word, so this splices no untranslated text into the message -- and for any code
   // statusFromCode() does not know it is the only part of the screen that says
@@ -803,6 +809,16 @@ void JjwxcActivity::pollJob() {
   }
   if (needDeviceCode_) {
     needDeviceCode_ = false;
+    if (deviceCodeSent_) {
+      // The service asked for a code again after we sent one and the user typed it
+      // in. Sending another would email them once per attempt with no way out, so
+      // stop and report. Whatever 6018 really means, it is not satisfied by the
+      // code we just supplied, and guessing again is not free.
+      LOG_ERR(kTag, "verification code rejected or still required (code=%ld); not sending another", jobDetailCode_);
+      fail(jjwxc::Status::NeedDeviceCode);
+      return;
+    }
+    deviceCodeSent_ = true;
     const bool email = pendingCheckType_ == "email";
     // Ask the server to send the code, then collect it on the keyboard.
     jobWhat_ = tr(STR_JJWXC_DEVICE_CODE);
@@ -815,6 +831,12 @@ void JjwxcActivity::pollJob() {
           jjwxc::Scratch scratch{scratch_, scratchCap_};
           jjwxc::DeviceCodeResult res;
           jobStatus_ = jjwxc::sendDeviceCode(transport_, accountName_.c_str(), email ? "email" : "phone", scratch, res);
+          // Same rule as the login path: the mapped status is lossy and the service's
+          // own sentence is the only account of what it actually objected to.
+          snprintf(jobServerMessage_, sizeof(jobServerMessage_), "%s", res.message);
+          if (jobStatus_ != jjwxc::Status::Ok) {
+            LOG_ERR(kTag, "getDeviceSecurityCode -> %s message='%s'", jjwxc::statusText(jobStatus_), res.message);
+          }
         },
         tr(STR_JJWXC_SENDING_CODE));
     return;
@@ -3186,6 +3208,9 @@ void JjwxcActivity::promptDeviceCode() {
 }
 
 void JjwxcActivity::startLogin(bool withDeviceCode) {
+  // A login that carries no code is the start of a sequence, so it re-arms the one
+  // code send that sequence is allowed. A retry (withDeviceCode) must not.
+  if (!withDeviceCode) deviceCodeSent_ = false;
   if (!cred_.hasIdentifiers()) {
     // Persisted and reused across logins; a fresh fingerprint every time makes
     // the server treat each attempt as a new device.

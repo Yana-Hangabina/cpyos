@@ -217,7 +217,18 @@ Status statusFromCode(long code) {
     case 0:
     case 200: return Status::Ok;
     case 1004: return Status::NeedLogin;
-    case 221003: return Status::NeedDeviceCode;
+    // Two different codes both mean "supply a verification code", and only the
+    // first one was known. Measured live on app.jjwxc.org/androidapi/login:
+    //   221003  the documented "unknown device" answer, carries the offered
+    //           channels (email/phone) in data[]
+    //   6018    message "6018:请校验验证码~", carries no channel list
+    // Leaving 6018 in the `default` arm below reported "晋江服务端错误" and, worse,
+    // never set the flag that drives getDeviceSecurityCode -- so the user was
+    // told the server was broken instead of being asked for the code they were
+    // already expecting to type. With no channel list the caller falls back to
+    // email, which is what the account used for 221003.
+    case 221003:
+    case 6018: return Status::NeedDeviceCode;
     case 2016: return Status::BadUserAgent;
     case 231101: return Status::BadVersion;
     case 231102: return Status::WrongCredentialSource;
@@ -258,6 +269,7 @@ bool codeIsClientLevel(const long code) {
     case 1005:    // BadCredentials
     case 1006:    // BadCredentials
     case 221003:  // NeedDeviceCode
+    case 6018:    // NeedDeviceCode
       return true;
     default: return false;
   }
