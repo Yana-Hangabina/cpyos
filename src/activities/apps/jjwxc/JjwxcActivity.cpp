@@ -1477,21 +1477,38 @@ void JjwxcActivity::cacheChapterRange(uint32_t fromOrdinal, uint32_t toOrdinal) 
   // and an input handler must not walk the card. Asking the server is what can
   // spend money, so the run parks before its first request and pollJob() turns the
   // count into a prompt. A parked run has written nothing.
-  if (autoBuy_ == JjwxcStore::AutoBuy::Ask && cacheMode_ != CacheMode::RetryBlocked) {
+  if (autoBuy_ == JjwxcStore::AutoBuy::Ask) {
     uint32_t vipPending = 0;
     JjwxcStore::TocRecord scan;
     for (uint32_t i = fromOrdinal; i <= toOrdinal; ++i) {
       if (!toc.read(i, scan)) break;
       if (JjwxcStore::isReadable(scan.state)) continue;
-      // A recorded refusal is never re-requested below, so it cannot trigger a
-      // purchase and must not be counted here either.
-      if (scan.state == static_cast<uint8_t>(JjwxcStore::ChapterState::Unpurchased)) continue;
-      if (chapterLooksVip(scan)) ++vipPending;
+      const bool refused = scan.state == static_cast<uint8_t>(JjwxcStore::ChapterState::Unpurchased);
+      const bool locked = scan.state == static_cast<uint8_t>(JjwxcStore::ChapterState::Locked);
+      // Count only what this mode will actually ask the server about. An author-
+      // locked chapter can never be bought, so it is never a purchase risk.
+      bool willRequest = false;
+      switch (cacheMode_) {
+        case CacheMode::Incremental:
+          // A recorded refusal is left alone, so it cannot trigger a purchase.
+          willRequest = !refused && !locked && chapterLooksVip(scan);
+          break;
+        case CacheMode::Refresh:
+          willRequest = !locked && (refused || chapterLooksVip(scan));
+          break;
+        case CacheMode::RetryBlocked:
+          // The whole point of this mode is to re-request the refusals, which makes
+          // it the one path that can spend money *again* -- so it is gated too, and
+          // an explicit tap on the row is not treated as consent on its own.
+          willRequest = refused;
+          break;
+      }
+      if (willRequest) ++vipPending;
     }
     if (vipPending > 0) {
       toc.close();
       jobConsentNeeded_.store(vipPending);
-      LOG_INF(kTag, "cache parked: %lu VIP chapter(s) in range may trigger auto-purchase",
+      LOG_INF(kTag, "cache parked: %lu chapter(s) in range may trigger auto-purchase",
               static_cast<unsigned long>(vipPending));
       return;
     }
