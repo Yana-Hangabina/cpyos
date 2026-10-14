@@ -47,7 +47,15 @@ constexpr const char* kWapFormContentType = "application/x-www-form-urlencoded";
 // which reads as "session expired" and sends the user through a login they did not
 // need.
 struct WapIo {
-  static constexpr size_t kCookieCap = 1024;
+  // 2048, and the arithmetic behind it: sid (133) + JJSESS (387, measured -- it was 376
+  // on an earlier day, so it grows) + JJEVER (62) is already 606 bytes with separators,
+  // leaving 418 at the old 1024 for four more cookies including a percent-encoded CJK
+  // nickname. buildHeader() STOPS at the first cookie that does not fit, so an overflow
+  // here silently drops whichever cookies come after it -- and if sid is one of them,
+  // every authenticated request fails in a way that looks like a dead session or a
+  // broken network rather than a short buffer. PSRAM has megabytes spare; the risk does
+  // not pay for 1 KB.
+  static constexpr size_t kCookieCap = 2048;
   static constexpr size_t kUrlCap = 320;      // a /vip/N/C URL plus a query string
   static constexpr size_t kLocationCap = 256;  // a Location is a URL, same budget
 

@@ -351,6 +351,10 @@ class JjwxcActivity final : public Activity {
 
   bool ensureWapSession();
   void releaseWapSession();
+  // Gates the one full-size "the WAP VIP chain worked" log line to the first success per
+  // app entry. A 200-chapter download must not print 200 of them, but the first is the
+  // only place the whole chain's sizes and cost are visible together.
+  bool vipChainProven_ = false;
   // The WAP session, not Credentials, is what "logged in" means now: sid is 133
   // characters and Credentials::token is 48. Every UI gate that used to ask
   // cred_.valid() asks this instead.

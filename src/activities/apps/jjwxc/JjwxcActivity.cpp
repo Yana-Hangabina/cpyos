@@ -344,6 +344,7 @@ void JjwxcActivity::onEnter() {
   pendingPromptDeviceCode_ = false;
   deviceCodeSent_ = false;
 
+  vipChainProven_ = false;
   busyScreen_ = false;
   sleepHoldoffUntil_ = 0;
   lastProgressBucket_ = 0;
@@ -1298,11 +1299,29 @@ jjwxc::Status JjwxcActivity::fetchWapVipChapter(const char* novelId, const uint3
   // would then report as a malformed chapter.
   jjwxc::WapOptions opt;
   jjwxc::WapResponse res;
+  // Diagnostics for the failure paths below. "Progress stuck at 0%, then 网络错误" is
+  // unactionable as reported: it does not say which of the two requests this chapter
+  // makes failed, how long it took, or whether the session was even attached. Every
+  // failure path now says all three, because a 45 s transport timeout retried once is
+  // 90 s of a frozen progress bar with nothing on screen to explain it.
+  const uint32_t t0 = millis();
+  const auto failInfo = [&](const char* stage, int code) {
+    LOG_ERR(kTag, "VIP ch %lu %s failed: code=%d after %lums cookie=%uB%s url=%.100s", (unsigned long)chapterId, stage,
+            code, (unsigned long)(millis() - t0), (unsigned)strlen(wapIo_->cookie),
+            res.cookieHeaderTruncated ? " TRUNCATED" : "", res.finalUrl);
+  };
   const int http = wap_->get(url, opt, &collectBuffer, &col, res);
   if (http < 0) {
     jobDetailCode_ = http;
-    LOG_ERR(kTag, "VIP chapter %lu request failed (%d)", (unsigned long)chapterId, http);
+    failInfo("page request", http);
     return jjwxc::Status::Network;
+  }
+  if (res.cookieHeaderTruncated) {
+    // buildHeader() stops at the first cookie that does not fit, so a truncated header
+    // may be missing sid entirely -- which the server answers as an anonymous request.
+    // Loud, because every symptom downstream of it looks like something else.
+    LOG_ERR(kTag, "VIP ch %lu: cookie header hit the %u-byte cap; the session may not have been sent",
+            (unsigned long)chapterId, (unsigned)jjwxc::WapIo::kCookieCap);
   }
   if (res.sawRedirect) {
     // Classified in the library, not here, so a host test can pin it: this exact rule
@@ -1393,10 +1412,15 @@ jjwxc::Status JjwxcActivity::fetchWapVipChapter(const char* novelId, const uint3
   BufferCollector fontCol{reinterpret_cast<char*>(fontSlice), kWapFontSlice - 1, 0, false};
   jjwxc::WapOptions fontOpt;
   jjwxc::WapResponse fontRes;
+  const uint32_t tFont = millis();
   const int fontHttp = wap_->get(fontUrl, fontOpt, &collectBuffer, &fontCol, fontRes);
   if (fontHttp < 0 || fontHttp != 200 || fontCol.len == 0 || fontCol.overflow) {
-    LOG_ERR(kTag, "watermark font %s failed: http=%d bytes=%u overflow=%d", fontName, fontHttp, (unsigned)fontCol.len,
-            (int)fontCol.overflow);
+    // This is a SECOND host (static.jjwxc.net), so it costs a fresh TLS handshake and a
+    // host switch on the shared session. Naming the stage matters: a timeout here looks
+    // identical to one on the page request unless the log says which.
+    LOG_ERR(kTag, "VIP ch %lu font %s failed: http=%d bytes=%u overflow=%d after %lums (total %lums) url=%.100s",
+            (unsigned long)chapterId, fontName, fontHttp, (unsigned)fontCol.len, (int)fontCol.overflow,
+            (unsigned long)(millis() - tFont), (unsigned long)(millis() - t0), fontRes.finalUrl);
     return fontHttp < 0 ? jjwxc::Status::Network : jjwxc::Status::Protocol;
   }
 
@@ -1456,6 +1480,17 @@ jjwxc::Status JjwxcActivity::fetchWapVipChapter(const char* novelId, const uint3
   }
   meta.textBytes = wr.textLen;
   meta.isVip = true;
+  // One line per chapter is too chatty for a 200-chapter download, but the FIRST
+  // success is worth seeing in full: it is the only place the whole chain's sizes and
+  // cost are visible together, and it is what distinguishes "the chain works and
+  // chapter 40 is different" from "the chain has never worked".
+  if (!vipChainProven_) {
+    vipChainProven_ = true;
+    LOG_INF(kTag, "VIP chain ok: ch %lu page=%uB gbk=%d font=%s(%uB) text=%uB pua=%u/%u in %lums",
+            (unsigned long)chapterId, (unsigned)col.len, (int)wasGbk, fontName, (unsigned)fontCol.len,
+            (unsigned)wr.textLen, (unsigned)wr.puaTotal - (unsigned)wr.puaUnresolved, (unsigned)wr.puaTotal,
+            (unsigned long)(millis() - t0));
+  }
   // The page's own contentvars carry a chapterid, so this is the SERVER's answer to
   // "which chapter did I just give you", not an echo of what we asked for -- which is
   // what makes the caller's mismatch gate meaningful on this path rather than vacuous.
