@@ -816,9 +816,20 @@ update this section.
   named after the bytes' actual type, because the EPUB loader picks its decoder
   from the href's extension. A failed download is not fatal and leaves the file
   absent.
+- `<novelId>/cover.thumb.bmp` is a derived 200x280 BMP the book-detail page draws,
+  converted from `cover.source.jpg` by the same JPEG/PNG converter the EPUB and
+  WeRead thumbnails use. It is a cache in the strict sense: nothing but that page
+  reads it, deleting it costs one regeneration, and a fresh `cover.source.jpg`
+  removes it so the picture cannot outlive the art it was built from. Written via
+  `cover.thumb.bmp.part` and an atomic replace. The BMP is the standard
+  `BmpHeader` + palette + rows layout `Bitmap` reads; the size is a compile-time
+  constant rather than part of the name because the page asks for exactly that size,
+  which is what lets `drawBitmap()` blit it 1:1 instead of rescaling it a second
+  time.
 - Transient siblings, all removed before a job writes and after it finishes:
   `toc.bin.part`, `novel.bin.part`, `content.part`, `nav.part`, `central.part`,
-  `book.epub.part`, `cover.source.jpg.part`, `chapters/*.xhtml.part` and any
+  `book.epub.part`, `cover.source.jpg.part`, `cover.thumb.bmp.part`,
+  `chapters/*.xhtml.part` and any
   `.bak` left by an interrupted atomic replace. `central.part` holds the ZIP
   central directory while the store-only archive is assembled, which is what keeps
   the packager's RAM cost at its 4 KiB copy buffer.

@@ -96,17 +96,32 @@ struct Credentials {
   bool hasIdentifiers() const { return identifiers[0] != '\0'; }
 };
 
+// What one `novelbasicinfo` reply carries, minus the blurb.
+//
+// The service returns 66 keys (measured 2026-10-15, novelId=3157187, anonymous,
+// 5,494 bytes); these are the ones a reader UI can do something with. Every field
+// is optional on the wire: a blocked or half-populated book omits keys rather than
+// sending them empty, so each one is copied through copyField() and callers must
+// treat '\0' as "not available" rather than as a value.
+//
+// The long blurb (`novelIntro`, 928 characters / 1,868 UTF-8 bytes for that same
+// book) is deliberately NOT a member. A fixed buffer big enough for it would sit in
+// internal RAM for the whole life of the activity, which is the one thing this
+// project's memory discipline forbids; it arrives through NovelIntroSink instead.
 struct NovelInfo {
   char novelId[16] = {};
   char novelName[96] = {};
   char authorName[48] = {};
   char authorId[16] = {};
-  char novelClass[48] = {};
-  char novelTags[96] = {};
-  char sizeText[24] = {};      // novelsizeformat, e.g. "12.92万"
+  char novelClass[48] = {};     // "原创-言情-古色古香-爱情-女主"
+  char novelTags[96] = {};      // comma-separated, e.g. "灵异神怪,种田文,爽文"
+  char sizeText[24] = {};       // novelsizeformat, e.g. "12.92万"
   char lastChapterName[64] = {};
   char renewDate[24] = {};
-  char coverUrl[192] = {};
+  char coverUrl[192] = {};  // novelCover, the _300_420 thumbnail; originalCover is 426 KB
+  // `novelIntroShort`: the author's one-line tagline ("警惕修仙陷阱，从你我做起。"),
+  // NOT an abbreviation of novelIntro. The two are independent fields and a book can
+  // have either, both or neither.
   char introShort[96] = {};
   uint32_t chapterCount = 0;
   uint32_t maxChapterId = 0;
@@ -176,6 +191,21 @@ struct DeviceCodeResult {
 using ChapterSink = bool (*)(void* ctx, const ChapterEntry& entry, size_t index);
 using ShelfSink = bool (*)(void* ctx, const ShelfEntry& entry, size_t index);
 using SearchSink = bool (*)(void* ctx, const SearchItem& item, size_t index);
+
+// The long blurb, `novelIntro`. Delivered raw and at most once per reply, so the
+// caller decides where the bytes live (PSRAM, in this project) instead of this
+// struct carrying a multi-kilobyte buffer in internal RAM.
+//
+// RAW means HTML-escaped exactly as the service sent it: the line breaks are the
+// seven-character sequence `&lt;br/&gt;`, and `&amp;`/`&nbsp;` appear as themselves.
+// Unescaping is the caller's job and the two functions that already do it for WAP
+// chapter bodies are the right ones, in this order:
+//   len = wapDecodeEntities(buf, len);   // &lt;br/&gt; -> <br/>
+//   len = wapHtmlToText(buf, len);       // <br/> -> '\n', tags dropped, ends trimmed
+// Both work in place and never grow the buffer, so one allocation covers it.
+//
+// Returning false aborts the fetch, which surfaces as Status::Cancelled.
+using NovelIntroSink = bool (*)(void* ctx, const char* value, size_t len);
 
 // ---------------------------------------------------------------------------
 // URL building (exposed for tests)
@@ -342,7 +372,11 @@ class SearchParser {
 };
 
 // Parses the small single-object responses (novelbasicinfo, login).
-bool parseNovelInfo(const char* json, size_t len, NovelInfo& out);
+// The intro sink is the buffer-fed twin of fetchNovelInfo's; a refusal makes this
+// return false rather than reporting a cancellation, since there is no download to
+// stop.
+bool parseNovelInfo(const char* json, size_t len, NovelInfo& out, NovelIntroSink introSink = nullptr,
+                    void* introCtx = nullptr);
 bool parseLogin(const char* json, size_t len, LoginResult& out);
 bool parseDeviceCode(const char* json, size_t len, DeviceCodeResult& out);
 
@@ -375,7 +409,7 @@ Status sendDeviceCode(Transport& t, const char* loginName, const char* checkType
                       DeviceCodeResult& out);
 
 Status fetchNovelInfo(Transport& t, const Credentials& cred, const char* novelId, const Scratch& scratch,
-                      NovelInfo& out);
+                      NovelInfo& out, NovelIntroSink introSink = nullptr, void* introCtx = nullptr);
 
 // Streams the full catalogue. `maxEntries` caps how many are delivered.
 Status fetchChapterList(Transport& t, const Credentials& cred, const char* novelId, ChapterSink sink, void* ctx,

@@ -404,6 +404,7 @@ std::string novelDirectory(const char* novelId) {
 std::string tocPath(const char* novelId) { return novelDirectory(novelId) + "/toc.bin"; }
 std::string novelInfoPath(const char* novelId) { return novelDirectory(novelId) + "/novel.bin"; }
 std::string coverSourcePath(const char* novelId) { return novelDirectory(novelId) + "/cover.source.jpg"; }
+std::string coverThumbPath(const char* novelId) { return novelDirectory(novelId) + "/cover.thumb.bmp"; }
 std::string contentPartPath(const char* novelId) { return novelDirectory(novelId) + "/content.part"; }
 std::string navPartPath(const char* novelId) { return novelDirectory(novelId) + "/nav.part"; }
 std::string centralPartPath(const char* novelId) { return novelDirectory(novelId) + "/central.part"; }

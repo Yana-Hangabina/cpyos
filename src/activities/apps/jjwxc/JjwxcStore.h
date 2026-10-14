@@ -22,6 +22,7 @@
 //   /.crosspoint/jjwxc/<novelId>/toc.bin      JXT1 header + one TocRecord per chapter
 //   /.crosspoint/jjwxc/<novelId>/chapters/<chapterId>.xhtml
 //   /.crosspoint/jjwxc/<novelId>/cover.source.jpg
+//   /.crosspoint/jjwxc/<novelId>/cover.thumb.bmp    derived; the detail page draws this
 //   /JJWXC/<title>-<novelId>.epub             the single cumulative artefact
 //
 // The files under `.crosspoint` are the chapter-level cache; the EPUB under
@@ -197,6 +198,12 @@ std::string tocPath(const char* novelId);
 std::string novelInfoPath(const char* novelId);
 std::string chapterPath(const char* novelId, uint32_t chapterId);
 std::string coverSourcePath(const char* novelId);
+// The detail page's drawable cover: cover.source.jpg run through the same
+// JPEG/PNG -> BMP converter WeRead uses for its shelf covers
+// (WeReadClient.cpp:3427-3430), at the size the page lays out. It is a derived
+// cache like Epub's thumb_<height>.bmp: the EPUB keeps packaging from
+// cover.source.jpg, and deleting this file only costs one regeneration.
+std::string coverThumbPath(const char* novelId);
 // Transient names, all siblings of the artefact each one becomes.
 std::string contentPartPath(const char* novelId);
 std::string navPartPath(const char* novelId);

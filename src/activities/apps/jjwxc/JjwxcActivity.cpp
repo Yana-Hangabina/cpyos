@@ -2,9 +2,11 @@
 
 #include <HalStorage.h>
 #include <I18n.h>
+#include <JpegToBmpConverter.h>
 #include <LibraryBuilder.h>
 #include <Logging.h>
 #include <Memory.h>
+#include <PngToBmpConverter.h>
 #include <TxtEncoding.h>
 
 #include <Arduino.h>
@@ -57,6 +59,15 @@ constexpr int kListFont = NOTOSANS_14_FONT_ID;
 constexpr int kInfoBlockGap = 12;
 // Longest composed info-block line: label + a 96-byte NovelInfo text field.
 constexpr size_t kInfoLineBytes = 192;
+// Longest one wrapped blurb line held on the stack while it is drawn. At
+// NOTOSANS_14 a 684-px panel fits ~40 Chinese characters (120 bytes) and an 800-px
+// one ~50 (150 bytes), so this is 2.5x the realistic worst case. A line that did
+// not fit would be cut on a code-point boundary by copyWrappedLine() rather than
+// split mid-character, and the next line still starts where the measurement said it
+// would, so nothing is duplicated or lost -- only that one line comes up short.
+constexpr size_t kBlurbLineBytes = 384;
+// Appended to the last visible blurb line when the rest did not fit.
+constexpr const char* kEllipsis = "\xE2\x80\xA6";
 
 // Same 5% bucketing WeRead uses for chapter progress
 // (WeReadActivity.cpp:102-106): a 300-chapter download then asks the panel for
@@ -120,6 +131,22 @@ void truncateToWidth(const GfxRenderer& renderer, const int fontId, char* buf, c
     width += advance;
     i += len;
   }
+}
+
+// Copies `len` bytes of a wrapped line into `dst`, NUL-terminating it and backing
+// off to a code-point boundary if the buffer is narrower than the line.
+// measureWrappedLine() already guarantees a clean boundary at `len`; this covers the
+// other side, where a very wide panel could measure a line longer than the stack
+// buffer. Half a UTF-8 sequence reaching drawText() renders as a box, which is the
+// one failure this app's text handling is not allowed to have.
+void copyWrappedLine(char* dst, const size_t dstSize, const char* src, const size_t len) {
+  if (dst == nullptr || dstSize == 0) return;
+  size_t n = len < dstSize - 1 ? len : dstSize - 1;
+  // A continuation byte is 0b10xxxxxx; stepping back while the first dropped byte is
+  // one lands on a lead byte after at most three steps.
+  while (n > 0 && (static_cast<unsigned char>(src[n]) & 0xC0) == 0x80) --n;
+  memcpy(dst, src, n);
+  dst[n] = '\0';
 }
 
 // The catalogue sink needs both the activity (for the in-memory list) and the
@@ -368,7 +395,9 @@ void JjwxcActivity::onEnter() {
   probeStatus_ = jjwxc::Status::Ok;
   dlPath_.clear();
   novel_ = JjwxcStore::NovelRecord{};
+  intro_.clear();
   tocSummary_ = JjwxcStore::TocSummary{};
+  detailLayoutValid_ = false;
   optionPopup_.dismiss();
   optionPopupClosing_ = false;
 
@@ -380,6 +409,8 @@ void JjwxcActivity::onExit() {
   // the popup must not outlive the screen that owns it.
   optionPopup_.dismiss();
   stopJob();
+  // Rule #5, and the bitmap points at this file: both go before the activity does.
+  releaseCover();
   transport_.resetSession();
   // Drop TLS before the radio, and only tear Wi-Fi down if this activity brought
   // it up -- a connection the user already had is not ours to close.
@@ -417,6 +448,10 @@ void JjwxcActivity::enter(State next) {
   selected_ = 0;
   scroll_ = 0;
   infoLineCount_ = -1;
+  detailLayoutValid_ = false;
+  // The cover belongs to one BookDetail screen: it is opened on the way in and let go
+  // on the way out, so no SD handle is held across a download or a reader hand-off.
+  releaseCover();
   optionPopup_.dismiss();
   optionPopupClosing_ = false;
   // A download finishes by entering Library directly, so the on-disk list has to
@@ -433,6 +468,10 @@ void JjwxcActivity::enter(State next) {
       snprintf(novel_.novelId, sizeof(novel_.novelId), "%s", keepId);
     }
   }
+  // Opened here rather than per frame: a Bitmap parses its headers once and keeps its
+  // row scratch for every draw after that, which is what keeps render() free of
+  // allocations.
+  if (next == State::BookDetail) loadCoverThumb();
   // Refresh only applies to the range screen the confirmation led to.
   if (next != State::DownloadRange) refreshPending_ = false;
   armInputBarrier();
@@ -456,6 +495,7 @@ void JjwxcActivity::showMessage(std::string text, State returnTo, std::string he
   returnState_ = returnTo;
   state_ = State::Message;
   infoLineCount_ = -1;
+  detailLayoutValid_ = false;
   busyScreen_ = false;
   armInputBarrier();
   requestUpdate();
@@ -579,6 +619,10 @@ const char* JjwxcActivity::autoBuyPolicyLabel(const JjwxcStore::AutoBuy policy) 
 void JjwxcActivity::rebuildRows() {
   rows_.clear();
   rowIds_.clear();
+  // The detail block reserves room for the action rows, so a change in how many
+  // there are changes the block's height. Invalidating here rather than at each call
+  // site is what keeps that true for rows added later.
+  detailLayoutValid_ = false;
   char sub[128];
   switch (state_) {
     case State::Disclaimer:
@@ -651,7 +695,18 @@ void JjwxcActivity::rebuildRows() {
       break;
     case State::SearchResults:
       for (const auto& s : search_) {
-        snprintf(sub, sizeof(sub), "%s · %s", s.authorName, s.sizeText);
+        // The WAP search page carries only the title, the author and two links, so
+        // sizeText and introShort are empty for every row it produces (see
+        // onSearchEntryAdapter). Printing the separator anyway left every result
+        // reading "岐山娘 · " -- a dangling "·" that claims a second fact the page
+        // never gave, which is the same mistake the shelf row's "0章" was.
+        if (s.sizeText[0] != '\0') {
+          snprintf(sub, sizeof(sub), "%s · %s", s.authorName, s.sizeText);
+        } else if (s.introShort[0] != '\0') {
+          snprintf(sub, sizeof(sub), "%s · %s", s.authorName, s.introShort);
+        } else {
+          snprintf(sub, sizeof(sub), "%s", s.authorName);
+        }
         rows_.push_back({s.novelName, sub});
         rowIds_.push_back(s.novelId);
       }
@@ -1761,6 +1816,9 @@ void JjwxcActivity::openBook(const std::string& novelId) {
   // or the search results.
   bookDetailOrigin_ = (state_ == State::SearchResults) ? State::SearchResults : State::Shelf;
   info_ = jjwxc::NovelInfo{};
+  // Cleared with info_, not after the fetch: a book whose metadata request fails must
+  // show no blurb rather than the previous book's.
+  intro_.clear();
   novel_ = JjwxcStore::NovelRecord{};
   snprintf(novel_.novelId, sizeof(novel_.novelId), "%s", novelId.c_str());
   // Read the persisted record first: it is what makes the cached-chapter count and
@@ -1774,6 +1832,7 @@ void JjwxcActivity::openBook(const std::string& novelId) {
   rangeFrom_ = -1;
   rangeTo_ = -1;
   infoLineCount_ = -1;
+  detailLayoutValid_ = false;
   // Offline with this novel already on the card, the detail page still has a title,
   // an author and every cached chapter to offer. The fallback buried in the job below
   // cannot deliver that: withNetwork() stops at the Wi-Fi page and never launches the
@@ -1799,7 +1858,36 @@ void JjwxcActivity::openBook(const std::string& novelId) {
         launchJob(
             [this] {
               jjwxc::Scratch scratch{scratch_, scratchCap_};
-              jobStatus_ = jjwxc::fetchNovelInfo(transport_, cred_, novelId_.c_str(), scratch, info_);
+              // Anonymous and free-hosted: novelbasicinfo needs no credential, which is
+              // why a book reached from the search results gets exactly the metadata a
+              // shelf book does -- the same call, the same host, no sid.
+              jobStatus_ = jjwxc::fetchNovelInfo(transport_, cred_, novelId_.c_str(), scratch, info_,
+                                                 &JjwxcActivity::onNovelIntro, this);
+              if (jobStatus_ == jjwxc::Status::Ok) {
+                // The tagline leads the blurb when the service sent both. They are
+                // independent fields, not long and short forms of one another (measured:
+                // 13 characters vs 928 for the same book), and the tagline is the
+                // sentence the site itself puts above the fold.
+                if (!intro_.empty() && info_.introShort[0] != '\0') {
+                  const size_t tagLen = strlen(info_.introShort);
+                  jjwxc::PsramString lead;
+                  lead.reserve(tagLen + 2 + intro_.size());
+                  lead.append(info_.introShort, tagLen);
+                  lead.append("\n\n", 2);
+                  lead.append(intro_);
+                  intro_.swap(lead);
+                }
+                // The detail page draws a cover, so make sure one exists before the page
+                // is entered rather than on the frame that wants it. Best effort: it is
+                // after the status check and never changes jobStatus_, because a book
+                // with no picture is a book, not an error.
+                if (!jobCancel_.load()) {
+                  if (info_.coverUrl[0] != '\0') {
+                    snprintf(novel_.coverUrl, sizeof(novel_.coverUrl), "%s", info_.coverUrl);
+                  }
+                  if (!ensureCoverThumb()) LOG_INF(kTag, "no cover thumbnail for %s", novelId_.c_str());
+                }
+              }
               // A card that already holds this novel stays usable without a network:
               // the detail page loses the fields only novelbasicinfo provides, but the
               // catalogue, the chapter states and the cached chapters are all local, so
@@ -1951,6 +2039,43 @@ bool JjwxcActivity::onNovelEntry(void* ctx, const JjwxcStore::NovelRecord& rec, 
   return true;
 }
 
+// Receives `novelIntro` from the SAX parser and turns it into the prose the detail
+// page draws. Runs on the worker task; the UI thread reads intro_ only after
+// jobDone_, which is the same ordering info_ itself relies on.
+bool JjwxcActivity::onNovelIntro(void* ctx, const char* value, const size_t len) {
+  auto* self = static_cast<JjwxcActivity*>(ctx);
+  if (self->jobCancel_.load()) return false;
+  self->intro_.clear();
+  if (value == nullptr || len == 0) return true;
+
+  // Bounded, and cut on a code-point boundary: the cap is what stops a pathological
+  // reply from asking PSRAM for megabytes, and a blurb that ends in half a character
+  // would render as a box.
+  //
+  // The allocation itself is PSRAM (jjwxc::PsramString) and cannot be null-checked --
+  // under -fno-exceptions a failed std::string allocation aborts rather than reporting
+  // -- so the cap is the only defence and 8 KB against ~3.6 MB of free PSRAM is a wide
+  // margin. This is the same exposure every row string in this app already has.
+  size_t n = len < kMaxIntroBytes ? len : kMaxIntroBytes;
+  while (n > 0 && n < len && (static_cast<unsigned char>(value[n]) & 0xC0) == 0x80) --n;
+  self->intro_.assign(value, n);
+
+  // The service escapes the blurb's markup: the line breaks are the literal seven
+  // characters `&lt;br/&gt;` (measured: 40 of them in a 928-character intro, and no
+  // newline anywhere in it). Both repairs run in place and never grow the buffer,
+  // and both are already in the image for the WAP chapter path, so unescaping the
+  // blurb costs no Flash:
+  //   wapDecodeEntities  &lt;br/&gt; -> <br/>, &amp;/&nbsp;/&#NN; -> themselves
+  //   wapHtmlToText      <br/> -> '\n', every other tag dropped, 3+ newlines folded
+  //                      to 2, trailing space before a break dropped, ends trimmed
+  char* buf = &self->intro_[0];
+  size_t out = jjwxc::wapDecodeEntities(buf, self->intro_.size());
+  out = jjwxc::wapHtmlToText(buf, out);
+  self->intro_.resize(out);  // never grows, so this cannot allocate
+  LOG_INF(kTag, "blurb: %u raw -> %u bytes of prose", (unsigned)n, (unsigned)out);
+  return true;
+}
+
 bool JjwxcActivity::onPackageCancelled(void* ctx) { return static_cast<JjwxcActivity*>(ctx)->jobCancel_.load(); }
 
 void JjwxcActivity::onPackageProgress(void* ctx) {
@@ -2084,6 +2209,129 @@ void JjwxcActivity::onCoverHeader(void* ctx, const char* name, size_t nameLen, c
   if (nameLen == 8 && strncasecmp(name, "location", 8) == 0 && value) {
     snprintf(c->location, sizeof(c->location), "%s", value);
   }
+}
+
+// cover.source.jpg -> cover.thumb.bmp, at the size the detail page lays out.
+//
+// This is WeRead's cover pipeline, not a new one: the same converter pair its
+// Operation::convertCoverSource() uses (WeReadClient.cpp:3427-3430), the same
+// `.part` + atomicReplace write, and the same `Bitmap` + GfxRenderer::drawBitmap the
+// themes and both reading apps already draw cached covers with. Both converters are
+// linked into the image for the EPUB thumbnail path regardless, so the Flash cost is
+// the few dozen instructions below.
+//
+// It runs on the worker task: JPEGDEC decodes a 300x420 source in MCU rows and the
+// write is a stream, but neither belongs in an input handler.
+bool JjwxcActivity::buildCoverThumb() {
+  const std::string source = JjwxcStore::coverSourcePath(novelId_.c_str());
+  const std::string thumb = JjwxcStore::coverThumbPath(novelId_.c_str());
+  const std::string part = thumb + ".part";
+  if (Storage.exists(part.c_str())) Storage.remove(part.c_str());
+
+  HalFile magicProbe;
+  if (!Storage.openFileForRead(kTag, source, magicProbe)) {
+    LOG_ERR(kTag, "cannot open the cover source %s", source.c_str());
+    return false;
+  }
+  // Chosen on the bytes, not the extension: downloadCover() accepts either magic and
+  // names the file .jpg whichever it got. Epub's converter picks the same way.
+  uint8_t magic[3] = {};
+  const bool read = magicProbe.read(magic, sizeof(magic)) == static_cast<int>(sizeof(magic));
+  magicProbe.close();
+  const bool isJpeg = read && magic[0] == 0xFF && magic[1] == 0xD8 && magic[2] == 0xFF;
+  const bool isPng = read && magic[0] == 0x89 && magic[1] == 'P' && magic[2] == 'N';
+  if (!isJpeg && !isPng) {
+    LOG_ERR(kTag, "cover source is neither JPEG nor PNG");
+    return false;
+  }
+
+  HalFile input;
+  HalFile output;
+  if (!Storage.openFileForRead(kTag, source, input) || !Storage.openFileForWrite(kTag, part, output)) {
+    if (input.isOpen()) input.close();
+    if (output.isOpen()) output.close();
+    Storage.remove(part.c_str());
+    LOG_ERR(kTag, "cannot open the cover thumbnail for writing");
+    return false;
+  }
+  const bool converted = isPng ? PngToBmpConverter::pngFileToBmpStreamWithSize(input, output, kCoverThumbWidth,
+                                                                               kCoverThumbHeight)
+                               : JpegToBmpConverter::jpegFileToBmpStreamWithSize(input, output, kCoverThumbWidth,
+                                                                                 kCoverThumbHeight);
+  // Explicit close before the rename (AGENTS.md rule #5).
+  input.close();
+  output.flush();
+  output.close();
+  if (!converted) {
+    Storage.remove(part.c_str());
+    LOG_ERR(kTag, "cover thumbnail conversion failed (%s)", isPng ? "png" : "jpeg");
+    return false;
+  }
+  if (!WeReadStore::atomicReplace(part, thumb)) {
+    Storage.remove(part.c_str());
+    LOG_ERR(kTag, "cannot put the cover thumbnail in place");
+    return false;
+  }
+  LOG_INF(kTag, "cover thumbnail built: %dx%d", kCoverThumbWidth, kCoverThumbHeight);
+  return true;
+}
+
+bool JjwxcActivity::ensureCoverThumb() {
+  const std::string thumb = JjwxcStore::coverThumbPath(novelId_.c_str());
+  const std::string source = JjwxcStore::coverSourcePath(novelId_.c_str());
+  if (jobCancel_.load()) return false;
+
+  bool freshSource = false;
+  if (!Storage.exists(source.c_str())) {
+    if (novel_.coverUrl[0] == '\0') return false;  // nothing to fetch it from
+    if (!JjwxcStore::ensureNovelRoot(novelId_.c_str())) return false;
+    if (!downloadCover()) {
+      // Keep a thumbnail built from an earlier source if there is one: a stale
+      // picture beats no picture only when nothing fresher is available, and here
+      // nothing is.
+      return Storage.exists(thumb.c_str());
+    }
+    freshSource = true;
+  }
+  if (!freshSource && Storage.exists(thumb.c_str())) return true;
+  // A new source invalidates the thumbnail built from the old one. Covers do change
+  // (the author replaces the art), and the wrong cover is worse than none.
+  if (Storage.exists(thumb.c_str()) && !Storage.remove(thumb.c_str())) {
+    LOG_ERR(kTag, "cannot remove the stale cover thumbnail");
+    return false;
+  }
+  return buildCoverThumb();
+}
+
+void JjwxcActivity::loadCoverThumb() {
+  releaseCover();
+  const std::string thumb = JjwxcStore::coverThumbPath(novelId_.c_str());
+  if (!Storage.exists(thumb.c_str())) return;
+  if (!Storage.openFileForRead(kTag, thumb, coverFile_)) {
+    LOG_ERR(kTag, "cannot open %s", thumb.c_str());
+    return;
+  }
+  auto bitmap = makeUniqueNoThrow<Bitmap>(coverFile_);
+  if (!bitmap) {
+    LOG_ERR(kTag, "OOM: cover bitmap");
+    coverFile_.close();
+    return;
+  }
+  // parseHeaders() is what validates the file; a thumbnail left half-written by an
+  // interrupted run is rejected here and the page simply draws no picture.
+  if (bitmap->parseHeaders() != BmpReaderError::Ok || bitmap->getWidth() <= 0 || bitmap->getHeight() <= 0) {
+    LOG_ERR(kTag, "cover thumbnail is not a readable BMP");
+    bitmap.reset();
+    coverFile_.close();
+    return;
+  }
+  coverBitmap_ = std::move(bitmap);
+}
+
+void JjwxcActivity::releaseCover() {
+  // The bitmap holds a pointer to the file, so it goes first.
+  coverBitmap_.reset();
+  if (coverFile_.isOpen()) coverFile_.close();
 }
 
 void JjwxcActivity::invalidateReaderCache(const std::string& path) {
@@ -2628,6 +2876,10 @@ void JjwxcActivity::cacheChapterRange(uint32_t fromOrdinal, uint32_t toOrdinal) 
   bool coverChanged = false;
   if (!jobCancel_.load() && !Storage.exists(JjwxcStore::coverSourcePath(novelId_.c_str()).c_str())) {
     coverChanged = downloadCover();
+    // The detail page draws a thumbnail, not the source JPEG, and this is the run that
+    // just produced the source. Building it here costs one decode on a task that is
+    // already off the UI thread, and saves the next visit to the page from having to.
+    if (coverChanged) buildCoverThumb();
   }
   // The remaining phases are SD-only; holding a socket across them fragments the
   // heap (the same rule WeRead follows at Phase::PackageBook).
@@ -2779,6 +3031,7 @@ void JjwxcActivity::launchCacheJob(const uint32_t fromOrdinal, const uint32_t to
   jobTargetOrdinal_ = (openAfter && fromOrdinal == toOrdinal) ? static_cast<int>(fromOrdinal) : -1;
   state_ = State::Downloading;
   infoLineCount_ = -1;
+  detailLayoutValid_ = false;
   fullRefreshPending_ = true;
   requestUpdate();
 
@@ -2891,6 +3144,9 @@ int JjwxcActivity::listTop() const {
 }
 
 int JjwxcActivity::infoBlockHeight() const {
+  // BookDetail's block is not a stack of equal lines any more -- it has a picture in
+  // it -- so its height comes from the same cached layout the drawing uses.
+  if (state_ == State::BookDetail) return detailLayout().height;
   const int lines = infoLineCount();
   if (lines <= 0) return 0;
   return lines * renderer.getLineHeight(kSmallFont) + kInfoBlockGap;
@@ -2986,8 +3242,11 @@ bool JjwxcActivity::infoLine(const int index, char* buf, const size_t bufSize) c
       if (emit()) return true;
       compose(StrId::STR_JJWXC_DETAIL_TAGS, info_.novelTags);
       if (emit()) return true;
-      compose(StrId::STR_JJWXC_DETAIL_INTRO, info_.introShort);
-      if (emit()) return true;
+      // The blurb is deliberately NOT one of these lines. Clipping novelIntro to a
+      // single 192-byte row is what made the detail page read as empty: the field is
+      // ~930 characters for a normal book and one line of it is a teaser with the end
+      // cut off. It is wrapped over as many lines as fit under this block instead --
+      // see detailLayout() and renderBookDetail(), which share one geometry source.
       return false;
 
     case State::DownloadRange:
@@ -3036,6 +3295,140 @@ bool JjwxcActivity::infoLine(const int index, char* buf, const size_t bufSize) c
     default:
       return false;
   }
+}
+
+// ---------------------------------------------------------------------------
+// The book-detail block: cover, facts beside it, blurb wrapped underneath
+// ---------------------------------------------------------------------------
+
+const char* JjwxcActivity::blurbText() const { return intro_.empty() ? info_.introShort : intro_.c_str(); }
+
+size_t JjwxcActivity::blurbLen() const { return intro_.empty() ? strlen(info_.introShort) : intro_.size(); }
+
+size_t JjwxcActivity::measureWrappedLine(const char* text, const size_t textLen, const size_t start, const int fontId,
+                                        const int maxWidth) const {
+  if (text == nullptr || start >= textLen) return 0;
+  // A hard break at the start of a line consumes just the break, so a blank line in
+  // the source (the gap this page puts between the tagline and the blurb) is a line
+  // of its own and both walks below count it the same way.
+  if (text[start] == '\n') return 1;
+  if (text[start] == '\r') return (start + 1 < textLen && text[start + 1] == '\n') ? 2 : 1;
+
+  size_t pos = start;
+  int width = 0;
+  char glyph[8];
+  while (pos < textLen) {
+    if (text[pos] == '\n' || text[pos] == '\r') break;
+    // Length of the code point at pos, from its lead byte. A stray continuation byte
+    // (a malformed stream) is consumed one byte at a time, which keeps the walk
+    // moving instead of spinning on it.
+    const auto lead = static_cast<unsigned char>(text[pos]);
+    size_t len = 1;
+    if (lead >= 0xF0) len = 4;
+    else if (lead >= 0xE0) len = 3;
+    else if (lead >= 0xC0) len = 2;
+    if (pos + len > textLen) len = textLen - pos;  // truncated tail: take what is left
+    if (len >= sizeof(glyph)) break;               // not a UTF-8 lead: stop rather than guess
+    memcpy(glyph, text + pos, len);
+    glyph[len] = '\0';
+    const int advance = renderer.getTextAdvanceX(fontId, glyph, EpdFontFamily::REGULAR);
+    // `pos > start` is what makes the return value non-zero for a glyph wider than
+    // the whole line: without it the caller would loop on the same position forever.
+    if (maxWidth > 0 && width + advance > maxWidth && pos > start) break;
+    width += advance;
+    pos += len;
+  }
+  return pos - start;
+}
+
+const JjwxcActivity::DetailLayout& JjwxcActivity::detailLayout() const {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, true);
+  const int contentWidth = std::max(0, safe.width - 2 * metrics.contentSidePadding);
+  // Recomputed on a state change and on a content-width change, never per frame:
+  // counting the wrapped blurb measures every code point against the font.
+  if (detailLayoutValid_ && detailLayout_.contentWidth == contentWidth) return detailLayout_;
+
+  DetailLayout L;
+  L.contentWidth = contentWidth;
+  const int factLineH = renderer.getLineHeight(kSmallFont);
+  const int blurbLineH = renderer.getLineHeight(kListFont);
+  // Same bottom edge visibleRows() uses, so the block and the action rows below it
+  // are measured against each other rather than against the raw panel.
+  const int viewportBottom = safe.y + safe.height - metrics.verticalSpacing;
+  const int available = std::max(0, viewportBottom - listTop());
+  // The rows are the point of the page: a blurb that pushed them off the panel would
+  // be both unreadable and unreachable, since the hit-test below would report a
+  // viewport with nothing in it. They are few (two to four), so reserving all of them
+  // costs less than a screenful of prose.
+  const int rowsReserve = static_cast<int>(rows_.size()) * rowHeight();
+
+  const int factLines = infoLineCount();
+  L.factLines = factLines;
+
+  // Cover slot. Reserved when a thumbnail is open OR when a cover URL is known -- the
+  // second case draws the theme's placeholder, so an offline book and a book whose
+  // download failed keep the same shape instead of collapsing the layout.
+  const bool wantCover =
+      coverBitmap_ != nullptr || info_.coverUrl[0] != '\0' || novel_.coverUrl[0] != '\0';
+  if (wantCover && contentWidth > 0) {
+    int coverW = std::min(kCoverThumbWidth, contentWidth * 40 / 100);
+    int coverH = coverW * 7 / 5;  // the service's own 300x420 aspect
+    // Never taller than what is left above the rows once one blurb line and its
+    // heading are paid for.
+    const int maxH = std::max(0, available - rowsReserve - blurbLineH - kBlurbGap);
+    if (coverH > maxH) {
+      coverH = maxH;
+      coverW = coverH * 5 / 7;
+    }
+    if (coverW >= kCoverMinWidth && coverH >= kCoverMinWidth) {
+      L.coverW = coverW;
+      L.coverH = coverH;
+    }
+  }
+  L.factX = L.coverW > 0 ? L.coverW + kCoverGap : 0;
+  L.factWidth = std::max(0, contentWidth - L.factX);
+
+  // The top band is whichever of the picture and the fact column is taller; the two
+  // sit side by side, so the shorter one simply ends early.
+  int y = std::max(L.coverH, factLines * factLineH);
+
+  const size_t len = blurbLen();
+  L.blurbX = 0;
+  L.blurbWidth = contentWidth;
+  const int room = available - rowsReserve - y - kBlurbGap - blurbLineH;
+  const int maxBlurbLines = room > 0 ? room / blurbLineH : 0;
+  if (len > 0 && L.blurbWidth > 0 && maxBlurbLines > 0) {
+    const char* text = blurbText();
+    y += kBlurbGap;
+    L.blurbY = y;
+    y += blurbLineH;  // the heading
+    // Stops one line past the budget: enough to know the text was cut, without
+    // measuring a 900-character blurb that cannot be shown.
+    int lines = 0;
+    for (size_t pos = 0; pos < len && lines <= maxBlurbLines;) {
+      const size_t n = measureWrappedLine(text, len, pos, kListFont, L.blurbWidth);
+      if (n == 0) break;
+      pos += n;
+      ++lines;
+    }
+    if (lines > maxBlurbLines) {
+      lines = maxBlurbLines;
+      L.blurbCut = true;
+    }
+    L.blurbLines = lines;
+    y += lines * blurbLineH;
+  }
+
+  // Nothing at all to show -- no metadata, no cover, no blurb, which is what an
+  // offline book that was never catalogued looks like -- must cost no height, exactly
+  // as the old line-based block did, or the action rows would sit 12 px lower for no
+  // reason.
+  const int content = std::max(y, L.coverH);
+  L.height = content > 0 ? content + kInfoBlockGap : 0;
+  detailLayout_ = L;
+  detailLayoutValid_ = true;
+  return detailLayout_;
 }
 
 int JjwxcActivity::rowTop() const { return listTop() + infoBlockHeight(); }
@@ -3166,6 +3559,14 @@ void JjwxcActivity::renderDisclaimer() const {
 }
 
 void JjwxcActivity::renderInfoBlock() const {
+  // BookDetail is not a stack of equal lines: it has a picture in it and a wrapped
+  // paragraph under it. Its own renderer, driven by the same cached layout that
+  // infoBlockHeight() -- and therefore rowTop(), visibleRows() and the row hit-test --
+  // reads, so the drawing and the geometry cannot drift apart (rule #14).
+  if (state_ == State::BookDetail) {
+    renderBookDetail();
+    return;
+  }
   const int count = infoLineCount();
   if (count <= 0) return;
   const auto& metrics = UITheme::getInstance().getMetrics();
@@ -3183,6 +3584,80 @@ void JjwxcActivity::renderInfoBlock() const {
     truncateToWidth(renderer, kSmallFont, buf, maxWidth);
     renderer.drawText(kSmallFont, x, y, buf, true);
     y += lineH;
+  }
+}
+
+// Draws the book-detail block from the cached layout. Every number it uses comes out
+// of detailLayout(), and every line it draws is measured by the same
+// measureWrappedLine() the layout counted with, so what appears on the panel and what
+// rowTop() tells the hit-tester are the same geometry.
+//
+// Allocation-free: the cover's Bitmap and its row scratch were created when the state
+// was entered, the two text buffers are on the stack, and the only per-frame work is
+// the wrap walk itself.
+void JjwxcActivity::renderBookDetail() const {
+  const DetailLayout& L = detailLayout();
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, true);
+  const int x0 = safe.x + metrics.contentSidePadding;
+  const int top = listTop();
+
+  // drawBitmap() scales a bitmap DOWN to fit the box and never up
+  // (GfxRenderer.cpp:1887), which is why the thumbnail is generated at exactly the
+  // size this slot asks for: on the panel it was sized for it is a 1:1 blit, and on a
+  // narrower one it shrinks once rather than twice.
+  if (L.coverW > 0 && L.coverH > 0) {
+    const Rect slot{x0, top, L.coverW, L.coverH};
+    if (coverBitmap_) {
+      renderer.drawBitmap(*coverBitmap_, slot.x, slot.y, slot.width, slot.height);
+    } else {
+      // The theme's own "no cover art" box. Only reached when a cover URL is known
+      // but the thumbnail is not on the card -- offline, or the download failed -- so
+      // the page keeps its shape instead of collapsing.
+      GUI.drawCoverPlaceholder(renderer, slot);
+    }
+  }
+
+  if (L.factLines > 0 && L.factWidth > 0) {
+    char buf[kInfoLineBytes];
+    const int lineH = renderer.getLineHeight(kSmallFont);
+    int y = top;
+    for (int i = 0; i < L.factLines; ++i) {
+      if (!infoLine(i, buf, sizeof(buf))) break;
+      // Clipped to the column, not wrapped: the column's height is part of the layout
+      // the rows below are positioned from.
+      truncateToWidth(renderer, kSmallFont, buf, L.factWidth);
+      renderer.drawText(kSmallFont, x0 + L.factX, y, buf, true);
+      y += lineH;
+    }
+  }
+
+  if (L.blurbLines <= 0) return;
+  const int lineH = renderer.getLineHeight(kListFont);
+  renderer.drawText(kListFont, x0 + L.blurbX, top + L.blurbY, tr(STR_JJWXC_DETAIL_INTRO), true, EpdFontFamily::BOLD);
+
+  const char* text = blurbText();
+  const size_t len = blurbLen();
+  const int ellipsisWidth = renderer.getTextWidth(kListFont, kEllipsis);
+  char buf[kBlurbLineBytes];
+  int y = top + L.blurbY + lineH;
+  size_t pos = 0;
+  for (int i = 0; i < L.blurbLines && pos < len; ++i, y += lineH) {
+    const size_t n = measureWrappedLine(text, len, pos, kListFont, L.blurbWidth);
+    if (n == 0) break;
+    copyWrappedLine(buf, sizeof(buf), text + pos, n);
+    if (i == L.blurbLines - 1 && L.blurbCut && ellipsisWidth > 0 && L.blurbWidth > ellipsisWidth) {
+      // The line was measured without the mark, so it is cut back by exactly what the
+      // mark adds. Without this the last line would overflow the column by one glyph.
+      truncateToWidth(renderer, kListFont, buf, L.blurbWidth - ellipsisWidth);
+      const size_t used = strlen(buf);
+      const size_t markLen = strlen(kEllipsis);
+      if (used + markLen < sizeof(buf)) memcpy(buf + used, kEllipsis, markLen + 1);
+    }
+    // An empty line is the gap between the tagline and the blurb: counted by the
+    // layout so the two agree, and drawn as nothing.
+    if (buf[0] != '\0') renderer.drawText(kListFont, x0 + L.blurbX, y, buf, true);
+    pos += n;
   }
 }
 

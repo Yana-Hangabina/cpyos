@@ -15,9 +15,26 @@ bool keyIs(const char* key, size_t len, const char* name) {
   return strlen(name) == len && memcmp(key, name, len) == 0;
 }
 
+// Copies one JSON string field into a fixed buffer, NUL-terminating it.
+//
+// The truncation backs off to a code-point boundary. Cutting at `dstSize - 1`
+// bytes instead leaves half a UTF-8 sequence in the buffer whenever a Chinese
+// title, tag or class name is longer than the field -- 3-byte characters make that
+// a 2-in-3 chance at the boundary, not a corner case -- and every one of these
+// buffers ends up handed straight to renderer.drawText(), which would emit the
+// orphaned lead byte as a garbage glyph. Losing one character is invisible;
+// losing the sequence it belongs to is not.
+//
+// A continuation byte is 0b10xxxxxx, so stepping back while the first DROPPED byte
+// is one lands on a lead byte after at most three steps. Only a real truncation is
+// examined: when the whole value fits, src[srcLen] is past the end of what the JSON
+// parser handed over and must not be read.
 void copyField(char* dst, size_t dstSize, const char* src, size_t srcLen) {
   if (dstSize == 0) return;
-  const size_t n = srcLen < dstSize - 1 ? srcLen : dstSize - 1;
+  size_t n = srcLen < dstSize - 1 ? srcLen : dstSize - 1;
+  if (srcLen > n) {
+    while (n > 0 && (static_cast<unsigned char>(src[n]) & 0xC0) == 0x80) --n;
+  }
   memcpy(dst, src, n);
   dst[n] = '\0';
 }
@@ -894,12 +911,19 @@ namespace {
 struct NovelInfoCtx {
   NovelInfo* out;
   uint8_t field;
+  // Optional: where `novelIntro` goes. Kept here rather than in NovelInfo because
+  // the blurb is kilobytes and NovelInfo lives in internal RAM (see the header).
+  NovelIntroSink introSink;
+  void* introCtx;
+  // Set when the intro sink refuses the value. niStr() returns void, so this is how
+  // a refusal reaches the feed callback that can actually stop the download.
+  bool abort;
 };
 
 enum NiField : uint8_t {
   NI_None = 0, NI_novelId, NI_novelName, NI_authorName, NI_authorId, NI_novelClass, NI_novelTags,
   NI_sizeFormat, NI_renewChapterName, NI_renewDate, NI_novelCover, NI_introShort, NI_chapterCount,
-  NI_maxChapterId, NI_vipChapterId, NI_isVip, NI_renewChapterId, NI_code
+  NI_maxChapterId, NI_vipChapterId, NI_isVip, NI_renewChapterId, NI_code, NI_novelIntro
 };
 
 uint8_t novelInfoFieldFor(const char* k, size_t len) {
@@ -914,6 +938,9 @@ uint8_t novelInfoFieldFor(const char* k, size_t len) {
   if (keyIs(k, len, "renewDate")) return NI_renewDate;
   if (keyIs(k, len, "novelCover")) return NI_novelCover;
   if (keyIs(k, len, "novelIntroShort")) return NI_introShort;
+  // After the Short variant, and matched on length as well as bytes, so the two
+  // cannot be confused: keyIs() compares strlen(name) == len first.
+  if (keyIs(k, len, "novelIntro")) return NI_novelIntro;
   if (keyIs(k, len, "novelChapterCount")) return NI_chapterCount;
   if (keyIs(k, len, "maxChapterId")) return NI_maxChapterId;
   if (keyIs(k, len, "vipChapterid")) return NI_vipChapterId;
@@ -939,6 +966,11 @@ void niStr(void* c, const char* v, size_t len) {
     case NI_renewDate: copyField(o.renewDate, sizeof(o.renewDate), v, len); break;
     case NI_novelCover: copyField(o.coverUrl, sizeof(o.coverUrl), v, len); break;
     case NI_introShort: copyField(o.introShort, sizeof(o.introShort), v, len); break;
+    case NI_novelIntro:
+      // Straight to the caller: no fixed buffer here to truncate into, and no
+      // unescaping -- see NovelIntroSink in the header for why the value is raw.
+      if (ctx->introSink && !ctx->introSink(ctx->introCtx, v, len)) ctx->abort = true;
+      break;
     case NI_chapterCount: o.chapterCount = toUint(v, len); break;
     case NI_maxChapterId: o.maxChapterId = toUint(v, len); break;
     case NI_vipChapterId: o.vipChapterId = toUint(v, len); break;
@@ -1064,15 +1096,15 @@ bool runParser(JsonCallbacks& cb, const char* json, size_t len) {
 
 }  // namespace
 
-bool parseNovelInfo(const char* json, size_t len, NovelInfo& out) {
+bool parseNovelInfo(const char* json, size_t len, NovelInfo& out, NovelIntroSink introSink, void* introCtx) {
   out = NovelInfo{};
-  NovelInfoCtx ctx{&out, 0};
+  NovelInfoCtx ctx{&out, 0, introSink, introCtx, false};
   JsonCallbacks cb{};
   cb.ctx = &ctx;
   cb.onKey = niKey;
   cb.onString = niStr;
   cb.onNumber = niNum;
-  return runParser(cb, json, len) && out.novelId[0] != '\0';
+  return runParser(cb, json, len) && !ctx.abort && out.novelId[0] != '\0';
 }
 
 bool parseLogin(const char* json, size_t len, LoginResult& out) {
@@ -1548,13 +1580,13 @@ Status sendDeviceCode(Transport& t, const char* loginName, const char* checkType
 }
 
 Status fetchNovelInfo(Transport& t, const Credentials& cred, const char* novelId, const Scratch& scratch,
-                      NovelInfo& out) {
+                      NovelInfo& out, NovelIntroSink introSink, void* introCtx) {
   out = NovelInfo{};
   (void)cred;  // metadata is public; the TLS-free host is used regardless
   char url[320];
   if (!buildNovelInfoUrl(kHostFree, novelId, nullptr, url, sizeof(url))) return Status::Protocol;
 
-  NovelInfoCtx ctx{&out, 0};
+  NovelInfoCtx ctx{&out, 0, introSink, introCtx, false};
   JsonCallbacks cb{};
   cb.ctx = &ctx;
   cb.onKey = niKey;
@@ -1563,11 +1595,13 @@ Status fetchNovelInfo(Transport& t, const Credentials& cred, const char* novelId
   StreamingJsonParser parser(cb);
 
   bool enveloped = false;
-  auto feed = [&parser](const char* d, size_t n) {
+  auto feed = [&parser, &ctx](const char* d, size_t n) {
+    if (ctx.abort) return false;
     parser.feed(d, n);
-    return !parser.hasError();
+    return !parser.hasError() && !ctx.abort;
   };
   const Status s = routedGet(t, url, apiHeaders, kHeaderCount, scratch, feed, enveloped);
+  if (ctx.abort) return Status::Cancelled;
   if (s != Status::Ok) return s;
   if (parser.hasError()) return Status::Protocol;
   return out.novelId[0] != '\0' ? Status::Ok : Status::Protocol;

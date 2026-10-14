@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Bitmap.h>
 #include <JjwxcProtocol.h>
 #include <JjwxcWapClient.h>
 #include <JjwxcWapShelf.h>
@@ -7,6 +8,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -107,6 +109,32 @@ class JjwxcActivity final : public Activity {
     jjwxc::PsramString subtitle;
   };
 
+  // Geometry of the book-detail block: cover slot, the fact lines beside it, and
+  // the wrapped blurb underneath. ONE cached computation feeds the drawing and the
+  // row hit-test alike (AGENTS.md rule #14: drawing and hit-testing share a
+  // geometry source), which matters here because counting wrapped blurb lines means
+  // measuring every code point against the font -- far too expensive to redo per
+  // frame, and a mismatch would push the action rows off the panel.
+  //
+  // All Y values are relative to listTop(); all sizes are in panel pixels derived
+  // from the theme's safe area and metrics, never from the 684x1216 panel.
+  struct DetailLayout {
+    int contentWidth = -1;  // the width this was computed for; a change recomputes
+    int coverW = 0;         // 0 when there is no cover to draw
+    int coverH = 0;
+    int factX = 0;          // left edge of the fact lines
+    int factWidth = 0;      // their truncation width
+    int factLines = 0;
+    int blurbX = 0;
+    int blurbY = 0;      // top of the blurb heading
+    int blurbWidth = 0;  // wrap width of the body
+    int blurbLines = 0;  // wrapped body lines, the heading excluded
+    // True when the body did not fit the space left above the action rows, so the
+    // last drawn line gets an ellipsis instead of stopping mid-sentence.
+    bool blurbCut = false;
+    int height = 0;  // what rowTop() adds to listTop()
+  };
+
   void enter(State next);
   void armInputBarrier();
   void rebuildRows();
@@ -182,8 +210,26 @@ class JjwxcActivity final : public Activity {
   // it. renderMessage() wraps greedily and has no notion of a newline, so the parts
   // are joined with a separator rather than laid out on separate lines.
   std::string cacheSummary() const;
-  // Both run on the worker task.
+  // Worker task.
   bool downloadCover();
+  // cover.source.jpg -> cover.thumb.bmp at the size the detail page lays out, using
+  // the same JPEG/PNG -> BMP converter WeRead uses for its shelf covers
+  // (WeReadClient.cpp:3427-3430) and the same Bitmap the themes already draw. No new
+  // image decoder enters the image, and both converters are already linked.
+  bool buildCoverThumb();
+  // Makes sure a drawable thumbnail exists, fetching the source first when the card
+  // holds neither. Best effort and never fatal: a book without a cover still opens,
+  // still caches and still packages -- the page just has no picture on it.
+  bool ensureCoverThumb();
+  // UI thread. Opens cover.thumb.bmp and parses its headers ONCE per BookDetail
+  // entry, so the render path allocates nothing per frame: Bitmap's row scratch is
+  // allocated by the first drawBitmap() and reused for the rest of the screen's life.
+  void loadCoverThumb();
+  // Destroys the bitmap BEFORE closing the file it points at, and is safe to call
+  // when nothing is open. Member files are closed here rather than left to the
+  // destructor (AGENTS.md rule #5).
+  void releaseCover();
+  // Worker task.
   bool writeChapterStub(const std::string& path, const JjwxcStore::TocRecord& rec, bool locked);
   // True when a toc record describes a paid chapter. `isVip` is the server's own
   // per-chapter flag; `vipChapterId` (the novel-level "first VIP chapter") is the
@@ -234,6 +280,11 @@ class JjwxcActivity final : public Activity {
   static bool onChapterEntry(void* ctx, const jjwxc::ChapterEntry& e, size_t index);
   static bool onChapterText(void* ctx, const char* utf8, size_t len);
   static bool onNovelEntry(void* ctx, const JjwxcStore::NovelRecord& rec, size_t index);
+  // Receives `novelIntro`, the long blurb, from the SAX parser. Static because the
+  // library's sink API is a function pointer plus a context. The value arrives RAW
+  // (JJWXC escapes its markup: the line breaks are the literal `&lt;br/&gt;`), so it
+  // is unescaped here with the same two functions the WAP chapter bodies use.
+  static bool onNovelIntro(void* ctx, const char* value, size_t len);
   static bool onPackageCancelled(void* ctx);
   static void onPackageProgress(void* ctx);
   static bool onCoverBody(void* ctx, const uint8_t* data, size_t len);
@@ -254,6 +305,22 @@ class JjwxcActivity final : public Activity {
   bool infoLine(int index, char* buf, size_t bufSize) const;
   int infoLineCount() const;
   int infoBlockHeight() const;
+  // BookDetail's own block: cover, the fact lines beside it, and the wrapped blurb
+  // underneath. detailLayout() is the single source of the numbers both this and
+  // rowTop()/visibleRows() read, and is computed once per entry rather than per
+  // frame.
+  const DetailLayout& detailLayout() const;
+  void renderBookDetail() const;
+  // The blurb body: novelIntro when the service sent one, otherwise the one-line
+  // novelIntroShort. Never null; empty means "draw no blurb section at all".
+  const char* blurbText() const;
+  size_t blurbLen() const;
+  // Byte length of the wrapped line of `text` starting at `start`, or 0 at the end.
+  // One greedy walk shared by the counting pass and the drawing pass, so the block
+  // height and what actually appears cannot disagree. Always consumes at least one
+  // code point, so a glyph wider than the whole line cannot spin forever, and never
+  // returns a length that ends inside a code point.
+  size_t measureWrappedLine(const char* text, size_t textLen, size_t start, int fontId, int maxWidth) const;
   void moveSelection(int delta);
   void moveSelectionByPage(int pages);
   void navigateListButtons();
@@ -466,6 +533,22 @@ class JjwxcActivity final : public Activity {
   // state machine feel broken.
   State bookDetailOrigin_ = State::Menu;
   jjwxc::NovelInfo info_{};
+  // The long blurb, `novelIntro`, unescaped. PSRAM-backed and therefore NOT a member
+  // of NovelInfo: a measured blurb is 1,868 UTF-8 bytes and the cap below is 8 KB,
+  // which as a fixed char array would sit in internal RAM for the whole life of the
+  // activity -- exactly the allocation AGENTS.md §7 exists to prevent. Empty when the
+  // service sent none, when the fetch was skipped (offline) or when it was refused.
+  jjwxc::PsramString intro_;
+  // The detail page's cover, opened and header-parsed by loadCoverThumb() when
+  // BookDetail is entered and released again when it is left. Holding it across
+  // frames is what keeps the render path allocation-free; Bitmap is non-copyable and
+  // non-movable, so it lives behind a pointer.
+  HalFile coverFile_;
+  std::unique_ptr<Bitmap> coverBitmap_;
+  // Cached by detailLayout(); invalidated by enter() and by anything that changes
+  // the blurb or the cover.
+  mutable DetailLayout detailLayout_;
+  mutable bool detailLayoutValid_ = false;
   // Persisted metadata of the novel being viewed; also what finalBookPath() is
   // derived from, so the artefact's name cannot drift with a server-side rename.
   JjwxcStore::NovelRecord novel_{};
@@ -659,4 +742,24 @@ class JjwxcActivity final : public Activity {
   static constexpr uint32_t kSleepHoldoffMs = 120000;
   // Covers are small; this only stops a mis-pointed URL from filling the card.
   static constexpr size_t kMaxCoverBytes = 512 * 1024;
+  // The detail page's cover thumbnail is generated at exactly this size, so
+  // drawBitmap() can blit it 1:1 into the slot: it scales a bitmap DOWN to fit but
+  // never up (GfxRenderer.cpp:1887), and a second rescale of an already-rescaled
+  // 2-bit image is what makes covers look muddy. 5:7 is the aspect the service's own
+  // `_300_420` JPEG uses, and 200 px leaves the fact column room beside it on a
+  // 684-px panel while still shrinking to fit a narrower one.
+  static constexpr int kCoverThumbWidth = 200;
+  static constexpr int kCoverThumbHeight = 280;
+  // Below this the cover slot is dropped entirely and the facts go full width: a
+  // thumbnail too small to recognise is worse than no thumbnail.
+  static constexpr int kCoverMinWidth = 72;
+  // Space between the cover and the fact column, and above the blurb heading. Both
+  // are gaps between inert text and a picture, not between interactive controls, so
+  // rule #14's 6 px minimum is satisfied with room to spare.
+  static constexpr int kCoverGap = 16;
+  static constexpr int kBlurbGap = 10;
+  // Cap on the RAW `novelIntro` bytes accepted. The measured blurb is 1,868 UTF-8
+  // bytes; 8 KB covers a long one with margin and bounds a pathological reply. The
+  // allocation is PSRAM, so this costs nothing that matters.
+  static constexpr size_t kMaxIntroBytes = 8192;
 };
