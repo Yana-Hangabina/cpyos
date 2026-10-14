@@ -2440,10 +2440,30 @@ void JjwxcActivity::cacheChapterRange(uint32_t fromOrdinal, uint32_t toOrdinal) 
         dlSkipped_ = skipped;
         LOG_INF(kTag, "chapter %lu refused (code=%ld, %s); placeholder written, continuing",
                 static_cast<unsigned long>(rec.chapterId), meta.businessCode, jjwxc::statusText(s));
-        if (autoBuy_ == JjwxcStore::AutoBuy::Stop) {
-          // One purchase attempt per run, not one per remaining VIP chapter. The
-          // chapters after this ordinal stay Missing, so a later run -- or a custom
-          // range that starts past the gap -- picks them up without a re-download.
+        // Under Stop, end the run only when this refusal could actually have cost money --
+        // and on the WAP path it cannot. A VIP chapter is fetched from /vip/<nid>/<cid>,
+        // and an unpurchased one answers 302 -> /buy/<nid>/<cid>: the service declines to
+        // serve it and points at the purchase page. Nothing was bought and nothing could
+        // have been, so the refusal is per-chapter information and the run carries on.
+        //
+        // Ending the run here instead was App API behaviour, where requesting a VIP chapter
+        // triggered the account's own server-side auto-subscription (code 1013, "余额不足").
+        // It survived the migration to WAP and made a selectively purchased book
+        // uncachable: the device stopped at the first gap, so every chapter the user HAD
+        // bought after it was skipped and left Missing. Measured on a 197-chapter book --
+        //
+        //   VIP chapter 20 is not purchased (https://m.jjwxc.net/buy/2169869/20)
+        //   chapter 20 refused (code=0, 需要购买); placeholder written, continuing
+        //   auto-purchase policy is Stop; ending the run at ordinal 19
+        //   cached 0 new (20 readable, 1 stubs, 176 skipped), 21 in book
+        //
+        // Twenty free chapters in, one stub, and 176 chapters never asked about -- which
+        // also made "重试未购买章" useless past the first gap, since it hit the same break.
+        //
+        // The App API path is still reachable and is the one case Stop still honours: a
+        // chapter whose catalogue isVip flag is stale goes to chapterContent instead, and
+        // a purchase gate there means an auto-subscribe really was attempted.
+        if (autoBuy_ == JjwxcStore::AutoBuy::Stop && !vip) {
           jobStoppedAtPurchase_ = true;
           jobStoppedOrdinal_ = i;
           skipped += toOrdinal - i;
