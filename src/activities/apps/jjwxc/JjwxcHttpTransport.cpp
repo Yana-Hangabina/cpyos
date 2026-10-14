@@ -4,6 +4,8 @@
 
 #include <cstring>
 
+#include "network/WifiPowerSaveGuard.h"
+
 namespace {
 
 constexpr const char* kTag = "JJWXC";
@@ -28,6 +30,29 @@ int JjwxcHttpTransport::request(const char* method, const char* url, const jjwxc
                                 void* bodyCtx, jjwxc::HeaderSink onHeader, void* headerCtx) {
   if (!url || !url[0]) return jjwxc::kTransportNetwork;
   if (!WeReadHttpClient::networkReady()) return jjwxc::kTransportNoNetwork;
+
+  // After the early returns: an invalid URL is no reason to touch the radio.
+  //
+  // Without this, modem sleep powers the radio down between DTIM beacons and the
+  // exchange degrades instead of failing cleanly. Measured on the device across one
+  // session -- the same host, the same code, the same free heap, handshakes slowing
+  // until they stopped completing at all:
+  //
+  //   handshake ok (auto): TLSv1.2 ... in 772 ms
+  //   handshake ok (auto): TLSv1.2 ... in 5350 ms
+  //   handshake ok (auto): TLSv1.2 ... in 4809 ms
+  //   handshake timeout (auto): last err 2, transport up
+  //   hostByName(): DNS Failed for 'm.jjwxc.net' with error '-54'
+  //   connect(): socket error on fd 48, errno: 113, "Software caused connection abort"
+  //
+  // Once it reaches that state it does not recover on its own: every later request in
+  // the session failed, including to a host that had answered minutes earlier, and each
+  // one burned 37-70 s doing it. The UI can only report "网络错误", which sends the user
+  // looking for a fault in the book they opened rather than in the radio.
+  //
+  // This is the project's own idiom for it -- PluginHttp, HttpDownloader, the web server
+  // and both KOReader activities all hold the same guard for the same reason.
+  const WifiPowerSaveGuard psGuard;
 
   WeReadHttpClient::Header mapped[kMaxHeaders];
   size_t mappedCount = 0;
