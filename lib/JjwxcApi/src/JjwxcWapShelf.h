@@ -1,4 +1,5 @@
-// JJWXC WAP (m.jjwxc.net) bookshelf parsing: `GET /my/fav`.
+// JJWXC WAP (m.jjwxc.net) list parsing: the bookshelf (`GET /my/fav`) and search
+// results (`GET /search?kw=`).
 //
 // The WAP shelf is a server-rendered HTML list, not JSON, so this is the HTML
 // counterpart of ShelfParser in JjwxcProtocol.h. One `<li>` inside
@@ -116,6 +117,78 @@ struct WapShelfPage {
 // in" and resolve it from the HTTP status, not from this return value.
 size_t parseWapShelf(const char* html, size_t len, WapShelfSink sink, void* ctx, WapShelfPage* pageOut = nullptr,
                      uint32_t requestedPage = 0);
+
+// Parses one `/search?kw=<percent-encoded UTF-8>` document. Same row contract and
+// same sink as parseWapShelf(), and it shares parseRow() rather than carrying a
+// second row reader: a search row is a strict subset of a shelf row.
+//
+//   <ul>                                                   <!-- NO id attribute -->
+//     <li>
+//       <a data-recommendInfo='{"recommendid":"6acfaaff960c4","readerid":0,...}'
+//          class="track" href="/book2/NNNNNNN">TITLE</a>
+//       - <a href="/wapauthor/NNNNNNN">AUTHOR</a>
+//     </li>
+//     ... 20 of them ...
+//     <li>
+//       <p class="pagination">
+//         <a href="https://m.jjwxc.net/search/index/page/2?kw=%E4%BF%AE%E7%9C%9F">NEXT</a>
+//         <strong>1</strong>                               <!-- the current page -->
+//         <a href="https://m.jjwxc.net/search/index/page/2?kw=%E4%BF%AE%E7%9C%9F">2</a>
+//         PREV                                             <!-- bare text: page 1 -->
+//       </p>
+//     </li>
+//   </ul>
+//   <input type="hidden" id="max_page" value="2">
+//
+// Measured against a live ANONYMOUS capture (no cookies, no account): HTTP 200,
+// 20,957 B as served, `charset=gb18030`; one `<ul>`, 21 `<li>` inside it, 20
+// `/book2/` and 20 `/wapauthor/` hrefs, all 20 novel ids distinct, and the 21st row
+// is the pager.
+//
+// What differs from the shelf, and why none of the shelf's list/pager code is reused:
+//
+//   - The list has no `id`, so findFavul() has nothing to key on. It is located here
+//     as the first `<ul>` whose content holds a `/book2/` href -- by evidence inside
+//     the element, not by position, so a nav list added above it later is skipped.
+//   - Only `novelId`, `novelName` and `authorName` are populated. This page carries
+//     no cover URL, no chapter count, no last chapter and no `chapterlastposttime`
+//     attribute, so `lastChapterTime` and `renewStatus` stay 0 too. Same rule as the
+//     shelf: a field the page did not carry is left empty rather than invented,
+//     because an invented cover URL renders as a broken thumbnail. The caller fills
+//     them from app-cdn's anonymous `novelbasicinfo`, exactly as for the shelf.
+//   - The pager hrefs are ABSOLUTE (`https://m.jjwxc.net/search/index/page/N?...`),
+//     where the shelf's are relative (`/my/fav?p=N`). Both nextPageLink() and
+//     detectCurrentPage() hard-code `/my/fav?p=`, so neither sees this pager at all:
+//     they return "no links" and 0, which would silently report next=0 on every page
+//     of results and stop the caller after page 1. Hence the search-specific pager
+//     below; their shelf behaviour stays pinned by JjwxcWapShelfTest.
+//   - The current page is a bare `<strong>1</strong>`, not the shelf's
+//     `background-color:blue` span. The capture contains ZERO occurrences of
+//     `background-color`, so there is no highlight to find even in principle.
+//   - `/search` is ANONYMOUS, so 0 here genuinely means "no matches" (or a page this
+//     parser does not recognise). Unlike `/my/fav`, which answers a dead `sid` with a
+//     302 to `/my/login` and therefore makes 0 ambiguous between "empty shelf" and
+//     "not logged in", this endpoint cannot fail that way.
+//   - `max` prefers the page's own `<input id="max_page">` total when present, and
+//     falls back to the highest page number linked. That is strictly better than the
+//     shelf's highest-linked rule, which under-reports whenever the pager renders a
+//     short window; it is not a guess, it is the value the page's own JavaScript
+//     reads to build its pager hrefs.
+//
+// ★ The pager scan is scoped to the result list on purpose. The page renders a sort
+// bar ABOVE the `<ul>` holding eight more `/search/index/page/` links -- same path as
+// the pager, one per sort order, all pointing at the CURRENT page -- so a
+// document-wide scan would read the sort bar as pager entries. Those hrefs are also
+// the one place the page is malformed: they are UNQUOTED (`href=/search/...`) and
+// their `kw` carries raw UTF-8 bytes (`\xE4\xBF\xAE\xE7\x9C\x9F`) inside a document
+// that declares gb18030, so they transcode to mojibake and attrValue() cannot read
+// them (an unquoted value stops at the first `/`). Nothing here looks at them.
+//
+// Also do not depend on any particular query string. An earlier capture of this page
+// had `&t=1&o=<sort>` on the pager hrefs; this one has none. Only the
+// `/search/index/page/<digits>` prefix is read, which both forms share.
+size_t parseWapSearch(const char* html, size_t len, WapShelfSink sink, void* ctx, WapShelfPage* pageOut = nullptr,
+                      uint32_t requestedPage = 0);
 
 // --- exposed for tests -------------------------------------------------------
 

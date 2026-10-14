@@ -616,6 +616,144 @@ bool findFavul(const char* s, size_t len, size_t& contentAt, size_t& contentEnd)
   return false;
 }
 
+// ----------------------------------------------------------- search: list ----
+
+// Literals the search scanners key on. Named once so the length used to step past a
+// match cannot drift from the string it was measured off -- the same bug class as a
+// hand-counted `hit + 10`.
+constexpr const char* kSearchPagePath = "/search/index/page/";
+constexpr const char* kMaxPageId = "max_page";
+constexpr size_t kUlCloseLen = 5;  // strlen("</ul>")
+
+// The result list of `/search`: the first `<ul>` whose content holds a `/book2/`
+// href. The capture has exactly one `<ul>` and it carries no `id`, so findFavul()
+// has nothing to key on. Requiring a book href INSIDE the element is what keeps this
+// evidence-based instead of positional -- a nav or footer list added above the
+// results later is skipped, and a document with no result list fails loudly with
+// zero rows rather than emitting whatever `<li>` happens to be lying around.
+bool findSearchUl(const char* s, size_t len, size_t& contentAt, size_t& contentEnd) {
+  size_t from = 0;
+  while (from < len) {
+    const size_t ul = findTagOpen(s, len, from, len, "ul");
+    if (ul >= len) return false;
+    const size_t gt = tagClose(s, len, ul, len);
+    if (gt >= len) return false;
+    const size_t end = findElementEnd(s, len, ul, len, "ul");
+    // An unclosed `<ul>` is a truncated document, not a different page shape: parse
+    // the rows that did arrive instead of dropping them.
+    const size_t stop = (end == kNoEnd) ? len : end;
+    contentAt = gt + 1;
+    // Step back over the `</ul>` findElementEnd landed past.
+    contentEnd = (end == kNoEnd) ? len : ((stop >= kUlCloseLen) ? stop - kUlCloseLen : contentAt);
+    if (contentEnd < contentAt) contentEnd = contentAt;
+    if (findCi(s, len, contentAt, contentEnd, "/book2/") < len) return true;
+    from = (stop > from) ? stop : from + 1;
+  }
+  return false;
+}
+
+// ---------------------------------------------------------- search: pager ----
+
+// Finds `/search/index/page/<digits>` at or after `from` and reports the number.
+// len on miss. One search covers both the absolute hrefs this page renders and any
+// relative form, because the path is a substring of both -- which is also why the
+// caller must pass a scope: see the sort bar note in the header.
+size_t nextSearchPageLink(const char* s, size_t len, size_t from, size_t limit, uint32_t& page) {
+  const size_t plen = strlen(kSearchPagePath);
+  const size_t last = (limit < len ? limit : len);
+  size_t i = from;
+  while (i < last) {
+    const size_t hit = findCi(s, len, i, last, kSearchPagePath);
+    if (hit >= len) return len;
+    size_t j = hit + plen;
+    uint64_t v = 0;
+    size_t digits = 0;
+    while (j < last && s[j] >= '0' && s[j] <= '9' && digits < 9) {
+      v = v * 10 + static_cast<uint64_t>(s[j] - '0');
+      ++j;
+      ++digits;
+    }
+    if (digits > 0 && v > 0 && v <= 0xFFFFFFFFu) {
+      page = static_cast<uint32_t>(v);
+      return hit;
+    }
+    i = hit + plen;  // path with no usable number after it: keep looking
+  }
+  return len;
+}
+
+// The page the search pager says we are on: the whole text of a `<strong>` that
+// holds nothing but digits. Requiring all-digits is what makes a `<strong>` around a
+// book title harmless, and it is the only reason this can scan the list rather than
+// having to locate `class="pagination"` first -- the capture has one `<strong>` and
+// it is the pager's, but nothing pins that.
+uint32_t detectSearchCurrentPage(const char* s, size_t len, size_t from, size_t limit) {
+  const size_t last = (limit < len ? limit : len);
+  size_t cursor = from;
+  while (cursor < last) {
+    const size_t st = findTagOpen(s, len, cursor, last, "strong");
+    if (st >= len) return 0;
+    const size_t gt = tagClose(s, len, st, last);
+    if (gt >= len) return 0;
+    const size_t close = findTagOpen(s, len, gt + 1, last, "/strong");
+    const size_t textEnd = (close < len) ? close : last;
+    size_t a = gt + 1;
+    size_t b = textEnd;
+    while (a < b && isAsciiSpace(s[a])) ++a;
+    while (b > a && isAsciiSpace(s[b - 1])) --b;
+    uint64_t v = 0;
+    size_t digits = 0;
+    bool bad = false;
+    for (size_t i = a; i < b; ++i) {
+      if (s[i] < '0' || s[i] > '9') {
+        bad = true;
+        break;
+      }
+      v = v * 10 + static_cast<uint64_t>(s[i] - '0');
+      ++digits;
+    }
+    if (!bad && digits > 0 && digits <= 9 && v > 0) return static_cast<uint32_t>(v);
+    cursor = (close < len) ? close + 1 : gt + 1;
+  }
+  return 0;
+}
+
+// The total page count off `<input type="hidden" id="max_page" value="N">`, which the
+// page's own JavaScript reads to build its pager hrefs. 0 when absent or malformed,
+// in which case the caller keeps the highest page number it saw linked. Walks back to
+// the enclosing tag and reads `value` as an attribute rather than scanning forward
+// from the match, so the `$('#max_page')` occurrence inside that same script cannot
+// be mistaken for the input.
+uint32_t detectSearchMaxPage(const char* s, size_t len) {
+  const size_t idLen = strlen(kMaxPageId);
+  size_t at = 0;
+  while (at < len) {
+    const size_t hit = findCi(s, len, at, len, kMaxPageId);
+    if (hit >= len) return 0;
+    at = hit + idLen;
+    size_t open = hit;
+    while (open > 0 && s[open] != '<') --open;
+    if (s[open] != '<') continue;
+    const size_t gt = tagClose(s, len, open, len);
+    if (gt >= len) continue;
+    size_t vAt = 0, vLen = 0;
+    if (!attrValue(s, len, open + 1, gt, "value", vAt, vLen)) continue;
+    if (vLen == 0 || vLen > 9) continue;
+    uint64_t v = 0;
+    bool bad = false;
+    for (size_t i = 0; i < vLen; ++i) {
+      const char c = s[vAt + i];
+      if (c < '0' || c > '9') {
+        bad = true;
+        break;
+      }
+      v = v * 10 + static_cast<uint64_t>(c - '0');
+    }
+    if (!bad && v > 0 && v <= 0xFFFFFFFFu) return static_cast<uint32_t>(v);
+  }
+  return 0;
+}
+
 }  // namespace
 
 uint32_t parseShelfTimestamp(const char* s, size_t len) {
@@ -743,6 +881,85 @@ size_t parseWapShelf(const char* html, size_t len, WapShelfSink sink, void* ctx,
   // A row is a book if and only if it holds a `/book2/` anchor. That is what skips
   // the pager row, and it does not depend on the pager being last: it is a `<li>`
   // like any other and lives inside `favul` in the capture.
+  size_t emitted = 0;
+  size_t at = listAt;
+  while (at < listEnd) {
+    const size_t li = findTagOpen(html, len, at, listEnd, "li");
+    if (li >= len) break;
+    const size_t liEnd = findElementEnd(html, len, li, listEnd, "li");
+    // An unclosed final `<li>` still holds a book, so a truncated tail is parsed up
+    // to the end of the list rather than dropped.
+    const size_t stop = (liEnd == kNoEnd) ? listEnd : liEnd;
+
+    WapShelfEntry entry;
+    if (parseRow(html, len, li, stop, entry)) {
+      if (!sink(ctx, entry, emitted)) {
+        ++emitted;  // the caller took this one before saying stop
+        break;
+      }
+      ++emitted;
+    }
+    at = (stop > at) ? stop : at + 1;
+  }
+
+  if (pageOut != nullptr) *pageOut = page;
+  return emitted;
+}
+
+size_t parseWapSearch(const char* html, size_t len, WapShelfSink sink, void* ctx, WapShelfPage* pageOut,
+                      uint32_t requestedPage) {
+  WapShelfPage page;
+  if (html == nullptr || len == 0) {
+    if (pageOut != nullptr) *pageOut = page;
+    return 0;
+  }
+
+  size_t listAt = 0, listEnd = 0;
+  if (!findSearchUl(html, len, listAt, listEnd)) {
+    // No result list means no results, and the only `/search/index/page/` links left
+    // in the document then belong to the sort bar, which is not a pager. Reporting a
+    // next page off those would send the caller after a page 2 of nothing.
+    if (pageOut != nullptr) *pageOut = page;
+    return 0;
+  }
+
+  // ---- pager -------------------------------------------------------------
+  // Scoped to the list, never document-wide, because the sort bar above the list
+  // uses the same `/search/index/page/` path -- see the header.
+  page.current = detectSearchCurrentPage(html, len, listAt, listEnd);
+  if (requestedPage != 0) {
+    // The caller knows what it asked for; `<strong>` is only ever observed on one
+    // capture, so an explicit page wins. Same precedence as parseWapShelf().
+    page.current = requestedPage;
+  }
+
+  uint32_t nextCandidate = 0;
+  size_t links = 0;
+  size_t cursor = listAt;
+  while (cursor < listEnd && links < kMaxPageLinks) {
+    uint32_t p = 0;
+    const size_t hit = nextSearchPageLink(html, len, cursor, listEnd, p);
+    if (hit >= len) break;
+    ++links;
+    if (p > page.max) page.max = p;
+    if (page.current != 0 && p > page.current && (nextCandidate == 0 || p < nextCandidate)) nextCandidate = p;
+    cursor = hit + 1;
+  }
+  const uint32_t declared = detectSearchMaxPage(html, len);
+  if (declared > page.max) page.max = declared;
+  page.next = nextCandidate;  // 0 when the current page is unknown, on purpose
+
+  if (sink == nullptr) {
+    if (pageOut != nullptr) *pageOut = page;
+    return 0;
+  }
+
+  // ---- rows --------------------------------------------------------------
+  // Identical walk to parseWapShelf(), down to reusing parseRow(): one record per
+  // `<li>`, and a row is a book if and only if it holds a `/book2/` anchor. That is
+  // what skips the pager row, and it does not depend on the pager being last -- it is
+  // a `<li>` like any other and it is last in the capture, but nothing here reads its
+  // position or its `class="pagination"`.
   size_t emitted = 0;
   size_t at = listAt;
   while (at < listEnd) {
