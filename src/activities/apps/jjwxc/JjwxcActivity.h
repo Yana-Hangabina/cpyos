@@ -103,8 +103,8 @@ class JjwxcActivity final : public Activity {
 
   // A uniform row model so one renderer and one hit-tester serve every list.
   struct Row {
-    std::string title;
-    std::string subtitle;
+    jjwxc::PsramString title;
+    jjwxc::PsramString subtitle;
   };
 
   void enter(State next);
@@ -263,21 +263,30 @@ class JjwxcActivity final : public Activity {
   // ---- state ----
   State state_ = State::Disclaimer;
   State returnState_ = State::Menu;
-  // PSRAM-backed storage, like shelf_ and chapters_ below.
+  // PSRAM-backed storage, like shelf_ and chapters_ below -- and the strings inside
+  // them are PSRAM-backed too, which is the part that actually matters.
   //
-  // These two were the largest internal-RAM consumer in the app once the shelf started
-  // paging: 135 books x (2 strings in Row + 1 in rowIds_) is ~96 bytes of vector storage
-  // per row plus a heap block for every title, subtitle and id that exceeds the
-  // small-string buffer. Measured on the device, loading the shelf cost 54 KB of internal
-  // RAM (free 86,551 -> 31,823) at a point where the largest contiguous block was already
-  // down to 18,420 -- and the job task needs 12,288 contiguous to exist at all.
+  // These were originally moved to PSRAM for their SIZE: 135 books x (2 strings in Row
+  // + 1 in rowIds_) is ~96 bytes of vector storage per row, and loading the shelf was
+  // measured to cost 54 KB of internal RAM (free 86,551 -> 31,823). That reasoning
+  // stopped one step short and concluded the string payloads could stay behind, on the
+  // grounds that they were the smaller half. The device then proved otherwise:
   //
-  // Only the vector buffers move; each std::string still allocates its own characters
-  // internally, so this reclaims the ~96 bytes/row and not the string payloads. That is
-  // most of it, and unlike the string payloads it scales with kMaxRows (300), which is
-  // the bound AGENTS.md calls hard for exactly this reason.
+  //   [1718744] wolfSSL TLS closed: free=25815 largest=12276
+  //   [1718745] job task stack (12288 B) not available; releasing the session and retrying once
+  //   [1718745] xTaskCreatePinnedToCore failed twice; internal RAM is exhausted
+  //
+  // Twelve bytes short. Free internal RAM was not the problem -- 25 KB of it was
+  // sitting right there -- the problem was that a 190-chapter list rebuild had cut it
+  // into ~380 small string blocks, none of them 12,288 bytes long. And on the runs
+  // where the stack did fit, it ate that block whole and the TLS handshake starved
+  // instead: wolfSSL connects at largest=17396 and fails at largest=7156, after 62
+  // seconds, which the UI can only call "网络错误".
+  //
+  // So the cost of these strings was never their bytes, it was their count. PsramString
+  // keeps both out of internal RAM and leaves it in one piece.
   std::vector<Row, jjwxc::PsramAllocator<Row>> rows_;
-  std::vector<std::string, jjwxc::PsramAllocator<std::string>> rowIds_;
+  std::vector<jjwxc::PsramString, jjwxc::PsramAllocator<jjwxc::PsramString>> rowIds_;
   int selected_ = 0;
   int scroll_ = 0;
   std::string message_;
@@ -603,10 +612,24 @@ class JjwxcActivity final : public Activity {
   // TLS record still need real headroom; 12 KB matches what other networked
   // activities in this project use.
   static constexpr uint32_t kJobStackBytes = 12 * 1024;
-  // Must exceed the transport's own timeout (45 s in JjwxcHttpTransport), or a
-  // request that is merely slow would always reach the forced-delete path --
-  // and deleting a task mid-SD-write can corrupt the filesystem.
-  static constexpr uint32_t kJobStopTimeoutMs = 60000;
+  // Must exceed one chapter's worst-case blocking time, or a request that is merely
+  // slow always reaches the forced-delete path -- and deleting a task mid-SD-write can
+  // corrupt the filesystem.
+  //
+  // The bound this replaced (60 s, "must exceed the transport's 45 s timeout") rested on
+  // an assumption the device disproved: `options.timeoutMs` reaches `client.setTimeout()`,
+  // but `client.connect()` is not governed by it. A connect that was going to fail -- for
+  // want of contiguous RAM, as it turned out -- blocked for 62 seconds:
+  //
+  //   [1740909] wolfSSL TLS new: host=m.jjwxc.net free=12067 largest=7156
+  //   [1802983] [ERR] [HTTP] wolfSSL request connect failed
+  //
+  // A VIP chapter makes two such requests in sequence (page, then watermark font), so
+  // 60 s could be exceeded by a single chapter with nothing wrong but a slow network.
+  // 150 s covers two measured-worst-case connects with margin. The cost is that a cancel
+  // during a genuinely stuck request blocks the UI for longer; that is the cheaper side
+  // of the trade, because the alternative is a forced delete that can cost the card.
+  static constexpr uint32_t kJobStopTimeoutMs = 150000;
   static constexpr uint32_t kChapterDelayMs = 1500;
   // How many consecutive chapters may be refused with a business code this library
   // does not know before the run gives up. An unknown code is treated as

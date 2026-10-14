@@ -658,22 +658,22 @@ void JjwxcActivity::rebuildRows() {
     case State::BookDetail: {
       // The book's facts live in the info block above these rows (renderInfoBlock),
       // so the rows themselves are pure actions and carry no subtitle.
-      rows_.push_back({tr(STR_JJWXC_CACHE_CHAPTERS), std::string()});
+      rows_.push_back({tr(STR_JJWXC_CACHE_CHAPTERS), ""});
       rowIds_.push_back("cache");
-      rows_.push_back({tr(STR_JJWXC_CHAPTERS), std::string()});
+      rows_.push_back({tr(STR_JJWXC_CHAPTERS), ""});
       rowIds_.push_back("chapters");
       // Gated on a chapter that can actually be read, not on the artefact merely
       // existing: a book whose every entry is a purchase stub used to offer itself
       // here and then page through nothing but refusals.
       if (novel_.cachedChapterCount > 0 && Storage.exists(JjwxcStore::finalBookPath(novel_).c_str())) {
-        rows_.push_back({tr(STR_JJWXC_OPEN_LOCAL), std::string()});
+        rows_.push_back({tr(STR_JJWXC_OPEN_LOCAL), ""});
         rowIds_.push_back("open");
       }
       // Refreshing is an explicit action, never a side effect of the artefact
       // already existing: that is the half of WeRead's `refreshingBook` logic this
       // app deliberately does not have.
       if (novel_.packagedChapterCount > 0) {
-        rows_.push_back({tr(STR_JJWXC_REFRESH_CACHE), std::string()});
+        rows_.push_back({tr(STR_JJWXC_REFRESH_CACHE), ""});
         rowIds_.push_back("refresh");
       }
       break;
@@ -725,9 +725,9 @@ void JjwxcActivity::rebuildRows() {
       break;
     }
     case State::ChapterList:
-      // Capped: each Row owns two heap std::strings in internal RAM. The cache
-      // state comes from chapterStates_, filled by the same sink that filled
-      // chapters_, so a row never costs a Storage.exists() per frame.
+      // Capped by kMaxRows. The cache state comes from chapterStates_, filled by the
+      // same sink that filled chapters_, so a row never costs a Storage.exists() per
+      // frame.
       for (size_t i = 0; i < chapters_.size() && rows_.size() < kMaxRows; ++i) {
         const auto& c = chapters_[i];
         const uint8_t rawState = i < chapterStates_.size() ? chapterStates_[i] : 0;
@@ -738,7 +738,11 @@ void JjwxcActivity::rebuildRows() {
         snprintf(sub, sizeof(sub), "%s%lu · %s%s · %lu字", inRange ? "● " : "", static_cast<unsigned long>(i + 1),
                  stateLabel(rawState), c.isVip ? " · VIP" : "", static_cast<unsigned long>(c.size));
         rows_.push_back({c.name, sub});
-        rowIds_.push_back(std::to_string(c.chapterId));
+        // Not std::to_string(): that builds a std::string, whose characters would land
+        // in internal RAM -- the exact allocation this container exists to avoid.
+        char idBuf[12];
+        snprintf(idBuf, sizeof(idBuf), "%lu", static_cast<unsigned long>(c.chapterId));
+        rowIds_.push_back(idBuf);
       }
       if (chapters_.size() > kMaxRows) {
         LOG_ERR(kTag, "chapter list truncated: %u chapters, %u rows shown", (unsigned)chapters_.size(),
@@ -863,7 +867,13 @@ bool JjwxcActivity::startJob(std::function<void()> body, const char* busyText, c
   if (ok != pdPASS) {
     jobTask_ = nullptr;
     jobRunning_ = false;
-    LOG_ERR(kTag, "xTaskCreatePinnedToCore failed twice; internal RAM is exhausted");
+    // Both numbers, because only the pair is diagnostic. This failed on a device with
+    // 25,815 bytes free -- plenty on paper -- and the largest contiguous block was
+    // 12,276 against a 12,288 requirement: short by twelve bytes, killed by heap
+    // fragmentation rather than by exhaustion. Logging only the stack size says
+    // "out of memory" and sends the next reader hunting for a leak that is not there.
+    LOG_ERR(kTag, "xTaskCreatePinnedToCore failed twice: need %u contiguous, free=%u largest=%u",
+            (unsigned)kJobStackBytes, (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
     return false;
   }
   // The busy page replaces whatever was on screen, so the job owns the display
@@ -3385,15 +3395,19 @@ void JjwxcActivity::onListConfirm() {
     case State::Account: onAccountConfirm(); return;
     case State::Shelf:
     case State::SearchResults:
-      if (selected_ >= 0 && static_cast<size_t>(selected_) < rowIds_.size()) openBook(rowIds_[selected_]);
+      if (selected_ >= 0 && static_cast<size_t>(selected_) < rowIds_.size()) openBook(rowIds_[selected_].c_str());
       return;
     case State::Library:
-      if (selected_ >= 0 && static_cast<size_t>(selected_) < rowIds_.size()) openLocalBook(rowIds_[selected_]);
+      if (selected_ >= 0 && static_cast<size_t>(selected_) < rowIds_.size()) openLocalBook(rowIds_[selected_].c_str());
       return;
     case State::BookDetail: showBookActions(); return;
     case State::DownloadRange: {
       if (selected_ < 0 || static_cast<size_t>(selected_) >= rowIds_.size()) return;
-      const std::string& id = rowIds_[static_cast<size_t>(selected_)];
+      // Copied, not aliased: rowIds_ holds jjwxc::PsramString now, and the dispatch
+      // below is a chain of `id == "literal"` comparisons. Binding a const char* here
+      // instead would still compile and would compare pointers, so every row would
+      // silently fall through to the default branch.
+      const std::string id(rowIds_[static_cast<size_t>(selected_)].c_str());
       const CacheMode mode = refreshPending_ ? CacheMode::Refresh : CacheMode::Incremental;
       if (id == "whole") {
         startCaching(0, tocSummary_.count > 0 ? tocSummary_.count - 1 : 0, /*openAfter=*/false, mode);
@@ -3425,7 +3439,7 @@ void JjwxcActivity::onListConfirm() {
 
 void JjwxcActivity::onMenuConfirm() {
   if (selected_ < 0 || static_cast<size_t>(selected_) >= rowIds_.size()) return;
-  const std::string& id = rowIds_[selected_];
+  const std::string id(rowIds_[selected_].c_str());
   if (id == "shelf") loadShelf();
   else if (id == "search") promptSearchKeyword();
   else if (id == "library") enter(State::Library);
@@ -3434,7 +3448,7 @@ void JjwxcActivity::onMenuConfirm() {
 
 void JjwxcActivity::onAccountConfirm() {
   if (selected_ < 0 || static_cast<size_t>(selected_) >= rowIds_.size()) return;
-  const std::string& id = rowIds_[selected_];
+  const std::string id(rowIds_[selected_].c_str());
   if (id == "last") loginWithSavedAccount();
   else if (id == "login") {
     // Prefilled from the saved shortcut: an on-screen keyboard on e-ink is slow and
@@ -3613,7 +3627,7 @@ void JjwxcActivity::promptClearAccount() {
 
 void JjwxcActivity::showBookActions() {
   if (selected_ < 0 || static_cast<size_t>(selected_) >= rowIds_.size()) return;
-  const std::string id = rowIds_[static_cast<size_t>(selected_)];
+  const std::string id(rowIds_[static_cast<size_t>(selected_)].c_str());
   if (id == "cache") {
     loadChapters(State::DownloadRange);
   } else if (id == "chapters") {

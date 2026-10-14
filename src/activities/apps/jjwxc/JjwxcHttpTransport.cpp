@@ -85,31 +85,40 @@ int JjwxcHttpTransport::request(const char* method, const char* url, const jjwxc
   // failed. Surfacing that as "网络错误" makes a keep-alive timeout look like a broken
   // network and costs the user a manual retry.
   //
-  // Guarded three ways. Only when nothing has been delivered to the body sink, because a
-  // retry replays the whole response: after a partial body the caller would see the first
-  // chunk twice, which in a chapter download means duplicated prose in the book. Only for
-  // GET, because a POST is not idempotent -- the one POST this app makes that matters is
-  // the login, and silently repeating it would spend a second attempt against a
-  // risk-controlled account for a request the server may well have already processed. And
-  // only once.
+  // Guarded three ways. Only a REUSED session is retried, because a fresh connection that
+  // fails is a statement about conditions that are still true, and repeating the request
+  // immediately does not change them. Only when nothing has been delivered to the body
+  // sink, because a retry replays the whole response: after a partial body the caller
+  // would see the first chunk twice, which in a chapter download means duplicated prose
+  // in the book. And only for GET, because a POST is not idempotent -- the one POST this
+  // app makes that matters is the login, and silently repeating it would spend a second
+  // attempt against a risk-controlled account for a request the server may well have
+  // already processed.
   //
-  // A reused session is not the only transient worth retrying. The device can sit idle for
-  // hours with the radio off (one captured log has two hours of nothing but heap
-  // heartbeats), and the first request after Wi-Fi re-associates is a prime candidate to
-  // time out -- on a connection that is NEW, so gating the retry on reuse would skip
-  // exactly the case the user hits when they walk up to the device and tap download. The
-  // cost is that a genuinely dead network now takes two timeouts to report instead of one,
-  // which is the right trade: a progress bar that eventually moves beats a fast error the
-  // user has to retry by hand.
+  // The first guard was briefly widened to cover fresh connections too, on the theory that
+  // the first request after the radio re-associates is the one most likely to fail. The
+  // device measured that theory, and it was wrong in the expensive direction -- 111
+  // seconds of a frozen progress bar to report a failure that was already certain after
+  // the first 62:
+  //
+  //   [1740909] wolfSSL TLS new: host=m.jjwxc.net free=12067 largest=7156
+  //   [1802983] [ERR] wolfSSL request connect failed
+  //   [1802983] GET failed with nothing delivered (fresh session); reconnecting once
+  //   [1852614] [ERR] wolfSSL request connect failed
+  //
+  // That connect did not fail because the network was briefly unsettled. It failed because
+  // only 7,156 contiguous bytes were left for a handshake that needs more, so the retry ran
+  // against the identical heap and failed identically. A reused-session failure is the
+  // opposite case: the peer closed a connection `connected()` still reported as open, and
+  // reconnecting genuinely does fix it -- which is the failure this retry was written for.
   const bool retryable = method != nullptr && strcmp(method, "GET") == 0;
   const uint32_t reusedBefore = session_.reusedRequests();
   int status = 0;
   auto result = WeReadHttpClient::request(session_, url, options, onData, onHdr, status);
 
-  if (retryable && result == WeReadHttpClient::Result::NetworkError && delivered == 0) {
-    const bool wasReused = session_.reusedRequests() != reusedBefore;
-    LOG_INF(kTag, "GET failed with nothing delivered (%s session); reconnecting once: %.70s",
-            wasReused ? "reused" : "fresh", url);
+  if (retryable && result == WeReadHttpClient::Result::NetworkError && delivered == 0 &&
+      session_.reusedRequests() != reusedBefore) {
+    LOG_INF(kTag, "stale keep-alive session; reconnecting once for %.70s", url);
     session_.reset();
     status = 0;
     result = WeReadHttpClient::request(session_, url, options, onData, onHdr, status);

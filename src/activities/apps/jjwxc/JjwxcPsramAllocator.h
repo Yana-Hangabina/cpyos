@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <string>
 
 #if defined(BOARD_HAS_PSRAM) && defined(CROSSPOINT_MEMORY_HAS_HEAP_CAPS)
 #include <esp_heap_caps.h>
@@ -19,9 +20,9 @@ namespace jjwxc {
 // -fno-exceptions a failed allocation is not a null return but abort(), so an
 // ordinary std::vector here turns a long novel into a device reboot.
 //
-// Only use this for containers of trivially copyable elements. A
-// std::vector<std::string> would still allocate each string's buffer internally,
-// which defeats the purpose.
+// A plain std::vector<std::string, PsramAllocator<...>> is only half a fix: the
+// vector buffer moves but every string still allocates its own characters in
+// internal RAM. Use PsramString below for those.
 template <typename T>
 struct PsramAllocator {
   using value_type = T;
@@ -60,5 +61,29 @@ template <typename T, typename U>
 bool operator!=(const PsramAllocator<T>&, const PsramAllocator<U>&) noexcept {
   return false;
 }
+
+// std::string whose character buffer lives in PSRAM.
+//
+// This exists because of a failure measured on the device, not on principle. A
+// 190-chapter list rebuilds into ~380 short-lived std::string heap blocks in
+// internal RAM. Total free internal RAM was still 25,815 bytes afterwards, but
+// the LARGEST contiguous block had been cut down to 12,276 -- and the job task
+// needs 12,288 for its stack, so it missed by twelve bytes:
+//
+//   [1718744] wolfSSL TLS closed: free=25815 largest=12276
+//   [1718745] job task stack (12288 B) not available; releasing the session and retrying once
+//   [1718745] xTaskCreatePinnedToCore failed twice; internal RAM is exhausted
+//
+// When the stack did fit, it consumed that block outright and the TLS handshake
+// then starved instead -- wolfSSL connected fine at largest=17396 and failed at
+// largest=7156, after 62 seconds, which the UI could only report as "网络错误":
+//
+//   [1740909] wolfSSL TLS new: host=m.jjwxc.net free=12067 largest=7156
+//   [1802983] [ERR] [HTTP] wolfSSL request connect failed
+//
+// So the bug was never the strings' size, it was their COUNT: hundreds of small
+// allocations shatter the heap into blocks too small for either a task stack or
+// a TLS handshake. Keeping them out of internal RAM keeps it in one piece.
+using PsramString = std::basic_string<char, std::char_traits<char>, PsramAllocator<char>>;
 
 }  // namespace jjwxc
