@@ -40,6 +40,7 @@
 #include <esp_wifi.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include <freertos/idf_additions.h>
 #endif
 
 namespace {
@@ -841,38 +842,76 @@ bool JjwxcActivity::startJob(std::function<void()> body, const char* busyText, c
   openAfterJob_ = openAfter;
   jobRunning_ = true;
   busyText_ = busyText ? busyText : "";
-  // Drop the TLS session BEFORE creating the task, and not only because it is polite.
-  // Measured on the device: with a session open the largest contiguous internal block
-  // falls to 7,156 bytes, and closing it recovers to 14,836 -- while the task below needs
-  // 12,288 of contiguous internal RAM for its stack. So opening a book (which fetches
-  // novelbasicinfo and chapterList, leaving a session to app-cdn.jjwxc.net open) and then
-  // choosing "download" could not create the job task at all:
-  //   [1082232] wolfSSL TLS reused: host=app-cdn.jjwxc.net largest=7156
-  //   [1104422] MaxAlloc: 9716 bytes
-  //   [1107656] xTaskCreatePinnedToCore failed / job launch failed for 下载
-  // The cost is one extra handshake (~0.7 s measured) at the start of the job, which then
-  // reuses its own session for every request it makes. That is a good trade against a
-  // download button that does nothing.
+  // Drop the TLS session BEFORE creating the task: it holds internal-RAM buffers that the
+  // handshake inside the job is about to need, and the job then reuses its own session for
+  // every request it makes. Cost is one extra handshake (~0.7 s measured) per job.
   transport_.resetSession();
+
+  // The stack goes in PSRAM, and that is the actual fix for a download that reports a
+  // network error. Measured on the device, one job task creation followed by one request:
+  //
+  //   [197645] wolfSSL TLS closed: free=32675 largest=18420        <- UI task, pre-job
+  //   [199783] wolfSSL TLS new: host=m.jjwxc.net free=18871 largest=8692
+  //   [200653] MEM Free: 8156 MaxAlloc: 5620                       <- handshake took 10,715
+  //            ... 40 s of heartbeats, Free pinned at 8156, nothing moving ...
+  //   [SecureClient] handshake timeout (auto): last err 2, transport up, free heap 8156
+  //
+  // Creating the task cost 13,804 bytes of internal RAM and the handshake then needed
+  // 10,715 more. At 8,156 free / 5,620 largest wolfSSL could no longer get a buffer -- and
+  // it does not fail fast on that, it stalls until the timeout. The abandoned handshake
+  // then took DNS and the socket layer down with it: every later request in that session
+  // died with `errno 113` and `DNS Failed ... -54`, including to app-cdn.jjwxc.net which
+  // had answered minutes earlier, and with 30 KB free. That is why the failure looked like
+  // a broken network, why it did not recover, and why opening another book hung too.
+  //
+  // Every handshake in every captured log that started above ~30 KB free completed; the one
+  // that started at 18,871 did not. So the requirement is not "a bigger stack" but "do not
+  // spend the internal RAM the handshake is about to need". PSRAM is the obvious place to
+  // spend it instead: 4.9 MB free against ~30 KB of internal headroom.
+  //
+  // CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY is set for readpico, and the framework keeps
+  // the TCB in internal RAM itself -- which is the reason to use this API rather than
+  // handing xTaskCreateStaticPinnedToCore a heap_caps_malloc'd buffer. Note that the
+  // effective stack is kJobStackBytes * sizeof(StackType_t): the allocation and the kernel
+  // both scale the depth by sizeof(StackType_t), so the header's "number of bytes" is off by
+  // that factor. 48 KB of PSRAM is a deliberate purchase -- it also removes any chance of
+  // overflowing on the deepest path here (sfnt walk + AES + in-place GBK transcode), whose
+  // true peak was never measured.
+  //
+  // A PSRAM-stacked task must not write internal flash, since the cache is disabled during
+  // a write and the stack would vanish underneath it. That holds: this app touches only the
+  // SD card, and there is no NVS, Preferences or esp_flash call anywhere in jjwxc/ or
+  // lib/JjwxcApi/.
+  BaseType_t ok = pdFAIL;
+#if defined(BOARD_HAS_PSRAM) && defined(CROSSPOINT_MEMORY_HAS_HEAP_CAPS)
+  ok = xTaskCreatePinnedToCoreWithCaps(jobTrampoline, "jjwxcJob", kJobStackBytes, this, 1, &jobTask_, 0,
+                                       MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  jobStackInPsram_ = ok == pdPASS;
+  if (ok != pdPASS) LOG_ERR(kTag, "PSRAM job stack unavailable; falling back to internal RAM");
+#endif
   // Pinned to core 0 so the UI core keeps yielding and feeding the watchdog.
-  BaseType_t ok = xTaskCreatePinnedToCore(jobTrampoline, "jjwxcJob", kJobStackBytes, this, 1, &jobTask_, 0);
   if (ok != pdPASS) {
-    // One retry is worth it and costs nothing: whatever else was holding the heap may be
-    // releasable, and the alternative is a download button that silently does nothing.
-    LOG_ERR(kTag, "job task stack (%u B) not available; releasing the session and retrying once",
-            (unsigned)kJobStackBytes);
-    transport_.resetSession();
+    jobStackInPsram_ = false;
     ok = xTaskCreatePinnedToCore(jobTrampoline, "jjwxcJob", kJobStackBytes, this, 1, &jobTask_, 0);
+  }
+  if (ok == pdPASS) {
+    // Printed so the next log settles where the stack landed and what it cost. Before this
+    // change the same point in the flow read free=18871; a stack in PSRAM should leave it
+    // near the 32675 the UI task had a moment earlier, which is the range every successful
+    // handshake in every captured log started from.
+    LOG_INF(kTag, "job task up: stack in %s, free=%u largest=%u", jobStackInPsram_ ? "PSRAM" : "INTERNAL RAM",
+            (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
   }
   if (ok != pdPASS) {
     jobTask_ = nullptr;
     jobRunning_ = false;
-    // Both numbers, because only the pair is diagnostic. This failed on a device with
-    // 25,815 bytes free -- plenty on paper -- and the largest contiguous block was
-    // 12,276 against a 12,288 requirement: short by twelve bytes, killed by heap
-    // fragmentation rather than by exhaustion. Logging only the stack size says
-    // "out of memory" and sends the next reader hunting for a leak that is not there.
-    LOG_ERR(kTag, "xTaskCreatePinnedToCore failed twice: need %u contiguous, free=%u largest=%u",
+    jobStackInPsram_ = false;
+    // Both numbers, because only the pair is diagnostic. This once failed on a device with
+    // 25,815 bytes free -- plenty on paper -- and a largest contiguous block of 12,276
+    // against a 12,288 requirement: short by twelve bytes, killed by fragmentation rather
+    // than exhaustion. Logging only the stack size says "out of memory" and sends the next
+    // reader hunting for a leak that is not there.
+    LOG_ERR(kTag, "job task creation failed (PSRAM then internal): need %u, free=%u largest=%u",
             (unsigned)kJobStackBytes, (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
     return false;
   }
@@ -903,8 +942,17 @@ void JjwxcActivity::signalJobDone() { jobDone_.store(true); }
 
 void JjwxcActivity::reapJob() {
   if (jobTask_) {
-    vTaskDelete(jobTask_);
+    // Must match how the task was created. A task made with xTaskCreatePinnedToCoreWithCaps
+    // owns a heap_caps-allocated stack that plain vTaskDelete() will not free -- it treats
+    // the stack as caller-owned -- so every job would leak 48 KB of PSRAM. Deleting from
+    // here (the UI task) rather than from the job itself is also what the API asks for.
+    if (jobStackInPsram_) {
+      vTaskDeleteWithCaps(jobTask_);
+    } else {
+      vTaskDelete(jobTask_);
+    }
     jobTask_ = nullptr;
+    jobStackInPsram_ = false;
   }
   jobRunning_ = false;
   busyScreen_ = false;

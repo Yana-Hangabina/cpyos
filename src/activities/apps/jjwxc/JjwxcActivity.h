@@ -386,6 +386,12 @@ class JjwxcActivity final : public Activity {
   std::atomic<bool> jobCancel_{false};
   bool jobRunning_ = false;
   TaskHandle_t jobTask_ = nullptr;
+  // True when jobTask_ was created with xTaskCreatePinnedToCoreWithCaps, which puts the
+  // stack in PSRAM and the TCB in internal RAM. Such a task MUST be deleted with
+  // vTaskDeleteWithCaps(): plain vTaskDelete() treats the stack as caller-owned and
+  // silently leaks it, 48 KB of PSRAM per job. Tracked rather than assumed because the
+  // creation falls back to the ordinary API when PSRAM is unavailable.
+  bool jobStackInPsram_ = false;
   jjwxc::Status jobStatus_ = jjwxc::Status::Ok;
   FailKind jobFailKind_ = FailKind::Protocol;
   std::string jobWhat_;
@@ -608,9 +614,13 @@ class JjwxcActivity final : public Activity {
   // runs after the last fetchChapter of the job, so the two never overlap and no
   // second buffer is allocated.
   static constexpr size_t kZipBufferBytes = 4096;
-  // wolfSSL is built with WOLFSSL_SMALL_STACK, but the HTTP line buffer and the
-  // TLS record still need real headroom; 12 KB matches what other networked
-  // activities in this project use.
+  // Depth passed to xTaskCreatePinnedToCoreWithCaps, which allocates the stack in PSRAM
+  // (see startJob()). Both that allocation and the kernel scale the depth by
+  // sizeof(StackType_t), so the effective stack is 4x this -- 48 KB of PSRAM, bought
+  // deliberately: the deepest path here (sfnt walk + two AES passes + in-place GBK
+  // transcode) has never had its true peak measured, and PSRAM is abundant while internal
+  // RAM is what the TLS handshake starves on. The internal-RAM fallback below this keeps
+  // the same number, where it means 12 KB as it always did.
   static constexpr uint32_t kJobStackBytes = 12 * 1024;
   // Must exceed one chapter's worst-case blocking time, or a request that is merely
   // slow always reaches the forced-delete path -- and deleting a task mid-SD-write can
