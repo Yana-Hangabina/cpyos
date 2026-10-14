@@ -219,6 +219,8 @@ class JjwxcActivity final : public Activity {
   static bool onWapShelfEntry(void* ctx, const jjwxc::WapShelfEntry& e, size_t index);
   // Fetches every page of GET /my/fav and feeds onShelfEntry. Runs on the worker task.
   jjwxc::Status fetchWapShelf();
+  void runSearch();
+  jjwxc::Status fetchWapSearch();
   // Fetches ONE VIP chapter over WAP and emits UTF-8 prose to `onText`.
   //
   // Free chapters do not come through here: app-cdn's chapterContent serves them
@@ -228,6 +230,7 @@ class JjwxcActivity final : public Activity {
   jjwxc::Status fetchWapVipChapter(const char* novelId, uint32_t chapterId, jjwxc::ChapterMeta& meta,
                                    jjwxc::TextSink onText, void* textCtx);
   static bool onSearchEntry(void* ctx, const jjwxc::SearchItem& item, size_t index);
+  static bool onSearchEntryAdapter(void* ctx, const jjwxc::WapShelfEntry& e, size_t index);
   static bool onChapterEntry(void* ctx, const jjwxc::ChapterEntry& e, size_t index);
   static bool onChapterText(void* ctx, const char* utf8, size_t len);
   static bool onNovelEntry(void* ctx, const JjwxcStore::NovelRecord& rec, size_t index);

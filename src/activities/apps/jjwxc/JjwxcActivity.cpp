@@ -588,7 +588,7 @@ void JjwxcActivity::rebuildRows() {
       rowIds_.push_back("shelf");
       // Says plainly that search is not wired up, rather than offering it and then
       // reporting a login problem the user cannot fix by logging in.
-      rows_.push_back({tr(STR_JJWXC_SEARCH), tr(STR_JJWXC_SEARCH_UNAVAILABLE)});
+      rows_.push_back({tr(STR_JJWXC_SEARCH), tr(STR_JJWXC_SEARCH_HINT)});
       rowIds_.push_back("search");
       rows_.push_back({tr(STR_JJWXC_LIBRARY), tr(STR_JJWXC_LIBRARY_HINT)});
       rowIds_.push_back("library");
@@ -1601,16 +1601,139 @@ bool JjwxcActivity::onShelfEntry(void* ctx, const jjwxc::ShelfEntry& e, size_t) 
 }
 
 void JjwxcActivity::promptSearchKeyword() {
-  // Search is the one endpoint still on the App API, which refuses without a token --
-  // and WAP login produces a cookie jar, not a token. So it cannot work today, and
-  // saying "sign in first" would send the user to sign in again for nothing.
-  //
-  // WAP search was probed and does work anonymously (GET /search?kw=..., HTTP 200, 20
-  // results, no credential), so this is a parser still to write rather than a dead end:
-  // one <ul> with no id, 20 book rows plus a pager, and the pager's hrefs are
-  // /search/index/page/N rather than the shelf's /my/fav?p=N. The row shape itself is
-  // the shelf's, which is why the shelf parser is the thing to generalise.
-  showMessage(tr(STR_JJWXC_SEARCH_UNAVAILABLE), State::Menu);
+  // Anonymous: /search needs no sid and no token, so unlike the shelf this must NOT be
+  // gated on haveSession(). Gating it would send a signed-out user to a login page for a
+  // request that never carried a credential in the first place.
+  const auto handler = [this](const ActivityResult& result) {
+    waitForBackRelease_ = mappedInput.isPressed(MappedInputManager::Button::Back);
+    waitForConfirmRelease_ = mappedInput.isPressed(MappedInputManager::Button::Confirm);
+    if (result.isCancelled) {
+      enter(State::Menu);
+      return;
+    }
+    const auto& kb = std::get<KeyboardResult>(result.data);
+    keyword_ = kb.text;
+    if (keyword_.empty()) {
+      enter(State::Menu);
+      return;
+    }
+    runSearch();
+  };
+  startActivityForResultWith<KeyboardEntryActivity>(handler, tr(STR_JJWXC_SEARCH_HINT), keyword_, 24,
+                                                      InputType::Text);
+}
+
+void JjwxcActivity::runSearch() {
+  withNetwork([this] {
+    jobWhat_ = tr(STR_JJWXC_SEARCH);
+    jobNextState_ = State::SearchResults;
+    // Same rule as the shelf: a failed search must not discard the previous results.
+    returnState_ = search_.empty() ? State::Menu : State::SearchResults;
+    launchJob(
+        [this] {
+          jobStatus_ = fetchWapSearch();
+        },
+        tr(STR_JJWXC_LOADING));
+  });
+}
+
+// parseWapSearch emits WapShelfEntry because the search row is a subset of the shelf row;
+// the results list holds SearchItem. Three fields exist on both, and the other three
+// SearchItem members (sizeText, introShort, isVipMonth) are not on this page at all, so
+// they stay empty rather than being invented.
+bool JjwxcActivity::onSearchEntryAdapter(void* ctx, const jjwxc::WapShelfEntry& e, size_t index) {
+  jjwxc::SearchItem item;
+  snprintf(item.novelId, sizeof(item.novelId), "%s", e.novelId);
+  snprintf(item.novelName, sizeof(item.novelName), "%s", e.novelName);
+  snprintf(item.authorName, sizeof(item.authorName), "%s", e.authorName);
+  return onSearchEntry(ctx, item, index);
+}
+
+jjwxc::Status JjwxcActivity::fetchWapSearch() {
+  if (!ensureWapSession()) {
+    jobFailKind_ = FailKind::OutOfMemory;
+    return jjwxc::Status::TooLarge;
+  }
+  if (scratch_ == nullptr || scratchCap_ < kWapPageRawCap + 32 * 1024) {
+    LOG_ERR(kTag, "scratch too small for a WAP search page (%u bytes)", (unsigned)scratchCap_);
+    jobFailKind_ = FailKind::OutOfMemory;
+    return jjwxc::Status::TooLarge;
+  }
+  wap_->setNowUnix(cookieClock());
+
+  char encoded[96];
+  if (jjwxc::wapUrlEncode(keyword_.c_str(), keyword_.size(), encoded, sizeof(encoded)) == 0) {
+    LOG_ERR(kTag, "search keyword would not fit the encoded cap (%u bytes)", (unsigned)keyword_.size());
+    return jjwxc::Status::Protocol;
+  }
+
+  auto* page = reinterpret_cast<char*>(scratch_);
+  size_t collected = 0;
+  uint32_t requested = 1;
+
+  for (int hop = 0; hop < kMaxShelfPages; ++hop) {
+    if (jobCancel_.load()) return jjwxc::Status::Cancelled;
+
+    char url[160];
+    const int n = (requested == 1)
+                      ? snprintf(url, sizeof(url), "%s/search?kw=%s", jjwxc::kWapHost, encoded)
+                      : snprintf(url, sizeof(url), "%s/search/index/page/%u?kw=%s", jjwxc::kWapHost,
+                                 (unsigned)requested, encoded);
+    if (n <= 0 || static_cast<size_t>(n) >= sizeof(url)) return jjwxc::Status::Protocol;
+
+    BufferCollector col{page, kWapPageRawCap, 0, false};
+    jjwxc::WapOptions opt;
+    jjwxc::WapResponse res;
+    const int http = wap_->get(url, opt, &collectBuffer, &col, res);
+    if (http < 0) {
+      jobDetailCode_ = http;
+      LOG_ERR(kTag, "search request failed (%d) url=%.60s", http, url);
+      return jjwxc::Status::Network;
+    }
+    if (res.sawRedirect) {
+      // Anonymous endpoint, so a redirect here is not a dead session; it is a shape this
+      // code has never seen. Say so instead of pretending it is an empty result.
+      LOG_ERR(kTag, "search redirected to %.80s -- unexpected for an anonymous endpoint", res.location);
+      return jjwxc::Status::Protocol;
+    }
+    if (http != 200) {
+      jobDetailCode_ = http;
+      LOG_ERR(kTag, "search page %u returned %d", (unsigned)requested, http);
+      return jjwxc::Status::Server;
+    }
+    if (col.overflow) {
+      LOG_ERR(kTag, "search page %u exceeded %u bytes", (unsigned)requested, (unsigned)kWapPageRawCap);
+      return jjwxc::Status::TooLarge;
+    }
+    if (col.len == 0) return jjwxc::Status::EmptyResult;
+    page[col.len] = '\0';
+
+    size_t textLen = col.len;
+    const auto enc = txt_encoding::detect(reinterpret_cast<const uint8_t*>(page), col.len, true);
+    if (enc == txt_encoding::Encoding::Gbk) {
+      const auto conv =
+          txt_encoding::transcodeGbkInPlace(reinterpret_cast<uint8_t*>(page), col.len, scratchCap_, true);
+      if (conv.rawLength == 0 || conv.utf8Length == 0) {
+        LOG_ERR(kTag, "search page %u would not transcode (%u raw bytes)", (unsigned)requested, (unsigned)col.len);
+        return jjwxc::Status::Protocol;
+      }
+      textLen = conv.utf8Length;
+      page[textLen] = '\0';
+    }
+
+    jjwxc::WapShelfPage pager;
+    const size_t got = jjwxc::parseWapSearch(page, textLen, &onSearchEntryAdapter, this, &pager, requested);
+    collected += got;
+    LOG_INF(kTag, "search page %u: %u books, pager current=%u next=%u max=%u (%u bytes, gbk=%d)", (unsigned)requested,
+            (unsigned)got, (unsigned)pager.current, (unsigned)pager.next, (unsigned)pager.max, (unsigned)col.len,
+            (int)(enc == txt_encoding::Encoding::Gbk));
+    if (pager.next == 0 || pager.next <= requested) break;
+    requested = pager.next;
+  }
+
+  if (collected == 0) return jjwxc::Status::EmptyResult;
+  searchTotal_ = static_cast<uint32_t>(collected);
+  return jjwxc::Status::Ok;
 }
 
 // Nothing calls this since the App API search was removed: WAP login yields a cookie
