@@ -31,6 +31,8 @@
 
 #include "JjwxcEpub.h"
 
+#include <JjwxcFontMap.h>
+#include <JjwxcWap.h>
 #include <JjwxcWapLogin.h>
 
 #ifdef ARDUINO
@@ -283,12 +285,21 @@ void JjwxcActivity::onEnter() {
   NetworkStartup::prepare(renderer);
 
   if (!scratch_) {
-    auto buf = memory::makePsramByteBufferUninitializedNoThrow(kScratchBytes);
-    if (buf) {
-      scratch_ = buf.release();
-      scratchCap_ = kScratchBytes;
-    } else {
-      LOG_ERR(kTag, "PSRAM scratch alloc failed (%u bytes)", (unsigned)kScratchBytes);
+    // Try the full region, then the fallback. The VIP chain needs the page and its
+    // UTF-8 form in one buffer at once, so a scratch that is merely "some PSRAM" is not
+    // usable; fetchWapVipChapter checks against kWapVipScratchBytes and says so.
+    size_t want = kScratchBytes;
+    while (want >= kScratchBytesFallback) {
+      auto buf = memory::makePsramByteBufferUninitializedNoThrow(want);
+      if (buf) {
+        scratch_ = buf.release();
+        scratchCap_ = want;
+        if (want != kScratchBytes) LOG_ERR(kTag, "PSRAM scratch reduced to %u bytes", (unsigned)want);
+        break;
+      }
+      LOG_ERR(kTag, "PSRAM scratch alloc failed at %u bytes", (unsigned)want);
+      want = kScratchBytesFallback;
+      if (scratchCap_ != 0) break;
     }
   }
   JjwxcStore::ensureRoot();
@@ -573,7 +584,9 @@ void JjwxcActivity::rebuildRows() {
     case State::Menu:
       rows_.push_back({tr(STR_JJWXC_SHELF), haveSession() ? tr(STR_JJWXC_SHELF_HINT) : tr(STR_JJWXC_NEED_LOGIN)});
       rowIds_.push_back("shelf");
-      rows_.push_back({tr(STR_JJWXC_SEARCH), tr(STR_JJWXC_SEARCH_HINT)});
+      // Says plainly that search is not wired up, rather than offering it and then
+      // reporting a login problem the user cannot fix by logging in.
+      rows_.push_back({tr(STR_JJWXC_SEARCH), tr(STR_JJWXC_SEARCH_UNAVAILABLE)});
       rowIds_.push_back("search");
       rows_.push_back({tr(STR_JJWXC_LIBRARY), tr(STR_JJWXC_LIBRARY_HINT)});
       rowIds_.push_back("library");
@@ -1175,6 +1188,238 @@ jjwxc::Status JjwxcActivity::fetchWapShelf() {
   return jjwxc::Status::Ok;
 }
 
+namespace {
+
+// Scans for the per-session watermark font's name, which is what the outline-hash
+// table is keyed against. The shape is fixed: `jjwxcfont_` plus five lowercase
+// alphanumerics, observed identical across every capture and every chapter.
+bool findWapFontName(const char* page, size_t len, char* out, size_t outCap) {
+  static const char kPrefix[] = "jjwxcfont_";
+  constexpr size_t kPrefixLen = sizeof(kPrefix) - 1;
+  constexpr size_t kSuffixLen = 5;
+  if (outCap < kPrefixLen + kSuffixLen + 1) return false;
+  for (size_t i = 0; i + kPrefixLen + kSuffixLen <= len; ++i) {
+    if (memcmp(page + i, kPrefix, kPrefixLen) != 0) continue;
+    bool ok = true;
+    for (size_t k = 0; k < kSuffixLen; ++k) {
+      const char c = page[i + kPrefixLen + k];
+      const bool valid = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z');
+      if (!valid) {
+        ok = false;
+        break;
+      }
+    }
+    if (!ok) continue;
+    memcpy(out, page + i, kPrefixLen + kSuffixLen);
+    out[kPrefixLen + kSuffixLen] = '\0';
+    return true;
+  }
+  return false;
+}
+
+// Bounded byte search. memmem() is a GNU extension and is not declared by the newlib
+// this project builds against, which is the same reason the repo carries its own
+// civil-from-days conversion instead of timegm().
+const uint8_t* findBytes(const uint8_t* hay, size_t hayLen, const char* needle) {
+  const size_t nl = strlen(needle);
+  if (nl == 0 || nl > hayLen) return nullptr;
+  for (size_t i = 0; i + nl <= hayLen; ++i) {
+    if (memcmp(hay + i, needle, nl) == 0) return hay + i;
+  }
+  return nullptr;
+}
+
+// Backs jjwxc::PuaLookup with the map the font parser built. Returning 0 for an
+// unmapped code point is deliberate and load-bearing: wapPageToText counts those and
+// reports them, so a font whose glyph set is not in the shipped table fails loudly
+// instead of quietly putting a box or a wrong character into the book.
+size_t puaLookupFromMap(void* ctx, uint32_t codePoint, char out[4]) {
+  const auto* map = static_cast<const jjwxc::PuaMap*>(ctx);
+  if (map == nullptr) return 0;
+  const jjwxc::PuaEntry* e = map->find(codePoint);
+  if (e == nullptr || e->utf8Len == 0) return 0;
+  memcpy(out, e->utf8, e->utf8Len);
+  return e->utf8Len;
+}
+
+}  // namespace
+
+jjwxc::Status JjwxcActivity::fetchWapVipChapter(const char* novelId, const uint32_t chapterId,
+                                                jjwxc::ChapterMeta& meta, jjwxc::TextSink onText, void* textCtx) {
+  meta = jjwxc::ChapterMeta{};
+  if (novelId == nullptr || novelId[0] == '\0' || chapterId == 0 || onText == nullptr) return jjwxc::Status::Protocol;
+  if (!ensureWapSession()) {
+    jobFailKind_ = FailKind::OutOfMemory;
+    return jjwxc::Status::TooLarge;
+  }
+  if (scratch_ == nullptr || scratchCap_ < kWapVipScratchBytes) {
+    LOG_ERR(kTag, "scratch too small for the WAP VIP chain: have %u, need %u", (unsigned)scratchCap_,
+            (unsigned)kWapVipScratchBytes);
+    jobFailKind_ = FailKind::OutOfMemory;
+    return jjwxc::Status::TooLarge;
+  }
+  wap_->setNowUnix(cookieClock());
+
+  uint8_t* pageSlice = scratch_;
+  uint8_t* fontSlice = scratch_ + kWapPageSlice;
+  uint8_t* workSlice = fontSlice + kWapFontSlice;
+  uint8_t* bodySlice = workSlice + kWapWorkSlice;
+  uint8_t* textSlice = bodySlice + kWapBodySlice;
+  auto* mapSlice = reinterpret_cast<jjwxc::PuaMap*>(textSlice + kWapTextSlice);
+
+  char url[128];
+  const int n = snprintf(url, sizeof(url), "%s/vip/%s/%lu", jjwxc::kWapHost, novelId, (unsigned long)chapterId);
+  if (n <= 0 || static_cast<size_t>(n) >= sizeof(url)) return jjwxc::Status::Protocol;
+
+  BufferCollector col{reinterpret_cast<char*>(pageSlice), kWapPageRawCap, 0, false};
+  // maxRedirects stays 0. The VIP path's dead-session answer is NOT always a redirect
+  // (see below), and following one would hand back a login page that the decrypt chain
+  // would then report as a malformed chapter.
+  jjwxc::WapOptions opt;
+  jjwxc::WapResponse res;
+  const int http = wap_->get(url, opt, &collectBuffer, &col, res);
+  if (http < 0) {
+    jobDetailCode_ = http;
+    LOG_ERR(kTag, "VIP chapter %lu request failed (%d)", (unsigned long)chapterId, http);
+    return jjwxc::Status::Network;
+  }
+  if (res.sawRedirect) {
+    LOG_ERR(kTag, "VIP chapter %lu redirected to %.80s", (unsigned long)chapterId, res.location);
+    return jjwxc::Status::NeedLogin;
+  }
+  if (http != 200) {
+    jobDetailCode_ = http;
+    return jjwxc::Status::Server;
+  }
+  if (col.overflow) {
+    LOG_ERR(kTag, "VIP chapter %lu page exceeded %u bytes", (unsigned long)chapterId, (unsigned)kWapPageRawCap);
+    return jjwxc::Status::TooLarge;
+  }
+  if (col.len == 0) return jjwxc::Status::EmptyResult;
+  pageSlice[col.len] = '\0';
+
+  size_t pageLen = col.len;
+  const bool wasGbk = txt_encoding::detect(pageSlice, col.len, true) == txt_encoding::Encoding::Gbk;
+  if (wasGbk) {
+    // In place, so the slice has to hold the raw page and its UTF-8 form at once --
+    // which is what kWapPageSlice is sized for and why the collection cap is far below it.
+    const auto conv = txt_encoding::transcodeGbkInPlace(pageSlice, col.len, kWapPageSlice, true);
+    if (conv.rawLength == 0 || conv.utf8Length == 0) {
+      LOG_ERR(kTag, "VIP chapter %lu would not transcode (%u raw bytes)", (unsigned long)chapterId, (unsigned)col.len);
+      return jjwxc::Status::Protocol;
+    }
+    pageLen = conv.utf8Length;
+    pageSlice[pageLen] = '\0';
+  }
+
+  jjwxc::WapVars vars;
+  if (!jjwxc::parseWapVars(reinterpret_cast<const char*>(pageSlice), pageLen, vars)) {
+    // No contentvars means there is no body to decrypt. Two causes, and telling them
+    // apart matters: one is recoverable by signing in again, the other is not.
+    //
+    // Measured anonymously (so nothing could be charged): GET /vip/<nid>/<cid> with no
+    // cookie answers HTTP 200 -- NOT a redirect -- with a 10,240-byte login page whose
+    // one stable ASCII marker is a login link carrying the requested URL back as its
+    // referer. Everything else with no contentvars is treated as "not readable".
+    if (findBytes(pageSlice, pageLen, "/my/login?referer=") != nullptr) {
+      LOG_ERR(kTag, "VIP chapter %lu: the service answered with a login page (%u bytes)", (unsigned long)chapterId,
+              (unsigned)col.len);
+      return jjwxc::Status::NeedLogin;
+    }
+    // NOT probed against a live unpurchased chapter: requesting one through the App API
+    // was measured to trigger the account's own server-side auto-purchase (code 1013,
+    // "余额不足"), and whether WAP does the same is unknown. Spending the user's money
+    // to learn the shape of an error page is not a trade worth making, so this branch is
+    // reasoned from "there is no body here" rather than matched against observed text.
+    LOG_INF(kTag, "VIP chapter %lu has no contentvars (%u bytes, gbk=%d) -- treating as not readable",
+            (unsigned long)chapterId, (unsigned)col.len, (int)wasGbk);
+    return jjwxc::Status::PurchaseRequired;
+  }
+
+  char fontName[24] = {};
+  if (!findWapFontName(reinterpret_cast<const char*>(pageSlice), pageLen, fontName, sizeof(fontName))) {
+    // A VIP page always names its watermark font. Without one there is no way to
+    // resolve the PUA code points, and emitting them raw would put boxes in the book.
+    LOG_ERR(kTag, "VIP chapter %lu names no watermark font", (unsigned long)chapterId);
+    return jjwxc::Status::Protocol;
+  }
+
+  char fontUrl[160];
+  const int fn = snprintf(fontUrl, sizeof(fontUrl), "https://static.jjwxc.net/tmp/fonts/%s.ttf?h=m.jjwxc.net", fontName);
+  if (fn <= 0 || static_cast<size_t>(fn) >= sizeof(fontUrl)) return jjwxc::Status::Protocol;
+
+  BufferCollector fontCol{reinterpret_cast<char*>(fontSlice), kWapFontSlice - 1, 0, false};
+  jjwxc::WapOptions fontOpt;
+  jjwxc::WapResponse fontRes;
+  const int fontHttp = wap_->get(fontUrl, fontOpt, &collectBuffer, &fontCol, fontRes);
+  if (fontHttp < 0 || fontHttp != 200 || fontCol.len == 0 || fontCol.overflow) {
+    LOG_ERR(kTag, "watermark font %s failed: http=%d bytes=%u overflow=%d", fontName, fontHttp, (unsigned)fontCol.len,
+            (int)fontCol.overflow);
+    return fontHttp < 0 ? jjwxc::Status::Network : jjwxc::Status::Protocol;
+  }
+
+  new (mapSlice) jjwxc::PuaMap();
+  jjwxc::FontMapResult fm;
+  if (!jjwxc::buildPuaMap(fontSlice, fontCol.len, *mapSlice, fm)) {
+    // Reported, never papered over: this means the site changed the glyph set and the
+    // shipped 200-row outline table no longer covers it, which needs a firmware update
+    // rather than a retry. A partial map would put wrong characters in the book.
+    LOG_ERR(kTag, "font %s: status=%d pua=%u resolved=%u unresolved=%u tableRows=%u", fontName, (int)fm.status,
+            (unsigned)fm.puaCount, (unsigned)fm.resolved, (unsigned)fm.unresolved,
+            (unsigned)jjwxc::glyphTableSize());
+    return jjwxc::Status::Decrypt;
+  }
+
+  jjwxc::WapBuffers bufs;
+  bufs.work = reinterpret_cast<char*>(workSlice);
+  bufs.workCap = kWapWorkSlice;
+  bufs.body = reinterpret_cast<char*>(bodySlice);
+  // The CSS displacement step INSERTS text, so the fragment buffer needs slack beyond
+  // the decrypted length -- measured at 36 bytes for one span, and a few hundred bytes
+  // covers a whole chapter. The slice is far larger than the fragment, so it has it.
+  bufs.bodyCap = kWapBodySlice;
+  bufs.text = reinterpret_cast<char*>(textSlice);
+  bufs.textCap = kWapTextSlice;
+
+  const jjwxc::WapResult wr = jjwxc::wapPageToText(reinterpret_cast<const char*>(pageSlice), pageLen,
+                                                  &puaLookupFromMap, mapSlice, bufs);
+  if (wr.status != jjwxc::WapStatus::Ok) {
+    // JsVerMismatch is the one worth distinguishing: it means the service changed the
+    // algorithm and no amount of retrying will help, so the user should be told to
+    // upgrade rather than to try again.
+    LOG_ERR(kTag, "VIP chapter %lu decode failed: %s (pageJsVer='%s', pua=%u unresolved=%u)",
+            (unsigned long)chapterId, jjwxc::wapStatusText(wr.status), wr.pageJsVer, (unsigned)wr.puaTotal,
+            (unsigned)wr.puaUnresolved);
+    if (wr.status == jjwxc::WapStatus::JsVerMismatch) {
+      snprintf(jobServerMessage_, sizeof(jobServerMessage_), "jsver=%s", wr.pageJsVer);
+      return jjwxc::Status::BadVersion;
+    }
+    if (wr.status == jjwxc::WapStatus::Buffer) return jjwxc::Status::TooLarge;
+    return wr.status == jjwxc::WapStatus::MissingVars ? jjwxc::Status::PurchaseRequired : jjwxc::Status::Decrypt;
+  }
+  if (wr.puaUnresolved != 0) {
+    // The chain reports Ok with unresolved code points counted; emitting them would put
+    // characters in the book that no one can verify. Refuse instead.
+    LOG_ERR(kTag, "VIP chapter %lu left %u of %u watermark code points unresolved", (unsigned long)chapterId,
+            (unsigned)wr.puaUnresolved, (unsigned)wr.puaTotal);
+    return jjwxc::Status::Decrypt;
+  }
+  if (wr.textLen == 0) return jjwxc::Status::EmptyResult;
+
+  // Emitted only once the whole chain has succeeded, so a rejected chapter can never
+  // leak partial bytes into the book. That is a stronger guarantee than the App API
+  // path gives, where `content` can arrive before the reply's own `code` does.
+  if (!onText(textCtx, reinterpret_cast<const char*>(textSlice), wr.textLen)) {
+    return jjwxc::Status::Cancelled;
+  }
+  meta.textBytes = wr.textLen;
+  meta.isVip = true;
+  // meta.size stays 0 on purpose: the WAP page carries no chapter size, and the
+  // catalogue already supplied one. A 0 here must not overwrite it -- the caller only
+  // copies non-zero values, and that rule is what keeps cache invalidation working.
+  return jjwxc::Status::Ok;
+}
+
 void JjwxcActivity::loadShelf() {
   if (!haveSession()) {
     showMessage(tr(STR_JJWXC_NEED_LOGIN), State::Menu);
@@ -1212,39 +1457,23 @@ bool JjwxcActivity::onShelfEntry(void* ctx, const jjwxc::ShelfEntry& e, size_t) 
 }
 
 void JjwxcActivity::promptSearchKeyword() {
-  auto handler = [this](const ActivityResult& result) {
-    if (result.isCancelled) {
-      requestUpdate();
-      return;
-    }
-    const auto& kb = std::get<KeyboardResult>(result.data);
-    keyword_ = kb.text;
-    runSearch();
-  };
-  startActivityForResultWith<KeyboardEntryActivity>(handler, tr(STR_JJWXC_SEARCH), keyword_, 32, InputType::Text);
+  // Search is the one endpoint still on the App API, which refuses without a token --
+  // and WAP login produces a cookie jar, not a token. So it cannot work today, and
+  // saying "sign in first" would send the user to sign in again for nothing.
+  //
+  // WAP search was probed and does work anonymously (GET /search?kw=..., HTTP 200, 20
+  // results, no credential), so this is a parser still to write rather than a dead end:
+  // one <ul> with no id, 20 book rows plus a pager, and the pager's hrefs are
+  // /search/index/page/N rather than the shelf's /my/fav?p=N. The row shape itself is
+  // the shelf's, which is why the shelf parser is the thing to generalise.
+  showMessage(tr(STR_JJWXC_SEARCH_UNAVAILABLE), State::Menu);
 }
 
-void JjwxcActivity::runSearch() {
-  if (keyword_.empty()) return;
-  if (!haveSession()) {
-    showMessage(tr(STR_JJWXC_NEED_LOGIN), State::Menu);
-    return;
-  }
-  withNetwork([this] {
-    jobWhat_ = tr(STR_JJWXC_SEARCH);
-    jobNextState_ = State::SearchResults;
-    // Same rule as loadShelf(): the previous result survives a failed request.
-    returnState_ = search_.empty() ? State::Menu : State::SearchResults;
-    launchJob(
-        [this] {
-          jjwxc::Scratch scratch{scratch_, scratchCap_};
-          jobStatus_ = jjwxc::fetchSearch(transport_, cred_, keyword_.c_str(), &JjwxcActivity::onSearchEntry, this,
-                                          kMaxRows, scratch, searchTotal_);
-        },
-        tr(STR_JJWXC_LOADING));
-  });
-}
-
+// Nothing calls this since the App API search was removed: WAP login yields a cookie
+// jar, not a token, and fetchSearch() refuses without one. It is kept as the receiving
+// end for the WAP search parser (see promptSearchKeyword for the page shape), together
+// with search_/searchTotal_/keyword_ and the State::SearchResults renderer, so wiring
+// search back up is a fetch function and not a feature rebuild.
 bool JjwxcActivity::onSearchEntry(void* ctx, const jjwxc::SearchItem& item, size_t) {
   auto* self = static_cast<JjwxcActivity*>(ctx);
   if (self->jobCancel_.load()) return false;
@@ -1929,8 +2158,17 @@ void JjwxcActivity::cacheChapterRange(uint32_t fromOrdinal, uint32_t toOrdinal) 
     }
     ChapterSinkCtx sink{&writer, false};
     jjwxc::ChapterMeta meta;
-    const jjwxc::Status s = jjwxc::fetchChapter(transport_, cred_, novelId_.c_str(), rec.chapterId, scratch, meta,
-                                                &JjwxcActivity::onChapterText, &sink, nullptr, nullptr);
+    // Two sources, chosen by the catalogue's own isVip flag. Free chapters stay on
+    // app-cdn's chapterContent, which serves them anonymously as plaintext JSON with no
+    // watermark at all (verified: PUA=0, zero-width=0, no `code` key) -- so cred_ being
+    // empty is not a problem there, it is what selects the plaintext branch. Only VIP
+    // bodies need the sid, and only they carry the AES envelope, the CSS displacement
+    // and the per-session font watermark.
+    const bool vip = rec.isVip != 0;
+    const jjwxc::Status s =
+        vip ? fetchWapVipChapter(novelId_.c_str(), rec.chapterId, meta, &JjwxcActivity::onChapterText, &sink)
+            : jjwxc::fetchChapter(transport_, cred_, novelId_.c_str(), rec.chapterId, scratch, meta,
+                                  &JjwxcActivity::onChapterText, &sink, nullptr, nullptr);
     if (s == jjwxc::Status::Ok && !sink.failed) {
       // Cross-check that costs nothing and makes a routing regression visible in
       // the log instead of in the book: the body's own chapter name must match the

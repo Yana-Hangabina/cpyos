@@ -155,7 +155,6 @@ class JjwxcActivity final : public Activity {
   void performLogout();
   void openBook(const std::string& novelId);
   void loadShelf();
-  void runSearch();
   void loadChapters(State after);
   void showBookActions();
   void showChapterActions();
@@ -220,6 +219,14 @@ class JjwxcActivity final : public Activity {
   static bool onWapShelfEntry(void* ctx, const jjwxc::WapShelfEntry& e, size_t index);
   // Fetches every page of GET /my/fav and feeds onShelfEntry. Runs on the worker task.
   jjwxc::Status fetchWapShelf();
+  // Fetches ONE VIP chapter over WAP and emits UTF-8 prose to `onText`.
+  //
+  // Free chapters do not come through here: app-cdn's chapterContent serves them
+  // anonymously as plaintext JSON with no watermark (verified: PUA=0, zero-width=0), so
+  // they stay on the existing jjwxc::fetchChapter path. Only VIP bodies need the sid,
+  // the two-stage AES, the CSS displacement and the per-session font watermark.
+  jjwxc::Status fetchWapVipChapter(const char* novelId, uint32_t chapterId, jjwxc::ChapterMeta& meta,
+                                   jjwxc::TextSink onText, void* textCtx);
   static bool onSearchEntry(void* ctx, const jjwxc::SearchItem& item, size_t index);
   static bool onChapterEntry(void* ctx, const jjwxc::ChapterEntry& e, size_t index);
   static bool onChapterText(void* ctx, const char* utf8, size_t len);
@@ -516,7 +523,26 @@ class JjwxcActivity final : public Activity {
   // the device the instant the result appeared.
   uint32_t sleepHoldoffUntil_ = 0;
 
-  static constexpr size_t kScratchBytes = 384 * 1024;
+  // One PSRAM region, sliced per job; no two jobs overlap. Raised from 384 KB because
+  // the WAP VIP chain needs the page and its UTF-8 form in ONE buffer at once
+  // (transcodeGbkInPlace is in-place only), plus the font, the decrypted fragment and
+  // the prose. A measured chapter is 62 KB raw / 64 KB transcoded / 45.5 KB font /
+  // 20.5 KB body / 16.5 KB text, so 384 KB would fit it with no room for a longer one.
+  // PSRAM has ~6.1 MB free, so this costs nothing that matters.
+  static constexpr size_t kScratchBytes = 1024 * 1024;
+  // Accepted when the full region cannot be allocated. Still enough for a chapter
+  // roughly twice the largest one measured.
+  static constexpr size_t kScratchBytesFallback = 512 * 1024;
+  // Slice layout for the VIP chain, in scratch order. The page slice is first and
+  // largest because it has to hold raw + transcoded simultaneously.
+  static constexpr size_t kWapPageSlice = 448 * 1024;
+  static constexpr size_t kWapFontSlice = 80 * 1024;   // measured TTF is 45.5 KB
+  static constexpr size_t kWapWorkSlice = 8 * 1024;    // cryptInfo Base64 decode + JSON
+  static constexpr size_t kWapBodySlice = 192 * 1024;  // decrypted HTML fragment
+  static constexpr size_t kWapTextSlice = 192 * 1024;  // final UTF-8 prose
+  static constexpr size_t kWapMapSlice = 16 * 1024;    // PuaMap (256 x 12 = 3 KB)
+  static constexpr size_t kWapVipScratchBytes =
+      kWapPageSlice + kWapFontSlice + kWapWorkSlice + kWapBodySlice + kWapTextSlice + kWapMapSlice;
   // Carved out of the one PSRAM scratch region, which no two jobs share. The form is
   // the urlencoded login POST: fourteen fields, the two variable ones tripled at worst
   // by percent-encoding. The page is the response body -- the largest login page
