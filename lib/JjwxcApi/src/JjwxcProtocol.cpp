@@ -1663,9 +1663,29 @@ Status probeTokenAlive(Transport& t, const Credentials& cred, const Scratch& scr
 
 RefusalVerdict classifyChapterRefusal(const Status status, const long businessCode, const bool chapterIsVip,
                                       const TokenLiveness liveness) {
-  // No business code at all: a transport, decrypt or protocol failure. Not a
-  // property of this chapter, so the run stops and reports the real cause.
-  if (businessCode == 0) return RefusalVerdict::Other;
+  // No business code at all. For the App API that means a transport, decrypt or
+  // protocol failure -- not a property of this chapter, so the run stops and reports
+  // the real cause.
+  //
+  // WAP has no business codes whatsoever: an unreadable VIP chapter is a 200 HTML page
+  // with no contentvars in it, and the caller reports that as PurchaseRequired with
+  // businessCode left at 0. Treating 0 as "always fatal" therefore aborted a whole-book
+  // cache at the first unpurchased chapter -- the exact P0 this function was written to
+  // fix, arriving again through the new path. So when there is no code, the status is
+  // the only evidence available and it gets used.
+  if (businessCode == 0) {
+    switch (status) {
+      // The service said this account may not read this chapter. Per-chapter.
+      case Status::PurchaseRequired:
+        return RefusalVerdict::Unpurchased;
+      // The session is gone. Every remaining chapter would fail the same way, so
+      // stopping and asking the user to sign in again is the only useful answer.
+      case Status::NeedLogin:
+        return RefusalVerdict::NeedLogin;
+      default:
+        return RefusalVerdict::Other;
+    }
+  }
 
   // A code that every chapter would trip over. Skipping it would only fill the
   // book with placeholders, so it stops the run.
@@ -1697,7 +1717,6 @@ RefusalVerdict classifyChapterRefusal(const Status status, const long businessCo
   // per-chapter is the likelier reading -- but the caller must bound the damage,
   // because an unknown rate-limit or client rejection would otherwise be stamped
   // into every remaining chapter's placeholder.
-  (void)status;
   return RefusalVerdict::UnknownRefusal;
 }
 
