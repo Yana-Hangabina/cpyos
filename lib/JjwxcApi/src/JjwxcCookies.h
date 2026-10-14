@@ -6,12 +6,14 @@
 // exist, and they live here rather than in the transport because they are pure
 // string work that a host test can pin without a radio.
 //
-// Measured, and the reason the capacity below is what it is: a request carrying
-// only `sid` -- no JJSESS (376 chars), no nickname, no wap_reader_openid -- is
-// enough for /my/fav to return the full shelf. So the jar is sized for the
-// handful of cookies that matter and deliberately drops anything longer, rather
-// than carrying 400-byte values it does not need. Dropping is logged by the
-// caller; silently truncating a cookie would send a corrupt one instead.
+// Measured, and the reason the capacities below are what they are: a request
+// carrying only `sid` -- no JJSESS, no nickname, no wap_reader_openid -- is enough
+// for /my/fav to return the full shelf. Reading therefore needs one cookie. Logging
+// in is a different question and is not answerable without spending a real attempt,
+// so the jar carries what the proven-working client carried and drops only what
+// genuinely does not fit. Dropping is reported to the caller; silently truncating a
+// cookie would send a corrupt one instead, and the server answers that with a
+// redirect to the login page -- indistinguishable from an expired session.
 #pragma once
 
 #include <stddef.h>
@@ -21,7 +23,13 @@ namespace jjwxc {
 
 struct Cookie {
   static constexpr size_t kNameCap = 32;
-  static constexpr size_t kValueCap = 168;  // sid is 133
+  // Sized by the largest cookie JJWXC actually sets, not by the one that matters.
+  // `sid` is 133 and is the only cookie needed to READ, which is what a first
+  // measurement of /my/fav suggests -- but the login warm-up sets `JJSESS`, measured
+  // at 387 characters (and recorded as 376 on an earlier day, so it varies), and the
+  // one script proven to log in successfully sent it back. Dropping it would be an
+  // unforced experiment against a risk-controlled account, and it costs only PSRAM.
+  static constexpr size_t kValueCap = 512;
   static constexpr size_t kDomainCap = 48;
   static constexpr size_t kPathCap = 24;
 
@@ -100,6 +108,13 @@ class CookieJar {
 // both forms ("http://m.jjwxc.net/my" and "/my"), and getting this wrong sends the
 // follow-up request to the wrong host, which then fails as a network error with no
 // clue that a redirect was involved.
+//
+// An absolute http:// Location is upgraded to https:// when the base URL was https.
+// JJWXC really does answer a cookieless /my/fav with `location:
+// http://m.jjwxc.net/my/login?ctime=...`, and the firmware's client cannot speak
+// plaintext HTTP at all, so passing that through would fail in zero milliseconds with
+// nothing in the log to say a redirect was involved.
+//
 // Returns false when the Location is unusable.
 bool resolveRedirect(const char* baseUrl, const char* location, char* out, size_t outCap);
 

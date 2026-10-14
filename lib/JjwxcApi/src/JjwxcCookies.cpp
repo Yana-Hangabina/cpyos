@@ -406,6 +406,19 @@ bool resolveRedirect(const char* baseUrl, const char* location, char* out, const
   // "/redirect?next=http://m.jjwxc.net/my" contains the separator but is rooted.
   const char* schemeSep = strstr(location, "://");
   if (schemeSep != nullptr && memchr(location, '/', static_cast<size_t>(schemeSep - location)) == nullptr) {
+    // Measured: a cookieless GET /my/fav answers
+    //   HTTP/2 302
+    //   location: http://m.jjwxc.net/my/login?ctime=849877720
+    // -- plaintext, from an origin we reached over TLS. The firmware's client is
+    // wolfSSL SecureClient and cannot speak HTTP at all; handing it that URL fails in
+    // zero milliseconds as a bare network error with nothing to say a redirect was
+    // involved. So an http Location reached from an https base is upgraded. Every host
+    // this app talks to serves both, and the alternative is a guaranteed failure.
+    const bool baseWasHttps = baseUrl != nullptr && strncmp(baseUrl, "https://", 8) == 0;
+    const bool locationIsHttp = strncmp(location, "http://", 7) == 0;
+    if (baseWasHttps && locationIsHttp) {
+      return snprintf(out, outCap, "https://%s", location + 7) < static_cast<int>(outCap);
+    }
     if (strlen(location) + 1 > outCap) return false;
     snprintf(out, outCap, "%s", location);
     return true;

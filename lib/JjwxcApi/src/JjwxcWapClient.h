@@ -40,10 +40,14 @@ constexpr const char* kWapAcceptLanguage = "zh-CN,zh;q=0.9";
 constexpr const char* kWapFormContentType = "application/x-www-form-urlencoded";
 
 // Sized for what a WAP request actually carries. The cookie header is the only one
-// that varies: a real `sid` is 133 characters, and the jar drops anything longer, so
-// 256 covers sid plus one companion with room to spare.
+// that varies, and it has to hold every cookie the login flow collects at once:
+// `sid` (133) plus `JJSESS` (measured 387) plus the small companions, so 1024. A
+// header that does not fit is reported through WapResponse::cookieHeaderTruncated
+// rather than sent partially -- a request missing `sid` gets a 302 to the login page,
+// which reads as "session expired" and sends the user through a login they did not
+// need.
 struct WapIo {
-  static constexpr size_t kCookieCap = 256;
+  static constexpr size_t kCookieCap = 1024;
   static constexpr size_t kUrlCap = 320;      // a /vip/N/C URL plus a query string
   static constexpr size_t kLocationCap = 256;  // a Location is a URL, same budget
 
