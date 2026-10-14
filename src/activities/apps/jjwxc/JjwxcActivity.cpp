@@ -836,12 +836,33 @@ bool JjwxcActivity::startJob(std::function<void()> body, const char* busyText, c
   openAfterJob_ = openAfter;
   jobRunning_ = true;
   busyText_ = busyText ? busyText : "";
+  // Drop the TLS session BEFORE creating the task, and not only because it is polite.
+  // Measured on the device: with a session open the largest contiguous internal block
+  // falls to 7,156 bytes, and closing it recovers to 14,836 -- while the task below needs
+  // 12,288 of contiguous internal RAM for its stack. So opening a book (which fetches
+  // novelbasicinfo and chapterList, leaving a session to app-cdn.jjwxc.net open) and then
+  // choosing "download" could not create the job task at all:
+  //   [1082232] wolfSSL TLS reused: host=app-cdn.jjwxc.net largest=7156
+  //   [1104422] MaxAlloc: 9716 bytes
+  //   [1107656] xTaskCreatePinnedToCore failed / job launch failed for 下载
+  // The cost is one extra handshake (~0.7 s measured) at the start of the job, which then
+  // reuses its own session for every request it makes. That is a good trade against a
+  // download button that does nothing.
+  transport_.resetSession();
   // Pinned to core 0 so the UI core keeps yielding and feeding the watchdog.
-  const BaseType_t ok = xTaskCreatePinnedToCore(jobTrampoline, "jjwxcJob", kJobStackBytes, this, 1, &jobTask_, 0);
+  BaseType_t ok = xTaskCreatePinnedToCore(jobTrampoline, "jjwxcJob", kJobStackBytes, this, 1, &jobTask_, 0);
+  if (ok != pdPASS) {
+    // One retry is worth it and costs nothing: whatever else was holding the heap may be
+    // releasable, and the alternative is a download button that silently does nothing.
+    LOG_ERR(kTag, "job task stack (%u B) not available; releasing the session and retrying once",
+            (unsigned)kJobStackBytes);
+    transport_.resetSession();
+    ok = xTaskCreatePinnedToCore(jobTrampoline, "jjwxcJob", kJobStackBytes, this, 1, &jobTask_, 0);
+  }
   if (ok != pdPASS) {
     jobTask_ = nullptr;
     jobRunning_ = false;
-    LOG_ERR(kTag, "xTaskCreatePinnedToCore failed");
+    LOG_ERR(kTag, "xTaskCreatePinnedToCore failed twice; internal RAM is exhausted");
     return false;
   }
   // The busy page replaces whatever was on screen, so the job owns the display
@@ -2824,6 +2845,25 @@ void JjwxcActivity::renderRows() const {
   const int vis = visibleRows();
   const int last = std::min(scroll_ + vis, static_cast<int>(rows_.size()));
 
+  // Clipped to the list viewport. The device log showed ~20,000 "GFX !! Outside range"
+  // errors in under three seconds -- a row band drawn from y=1259 to y=3045 on a 1216-px
+  // screen, at ~162 px spacing, which is rowHeight(). Every one of those is a wasted
+  // per-pixel bounds check and a log line that buries the errors worth reading, and on an
+  // e-ink device the frame that produced them took 1393 ms.
+  //
+  // The clip contains it; it does not explain it. Nothing in this function should be able
+  // to produce those coordinates -- `last` is bounded by rows_.size() and `y` by vis -- so
+  // one of rowTop(), rowHeight() or visibleRows() returned something impossible, and the
+  // geometry dump below is what identifies which. ClipScope is the same tool three other
+  // activities in this repo use for exactly this symptom.
+  const int viewportBottom = safe.y + safe.height - metrics.verticalSpacing;
+  const GfxRenderer::ClipScope clip(renderer, safe.x, rowTop(), safe.width,
+                                    viewportBottom > rowTop() ? viewportBottom - rowTop() : 0);
+  if (rowTop() + vis * h > viewportBottom || scroll_ < 0 || vis <= 0) {
+    LOG_ERR(kTag, "list geometry is off-screen: rowTop=%d rowH=%d vis=%d scroll=%d rows=%u last=%d bottom=%d",
+            rowTop(), h, vis, scroll_, (unsigned)rows_.size(), last, viewportBottom);
+  }
+
   for (int i = scroll_; i < last; ++i) {
     const int y = rowTop() + (i - scroll_) * h;
     const Rect rowRect{safe.x, y, safe.width, h};
@@ -2845,7 +2885,17 @@ void JjwxcActivity::renderRows() const {
   if (last < static_cast<int>(rows_.size())) {
     char hint[48];
     snprintf(hint, sizeof(hint), "▼ %d/%zu", selected_ + 1, rows_.size());
-    renderer.drawText(kSmallFont, x, rowTop() + (last - scroll_) * h + 2, hint, true);
+    // Clamped into the viewport. When the list fills the screen, `last - scroll_ == vis`
+    // and this lands one whole row BELOW the last visible row, i.e. off the bottom --
+    // which is where a large share of those Outside range errors came from. It now sits
+    // in the leftover band under the last row, or over that row's empty lower half when
+    // there is no band, which is readable and on-screen either way.
+    const int lineH = renderer.getLineHeight(kSmallFont);
+    const int maxY = viewportBottom - lineH;
+    int hintY = rowTop() + (last - scroll_) * h + 2;
+    if (hintY > maxY) hintY = maxY;
+    if (hintY < rowTop()) hintY = rowTop();
+    renderer.drawText(kSmallFont, x, hintY, hint, true);
   }
 }
 

@@ -263,8 +263,21 @@ class JjwxcActivity final : public Activity {
   // ---- state ----
   State state_ = State::Disclaimer;
   State returnState_ = State::Menu;
-  std::vector<Row> rows_;
-  std::vector<std::string> rowIds_;
+  // PSRAM-backed storage, like shelf_ and chapters_ below.
+  //
+  // These two were the largest internal-RAM consumer in the app once the shelf started
+  // paging: 135 books x (2 strings in Row + 1 in rowIds_) is ~96 bytes of vector storage
+  // per row plus a heap block for every title, subtitle and id that exceeds the
+  // small-string buffer. Measured on the device, loading the shelf cost 54 KB of internal
+  // RAM (free 86,551 -> 31,823) at a point where the largest contiguous block was already
+  // down to 18,420 -- and the job task needs 12,288 contiguous to exist at all.
+  //
+  // Only the vector buffers move; each std::string still allocates its own characters
+  // internally, so this reclaims the ~96 bytes/row and not the string payloads. That is
+  // most of it, and unlike the string payloads it scales with kMaxRows (300), which is
+  // the bound AGENTS.md calls hard for exactly this reason.
+  std::vector<Row, jjwxc::PsramAllocator<Row>> rows_;
+  std::vector<std::string, jjwxc::PsramAllocator<std::string>> rowIds_;
   int selected_ = 0;
   int scroll_ = 0;
   std::string message_;
