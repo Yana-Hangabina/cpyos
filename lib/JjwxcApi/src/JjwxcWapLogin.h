@@ -149,10 +149,32 @@ WapLoginStatus wapLogin(WapClient& client, const char* loginName, const char* pa
 WapLoginStatus wapLoginWithCode(WapClient& client, const char* loginName, const char* password, const char* checkType,
                                 const char* deviceCode, const WapLoginBuffers& bufs, WapLoginResult& out);
 
+// What a redirect away from a chapter URL means.
+//
+// Measured on the device, not inferred: a VIP chapter this account has not bought
+// answers `302 -> https://m.jjwxc.net/buy/<novelId>/<chapterId>`. Two consequences
+// worth stating, because both were gotten wrong the first time.
+//
+//   - It is NOT a dead session. Reading every redirect as "sign in again" aborted a
+//     whole-book download at the first unpurchased chapter and told the user to log in
+//     -- seconds after they had logged in successfully.
+//   - WAP does not auto-purchase. It sends you to the purchase page and stops. The App
+//     API behaved differently: merely requesting an unbought chapter triggered the
+//     account's own server-side auto-subscription (measured code 1013, "余额不足"). So
+//     the same request is free on this path and could spend money on the other.
+enum class WapRedirectMeaning : uint8_t {
+  Purchase,     // the chapter is not bought; per-chapter, so stub it and carry on
+  SessionDead,  // the service wants a login; every remaining chapter would fail alike
+  Unknown,      // a shape nobody has observed -- report it, do not guess
+};
+
+// Classifies a resolved Location from a chapter request. `location` is the absolute URL
+// WapResponse carries, so a rooted "/buy/..." has already been joined onto its host.
+WapRedirectMeaning wapClassifyChapterRedirect(const char* location);
+
 // Asks the server to send the verification code. Same backend the App API uses but a
 // different shape: GET with `checktype` and `username` in the query string rather than
-// a POST body.
-//
+// a POST body.//
 // Returns the HTTP status (200 on success), or a negative TransportError.
 //
 // The response body is streamed to `sink` unparsed. This endpoint answers with the App

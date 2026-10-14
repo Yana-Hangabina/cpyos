@@ -1284,8 +1284,29 @@ jjwxc::Status JjwxcActivity::fetchWapVipChapter(const char* novelId, const uint3
     return jjwxc::Status::Network;
   }
   if (res.sawRedirect) {
-    LOG_ERR(kTag, "VIP chapter %lu redirected to %.80s", (unsigned long)chapterId, res.location);
-    return jjwxc::Status::NeedLogin;
+    // Classified in the library, not here, so a host test can pin it: this exact rule
+    // was guessed wrong once already, and the wrong guess aborted a whole-book download
+    // at the first unpurchased chapter while telling the user to sign in again.
+    const auto meaning = jjwxc::wapClassifyChapterRedirect(res.location);
+    switch (meaning) {
+      case jjwxc::WapRedirectMeaning::Purchase:
+        // 302 -> /buy/<novelId>/<chapterId>. The service named the chapter, not the
+        // credential, so this is per-chapter: stub it and carry on. WAP does not
+        // auto-purchase -- it just sends you to the purchase page.
+        LOG_INF(kTag, "VIP chapter %lu is not purchased (%.80s)", (unsigned long)chapterId, res.location);
+        return jjwxc::Status::PurchaseRequired;
+      case jjwxc::WapRedirectMeaning::SessionDead:
+        LOG_ERR(kTag, "VIP chapter %lu redirected to the login page -- the session is dead", (unsigned long)chapterId);
+        return jjwxc::Status::NeedLogin;
+      case jjwxc::WapRedirectMeaning::Unknown:
+      default:
+        // A shape nobody has observed. Reporting it as "not purchased" would silently
+        // fill a book with placeholders; reporting it as a dead session would send the
+        // user to log in for nothing. Say what actually happened.
+        LOG_ERR(kTag, "VIP chapter %lu redirected somewhere unrecognised: %.120s", (unsigned long)chapterId,
+                res.location);
+        return jjwxc::Status::Protocol;
+    }
   }
   if (http != 200) {
     jobDetailCode_ = http;
@@ -3801,6 +3822,20 @@ void JjwxcActivity::startLogin(bool withDeviceCode) {
               // against a risk-controlled account.
               if (!JjwxcStore::saveCookies(*jar_)) {
                 LOG_ERR(kTag, "saveCookies failed; this session will not survive a reboot");
+              }
+              // NAMES only, never values -- a log line must stay shareable. This exists
+              // to answer one question the previous run could not: every WAP login so
+              // far has demanded a fresh emailed code, and if the site hands back a
+              // device-recognition cookie (certification / wap_reader_openid are the
+              // candidates) then preserving it across a logout might stop that. Without
+              // the names it is guesswork, and guessing costs a real login attempt.
+              {
+                const uint64_t now = cookieClock();
+                LOG_INF(kTag, "session cookies: sid=%d JJSESS=%d certification=%d nickname=%d openid=%d JJEVER=%d "
+                              "closecomment=%d",
+                        (int)jar_->has("sid", now), (int)jar_->has("JJSESS", now), (int)jar_->has("certification", now),
+                        (int)jar_->has("nickname", now), (int)jar_->has("wap_reader_openid", now),
+                        (int)jar_->has("JJEVER", now), (int)jar_->has("userclosecomment", now));
               }
               // readerId rides along in the device file, which nothing clears. The
               // fingerprint field is left as it was: WAP does not use it, and blanking

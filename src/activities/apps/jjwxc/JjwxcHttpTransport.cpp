@@ -56,7 +56,9 @@ int JjwxcHttpTransport::request(const char* method, const char* url, const jjwxc
   // Body bridge: WeReadHttpClient hands over std::function, JjwxcApi uses a
   // plain function pointer + context so the library stays free of <functional>.
   bool aborted = false;
-  const auto onData = [onBody, bodyCtx, &aborted](const uint8_t* data, size_t len) {
+  size_t delivered = 0;
+  const auto onData = [onBody, bodyCtx, &aborted, &delivered](const uint8_t* data, size_t len) {
+    delivered += len;
     if (!onBody) return true;
     const bool keepGoing = onBody(bodyCtx, data, len);
     if (!keepGoing) aborted = true;
@@ -69,8 +71,41 @@ int JjwxcHttpTransport::request(const char* method, const char* url, const jjwxc
     bridge.sink(bridge.ctx, name, strlen(name), value, strlen(value));
   };
 
+  // One retry over a fresh connection, for a failure mode measured on the device:
+  //
+  //   [135039] wolfSSL TLS reused: host=m.jjwxc.net
+  //   [135104] [ERR] wolfSSL status read failed
+  //   [135108] [ERR] request failed status=-1 url=.../my/fav?p=1
+  //   ...user retries by hand...
+  //   [143597] wolfSSL TLS new: host=m.jjwxc.net
+  //   [146332] shelf page 1: 30 books
+  //
+  // The session had been idle 67 seconds, the server had closed it, and `connected()`
+  // still said yes -- so the write went into a dead socket and the status-line read
+  // failed. Surfacing that as "网络错误" makes a keep-alive timeout look like a broken
+  // network and costs the user a manual retry.
+  //
+  // Guarded three ways. Only a REUSED session is retried, because a fresh connection
+  // that fails is a real network problem and retrying it just doubles the wait. Only
+  // when nothing has been delivered to the body sink, because a retry replays the whole
+  // response: after a partial body the caller would see the first chunk twice, which in
+  // a chapter download means duplicated prose in the book. And only for GET, because a
+  // POST is not idempotent -- the one POST this app makes that matters is the login, and
+  // silently repeating it would spend a second attempt against a risk-controlled account
+  // for a request the server may well have already processed.
+  const bool retryable = method != nullptr && strcmp(method, "GET") == 0;
+  const uint32_t reusedBefore = session_.reusedRequests();
   int status = 0;
-  const auto result = WeReadHttpClient::request(session_, url, options, onData, onHdr, status);
+  auto result = WeReadHttpClient::request(session_, url, options, onData, onHdr, status);
+
+  if (retryable && result == WeReadHttpClient::Result::NetworkError && delivered == 0 &&
+      session_.reusedRequests() != reusedBefore) {
+    LOG_INF(kTag, "stale keep-alive session; reconnecting once for %.60s", url);
+    session_.reset();
+    status = 0;
+    result = WeReadHttpClient::request(session_, url, options, onData, onHdr, status);
+  }
+
   switch (result) {
     case WeReadHttpClient::Result::Ok:
       return status;

@@ -320,6 +320,34 @@ WapLoginStatus wapLoginWithCode(WapClient& client, const char* loginName, const 
   return runAttempt(client, loginName, password, checkType, deviceCode, bufs, /*warmUp=*/false, out);
 }
 
+WapRedirectMeaning wapClassifyChapterRedirect(const char* location) {
+  if (location == nullptr || location[0] == '\0') return WapRedirectMeaning::Unknown;
+
+  // Match on the PATH, and only at its start. Searching the whole URL would let a
+  // query string decide the outcome -- `/redirect?next=/buy/1/2` is not a purchase
+  // redirect, and misreading it would stub a chapter the account can actually read.
+  const char* path = location;
+  const char* scheme = strstr(location, "://");
+  if (scheme != nullptr) {
+    path = strchr(scheme + 3, '/');
+    if (path == nullptr) return WapRedirectMeaning::Unknown;  // host only, no path
+  }
+  size_t len = 0;
+  while (path[len] != '\0' && path[len] != '?' && path[len] != '#') ++len;
+
+  // A prefix match has to stop at a path-segment boundary, or `/my/loginhelp` reads as
+  // a login redirect. Same rule CookieJar::pathMatches uses.
+  auto startsSegment = [&](const char* want) {
+    const size_t wl = strlen(want);
+    if (len < wl || memcmp(path, want, wl) != 0) return false;
+    if (want[wl - 1] == '/') return true;  // the pattern already ends on a boundary
+    return len == wl || path[wl] == '/' || path[wl] == '?' || path[wl] == '#';
+  };
+  if (startsSegment("/buy/")) return WapRedirectMeaning::Purchase;
+  if (startsSegment("/my/login")) return WapRedirectMeaning::SessionDead;
+  return WapRedirectMeaning::Unknown;
+}
+
 int wapRequestDeviceCode(WapClient& client, const char* loginName, const char* checkType, const BodySink sink,
                          void* sinkCtx) {
   if (loginName == nullptr || loginName[0] == '\0') return kTransportNetwork;
