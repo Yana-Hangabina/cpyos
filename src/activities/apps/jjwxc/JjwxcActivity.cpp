@@ -5,14 +5,18 @@
 #include <LibraryBuilder.h>
 #include <Logging.h>
 #include <Memory.h>
+#include <TxtEncoding.h>
 
 #include <Arduino.h>
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <new>
 #include <strings.h>
+#include <type_traits>
 
 #include "CrossPointState.h"
 #include "NetworkStartup.h"
@@ -27,16 +31,13 @@
 
 #include "JjwxcEpub.h"
 
+#include <JjwxcWapLogin.h>
+
 #ifdef ARDUINO
 #include <WiFi.h>
-#include <esp_random.h>
 #include <esp_wifi.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
-#define JJWXC_RANDOM32() esp_random()
-#else
-#include <cstdlib>
-#define JJWXC_RANDOM32() (static_cast<uint32_t>(rand()))
 #endif
 
 namespace {
@@ -69,8 +70,6 @@ static_assert(progressBucket(5, 100, 20) == 1);
 static_assert(progressBucket(99, 100, 20) == 19);
 static_assert(progressBucket(100, 100, 20) == 20);
 static_assert(progressBucket(7, 0, 20) == 0);
-
-uint32_t random32() { return JJWXC_RANDOM32(); }
 
 // Parses a keyboard entry as a 1-based chapter ordinal. Anything that is not a
 // plain positive decimal is rejected rather than partially interpreted, so "12a"
@@ -159,6 +158,30 @@ struct CoverHeaderCtx {
 
 namespace {
 
+// Collects a whole response into a caller-owned buffer, NUL-terminating it. Used by
+// the WAP paths, which all hand their answer to a parser that wants a complete
+// document rather than a stream: the verification-code JSON (a few hundred bytes) and
+// the shelf and chapter pages (tens of kilobytes, transcoded in place afterwards).
+struct BufferCollector {
+  char* buf;
+  size_t cap;
+  size_t len;
+  bool overflow;
+};
+
+bool collectBuffer(void* ctx, const uint8_t* data, size_t len) {
+  auto* c = static_cast<BufferCollector*>(ctx);
+  const size_t room = c->cap > c->len + 1 ? c->cap - c->len - 1 : 0;
+  const size_t n = len < room ? len : room;
+  if (n > 0) memcpy(c->buf + c->len, data, n);
+  c->len += n;
+  c->buf[c->len] = '\0';
+  if (n < len) c->overflow = true;
+  // Keep receiving: an over-long answer still has to be reported as one, and aborting
+  // would surface as a transport error with no hint that the buffer was the problem.
+  return true;
+}
+
 // The task never deletes itself. The owning activity deletes the handle exactly
 // once in reapJob(), which removes the race between self-deletion and a forced
 // delete of the same handle -- and any code after vTaskDelete(nullptr) would be
@@ -171,6 +194,82 @@ void jobTrampoline(void* param) {
 }
 
 }  // namespace
+
+// ---------------------------------------------------------------------------
+// WAP session
+// ---------------------------------------------------------------------------
+
+uint64_t JjwxcActivity::cookieClock() {
+  const time_t t = time(nullptr);
+  // 2020-01-01. An ESP32 with no NTP yet reports seconds since its own boot, or a
+  // stale RTC value, and either is a small non-zero number. Passing that to the jar
+  // would compare it against a sid whose Max-Age was stamped from a real clock and
+  // find it expired, which surfaces as "logged out" on every cold boot -- the exact
+  // failure the jar's nowUnix == 0 convention exists to prevent.
+  if (t < 1577836800) return 0;
+  return static_cast<uint64_t>(t);
+}
+
+bool JjwxcActivity::ensureWapSession() {
+  if (wap_ != nullptr && jar_ != nullptr && wapIo_ != nullptr) {
+    wap_->setNowUnix(cookieClock());
+    return true;
+  }
+
+  // makePsramByteBufferNoThrow already carries the BOARD_HAS_PSRAM / heap_caps guards
+  // and falls back to calloc, so this does not need its own #if. The objects are
+  // placement-new'd into it and released by hand in releaseWapSession(); free() is the
+  // documented owner release for a heap_caps allocation.
+  if (jar_ == nullptr) {
+    auto buf = memory::makePsramByteBufferNoThrow(sizeof(jjwxc::CookieJar));
+    if (!buf) {
+      LOG_ERR(kTag, "no PSRAM for the cookie jar (%u bytes)", (unsigned)sizeof(jjwxc::CookieJar));
+      return false;
+    }
+    jar_ = new (buf.release()) jjwxc::CookieJar();
+  }
+  if (wapIo_ == nullptr) {
+    auto buf = memory::makePsramByteBufferNoThrow(sizeof(jjwxc::WapIo));
+    if (!buf) {
+      LOG_ERR(kTag, "no PSRAM for the WAP io buffers (%u bytes)", (unsigned)sizeof(jjwxc::WapIo));
+      return false;
+    }
+    wapIo_ = new (buf.release()) jjwxc::WapIo();
+  }
+  if (wap_ == nullptr) {
+    auto client = makeUniqueNoThrow<jjwxc::WapClient>(transport_, *jar_, *wapIo_);
+    if (!client) {
+      LOG_ERR(kTag, "no RAM for the WAP client");
+      return false;
+    }
+    wap_ = client.release();
+  }
+  wap_->setNowUnix(cookieClock());
+  return true;
+}
+
+void JjwxcActivity::releaseWapSession() {
+  if (wap_ != nullptr) {
+    delete wap_;
+    wap_ = nullptr;
+  }
+  // Placement-new'd, so the destructor runs by hand and the memory goes back through
+  // the same release the allocator documents.
+  if (wapIo_ != nullptr) {
+    wapIo_->~WapIo();
+    free(wapIo_);
+    wapIo_ = nullptr;
+  }
+  if (jar_ != nullptr) {
+    jar_->~CookieJar();
+    free(jar_);
+    jar_ = nullptr;
+  }
+}
+
+bool JjwxcActivity::haveSession() const {
+  return jar_ != nullptr && JjwxcStore::hasSession(*jar_, cookieClock());
+}
 
 void JjwxcActivity::onEnter() {
   Activity::onEnter();
@@ -201,6 +300,18 @@ void JjwxcActivity::onEnter() {
     LOG_ERR(kTag, "legacy TXT cleanup incomplete; will retry on next entry");
   }
   JjwxcStore::loadCredentials(cred_);
+  // The WAP session is a separate file from `credentials` and is what "logged in"
+  // means now: sid is 133 characters and Credentials::token is 48. A failure here is
+  // not an error worth showing -- it means "no session", which the account page
+  // already offers a way out of.
+  if (ensureWapSession()) {
+    if (JjwxcStore::loadCookies(*jar_, cookieClock())) {
+      LOG_INF(kTag, "WAP session restored: %u cookies, readerId=%lu", (unsigned)jar_->count(cookieClock()),
+              (unsigned long)jar_->readerIdFromSid(cookieClock()));
+    } else {
+      LOG_INF(kTag, "no persisted WAP session");
+    }
+  }
   // The fingerprint outlives the session: a logout removes `credentials` and must
   // not cost us the identity that stops JJWXC treating every login as a new device.
   JjwxcStore::DeviceIdentity device;
@@ -271,6 +382,7 @@ void JjwxcActivity::onExit() {
     scratch_ = nullptr;
     scratchCap_ = 0;
   }
+  releaseWapSession();
   // The PSRAM-backed catalogues need no explicit release here: exitActivity()
   // destroys this activity immediately after onExit() returns
   // (ActivityManager.cpp:442-450), so their destructors give the memory back.
@@ -389,6 +501,9 @@ void JjwxcActivity::fail(jjwxc::Status s) {
     case FailKind::OutOfMemory:
       id = StrId::STR_JJWXC_ERR_MEMORY;
       break;
+    case FailKind::LoginReturned:
+      id = StrId::STR_JJWXC_ERR_LOGIN_RETURNED;
+      break;
     case FailKind::Protocol:
       if (s == jjwxc::Status::NoNetwork) id = StrId::STR_JJWXC_NO_WIFI;
       break;
@@ -456,14 +571,17 @@ void JjwxcActivity::rebuildRows() {
     case State::Disclaimer:
       break;
     case State::Menu:
-      rows_.push_back({tr(STR_JJWXC_SHELF), cred_.valid() ? tr(STR_JJWXC_SHELF_HINT) : tr(STR_JJWXC_NEED_LOGIN)});
+      rows_.push_back({tr(STR_JJWXC_SHELF), haveSession() ? tr(STR_JJWXC_SHELF_HINT) : tr(STR_JJWXC_NEED_LOGIN)});
       rowIds_.push_back("shelf");
       rows_.push_back({tr(STR_JJWXC_SEARCH), tr(STR_JJWXC_SEARCH_HINT)});
       rowIds_.push_back("search");
       rows_.push_back({tr(STR_JJWXC_LIBRARY), tr(STR_JJWXC_LIBRARY_HINT)});
       rowIds_.push_back("library");
+      // WAP hands back no nickName in a JSON field; there is a `nickname` cookie, but
+      // it is percent-encoded UTF-8 and decoding it is not worth a branch here. The
+      // generic label is honest about what we know.
       rows_.push_back({tr(STR_JJWXC_ACCOUNT),
-                       cred_.valid() ? (cred_.nickName[0] ? cred_.nickName : tr(STR_JJWXC_LOGGED_IN))
+                       haveSession() ? (cred_.nickName[0] ? cred_.nickName : tr(STR_JJWXC_LOGGED_IN))
                                      : tr(STR_JJWXC_NOT_LOGGED_IN)});
       rowIds_.push_back("account");
       break;
@@ -481,12 +599,12 @@ void JjwxcActivity::rebuildRows() {
       const char* loginLabel = tr(STR_JJWXC_LOGIN);
       if (savedAccount_.valid()) {
         loginLabel = tr(STR_JJWXC_LOGIN_MANUAL);
-      } else if (cred_.valid()) {
+      } else if (haveSession()) {
         loginLabel = tr(STR_JJWXC_RELOGIN);
       }
       rows_.push_back({loginLabel, tr(STR_JJWXC_LOGIN_HINT)});
       rowIds_.push_back("login");
-      if (cred_.valid()) {
+      if (haveSession()) {
         rows_.push_back({tr(STR_JJWXC_LOGOUT), tr(STR_JJWXC_LOGOUT_HINT)});
         rowIds_.push_back("logout");
       }
@@ -500,8 +618,18 @@ void JjwxcActivity::rebuildRows() {
     }
     case State::Shelf:
       for (const auto& b : shelf_) {
-        snprintf(sub, sizeof(sub), "%s · %lu章%s", b.authorName, static_cast<unsigned long>(b.chapterCount),
-                 b.renewStatus ? " · 有更新" : "");
+        // The WAP shelf page carries no chapter count -- only the title, the author,
+        // the update marker and two timestamps -- so it arrives as 0. Printing "0章"
+        // would state a fact the page never gave us; the count is filled in later by
+        // the anonymous app-cdn chapterList when the book is opened.
+        // TODO(§9.11): this line and its " · 有更新" fragment are hardcoded Chinese and
+        // should go through tr(); it needs a format-string key, not a concatenation.
+        if (b.chapterCount > 0) {
+          snprintf(sub, sizeof(sub), "%s · %lu章%s", b.authorName, static_cast<unsigned long>(b.chapterCount),
+                   b.renewStatus ? " · 有更新" : "");
+        } else {
+          snprintf(sub, sizeof(sub), "%s%s", b.authorName, b.renewStatus ? " · 有更新" : "");
+        }
         rows_.push_back({b.novelName, sub});
         rowIds_.push_back(b.novelId);
       }
@@ -819,7 +947,7 @@ void JjwxcActivity::pollJob() {
       return;
     }
     deviceCodeSent_ = true;
-    const bool email = pendingCheckType_ == "email";
+    const std::string checkType = pendingCheckType_.empty() ? std::string("email") : pendingCheckType_;
     // Ask the server to send the code, then collect it on the keyboard.
     jobWhat_ = tr(STR_JJWXC_DEVICE_CODE);
     jobNextState_ = State::Account;
@@ -827,15 +955,44 @@ void JjwxcActivity::pollJob() {
     // promptDeviceCode() is issued once the send job reports back.
     pendingPromptDeviceCode_ = true;
     launchJob(
-        [this, email] {
-          jjwxc::Scratch scratch{scratch_, scratchCap_};
+        [this, checkType] {
+          if (!ensureWapSession() || scratch_ == nullptr || scratchCap_ < kWapFormBytes + 4096) {
+            jobStatus_ = jjwxc::Status::TooLarge;
+            jobFailKind_ = FailKind::OutOfMemory;
+            return;
+          }
+          // WAP asks with a GET carrying checktype/username in the query; the App API
+          // used a POST. Same backend, different shape, and the answer is still that
+          // backend's JSON envelope -- so parseDeviceCode() reads it unchanged, and
+          // with it the rule that success here is code 200 rather than 0.
+          BufferCollector col{reinterpret_cast<char*>(scratch_), 4096, 0, false};
+          const int http = jjwxc::wapRequestDeviceCode(*wap_, accountName_.c_str(), checkType.c_str(), &collectBuffer,
+                                                       &col);
+          if (http < 0) {
+            jobStatus_ = jjwxc::Status::Network;
+            jobDetailCode_ = http;
+            LOG_ERR(kTag, "getDeviceSecurityCode transport error %d", http);
+            return;
+          }
+          if (col.overflow) {
+            jobStatus_ = jjwxc::Status::TooLarge;
+            LOG_ERR(kTag, "getDeviceSecurityCode answer exceeded %u bytes", (unsigned)col.cap);
+            return;
+          }
           jjwxc::DeviceCodeResult res;
-          jobStatus_ = jjwxc::sendDeviceCode(transport_, accountName_.c_str(), email ? "email" : "phone", scratch, res);
+          if (!jjwxc::parseDeviceCode(col.buf, col.len, res)) {
+            jobStatus_ = jjwxc::Status::Protocol;
+            jobDetailCode_ = http;
+            LOG_ERR(kTag, "getDeviceSecurityCode answer did not parse (http=%d, %u bytes)", http, (unsigned)col.len);
+            return;
+          }
+          jobStatus_ = res.status;
           // Same rule as the login path: the mapped status is lossy and the service's
           // own sentence is the only account of what it actually objected to.
           snprintf(jobServerMessage_, sizeof(jobServerMessage_), "%s", res.message);
           if (jobStatus_ != jjwxc::Status::Ok) {
-            LOG_ERR(kTag, "getDeviceSecurityCode -> %s message='%s'", jjwxc::statusText(jobStatus_), res.message);
+            LOG_ERR(kTag, "getDeviceSecurityCode -> %s http=%d message='%s'", jjwxc::statusText(jobStatus_), http,
+                    res.message);
           }
         },
         tr(STR_JJWXC_SENDING_CODE));
@@ -896,8 +1053,130 @@ void JjwxcActivity::pollJob() {
 
 // ---- individual jobs -------------------------------------------------------
 
+bool JjwxcActivity::onWapShelfEntry(void* ctx, const jjwxc::WapShelfEntry& e, size_t index) {
+  // WapShelfEntry is a redeclaration of ShelfEntry with the same layout. The asserts
+  // are here rather than in the header because this is the only place both types are
+  // visible together: JjwxcWapShelf.h deliberately does not include JjwxcProtocol.h,
+  // which would drag the JSON SAX library into every host test of the shelf parser.
+  static_assert(sizeof(jjwxc::WapShelfEntry) == sizeof(jjwxc::ShelfEntry), "WAP shelf entry layout drifted");
+  static_assert(offsetof(jjwxc::WapShelfEntry, novelId) == offsetof(jjwxc::ShelfEntry, novelId), "novelId offset");
+  static_assert(offsetof(jjwxc::WapShelfEntry, novelName) == offsetof(jjwxc::ShelfEntry, novelName), "novelName offset");
+  static_assert(offsetof(jjwxc::WapShelfEntry, authorName) == offsetof(jjwxc::ShelfEntry, authorName),
+                "authorName offset");
+  static_assert(offsetof(jjwxc::WapShelfEntry, coverUrl) == offsetof(jjwxc::ShelfEntry, coverUrl), "coverUrl offset");
+  static_assert(offsetof(jjwxc::WapShelfEntry, lastChapterName) == offsetof(jjwxc::ShelfEntry, lastChapterName),
+                "lastChapterName offset");
+  static_assert(offsetof(jjwxc::WapShelfEntry, chapterCount) == offsetof(jjwxc::ShelfEntry, chapterCount),
+                "chapterCount offset");
+  static_assert(offsetof(jjwxc::WapShelfEntry, lastChapterId) == offsetof(jjwxc::ShelfEntry, lastChapterId),
+                "lastChapterId offset");
+  static_assert(offsetof(jjwxc::WapShelfEntry, lastChapterTime) == offsetof(jjwxc::ShelfEntry, lastChapterTime),
+                "lastChapterTime offset");
+  static_assert(offsetof(jjwxc::WapShelfEntry, renewStatus) == offsetof(jjwxc::ShelfEntry, renewStatus),
+                "renewStatus offset");
+  static_assert(std::is_trivially_copyable<jjwxc::WapShelfEntry>::value, "WapShelfEntry must stay trivially copyable");
+
+  jjwxc::ShelfEntry copy;
+  memcpy(&copy, &e, sizeof(copy));
+  return onShelfEntry(ctx, copy, index);
+}
+
+jjwxc::Status JjwxcActivity::fetchWapShelf() {
+  if (!ensureWapSession()) {
+    jobFailKind_ = FailKind::OutOfMemory;
+    return jjwxc::Status::TooLarge;
+  }
+  if (scratch_ == nullptr || scratchCap_ < kWapPageRawCap + 32 * 1024) {
+    LOG_ERR(kTag, "scratch too small for a WAP shelf page (%u bytes)", (unsigned)scratchCap_);
+    jobFailKind_ = FailKind::OutOfMemory;
+    return jjwxc::Status::TooLarge;
+  }
+  wap_->setNowUnix(cookieClock());
+
+  auto* page = reinterpret_cast<char*>(scratch_);
+  size_t collected = 0;
+  uint32_t requested = 1;
+
+  for (int hop = 0; hop < kMaxShelfPages; ++hop) {
+    if (jobCancel_.load()) return jjwxc::Status::Cancelled;
+
+    char url[128];
+    const int n = snprintf(url, sizeof(url), "%s/my/fav?p=%u", jjwxc::kWapHost, (unsigned)requested);
+    if (n <= 0 || static_cast<size_t>(n) >= sizeof(url)) return jjwxc::Status::Protocol;
+
+    BufferCollector col{page, kWapPageRawCap, 0, false};
+    // maxRedirects stays 0 on purpose. A dead sid answers 302 -> /my/login, and
+    // following it would hand back a login page that parses as an empty shelf -- so
+    // "no books" and "signed out" would become the same screen.
+    jjwxc::WapOptions opt;
+    jjwxc::WapResponse res;
+    const int http = wap_->get(url, opt, &collectBuffer, &col, res);
+    if (http < 0) {
+      jobDetailCode_ = http;
+      LOG_ERR(kTag, "shelf request failed (%d) url=%.60s", http, url);
+      return jjwxc::Status::Network;
+    }
+    if (res.sawRedirect) {
+      LOG_ERR(kTag, "shelf redirected to %.80s -- the session is dead", res.location);
+      return jjwxc::Status::NeedLogin;
+    }
+    if (http != 200) {
+      jobDetailCode_ = http;
+      LOG_ERR(kTag, "shelf page %u returned %d", (unsigned)requested, http);
+      return jjwxc::Status::Server;
+    }
+    if (col.overflow) {
+      LOG_ERR(kTag, "shelf page %u exceeded %u bytes", (unsigned)requested, (unsigned)kWapPageRawCap);
+      return jjwxc::Status::TooLarge;
+    }
+    if (col.len == 0) return jjwxc::Status::EmptyResult;
+    page[col.len] = '\0';
+
+    // The page is GB18030 and the parser wants UTF-8. transcodeGbkInPlace writes into
+    // the same buffer, which is why the collection cap is well under scratchCap_.
+    size_t textLen = col.len;
+    const auto enc = txt_encoding::detect(reinterpret_cast<const uint8_t*>(page), col.len, true);
+    if (enc == txt_encoding::Encoding::Gbk) {
+      const auto conv =
+          txt_encoding::transcodeGbkInPlace(reinterpret_cast<uint8_t*>(page), col.len, scratchCap_, true);
+      if (conv.rawLength == 0 || conv.utf8Length == 0) {
+        LOG_ERR(kTag, "shelf page %u would not transcode (%u raw bytes)", (unsigned)requested, (unsigned)col.len);
+        return jjwxc::Status::Protocol;
+      }
+      textLen = conv.utf8Length;
+      page[textLen] = '\0';
+    }
+
+    jjwxc::WapShelfPage pager;
+    // `requested` is passed rather than left to the parser: the caller knows what it
+    // asked for, while the highlighted pager entry has only ever been observed on one
+    // capture. Without it an undetectable current page forces next=0 and the walk ends
+    // at page one.
+    const size_t got = jjwxc::parseWapShelf(page, textLen, &onWapShelfEntry, this, &pager, requested);
+    collected += got;
+    LOG_INF(kTag, "shelf page %u: %u books, pager current=%u next=%u max=%u (%u bytes, gbk=%d)", (unsigned)requested,
+            (unsigned)got, (unsigned)pager.current, (unsigned)pager.next, (unsigned)pager.max, (unsigned)col.len,
+            (int)(enc == txt_encoding::Encoding::Gbk));
+
+    if (jobCancel_.load()) return jjwxc::Status::Cancelled;
+    if (pager.next == 0 || pager.next <= requested) break;
+    if (collected >= kMaxRows) {
+      LOG_INF(kTag, "shelf stopped at %u books (kMaxRows=%u)", (unsigned)collected, (unsigned)kMaxRows);
+      break;
+    }
+    requested = pager.next;
+  }
+
+  if (collected == 0) {
+    // Not an error worth a popup on its own terms -- an account with no favourites is
+    // a legitimate state -- but EmptyResult is what the existing UI already words.
+    return jjwxc::Status::EmptyResult;
+  }
+  return jjwxc::Status::Ok;
+}
+
 void JjwxcActivity::loadShelf() {
-  if (!cred_.valid()) {
+  if (!haveSession()) {
     showMessage(tr(STR_JJWXC_NEED_LOGIN), State::Menu);
     return;
   }
@@ -911,8 +1190,7 @@ void JjwxcActivity::loadShelf() {
     returnState_ = shelf_.empty() ? State::Menu : State::Shelf;
     launchJob(
         [this] {
-          jjwxc::Scratch scratch{scratch_, scratchCap_};
-          jobStatus_ = jjwxc::fetchShelf(transport_, cred_, &JjwxcActivity::onShelfEntry, this, kMaxRows, scratch);
+          jobStatus_ = fetchWapShelf();
         },
         tr(STR_JJWXC_LOADING));
   });
@@ -948,7 +1226,7 @@ void JjwxcActivity::promptSearchKeyword() {
 
 void JjwxcActivity::runSearch() {
   if (keyword_.empty()) return;
-  if (!cred_.valid()) {
+  if (!haveSession()) {
     showMessage(tr(STR_JJWXC_NEED_LOGIN), State::Menu);
     return;
   }
@@ -1418,7 +1696,7 @@ jjwxc::TokenLiveness JjwxcActivity::tokenLiveness() {
   if (tokenProbed_) return tokenLiveness_;
   tokenProbed_ = true;
   probeStatus_ = jjwxc::Status::Ok;
-  if (!cred_.valid()) {
+  if (!haveSession()) {
     tokenLiveness_ = jjwxc::TokenLiveness::Dead;
     probeStatus_ = jjwxc::Status::NeedLogin;
     LOG_ERR(kTag, "token liveness: no credential held");
@@ -2860,10 +3138,24 @@ void JjwxcActivity::promptLogout() {
 }
 
 void JjwxcActivity::performLogout() {
+  // The WAP jar is the session now, so it goes first and both halves have to succeed:
+  // the in-memory one, or haveSession() keeps saying "signed in" and the account page
+  // keeps offering Sign out; and the file, or the next boot restores the session the
+  // user just ended. `device` is deliberately untouched -- that is the same split whose
+  // absence made every login demand a fresh verification code.
+  bool sessionCleared = true;
+  if (jar_ != nullptr) jar_->clear();
+  if (!JjwxcStore::clearCookies()) {
+    LOG_ERR(kTag, "clearCookies failed");
+    sessionCleared = false;
+  }
   if (!JjwxcStore::clearCredentials()) {
     // The token is still on the card, so the session is NOT over. Keep cred_ and
     // send the user back to the account page, where signing out again retries.
     LOG_ERR(kTag, "clearCredentials failed");
+    sessionCleared = false;
+  }
+  if (!sessionCleared) {
     showMessage(tr(STR_JJWXC_LOGOUT_FAILED), State::Account);
     return;
   }
@@ -2878,6 +3170,11 @@ void JjwxcActivity::performLogout() {
     snprintf(cred_.identifiers, sizeof(cred_.identifiers), "%s", device.identifiers);
     snprintf(cred_.readerId, sizeof(cred_.readerId), "%s", device.readerId);
   }
+  // The transport may still hold a keep-alive TLS session to m.jjwxc.net that was
+  // opened with the old cookie header. Nothing replays a stale Cookie header -- the
+  // jar is rebuilt per request -- but dropping the connection costs one handshake and
+  // removes any doubt about which session a following request belongs to.
+  transport_.resetSession();
   // The previous account's lists must not survive the sign-out. The chapter cache,
   // the generated EPUBs and the disclaimer acceptance record are deliberately kept,
   // and so is savedAccount_ -- it is the login shortcut, and "清除已保存的账号" is
@@ -3211,76 +3508,98 @@ void JjwxcActivity::startLogin(bool withDeviceCode) {
   // A login that carries no code is the start of a sequence, so it re-arms the one
   // code send that sequence is allowed. A retry (withDeviceCode) must not.
   if (!withDeviceCode) deviceCodeSent_ = false;
-  if (!cred_.hasIdentifiers()) {
-    // Persisted and reused across logins; a fresh fingerprint every time makes
-    // the server treat each attempt as a new device.
-    char ids[64];
-    jjwxc::makeIdentifiers(random32, ids);
-    snprintf(cred_.identifiers, sizeof(cred_.identifiers), "%s", ids);
-    // Saved before the request rather than after: a login that fails must not leave
-    // the next attempt presenting a different identity again. This used to live
-    // inside `credentials`, so logging out deleted it along with the token and every
-    // following login looked like a brand-new device -- which is why the server kept
-    // demanding an emailed verification code.
-    JjwxcStore::DeviceIdentity device;
-    snprintf(device.identifiers, sizeof(device.identifiers), "%s", cred_.identifiers);
-    if (!JjwxcStore::saveDevice(device)) LOG_ERR(kTag, "saveDevice failed; the next login will need a new code");
+  if (!ensureWapSession()) {
+    showMessage(tr(STR_JJWXC_ERR_MEMORY), State::Account);
+    return;
   }
   const std::string checkType = withDeviceCode ? pendingCheckType_ : std::string();
   const std::string code = withDeviceCode ? pendingDeviceCode_ : std::string();
-  // Length only, never the value. An empty fingerprint here means the sign plaintext
-  // was "<millis>__" and any rejection is our bug, not the service's -- which is a
-  // different failure from every business code and must not be confused with one.
-  LOG_INF(kTag, "login: %u bytes of identifiers, checktype='%s'", (unsigned)strlen(cred_.identifiers),
-          checkType.c_str());
+  // Lengths only. The account name is an email and the password is a password; neither
+  // belongs in a serial log, and the DEBUG HTTP log already prints full URLs.
+  LOG_INF(kTag, "WAP login: account=%u chars, code=%u chars, checktype='%s'", (unsigned)accountName_.size(),
+          (unsigned)code.size(), checkType.c_str());
 
-  withNetwork([this, checkType, code] {
+  withNetwork([this, checkType, code, withDeviceCode] {
     jobWhat_ = tr(STR_JJWXC_LOGIN);
     jobNextState_ = State::Account;
     returnState_ = State::Account;
     busyText_ = tr(STR_JJWXC_LOGINING);
     launchJob(
-        [this, checkType, code] {
-          jjwxc::Scratch scratch{scratch_, scratchCap_};
-          jjwxc::LoginResult result;
-          // Captured before the call: `cred_` is overwritten from the response below,
-          // and a response that omits the fingerprint must not lose the one we sent.
-          const std::string sentIdentifiers = cred_.identifiers;
-          jobStatus_ = jjwxc::login(transport_, accountName_.c_str(), password_.c_str(), cred_.identifiers,
-                                    checkType.c_str(), code.c_str(), scratch, result);
-          if (result.status == jjwxc::Status::Ok && result.credentials.valid()) {
-            cred_ = result.credentials;
-            if (!cred_.hasIdentifiers()) {
-              // The server did not echo the fingerprint back; keep the one we sent,
-              // or the next login would generate a third identity.
-              snprintf(cred_.identifiers, sizeof(cred_.identifiers), "%s", sentIdentifiers.c_str());
+        [this, checkType, code, withDeviceCode] {
+          jjwxc::WapLoginBuffers bufs;
+          bufs.form = reinterpret_cast<char*>(scratch_);
+          bufs.formCap = kWapFormBytes;
+          bufs.page = reinterpret_cast<char*>(scratch_ + kWapFormBytes);
+          bufs.pageCap = (scratchCap_ > kWapFormBytes) ? (scratchCap_ - kWapFormBytes) : 0;
+          if (bufs.pageCap > kWapPageBytes) bufs.pageCap = kWapPageBytes;
+          if (scratch_ == nullptr || bufs.formCap == 0 || bufs.pageCap < 48 * 1024) {
+            jobStatus_ = jjwxc::Status::TooLarge;
+            jobFailKind_ = FailKind::OutOfMemory;
+            return;
+          }
+
+          wap_->setNowUnix(cookieClock());
+          jjwxc::WapLoginResult res;
+          const jjwxc::WapLoginStatus st =
+              withDeviceCode ? jjwxc::wapLoginWithCode(*wap_, accountName_.c_str(), password_.c_str(),
+                                                       checkType.c_str(), code.c_str(), bufs, res)
+                             : jjwxc::wapLogin(*wap_, accountName_.c_str(), password_.c_str(), bufs, res);
+
+          // The page buffer is NEVER logged, in whole or in part. The needs-code page
+          // echoes loginname and loginpass back into the form in cleartext --
+          // type="password" only affects how a browser renders it -- so printing any of
+          // it would put the password in the serial log and, if anyone saved it, on the
+          // card.
+          LOG_INF(kTag, "WAP login -> %s http=%d redirects=%u readerId=%lu cookies=%u truncated=%d cookieTrunc=%d",
+                  jjwxc::wapLoginStatusText(st), res.httpStatus, (unsigned)res.redirects,
+                  (unsigned long)res.readerId, (unsigned)jar_->count(cookieClock()), (int)res.pageTruncated,
+                  (int)res.cookieHeaderTruncated);
+
+          switch (st) {
+            case jjwxc::WapLoginStatus::Ok: {
+              jobStatus_ = jjwxc::Status::Ok;
+              // The jar IS the session, so this is the write that makes the login
+              // survive a reboot. Without it every power cycle costs another attempt
+              // against a risk-controlled account.
+              if (!JjwxcStore::saveCookies(*jar_)) {
+                LOG_ERR(kTag, "saveCookies failed; this session will not survive a reboot");
+              }
+              // readerId rides along in the device file, which nothing clears. The
+              // fingerprint field is left as it was: WAP does not use it, and blanking
+              // a value a previous App-API login stored would be a pointless loss.
+              JjwxcStore::DeviceIdentity device;
+              if (!JjwxcStore::loadDevice(device)) device = JjwxcStore::DeviceIdentity{};
+              if (res.readerId != 0) snprintf(device.readerId, sizeof(device.readerId), "%lu",
+                                             (unsigned long)res.readerId);
+              if (!JjwxcStore::saveDevice(device)) LOG_ERR(kTag, "saveDevice failed after login");
+              // Only a login the server accepted may write the shortcut: saving a
+              // mistyped password would make the next "last account" login fail too,
+              // and the user would have no idea why.
+              persistSavedAccount();
+              break;
             }
-            JjwxcStore::saveCredentials(cred_);
-            // The readerId is part of the device identity as far as the server is
-            // concerned (it prefixes the token), so it belongs in the file that
-            // survives a logout too.
-            JjwxcStore::DeviceIdentity device;
-            snprintf(device.identifiers, sizeof(device.identifiers), "%s", cred_.identifiers);
-            snprintf(device.readerId, sizeof(device.readerId), "%s", cred_.readerId);
-            if (!JjwxcStore::saveDevice(device)) LOG_ERR(kTag, "saveDevice failed after login");
-            // Only a login the server accepted may write the shortcut: saving a
-            // mistyped password would make the next "last account" login fail too,
-            // and the user would have no idea why.
-            persistSavedAccount();
-          } else if (result.status == jjwxc::Status::NeedDeviceCode) {
-            jobStatus_ = jjwxc::Status::Ok;
-            pendingCheckType_ = result.offersEmail ? "email" : (result.offersPhone ? "phone" : "email");
-            needDeviceCode_ = true;
-          } else {
-            jobStatus_ = result.status;
-            // statusFromCode() folds every code it does not know into Server, so the
-            // raw number and the service's own sentence are the only evidence of what
-            // actually happened. Both go to the log unconditionally; fail() puts them
-            // on screen whenever the mapped status is that catch-all.
-            jobDetailCode_ = result.code;
-            snprintf(jobServerMessage_, sizeof(jobServerMessage_), "%s", result.message);
-            LOG_ERR(kTag, "login refused: code=%ld status=%s message='%s'", result.code,
-                    jjwxc::statusText(result.status), result.message);
+            case jjwxc::WapLoginStatus::NeedDeviceCode:
+              // Reported as a successful job: pollJob() turns needDeviceCode_ into the
+              // code prompt, and a failure path would skip it.
+              jobStatus_ = jjwxc::Status::Ok;
+              pendingCheckType_ = res.checkType[0] != '\0' ? res.checkType : "email";
+              needDeviceCode_ = true;
+              break;
+            case jjwxc::WapLoginStatus::Refused:
+              jobStatus_ = jjwxc::Status::BadCredentials;
+              jobFailKind_ = FailKind::LoginReturned;
+              break;
+            case jjwxc::WapLoginStatus::Network:
+              jobStatus_ = jjwxc::Status::Network;
+              jobDetailCode_ = res.httpStatus;
+              break;
+            case jjwxc::WapLoginStatus::Protocol:
+            default:
+              jobStatus_ = jjwxc::Status::Protocol;
+              jobDetailCode_ = res.httpStatus;
+              LOG_ERR(kTag, "unrecognised login page: http=%d redirects=%u truncated=%d", res.httpStatus,
+                      (unsigned)res.redirects, (int)res.pageTruncated);
+              break;
           }
         },
         tr(STR_JJWXC_LOGINING));

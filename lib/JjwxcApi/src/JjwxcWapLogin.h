@@ -150,11 +150,19 @@ WapLoginStatus wapLoginWithCode(WapClient& client, const char* loginName, const 
                                 const char* deviceCode, const WapLoginBuffers& bufs, WapLoginResult& out);
 
 // Asks the server to send the verification code. Same backend the App API uses but a
-// different shape: GET with `checktype` and `username` in the query string.
+// different shape: GET with `checktype` and `username` in the query string rather than
+// a POST body.
 //
-// Returns the HTTP status (200 on success), or a negative TransportError. The JSON
-// body is not parsed here: this endpoint answers with the App API's envelope, and the
-// caller already has a parser for that.
-int wapRequestDeviceCode(WapClient& client, const char* loginName, const char* checkType);
+// Returns the HTTP status (200 on success), or a negative TransportError.
+//
+// The response body is streamed to `sink` unparsed. This endpoint answers with the App
+// API's JSON envelope -- success is code 200, not 0, and the human-readable text is in
+// data.message -- and parseDeviceCode() in JjwxcProtocol.h already reads it. Parsing it
+// here instead would make this file depend on the JSON SAX library for one call, and
+// would put a second copy of a status-mapping rule that has already misled three
+// debugging sessions. An empty checkType falls back to "email", which is what every
+// capture carried.
+int wapRequestDeviceCode(WapClient& client, const char* loginName, const char* checkType, BodySink sink,
+                         void* sinkCtx);
 
 }  // namespace jjwxc

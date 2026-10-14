@@ -1,6 +1,7 @@
 #pragma once
 
 #include <HalStorage.h>
+#include <JjwxcCookies.h>
 #include <JjwxcProtocol.h>
 #include <WeReadStore.h>
 
@@ -12,6 +13,7 @@
 //
 // Layout:
 //   /.crosspoint/jjwxc/credentials            obfuscated token + identifiers
+//   /.crosspoint/jjwxc/cookies                obfuscated WAP cookie jar (the session)
 //   /.crosspoint/jjwxc/account                obfuscated login name + password
 //   /.crosspoint/jjwxc/device                 obfuscated fingerprint; never cleared
 //   /.crosspoint/jjwxc/autobuy                one digit: the AutoBuy policy
@@ -41,6 +43,7 @@ namespace JjwxcStore {
 
 constexpr const char* kRoot = "/.crosspoint/jjwxc";
 constexpr const char* kCredentialsPath = "/.crosspoint/jjwxc/credentials";
+constexpr const char* kCookiesPath = "/.crosspoint/jjwxc/cookies";
 constexpr const char* kAccountPath = "/.crosspoint/jjwxc/account";
 constexpr const char* kDevicePath = "/.crosspoint/jjwxc/device";
 constexpr const char* kAutoBuyPath = "/.crosspoint/jjwxc/autobuy";
@@ -124,6 +127,24 @@ bool acceptDisclaimer();
 bool loadCredentials(jjwxc::Credentials& out);
 bool saveCredentials(const jjwxc::Credentials& cred);
 bool clearCredentials();
+
+// The WAP session. This, not `credentials`, is what a WAP login produces: the sid is
+// 133 characters and Credentials::token is 48, and widening that field would grow
+// every copy of the struct for a value only one of the two protocols uses. The jar
+// already has a serialised form and already carries the readerId inside the sid, so
+// persisting the jar is both smaller and harder to get out of sync.
+//
+// Logout clears this file and leaves `device` alone -- the same split that fixed the
+// "every login demands a verification code" bug: the session is disposable, the
+// device's identity is not.
+//
+// `nowUnix` is the clock the expiry check uses. Pass 0 when the device has not synced:
+// the jar then treats nothing as expired, so a cold boot before NTP is not a logout.
+bool loadCookies(jjwxc::CookieJar& jar, uint64_t nowUnix);
+bool saveCookies(const jjwxc::CookieJar& jar);
+bool clearCookies();
+// The one question the UI actually asks: is there a session to use.
+bool hasSession(const jjwxc::CookieJar& jar, uint64_t nowUnix);
 
 // What the user allowed the app to keep after a login. Chosen on the login page
 // and persisted with the account itself, so the next login can offer it again as

@@ -1,6 +1,7 @@
 #include "JjwxcStore.h"
 
 #include <Logging.h>
+#include <Memory.h>
 #include <ObfuscationUtils.h>
 #include <Txt.h>
 #include <WeReadStore.h>
@@ -24,6 +25,13 @@ constexpr size_t kMaxLoginName = 64;
 constexpr size_t kMaxPassword = 64;
 constexpr size_t kMaxAccountPlain = 192;
 constexpr size_t kMaxAccountStored = 512;
+// The WAP jar: sid (133) + JJSESS (387) + five small companions serialises to ~1 KB,
+// so 1536 is headroom rather than a guess at the maximum. Base64 of the XORed blob is
+// ~4/3 of that. Deliberately NOT sized for the jar's theoretical worst case (8 cookies
+// x 512-char values = 5 KB), because the transient is internal heap on a device whose
+// largest free block has measured 16 KB after Wi-Fi+TLS.
+constexpr size_t kMaxCookiesPlain = 1536;
+constexpr size_t kMaxCookiesStored = 2560;
 // Longest legacy books/ entry this app ever wrote: "preview-<15 id>-<10 digits>.txt".
 constexpr size_t kLegacyNameBytes = 64;
 
@@ -178,6 +186,79 @@ bool saveCredentials(const jjwxc::Credentials& cred) {
 }
 
 bool clearCredentials() { return removeIfExists(kCredentialsPath); }
+
+// ---------------------------------------------------------------------------
+// WAP cookie jar (the session; see the comment in JjwxcStore.h for why this is
+// not folded into `credentials`)
+// ---------------------------------------------------------------------------
+
+bool loadCookies(jjwxc::CookieJar& jar, const uint64_t nowUnix) {
+  jar.clear();
+  std::string stored;
+  if (!readSmallFile(kCookiesPath, stored, kMaxCookiesStored)) return false;
+  if (stored.empty()) return false;
+
+  bool ok = false;
+  bool tooLong = false;
+  const std::string plain = obfuscation::deobfuscateFromBase64(stored.c_str(), kMaxCookiesPlain, &ok, &tooLong);
+  if (!ok || tooLong || plain.empty()) {
+    // Same story as the other two blobs: the XOR key is the eFuse MAC, so a card
+    // written by another device decodes to garbage here.
+    LOG_ERR(kTag, "cookies did not deobfuscate (ok=%d tooLong=%d)", (int)ok, (int)tooLong);
+    return false;
+  }
+  if (!jar.deserialize(plain.c_str(), plain.size())) {
+    LOG_ERR(kTag, "cookies deobfuscated but did not parse (%u bytes)", (unsigned)plain.size());
+    return false;
+  }
+  // A jar that parsed but holds no live sid is not a session, and reporting it as one
+  // would send the user into a request that 302s to the login page.
+  if (!hasSession(jar, nowUnix)) {
+    LOG_INF(kTag, "cookies restored but no live sid (%u entries)", (unsigned)jar.count(nowUnix));
+    return false;
+  }
+  return true;
+}
+
+bool saveCookies(const jjwxc::CookieJar& jar) {
+  if (!Storage.ensureDirectoryExists("/.crosspoint") || !Storage.ensureDirectoryExists(kRoot)) return false;
+
+  // Sized for the real set, not the theoretical one: sid (133) plus JJSESS (387) plus
+  // five small companions serialises to about 1 KB, so this is ~1.5x headroom.
+  //
+  // PSRAM, not the stack. This runs on the 12 KB job task while a TLS session may
+  // still be open, and the read path already holds two std::strings on the internal
+  // heap (readSmallFile's and deobfuscateFromBase64's) at a point where the largest
+  // free internal block has measured as low as 16 KB.
+  const auto buf = memory::makePsramByteBufferNoThrow(kMaxCookiesPlain);
+  if (!buf) {
+    LOG_ERR(kTag, "no PSRAM for the cookie blob (%u bytes)", (unsigned)kMaxCookiesPlain);
+    return false;
+  }
+  char* plain = reinterpret_cast<char*>(buf.get());
+  const size_t n = jar.serialize(plain, kMaxCookiesPlain);
+  if (n == 0) {
+    LOG_ERR(kTag, "cookie jar serialised to nothing");
+    return false;
+  }
+  // serialize() stops at the first cookie that does not fit, so a full buffer means
+  // something was dropped. Say so: a silently partial jar restores without its sid
+  // and reads as an expired session.
+  if (n + 1 >= kMaxCookiesPlain) {
+    LOG_ERR(kTag, "cookie jar did not fit %u bytes; the persisted session may be partial", (unsigned)kMaxCookiesPlain);
+  }
+
+  const String stored = obfuscation::obfuscateToBase64(std::string(plain, n));
+  if (stored.length() == 0) {
+    LOG_ERR(kTag, "obfuscateToBase64 produced nothing");
+    return false;
+  }
+  return writeSmallFile(kCookiesPath, std::string(stored.c_str()));
+}
+
+bool clearCookies() { return removeIfExists(kCookiesPath); }
+
+bool hasSession(const jjwxc::CookieJar& jar, const uint64_t nowUnix) { return jar.has("sid", nowUnix); }
 
 // ---------------------------------------------------------------------------
 // Saved login (see the SaveScope comment in JjwxcStore.h: obfuscation, not

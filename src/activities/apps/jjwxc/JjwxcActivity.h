@@ -1,6 +1,8 @@
 #pragma once
 
 #include <JjwxcProtocol.h>
+#include <JjwxcWapClient.h>
+#include <JjwxcWapShelf.h>
 
 #include <atomic>
 #include <cstdint>
@@ -82,7 +84,12 @@ class JjwxcActivity final : public Activity {
   // storage, memory and network failures (WeReadActivity.cpp:1978).
   // The enumerator names avoid `Storage`: that identifier is a macro expanding to
   // HalStorage::getInstance(), so `FailKind::Storage` would not compile.
-  enum class FailKind : uint8_t { Protocol, StorageWrite, OutOfMemory };
+  // LoginReturned is its own kind because the message it needs is not the one
+  // BadCredentials maps to. WAP renders no server-side error text -- the div is filled
+  // by JavaScript, which this device does not run -- so "wrong password" would claim a
+  // specific cause we cannot see, and the page is byte-identical to the login form the
+  // site serves to an anonymous visitor.
+  enum class FailKind : uint8_t { Protocol, StorageWrite, OutOfMemory, LoginReturned };
 
   // Which chapters a cache run is allowed to touch. One enum rather than two
   // booleans, because the three combinations that matter are mutually exclusive
@@ -206,6 +213,13 @@ class JjwxcActivity final : public Activity {
 
   // Streaming sinks (static: the C API takes a function pointer + context)
   static bool onShelfEntry(void* ctx, const jjwxc::ShelfEntry& e, size_t index);
+  // The WAP shelf parser emits WapShelfEntry, which is a field-for-field redeclaration
+  // of ShelfEntry (verified identical: 432 bytes, same nine offsets, both trivially
+  // copyable). The static_asserts live next to the memcpy in the .cpp so a future field
+  // added to only one of the two fails the build instead of shifting offsets silently.
+  static bool onWapShelfEntry(void* ctx, const jjwxc::WapShelfEntry& e, size_t index);
+  // Fetches every page of GET /my/fav and feeds onShelfEntry. Runs on the worker task.
+  jjwxc::Status fetchWapShelf();
   static bool onSearchEntry(void* ctx, const jjwxc::SearchItem& item, size_t index);
   static bool onChapterEntry(void* ctx, const jjwxc::ChapterEntry& e, size_t index);
   static bool onChapterText(void* ctx, const char* utf8, size_t len);
@@ -304,6 +318,29 @@ class JjwxcActivity final : public Activity {
   // legitimately starts a new sequence.
   bool deviceCodeSent_ = false;
   JjwxcHttpTransport transport_;
+
+  // ---- WAP session ----
+  // All three live in PSRAM. The jar is 5 KB and WapIo 1.3 KB, which is nothing next
+  // to 6 MB of PSRAM and a lot next to internal RAM, where the largest free block has
+  // measured 16 KB after Wi-Fi+TLS while the display DMA needs 45 KB contiguous.
+  // Allocated lazily in ensureWapSession() because onEnter() can be reached on a C3
+  // build with no PSRAM at all, where this app is compiled out anyway.
+  jjwxc::CookieJar* jar_ = nullptr;
+  jjwxc::WapIo* wapIo_ = nullptr;
+  jjwxc::WapClient* wap_ = nullptr;
+
+  bool ensureWapSession();
+  void releaseWapSession();
+  // The WAP session, not Credentials, is what "logged in" means now: sid is 133
+  // characters and Credentials::token is 48. Every UI gate that used to ask
+  // cred_.valid() asks this instead.
+  bool haveSession() const;
+  // Unix seconds for cookie expiry, or 0 meaning "the clock is not set" -- which the
+  // jar treats as "nothing has expired". Guarded against an unsynced RTC returning a
+  // small non-zero value, because that would expire a 365-day sid on the spot and
+  // read as a logout on every cold boot.
+  static uint64_t cookieClock();
+
   uint8_t* scratch_ = nullptr;
   size_t scratchCap_ = 0;
   // True once this activity brought Wi-Fi up itself, so onExit() tears it down
@@ -480,6 +517,22 @@ class JjwxcActivity final : public Activity {
   uint32_t sleepHoldoffUntil_ = 0;
 
   static constexpr size_t kScratchBytes = 384 * 1024;
+  // Carved out of the one PSRAM scratch region, which no two jobs share. The form is
+  // the urlencoded login POST: fourteen fields, the two variable ones tripled at worst
+  // by percent-encoding. The page is the response body -- the largest login page
+  // measured is 33,701 bytes, and a VIP chapter page is bigger still, so this is sized
+  // for both and 96 KB is under a quarter of the scratch.
+  static constexpr size_t kWapFormBytes = 1024;
+  static constexpr size_t kWapPageBytes = 96 * 1024;
+  // How much of a WAP page may be COLLECTED. The rest of the scratch is transcode
+  // headroom: transcodeGbkInPlace works in one buffer that must hold the raw page and
+  // its UTF-8 form at once. A real shelf page is 45,838 bytes and a real VIP chapter
+  // page 62,026 (only 2.7% of growth, since most of it is the ASCII Base64 payload),
+  // so 176 KB is ~2.8x the largest page observed and leaves 208 KB to expand into.
+  static constexpr size_t kWapPageRawCap = 176 * 1024;
+  // The shelf pages itself at 30 books per page; kMaxRows is 300, so ten pages is the
+  // real bound and twelve leaves room for the site to change the page size.
+  static constexpr int kMaxShelfPages = 12;
   static constexpr size_t kMaxRows = 300;
   // 1500 x sizeof(ChapterEntry) is ~216 KB of PSRAM. The old 6000 wanted 864 KB
   // from internal RAM, which has ~106 KB free: reserve() would bad_alloc and,

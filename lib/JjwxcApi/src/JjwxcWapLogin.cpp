@@ -320,7 +320,8 @@ WapLoginStatus wapLoginWithCode(WapClient& client, const char* loginName, const 
   return runAttempt(client, loginName, password, checkType, deviceCode, bufs, /*warmUp=*/false, out);
 }
 
-int wapRequestDeviceCode(WapClient& client, const char* loginName, const char* checkType) {
+int wapRequestDeviceCode(WapClient& client, const char* loginName, const char* checkType, const BodySink sink,
+                         void* sinkCtx) {
   if (loginName == nullptr || loginName[0] == '\0') return kTransportNetwork;
   char user[256];
   char type[32];
@@ -335,10 +336,7 @@ int wapRequestDeviceCode(WapClient& client, const char* loginName, const char* c
   WapOptions opt;
   opt.referer = kWapLoginPageUrl;
   WapResponse res;
-  // The body is the App API's JSON envelope, which this file does not parse: the caller
-  // already has a parser for it and knows that success is code 200 with the real text
-  // in data.message.
-  return client.get(url, opt, nullptr, nullptr, res);
+  return client.get(url, opt, sink, sinkCtx, res);
 }
 
 }  // namespace jjwxc
