@@ -335,6 +335,17 @@ void copyText(char* dst, size_t dstCap, const char* src, size_t srcLen) {
   size_t o = 0;
   size_t i = 0;
   while (i < srcLen) {
+    if (src[i] == '<') {
+      // Markup nested inside an anchor's text. The anonymous search page carries none,
+      // but the same request made with a live session wraps the matched keyword in
+      // highlight tags, and without this the literal `<font color=...>` ends up in the
+      // title and on the screen. Tags are pure ASCII, so skipping to the closing '>' is
+      // safe inside a UTF-8 run; an unterminated '<' drops the rest of the run rather
+      // than emitting a half tag.
+      const char* gt = static_cast<const char*>(memchr(src + i, '>', srcLen - i));
+      i = (gt != nullptr) ? static_cast<size_t>(gt - src) + 1 : srcLen;
+      continue;
+    }
     if (src[i] == '&') {
       uint32_t cp = 0;
       size_t consumed = 0;
