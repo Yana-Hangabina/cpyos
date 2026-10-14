@@ -8,8 +8,11 @@ namespace {
 
 constexpr const char* kTag = "JJWXC";
 constexpr int kTimeoutMs = 45000;
-// Six is enough for the three fixed API headers plus Cookie/Content-Type room.
-constexpr size_t kMaxHeaders = 6;
+// Eight: the three fixed API headers, or the WAP set (User-Agent, Accept,
+// Accept-Language, Cookie, Referer, Content-Type). Sized above what either path
+// sends today, because the loop below drops what does not fit -- and a silently
+// dropped Cookie header looks exactly like an expired session.
+constexpr size_t kMaxHeaders = 8;
 
 struct HeaderBridge {
   jjwxc::HeaderSink sink;
@@ -28,9 +31,16 @@ int JjwxcHttpTransport::request(const char* method, const char* url, const jjwxc
 
   WeReadHttpClient::Header mapped[kMaxHeaders];
   size_t mappedCount = 0;
-  for (size_t i = 0; i < headerCount && mappedCount < kMaxHeaders; ++i) {
+  size_t usable = 0;
+  for (size_t i = 0; i < headerCount; ++i) {
     if (!headers[i].name || !headers[i].value) continue;
-    mapped[mappedCount++] = {headers[i].name, headers[i].value};
+    ++usable;
+    if (mappedCount < kMaxHeaders) mapped[mappedCount++] = {headers[i].name, headers[i].value};
+  }
+  if (mappedCount < usable) {
+    // Never silent: whichever header got dropped is unknowable from the response.
+    LOG_ERR(kTag, "dropping %u request header(s), kMaxHeaders=%u", static_cast<unsigned>(usable - mappedCount),
+            static_cast<unsigned>(kMaxHeaders));
   }
 
   WeReadHttpClient::RequestOptions options;

@@ -255,7 +255,8 @@ CookieJar::SetResult CookieJar::setFromHeader(const char* value, const size_t le
 }
 
 size_t CookieJar::buildHeader(const char* host, const char* path, const bool https, char* out, const size_t outCap,
-                              const uint64_t nowUnix) const {
+                              const uint64_t nowUnix, bool* truncated) const {
+  if (truncated != nullptr) *truncated = false;
   if (out == nullptr || outCap == 0) return 0;
   out[0] = '\0';
   if (host == nullptr || host[0] == '\0') return 0;
@@ -272,7 +273,10 @@ size_t CookieJar::buildHeader(const char* host, const char* path, const bool htt
     if (!pathMatches(i, usePath)) continue;
     if (cookies_[i].secure && !https) continue;
     const size_t need = strlen(cookies_[i].name) + 1 + cookies_[i].valueLen() + (used > 0 ? 2 : 0);
-    if (used + need + 1 > outCap) break;
+    if (used + need + 1 > outCap) {
+      if (truncated != nullptr) *truncated = true;
+      break;
+    }
     if (used > 0) {
       out[used++] = ';';
       out[used++] = ' ';
@@ -427,6 +431,12 @@ bool resolveRedirect(const char* baseUrl, const char* location, char* out, const
   if (lastSlash != nullptr) lastSlash[1] = '\0';
   else copyBounded(dir, sizeof(dir), "/", 1);
   return snprintf(out, outCap, "%s://%s%s%s", scheme, host, dir, location) < static_cast<int>(outCap);
+}
+
+bool splitRequestUrl(const char* url, char* host, const size_t hostCap, char* path, const size_t pathCap) {
+  if (url == nullptr || host == nullptr || hostCap == 0 || path == nullptr || pathCap == 0) return false;
+  char scheme[16];
+  return splitUrl(url, scheme, sizeof(scheme), host, hostCap, path, pathCap);
 }
 
 }  // namespace jjwxc

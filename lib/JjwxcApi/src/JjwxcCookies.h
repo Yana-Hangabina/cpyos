@@ -59,7 +59,14 @@ class CookieJar {
 
   // Writes the Cookie header for a request. Returns the length written, or 0 when
   // no cookie applies. `https` gates the Secure ones.
-  size_t buildHeader(const char* host, const char* path, bool https, char* out, size_t outCap, uint64_t nowUnix) const;
+  //
+  // `truncated` is set when a cookie that should have been sent did not fit
+  // `outCap`. Callers that authenticate with cookies must treat that as a hard
+  // error rather than sending a partial set: the server answers a missing `sid`
+  // with a redirect to the login page, which reads as "session expired" and sends
+  // the user through a login they did not need.
+  size_t buildHeader(const char* host, const char* path, bool https, char* out, size_t outCap, uint64_t nowUnix,
+                     bool* truncated = nullptr) const;
 
   bool has(const char* name, uint64_t nowUnix) const;
   // Length of the value, or 0 when absent or it did not fit `outCap`.
@@ -95,5 +102,11 @@ class CookieJar {
 // clue that a redirect was involved.
 // Returns false when the Location is unusable.
 bool resolveRedirect(const char* baseUrl, const char* location, char* out, size_t outCap);
+
+// Pulls the host (lower-cased, port stripped) and the path (query removed, never
+// empty) out of an absolute URL. These are the two pieces cookie matching needs,
+// and there is no URL class in this library to get them from.
+// Returns false when `url` has no usable host.
+bool splitRequestUrl(const char* url, char* host, size_t hostCap, char* path, size_t pathCap);
 
 }  // namespace jjwxc
