@@ -883,11 +883,16 @@ bool JjwxcActivity::startJob(std::function<void()> body, const char* busyText, c
   // SD card, and there is no NVS, Preferences or esp_flash call anywhere in jjwxc/ or
   // lib/JjwxcApi/.
   BaseType_t ok = pdFAIL;
-#if defined(BOARD_HAS_PSRAM) && defined(CROSSPOINT_MEMORY_HAS_HEAP_CAPS)
+#ifdef JJWXC_ALLOCATOR_HAS_HEAP_CAPS
   ok = xTaskCreatePinnedToCoreWithCaps(jobTrampoline, "jjwxcJob", kJobStackBytes, this, 1, &jobTask_, 0,
                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   jobStackInPsram_ = ok == pdPASS;
-  if (ok != pdPASS) LOG_ERR(kTag, "PSRAM job stack unavailable; falling back to internal RAM");
+  if (ok != pdPASS) LOG_ERR(kTag, "PSRAM job stack refused (%d); falling back to internal RAM", (int)ok);
+#else
+  // Never silent. The last time this branch was reached by accident the cause was a guard
+  // macro that Memory.h #undef'd, and the only evidence was ten task creations each
+  // reporting "stack in INTERNAL RAM" with no explanation anywhere.
+  LOG_ERR(kTag, "no PSRAM stack in this build; job stack must come from internal RAM");
 #endif
   // Pinned to core 0 so the UI core keeps yielding and feeding the watchdog.
   if (ok != pdPASS) {

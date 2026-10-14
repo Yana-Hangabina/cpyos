@@ -6,8 +6,39 @@
 #include <memory>
 #include <string>
 
-#if defined(BOARD_HAS_PSRAM) && defined(CROSSPOINT_MEMORY_HAS_HEAP_CAPS)
+// Detect esp_heap_caps.h here, in this header, rather than reusing
+// CROSSPOINT_MEMORY_HAS_HEAP_CAPS from <Memory.h>.
+//
+// That macro looks public and is not: Memory.h defines it at line 13 and #undefs it at
+// line 110, before the file ends, so it is never visible to an includer. This header
+// included <Memory.h> and then tested the macro anyway, the test was always false, and
+// every allocation below silently took the `::operator new` branch -- internal RAM.
+//
+// The consequence was that nothing in this app was ever in PSRAM. chapters_, shelf_,
+// search_, books_, rows_, rowIds_ and PsramString all believed they were PSRAM-backed and
+// all landed in the ~87 KB of internal RAM, next to the Wi-Fi stack, the TLS handshake and
+// the job task's stack. Loading the shelf alone cost 58 KB of it (135 entries x 432 B),
+// which was measured on the device and then misattributed to the vector buffers. Every
+// symptom since -- a job task that could not be created for want of 12,288 contiguous
+// bytes, a TLS handshake stalling at 3 KB free and taking DNS down with it, downloads
+// reporting "网络错误" -- was this one silent fallback.
+//
+// A guard that fails silently toward the wrong allocator is the expensive kind, so the
+// condition is now spelled out where it is used and cannot be undefined by another file.
+#if defined(BOARD_HAS_PSRAM) && defined(__has_include)
+#if __has_include(<esp_heap_caps.h>)
 #include <esp_heap_caps.h>
+#define JJWXC_ALLOCATOR_HAS_HEAP_CAPS 1
+#endif
+#endif
+
+// Fail the build rather than fall back quietly. A board that declares PSRAM but cannot
+// reach esp_heap_caps.h means every container below would allocate from the ~87 KB of
+// internal RAM while every reader of the code believes it is in PSRAM -- which is exactly
+// what happened, and it cost four rounds of misdiagnosed "out of memory" and "network
+// error" reports to find. There is no correct silent answer here, so there is no silence.
+#if defined(BOARD_HAS_PSRAM) && !defined(JJWXC_ALLOCATOR_HAS_HEAP_CAPS)
+#error "BOARD_HAS_PSRAM is set but <esp_heap_caps.h> was not found; PsramAllocator would silently use internal RAM"
 #endif
 
 namespace jjwxc {
@@ -32,7 +63,7 @@ struct PsramAllocator {
   PsramAllocator(const PsramAllocator<U>&) noexcept {}
 
   T* allocate(const size_t n) {
-#if defined(BOARD_HAS_PSRAM) && defined(CROSSPOINT_MEMORY_HAS_HEAP_CAPS)
+#ifdef JJWXC_ALLOCATOR_HAS_HEAP_CAPS
     void* p = heap_caps_malloc(n * sizeof(T), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 #else
     void* p = ::operator new(n * sizeof(T), std::nothrow);
@@ -45,7 +76,7 @@ struct PsramAllocator {
   }
 
   void deallocate(T* p, size_t) noexcept {
-#if defined(BOARD_HAS_PSRAM) && defined(CROSSPOINT_MEMORY_HAS_HEAP_CAPS)
+#ifdef JJWXC_ALLOCATOR_HAS_HEAP_CAPS
     heap_caps_free(p);
 #else
     ::operator delete(p);
