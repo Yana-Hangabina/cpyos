@@ -1435,6 +1435,10 @@ jjwxc::Status JjwxcActivity::fetchWapVipChapter(const char* novelId, const uint3
   }
   meta.textBytes = wr.textLen;
   meta.isVip = true;
+  // The page's own contentvars carry a chapterid, so this is the SERVER's answer to
+  // "which chapter did I just give you", not an echo of what we asked for -- which is
+  // what makes the caller's mismatch gate meaningful on this path rather than vacuous.
+  meta.chapterId = vars.chapterId;
   // meta.size stays 0 on purpose: the WAP page carries no chapter size, and the
   // catalogue already supplied one. A 0 here must not overwrite it -- the caller only
   // copies non-zero values, and that rule is what keeps cache invalidation working.
@@ -2190,10 +2194,29 @@ void JjwxcActivity::cacheChapterRange(uint32_t fromOrdinal, uint32_t toOrdinal) 
         vip ? fetchWapVipChapter(novelId_.c_str(), rec.chapterId, meta, &JjwxcActivity::onChapterText, &sink)
             : jjwxc::fetchChapter(transport_, cred_, novelId_.c_str(), rec.chapterId, scratch, meta,
                                   &JjwxcActivity::onChapterText, &sink, nullptr, nullptr);
+    if (s == jjwxc::Status::Ok && !sink.failed && meta.chapterId != 0 && meta.chapterId != rec.chapterId) {
+      // The reply says it served a different chapter than the one asked for. Discard the
+      // body rather than write it: this is the check that would have caught the
+      // scrolled-tap routing bug, which otherwise wrote an early free chapter's prose
+      // into the book under a VIP chapter's title with no error anywhere.
+      //
+      // A run-level failure, not a per-chapter skip: a mismatch means our own selection
+      // logic is wrong, so every remaining chapter would be wrong the same way, and
+      // stubbing them would hide that behind a book full of placeholders.
+      writer.abort();
+      LOG_ERR(kTag, "chapter id mismatch: requested %lu, the reply served %lu",
+              static_cast<unsigned long>(rec.chapterId), static_cast<unsigned long>(meta.chapterId));
+      jobStatus_ = jjwxc::Status::Protocol;
+      jobFailKind_ = FailKind::Protocol;
+      toc.close();
+      return;
+    }
     if (s == jjwxc::Status::Ok && !sink.failed) {
       // Cross-check that costs nothing and makes a routing regression visible in
       // the log instead of in the book: the body's own chapter name must match the
-      // catalogue entry it was requested for.
+      // catalogue entry it was requested for. Deliberately NOT a gate: an author
+      // renaming a chapter after the catalogue was cached is legitimate, and refusing
+      // the body would make that chapter permanently uncachable.
       if (meta.name[0] != '\0' && strcmp(meta.name, rec.title) != 0) {
         LOG_ERR(kTag, "chapter %lu body reports a different title: list='%s' body='%s'",
                 static_cast<unsigned long>(rec.chapterId), rec.title, meta.name);

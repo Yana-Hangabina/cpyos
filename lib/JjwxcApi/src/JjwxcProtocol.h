@@ -467,6 +467,17 @@ bool codeIsChapterRefusal(long code);
 RefusalVerdict classifyChapterRefusal(Status status, long businessCode, bool chapterIsVip, TokenLiveness liveness);
 
 struct ChapterMeta {
+  // The reply's own echo of the chapter it served, 0 when the reply did not carry one.
+  //
+  // This exists because a routing bug once wrote the wrong chapter's prose into a book
+  // with no error anywhere: a tap on a scrolled list selected the row at the screen
+  // slot instead of the absolute row, and since both test novels start their VIP
+  // section at chapter 21 while only ~9 rows fit on screen, every mis-selected chapter
+  // was an early free one -- which fetched fine and looked like success. Comparing this
+  // against the requested id turns that class of bug from silent wrong text into a
+  // refusal. It is not a substitute for fixing the routing; it is the check that would
+  // have caught it.
+  uint32_t chapterId = 0;
   char name[96] = {};
   char date[24] = {};
   uint32_t size = 0;

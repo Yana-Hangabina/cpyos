@@ -1119,7 +1119,7 @@ namespace {
 enum ChField : uint8_t {
   CH_None = 0, CH_chapterName, CH_chapterDate, CH_chapterSize, CH_isvip,
   CH_content, CH_sayBody, CH_sayBodyV2, CH_code, CH_message,
-  CH_encryptType, CH_encryptField
+  CH_encryptType, CH_encryptField, CH_chapterId
 };
 
 // Which field a bit of `declaredMask` refers to. The response names its own
@@ -1212,6 +1212,7 @@ bool gateSay(void* c, const char* s, size_t n) {
 void chKey(void* c, const char* k, size_t len) {
   auto* ctx = static_cast<ChapterParseCtx*>(c);
   if (keyIs(k, len, "chapterName")) ctx->field = CH_chapterName;
+  else if (keyIs(k, len, "chapterId")) ctx->field = CH_chapterId;
   else if (keyIs(k, len, "chapterDate")) ctx->field = CH_chapterDate;
   else if (keyIs(k, len, "chapterSize")) ctx->field = CH_chapterSize;
   else if (keyIs(k, len, "isvip")) ctx->field = CH_isvip;
@@ -1240,6 +1241,11 @@ void chValue(void* c, const char* v, size_t len, bool finalChunk) {
       if (finalChunk) copyField(ctx->meta->date, sizeof(ctx->meta->date), v, len);
       break;
     case CH_chapterSize: ctx->meta->size = toUint(v, len); break;
+    // The reply's own echo of which chapter it is serving. Captured so a caller can
+    // refuse to write a body that is not the one it asked for -- see ChapterMeta.
+    case CH_chapterId:
+      if (finalChunk) ctx->meta->chapterId = static_cast<uint32_t>(toLong(v, len));
+      break;
     case CH_isvip: ctx->meta->isVip = (toLong(v, len) != 0); break;
     case CH_code: ctx->setCode(toLong(v, len)); break;
     case CH_message:
@@ -1287,6 +1293,11 @@ void chNum(void* c, const char* v, size_t len) {
   if (ctx->field == CH_code) ctx->setCode(toLong(v, len));
   else if (ctx->field == CH_chapterSize) ctx->meta->size = static_cast<uint32_t>(toLong(v, len));
   else if (ctx->field == CH_isvip) ctx->meta->isVip = (toLong(v, len) != 0);
+  // The live service sends chapterId as a STRING, but `code` arrives both ways on this
+  // endpoint (measured: 1013 numeric, "1010" quoted), so nothing here may assume one
+  // spelling. A numeric id that parsed to 0 would disable the caller's mismatch gate
+  // rather than fail loudly.
+  else if (ctx->field == CH_chapterId) ctx->meta->chapterId = static_cast<uint32_t>(toLong(v, len));
   ctx->field = CH_None;
 }
 void chChunk(void* c, const char* v, size_t len, bool finalChunk) { chValue(c, v, len, finalChunk); }
