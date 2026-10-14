@@ -3193,7 +3193,27 @@ void JjwxcActivity::loop() {
   }
 
   int row = -1;
-  const auto touch = mappedInput.rowTouch(row, rowTop(), rowHeight(), static_cast<int>(rows_.size()));
+  // rowTouch() returns a SCREEN-RELATIVE slot -- it computes (y - top) / rowStep and
+  // knows nothing about scrolling. renderRows() draws absolute row i at
+  // rowTop() + (i - scroll_) * h, so the inverse is i = scroll_ + slot.
+  //
+  // The old call assigned the slot straight to selected_ and passed rows_.size() as the
+  // bound, so on any scrolled list a tap on the k-th VISIBLE row selected absolute row
+  // k. On the chapter list that is not a cosmetic mis-highlight: both books tested have
+  // vipChapterid=21 and only ~9 rows fit, so reaching a VIP chapter requires scrolling,
+  // and a scrolled tap could therefore only ever land on an early FREE chapter -- which
+  // then downloaded successfully with no error and opened in the reader. That is the
+  // reported "an unpurchased VIP chapter silently became an earlier free one". On the
+  // 135-book shelf the same bug opens the wrong book.
+  //
+  // Sokoban (SokobanGameActivity.cpp:203, `selectedLevel = scrollOffset + touched`) and
+  // WeRead both add their scroll offset here; this list was the one that did not.
+  const int bound = std::min(visibleRows(), static_cast<int>(rows_.size()));
+  const auto touch = mappedInput.rowTouch(row, rowTop(), rowHeight(), bound);
+  if (touch != MappedInputManager::RowTouch::None && row >= 0) {
+    row += scroll_;
+    if (row >= static_cast<int>(rows_.size())) row = -1;
+  }
   if (touch == MappedInputManager::RowTouch::Down && row >= 0 && row != selected_) {
     RenderLock lock(*this);
     selected_ = row;
