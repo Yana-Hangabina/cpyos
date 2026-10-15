@@ -153,6 +153,9 @@ class CpyTheme final : public LyraTheme {
   void drawMainTabBar(const GfxRenderer& renderer, Rect rect, MainTab selected) const override;
   void drawMainTabStatusBar(const GfxRenderer& renderer, Rect rect) const override;
   void drawMainTabTitle(const GfxRenderer& renderer, Rect rect, const char* title) const override;
+  // Empty state: the duck pattern tiles the backdrop and the message sits on
+  // a white strip so it stays readable over the pattern.
+  void drawEmptyState(const GfxRenderer& renderer, Rect rect, const char* message) const override;
   // Water-wave progress bar: the line is a sine wave, the filled part sits in
   // dithered water, and the duck swims at the fill edge.
   int drawProgressBar(const GfxRenderer& renderer, Rect rect, size_t current, size_t total,

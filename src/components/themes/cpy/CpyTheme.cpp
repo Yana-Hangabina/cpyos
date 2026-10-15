@@ -65,6 +65,19 @@ void drawUprightIcon(const GfxRenderer& renderer, const freeink::Icon& icon, con
   }
 }
 
+// Quarter-density plot for backdrops: only every second row and column gets
+// ink, which reads as a light grey pattern on the 1-bpp panel.
+void drawSparseUprightIcon(const GfxRenderer& renderer, const freeink::Icon& icon, const int x, const int y) {
+  const int size = icon.w;
+  const int rowBytes = (size + 7) / 8;
+  for (int row = 0; row < size; row += 2) {
+    for (int column = 0; column < size; column += 2) {
+      const uint8_t byte = icon.bits[row * rowBytes + column / 8];
+      if (((byte >> (7 - column % 8)) & 1U) == 0) renderer.drawPixel(x + column, y + row, true);
+    }
+  }
+}
+
 // Same bits, flipped left-to-right: the swimming duck's art faces left, the
 // progress bar swims right.
 void drawUprightIconMirroredX(const GfxRenderer& renderer, const freeink::Icon& icon, const int x, const int y) {
@@ -565,6 +578,39 @@ int CpyTheme::drawProgressBar(const GfxRenderer& renderer, const Rect rect, cons
     renderer.drawCenteredText(UI_10_FONT_ID, rect.y + rect.height + 15, percentText);
   }
   return rect.y + measureProgressBarHeight(renderer, rect.height, showPercentage);
+}
+
+void CpyTheme::drawEmptyState(const GfxRenderer& renderer, const Rect rect, const char* message) const {
+  // Backdrop: swim ducks on a 96px lattice (48px art + 48px gap), sparse so the
+  // wallpaper stays lighter than any content that may sit above it.
+  constexpr int cell = 96;
+  for (int y = rect.y + 12; y + 48 <= rect.y + rect.height; y += cell) {
+    for (int x = rect.x + 12; x + 48 <= rect.x + rect.width; x += cell) {
+      drawSparseUprightIcon(renderer, cpy_duck_swim_48, x, y);
+    }
+  }
+
+  if (message == nullptr || *message == '\0') return;
+  constexpr int fontId = UI_12_FONT_ID;
+  const auto lines = renderer.wrappedText(fontId, message, std::max(1, rect.width - 96), 2);
+  if (lines.empty()) return;
+  const int lineHeight = renderer.getLineHeight(fontId);
+  constexpr int padX = 24;
+  constexpr int padY = 14;
+  int blockWidth = 0;
+  for (const auto& line : lines) {
+    blockWidth = std::max(blockWidth, renderer.getTextWidth(fontId, line.c_str(), EpdFontFamily::BOLD));
+  }
+  const int blockHeight = static_cast<int>(lines.size()) * lineHeight + padY * 2;
+  const int blockX = rect.x + (rect.width - (blockWidth + padX * 2)) / 2;
+  int textY = rect.y + (rect.height - blockHeight) / 2 + padY;
+  renderer.fillRoundedRect(blockX, textY - padY + 2, blockWidth + padX * 2, blockHeight - 4,
+                           CpyMetrics::values.popupCornerRadius, Color::White);
+  for (const auto& line : lines) {
+    renderer.drawText(fontId, rect.x + (rect.width - renderer.getTextWidth(fontId, line.c_str(), EpdFontFamily::BOLD)) / 2,
+                      textY, line.c_str(), true, EpdFontFamily::BOLD);
+    textY += lineHeight;
+  }
 }
 
 void CpyTheme::drawMainTabTitle(const GfxRenderer& renderer, const Rect rect, const char* title) const {

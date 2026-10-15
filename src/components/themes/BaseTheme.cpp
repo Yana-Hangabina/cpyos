@@ -278,6 +278,10 @@ int BaseTheme::measureProgressBarHeight(const GfxRenderer& renderer, const int b
   return barHeight <= 0 ? 0 : barHeight + (showPercentage ? percentageGap + renderer.getLineHeight(UI_10_FONT_ID) : 0);
 }
 
+void BaseTheme::drawEmptyState(const GfxRenderer& renderer, const Rect rect, const char* message) const {
+  UITheme::drawCenteredWrappedText(renderer, rect, UI_12_FONT_ID, message, 2);
+}
+
 int BaseTheme::drawProgressBar(const GfxRenderer& renderer, Rect rect, const size_t current, const size_t total,
                                const bool showPercentage) const {
   if (total == 0) return rect.y;

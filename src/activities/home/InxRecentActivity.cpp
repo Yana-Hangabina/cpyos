@@ -546,7 +546,7 @@ void InxRecentActivity::render(RenderLock&&) {
   if (content.width > 0 && content.height > 0) {
     const GfxRenderer::ClipScope clip(renderer, content.x, content.y, content.width, content.height);
     if (!books || books->empty()) {
-      UITheme::drawCenteredWrappedText(renderer, content, UI_12_FONT_ID, tr(STR_NO_RECENT_BOOKS), 2);
+      GUI.drawEmptyState(renderer, content, tr(STR_NO_RECENT_BOOKS));
     } else {
       switch (layout()) {
         case InxRecentLayout::Flow:

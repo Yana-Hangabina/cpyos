@@ -358,6 +358,8 @@ class BaseTheme {
   // from MainTabLayout::title; empty when no band is reserved).
   virtual void drawMainTabTitle(const GfxRenderer& renderer, Rect rect, const char* title) const { (void)renderer;
     (void)rect; (void)title; }
+  // Empty-list placeholder: a centred message over the theme's own backdrop.
+  virtual void drawEmptyState(const GfxRenderer& renderer, Rect rect, const char* message) const;
   static void drawSplash(const GfxRenderer& renderer, const char* status, const char* version = nullptr);
   // Also draws the wall clock opposite the battery when the user enabled
   // SETTINGS.clockShowInHeader and system time is valid. On touch boards a
