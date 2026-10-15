@@ -28,12 +28,28 @@ unless asked for:
    column of the TEXTTURN table (swap phases only, never drop one; at most two phases).
    Revert on a panel that looks worse: delete that one call.
 2. **Water-ripple page turn.** New `libs/display/EpdiyLcd/src/e0470_page_turn/` (engine
-   ported verbatim, 407+65 lines), `E0470_APPLY_WAVEFORM` in the e0470 waveform module,
+   ported from rpr, **not** verbatim: two local changes, both about memory),
+   `E0470_APPLY_WAVEFORM` in the e0470 waveform module,
    four purely additive hooks in epdiy (`epdiy.h`, `render.c`, `render_context.h`,
    `render_lcd.c` — with no phase pointer attached they are exactly the old behaviour),
    and the pass-through chain `EpdiyLcd.{h,cpp}` / `FreeInkDisplay` / `EpdiyLcdDriver` /
    `PanelDriver.h`. The reader-facing half (settings entry, `EpubReaderActivity`, i18n
    keys) lives in this repository proper and is committed normally.
+
+   The two local deviations from rpr, both because internal RAM is the scarce resource on
+   this board and rpr's tree does not share that constraint:
+
+   - **Internal hot window.** The 40 KiB phase table stays in PSRAM, and each tick copies
+     only the band rows it will actually read into an 8 KiB internal window
+     (`ensure_hot_window`), so no PSRAM row is touched once the scan is running. It is
+     staged *before* `epd_poweron` and refused (returning
+     `EPD_DRAW_NO_PHASES_AVAILABLE`, no scan, no baseline damage) if internal RAM cannot
+     provide it, which lets the caller fall back to an ordinary push.
+   - **Its lifetime is one animation.** `page_turn_run` releases the window when the tick
+     loop ends, on success *and* on failure. It is deliberately not cached across turns:
+     caching it means one ripple turn costs 8 KiB of internal RAM for the rest of the boot,
+     because the only other release point, `epdiyLcdEnd`, runs on the deep-sleep path and
+     leaving the reader never reaches it.
 
 rpr's own frozen note applies to both: equal drive counts do not guarantee equal optical
 gray, so each needs on-panel comparison, not just a host test.
@@ -49,7 +65,14 @@ work changes:
 ```sh
 git fetch --depth 1 https://github.com/0x1abin/freeink-sdk.git 96de1be6ce08eb732909e6e8149af8f892b9a2c5
 # check the fetch out as sdk_pristine, copy the working tree as sdk_work, then:
-diff -ruN --exclude=.git sdk_pristine sdk_work > 96de1be-local.patch
+diff -ruN --exclude=.git sdk_pristine sdk_work > raw.patch
+# strip the mtime that diff appends after a TAB on every --- / +++ line, so that
+# regenerating produces a content-only diff instead of touching all 15 headers:
+sed -E 's/^(---|\+\+\+) (sdk_pristine|sdk_work)\/([^[:space:]]+)[[:space:]].*$/\1 \2\/\3/' \
+    raw.patch > 96de1be-local.patch
+# then verify the round trip before installing it:
+mkdir sdk_verify && tar -c -C sdk_pristine . | tar -x -C sdk_verify
+patch -p1 -d sdk_verify < 96de1be-local.patch && diff -rq --exclude=.git sdk_verify sdk_work
 ```
 
 Keep the `sdk_pristine/` / `sdk_work/` path prefixes: `apply.sh` relies on `-p1`
