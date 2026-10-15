@@ -37,6 +37,10 @@ freeink::ui::BitmapRef BaseTheme::checkboxIcon(const bool checked) {
   return freeink::ui::bitmapFromIcon(checked ? icon_checkbox_on_32 : icon_checkbox_off_32);
 }
 
+void BaseTheme::drawSleepScreen(const GfxRenderer& renderer, const char* status) const {
+  drawSplash(renderer, status);
+}
+
 void BaseTheme::drawSplash(const GfxRenderer& renderer, const char* status, const char* version) const {
   const int pageWidth = renderer.getScreenWidth();
   const int pageHeight = renderer.getScreenHeight();

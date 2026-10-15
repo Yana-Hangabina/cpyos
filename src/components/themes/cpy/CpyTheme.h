@@ -159,6 +159,10 @@ class CpyTheme final : public LyraTheme {
   // Boot / sleep splash: the big swimming duck on a dithered water band with
   // the CPY wordmark and version.
   void drawSplash(const GfxRenderer& renderer, const char* status, const char* version = nullptr) const override;
+  // Sleep: hand-drawn wall clock (sloppy digits, same family as the standby
+  // faces) over the sleeping duck on its water band. SleepActivity inverts the
+  // frame for the DARK mode, giving the night version for free.
+  void drawSleepScreen(const GfxRenderer& renderer, const char* status) const override;
   // Water-wave progress bar: the line is a sine wave, the filled part sits in
   // dithered water, and the duck swims at the fill edge.
   int drawProgressBar(const GfxRenderer& renderer, Rect rect, size_t current, size_t total,

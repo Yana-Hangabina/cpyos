@@ -3,11 +3,13 @@
 #include <GfxRenderer.h>
 #include <HalGPIO.h>
 #include <HalPowerManager.h>
+#include <SloppyDigits.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <iterator>
 #include <string>
 #include <vector>
@@ -569,6 +571,52 @@ void CpyTheme::drawEmptyState(const GfxRenderer& renderer, const Rect rect, cons
     renderer.drawText(fontId, rect.x + (rect.width - renderer.getTextWidth(fontId, line.c_str(), EpdFontFamily::BOLD)) / 2,
                       textY, line.c_str(), true, EpdFontFamily::BOLD);
     textY += lineHeight;
+  }
+}
+
+void CpyTheme::drawSleepScreen(const GfxRenderer& renderer, const char* status) const {
+  renderer.clearScreen();
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer);
+
+  // Hand-drawn wall clock in the upper band; skipped until the RTC/NTP time is
+  // plausible, exactly like the standby faces gate on isSynced().
+  const time_t now = time(nullptr);
+  if (now > 1700000000) {
+    struct tm local {};
+    localtime_r(&now, &local);
+    char buf[8];
+    std::snprintf(buf, sizeof(buf), "%02d:%02d", local.tm_hour, local.tm_min);
+    sloppy::Style style{};
+    sloppy::Seeds seeds{};
+    sloppy::rollStyle(0x5EED5EEDu, style);
+    sloppy::prepareSeeds(0x5EED5EEDu, style, seeds);
+    // sloppy::draw takes a mutable renderer reference although it only paints;
+    // bridge the theme's const contract (const_cast precedent: themes hold a
+    // const GfxRenderer for the whole draw path).
+    sloppy::draw(const_cast<GfxRenderer&>(renderer), style, seeds, buf,
+                 sloppy::Bounds{safe.x, safe.y + 40, safe.width, safe.height / 3});
+  }
+
+  const int waterTop = safe.y + safe.height * 2 / 3;
+  constexpr int bandHeight = 40;
+  constexpr float kTwoPi = 6.2831853f;
+  const auto waveAt = [waterTop](const int x) {
+    return waterTop + static_cast<int>(std::lround(3.0f * std::sin(static_cast<float>(x) * kTwoPi / 28.0f)));
+  };
+  for (int x = 0; x < safe.width; ++x) {
+    const int y0 = waveAt(x);
+    renderer.fillRectDither(safe.x + x, y0 + 1, 1, std::max(1, waterTop + bandHeight - y0 - 1), Color::LightGray);
+    if (x + 1 < safe.width) renderer.drawLine(safe.x + x, y0, safe.x + x + 1, waveAt(x + 1), true);
+  }
+
+  constexpr int duckSize = 200;
+  const int duckX = safe.x + (safe.width - duckSize) / 2;
+  const int duckY = waterTop - duckSize * 46 / 64;
+  cpy_duck::draw(renderer, cpy_duck_sleep_200, duckX, duckY);
+
+  if (status && *status) {
+    const int statusY = waterTop + bandHeight + 28;
+    UITheme::drawCenteredText(renderer, safe, UI_10_FONT_ID, statusY, status);
   }
 }
 

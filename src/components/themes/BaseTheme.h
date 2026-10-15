@@ -361,6 +361,10 @@ class BaseTheme {
   // Empty-list placeholder: a centred message over the theme's own backdrop.
   virtual void drawEmptyState(const GfxRenderer& renderer, Rect rect, const char* message) const;
   virtual void drawSplash(const GfxRenderer& renderer, const char* status, const char* version = nullptr) const;
+  // Default sleep screen body (DARK/LIGHT modes); defaults to the splash.
+  // SleepActivity inverts the whole frame for DARK afterwards, so themes paint
+  // the light version here.
+  virtual void drawSleepScreen(const GfxRenderer& renderer, const char* status) const;
   // Also draws the wall clock opposite the battery when the user enabled
   // SETTINGS.clockShowInHeader and system time is valid. On touch boards a
   // tappable back button leads the band (see HeaderBackTapTarget); root
