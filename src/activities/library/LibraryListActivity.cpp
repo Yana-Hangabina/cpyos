@@ -770,6 +770,24 @@ bool LibraryListActivity::handleCustomInput() {
     return true;
   }
 
+  // Shelf scrolling: a vertical swipe steps one screenful, the same travel the
+  // held page keys give. The ring model derives the visible window from the
+  // focused row, so a screen step IS the scroll gesture here; the strip keeps
+  // its swipe inert like every other tab band.
+  const auto swipe = mappedInput.wasSwipe();
+  if (swipe == MappedInputManager::SwipeDir::Up || swipe == MappedInputManager::SwipeDir::Down) {
+    const int count = listCount();
+    if (count > 0 && !tabsFocused()) {
+      const auto& nav = activeNav();
+      if (swipe == MappedInputManager::SwipeDir::Up) {
+        moveRingTo(ButtonNavigator::nextPageIndex(selectedEntry(), count, nav.pageRows()) + 1);
+      } else {
+        moveRingTo(ButtonNavigator::previousPageIndex(selectedEntry(), count, nav.pageRows()) + 1);
+      }
+    }
+    return true;
+  }
+
   return false;
 }
 
