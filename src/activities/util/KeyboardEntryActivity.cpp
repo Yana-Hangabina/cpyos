@@ -933,7 +933,7 @@ fui::Rect KeyboardEntryActivity::keyboardRect() const {
     // Compact landscape keeps the cursor's line visible and spends the saved
     // height on keys. The underline and its 6px gap remain inside the input band.
     const int keyboardInputY =
-        SETTINGS.uiTheme == CrossPointSettings::UI_THEME::INX
+        UITheme::getInstance().usesModernLayout()
             ? std::max(inputStartY(), safe.y + LyraMetrics::values.topPadding + UiHighDpiProfile::headerHeight +
                                           UiHighDpiProfile::controlGap)
             : inputStartY();
@@ -950,8 +950,8 @@ fui::Rect KeyboardEntryActivity::keyboardRect() const {
   }
   const int height = keyboardKeysHeight(metrics, rows, hasTouch);
   const int hintGap = hasTouch
-                          ? (SETTINGS.uiTheme == CrossPointSettings::UI_THEME::INX ? LyraMetrics::values.verticalSpacing
-                                                                                   : metrics.verticalSpacing) -
+                          ? (UITheme::getInstance().usesModernLayout() ? LyraMetrics::values.verticalSpacing
+                                                                       : metrics.verticalSpacing) -
                                 metrics.keyboardVerticalOffset
                           : BUTTON_KEYBOARD_HINT_GAP;
   const int y = pageHeight - metrics.buttonHintsHeight - height - hintGap;

@@ -1065,10 +1065,10 @@ std::string SettingsActivity::settingValueText(const SettingInfo& setting) {
   if (setting.type == SettingType::ENUM && setting.valuePtr != nullptr) {
     // Guard like the valueGetter branch below: a corrupt/migrated settings
     // byte must not index past the enum table.
-    const uint8_t value = setting.valuePtr == &CrossPointSettings::uiTheme &&
-                                  SETTINGS.uiTheme == CrossPointSettings::COVER_GRID && !UITheme::supportsCoverGrid()
-                              ? CrossPointSettings::LYRA
-                              : SETTINGS.*(setting.valuePtr);
+    uint8_t value = SETTINGS.*(setting.valuePtr);
+    if (setting.valuePtr == &CrossPointSettings::uiTheme && value >= CrossPointSettings::UI_THEME_COUNT) {
+      value = CrossPointSettings::CPY;
+    }
     const auto enumLabels = setting.enumLabels();
     if (value >= enumLabels.size()) return "";
     return I18N.get(enumLabels[value]);

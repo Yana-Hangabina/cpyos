@@ -72,7 +72,6 @@ struct ThemeMetrics {
 
   int tabSpacing;
   int tabBarHeight;
-  int coverGridTabBarHeight = 72;
   // Selected-tab pill fills its equal-width slot (legacy RoundedRaff tabs)
   // instead of shrinking to hug the label (legacy Lyra tabs).
   bool tabPillFullSlot = false;
@@ -423,6 +422,11 @@ class BaseTheme {
                              int contentStartX = 0, int contentWidth = 0) const;
   bool drawSelectionBackground(const GfxRenderer& renderer, Rect rect) const;
   virtual bool showsFileIcons() const { return false; }
+  // Themes whose CpyMetrics-style table already bakes UiHighDpiProfile and then
+  // layers post-profile overrides (tab bar, battery pill, keyboard keys). Such
+  // themes must NOT have the profile re-applied at getMetrics() time, or their
+  // overrides get clobbered on high-DPI boards.
+  virtual bool metricsIncludeProfile() const { return false; }
   // Thumb generation height for home covers; 0 means use metrics.homeCoverHeight.
   // Themes with slots wider than 0.6 aspect override this so covers still fill.
   virtual int homeCoverThumbHeight(const GfxRenderer&) const { return 0; }

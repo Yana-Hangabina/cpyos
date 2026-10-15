@@ -578,7 +578,7 @@ void ActivityManager::goHome(HomeMenuItem initialMenuItem) {
   if (!CrossPointSettings::requiresOnboarding(SETTINGS.onboardingVersion)) {
     UserGuide::installIfPending(static_cast<Language>(SETTINGS.language) == Language::ZH_CN);
   }
-  if (SETTINGS.uiTheme == CrossPointSettings::UI_THEME::INX) {
+  if (UITheme::getInstance().usesModernLayout()) {
     mainTabFocus = MainTabFocus::Tabs;
     mainTabEntryReleasePending = false;
     goToInxRecent();

@@ -60,6 +60,21 @@ requested = env.GetProjectOption("custom_sdkconfig", "")
 board = env.BoardConfig()
 mcu = board.get("build.mcu", "esp32")
 chip_variant = board.get("build.chip_variant", "").lower() or mcu
+
+# Supply the arduino_tinyusb include dirs when the platform's own plumbing
+# loses them: with a custom sdkconfig cached for a DIFFERENT environment, a
+# run can end up recompiling (or cache-restoring) the Arduino core through a
+# compile line that no longer carries these dirs, and esp32-hal-tinyusb.c
+# fails on `#include <tusb.h>`. Re-adding them is idempotent (duplicate -I)
+# and only applies on chips whose libs package actually ships the component.
+libs_dir = platform.get_package_dir("framework-arduinoespressif32-libs")
+if libs_dir:
+    tinyusb_base = Path(libs_dir) / chip_variant / "include" / "arduino_tinyusb"
+    for tinyusb_dir in (tinyusb_base / "tinyusb" / "src", tinyusb_base / "include"):
+        if tinyusb_dir.is_dir():
+            env.Append(CPPPATH=[str(tinyusb_dir)])
+            env.Append(BUILD_FLAGS=["-I" + str(tinyusb_dir)])
+
 component_spec = importlib.util.spec_from_file_location(
     "crosspoint_pio_components", builder.with_name("component_manager.py")
 )

@@ -198,12 +198,10 @@ inline std::vector<StrId> buildLongPressMenuValues() {
 }
 
 inline std::vector<StrId> homeThemeValues() {
-  static constexpr StrId VALUES[] = {StrId::STR_THEME_CLASSIC,       StrId::STR_THEME_LYRA,
-                                     StrId::STR_THEME_LYRA_EXTENDED, StrId::STR_THEME_ROUNDEDRAFF,
-                                     StrId::STR_THEME_LYRA_CAROUSEL, StrId::STR_THEME_INX,
-                                     StrId::STR_THEME_COVER_GRID};
-  const size_t count = UITheme::supportsCoverGrid() ? std::size(VALUES) : std::size(VALUES) - 1;
-  return {VALUES, VALUES + count};
+  // Order must match CrossPointSettings::UI_THEME (the stored value is the
+  // index). INX retires once CPY has proven itself.
+  static constexpr StrId VALUES[] = {StrId::STR_THEME_INX, StrId::STR_THEME_CPY};
+  return {VALUES, VALUES + std::size(VALUES)};
 }
 
 // Shared settings list used by both the device settings UI and the web settings API.

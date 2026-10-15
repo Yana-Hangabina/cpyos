@@ -248,16 +248,11 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
     LONG_PRESS_BUTTON_BEHAVIOR_COUNT
   };
 
-  // UI Theme
-  enum UI_THEME {
-    CLASSIC = 0,
-    LYRA = 1,
-    LYRA_3_COVERS = 2,
-    ROUNDEDRAFF = 3,
-    LYRA_CAROUSEL = 4,
-    INX = 5,
-    COVER_GRID = 6
-  };
+  // UI Theme. Renumbered 2026-10-16 when Lyra / Lyra 3-Covers / RoundedRaff /
+  // Lyra Carousel / Cover Grid were removed. Legacy stored values >= COUNT
+  // (including the old INX=5) clamp to CPY on load, so every device lands on
+  // the new default theme; INX stays selectable until it is retired.
+  enum UI_THEME { INX = 0, CPY = 1, UI_THEME_COUNT };
   enum INX_TAB_POSITION { INX_TAB_TOP = 0, INX_TAB_BOTTOM = 1, INX_TAB_POSITION_COUNT };
 
   // Image rendering in EPUB reader
@@ -435,7 +430,7 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // Defaults to Disabled so shortcut-based bookmark toggling remains opt-in.
   uint8_t longPressMenuFunction = LP_MENU_DISABLED;
   // UI Theme
-  uint8_t uiTheme = INX;
+  uint8_t uiTheme = CPY;
   // Show front-button hints along the bottom edge on non-touch devices.
   uint8_t showButtonHints = 1;
   uint8_t inxRecentLayout = static_cast<uint8_t>(InxRecentLayout::Flow);

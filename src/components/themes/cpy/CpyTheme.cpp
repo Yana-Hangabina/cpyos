@@ -1,0 +1,523 @@
+#include "CpyTheme.h"
+
+#include <GfxRenderer.h>
+#include <HalGPIO.h>
+#include <HalPowerManager.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <iterator>
+#include <string>
+#include <vector>
+
+#include "CrossPointSettings.h"
+#include "I18n.h"
+#include "InxItemLayout.h"
+#include "components/HeaderBackTapTarget.h"
+#include "components/UITheme.h"
+#include "components/UiAppHelpers.h"
+#include "components/icons/inx_apps.h"
+#ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
+#include "components/icons/uiChromeIcons.h"
+#else
+#include "components/icons/inx_tabs.h"
+#endif
+#include "fontIds.h"
+#include "util/TimeUtils.h"
+
+namespace {
+constexpr int kIconSize = UiHighDpiProfile::enabled ? UiHighDpiProfile::navigationIconSize : 38;
+constexpr int kTabBarLabelGap = 4;
+constexpr int kIndicatorWidth = 56;
+constexpr int kIndicatorHeight = 4;
+constexpr int kRowPadding = 32;
+constexpr int kListIconSize = 24;
+constexpr int kMenuIconSize = 32;
+constexpr int kIconGap = 10;
+constexpr int kMaxValueWidth = 240;
+constexpr int kChipPadX = 24;
+constexpr int kChipGap = 14;
+
+void drawIconBits(const GfxRenderer& renderer, const uint8_t* icon, const int x, const int y) {
+  constexpr int rowBytes = (kIconSize + 7) / 8;
+  for (int row = 0; row < kIconSize; ++row) {
+    for (int column = 0; column < kIconSize; ++column) {
+      const uint8_t byte = icon[row * rowBytes + column / 8];
+      if (((byte >> (7 - column % 8)) & 1U) == 0) renderer.drawPixel(x + column, y + row, true);
+    }
+  }
+}
+
+const uint8_t* iconForTab(const MainTab tab) {
+  switch (tab) {
+    case MainTab::Recent:
+#ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
+      return icon_tab_recent_56.bits;
+#else
+      return InxRecentTabIcon;
+#endif
+    case MainTab::Library:
+#ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
+      return icon_tab_library_56.bits;
+#else
+      return InxLibraryTabIcon;
+#endif
+    case MainTab::Settings:
+#ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
+      return icon_tab_settings_56.bits;
+#else
+      return InxSettingsTabIcon;
+#endif
+    case MainTab::Statistics:
+#ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
+      return icon_tab_statistics_56.bits;
+#else
+      return InxStatisticsTabIcon;
+#endif
+    case MainTab::Apps:
+#ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
+      return icon_tab_apps_56.bits;
+#else
+      return InxAppsTabIcon;
+#endif
+    case MainTab::None:
+      return nullptr;
+  }
+  return nullptr;
+}
+
+const char* tabLabel(const size_t index) {
+  static constexpr StrId kLabels[] = {StrId::STR_LIBRARY_TAB_RECENT, StrId::STR_LIBRARY, StrId::STR_APPS_TITLE,
+                                      StrId::STR_SETTINGS_TITLE, StrId::STR_READING_STATS};
+  return index < std::size(kLabels) ? I18N.get(kLabels[index]) : "";
+}
+
+bool batteryPercentageVisible() {
+  return SETTINGS.hideBatteryPercentage != CrossPointSettings::HIDE_BATTERY_PERCENTAGE::HIDE_ALWAYS;
+}
+}  // namespace
+
+void CpyTheme::drawBatteryPill(const GfxRenderer& renderer, const int right, const int top, const bool showPercent) {
+  const int width = CpyMetrics::values.batteryWidth;
+  const int height = CpyMetrics::values.batteryHeight;
+  const int x = right - width;
+  const uint16_t percentage = powerManager.getBatteryPercentage();
+
+  renderer.drawRoundedRect(x, top, width, height, 2, height / 2, true);
+
+  constexpr int inset = 3;
+  const int cavityX = x + inset;
+  const int cavityY = top + inset;
+  const int cavityWidth = width - inset * 2;
+  const int cavityHeight = height - inset * 2;
+  const int filledWidth =
+      std::clamp(static_cast<int>(percentage) * cavityWidth / 100, 0, cavityWidth);
+  if (filledWidth > 0) {
+    renderer.fillRoundedRect(cavityX, cavityY, filledWidth, cavityHeight, cavityHeight / 2, Color::Black);
+  }
+
+  const bool charging = gpio.isUsbConnected();
+  if (showPercent) {
+    char text[8];
+    std::snprintf(text, sizeof(text), "%u", static_cast<unsigned>(percentage));
+    const int fontId = UiHighDpiProfile::enabled ? SMALL_FONT_ID : STATUS_NUMERIC_FONT_ID;
+    const int textWidth = renderer.getTextWidth(fontId, text);
+    const int textY = top + (height - renderer.getLineHeight(fontId)) / 2;
+    if (textWidth + 10 <= cavityWidth) {
+      // Centered in the pill; the part over the fill redraws white at the
+      // fill boundary (two passes, second one clipped to the cavity).
+      const int textX = x + (width - textWidth) / 2;
+      renderer.drawText(fontId, textX, textY, text, true);
+      if (filledWidth > 0) {
+        const GfxRenderer::ClipScope clip(renderer, cavityX, cavityY, filledWidth, cavityHeight);
+        renderer.drawText(fontId, textX, textY, text, false);
+      }
+    } else {
+      renderer.drawText(fontId, x + width + 8, textY, text, true);
+    }
+  }
+  if (charging) drawBatteryLightningBolt(renderer, x + inset + 1, top + (height - 14) / 2);
+}
+
+void CpyTheme::fillBatteryIcon(const GfxRenderer& renderer, const Rect rect, const uint16_t percentage) const {
+  // Rounded capsule fill for the bands that still compose their own battery
+  // (reader status). The shell battery re-draws through drawBatteryPill.
+  const int maxWidth = rect.width - 4;
+  const int height = rect.height - 4;
+  if (maxWidth <= 0 || height <= 0) return;
+  const int filledWidth = std::clamp(static_cast<int>(percentage) * maxWidth / 100, 2, maxWidth);
+  renderer.fillRoundedRect(rect.x + 2, rect.y + 2, filledWidth, height, height / 2, Color::Black);
+  if (gpio.isUsbConnected()) drawBatteryLightningBolt(renderer, rect.x + 4, rect.y + 2);
+}
+
+void CpyTheme::drawHeader(const GfxRenderer& renderer, const Rect rect, const char* title, const char* subtitle,
+                          const bool backButton) const {
+  renderer.fillRect(rect.x, rect.y, rect.width, rect.height, false);
+  const int hairlineY = rect.y + rect.height - 1;
+  renderer.drawLine(rect.x, hairlineY, rect.x + rect.width - 1, hairlineY, true);
+
+  const bool showPercent = batteryPercentageVisible();
+  const int pillTop = rect.y + (rect.height - CpyMetrics::values.batteryHeight) / 2;
+  constexpr int edgeInset = 32;
+  drawBatteryPill(renderer, rect.x + rect.width - edgeInset, pillTop, showPercent);
+
+  int titleLeft = rect.x + kRowPadding;
+  const bool showBack = backButton && title != nullptr && gpio.hasTouch();
+  if (showBack) {
+    constexpr int buttonSize = 56;
+    const int buttonX = rect.x + 20;
+    const int buttonY = rect.y + (rect.height - buttonSize) / 2;
+    renderer.drawRoundedRect(buttonX, buttonY, buttonSize, buttonSize, 1, buttonSize / 2, true);
+    const int centerX = buttonX + buttonSize / 2;
+    const int centerY = buttonY + buttonSize / 2;
+    renderer.drawLine(centerX + 4, centerY - 10, centerX - 5, centerY, true);
+    renderer.drawLine(centerX - 5, centerY, centerX + 4, centerY + 10, true);
+    HeaderBackTapTarget::set(buttonX, buttonY, buttonSize, buttonSize);
+    titleLeft = buttonX + buttonSize + 12;
+  } else {
+    HeaderBackTapTarget::clear();
+  }
+
+  const int pillLeft = rect.x + rect.width - edgeInset - CpyMetrics::values.batteryWidth;
+  int titleRight = pillLeft - 12;
+  if (subtitle && *subtitle) {
+    const int subtitleWidth = renderer.getTextWidth(SMALL_FONT_ID, subtitle);
+    const int subtitleX = pillLeft - 8 - subtitleWidth;
+    if (subtitleWidth > 0 && subtitleX > titleLeft) {
+      const int subtitleTop = rect.y + (rect.height - renderer.getLineHeight(SMALL_FONT_ID)) / 2;
+      const GfxRenderer::ClipScope clip(renderer, subtitleX, rect.y, subtitleWidth + 2, rect.height - 1);
+      renderer.drawText(SMALL_FONT_ID, subtitleX, subtitleTop, subtitle);
+      titleRight = std::min(titleRight, subtitleX - kIconGap);
+    }
+  }
+
+  constexpr int titleFont = UI_12_FONT_ID;
+  if (title && *title && titleRight > titleLeft) {
+    const std::string shown = renderer.truncatedText(titleFont, title, titleRight - titleLeft);
+    const int textWidth = renderer.getTextWidth(titleFont, shown.c_str(), EpdFontFamily::BOLD);
+    const int textX = titleLeft + (titleRight - titleLeft - textWidth) / 2;
+    const int textY = rect.y + (rect.height - renderer.getLineHeight(titleFont)) / 2;
+    const GfxRenderer::ClipScope clip(renderer, titleLeft, rect.y, titleRight - titleLeft, rect.height - 1);
+    renderer.drawText(titleFont, textX, textY, shown.c_str(), true, EpdFontFamily::BOLD);
+  }
+}
+
+void CpyTheme::drawSubHeader(const GfxRenderer& renderer, const Rect rect, const char* label,
+                             const char* rightLabel) const {
+  int labelRight = rect.x + rect.width - kRowPadding;
+  if (rightLabel && *rightLabel) {
+    const int rightWidth =
+        std::min(renderer.getTextWidth(UI_10_FONT_ID, rightLabel), std::max(0, rect.width / 2 - kRowPadding));
+    labelRight -= rightWidth + kIconGap;
+    if (rightWidth > 0) {
+      const GfxRenderer::ClipScope clip(renderer, labelRight + kIconGap, rect.y, rightWidth, rect.height - 1);
+      renderer.drawText(UI_10_FONT_ID, rect.x + rect.width - kRowPadding - rightWidth,
+                        rect.y + std::max(0, (rect.height - renderer.getLineHeight(UI_10_FONT_ID)) / 2), rightLabel);
+    }
+  }
+  if (label && *label && labelRight > rect.x + kRowPadding) {
+    const GfxRenderer::ClipScope clip(renderer, rect.x + kRowPadding, rect.y, labelRight - rect.x - kRowPadding,
+                                      rect.height - 1);
+    renderer.drawText(UI_10_FONT_ID, rect.x + kRowPadding,
+                      rect.y + std::max(0, (rect.height - renderer.getLineHeight(UI_10_FONT_ID)) / 2), label, true,
+                      EpdFontFamily::BOLD);
+  }
+  renderer.drawLine(rect.x, rect.y + rect.height - 1, rect.x + rect.width - 1, rect.y + rect.height - 1, true);
+}
+
+Rect CpyTheme::tabChipRect(const GfxRenderer& renderer, const Rect& band, const std::vector<TabInfo>& tabs,
+                           const int index) {
+  const int height = std::clamp(band.height - 16, 44, 64);
+  const int y = band.y + (band.height - height) / 2;
+  int x = band.x + kRowPadding;
+  for (int i = 0; i <= index && i < static_cast<int>(tabs.size()); ++i) {
+    const int width = renderer.getTextWidth(UI_10_FONT_ID, tabs[i].label,
+                                            tabs[i].selected ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR) +
+                      kChipPadX * 2;
+    if (i == index) return Rect{x, y, width, height};
+    x += width + kChipGap;
+  }
+  return Rect{};
+}
+
+void CpyTheme::drawTabBar(const GfxRenderer& renderer, const Rect rect, const std::vector<TabInfo>& tabs,
+                          const bool) const {
+  for (int index = 0; index < static_cast<int>(tabs.size()); ++index) {
+    const Rect chip = tabChipRect(renderer, rect, tabs, index);
+    if (chip.width <= 0) return;
+    const bool active = tabs[index].selected;
+    if (active) {
+      renderer.fillRoundedRect(chip.x, chip.y, chip.width, chip.height, chip.height / 2, Color::Black);
+    } else {
+      renderer.drawRoundedRect(chip.x, chip.y, chip.width, chip.height, 2, chip.height / 2, true);
+    }
+    const int textWidth = renderer.getTextWidth(UI_10_FONT_ID, tabs[index].label,
+                                                active ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
+    const GfxRenderer::ClipScope clip(renderer, chip.x, chip.y, chip.width, chip.height);
+    renderer.drawText(UI_10_FONT_ID, chip.x + (chip.width - textWidth) / 2,
+                      chip.y + (chip.height - renderer.getLineHeight(UI_10_FONT_ID)) / 2, tabs[index].label, !active,
+                      active ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
+  }
+}
+
+bool CpyTheme::tabIndexFromPoint(const GfxRenderer& renderer, const Rect rect, const std::vector<TabInfo>& tabs,
+                                 const int x, const int y, int& index) const {
+  if (tabs.empty() || y < rect.y || y >= rect.y + rect.height) return false;
+  for (int i = 0; i < static_cast<int>(tabs.size()); ++i) {
+    const Rect chip = tabChipRect(renderer, rect, tabs, i);
+    if (chip.width > 0 && x >= chip.x && x < chip.x + chip.width && y >= chip.y && y < chip.y + chip.height) {
+      index = i;
+      return true;
+    }
+  }
+  return false;
+}
+
+int CpyTheme::getListRowStep(const bool hasSubtitle) const {
+  return CpyMetrics::values.listRowHeight + (hasSubtitle ? 32 : 0);
+}
+
+int CpyTheme::getListPageItems(const int contentHeight, const bool hasSubtitle) const {
+  return std::max(1, contentHeight / getListRowStep(hasSubtitle));
+}
+
+void CpyTheme::drawList(const GfxRenderer& renderer, const Rect rect, const int itemCount, const int selectedIndex,
+                        const std::function<std::string(int index)>& rowTitle,
+                        const std::function<std::string(int index)>& rowSubtitle,
+                        const std::function<UIIcon(int index)>& rowIcon,
+                        const std::function<std::string(int index)>& rowValue, const bool,
+                        const std::function<bool(int index)>& rowDimmed, const bool showSelection,
+                        const std::function<bool(int index)>& rowHeading) const {
+  if (itemCount <= 0 || rect.height <= 0) return;
+
+  const int rowHeight = getListRowStep(rowSubtitle != nullptr);
+  const int pageItems = getListPageItems(rect.height, rowSubtitle != nullptr);
+  const int pageStart = selectedIndex >= 0 ? selectedIndex / pageItems * pageItems : 0;
+  const int pageEnd = std::min(itemCount, pageStart + pageItems);
+  const bool hasScrollBar = itemCount > pageItems;
+  const int contentRight = rect.x + rect.width - (hasScrollBar ? 10 : 0);
+  const int iconSize = rowSubtitle != nullptr ? kMenuIconSize : kListIconSize;
+  const bool selectionVisible = showSelection && UITheme::getInstance().showSelectionCursor();
+
+  for (int index = pageStart; index < pageEnd; ++index) {
+    const int slot = index - pageStart;
+    const int rowY = rect.y + slot * rowHeight;
+    const bool selected = selectionVisible && index == selectedIndex;
+    if (selected) renderer.fillRect(rect.x, rowY, rect.width, rowHeight, true);
+
+    int textX = rect.x + kRowPadding;
+    if (rowIcon) {
+      if (UiHighDpiProfile::enabled) {
+        const auto bitmap = listIconFor(rowIcon(index), UiHighDpiProfile::controlIconSize);
+        if (bitmap) {
+          freeink::ui::GfxRendererTarget target(renderer, true);
+          target.bitmap(
+              freeink::ui::Rect{static_cast<int16_t>(textX), static_cast<int16_t>(rowY + (rowHeight - 48) / 2), 48, 48},
+              bitmap, freeink::ui::BitmapMode::Center,
+              freeink::ui::Paint::solid(selected ? freeink::ui::Color::White : freeink::ui::Color::Black));
+          textX += 48 + kIconGap;
+        }
+      } else if (const uint8_t* bitmap = iconForName(rowIcon(index), iconSize)) {
+        const int iconY = rowY + (rowHeight - iconSize) / 2;
+        if (selected)
+          renderer.drawIconInverted(bitmap, textX, iconY, iconSize);
+        else
+          renderer.drawIcon(bitmap, textX, iconY, iconSize);
+        textX += iconSize + kIconGap;
+      }
+    }
+
+    std::string value;
+    int valueWidth = 0;
+    if (rowValue) {
+      value = renderer.truncatedText(UI_10_FONT_ID, rowValue(index).c_str(), kMaxValueWidth);
+      valueWidth = value.empty() ? 0 : renderer.getTextWidth(UI_10_FONT_ID, value.c_str()) + kIconGap;
+    }
+    const bool heading = rowHeading && rowHeading(index);
+    const int titleFont = heading ? UI_12_FONT_ID : UI_10_FONT_ID;
+    const auto titleStyle = heading ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR;
+    const int textWidth = std::max(1, contentRight - kRowPadding - textX - valueWidth);
+    const std::string title = renderer.truncatedText(titleFont, rowTitle(index).c_str(), textWidth, titleStyle);
+    const int titleY = rowY + (rowSubtitle ? (UiHighDpiProfile::enabled ? 20 : 12)
+                                           : (rowHeight - renderer.getLineHeight(titleFont)) / 2);
+    renderer.drawText(titleFont, textX, titleY, title.c_str(), !selected, titleStyle);
+
+    if (rowSubtitle) {
+      const std::string subtitle = renderer.truncatedText(SMALL_FONT_ID, rowSubtitle(index).c_str(), textWidth);
+      renderer.drawText(SMALL_FONT_ID, textX,
+                        rowY + (UiHighDpiProfile::enabled ? 20 + renderer.getLineHeight(titleFont) + 6 : 36),
+                        subtitle.c_str(), !selected);
+    }
+    if (!value.empty()) {
+      const int valueX = contentRight - kRowPadding - renderer.getTextWidth(UI_10_FONT_ID, value.c_str());
+      const int valueY = rowY + (rowHeight - renderer.getLineHeight(UI_10_FONT_ID)) / 2;
+      renderer.drawText(UI_10_FONT_ID, valueX, valueY, value.c_str(), !selected);
+    }
+    if (rowDimmed && rowDimmed(index) && !selected) {
+      drawDitherMask(renderer, textX, rowY, std::max(0, contentRight - textX), rowHeight - 1);
+    }
+    if (slot + 1 < pageEnd - pageStart) {
+      renderer.drawLine(rect.x, rowY + rowHeight - 1, rect.x + rect.width - 1, rowY + rowHeight - 1, true);
+    }
+  }
+
+  drawSideScrollBar(renderer, rect, itemCount, pageStart, pageItems);
+}
+
+void CpyTheme::drawButtonMenu(GfxRenderer& renderer, const Rect rect, const int buttonCount, const int selectedIndex,
+                              const std::function<std::string(int index)>& buttonLabel,
+                              const std::function<UIIcon(int index)>& rowIcon, const int) const {
+  const int rowHeight = CpyMetrics::values.menuRowHeight;
+  const int pageItems = std::max(1, rect.height / rowHeight);
+  const int clamped = selectedIndex >= 0 && selectedIndex < buttonCount ? selectedIndex : 0;
+  const int pageStart = clamped / pageItems * pageItems;
+  const int pageEnd = std::min(buttonCount, pageStart + pageItems);
+  const bool selectionVisible = UITheme::getInstance().showSelectionCursor();
+  for (int index = pageStart; index < pageEnd; ++index) {
+    const int rowY = rect.y + (index - pageStart) * rowHeight;
+    const bool selected = selectionVisible && index == selectedIndex;
+    if (selected) renderer.fillRect(rect.x, rowY, rect.width, rowHeight, true);
+
+    int textX = rect.x + kRowPadding;
+    if (rowIcon) {
+      const UIIcon icon = rowIcon(index);
+      if (InxAppIcons::get(icon)) {
+        const int iconY = rowY + (rowHeight - kMenuIconSize) / 2;
+        InxAppIcons::draw(renderer, icon, textX, iconY, 1, selected);
+        textX += kMenuIconSize + kIconGap;
+      } else if (const uint8_t* bitmap = iconForName(icon, kMenuIconSize)) {
+        const int iconY = rowY + (rowHeight - kMenuIconSize) / 2;
+        if (selected)
+          renderer.drawIconInverted(bitmap, textX, iconY, kMenuIconSize);
+        else
+          renderer.drawIcon(bitmap, textX, iconY, kMenuIconSize);
+        textX += kMenuIconSize + kIconGap;
+      }
+    }
+
+    const std::string label = renderer.truncatedText(UI_12_FONT_ID, buttonLabel(index).c_str(),
+                                                     std::max(1, rect.x + rect.width - kRowPadding - textX));
+    const int textY = rowY + (rowHeight - renderer.getLineHeight(UI_12_FONT_ID)) / 2;
+    renderer.drawText(UI_12_FONT_ID, textX, textY, label.c_str(), !selected);
+    if (index + 1 < pageEnd) {
+      renderer.drawLine(rect.x, rowY + rowHeight - 1, rect.x + rect.width - 1, rowY + rowHeight - 1, true);
+    }
+  }
+  drawSideScrollBar(renderer, rect, buttonCount, pageStart, pageItems);
+}
+
+CpyTheme::MenuRowGeometry CpyTheme::getMenuRowGeometry(const GfxRenderer&, const Rect& rect, const int selectedIndex,
+                                                       const int rowCount) const {
+  // Mirror of CpyTheme::drawButtonMenu: fixed row height, paged from rect.y.
+  const int rowHeight = CpyMetrics::values.menuRowHeight;
+  const int pageItems = std::max(1, rect.height / rowHeight);
+  const int clamped = selectedIndex >= 0 && selectedIndex < rowCount ? selectedIndex : 0;
+  const int pageStart = clamped / pageItems * pageItems;
+  return {rect.y,
+          rowHeight,
+          rowHeight,
+          pageStart,
+          std::min(rowCount - pageStart, pageItems),
+          rect.x + kRowPadding,
+          rect.x + rect.width};
+}
+
+void CpyTheme::drawOptionPopup(const GfxRenderer& renderer, const char* title, const std::vector<std::string>& options,
+                               const int selectedIndex) const {
+  if (options.empty()) return;
+
+  const int optionCount = static_cast<int>(options.size());
+  const int selected = std::clamp(selectedIndex, 0, optionCount - 1);
+  const auto layout =
+      InxOptionGeometry::layout(UITheme::getInstance().getScreenSafeArea(renderer, true, false), optionCount, selected);
+  const int visibleRows = layout.rows;
+  const int start = layout.first;
+  const Rect panel = layout.panel;
+  const bool selectionVisible = UITheme::getInstance().showSelectionCursor();
+
+  renderer.fillRoundedRect(panel.x, panel.y, panel.width, panel.height, CpyMetrics::values.popupCornerRadius,
+                           Color::White);
+  renderer.drawRoundedRect(panel.x, panel.y, panel.width, panel.height, CpyMetrics::values.popupFrameThickness,
+                           CpyMetrics::values.popupCornerRadius, true);
+
+  constexpr int innerPad = 28;
+  const std::string shownTitle =
+      renderer.truncatedText(UI_10_FONT_ID, title, panel.width - innerPad * 2, EpdFontFamily::BOLD);
+  const int titleY = panel.y + (InxOptionGeometry::headerHeight - renderer.getLineHeight(UI_10_FONT_ID)) / 2;
+  renderer.drawText(UI_10_FONT_ID, panel.x + innerPad, titleY, shownTitle.c_str(), true, EpdFontFamily::BOLD);
+
+  for (int slot = 0; slot < visibleRows; ++slot) {
+    const int optionIndex = start + slot;
+    const Rect row{panel.x + 12, panel.y + InxOptionGeometry::headerHeight + slot * InxOptionGeometry::rowHeight + 4,
+                   panel.width - 24, InxOptionGeometry::rowHeight - 8};
+    const bool isSelected = selectionVisible && optionIndex == selected;
+    if (isSelected) {
+      renderer.fillRoundedRect(row.x, row.y, row.width, row.height, CpyMetrics::values.optionPopupSelectionRadius,
+                               Color::Black);
+    }
+    const std::string option = renderer.truncatedText(UI_10_FONT_ID, options[optionIndex].c_str(), row.width - 40);
+    const int textX = row.x + 20;
+    const int textY = row.y + (row.height - renderer.getLineHeight(UI_10_FONT_ID)) / 2;
+    renderer.drawText(UI_10_FONT_ID, textX, textY, option.c_str(), !isSelected,
+                      isSelected ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
+  }
+
+  if (optionCount > visibleRows) {
+    const int trackX = panel.x + panel.width - 10;
+    const int trackY = panel.y + InxOptionGeometry::headerHeight;
+    const int trackHeight = visibleRows * InxOptionGeometry::rowHeight;
+    const int thumbHeight = std::max(8, trackHeight * visibleRows / optionCount);
+    const int maxStart = optionCount - visibleRows;
+    const int thumbY = trackY + (maxStart > 0 ? start * (trackHeight - thumbHeight) / maxStart : 0);
+    renderer.fillRect(trackX, trackY, 2, trackHeight, true);
+    renderer.fillRect(trackX - 2, thumbY, 6, thumbHeight, true);
+  }
+}
+
+void CpyTheme::drawMainTabBar(const GfxRenderer& renderer, const Rect rect, const MainTab selected) const {
+  renderer.fillRect(rect.x, rect.y, rect.width, rect.height, false);
+  renderer.drawLine(rect.x, rect.y, rect.x + rect.width - 1, rect.y, true);
+
+  const int labelFont = SMALL_FONT_ID;
+  const int labelHeight = renderer.getLineHeight(labelFont);
+  const int contentHeight = kIconSize + kTabBarLabelGap + labelHeight;
+  const int top = rect.y + std::max(0, (rect.height - contentHeight) / 2);
+
+  for (size_t i = 0; i < MainTabs::values.size(); ++i) {
+    const MainTab tab = MainTabs::values[i];
+    const auto bounds = MainTabs::tabBounds(static_cast<int>(i), rect.width);
+    const int left = rect.x + bounds.left;
+    const int right = rect.x + bounds.right;
+    const int centerX = (left + right) / 2;
+    const bool active = tab == selected;
+
+    if (const uint8_t* icon = iconForTab(tab)) {
+      drawIconBits(renderer, icon, centerX - kIconSize / 2, top);
+    }
+    const char* label = tabLabel(i);
+    const auto labelStyle = active ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR;
+    const int labelWidth = renderer.getTextWidth(labelFont, label, labelStyle);
+    const GfxRenderer::ClipScope clip(renderer, left, rect.y, right - left, rect.height);
+    renderer.drawText(labelFont, centerX - labelWidth / 2, top + kIconSize + kTabBarLabelGap, label, true, labelStyle);
+    if (active) {
+      renderer.fillRect(centerX - kIndicatorWidth / 2, rect.y + 2, kIndicatorWidth, kIndicatorHeight);
+    }
+  }
+}
+
+void CpyTheme::drawMainTabStatusBar(const GfxRenderer& renderer, const Rect rect) const {
+  if (rect.width <= 0 || rect.height <= 0) return;
+  const int numericFontId = UiHighDpiProfile::enabled ? SMALL_FONT_ID : STATUS_NUMERIC_FONT_ID;
+  constexpr int edgeInset = 32;
+  const int right = std::min(rect.x + rect.width - 1, renderer.getScreenWidth() - edgeInset);
+  const int textY = rect.y + (rect.height - renderer.getLineHeight(numericFontId)) / 2;
+  const GfxRenderer::ClipScope clip(renderer, rect.x, rect.y, rect.width, rect.height);
+
+  char time[9] = "--:--";
+  TimeUtils::formatCurrentTime(time, sizeof(time), SETTINGS.clockFormat == 1);
+  renderer.drawText(numericFontId, std::max(rect.x, edgeInset), textY, time);
+
+  const int pillTop = rect.y + (rect.height - CpyMetrics::values.batteryHeight) / 2;
+  drawBatteryPill(renderer, right, pillTop, batteryPercentageVisible());
+}

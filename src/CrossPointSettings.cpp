@@ -359,7 +359,7 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc) {
       uint8_t v = doc[info.key] | fieldDefault;
       if (info.type == SettingType::ENUM) {
         const uint8_t count = info.valuePtr == &CrossPointSettings::uiTheme
-                                  ? static_cast<uint8_t>(COVER_GRID + 1)
+                                  ? static_cast<uint8_t>(UI_THEME_COUNT)
                                   : static_cast<uint8_t>(info.enumLabels().size());
         v = clamp(v, count, fieldDefault);
       } else if (info.type == SettingType::TOGGLE) {
@@ -659,6 +659,7 @@ bool CrossPointSettings::loadFromBinaryFile() {
   hyphenationEnabled = value(18, hyphenationEnabled);
   sleepScreenCoverFilter = validated(19, sleepScreenCoverFilter, SLEEP_SCREEN_COVER_FILTER_COUNT);
   uiTheme = value(20, uiTheme);
+  if (uiTheme >= UI_THEME_COUNT) uiTheme = CPY;  // 2026-10-16: legacy theme ids all migrate to CPY
   frontButtonBack = validated(21, frontButtonBack, FRONT_BUTTON_HARDWARE_COUNT);
   frontButtonConfirm = validated(22, frontButtonConfirm, FRONT_BUTTON_HARDWARE_COUNT);
   frontButtonLeft = validated(23, frontButtonLeft, FRONT_BUTTON_HARDWARE_COUNT);
