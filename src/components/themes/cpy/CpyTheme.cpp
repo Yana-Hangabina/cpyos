@@ -18,6 +18,7 @@
 #include "components/UITheme.h"
 #include "components/UiAppHelpers.h"
 #include "components/icons/inx_apps.h"
+#include "cpy_duck_assets.h"
 #ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
 #include "components/icons/uiChromeIcons.h"
 #else
@@ -44,6 +45,20 @@ void drawIconBits(const GfxRenderer& renderer, const uint8_t* icon, const int x,
   for (int row = 0; row < kIconSize; ++row) {
     for (int column = 0; column < kIconSize; ++column) {
       const uint8_t byte = icon[row * rowBytes + column / 8];
+      if (((byte >> (7 - column % 8)) & 1U) == 0) renderer.drawPixel(x + column, y + row, true);
+    }
+  }
+}
+
+// Upright 1-bpp icon (bit==0 = ink), the same convention as drawIconBits but
+// without the fixed tab size: the duck assets are stored upright, so the
+// legacy drawIcon() 90-degree mapping must not be used here.
+void drawUprightIcon(const GfxRenderer& renderer, const freeink::Icon& icon, const int x, const int y) {
+  const int size = icon.w;  // duck assets are square
+  const int rowBytes = (size + 7) / 8;
+  for (int row = 0; row < size; ++row) {
+    for (int column = 0; column < size; ++column) {
+      const uint8_t byte = icon.bits[row * rowBytes + column / 8];
       if (((byte >> (7 - column % 8)) & 1U) == 0) renderer.drawPixel(x + column, y + row, true);
     }
   }
@@ -498,6 +513,27 @@ void CpyTheme::drawMainTabBar(const GfxRenderer& renderer, const Rect rect, cons
       renderer.fillRect(centerX - kIndicatorWidth / 2, rect.y + 2, kIndicatorWidth, kIndicatorHeight);
     }
   }
+}
+
+void CpyTheme::drawMainTabTitle(const GfxRenderer& renderer, const Rect rect, const char* title) const {
+  renderer.fillRect(rect.x, rect.y, rect.width, rect.height, false);
+  const int hairlineY = rect.y + rect.height - 1;
+  renderer.drawLine(rect.x, hairlineY, rect.x + rect.width - 1, hairlineY, true);
+
+  int textX = rect.x + kRowPadding;
+  const int titleHeight = renderer.getLineHeight(UI_12_FONT_ID);
+  const int centerY = rect.y + (rect.height - 1) / 2;
+  if (title != nullptr) {
+    constexpr int duckSize = 36;
+    const int duckY = centerY - duckSize / 2;
+    drawUprightIcon(renderer, cpy_duck_stand_36, textX, duckY);
+    textX += duckSize + 16;
+  }
+  if (title == nullptr || *title == '\0') return;
+
+  const std::string shown = renderer.truncatedText(UI_12_FONT_ID, title, rect.x + rect.width - kRowPadding - textX,
+                                                   EpdFontFamily::BOLD);
+  renderer.drawText(UI_12_FONT_ID, textX, centerY - titleHeight / 2, shown.c_str(), true, EpdFontFamily::BOLD);
 }
 
 void CpyTheme::drawMainTabStatusBar(const GfxRenderer& renderer, const Rect rect) const {

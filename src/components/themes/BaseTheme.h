@@ -72,6 +72,9 @@ struct ThemeMetrics {
 
   int tabSpacing;
   int tabBarHeight;
+  // Height reserved above the content for a themed main-tab page title band
+  // (CPY draws the duck + page title there). 0 = no band (INX and C3).
+  int mainTabTitleHeight = 0;
   // Selected-tab pill fills its equal-width slot (legacy RoundedRaff tabs)
   // instead of shrinking to hug the label (legacy Lyra tabs).
   bool tabPillFullSlot = false;
@@ -351,6 +354,10 @@ class BaseTheme {
                         const std::function<bool(int index)>& rowHeading = nullptr) const;
   virtual void drawMainTabBar(const GfxRenderer& renderer, Rect rect, MainTab selected) const;
   virtual void drawMainTabStatusBar(const GfxRenderer& renderer, Rect rect) const;
+  // Themed title band above the content of a main-tab page (the rect comes
+  // from MainTabLayout::title; empty when no band is reserved).
+  virtual void drawMainTabTitle(const GfxRenderer& renderer, Rect rect, const char* title) const { (void)renderer;
+    (void)rect; (void)title; }
   static void drawSplash(const GfxRenderer& renderer, const char* status, const char* version = nullptr);
   // Also draws the wall clock opposite the battery when the user enabled
   // SETTINGS.clockShowInHeader and system time is valid. On touch boards a

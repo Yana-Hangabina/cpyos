@@ -56,6 +56,7 @@ constexpr ThemeMetrics makeValues() {
 
   metrics.tabBarHeight = UiHighDpiProfile::enabled ? 96 : 60;
   metrics.tabSpacing = 8;
+  metrics.mainTabTitleHeight = UiHighDpiProfile::enabled ? 88 : 64;
 
   metrics.scrollBarWidth = 6;
   metrics.scrollBarRightOffset = 4;
@@ -151,6 +152,7 @@ class CpyTheme final : public LyraTheme {
                        int selectedIndex) const override;
   void drawMainTabBar(const GfxRenderer& renderer, Rect rect, MainTab selected) const override;
   void drawMainTabStatusBar(const GfxRenderer& renderer, Rect rect) const override;
+  void drawMainTabTitle(const GfxRenderer& renderer, Rect rect, const char* title) const override;
   // CpyMetrics bakes UiHighDpiProfile and then layers post-profile overrides
   // (tab bar height, battery pill, keyboard key height, menu rows): the
   // profile must not be re-applied on top of them.

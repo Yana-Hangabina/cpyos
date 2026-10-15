@@ -64,7 +64,7 @@ MainTabLayout Activity::mainTabLayout() const {
                           tabsAtBottom                ? MainTabs::bottomBarHeight
                           : UiHighDpiProfile::enabled ? UiHighDpiProfile::navigationHeight
                                                       : metrics.headerHeight,
-                          tabsAtBottom, showStatus ? MainTabs::statusBarHeight : 0);
+                          tabsAtBottom, showStatus ? MainTabs::statusBarHeight : 0, metrics.mainTabTitleHeight);
 }
 
 Rect Activity::pageContentRect() const {
@@ -77,6 +77,7 @@ Rect Activity::pageContentRect() const {
 void Activity::drawPageHeader(const Rect& rect, const char* title, const char* subtitle) const {
   if (usesMainTabBar()) {
     const MainTabLayout layout = mainTabLayout();
+    if (layout.title.height > 0) GUI.drawMainTabTitle(renderer, layout.title, title);
     GUI.drawMainTabBar(renderer, layout.tabBar, mainTab());
     if (layout.statusBar.height > 0) GUI.drawMainTabStatusBar(renderer, layout.statusBar);
   } else {

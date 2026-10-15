@@ -15,6 +15,7 @@ enum class MainTabContentEdge : uint8_t { First, Last };
 struct MainTabLayout {
   Rect tabBar;
   Rect statusBar;
+  Rect title;  // empty unless a title band is reserved (bottom tabs only)
   Rect content;
 };
 
@@ -63,15 +64,18 @@ constexpr bool showsStatusBar(const bool usesMainTabs, const bool hasTouch, cons
 }
 
 constexpr MainTabLayout layout(const Rect& safeArea, const int topPadding, const int tabHeight, const bool tabsAtBottom,
-                               const int statusHeight = 0) {
+                               const int statusHeight = 0, const int titleHeight = 0) {
   const int top = safeArea.y + topPadding;
   const int bottom = safeArea.y + safeArea.height;
   const int status = tabsAtBottom ? statusHeight : 0;
   const int gap = status > 0 ? controlGap : 0;
+  const int title = tabsAtBottom ? titleHeight : 0;
+  const int titleTop = top + status + gap;
   const int tabTop = tabsAtBottom ? bottom - tabHeight : top;
-  const int contentTop = tabsAtBottom ? top + status + gap : top + tabHeight;
+  const int contentTop = tabsAtBottom ? titleTop + title : top + tabHeight;
   const int contentBottom = tabsAtBottom ? tabTop - gap : bottom;
   return {Rect{safeArea.x, tabTop, safeArea.width, tabHeight}, Rect{safeArea.x, top, safeArea.width, status},
+          Rect{safeArea.x, titleTop, safeArea.width, title},
           Rect{safeArea.x, contentTop, safeArea.width, std::max(0, contentBottom - contentTop)}};
 }
 
