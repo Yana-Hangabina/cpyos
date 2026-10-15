@@ -27,6 +27,7 @@
 #ifdef ENABLE_CHINESE_VERSION
 #include "ChineseCalendarFace.h"
 #endif
+#include "DuckSleepFace.h"
 #include "SloppyClockFace.h"
 #include "StandbyTime.h"
 #include "WifiCredentialStore.h"
@@ -52,6 +53,9 @@ struct FaceEntry {
   bool (*isAvailable)(int sw, int sh);
 };
 constexpr FaceEntry kFaces[] = {
+    // The CPY default face leads the rotation.
+    {[]() -> std::unique_ptr<StandbyFace> { return makeUniqueNoThrow<DuckSleepFace>(); },
+     [](int, int) { return true; }},
     {[]() -> std::unique_ptr<StandbyFace> { return makeUniqueNoThrow<SloppyClockFace>(); },
      [](int, int) { return true; }},
 #ifdef ENABLE_CHINESE_VERSION

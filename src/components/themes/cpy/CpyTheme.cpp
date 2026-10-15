@@ -19,7 +19,7 @@
 #include "components/UITheme.h"
 #include "components/UiAppHelpers.h"
 #include "components/icons/inx_apps.h"
-#include "cpy_duck_assets.h"
+#include "CpyDuckDraw.h"
 #ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
 #include "components/icons/uiChromeIcons.h"
 #else
@@ -47,47 +47,6 @@ void drawIconBits(const GfxRenderer& renderer, const uint8_t* icon, const int x,
     for (int column = 0; column < kIconSize; ++column) {
       const uint8_t byte = icon[row * rowBytes + column / 8];
       if (((byte >> (7 - column % 8)) & 1U) == 0) renderer.drawPixel(x + column, y + row, true);
-    }
-  }
-}
-
-// Upright 1-bpp icon (bit==0 = ink), the same convention as drawIconBits but
-// without the fixed tab size: the duck assets are stored upright, so the
-// legacy drawIcon() 90-degree mapping must not be used here.
-void drawUprightIcon(const GfxRenderer& renderer, const freeink::Icon& icon, const int x, const int y) {
-  const int size = icon.w;  // duck assets are square
-  const int rowBytes = (size + 7) / 8;
-  for (int row = 0; row < size; ++row) {
-    for (int column = 0; column < size; ++column) {
-      const uint8_t byte = icon.bits[row * rowBytes + column / 8];
-      if (((byte >> (7 - column % 8)) & 1U) == 0) renderer.drawPixel(x + column, y + row, true);
-    }
-  }
-}
-
-// Quarter-density plot for backdrops: only every second row and column gets
-// ink, which reads as a light grey pattern on the 1-bpp panel.
-void drawSparseUprightIcon(const GfxRenderer& renderer, const freeink::Icon& icon, const int x, const int y) {
-  const int size = icon.w;
-  const int rowBytes = (size + 7) / 8;
-  for (int row = 0; row < size; row += 2) {
-    for (int column = 0; column < size; column += 2) {
-      const uint8_t byte = icon.bits[row * rowBytes + column / 8];
-      if (((byte >> (7 - column % 8)) & 1U) == 0) renderer.drawPixel(x + column, y + row, true);
-    }
-  }
-}
-
-// Same bits, flipped left-to-right: the swimming duck's art faces left, the
-// progress bar swims right.
-void drawUprightIconMirroredX(const GfxRenderer& renderer, const freeink::Icon& icon, const int x, const int y) {
-  const int size = icon.w;
-  const int rowBytes = (size + 7) / 8;
-  for (int row = 0; row < size; ++row) {
-    for (int column = 0; column < size; ++column) {
-      const int sourceColumn = size - 1 - column;
-      const uint8_t byte = icon.bits[row * rowBytes + sourceColumn / 8];
-      if (((byte >> (7 - sourceColumn % 8)) & 1U) == 0) renderer.drawPixel(x + column, y + row, true);
     }
   }
 }
@@ -570,7 +529,7 @@ int CpyTheme::drawProgressBar(const GfxRenderer& renderer, const Rect rect, cons
   constexpr int duckSize = 40;
   constexpr int duckWaterline = 31;
   const int duckX = std::clamp(fillEnd - duckSize / 2, 0, std::max(0, rect.width - duckSize));
-  drawUprightIconMirroredX(renderer, cpy_duck_swim_40, rect.x + duckX, waveY - duckWaterline);
+  cpy_duck::drawMirroredX(renderer, cpy_duck_swim_40, rect.x + duckX, waveY - duckWaterline);
 
   if (showPercentage) {
     char percentText[16];
@@ -586,7 +545,7 @@ void CpyTheme::drawEmptyState(const GfxRenderer& renderer, const Rect rect, cons
   constexpr int cell = 96;
   for (int y = rect.y + 12; y + 48 <= rect.y + rect.height; y += cell) {
     for (int x = rect.x + 12; x + 48 <= rect.x + rect.width; x += cell) {
-      drawSparseUprightIcon(renderer, cpy_duck_swim_48, x, y);
+      cpy_duck::drawSparse(renderer, cpy_duck_swim_48, x, y);
     }
   }
 
@@ -622,7 +581,7 @@ void CpyTheme::drawSplash(const GfxRenderer& renderer, const char* status, const
   const int waterTop = safe.y + safe.height / 2 + 40;
   constexpr int bandHeight = 44;
   const int duckY = waterTop - duckSize * 30 / 64;  // the 260px art's waterline row
-  drawUprightIcon(renderer, cpy_duck_swim_260, duckX, duckY);
+  cpy_duck::draw(renderer, cpy_duck_swim_260, duckX, duckY);
 
   // Water band under the duck: dithered fill with a sine top edge.
   constexpr float kTwoPi = 6.2831853f;
@@ -658,7 +617,7 @@ void CpyTheme::drawMainTabTitle(const GfxRenderer& renderer, const Rect rect, co
   if (title != nullptr) {
     constexpr int duckSize = 36;
     const int duckY = centerY - duckSize / 2;
-    drawUprightIcon(renderer, cpy_duck_stand_36, textX, duckY);
+    cpy_duck::draw(renderer, cpy_duck_stand_36, textX, duckY);
     textX += duckSize + 16;
   }
   if (title == nullptr || *title == '\0') return;
