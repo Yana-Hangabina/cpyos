@@ -110,6 +110,9 @@ class LibraryListActivity final : public UiTabListActivity {
   // app (today: JJWXC exports under /JJWXC/, which the card-wide index picks
   // up like any other book — the shelf already mixes sources).
   void appendSourceSuffix(int entry, std::string& author);
+  // Message for the empty placeholder (query/search/unavailable), shared by
+  // buildScreen and the render-time backdrop painter.
+  const char* emptyStateMessage() const;
   uint32_t titleInitialFor(int entry);
   bool buildGroupStarts();
   int groupForBook(int bookEntry) const;

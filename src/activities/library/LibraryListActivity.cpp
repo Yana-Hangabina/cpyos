@@ -2,6 +2,7 @@
 
 #include <FreeInkUIIcon.h>
 #include <GfxRenderer.h>
+#include <HalDisplay.h>
 #include <HalStorage.h>
 #include <I18n.h>
 #include <LibraryBuilder.h>
@@ -1052,13 +1053,9 @@ void LibraryListActivity::buildScreen(UiScreen& screen) {
 
   if (!degraded) buildTabBar(screen);
   if (bookRowCount() == 0) {
-    const char* message = tr(STR_LIBRARY_NO_RESULTS);
-    if (filterFailed) {
-      message = tr(STR_LIBRARY_SEARCH_UNAVAILABLE);
-    } else if (query.empty()) {
-      message = tr(STR_LIBRARY_EMPTY);
-    }
-    screen.centeredText(message);
+    // The placeholder is painted by render() after the frame: the theme's
+    // drawEmptyState adds the CPY duck backdrop under the message, which a
+    // plain centred-text component cannot do.
     return;
   }
   buildRows(screen);
@@ -1110,9 +1107,29 @@ void LibraryListActivity::drawHoldHelp() const {
 
 // OptionPopup is a self-contained modal: it owns the whole frame (hints
 // included) whenever it is up, mirroring the FileBrowser pattern.
+const char* LibraryListActivity::emptyStateMessage() const {
+  if (filterFailed) return tr(STR_LIBRARY_SEARCH_UNAVAILABLE);
+  if (query.empty()) return tr(STR_LIBRARY_EMPTY);
+  return tr(STR_LIBRARY_NO_RESULTS);
+}
+
 void LibraryListActivity::render(RenderLock&& lock) {
   if (optionPopup.processRender(renderer, mappedInput)) return;
   UiTabListActivity::render(std::move(lock));
+  // Empty state: the fui frame drew the chrome and left the content band
+  // blank, so the backdrop + message can land on top and refresh once more.
+  // The band matches the fui content margins (header above, readout + hints
+  // below) so both themes put the message where the old component had it.
+  if (bookRowCount() == 0 && !optionPopup.isActive()) {
+    const auto& metrics = UITheme::getInstance().getMetrics();
+    Rect band = pageContentRect();
+    band.y += metrics.topPadding + metrics.headerHeight;
+    band.height = std::max(0, band.height - metrics.topPadding - metrics.headerHeight -
+                                  metrics.buttonHintsHeight - renderer.getLineHeight(SMALL_FONT_ID) -
+                                  metrics.verticalSpacing);
+    GUI.drawEmptyState(renderer, band, emptyStateMessage());
+    renderer.displayBuffer(HalDisplay::HALF_REFRESH);
+  }
 }
 
 void LibraryListActivity::drawFooter() {
