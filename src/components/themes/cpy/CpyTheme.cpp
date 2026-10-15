@@ -86,7 +86,7 @@ const uint8_t* iconForTab(const MainTab tab) {
 }
 
 const char* tabLabel(const size_t index) {
-  static constexpr StrId kLabels[] = {StrId::STR_LIBRARY_TAB_RECENT, StrId::STR_LIBRARY, StrId::STR_APPS_TITLE,
+  static constexpr StrId kLabels[] = {StrId::STR_HOME_SHORTCUT, StrId::STR_LIBRARY, StrId::STR_APPS_TITLE,
                                       StrId::STR_SETTINGS_TITLE};
   return index < std::size(kLabels) ? I18N.get(kLabels[index]) : "";
 }
