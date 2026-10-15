@@ -306,6 +306,12 @@ void SettingsActivity::rebuildSettingsLists() {
       if (setting.valuePtr == &CrossPointSettings::fadingFix && (BoardConfig::isX4Pro() || FREEINK_DEVICE_X4CLASSIC)) {
         continue;
       }
+      // CPY's home is a fixed dashboard, so its recents-layout picker would be
+      // a dead control there; INX keeps the pickable variants.
+      if (setting.valuePtr == &CrossPointSettings::inxRecentLayout &&
+          UITheme::getInstance().usesCpyLayout()) {
+        continue;
+      }
       displaySettings.push_back(setting);
     } else if (setting.category == StrId::STR_CAT_READER) {
       // Settings merged into "Text Settings"
