@@ -5,6 +5,7 @@
 #include <HalPowerManager.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <iterator>
@@ -60,6 +61,20 @@ void drawUprightIcon(const GfxRenderer& renderer, const freeink::Icon& icon, con
     for (int column = 0; column < size; ++column) {
       const uint8_t byte = icon.bits[row * rowBytes + column / 8];
       if (((byte >> (7 - column % 8)) & 1U) == 0) renderer.drawPixel(x + column, y + row, true);
+    }
+  }
+}
+
+// Same bits, flipped left-to-right: the swimming duck's art faces left, the
+// progress bar swims right.
+void drawUprightIconMirroredX(const GfxRenderer& renderer, const freeink::Icon& icon, const int x, const int y) {
+  const int size = icon.w;
+  const int rowBytes = (size + 7) / 8;
+  for (int row = 0; row < size; ++row) {
+    for (int column = 0; column < size; ++column) {
+      const int sourceColumn = size - 1 - column;
+      const uint8_t byte = icon.bits[row * rowBytes + sourceColumn / 8];
+      if (((byte >> (7 - sourceColumn % 8)) & 1U) == 0) renderer.drawPixel(x + column, y + row, true);
     }
   }
 }
@@ -513,6 +528,43 @@ void CpyTheme::drawMainTabBar(const GfxRenderer& renderer, const Rect rect, cons
       renderer.fillRect(centerX - kIndicatorWidth / 2, rect.y + 2, kIndicatorWidth, kIndicatorHeight);
     }
   }
+}
+
+int CpyTheme::drawProgressBar(const GfxRenderer& renderer, const Rect rect, const size_t current, const size_t total,
+                              const bool showPercentage) const {
+  if (rect.width <= 0 || rect.height <= 0) return rect.y;
+  const int percent = total == 0 ? 0 : static_cast<int>(static_cast<uint64_t>(current) * 100 / total);
+  const int waveY = rect.y + rect.height / 2;
+  const int bottom = rect.y + rect.height;
+  constexpr float kTwoPi = 6.2831853f;
+  const auto waveAt = [waveY](const int x) {
+    return waveY + static_cast<int>(std::lround(3.0f * std::sin(static_cast<float>(x) * kTwoPi / 28.0f)));
+  };
+
+  const int fillEnd = rect.width * percent / 100;
+  for (int x = 0; x < rect.width; ++x) {
+    const int y0 = waveAt(x);
+    if (x < fillEnd) {
+      renderer.fillRectDither(rect.x + x, y0 + 1, 1, std::max(1, bottom - y0 - 1), Color::DarkGray);
+    }
+    if (x + 1 < rect.width) {
+      renderer.drawLine(rect.x + x, y0, rect.x + x + 1, waveAt(x + 1), true);
+    }
+  }
+
+  // The duck rides the boundary; its own waterline sits ~31px into the 40px
+  // art (the simplified geometry's wave row), so align the two lines.
+  constexpr int duckSize = 40;
+  constexpr int duckWaterline = 31;
+  const int duckX = std::clamp(fillEnd - duckSize / 2, 0, std::max(0, rect.width - duckSize));
+  drawUprightIconMirroredX(renderer, cpy_duck_swim_40, rect.x + duckX, waveY - duckWaterline);
+
+  if (showPercentage) {
+    char percentText[16];
+    std::snprintf(percentText, sizeof(percentText), "%d%%", percent);
+    renderer.drawCenteredText(UI_10_FONT_ID, rect.y + rect.height + 15, percentText);
+  }
+  return rect.y + measureProgressBarHeight(renderer, rect.height, showPercentage);
 }
 
 void CpyTheme::drawMainTabTitle(const GfxRenderer& renderer, const Rect rect, const char* title) const {

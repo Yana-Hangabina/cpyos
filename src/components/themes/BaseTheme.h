@@ -315,8 +315,8 @@ class BaseTheme {
 
   // Component drawing methods
   int measureProgressBarHeight(const GfxRenderer& renderer, int barHeight, bool showPercentage = true) const;
-  int drawProgressBar(const GfxRenderer& renderer, Rect rect, size_t current, size_t total,
-                      bool showPercentage = true) const;
+  virtual int drawProgressBar(const GfxRenderer& renderer, Rect rect, size_t current, size_t total,
+                              bool showPercentage = true) const;
   static void drawCoverPlaceholder(const GfxRenderer& renderer, Rect rect);
   // Draws a pre-dithered cover thumb 1:1, centered and clipped to fill the
   // slot. Rescaling a dithered bitmap aliases badly, so overflow is cropped.
