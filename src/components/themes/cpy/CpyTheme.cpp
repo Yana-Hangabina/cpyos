@@ -427,8 +427,13 @@ void CpyTheme::drawOptionPopup(const GfxRenderer& renderer, const char* title, c
 
   const int optionCount = static_cast<int>(options.size());
   const int selected = std::clamp(selectedIndex, 0, optionCount - 1);
+  // Modal scrim: the dialog floats over the caller's last frame, and a light
+  // dither reads as a soft grey while keeping the frame-a-full-refresh open and
+  // close cost (a black mask flickers and ghosts far worse on e-ink).
+  const Rect screen = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
+  renderer.fillRectDither(screen.x, screen.y, screen.width, screen.height, Color::LightGray);
   const auto layout =
-      InxOptionGeometry::layout(UITheme::getInstance().getScreenSafeArea(renderer, true, false), optionCount, selected);
+      InxOptionGeometry::layout(screen, optionCount, selected);
   const int visibleRows = layout.rows;
   const int start = layout.first;
   const Rect panel = layout.panel;
