@@ -8,6 +8,7 @@
 #include <LibraryText.h>
 #include <Logging.h>
 #include <Memory.h>
+#include <PinyinDb.h>
 #include <Utf8.h>
 
 #include <algorithm>
@@ -61,6 +62,33 @@ const char* tabLabelFor(const int tab) {
   if (tab == TITLE_TAB) return tr(STR_LIBRARY_TAB_TITLE);
   if (tab == AUTHOR_TAB) return tr(STR_LIBRARY_TAB_AUTHOR);
   return tr(STR_LIBRARY_TAB_RECENT);
+}
+
+// A query the Pinyin matcher can read: ASCII letters, digits, whitespace, or
+// the two precomposed ü forms. Anything else (punctuation, other scripts)
+// keeps the fold semantics alone, which is both the old behaviour and the
+// matcher's own contract — it refuses queries it cannot spell.
+bool looksLikePinyinQuery(const std::string& query) {
+  bool sawUnit = false;
+  for (size_t i = 0; i < query.size();) {
+    const unsigned char c = static_cast<unsigned char>(query[i]);
+    if (c < 0x80) {
+      const bool unit = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+      if (!unit && c != ' ' && c != '\t') return false;
+      sawUnit |= unit;
+      i++;
+      continue;
+    }
+    // U+00FC ü / U+00DC Ü, the only non-ASCII letters the matcher accepts.
+    if (c == 0xC3 && i + 1 < query.size() &&
+        (static_cast<unsigned char>(query[i + 1]) == 0xBC || static_cast<unsigned char>(query[i + 1]) == 0x9C)) {
+      sawUnit = true;
+      i += 2;
+      continue;
+    }
+    return false;
+  }
+  return sawUnit;
 }
 
 }  // namespace
@@ -418,6 +446,10 @@ void LibraryListActivity::promptDeleteBookByPath(const std::string& path, const 
 
 void LibraryListActivity::openSearch() {
   app.clearTapFlash();
+  // The Pinyin database (when the card carries one) is read once, here, so the
+  // first keystroke never pays for it. A missing resource or no PSRAM is a
+  // silent no-op and the search keeps its fold-only behaviour.
+  pinyin::PinyinDb::shared().ensureLoaded();
   // No key filtering here on purpose. Greying out the letters that lead nowhere
   // was built, tested on device and removed: a letter you can see but cannot
   // reach reads as a broken keyboard, and the eye keeps returning to it.
@@ -613,6 +645,13 @@ void LibraryListActivity::applyFilter() {
   if (query.empty()) return;
 
   const std::string needle = library::fold(query);
+  // A Latin query also runs the Pinyin matcher, so "dushu" reaches 读书 and "ds"
+  // its initials. It is deliberately an extra channel, not a replacement: the
+  // fold match above still answers English titles, and a matcher miss costs
+  // only CPU — the per-book author read below stays exactly as before.
+  const pinyin::PinyinTables* pinyinTables =
+      (looksLikePinyinQuery(query) && pinyin::PinyinDb::shared().loaded()) ? &pinyin::PinyinDb::shared().tables()
+                                                                           : nullptr;
   const int total = static_cast<int>(index.bookCount());
   if (total <= 0) return;
 
@@ -633,12 +672,19 @@ void LibraryListActivity::applyFilter() {
       matches[matchCount++] = static_cast<uint16_t>(row);
       continue;
     }
+    if (pinyinTables != nullptr &&
+        pinyinTables->match(record.fold, record.foldLen, query.c_str(), query.size())) {
+      matches[matchCount++] = static_cast<uint16_t>(row);
+      continue;
+    }
     // The stored fold covers the title only, so the author has to be read and
     // folded here. That is the search most worth having: the reader who knows
     // the author usually also knows where the book is, while "emily" finding
     // Alice Hunter is the case the shelf exists to answer.
     author.clear();
-    if (index.readAuthor(record, author) && library::matchesQuery(library::fold(author), needle)) {
+    if (index.readAuthor(record, author) &&
+        (library::matchesQuery(library::fold(author), needle) ||
+         (pinyinTables != nullptr && pinyinTables->match(author.c_str(), author.size(), query.c_str(), query.size())))) {
       matches[matchCount++] = static_cast<uint16_t>(row);
     }
   }
