@@ -1,6 +1,6 @@
 diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/include/EpdiyLcd.h sdk_work/libs/display/EpdiyLcd/include/EpdiyLcd.h
---- sdk_pristine/libs/display/EpdiyLcd/include/EpdiyLcd.h	2026-10-15 14:24:25
-+++ sdk_work/libs/display/EpdiyLcd/include/EpdiyLcd.h	2026-10-15 14:26:14
+--- sdk_pristine/libs/display/EpdiyLcd/include/EpdiyLcd.h	2026-10-15 10:58:55
++++ sdk_work/libs/display/EpdiyLcd/include/EpdiyLcd.h	2026-10-15 15:31:47
 @@ -120,6 +120,17 @@
  /// documents the same trap; this keeps a base image for the same reason.
  bool epdiyLcdDrawGray(const uint8_t* lsb, const uint8_t* msb, EpdiyLcdRefresh mode, bool turnOff);
@@ -20,8 +20,8 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/include/EpdiyLcd.h s
  /// / Enter low power: drop the rails and release LCD_CAM/GDMA/RMT.
  void epdiyLcdDeepSleep();
 diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk_work/libs/display/EpdiyLcd/src/EpdiyLcd.cpp
---- sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp	2026-10-15 14:24:25
-+++ sdk_work/libs/display/EpdiyLcd/src/EpdiyLcd.cpp	2026-10-15 14:26:14
+--- sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp	2026-10-15 10:58:55
++++ sdk_work/libs/display/EpdiyLcd/src/EpdiyLcd.cpp	2026-10-15 15:31:47
 @@ -31,6 +31,7 @@
  // / epdiy headers without extern "C" guards are wrapped here; re-wrapping the
  // guarded ones is harmless.
@@ -30,7 +30,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk
  #include "epdiy/include/epd_lcd.h"
  #include "epdiy/include/epd_waveform.h"
  #include "epdiy/src/epd_board.h"
-@@ -57,6 +58,11 @@
+@@ -57,7 +58,39 @@
  // 调用方的 1bpp 位约定，由 epdiyLcdBegin 给定一次。
  // / The caller's 1 bpp bit convention, fixed once by epdiyLcdBegin.
  bool g_blackIsOne = false;
@@ -40,9 +40,47 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk
 +// 0 off. pushFrame consumes it once; a failed animation falls back to the ordinary push.
 +int g_waterTurnDirection = 0;
  
++// 水波纹扫描期间的节奏，照搬厂商 main/apps/app_book.c 与 main/display.c 的调用方准备。
++// 板级配置的 kPrefillLines(32) 是按厂商 FULL 档「普通扫描」实测定的；错相揭页的每一拍
++// 也跑在同一个 16us 行周期上，却要连发 44 帧，厂商因此在开扫前把预填抬到 64、扫完还原。
++// 预填行数决定开扫那一刻行队列里已经排好的行数，也就是喂线程能吸收多长的停顿：
++// 32 行 = 512us，64 行 = 1024us。render_lcd.c 与 epdiy.h 对这个参数的说明都指出，
++// 太小会在 ISR 延迟抖动下抽干行队列并置 EPD_DRAW_EMPTY_LINE_QUEUE（真机日志里的
++// "line buffer underrun occurred!" + Water turn failed (1024)）。
++// / Pacing for the ripple scans, taken from the vendor caller in main/apps/app_book.c and
++// main/display.c. The board's kPrefillLines(32) was measured for ORDINARY scans on the
++// vendor FULL profile; each ripple beat runs the same 16 us line period but 44 frames in a
++// row, so the vendor raises the prefill to 64 before scanning and restores it afterwards.
++// The prefill sets how many lines are already queued when the frame starts, i.e. how long a
++// stall the feeder can absorb: 32 lines = 512 us, 64 = 1024 us. Both render_lcd.c and
++// epdiy.h document that too small a value drains the queue on ISR-latency jitter and sets
++// EPD_DRAW_EMPTY_LINE_QUEUE — the device log's "line buffer underrun occurred!" plus
++// Water turn failed (1024).
++constexpr int kWaterTurnPrefillLines = 64;
++// 非水波纹推送用的预填行数：boardInit 装进 epdiy 的那一份，水波纹扫完还原到它。对应厂商
++// use_scan_for() 还原「FULL 档 = 32」的做法，但取自板级配置而不是写死一个 32。初值只是
++// boardInit 之前的占位，取偏大的一侧（余量只会多不会少）；任何一次推帧之前都会被覆盖。
++// / The prefill non-ripple pushes use: the value boardInit installed into epdiy, restored
++// once a ripple finishes. Mirrors the vendor's use_scan_for() restoring "FULL = 32", but
++// taken from the board config rather than hardcoding a 32. The initialiser is only a
++// placeholder for the window before boardInit, biased to the larger side (more margin, never
++// less); any push overwrites it first.
++int g_normalPrefillLines = kWaterTurnPrefillLines;
++
  // 1bpp 行 → 4bpp 行的展开表：一个输入字节出 4 个输出字节。
  // epdiy 是每字节两个像素，偶数列在低半字节、奇数列在高半字节，15 = 白。
-@@ -182,6 +188,10 @@
+ // / Expansion table: one 1 bpp input byte becomes four 4 bpp bytes. epdiy packs
+@@ -122,6 +155,9 @@
+ 
+   if (epd_lcd_init(&c, static_cast<int>(epd_width()), static_cast<int>(epd_height())) != ESP_OK) return false;
+   epd_lcd_set_prefill_lines(g_cfg->prefillLines);
++  // 记下来，水波纹扫完还原到这一份（见 pushFrame 里的拦截块）。
++  // / Recorded so the ripple restores exactly this value afterwards (see pushFrame).
++  g_normalPrefillLines = g_cfg->prefillLines;
+   return true;
+ }
+ 
+@@ -182,6 +218,10 @@
    // 波形必须在 epd_hl_init 之前建好：E0470_WAVEFORM 的相位数据由它填。
    // / The waveform must be built before epd_hl_init(): it fills E0470_WAVEFORM.
    e0470_waveform_init();
@@ -53,7 +91,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk
  
    epd_set_board(&kBoard);
    if (!epd_init(&kBoard, &E0470_DISPLAY, EPD_OPTIONS_DEFAULT)) {
-@@ -250,6 +260,11 @@
+@@ -250,6 +290,11 @@
    if (!g_initialized) return;
    epd_deinit();
    epd_hl_deinit(&g_hl);
@@ -65,7 +103,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk
    heap_caps_free(g_base);
    g_base = nullptr;
    g_fb4 = nullptr;
-@@ -326,6 +341,27 @@
+@@ -326,6 +371,62 @@
      memset(g_hl.back_fb, 0xFF, static_cast<size_t>(epd_width()) / 2 * epd_height());
      mode = EpdiyLcdRefresh::Full;
    }
@@ -82,8 +120,43 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk
 +  const int waterDir = g_waterTurnDirection;
 +  g_waterTurnDirection = 0;
 +  if (waterDir != 0 && mode != EpdiyLcdRefresh::Full) {
++    // 厂商的调用方在开扫前抬起预填，扫完立刻还原（display.c 的 use_scan_for()）。这里按
++    // 同样的顺序做，并且把还原放在任何分支之前：成功后 return、失败后落回普通推送，两条路
++    // 都必须让非水波纹的推送看到它今天看到的那一份预填。
++    // 厂商同时还切 FAST 扫描档，本移植没有这个档位可切——ReadPicoEpdiyConfig.cpp 只在编译期
++    // 解 FULL 档（16us/行，帧周期对齐波形标定的 kFrameTargetUs），文件里也写明快档是给厂商
++    // 跟随 DU 用的、本移植不驱动。运行时改行时序会把帧周期从约 11216us 拉到约 7010us，而
++    // FULL 档把行周期凑到 kFrameTargetUs 正是因为驱动量正比于帧周期：那是 44 拍每一拍的
++    // 光学改动，不是节奏改动，所以不做、也不假装做了。
++    // 厂商阅读侧的第三个旋钮（每拍节拍 11090us）本移植已经在 epdiyLcdBegin 里全局设过了，
++    // 而且这棵树只有水波纹一个消费者，全局设置与厂商的按次设置+还原等价，这里不重复。
++    // / The vendor caller raises the prefill before scanning and restores it immediately
++    // afterwards (use_scan_for() in display.c). Same order here, with the restore placed
++    // before either branch: the success return and the ordinary-push fallback must both leave
++    // non-ripple pushes the prefill they see today.
++    // The vendor also switches to the FAST scan profile; this port has no such profile to
++    // switch. ReadPicoEpdiyConfig.cpp solves only the FULL profile at compile time (16 us per
++    // line, frame period aligned to the waveform's kFrameTargetUs) and states the fast
++    // profiles belong to the vendor's follow DU, which this port does not drive. Re-solving
++    // the line timing at runtime would pull the frame period from about 11216 us to about
++    // 7010 us, and FULL pads the line to kFrameTargetUs precisely because drive scales with
++    // the frame period: that is an optical change to all 44 beats, not a pacing one, so it is
++    // neither done nor faked.
++    // The vendor reader's third knob, the 11090 us per-beat tick, is already set globally in
++    // epdiyLcdBegin; this tree has the ripple as the engine's only consumer, so a global
++    // setting is equivalent to the vendor's per-turn set-and-restore and is not repeated here.
++    const int priorPrefill = g_normalPrefillLines;
++    epd_lcd_set_prefill_lines(kWaterTurnPrefillLines);
 +    const auto werr = e0470_page_turn(&g_hl, epd_full_screen(),
 +                                      waterDir > 0 ? E0470_TURN_RTL : E0470_TURN_LTR);
++    epd_lcd_set_prefill_lines(priorPrefill);
++    // 用 ESP_LOGE：这个构建的 CONFIG_LOG_DEFAULT_LEVEL 是 ERROR，I/W 级出不了串口。
++    // 这一行让下一份真机日志能证明这一次翻页究竟跑在哪种预填与扫描档上。
++    // / ESP_LOGE: this build sets CONFIG_LOG_DEFAULT_LEVEL to ERROR, so info and warn never
++    // reach the serial port. This line lets the next device log prove which prefill and scan
++    // profile a turn actually ran on.
++    ESP_LOGE("EpdiyLcd", "Water turn pacing: prefill %d->%d lines, scan=FULL 16us/line (no FAST profile in this port), tick %d us, err=%u",
++             priorPrefill, kWaterTurnPrefillLines, E0470_TURN_FAST_TICK_US, static_cast<unsigned>(werr));
 +    if (werr == EPD_DRAW_SUCCESS) {
 +      if (turnOff) epd_poweroff();
 +      return true;
@@ -93,7 +166,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk
    const int temperature = static_cast<int>(panelTemperature());
    // 文字转页表只在这次推送期间挂上，推完还原，避免影响后续档位的历史与差分基准。
    // / The text-turn table is attached only for this push; it is swapped back afterwards
-@@ -381,6 +417,9 @@
+@@ -381,6 +482,9 @@
  void epdiyLcdCancelGrayscale16() {
    if (!g_nativeGrayActive) return;
    g_nativeGrayActive = false;
@@ -103,7 +176,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk
    if (epdiyLcdReady() && g_baselineKnown) {
      memcpy(g_fb4, g_hl.back_fb, static_cast<size_t>(epd_width()) / 2 * epd_height());
    }
-@@ -469,5 +508,7 @@
+@@ -469,5 +573,7 @@
  }
  
  bool epdiyLcdReady() { return g_started && g_fb4 != nullptr; }
@@ -112,8 +185,8 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk
  
  }  // namespace freeink
 diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/e0470/e0470_epaper_waveform.c sdk_work/libs/display/EpdiyLcd/src/e0470/e0470_epaper_waveform.c
---- sdk_pristine/libs/display/EpdiyLcd/src/e0470/e0470_epaper_waveform.c	2026-10-15 14:24:25
-+++ sdk_work/libs/display/EpdiyLcd/src/e0470/e0470_epaper_waveform.c	2026-10-15 14:26:14
+--- sdk_pristine/libs/display/EpdiyLcd/src/e0470/e0470_epaper_waveform.c	2026-10-15 10:58:55
++++ sdk_work/libs/display/EpdiyLcd/src/e0470/e0470_epaper_waveform.c	2026-10-15 15:31:47
 @@ -80,6 +80,33 @@
      .temp_intervals = e0470_intervals,
  };
@@ -212,8 +285,8 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/e0470/e0470_epap
 +    e0470_textturn_soft_settle();
  }
 diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/e0470/include/e0470_epaper_waveform.h sdk_work/libs/display/EpdiyLcd/src/e0470/include/e0470_epaper_waveform.h
---- sdk_pristine/libs/display/EpdiyLcd/src/e0470/include/e0470_epaper_waveform.h	2026-10-15 14:24:25
-+++ sdk_work/libs/display/EpdiyLcd/src/e0470/include/e0470_epaper_waveform.h	2026-10-15 14:26:14
+--- sdk_pristine/libs/display/EpdiyLcd/src/e0470/include/e0470_epaper_waveform.h	2026-10-15 10:58:55
++++ sdk_work/libs/display/EpdiyLcd/src/e0470/include/e0470_epaper_waveform.h	2026-10-15 15:31:47
 @@ -78,6 +78,8 @@
  ///      「旧文字擦白」18 相晚 5 相开始，中间整页是白的；左对齐后两者同起拍，是交叉
  ///      淡化，没有白场，相数仍是 37（比未裁剪的 48 相快约 120ms）。
@@ -262,7 +335,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/e0470/include/e0
  #ifdef __cplusplus
 diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/e0470_page_turn/e0470_page_turn.c sdk_work/libs/display/EpdiyLcd/src/e0470_page_turn/e0470_page_turn.c
 --- sdk_pristine/libs/display/EpdiyLcd/src/e0470_page_turn/e0470_page_turn.c	1970-01-01 08:00:00
-+++ sdk_work/libs/display/EpdiyLcd/src/e0470_page_turn/e0470_page_turn.c	2026-10-15 14:26:14
++++ sdk_work/libs/display/EpdiyLcd/src/e0470_page_turn/e0470_page_turn.c	2026-10-15 15:31:47
 @@ -0,0 +1,492 @@
 +/*
 + * SPDX-FileCopyrightText: 2026 mindreset
@@ -758,7 +831,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/e0470_page_turn/
 +}
 diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/e0470_page_turn/e0470_page_turn.h sdk_work/libs/display/EpdiyLcd/src/e0470_page_turn/e0470_page_turn.h
 --- sdk_pristine/libs/display/EpdiyLcd/src/e0470_page_turn/e0470_page_turn.h	1970-01-01 08:00:00
-+++ sdk_work/libs/display/EpdiyLcd/src/e0470_page_turn/e0470_page_turn.h	2026-10-15 14:26:14
++++ sdk_work/libs/display/EpdiyLcd/src/e0470_page_turn/e0470_page_turn.h	2026-10-15 15:31:47
 @@ -0,0 +1,68 @@
 +/*
 + * SPDX-FileCopyrightText: 2026 mindreset
@@ -829,8 +902,8 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/e0470_page_turn/
 +}
 +#endif
 diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/epdiy.h sdk_work/libs/display/EpdiyLcd/src/epdiy/src/epdiy.h
---- sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/epdiy.h	2026-10-15 14:24:25
-+++ sdk_work/libs/display/EpdiyLcd/src/epdiy/src/epdiy.h	2026-10-15 14:26:14
+--- sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/epdiy.h	2026-10-15 10:58:55
++++ sdk_work/libs/display/EpdiyLcd/src/epdiy/src/epdiy.h	2026-10-15 15:31:47
 @@ -529,6 +529,14 @@
      const EpdWaveform* waveform
  );
@@ -847,8 +920,8 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/epdiy.
  void epd_build_1ppB_lut_1k(uint8_t* lut, const EpdWaveformPhases* phases, int frame);
  
 diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/output_common/render_context.h sdk_work/libs/display/EpdiyLcd/src/epdiy/src/output_common/render_context.h
---- sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/output_common/render_context.h	2026-10-15 14:24:25
-+++ sdk_work/libs/display/EpdiyLcd/src/epdiy/src/output_common/render_context.h	2026-10-15 14:26:14
+--- sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/output_common/render_context.h	2026-10-15 10:58:55
++++ sdk_work/libs/display/EpdiyLcd/src/epdiy/src/output_common/render_context.h	2026-10-15 15:31:47
 @@ -64,6 +64,14 @@
      /// LUT building function. Must not be NULL
      lut_build_func_t lut_build_func;
@@ -865,8 +938,8 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/output
      /// one for each thread.
      LineQueue_t line_queues[NUM_RENDER_THREADS];
 diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/output_lcd/render_lcd.c sdk_work/libs/display/EpdiyLcd/src/epdiy/src/output_lcd/render_lcd.c
---- sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/output_lcd/render_lcd.c	2026-10-15 14:24:25
-+++ sdk_work/libs/display/EpdiyLcd/src/epdiy/src/output_lcd/render_lcd.c	2026-10-15 14:26:14
+--- sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/output_lcd/render_lcd.c	2026-10-15 10:58:55
++++ sdk_work/libs/display/EpdiyLcd/src/epdiy/src/output_lcd/render_lcd.c	2026-10-15 15:31:47
 @@ -253,7 +253,29 @@
              buf = lq_current(lq);
          }
@@ -899,8 +972,8 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/output
          // apply the line mask
          epd_apply_line_mask_VE(buf, ctx->line_mask, ctx->display_width / 4);
 diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/render.c sdk_work/libs/display/EpdiyLcd/src/epdiy/src/render.c
---- sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/render.c	2026-10-15 14:24:25
-+++ sdk_work/libs/display/EpdiyLcd/src/epdiy/src/render.c	2026-10-15 14:26:14
+--- sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/render.c	2026-10-15 10:58:55
++++ sdk_work/libs/display/EpdiyLcd/src/epdiy/src/render.c	2026-10-15 15:31:47
 @@ -38,6 +38,44 @@
  static bool board_init_attempted;
  static bool renderer_ready;
@@ -974,8 +1047,8 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/render
      if (render_context.error & EPD_DRAW_EMPTY_LINE_QUEUE) {
          ESP_LOGE("epdiy", "line buffer underrun occurred!");
 diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/include/FreeInkDisplay.h sdk_work/libs/display/FreeInkDisplay/include/FreeInkDisplay.h
---- sdk_pristine/libs/display/FreeInkDisplay/include/FreeInkDisplay.h	2026-10-15 14:24:25
-+++ sdk_work/libs/display/FreeInkDisplay/include/FreeInkDisplay.h	2026-10-15 14:26:14
+--- sdk_pristine/libs/display/FreeInkDisplay/include/FreeInkDisplay.h	2026-10-15 10:58:55
++++ sdk_work/libs/display/FreeInkDisplay/include/FreeInkDisplay.h	2026-10-15 15:31:47
 @@ -104,6 +104,11 @@
    bool commitGrayscale16();
    void cancelGrayscale16();
@@ -989,8 +1062,8 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/include/FreeIn
    void clearScreen(uint8_t color = 0xFF) const;
    void drawImage(const uint8_t* imageData, uint16_t x, uint16_t y, uint16_t w, uint16_t h,
 diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/FreeInkDisplay.cpp sdk_work/libs/display/FreeInkDisplay/src/FreeInkDisplay.cpp
---- sdk_pristine/libs/display/FreeInkDisplay/src/FreeInkDisplay.cpp	2026-10-15 14:24:25
-+++ sdk_work/libs/display/FreeInkDisplay/src/FreeInkDisplay.cpp	2026-10-15 14:26:14
+--- sdk_pristine/libs/display/FreeInkDisplay/src/FreeInkDisplay.cpp	2026-10-15 10:58:55
++++ sdk_work/libs/display/FreeInkDisplay/src/FreeInkDisplay.cpp	2026-10-15 15:31:47
 @@ -1005,6 +1005,10 @@
    return _driver->commitGrayscale16(frameBuffer);
  }
@@ -1003,8 +1076,8 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/FreeInkDis
    if (_nativeGrayActive && _driver) _driver->cancelGrayscale16();
    _nativeGrayActive = false;
 diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.cpp sdk_work/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.cpp
---- sdk_pristine/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.cpp	2026-10-15 14:24:25
-+++ sdk_work/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.cpp	2026-10-15 14:26:14
+--- sdk_pristine/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.cpp	2026-10-15 10:58:55
++++ sdk_work/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.cpp	2026-10-15 15:31:47
 @@ -182,6 +182,11 @@
    epdiyLcdStashBase(fb);
  }
@@ -1018,8 +1091,8 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/driver/Epd
    static EpdiyLcdDriver driver(FREEINK_EPDIY_LCD_CONFIG());
    return driver;
 diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.h sdk_work/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.h
---- sdk_pristine/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.h	2026-10-15 14:24:25
-+++ sdk_work/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.h	2026-10-15 14:26:14
+--- sdk_pristine/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.h	2026-10-15 10:58:55
++++ sdk_work/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.h	2026-10-15 15:31:47
 @@ -97,6 +97,7 @@
    // / Combined base: see above.
    void displayGrayscaleBaseWithContext(EpdBus& bus, const uint8_t* fb, RefreshMode fallback, bool turnOff,
@@ -1029,8 +1102,8 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/driver/Epd
   private:
    const EpdiyLcdConfig& _cfg;
 diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/driver/PanelDriver.h sdk_work/libs/display/FreeInkDisplay/src/driver/PanelDriver.h
---- sdk_pristine/libs/display/FreeInkDisplay/src/driver/PanelDriver.h	2026-10-15 14:24:25
-+++ sdk_work/libs/display/FreeInkDisplay/src/driver/PanelDriver.h	2026-10-15 14:26:14
+--- sdk_pristine/libs/display/FreeInkDisplay/src/driver/PanelDriver.h	2026-10-15 10:58:55
++++ sdk_work/libs/display/FreeInkDisplay/src/driver/PanelDriver.h	2026-10-15 15:31:47
 @@ -232,6 +232,11 @@
    // non-flashing. Drivers may use this to widen their drive set (re-blacken
    // the unchanged background each update) or bias their deghost direction.
