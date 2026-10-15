@@ -209,9 +209,11 @@ void IntervalSelectionActivity::buildIntervalScreen(UiScreen& screen) {
 }
 
 void IntervalSelectionActivity::render(RenderLock&&) {
-  // No clearScreen: the dialog is a popup — it dims the frame it opened over
-  // and draws the card on top. Everything renders through the app so the
-  // interactive elements register touch hit rects.
+  // No clearScreen: the dialog is a popup over the caller's retained frame.
+  // The theme decides whether that frame gets a scrim first (CPY draws a light
+  // dither; INX keeps the plain frame). Everything renders through the app so
+  // the interactive elements register touch hit rects.
+  GUI.drawModalScrim(renderer);
   renderUi();
 
   const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_SELECT), "-", "+");

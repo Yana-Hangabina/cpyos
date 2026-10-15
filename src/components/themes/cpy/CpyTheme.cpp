@@ -427,11 +427,8 @@ void CpyTheme::drawOptionPopup(const GfxRenderer& renderer, const char* title, c
 
   const int optionCount = static_cast<int>(options.size());
   const int selected = std::clamp(selectedIndex, 0, optionCount - 1);
-  // Modal scrim: the dialog floats over the caller's last frame, and a light
-  // dither reads as a soft grey while keeping the frame-a-full-refresh open and
-  // close cost (a black mask flickers and ghosts far worse on e-ink).
+  drawModalScrim(renderer);
   const Rect screen = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
-  renderer.fillRectDither(screen.x, screen.y, screen.width, screen.height, Color::LightGray);
   const auto layout =
       InxOptionGeometry::layout(screen, optionCount, selected);
   const int visibleRows = layout.rows;
@@ -544,6 +541,13 @@ int CpyTheme::drawProgressBar(const GfxRenderer& renderer, const Rect rect, cons
     renderer.drawCenteredText(UI_10_FONT_ID, rect.y + rect.height + 15, percentText);
   }
   return rect.y + measureProgressBarHeight(renderer, rect.height, showPercentage);
+}
+
+void CpyTheme::drawModalScrim(const GfxRenderer& renderer) const {
+  // A light dither reads as a soft grey; modal open/close already pays a full
+  // refresh, where a black mask flickers and ghosts far worse on e-ink.
+  const Rect screen = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
+  renderer.fillRectDither(screen.x, screen.y, screen.width, screen.height, Color::LightGray);
 }
 
 void CpyTheme::drawEmptyState(const GfxRenderer& renderer, const Rect rect, const char* message) const {
