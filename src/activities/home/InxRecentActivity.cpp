@@ -15,6 +15,7 @@
 #include "components/SubpageLayout.h"
 #include "components/UITheme.h"
 #include "components/icons/cover.h"
+#include "components/icons/inx_apps.h"
 #include "components/themes/inx/InxTheme.h"
 #include "fontIds.h"
 #include "util/BookCoverLoader.h"
@@ -98,8 +99,11 @@ void InxRecentActivity::selectMainTabContentEdge(const MainTabContentEdge edge) 
 }
 
 InxRecentLayout InxRecentActivity::layout() const {
+  // The CPY home is a fixed dashboard; the InxRecentLayout setting only drives
+  // the INX theme's five pickable variants.
+  if (UITheme::getInstance().usesCpyLayout()) return InxRecentLayout::Dashboard;
   const auto value = static_cast<InxRecentLayout>(SETTINGS.inxRecentLayout);
-  return value < InxRecentLayout::Count ? value : InxRecentLayout::Flow;
+  return value < InxRecentLayout::Count && value != InxRecentLayout::Dashboard ? value : InxRecentLayout::Flow;
 }
 
 Rect InxRecentActivity::contentRect() const {
@@ -351,6 +355,10 @@ int InxRecentActivity::indexFromPoint(const int x, const int y) const {
 }
 
 void InxRecentActivity::loop() {
+  if (layout() == InxRecentLayout::Dashboard) {
+    loopDashboard();
+    return;
+  }
   if (!books || books->empty()) return;
 
   if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
@@ -535,6 +543,192 @@ void InxRecentActivity::drawCover(const Rect& content) {
                    progressOf(statsAt(selected)));
 }
 
+namespace {
+// Rounded card with a dither or solid border, the CPY dashboard surface.
+void dashCard(const GfxRenderer& renderer, const Rect& rect, const bool focused) {
+  constexpr int radius = 20;
+  renderer.fillRoundedRect(rect.x, rect.y, rect.width, rect.height, radius,
+                           focused ? Color::Black : Color::DarkGray);
+  renderer.fillRoundedRect(rect.x + 2, rect.y + 2, rect.width - 4, rect.height - 4, radius - 2, Color::White);
+}
+}  // namespace
+
+InxRecentActivity::DashLayout InxRecentActivity::dashboardLayout(const Rect& content) const {
+  const int pad = UITheme::getInstance().getMetrics().contentSidePadding;
+  const int x = content.x + pad;
+  const int w = std::max(1, content.width - pad * 2);
+  DashLayout out;
+  out.firstCard = Rect{x, content.y + 8, w, 228};
+  out.statsCard = Rect{x, out.firstCard.y + out.firstCard.height + 20, w, 300};
+  constexpr int gap = 16;
+  const int tw = std::max(1, (w - gap * 3) / 4);
+  for (int i = 0; i < 4; ++i) {
+    out.tiles[i] = Rect{x + i * (tw + gap), out.statsCard.y + out.statsCard.height + 20, tw, 110};
+  }
+  return out;
+}
+
+int InxRecentActivity::dashboardIndexFromPoint(const int x, const int y) const {
+  const DashLayout rects = dashboardLayout(contentRect());
+  const auto hit = [x, y](const Rect& r) {
+    return x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
+  };
+  if (hit(rects.firstCard)) return 0;
+  if (hit(rects.statsCard)) return 1;
+  for (int i = 0; i < 4; ++i) {
+    if (hit(rects.tiles[i])) return 2 + i;
+  }
+  return -1;
+}
+
+void InxRecentActivity::loopDashboard() {
+  if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+    dashboardActivate(selected);
+    return;
+  }
+  int x = 0;
+  int y = 0;
+  if (mappedInput.wasScreenTouchDown(x, y)) {
+    const int touched = dashboardIndexFromPoint(x, y);
+    if (touched >= 0 && touched != selected) {
+      selected = touched;
+      requestUpdate();
+    }
+    return;
+  }
+  if (mappedInput.wasScreenTapped(x, y)) {
+    const int touched = dashboardIndexFromPoint(x, y);
+    if (touched >= 0) {
+      selected = touched;
+      dashboardActivate(touched);
+    }
+    return;
+  }
+  const auto swipe = mappedInput.wasSwipe();
+  if (mappedInput.wasReleased(MappedInputManager::Button::NavNext) || swipe == MappedInputManager::SwipeDir::Up) {
+    selected = (selected + 1) % kDashSlots;
+    requestUpdate();
+    return;
+  }
+  if (mappedInput.wasReleased(MappedInputManager::Button::NavPrevious) ||
+      swipe == MappedInputManager::SwipeDir::Down) {
+    selected = (selected + kDashSlots - 1) % kDashSlots;
+    requestUpdate();
+    return;
+  }
+}
+
+void InxRecentActivity::dashboardActivate(const int index) {
+  switch (index) {
+    case 0:
+      openSelected();  // opens the first recent book; no-op when the list is empty
+      return;
+    case 1:
+    case 4:
+      activityManager.goToReadingStats();
+      return;
+    case 2:
+      activityManager.goToFileTransfer();
+      return;
+    case 3:
+      activityManager.goToJoinNetwork();
+      return;
+    case 5:
+      activityManager.goToFileBrowser();
+      return;
+    default:
+      return;
+  }
+}
+
+void InxRecentActivity::drawDashboard(const Rect& content) {
+  const DashLayout rects = dashboardLayout(content);
+  const bool hasBook = books != nullptr && !books->empty();
+
+  // Slot 0: continue reading, or the empty-state card.
+  dashCard(renderer, rects.firstCard, selected == 0);
+  if (!hasBook) {
+    GUI.drawEmptyState(renderer,
+                       Rect{rects.firstCard.x + 2, rects.firstCard.y + 2, rects.firstCard.width - 4,
+                            rects.firstCard.height - 4},
+                       tr(STR_NO_RECENT_BOOKS));
+  } else {
+    const Rect cover{rects.firstCard.x + 22, rects.firstCard.y + 22, 140, 184};
+    drawBookCover(0, cover);
+    const int textX = cover.x + cover.width + 24;
+    const int textW = std::max(1, rects.firstCard.x + rects.firstCard.width - 24 - textX);
+    const RecentBook& book = (*books)[0];
+    const std::string title = renderer.truncatedText(
+        UI_12_FONT_ID, book.title.empty() ? book.path.c_str() : book.title.c_str(), textW, EpdFontFamily::BOLD);
+    renderer.drawText(UI_12_FONT_ID, textX, rects.firstCard.y + 30, title.c_str(), true, EpdFontFamily::BOLD);
+    const std::string author = renderer.truncatedText(UI_10_FONT_ID, book.author.c_str(), textW);
+    renderer.drawText(UI_10_FONT_ID, textX, rects.firstCard.y + 66, author.c_str());
+
+    const ReadingBookStats* stats = statsAt(0);
+    const int pct = stats != nullptr ? static_cast<int>(stats->lastProgressPercent) : 0;
+    GUI.drawProgressBar(renderer, Rect{textX, rects.firstCard.y + 108, std::min(textW, 260), 24},
+                        static_cast<size_t>(pct), 100, false);
+    char pctText[16];
+    std::snprintf(pctText, sizeof(pctText), "%d%%", pct);
+    renderer.drawText(UI_10_FONT_ID, textX, rects.firstCard.y + 148, pctText);
+    const std::string resume = std::string(tr(STR_RESUME)) + " >";
+    renderer.drawText(UI_10_FONT_ID, textX, rects.firstCard.y + 182, resume.c_str(), true, EpdFontFamily::BOLD);
+  }
+
+  // Slot 1: last-7-days chart.
+  dashCard(renderer, rects.statsCard, selected == 1);
+  auto days = ReadingStatsAnalytics::buildTimelineEntries(7);
+  std::sort(days.begin(), days.end(),
+            [](const ReadingStatsAnalytics::TimelineDayEntry& a, const ReadingStatsAnalytics::TimelineDayEntry& b) {
+              return a.dayOrdinal < b.dayOrdinal;
+            });
+  uint64_t totalMs = 0;
+  uint64_t maxMs = 1;
+  for (const auto& day : days) {
+    totalMs += day.totalReadingMs;
+    maxMs = std::max(maxMs, day.totalReadingMs);
+  }
+  renderer.drawText(UI_10_FONT_ID, rects.statsCard.x + 24, rects.statsCard.y + 22, tr(STR_DASH_LAST7), true,
+                    EpdFontFamily::BOLD);
+  const std::string totalText = std::string(tr(STR_DASH_TOTAL)) + " " + ReadingStatsAnalytics::formatDurationHm(totalMs);
+  const int totalW = renderer.getTextWidth(UI_10_FONT_ID, totalText.c_str());
+  renderer.drawText(UI_10_FONT_ID, rects.statsCard.x + rects.statsCard.width - 24 - totalW, rects.statsCard.y + 22,
+                    totalText.c_str());
+  const int barAreaX = rects.statsCard.x + 24;
+  const int barAreaW = rects.statsCard.width - 48;
+  const int baseline = rects.statsCard.y + 250;
+  constexpr int maxBarH = 130;
+  if (!days.empty()) {
+    const int barW =
+        std::max(8, (barAreaW - static_cast<int>(days.size() - 1) * 12) / static_cast<int>(days.size()));
+    int bx = barAreaX;
+    for (const auto& day : days) {
+      const int barH =
+          day.totalReadingMs == 0
+              ? 10
+              : 10 + static_cast<int>(day.totalReadingMs * static_cast<uint64_t>(maxBarH - 10) / maxMs);
+      renderer.fillRoundedRect(bx, baseline - barH, barW, barH, 8, Color::Black);
+      const std::string label = ReadingStatsAnalytics::formatDayOrdinalLabel(day.dayOrdinal);
+      const std::string shown = renderer.truncatedText(SMALL_FONT_ID, label.c_str(), barW + 8);
+      UITheme::drawCenteredText(renderer, Rect{bx - 4, baseline + 6, barW + 8, 24}, SMALL_FONT_ID, baseline + 8,
+                                shown.c_str());
+      bx += barW + 12;
+    }
+  }
+
+  // Slots 2..5: quick tiles.
+  static constexpr UIIcon kTileIcons[4] = {UIIcon::Transfer, UIIcon::Wifi, UIIcon::ReadingStats, UIIcon::File};
+  static constexpr StrId kTileLabels[4] = {StrId::STR_FILE_TRANSFER, StrId::STR_JOIN_NETWORK,
+                                           StrId::STR_READING_STATS, StrId::STR_BROWSE_FILES};
+  for (int i = 0; i < 4; ++i) {
+    const Rect& tile = rects.tiles[i];
+    dashCard(renderer, tile, selected == 2 + i);
+    InxAppIcons::draw(renderer, kTileIcons[i], tile.x + (tile.width - InxAppIcons::size) / 2, tile.y + 22, 1, false);
+    UITheme::drawCenteredText(renderer, Rect{tile.x, tile.y + 66, tile.width, tile.height - 70}, UI_10_FONT_ID,
+                              tile.y + 72, I18N.get(kTileLabels[i]));
+  }
+}
+
 void InxRecentActivity::render(RenderLock&&) {
   renderer.clearScreen();
   const auto& metrics = UITheme::getInstance().getMetrics();
@@ -545,7 +739,9 @@ void InxRecentActivity::render(RenderLock&&) {
 
   if (content.width > 0 && content.height > 0) {
     const GfxRenderer::ClipScope clip(renderer, content.x, content.y, content.width, content.height);
-    if (!books || books->empty()) {
+    if (layout() == InxRecentLayout::Dashboard) {
+      drawDashboard(content);
+    } else if (!books || books->empty()) {
       GUI.drawEmptyState(renderer, content, tr(STR_NO_RECENT_BOOKS));
     } else {
       switch (layout()) {
@@ -564,6 +760,7 @@ void InxRecentActivity::render(RenderLock&&) {
         case InxRecentLayout::Cover:
           drawCover(content);
           break;
+        case InxRecentLayout::Dashboard:
         case InxRecentLayout::Count:
           break;
       }

@@ -26,6 +26,9 @@ class UITheme {
     return currentType == CrossPointSettings::UI_THEME::INX || currentType == CrossPointSettings::UI_THEME::CPY;
   }
   bool hasMainTabs() const { return usesModernLayout(); }
+  // CPY-specific page shapes that are not user-selectable layouts (the home
+  // dashboard replaces the InxRecent layout setting).
+  bool usesCpyLayout() const { return currentType == CrossPointSettings::UI_THEME::CPY; }
   bool showSelectionCursor() const;
   Rect getScreenSafeArea(const GfxRenderer& renderer, bool hasFrontButtonHints = false,
                          bool hasSideButtonHints = false);

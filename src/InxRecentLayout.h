@@ -5,7 +5,7 @@
 
 #include "components/themes/BaseTheme.h"
 
-enum class InxRecentLayout : uint8_t { Flow, Grid, List, Icons, Cover, Count };
+enum class InxRecentLayout : uint8_t { Flow, Grid, List, Icons, Cover, Dashboard, Count };
 
 namespace InxRecentGeometry {
 inline constexpr int footerReservedHeight = UiHighDpiProfile::enabled ? UiHighDpiProfile::statusHeight : 40;

@@ -70,6 +70,20 @@ class InxRecentActivity final : public Activity {
   void drawIcons(const Rect& content);
   void drawCover(const Rect& content);
 
+  // CPY home dashboard: continue-reading card, last-7-days chart, quick tiles.
+  // Six ring slots: 0 = the first card, 1 = the chart, 2..5 = the tiles.
+  struct DashLayout {
+    Rect firstCard;
+    Rect statsCard;
+    Rect tiles[4];
+  };
+  static constexpr int kDashSlots = 6;
+  DashLayout dashboardLayout(const Rect& content) const;
+  int dashboardIndexFromPoint(int x, int y) const;
+  void loopDashboard();
+  void dashboardActivate(int index);
+  void drawDashboard(const Rect& content);
+
  public:
   explicit InxRecentActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
       : Activity("InxRecent", renderer, mappedInput) {}
