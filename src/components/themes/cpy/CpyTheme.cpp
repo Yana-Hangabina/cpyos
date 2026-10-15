@@ -69,12 +69,6 @@ const uint8_t* iconForTab(const MainTab tab) {
 #else
       return InxSettingsTabIcon;
 #endif
-    case MainTab::Statistics:
-#ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
-      return icon_tab_statistics_56.bits;
-#else
-      return InxStatisticsTabIcon;
-#endif
     case MainTab::Apps:
 #ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
       return icon_tab_apps_56.bits;
@@ -89,7 +83,7 @@ const uint8_t* iconForTab(const MainTab tab) {
 
 const char* tabLabel(const size_t index) {
   static constexpr StrId kLabels[] = {StrId::STR_LIBRARY_TAB_RECENT, StrId::STR_LIBRARY, StrId::STR_APPS_TITLE,
-                                      StrId::STR_SETTINGS_TITLE, StrId::STR_READING_STATS};
+                                      StrId::STR_SETTINGS_TITLE};
   return index < std::size(kLabels) ? I18N.get(kLabels[index]) : "";
 }
 

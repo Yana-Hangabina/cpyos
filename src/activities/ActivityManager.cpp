@@ -511,9 +511,6 @@ void ActivityManager::goToMainTab(const MainTab tab) {
     case MainTab::Settings:
       goToSettings();
       return;
-    case MainTab::Statistics:
-      goToReadingStats();
-      return;
     case MainTab::Apps:
       goToApps();
       return;
@@ -606,7 +603,7 @@ void ActivityManager::goToApps() { replaceActivityWith<AppsMenuActivity>(); }
 
 void ActivityManager::goToReadingStatsMenu() { replaceActivityWith<ReadingStatsMenuActivity>(); }
 
-void ActivityManager::goToReadingStats() { replaceActivityWith<ReadingStatsActivity>(true); }
+void ActivityManager::goToReadingStats() { replaceActivityWith<ReadingStatsActivity>(); }
 
 void ActivityManager::goToSudoku() { replaceActivityWith<SudokuMenuActivity>(); }
 

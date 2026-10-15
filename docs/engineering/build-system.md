@@ -85,6 +85,16 @@ Fixes (both are in the repository, applied automatically — nothing to do by ha
   whose libs package ships them. Guarded by directory existence (chips without
   TinyUSB are untouched) and idempotent if the platform ever supplies them
   itself.
+- The same script restores `sdkconfig.orig` immediately after the
+  `Path.replace` hop and self-heals a chip whose `sdkconfig.orig` went missing
+  (with `sdkconfig` present, orig is a copy of it either way), so the marker
+  survives runs that die in between and two environments with different
+  requests alternating.
+- The script no longer deletes the generated `sdkconfig.<env>` on a request
+  change: that deletion raced the parallel ninja targets (ldgen could read the
+  just-removed file before the reconfigure regenerated it, failing with
+  `Could not open .../sdkconfig.<env>`). The upstream password-marker check in
+  `sdkconfig.defaults` already forces a reconfigure when the request changed.
 - If `sdkconfig.orig` is missing for a chip (check
   `~/.platformio/packages/framework-arduinoespressif32-libs/<chip>/`), restore
   it from the pristine template that ships with the package (the `sdkconfig`
