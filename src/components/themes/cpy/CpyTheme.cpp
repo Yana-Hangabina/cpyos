@@ -684,10 +684,24 @@ void CpyTheme::drawMainTabTitle(const GfxRenderer& renderer, const Rect rect, co
     cpy_duck::draw(renderer, cpy_duck_stand_36, textX, duckY);
     textX += duckSize + 16;
   }
+  // Language-neutral date at the far right of the band (the design's masthead
+  // slot); skipped until the clock is plausible, like the standby faces.
+  const time_t now = time(nullptr);
+  int titleRight = rect.x + rect.width - kRowPadding;
+  if (now > 1700000000) {
+    struct tm local {};
+    localtime_r(&now, &local);
+    char date[16];
+    std::snprintf(date, sizeof(date), "%d/%d", local.tm_mon + 1, local.tm_mday);
+    const int dateWidth = renderer.getTextWidth(SMALL_FONT_ID, date);
+    renderer.drawText(SMALL_FONT_ID, titleRight - dateWidth,
+                      centerY - renderer.getLineHeight(SMALL_FONT_ID) / 2, date);
+    titleRight -= dateWidth + 16;
+  }
   if (title == nullptr || *title == '\0') return;
 
-  const std::string shown = renderer.truncatedText(UI_12_FONT_ID, title, rect.x + rect.width - kRowPadding - textX,
-                                                   EpdFontFamily::BOLD);
+  const std::string shown =
+      renderer.truncatedText(UI_12_FONT_ID, title, std::max(1, titleRight - textX), EpdFontFamily::BOLD);
   renderer.drawText(UI_12_FONT_ID, textX, centerY - titleHeight / 2, shown.c_str(), true, EpdFontFamily::BOLD);
 }
 
