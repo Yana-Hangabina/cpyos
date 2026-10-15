@@ -157,6 +157,7 @@ class CpyTheme final : public LyraTheme {
   // a white strip so it stays readable over the pattern.
   void drawEmptyState(const GfxRenderer& renderer, Rect rect, const char* message) const override;
   void drawModalScrim(const GfxRenderer& renderer) const override;
+  void drawCardFrame(const GfxRenderer& renderer, Rect rect, bool focused) const override;
   // Boot / sleep splash: the big swimming duck on a dithered water band with
   // the CPY wordmark and version.
   void drawSplash(const GfxRenderer& renderer, const char* status, const char* version = nullptr) const override;

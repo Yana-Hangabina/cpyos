@@ -543,6 +543,13 @@ int CpyTheme::drawProgressBar(const GfxRenderer& renderer, const Rect rect, cons
   return rect.y + measureProgressBarHeight(renderer, rect.height, showPercentage);
 }
 
+void CpyTheme::drawCardFrame(const GfxRenderer& renderer, const Rect rect, const bool focused) const {
+  constexpr int radius = 20;
+  renderer.fillRoundedRect(rect.x, rect.y, rect.width, rect.height, radius,
+                           focused ? Color::Black : Color::DarkGray);
+  renderer.fillRoundedRect(rect.x + 2, rect.y + 2, rect.width - 4, rect.height - 4, radius - 2, Color::White);
+}
+
 void CpyTheme::drawModalScrim(const GfxRenderer& renderer) const {
   // A light dither reads as a soft grey; modal open/close already pays a full
   // refresh, where a black mask flickers and ghosts far worse on e-ink.

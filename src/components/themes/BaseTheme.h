@@ -363,6 +363,14 @@ class BaseTheme {
   // Scrim behind transient modals (option popups, slider dialogs) that float
   // over the caller's retained frame. Default: none (retain the plain frame).
   virtual void drawModalScrim(const GfxRenderer& renderer) const { (void)renderer; }
+  // Shared card surface for grids and dashboard tiles: a rounded outline ring
+  // (dither = idle, solid black = focused). Default: draw nothing (INX keeps
+  // the bare icon grid).
+  virtual void drawCardFrame(const GfxRenderer& renderer, Rect rect, bool focused) const {
+    (void)renderer;
+    (void)rect;
+    (void)focused;
+  }
   virtual void drawSplash(const GfxRenderer& renderer, const char* status, const char* version = nullptr) const;
   // Default sleep screen body (DARK/LIGHT modes); defaults to the splash.
   // SleepActivity inverts the whole frame for DARK afterwards, so themes paint

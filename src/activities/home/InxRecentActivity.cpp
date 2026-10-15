@@ -543,16 +543,6 @@ void InxRecentActivity::drawCover(const Rect& content) {
                    progressOf(statsAt(selected)));
 }
 
-namespace {
-// Rounded card with a dither or solid border, the CPY dashboard surface.
-void dashCard(const GfxRenderer& renderer, const Rect& rect, const bool focused) {
-  constexpr int radius = 20;
-  renderer.fillRoundedRect(rect.x, rect.y, rect.width, rect.height, radius,
-                           focused ? Color::Black : Color::DarkGray);
-  renderer.fillRoundedRect(rect.x + 2, rect.y + 2, rect.width - 4, rect.height - 4, radius - 2, Color::White);
-}
-}  // namespace
-
 InxRecentActivity::DashLayout InxRecentActivity::dashboardLayout(const Rect& content) const {
   const int pad = UITheme::getInstance().getMetrics().contentSidePadding;
   const int x = content.x + pad;
@@ -646,7 +636,7 @@ void InxRecentActivity::drawDashboard(const Rect& content) {
   const bool hasBook = books != nullptr && !books->empty();
 
   // Slot 0: continue reading, or the empty-state card.
-  dashCard(renderer, rects.firstCard, selected == 0);
+  GUI.drawCardFrame(renderer, rects.firstCard, selected == 0);
   if (!hasBook) {
     GUI.drawEmptyState(renderer,
                        Rect{rects.firstCard.x + 2, rects.firstCard.y + 2, rects.firstCard.width - 4,
@@ -676,7 +666,7 @@ void InxRecentActivity::drawDashboard(const Rect& content) {
   }
 
   // Slot 1: last-7-days chart.
-  dashCard(renderer, rects.statsCard, selected == 1);
+  GUI.drawCardFrame(renderer, rects.statsCard, selected == 1);
   auto days = ReadingStatsAnalytics::buildTimelineEntries(7);
   std::sort(days.begin(), days.end(),
             [](const ReadingStatsAnalytics::TimelineDayEntry& a, const ReadingStatsAnalytics::TimelineDayEntry& b) {
@@ -722,7 +712,7 @@ void InxRecentActivity::drawDashboard(const Rect& content) {
                                            StrId::STR_READING_STATS, StrId::STR_BROWSE_FILES};
   for (int i = 0; i < 4; ++i) {
     const Rect& tile = rects.tiles[i];
-    dashCard(renderer, tile, selected == 2 + i);
+    GUI.drawCardFrame(renderer, tile, selected == 2 + i);
     InxAppIcons::draw(renderer, kTileIcons[i], tile.x + (tile.width - InxAppIcons::size) / 2, tile.y + 22, 1, false);
     UITheme::drawCenteredText(renderer, Rect{tile.x, tile.y + 66, tile.width, tile.height - 70}, UI_10_FONT_ID,
                               tile.y + 72, I18N.get(kTileLabels[i]));

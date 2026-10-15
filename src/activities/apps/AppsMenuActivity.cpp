@@ -245,15 +245,22 @@ void AppsMenuActivity::drawIconGrid(const Rect& rect, const int visibleCount, co
     const int iconScale = cell.height >= InxAppIcons::size * 2 + lineHeight + 18 ? 2 : 1;
     const int iconSize = InxAppIcons::size * iconScale;
     const bool isSelected = showSelection && visibleIndex == nav.selected;
-    if (isSelected) renderer.fillRect(cell.x, cell.y, cell.width, cell.height, true);
+    // CPY tiles are cards on a white grid (focus = solid ring, contents stay
+    // black); INX keeps its full-cell inversion.
+    const bool cpyTiles = UITheme::getInstance().usesCpyLayout();
+    if (cpyTiles) {
+      GUI.drawCardFrame(renderer, cell, isSelected);
+    } else if (isSelected) {
+      renderer.fillRect(cell.x, cell.y, cell.width, cell.height, true);
+    }
 
     const int iconX = cell.x + (cell.width - iconSize) / 2;
     const int iconY = cell.y + std::max(5, (cell.height - iconSize - lineHeight - 8) / 2);
-    InxAppIcons::draw(renderer, kAppEntries[appIndex].icon, iconX, iconY, iconScale, isSelected);
+    InxAppIcons::draw(renderer, kAppEntries[appIndex].icon, iconX, iconY, iconScale, isSelected && !cpyTiles);
     const std::string label =
         renderer.truncatedText(UI_10_FONT_ID, I18N.get(kAppEntries[appIndex].titleId), std::max(1, cell.width - 8));
     const int labelX = cell.x + (cell.width - renderer.getTextWidth(UI_10_FONT_ID, label.c_str())) / 2;
-    renderer.drawText(UI_10_FONT_ID, labelX, iconY + iconSize + 8, label.c_str(), !isSelected);
+    renderer.drawText(UI_10_FONT_ID, labelX, iconY + iconSize + 8, label.c_str(), cpyTiles || !isSelected);
   }
 
   GUI.drawSideScrollBar(renderer, rect, visibleCount, start, InxGridGeometry::itemsPerPage);
