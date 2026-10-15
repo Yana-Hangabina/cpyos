@@ -1,0 +1,965 @@
+diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/include/EpdiyLcd.h sdk_work/libs/display/EpdiyLcd/include/EpdiyLcd.h
+--- sdk_pristine/libs/display/EpdiyLcd/include/EpdiyLcd.h	2026-10-15 10:58:55
++++ sdk_work/libs/display/EpdiyLcd/include/EpdiyLcd.h	2026-10-15 11:00:14
+@@ -120,6 +120,17 @@
+ /// documents the same trap; this keeps a base image for the same reason.
+ bool epdiyLcdDrawGray(const uint8_t* lsb, const uint8_t* msb, EpdiyLcdRefresh mode, bool turnOff);
+ 
++/// 水波纹翻页：请求把下一次推帧用错相条带揭页动画呈现（引擎在
++/// src/e0470_page_turn/，移植自 read-pico-reader）。>0 向前、<0 向后、0 关闭。
++/// 请求只消费一次；Full（清屏）帧与基准未知的帧忽略它，动画失败自动落回普通推送。
++/// 只有 Read Pico 的 epdiy LCD 路径有此能力，其余驱动上它是空操作。
++/// / Water-ripple page turn: present the NEXT pushed frame with the staggered
++/// band-reveal animation (engine in src/e0470_page_turn/, ported from
++/// read-pico-reader). >0 forward, <0 backward, 0 off. The request is consumed once;
++/// Full (clean) frames and an unknown baseline ignore it, and a failed animation
++/// falls back to the ordinary push.
++void epdiyLcdSetWaterTurn(int direction);
++
+ /// 进入低功耗：掉轨并释放 LCD_CAM/GDMA/RMT。
+ /// / Enter low power: drop the rails and release LCD_CAM/GDMA/RMT.
+ void epdiyLcdDeepSleep();
+diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk_work/libs/display/EpdiyLcd/src/EpdiyLcd.cpp
+--- sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp	2026-10-15 10:58:55
++++ sdk_work/libs/display/EpdiyLcd/src/EpdiyLcd.cpp	2026-10-15 11:00:14
+@@ -31,6 +31,7 @@
+ // / epdiy headers without extern "C" guards are wrapped here; re-wrapping the
+ // guarded ones is harmless.
+ #include "e0470/include/e0470_epaper_waveform.h"
++#include "e0470_page_turn/e0470_page_turn.h"
+ #include "epdiy/include/epd_lcd.h"
+ #include "epdiy/include/epd_waveform.h"
+ #include "epdiy/src/epd_board.h"
+@@ -57,6 +58,11 @@
+ // 调用方的 1bpp 位约定，由 epdiyLcdBegin 给定一次。
+ // / The caller's 1 bpp bit convention, fixed once by epdiyLcdBegin.
+ bool g_blackIsOne = false;
++// 待消费的水波纹翻页请求（epdiyLcdSetWaterTurn）：>0 向前、<0 向后、0 关闭。
++// pushFrame 消费一次即清零，动画失败落回普通推送。
++// / Pending water-ripple turn request (epdiyLcdSetWaterTurn): >0 forward, <0 back,
++// 0 off. pushFrame consumes it once; a failed animation falls back to the ordinary push.
++int g_waterTurnDirection = 0;
+ 
+ // 1bpp 行 → 4bpp 行的展开表：一个输入字节出 4 个输出字节。
+ // epdiy 是每字节两个像素，偶数列在低半字节、奇数列在高半字节，15 = 白。
+@@ -182,6 +188,10 @@
+   // 波形必须在 epd_hl_init 之前建好：E0470_WAVEFORM 的相位数据由它填。
+   // / The waveform must be built before epd_hl_init(): it fills E0470_WAVEFORM.
+   e0470_waveform_init();
++  // 水波纹节拍与 read-pico-reader 阅读侧一致；扫描慢于节拍时引擎只慢不截相。
++  // / Water-ripple pacing matches the read-pico-reader reader; a slower scan only
++  // stretches the turn, phases are never truncated.
++  e0470_page_turn_set_tick_us(E0470_TURN_FAST_TICK_US);
+ 
+   epd_set_board(&kBoard);
+   if (!epd_init(&kBoard, &E0470_DISPLAY, EPD_OPTIONS_DEFAULT)) {
+@@ -250,6 +260,11 @@
+   if (!g_initialized) return;
+   epd_deinit();
+   epd_hl_deinit(&g_hl);
++  // 归还水波纹引擎按需分配的 40 KiB PSRAM 相位表，并丢弃未消费的动画请求。
++  // / Return the water engine's lazily allocated 40 KiB PSRAM phase table and drop
++  // any unconsumed animation request.
++  e0470_page_turn_release();
++  g_waterTurnDirection = 0;
+   heap_caps_free(g_base);
+   g_base = nullptr;
+   g_fb4 = nullptr;
+@@ -326,6 +341,27 @@
+     memset(g_hl.back_fb, 0xFF, static_cast<size_t>(epd_width()) / 2 * epd_height());
+     mode = EpdiyLcdRefresh::Full;
+   }
++  // 水波纹翻页：只对基准已知的非清屏帧生效（上面 baseline 提升已把未知基准并成 Full）。
++  // 引擎自己做一次差分 + 44 拍错相扫描，成功时已把 front 拷回 back，差分基准保持有效；
++  // 失败落回普通推送——GL16 是整帧重写波形，动画中途被驱动过的像素会被完整重写，
++  // 未变化像素在动画里本来就没被驱动，所以 back_fb 基准两条路都成立。
++  // / Water-ripple turn: only for a non-clean frame with a known baseline (the promotion
++  // above already folds an unknown baseline into Full). The engine runs its own single
++  // difference pass plus 44 staggered scans and copies front to back on success, keeping
++  // the differential baseline valid. On failure the ordinary push follows: GL16 rewrites
++  // every changed pixel in full, and unchanged pixels were never driven by the animation,
++  // so back_fb remains the correct baseline either way.
++  const int waterDir = g_waterTurnDirection;
++  g_waterTurnDirection = 0;
++  if (waterDir != 0 && mode != EpdiyLcdRefresh::Full) {
++    const auto werr = e0470_page_turn(&g_hl, epd_full_screen(),
++                                      waterDir > 0 ? E0470_TURN_RTL : E0470_TURN_LTR);
++    if (werr == EPD_DRAW_SUCCESS) {
++      if (turnOff) epd_poweroff();
++      return true;
++    }
++    ESP_LOGE("EpdiyLcd", "Water turn failed (%u); ordinary push follows", static_cast<unsigned>(werr));
++  }
+   const int temperature = static_cast<int>(panelTemperature());
+   // 文字转页表只在这次推送期间挂上，推完还原，避免影响后续档位的历史与差分基准。
+   // / The text-turn table is attached only for this push; it is swapped back afterwards
+@@ -381,6 +417,9 @@
+ void epdiyLcdCancelGrayscale16() {
+   if (!g_nativeGrayActive) return;
+   g_nativeGrayActive = false;
++  // 取消的提交不欠一次动画：请求随本次提交一起作废。
++  // / A cancelled commit owes no animation: the request dies with it.
++  g_waterTurnDirection = 0;
+   if (epdiyLcdReady() && g_baselineKnown) {
+     memcpy(g_fb4, g_hl.back_fb, static_cast<size_t>(epd_width()) / 2 * epd_height());
+   }
+@@ -469,5 +508,7 @@
+ }
+ 
+ bool epdiyLcdReady() { return g_started && g_fb4 != nullptr; }
++
++void epdiyLcdSetWaterTurn(int direction) { g_waterTurnDirection = direction; }
+ 
+ }  // namespace freeink
+diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/e0470/e0470_epaper_waveform.c sdk_work/libs/display/EpdiyLcd/src/e0470/e0470_epaper_waveform.c
+--- sdk_pristine/libs/display/EpdiyLcd/src/e0470/e0470_epaper_waveform.c	2026-10-15 10:58:55
++++ sdk_work/libs/display/EpdiyLcd/src/e0470/e0470_epaper_waveform.c	2026-10-15 11:00:14
+@@ -80,6 +80,33 @@
+     .temp_intervals = e0470_intervals,
+ };
+ 
++/* ---- 错相 GL16 执行表 / Staggered GL16 apply waveform ---- */
++// 水波纹翻页每拍用它调 epd_draw_base：frame_count==1，一次物理扫描，像素动作全部来自
++// 逐带挂上的相位 LUT。移植自 read-pico-reader（Apache-2.0）。
++// / The water-ripple turn passes this to epd_draw_base each tick: frame_count==1, one
++// physical scan, all pixel actions supplied by the per-band phase LUTs. Ported from
++// read-pico-reader (Apache-2.0).
++static uint8_t e0470_apply_data[1][16][4];
++static const EpdWaveformPhases e0470_apply_phases = {
++    .phases = 1,
++    .phase_times = NULL,
++    .luts = (const uint8_t*)&e0470_apply_data[0],
++};
++static const EpdWaveformPhases* e0470_apply_ranges[] = { &e0470_apply_phases };
++static const EpdWaveformMode e0470_apply_mode = {
++    .type = 1,  // MODE_DU / MODE_DU
++    .temp_ranges = 1,
++    .range_data = &e0470_apply_ranges[0],
++};
++static const EpdWaveformMode* e0470_apply_modes[] = { &e0470_apply_mode };
++
++const EpdWaveform E0470_APPLY_WAVEFORM = {
++    .num_modes = 1,
++    .num_temp_ranges = 1,
++    .mode_data = e0470_apply_modes,
++    .temp_intervals = e0470_intervals,
++};
++
+ /* ---- 阈值 DU / Threshold DU ---- */
+ // 源表只认目标 0/15。中间灰按 50/50 切开，暗的走整段到黑、亮的走整段到白。
+ // from 不切片，沿用源表对真实起点的时间序列，上一帧残留的浅墨也会被推到黑或白。
+@@ -285,8 +312,55 @@
+     return (*cell >> (6 - 2 * (from % 4))) & 3;
+ }
+ 
++/* ---- 灰边提前回浅 / Gray-edge early settling ---- */
++// 移植自 read-pico-reader 的 display_reader_waveform.c(冻结决策:仅白→中灰、最多提前两相、
++// 只交换不删相)。15→中灰 序列尾部的 1~2 相浅擦交换到前段压黑之间，中灰更早落浅，抗锯齿字形的
++// 灰边看起来更干净；推动总数与帧时序不变。相同驱动计数不保证光学灰度相同，此调序需实屏对比
++// 深浅与残影。
++// / Ported from read-pico-reader display_reader_waveform.c (frozen: white-to-midgray pairs only,
++// at most two settling phases, swap pulses instead of dropping them). A trailing erase on a
++// 15→gray sequence is exchanged with an earlier darken, so the pixel settles lighter sooner
++// and anti-aliased edges read cleaner; pulse counts and frame timing are unchanged. Equal drive
++// counts do not guarantee equal optical grays; validate on the panel against tone and ghosting.
++static void e0470_textturn_soft_settle(void) {
++    // 只改 from=15 列。写前先快照该列，读一律用快照，与源实现「读原表、改副本」等价。
++    // / Only the from=15 column is touched. Snapshot it before mutating so every read uses the
++    // pre-swap value, matching the source's read-original/write-copy structure.
++    uint8_t orig[E0470_GL16_FRAMES];
++    for (int to = 1; to < 15; to++) {
++        int first_white = E0470_GL16_FRAMES, last_black = -1;
++        for (int f = 0; f < E0470_GL16_FRAMES; f++) {
++            const int action = lut_get(e0470_textturn_gl16_data, f, to, 15);
++            if (action == 2 && first_white == E0470_GL16_FRAMES) first_white = f;
++            if (action == 1) last_black = f;
++            orig[f] = (uint8_t)action;
++        }
++        int prefix_black = 0, tail_white = 0;
++        for (int f = 0; f < first_white; f++) prefix_black += orig[f] == 1;
++        for (int f = last_black + 1; f < E0470_GL16_FRAMES; f++) tail_white += orig[f] == 2;
++        const int moves = tail_white >= 4 && prefix_black >= 6 ? 2
++                        : tail_white >= 2 && prefix_black >= 4 ? 1 : 0;
++        if (!moves) continue;
++        int rank = 0, moved = 0, white = last_black + 1;
++        int target_rank = prefix_black - (moves == 2 ? 5 : 3);
++        for (int f = 0; f < first_white && moved < moves; f++) {
++            if (orig[f] != 1) continue;
++            if (rank++ != target_rank) continue;
++            while (white < E0470_GL16_FRAMES && orig[white] != 2) white++;
++            if (white == E0470_GL16_FRAMES) break;
++            // from=15 只占该字节最低两位；其余三对不变。/ from=15 occupies only the lowest two bits.
++            e0470_textturn_gl16_data[f][to][3] = (uint8_t)((e0470_textturn_gl16_data[f][to][3] & ~3u) | 2u);
++            e0470_textturn_gl16_data[white][to][3] = (uint8_t)((e0470_textturn_gl16_data[white][to][3] & ~3u) | 1u);
++            white++;
++            moved++;
++            target_rank += 2;
++        }
++    }
++}
++
+ void e0470_waveform_init(void) {
+     e0470_follow_lut_build(E0470_FOLLOW_FRAMES, e0470_follow_data);
++    e0470_follow_lut_build(1, e0470_apply_data);
+     e0470_complete_du_build();
+ 
+     const e0470_trim_t trim = {
+@@ -345,4 +419,6 @@
+             }
+         }
+     }
++
++    e0470_textturn_soft_settle();
+ }
+diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/e0470/include/e0470_epaper_waveform.h sdk_work/libs/display/EpdiyLcd/src/e0470/include/e0470_epaper_waveform.h
+--- sdk_pristine/libs/display/EpdiyLcd/src/e0470/include/e0470_epaper_waveform.h	2026-10-15 10:58:55
++++ sdk_work/libs/display/EpdiyLcd/src/e0470/include/e0470_epaper_waveform.h	2026-10-15 11:00:14
+@@ -78,6 +78,8 @@
+ ///      「旧文字擦白」18 相晚 5 相开始，中间整页是白的；左对齐后两者同起拍，是交叉
+ ///      淡化，没有白场，相数仍是 37（比未裁剪的 48 相快约 120ms）。
+ /// 静止内容的刷新交给周期性 GC16，与原厂 APP_GC16_EVERY 同一分工。
++/// 最后对白→中灰序列做至多两相的「提前回浅」交换（.c 的 soft settle），只换相不删相；
++/// 实屏不接受时删掉那一次调用即整体回退。
+ /// / Text-turn table: the trimmed GL16 (37 phases) **left-aligned**, with the whole
+ /// `to == from` diagonal held. Two things each account for a visible flash:
+ ///   1. Re-driving a black pixel in place erases it white first; clearing the diagonal
+@@ -88,6 +90,9 @@
+ ///      cross-fade with no white field, still 37 phases (~120 ms faster than untrimmed).
+ /// Static content is refreshed by the periodic GC16 instead, the same division of labour as
+ /// the vendor's APP_GC16_EVERY.
++/// White-to-midgray sequences then get an at-most-two-phase early light settle (the .c
++/// soft settle): pulses are swapped, never dropped; deleting that one call reverts the
++/// whole step if the panel does not accept it.
+ extern const EpdWaveform E0470_TEXTTURN_WAVEFORM;
+ 
+ /// 触摸笔迹跟手用的 8 帧短 DU，走 FAST 扫描（帧周期约 7ms）。
+@@ -99,6 +104,15 @@
+ #define E0470_FOLLOW_FRAMES 8
+ extern const EpdWaveform E0470_FOLLOW_WAVEFORM;
+ 
++/// 单相位执行表，供水波纹翻页（e0470_page_turn）的错相 GL16 扫描使用：epd_draw_base
++/// 每拍只扫一帧，像素动作全部来自逐带/逐行挂上的相位 LUT。移植自 read-pico-reader
++/// components/e0470_epaper_waveform（Apache-2.0）。
++/// / One-phase apply waveform for the staggered GL16 scans of the water-ripple page
++/// turn (e0470_page_turn): each tick scans exactly one frame and every pixel action
++/// comes from the per-band/per-line phase LUTs. Ported from read-pico-reader
++/// components/e0470_epaper_waveform (Apache-2.0).
++extern const EpdWaveform E0470_APPLY_WAVEFORM;
++
+ /// 按上面的公式生成 frames 帧的跟随表写进 dst（容量 frames×16×4 字节）。
+ /// / Build a follow table of `frames` into dst (frames×16×4 bytes).
+ void e0470_follow_lut_build(int frames, uint8_t (*dst)[16][4]);
+@@ -111,8 +125,8 @@
+ /// / 2-bit action for (from→to) at `phase`: 0 hold, 1 darken, 2 erase.
+ int e0470_phase_action(const EpdWaveformPhases* phases, int phase, int to, int from);
+ 
+-/// 生成 E0470_WAVEFORM 与 E0470_FOLLOW_WAVEFORM 的表。必须在第一次刷新之前调用一次。
+-/// / Build E0470_WAVEFORM and E0470_FOLLOW_WAVEFORM. Call once before the first refresh.
++/// 生成 E0470_WAVEFORM、E0470_FOLLOW_WAVEFORM 与 E0470_APPLY_WAVEFORM 的表。必须在第一次刷新之前调用一次。
++/// / Build E0470_WAVEFORM, E0470_FOLLOW_WAVEFORM and E0470_APPLY_WAVEFORM. Call once before the first refresh.
+ void e0470_waveform_init(void);
+ 
+ #ifdef __cplusplus
+diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/e0470_page_turn/e0470_page_turn.c sdk_work/libs/display/EpdiyLcd/src/e0470_page_turn/e0470_page_turn.c
+--- sdk_pristine/libs/display/EpdiyLcd/src/e0470_page_turn/e0470_page_turn.c	1970-01-01 08:00:00
++++ sdk_work/libs/display/EpdiyLcd/src/e0470_page_turn/e0470_page_turn.c	2026-10-15 11:00:14
+@@ -0,0 +1,412 @@
++/*
++ * SPDX-FileCopyrightText: 2026 mindreset
++ * SPDX-License-Identifier: Apache-2.0
++ *
++ * 移植自 read-pico-reader components/e0470_page_turn（Apache-2.0），逻辑未改动；
++ * 依赖的 epd_set_line_phase_luts / epd_set_col_phase_luts / epd_clear_phase_luts
++ * 与 E0470_APPLY_WAVEFORM 已随本次移植一并加入本库。
++ * Ported verbatim from read-pico-reader components/e0470_page_turn (Apache-2.0).
++ *
++ * 基于 MindReset Read Pico 官方 E0470 波形与刷新路径实现。
++ * Built on the MindReset Read Pico E0470 waveform and refresh path.
++ * 错相揭页引擎实现。阅读使用8带/GL16；主页可指定柔和序列和条带数。差分只算一次，每拍只换对应相位的1K LUT。
++ * Staggered page-turn engine: reading uses 8 bands / GL16; main pages may supply a soft sequence and band count. Calculate differences once and select per-band 1 KiB phase LUTs on each tick.
++ * 用户最新指定：阅读和主页均8带37相共44拍，每拍11090us；保留各自灰阶序列、完整相位与原错开启动接口。
++ * Latest user request: reader and main use eight bands/37 phases over 44 ticks at 11090us, with independent gray sequences. Preserve every scan phase and the spaced-launch API.
++ */
++
++#include "e0470_page_turn.h"
++
++#include <stdbool.h>
++#include <string.h>
++
++#include "e0470_epaper_waveform.h"
++#include "esp_attr.h"
++#include "esp_heap_caps.h"
++#include "esp_log.h"
++#include "esp_rom_sys.h"
++#include "esp_timer.h"
++
++static const char* TAG = "e0470_turn";
++
++#define TURN_DEFAULT_BANDS E0470_TURN_FAST_BANDS
++#define TURN_BANDS_MAX 32
++#define TURN_PHASE_CAP 40
++#define TURN_LINE_MAX 2048
++
++static uint8_t (*s_lut)[1024];
++static const uint8_t* s_lut_ptr[TURN_PHASE_CAP];
++static int s_band0[TURN_BANDS_MAX];
++static int s_band1[TURN_BANDS_MAX];
++static int8_t s_band_phase[TURN_BANDS_MAX];
++static int8_t s_line_phase[TURN_LINE_MAX] DRAM_ATTR;
++static const EpdWaveformPhases* s_lut_src;
++static int s_lut_n;
++static int s_tick_us = E0470_TURN_DEFAULT_TICK_US;
++
++void e0470_page_turn_release(void) {
++    heap_caps_free(s_lut);
++    s_lut = NULL;
++    s_lut_src = NULL;
++    s_lut_n = 0;
++}
++
++const char* e0470_turn_dir_name(e0470_turn_dir_t dir) {
++    switch (dir) {
++        case E0470_TURN_LTR: return "ltr";
++        case E0470_TURN_RTL: return "rtl";
++        case E0470_TURN_TTB: return "ttb";
++        case E0470_TURN_BTT: return "btt";
++        default: return "?";
++    }
++}
++
++void e0470_page_turn_set_tick_us(int us) {
++    if (us < 0) us = 0;
++    s_tick_us = us;
++}
++
++int e0470_page_turn_tick_us(void) {
++    return s_tick_us;
++}
++
++static void clip_rect(EpdRect* r, int w, int h) {
++    if (r->x < 0) {
++        r->width += r->x;
++        r->x = 0;
++    }
++    if (r->y < 0) {
++        r->height += r->y;
++        r->y = 0;
++    }
++    if (r->x + r->width > w) r->width = w - r->x;
++    if (r->y + r->height > h) r->height = h - r->y;
++}
++
++static EpdRect rotate_to_fb(EpdRect rect) {
++    const int pw = epd_width();
++    const int ph = epd_height();
++    const int lx0 = rect.x;
++    const int ly0 = rect.y;
++    const int lx1 = rect.x + rect.width - 1;
++    const int ly1 = rect.y + rect.height - 1;
++    int ax, ay, bx, by;
++
++    switch (epd_get_rotation()) {
++        case EPD_ROT_LANDSCAPE:
++            ax = lx0;
++            ay = ly0;
++            bx = lx1;
++            by = ly1;
++            break;
++        case EPD_ROT_PORTRAIT:
++            ax = pw - ly0 - 1;
++            ay = lx0;
++            bx = pw - ly1 - 1;
++            by = lx1;
++            break;
++        case EPD_ROT_INVERTED_LANDSCAPE:
++            ax = pw - lx0 - 1;
++            ay = ph - ly0 - 1;
++            bx = pw - lx1 - 1;
++            by = ph - ly1 - 1;
++            break;
++        default:
++            ax = ly0;
++            ay = ph - lx0 - 1;
++            bx = ly1;
++            by = ph - lx1 - 1;
++            break;
++    }
++
++    const int x0 = ax < bx ? ax : bx;
++    const int x1 = ax < bx ? bx : ax;
++    const int y0 = ay < by ? ay : by;
++    const int y1 = ay < by ? by : ay;
++    return (EpdRect){ .x = x0, .y = y0, .width = x1 - x0 + 1, .height = y1 - y0 + 1 };
++}
++
++static void phys_to_logical(int px, int py, int* lx, int* ly) {
++    const int pw = epd_width();
++    const int ph = epd_height();
++    switch (epd_get_rotation()) {
++        case EPD_ROT_LANDSCAPE:
++            *lx = px;
++            *ly = py;
++            break;
++        case EPD_ROT_PORTRAIT:
++            *lx = py;
++            *ly = pw - px - 1;
++            break;
++        case EPD_ROT_INVERTED_LANDSCAPE:
++            *lx = pw - px - 1;
++            *ly = ph - py - 1;
++            break;
++        default:
++            *lx = ph - py - 1;
++            *ly = px;
++            break;
++    }
++}
++
++static bool dir_is_lr(e0470_turn_dir_t dir) {
++    return dir == E0470_TURN_LTR || dir == E0470_TURN_RTL;
++}
++
++static bool dir_is_reverse(e0470_turn_dir_t dir) {
++    return dir == E0470_TURN_RTL || dir == E0470_TURN_BTT;
++}
++
++// 错相轴若落在物理 y 上，整行共用一个相位；落在物理 x 上则一行内分段。
++// If the stagger axis is physical y, a whole line shares one phase; physical x needs column bands.
++static bool uses_line_phase(e0470_turn_dir_t dir) {
++    const bool lr = dir_is_lr(dir);
++    switch (epd_get_rotation()) {
++        case EPD_ROT_LANDSCAPE:
++        case EPD_ROT_INVERTED_LANDSCAPE:
++            return !lr;
++        default:
++            return lr;
++    }
++}
++
++static int band_of(int coord, int origin, int span, int bands, bool reverse) {
++    int band = (coord - origin) * bands / span;
++    if (band < 0) band = 0;
++    if (band >= bands) band = bands - 1;
++    return reverse ? bands - 1 - band : band;
++}
++
++static void clear_bands(int* b0, int* b1, int n) {
++    for (int i = 0; i < n; i++) {
++        b0[i] = 0;
++        b1[i] = 0;
++    }
++}
++
++static void assign_bands(
++    int* b0,
++    int* b1,
++    int bands,
++    int from,
++    int to,
++    int step,
++    bool along_x,
++    int origin,
++    int span,
++    bool lr,
++    bool reverse
++) {
++    clear_bands(b0, b1, bands);
++    int cur = -1;
++    int run = from;
++    for (int p = from; p < to; p += step) {
++        int lx, ly;
++        if (along_x) phys_to_logical(p, 0, &lx, &ly);
++        else phys_to_logical(0, p, &lx, &ly);
++        const int coord = lr ? lx : ly;
++        const int band = band_of(coord, origin, span, bands, reverse);
++        if (band != cur) {
++            if (cur >= 0) {
++                b0[cur] = run;
++                b1[cur] = p;
++            }
++            cur = band;
++            run = p;
++        }
++    }
++    if (cur >= 0) {
++        b0[cur] = run;
++        b1[cur] = to;
++    }
++}
++
++static bool build_luts(const EpdWaveformPhases* gl) {
++    // 37 KiB 相位表按需放入 PSRAM；避免长期占用 WiFi 和 USB 需要的内部内存。
++    // Allocate the 37 KiB phase table in PSRAM on demand, preserving internal RAM for WiFi and USB.
++    if (!s_lut) {
++        s_lut = heap_caps_aligned_alloc(16, sizeof(uint8_t[TURN_PHASE_CAP][1024]),
++                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
++        if (!s_lut) return false;
++    }
++    if (s_lut_src == gl && s_lut_n == gl->phases) return true;
++    const int n = gl->phases < TURN_PHASE_CAP ? gl->phases : TURN_PHASE_CAP;
++    for (int phase = 0; phase < n; phase++) {
++        epd_build_1ppB_lut_1k(s_lut[phase], gl, phase);
++        s_lut_ptr[phase] = s_lut[phase];
++    }
++    s_lut_src = gl;
++    s_lut_n = gl->phases;
++    return true;
++}
++
++static void copy_front_to_back(EpdiyHighlevelState* hl, EpdRect phys) {
++    const int w = epd_width();
++    const int h = epd_height();
++    clip_rect(&phys, w, h);
++    if (phys.width <= 0 || phys.height <= 0) return;
++
++    for (int y = phys.y; y < phys.y + phys.height; y++) {
++        uint8_t* src = hl->front_fb + y * w / 2;
++        uint8_t* dst = hl->back_fb + y * w / 2;
++        int x = phys.x;
++        int x_last = phys.x + phys.width - 1;
++        if (x & 1) {
++            dst[x / 2] = (uint8_t)((src[x / 2] & 0xF0) | (dst[x / 2] & 0x0F));
++            x++;
++        }
++        if ((x_last & 1) == 0) {
++            dst[x_last / 2] = (uint8_t)((src[x_last / 2] & 0x0F) | (dst[x_last / 2] & 0xF0));
++            x_last--;
++        }
++        if (x_last >= x) memcpy(dst + x / 2, src + x / 2, (size_t)((x_last - x + 1) / 2));
++    }
++}
++
++static enum EpdDrawError page_turn_run(EpdiyHighlevelState* hl, EpdRect area,
++    e0470_turn_dir_t dir, const EpdWaveform* waveform, unsigned band_count, bool compact) {
++    if (hl == NULL) return EPD_DRAW_NO_PHASES_AVAILABLE;
++    if (band_count < 2 || band_count > TURN_BANDS_MAX) return EPD_DRAW_INVALID_CROP;
++    if (dir > E0470_TURN_BTT) dir = E0470_TURN_RTL;
++
++    const EpdWaveformPhases* gl = e0470_waveform_phases(waveform, MODE_GL16);
++    if (gl == NULL || gl->luts == NULL || gl->phases <= 0 || gl->phases > TURN_PHASE_CAP || gl->phase_times) {
++        return EPD_DRAW_NO_PHASES_AVAILABLE;
++    }
++
++    const int bands = (int)band_count;
++    const int nphase = gl->phases;
++    // 紧凑模式供阅读和快速主页共用；仅提前后续条带的启动，不跳过每个像素的任何相位。
++    // Reading and fast main pages share compact launches; start later bands sooner without skipping any pixel phase.
++    const int launch_step = compact ? 1 : (nphase + bands - 2) / (bands - 1);
++    const int ticks = (bands - 1) * launch_step + nphase;
++    const int fb_w = epd_width();
++    const int fb_h = epd_height();
++    if (fb_h > TURN_LINE_MAX) return EPD_DRAW_INVALID_CROP;
++
++    EpdRect phys = rotate_to_fb(area);
++    clip_rect(&phys, fb_w, fb_h);
++    if (phys.width <= 0 || phys.height <= 0) return EPD_DRAW_SUCCESS;
++
++    const int y0 = phys.y;
++    const int y1 = phys.y + phys.height;
++    const bool lr = dir_is_lr(dir);
++    const bool reverse = dir_is_reverse(dir);
++    const bool line_ph = uses_line_phase(dir);
++    const int origin = lr ? area.x : area.y;
++    const int span = lr ? (area.width > 0 ? area.width : 1) : (area.height > 0 ? area.height : 1);
++
++    if (line_ph) {
++        assign_bands(
++            s_band0, s_band1, bands, y0, y1, 1, false, origin, span, lr, reverse
++        );
++    } else {
++        const int x_lo = (phys.x + 15) & ~15;
++        const int x_hi = (phys.x + phys.width) & ~15;
++        assign_bands(
++            s_band0, s_band1, bands, x_lo, x_hi, 16, true, origin, span, lr, reverse
++        );
++    }
++    int assigned = 0;
++    for (int band = 0; band < bands; ++band) assigned += s_band0[band] < s_band1[band];
++    if (assigned != bands) return EPD_DRAW_INVALID_CROP;
++
++    if (!build_luts(gl)) return EPD_DRAW_NO_PHASES_AVAILABLE;
++    epd_poweron();
++
++    const int64_t t_all = esp_timer_get_time();
++    const int64_t t_gen = esp_timer_get_time();
++    epd_difference_image_cropped(
++        hl->front_fb, hl->back_fb, phys, hl->difference_fb, hl->dirty_lines, hl->dirty_columns
++    );
++    const int64_t gen_us = esp_timer_get_time() - t_gen;
++
++    int64_t draw_us = 0;
++    enum EpdDrawError err = EPD_DRAW_SUCCESS;
++    for (int tick = 0; tick < ticks; tick++) {
++        const int64_t t_tick = esp_timer_get_time();
++        memset(hl->dirty_lines, 0, sizeof(bool) * (size_t)fb_h);
++        memset(hl->dirty_columns, 0, (size_t)fb_w / 2);
++        memset(s_band_phase, -1, (size_t)bands);
++        if (line_ph) memset(s_line_phase, -1, (size_t)fb_h);
++
++        bool any = false;
++        for (int band = 0; band < bands; band++) {
++            const int phase = tick - band * launch_step;
++            if (phase < 0 || phase >= nphase) continue;
++            const int a = s_band0[band];
++            const int b = s_band1[band];
++            if (a >= b) continue;
++            s_band_phase[band] = (int8_t)phase;
++            if (line_ph) {
++                memset(hl->dirty_lines + a, 1, (size_t)(b - a));
++                memset(s_line_phase + a, (int)(int8_t)phase, (size_t)(b - a));
++            } else {
++                memset(hl->dirty_columns + a / 2, 0xFF, (size_t)((b - a) / 2));
++            }
++            any = true;
++        }
++        if (!any) continue;
++
++        if (line_ph) {
++            int xs = phys.x & ~1;
++            int xe = (phys.x + phys.width + 1) & ~1;
++            if (xe > xs) {
++                memset(hl->dirty_columns + xs / 2, 0xFF, (size_t)((xe - xs) / 2));
++            }
++            epd_set_line_phase_luts(s_lut_ptr, s_line_phase);
++        } else {
++            memset(hl->dirty_lines + y0, 1, (size_t)(y1 - y0));
++            epd_set_col_phase_luts(s_lut_ptr, s_band0, s_band1, s_band_phase, bands);
++        }
++
++        const int64_t t_draw = esp_timer_get_time();
++        err = epd_draw_base(
++            epd_full_screen(),
++            hl->difference_fb,
++            epd_full_screen(),
++            MODE_PACKING_1PPB_DIFFERENCE | MODE_DU,
++            25,
++            hl->dirty_lines,
++            hl->dirty_columns,
++            &E0470_APPLY_WAVEFORM
++        );
++        epd_clear_phase_luts();
++        draw_us += esp_timer_get_time() - t_draw;
++        if (err != EPD_DRAW_SUCCESS) break;
++        const int64_t used = esp_timer_get_time() - t_tick;
++        if (s_tick_us > 0 && used < s_tick_us) {
++            esp_rom_delay_us((uint32_t)(s_tick_us - used));
++        }
++    }
++
++    // 扫描失败时屏幕可能停在中间相位，保留旧帧基准给调用方恢复。
++    // A failed scan may leave intermediate pixels; keep the old baseline for caller recovery.
++    if (err == EPD_DRAW_SUCCESS) copy_front_to_back(hl, phys);
++    ESP_LOGI(
++        TAG,
++        "dir=%s ticks=%d gen=%d ms draw=%d ms scan_avg=%d us wall=%d ms err=%d",
++        e0470_turn_dir_name(dir),
++        ticks,
++        (int)(gen_us / 1000),
++        (int)(draw_us / 1000),
++        ticks ? (int)(draw_us / ticks) : 0,
++        (int)((esp_timer_get_time() - t_all) / 1000),
++        (int)err
++    );
++    return err;
++}
++
++enum EpdDrawError e0470_page_turn(EpdiyHighlevelState* hl, EpdRect area, e0470_turn_dir_t dir) {
++    return page_turn_run(hl, area, dir, &E0470_WAVEFORM, TURN_DEFAULT_BANDS, true);
++}
++
++enum EpdDrawError e0470_page_turn_with_waveform(EpdiyHighlevelState* hl, EpdRect area,
++    e0470_turn_dir_t dir, const EpdWaveform* waveform, unsigned band_count) {
++    return page_turn_run(hl, area, dir, waveform, band_count, false);
++}
++
++enum EpdDrawError e0470_page_turn_with_waveform_compact(EpdiyHighlevelState* hl, EpdRect area,
++    e0470_turn_dir_t dir, const EpdWaveform* waveform, unsigned band_count) {
++    return page_turn_run(hl, area, dir, waveform, band_count, true);
++}
+diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/e0470_page_turn/e0470_page_turn.h sdk_work/libs/display/EpdiyLcd/src/e0470_page_turn/e0470_page_turn.h
+--- sdk_pristine/libs/display/EpdiyLcd/src/e0470_page_turn/e0470_page_turn.h	1970-01-01 08:00:00
++++ sdk_work/libs/display/EpdiyLcd/src/e0470_page_turn/e0470_page_turn.h	2026-10-15 11:00:14
+@@ -0,0 +1,68 @@
++/*
++ * SPDX-FileCopyrightText: 2026 mindreset
++ * SPDX-License-Identifier: Apache-2.0
++ *
++ * 移植自 read-pico-reader components/e0470_page_turn（Apache-2.0），接口未改动。
++ * Ported verbatim from read-pico-reader components/e0470_page_turn (Apache-2.0).
++ *
++ * 基于 MindReset Read Pico 官方 E0470 波形与刷新路径实现。
++ * Built on the MindReset Read Pico E0470 waveform and refresh path.
++ * 错相揭页引擎。应用只依赖本公开接口，不依赖条带或 LUT 的内部布局。
++ * Staggered page-turn engine. Applications depend on this public API, not the internal band or LUT layout.
++ * 用户最新指定阅读与主页均用8带、11090us节拍；保留各自灰阶序列，原错开启动接口仍可用。
++ * Latest user request: reader and main pages use eight bands at 11090us with distinct gray sequences, retaining the spaced-launch API.
++ */
++
++#pragma once
++
++#include "epd_highlevel.h"
++#include "epdiy.h"
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/// 逻辑屏幕上的揭页方向；库内按当前旋转映射到 framebuffer。/ Logical direction mapped through the current rotation.
++typedef enum {
++    E0470_TURN_LTR = 0,
++    E0470_TURN_RTL = 1,
++    E0470_TURN_TTB = 2,
++    E0470_TURN_BTT = 3,
++} e0470_turn_dir_t;
++
++#define E0470_TURN_DEFAULT_TICK_US 12000
++// PR17快档只缩短软件补等，不改变单次扫描或每像素相位。/ PR17 fast pacing changes only software padding, never a scan or a pixel's phases.
++#define E0470_TURN_FAST_TICK_US 11090
++#define E0470_TURN_FAST_BANDS 8
++
++const char* e0470_turn_dir_name(e0470_turn_dir_t dir);
++
++/// 每拍目标间隔；默认12ms，实际扫描更慢时不截短；不改变驱动脉冲宽度。/ Target tick interval: 12ms; never truncate a slower scan or change pulse widths.
++void e0470_page_turn_set_tick_us(int us);
++int e0470_page_turn_tick_us(void);
++/// 离开阅读时释放按需分配的相位表。/ Release the lazily allocated phase table when leaving the reader.
++void e0470_page_turn_release(void);
++
++/// `area` 是逻辑坐标；无可用 GL16 时返回 `EPD_DRAW_NO_PHASES_AVAILABLE`，不刷屏。
++/// `area` uses logical coordinates; unavailable GL16 phases return without scanning.
++/// 阅读8带按一拍一带启动，37相共44拍；调用方选择11090us并负责FAST扫描与HV轨保活。
++/// Reader launches 8 bands one per tick, totaling 44 ticks for 37 phases; the caller selects 11090us and owns FAST scanning and HV rail keepalive.
++enum EpdDrawError e0470_page_turn(
++    EpdiyHighlevelState* hl, EpdRect area, e0470_turn_dir_t dir
++);
++
++/// 显式灰阶序列与2..32条带；阅读入口固定原GL16/8带。/ Explicit gray sequence and 2..32 bands; the reader entry uses original GL16/8 bands.
++enum EpdDrawError e0470_page_turn_with_waveform(
++    EpdiyHighlevelState* hl, EpdRect area, e0470_turn_dir_t dir,
++    const EpdWaveform* waveform, unsigned bands
++);
++
++/// 显式序列的一拍一带入口；保留波形、指定条带数与当前节拍，8带37相共44拍。/ Compact explicit sequence: retain waveform, requested bands and current pacing; eight bands/37 phases take 44 ticks.
++enum EpdDrawError e0470_page_turn_with_waveform_compact(
++    EpdiyHighlevelState* hl, EpdRect area, e0470_turn_dir_t dir,
++    const EpdWaveform* waveform, unsigned bands
++);
++
++#ifdef __cplusplus
++}
++#endif
+diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/epdiy.h sdk_work/libs/display/EpdiyLcd/src/epdiy/src/epdiy.h
+--- sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/epdiy.h	2026-10-15 10:58:55
++++ sdk_work/libs/display/EpdiyLcd/src/epdiy/src/epdiy.h	2026-10-15 11:00:14
+@@ -529,6 +529,14 @@
+     const EpdWaveform* waveform
+ );
+ 
++/// 下一次扫描按行选择相位 LUT；负相位表示该行保持。/ Select a phase LUT by line for the next scan; negative phases hold.
++void epd_set_line_phase_luts(const uint8_t* const* phase_luts, const int8_t* line_phase);
++/// 下一次扫描按物理列条带选择相位 LUT；范围为半开像素区间。/ Select phase LUTs by physical column bands for the next scan.
++void epd_set_col_phase_luts(const uint8_t* const* phase_luts, const int* x0, const int* x1,
++                            const int8_t* phase, int nbands);
++/// 丢弃未用的错相配置。/ Discard a staged phase configuration that was not consumed.
++void epd_clear_phase_luts(void);
++
+ /// 把波形第 `frame` 相展开成 1ppB / S3 VE 用的 1K 表（256 × uint32）。
+ void epd_build_1ppB_lut_1k(uint8_t* lut, const EpdWaveformPhases* phases, int frame);
+ 
+diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/output_common/render_context.h sdk_work/libs/display/EpdiyLcd/src/epdiy/src/output_common/render_context.h
+--- sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/output_common/render_context.h	2026-10-15 10:58:55
++++ sdk_work/libs/display/EpdiyLcd/src/epdiy/src/output_common/render_context.h	2026-10-15 11:00:14
+@@ -64,6 +64,14 @@
+     /// LUT building function. Must not be NULL
+     lut_build_func_t lut_build_func;
+ 
++    // 同一物理扫描中的逐行或逐列错相 LUT。/ Per-line or per-column staggered LUTs in one physical scan.
++    const uint8_t* const* phase_luts;
++    const int8_t* line_phase;
++    const int* col_band_x0;
++    const int* col_band_x1;
++    const int8_t* col_band_phase;
++    int col_band_n;
++
+     /// Queue of lines prepared for output to the display,
+     /// one for each thread.
+     LineQueue_t line_queues[NUM_RENDER_THREADS];
+diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/output_lcd/render_lcd.c sdk_work/libs/display/EpdiyLcd/src/epdiy/src/output_lcd/render_lcd.c
+--- sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/output_lcd/render_lcd.c	2026-10-15 10:58:55
++++ sdk_work/libs/display/EpdiyLcd/src/epdiy/src/output_lcd/render_lcd.c	2026-10-15 11:00:14
+@@ -253,7 +253,29 @@
+             buf = lq_current(lq);
+         }
+ 
+-        ctx->lut_lookup_func(lp, buf, ctx->conversion_lut, ctx->display_width);
++        if (ctx->col_band_n > 0 && ctx->phase_luts && ctx->col_band_x0 &&
++            ctx->col_band_x1 && ctx->col_band_phase) {
++            // 未启动的条带保持零电压；活跃条带使用自己的 GL16 相位。
++            // Inactive bands hold at zero voltage; active bands use their GL16 phase.
++            memset(buf, 0x00, ctx->display_width / 4);
++            for (int band = 0; band < ctx->col_band_n; ++band) {
++                int8_t phase = ctx->col_band_phase[band];
++                if (phase < 0) continue;
++                int x0 = ctx->col_band_x0[band];
++                int x1 = ctx->col_band_x1[band];
++                if (x0 < 0 || x1 > ctx->display_width || x0 >= x1 ||
++                    (x0 & 15) || (x1 & 15)) continue;
++                ctx->lut_lookup_func((const uint32_t*)(ptr + x0), buf + x0 / 4,
++                                     ctx->phase_luts[phase], (uint32_t)(x1 - x0));
++            }
++        } else {
++            const uint8_t* lut = ctx->conversion_lut;
++            if (ctx->line_phase && ctx->phase_luts && l < ctx->display_height) {
++                int8_t phase = ctx->line_phase[l];
++                if (phase >= 0) lut = ctx->phase_luts[phase];
++            }
++            ctx->lut_lookup_func(lp, buf, lut, ctx->display_width);
++        }
+ 
+         // apply the line mask
+         epd_apply_line_mask_VE(buf, ctx->line_mask, ctx->display_width / 4);
+diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/render.c sdk_work/libs/display/EpdiyLcd/src/epdiy/src/render.c
+--- sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/render.c	2026-10-15 10:58:55
++++ sdk_work/libs/display/EpdiyLcd/src/epdiy/src/render.c	2026-10-15 11:00:14
+@@ -38,6 +38,44 @@
+ static bool board_init_attempted;
+ static bool renderer_ready;
+ 
++/* 错相 LUT 暂存（水波纹翻页用）：setter 只登记指针，epd_draw_base 拷进 context 后立刻
++ * 作废，所以配置严格一次性，不会泄漏到下一次普通扫描。移植自 read-pico-reader。
++ * / Staging for staggered phase LUTs (water-ripple turn): the setters only register
++ * pointers; epd_draw_base copies them into the context and immediately discards the
++ * staging, so a configuration is strictly one-shot and never leaks into the next
++ * ordinary scan. Ported from read-pico-reader (Apache-2.0). */
++static const uint8_t* const* s_phase_luts;
++static const int8_t* s_line_phase;
++static const int* s_col_band_x0;
++static const int* s_col_band_x1;
++static const int8_t* s_col_band_phase;
++static int s_col_band_n;
++
++void epd_clear_phase_luts(void) {
++    s_phase_luts = NULL;
++    s_line_phase = NULL;
++    s_col_band_x0 = NULL;
++    s_col_band_x1 = NULL;
++    s_col_band_phase = NULL;
++    s_col_band_n = 0;
++}
++
++void epd_set_line_phase_luts(const uint8_t* const* phase_luts, const int8_t* line_phase) {
++    epd_clear_phase_luts();
++    s_phase_luts = phase_luts;
++    s_line_phase = line_phase;
++}
++
++void epd_set_col_phase_luts(const uint8_t* const* phase_luts, const int* x0, const int* x1,
++                            const int8_t* phase, int nbands) {
++    epd_clear_phase_luts();
++    s_phase_luts = phase_luts;
++    s_col_band_x0 = x0;
++    s_col_band_x1 = x1;
++    s_col_band_phase = phase;
++    s_col_band_n = nbands;
++}
++
+ void epd_push_pixels(EpdRect area, short time, int color) {
+     render_context.area = area;
+     epd_push_pixels_lcd(&render_context, time, color);
+@@ -250,6 +288,13 @@
+     render_context.data_ptr = data;
+     render_context.lut_build_func = lut_functions.build_func;
+     render_context.lut_lookup_func = lut_functions.lookup_func;
++    render_context.phase_luts = s_phase_luts;
++    render_context.line_phase = s_line_phase;
++    render_context.col_band_x0 = s_col_band_x0;
++    render_context.col_band_x1 = s_col_band_x1;
++    render_context.col_band_phase = s_col_band_phase;
++    render_context.col_band_n = s_col_band_n;
++    epd_clear_phase_luts();
+ 
+     render_context.lines_prepared = 0;
+     render_context.lines_consumed = 0;
+@@ -283,6 +328,12 @@
+     );
+ 
+     lcd_do_update(&render_context);
++    render_context.phase_luts = NULL;
++    render_context.line_phase = NULL;
++    render_context.col_band_x0 = NULL;
++    render_context.col_band_x1 = NULL;
++    render_context.col_band_phase = NULL;
++    render_context.col_band_n = 0;
+ 
+     if (render_context.error & EPD_DRAW_EMPTY_LINE_QUEUE) {
+         ESP_LOGE("epdiy", "line buffer underrun occurred!");
+diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/include/FreeInkDisplay.h sdk_work/libs/display/FreeInkDisplay/include/FreeInkDisplay.h
+--- sdk_pristine/libs/display/FreeInkDisplay/include/FreeInkDisplay.h	2026-10-15 10:58:55
++++ sdk_work/libs/display/FreeInkDisplay/include/FreeInkDisplay.h	2026-10-15 11:00:14
+@@ -104,6 +104,11 @@
+   bool commitGrayscale16();
+   void cancelGrayscale16();
+ 
++  // Water-ripple page turn request for panels that can stagger the reveal
++  // (Read Pico). >0 forward, <0 backward, 0 off; applies to the next presented
++  // frame only. No-op on panels without the capability.
++  void setPageTurnDirection(int direction);
++
+   // Frame buffer operations
+   void clearScreen(uint8_t color = 0xFF) const;
+   void drawImage(const uint8_t* imageData, uint16_t x, uint16_t y, uint16_t w, uint16_t h,
+diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/FreeInkDisplay.cpp sdk_work/libs/display/FreeInkDisplay/src/FreeInkDisplay.cpp
+--- sdk_pristine/libs/display/FreeInkDisplay/src/FreeInkDisplay.cpp	2026-10-15 10:58:55
++++ sdk_work/libs/display/FreeInkDisplay/src/FreeInkDisplay.cpp	2026-10-15 11:00:14
+@@ -1005,6 +1005,10 @@
+   return _driver->commitGrayscale16(frameBuffer);
+ }
+ 
++void FreeInkDisplay::setPageTurnDirection(int direction) {
++  if (_driver) _driver->setPageTurnDirection(direction);
++}
++
+ void FreeInkDisplay::cancelGrayscale16() {
+   if (_nativeGrayActive && _driver) _driver->cancelGrayscale16();
+   _nativeGrayActive = false;
+diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.cpp sdk_work/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.cpp
+--- sdk_pristine/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.cpp	2026-10-15 10:58:55
++++ sdk_work/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.cpp	2026-10-15 11:00:14
+@@ -182,6 +182,11 @@
+   epdiyLcdStashBase(fb);
+ }
+ 
++void EpdiyLcdDriver::setPageTurnDirection(int direction) {
++  if (!_ready) return;
++  epdiyLcdSetWaterTurn(direction);
++}
++
+ PanelDriver& epdiyLcdDriver() {
+   static EpdiyLcdDriver driver(FREEINK_EPDIY_LCD_CONFIG());
+   return driver;
+diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.h sdk_work/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.h
+--- sdk_pristine/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.h	2026-10-15 10:58:55
++++ sdk_work/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.h	2026-10-15 11:00:14
+@@ -97,6 +97,7 @@
+   // / Combined base: see above.
+   void displayGrayscaleBaseWithContext(EpdBus& bus, const uint8_t* fb, RefreshMode fallback, bool turnOff,
+                                        RefreshContext context) override;
++  void setPageTurnDirection(int direction) override;
+ 
+  private:
+   const EpdiyLcdConfig& _cfg;
+diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/driver/PanelDriver.h sdk_work/libs/display/FreeInkDisplay/src/driver/PanelDriver.h
+--- sdk_pristine/libs/display/FreeInkDisplay/src/driver/PanelDriver.h	2026-10-15 10:58:55
++++ sdk_work/libs/display/FreeInkDisplay/src/driver/PanelDriver.h	2026-10-15 11:00:14
+@@ -232,6 +232,11 @@
+   // non-flashing. Drivers may use this to widen their drive set (re-blacken
+   // the unchanged background each update) or bias their deghost direction.
+   virtual void setBackgroundHint(bool darkBackground) { (void)darkBackground; }
++  // Water-ripple page turn request for panels that can stagger the reveal
++  // (Read Pico's epdiy LCD path). >0 forward, <0 backward, 0 off. The request
++  // applies to the NEXT presented frame only and is ignored by panels without
++  // the capability; a failed animation falls back to the ordinary push.
++  virtual void setPageTurnDirection(int direction) { (void)direction; }
+   // Capture the cancellation generation at the start of a logical UI render.
+   // This must happen before CPU-side composition: input arriving while an old
+   // frame is being composed must still cancel its optional post-refresh work.
