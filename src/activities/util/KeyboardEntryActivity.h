@@ -187,6 +187,9 @@ class KeyboardEntryActivity : public Activity {
   // baseLayout(), plus the globe key when Chinese entry is available. Drawing,
   // hit-testing and button navigation all read this one function.
   const freeink::ui::KeyboardLayout& currentLayout() const;
+  // Logical index of the globe key (first key of the last row) in
+  // currentLayout(), or -1 when there is no such row.
+  int globeLogicalIndex() const;
   const freeink::ui::KeyboardKey* selectedKey() const;
   int selectedLogicalIndex() const;
   void clampSelection();

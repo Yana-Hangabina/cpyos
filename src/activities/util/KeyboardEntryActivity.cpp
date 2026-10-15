@@ -215,6 +215,14 @@ const fui::KeyboardLayout& KeyboardEntryActivity::baseLayout() const {
 // up to the same width and OK keeps its size; a row too tight for that gets a
 // one-unit globe instead. The globe's value is app-owned (-5), so nothing
 // collides with the SDK's own control ids (-1..-4).
+int KeyboardEntryActivity::globeLogicalIndex() const {
+  const fui::KeyboardLayout& layout = currentLayout();
+  if (layout.rowCount == 0) return -1;
+  int index = 0;
+  for (int row = 0; row + 1 < layout.rowCount; row++) index += layout.rows[row].count;
+  return index;
+}
+
 const fui::KeyboardLayout& KeyboardEntryActivity::currentLayout() const {
   const fui::KeyboardLayout& base = baseLayout();
   if (!chineseAvailable || base.rows == nullptr || base.rowCount == 0) return base;
@@ -1440,6 +1448,13 @@ void KeyboardEntryActivity::render(RenderLock&&) {
       (symbols || (inputType == InputType::Url && urlPanel)) ? tr(STR_KEY_MODE_ABC) : tr(STR_KEY_MODE_SYMBOLS);
   props.inputMask = static_cast<uint16_t>(fui::InputTouch | fui::InputLongPress);
   props.selectedIndex = (cursorMode || mappedInput.hasTouch()) ? -1 : static_cast<int16_t>(selectedLogicalIndex());
+  if (!cursorMode && mappedInput.hasTouch() && chineseAvailable && chineseMode) {
+    // Touch navigation never marks a key, so the slot stays -1 and the Chinese
+    // mode would have no visible state. Pin it to the globe: the selected
+    // style draws it inverted, the same "this one is on" idiom every other
+    // control in this app uses.
+    props.selectedIndex = static_cast<int16_t>(globeLogicalIndex());
+  }
   // The 12-column Arabic rows need the smaller font for wide isolated letters.
   props.labelText.font = layoutId == fui::KeyboardLayoutId::ArabicAr && !symbols ? fui::GfxRendererTarget::FONT_SMALL
                                                                                  : fui::GfxRendererTarget::FONT_BODY;
