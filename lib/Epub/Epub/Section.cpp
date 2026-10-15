@@ -503,7 +503,13 @@ bool Section::startBuild(const ReaderRenderSpec& spec, const std::function<void(
   ctx->parser->setTxtChapterBoundaries(txtChapterBoundaries);
   ctx->parser->setTextSpacing(spec.characterSpacing, spec.wordSpacingPercent);
   ctx->parser->setParagraphIndentSpaces(spec.paragraphIndentSpaces);
-  Hyphenator::setPreferredLanguage(epub->getLanguage());
+  // Resolving the hyphenator is what makes a storage-loading build read a trie off
+  // the card (see LanguageRegistry.cpp), so it is gated on the same flag that
+  // decides whether breaks are ever computed. Hyphenation is off by default, and
+  // nothing consumes cachedHyphenator_ when it is: ParsedText only calls
+  // Hyphenator::breakOffsets inside its hyphenationEnabled branch. Passing an empty
+  // tag resolves to nullptr, which is the answer an unsupported language gets.
+  Hyphenator::setPreferredLanguage(spec.hyphenationEnabled ? epub->getLanguage() : std::string{});
 
   if (!build_->parser->beginParse()) {
     LOG_ERR("SCT", "Failed to begin parse");
