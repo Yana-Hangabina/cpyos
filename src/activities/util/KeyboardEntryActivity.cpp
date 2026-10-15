@@ -426,17 +426,29 @@ void KeyboardEntryActivity::layoutStrip(StripLayout& out) const {
     const pinyin::ImeResult& result = ime.result();
     const int arrowWidth = rowHeight;
     const int cellsLimit = rightLimit - arrowWidth - gap;
-    int cellX = cursorX + arrowWidth + gap;
-    for (size_t i = 0; i < result.count && out.cellCount < StripLayout::MAX_CELLS; i++) {
-      int width = renderer.getTextWidth(UI_12_FONT_ID, result.items[i].text) + STRIP_CELL_PADDING;
-      if (width < STRIP_MIN_CELL_WIDTH) width = STRIP_MIN_CELL_WIDTH;
-      if (cellX + width > cellsLimit) break;
-      out.cells[out.cellCount] = fui::Rect{static_cast<int16_t>(cellX), static_cast<int16_t>(y),
-                                           static_cast<int16_t>(width), static_cast<int16_t>(rowHeight)};
-      out.cellItem[out.cellCount] = i;
-      out.cellCount++;
-      cellX += width + gap;
-    }
+    // A homophone list runs past the built-in CJK coverage, so a cell the
+    // active face would draw as tofu is dropped rather than offered. The
+    // filter must be all-or-nothing for the strip: a card with no CJK-capable
+    // face at all still gets its cells, tofu and all, or nothing would be
+    // selectable.
+    const auto place = [&](const bool requireGlyphs) {
+      out.cellCount = 0;
+      int cellX = cursorX + arrowWidth + gap;
+      for (size_t i = 0; i < result.count && out.cellCount < StripLayout::MAX_CELLS; i++) {
+        const char* text = result.items[i].text;
+        if (requireGlyphs && !renderer.canRenderText(UI_12_FONT_ID, text)) continue;
+        int width = renderer.getTextWidth(UI_12_FONT_ID, text) + STRIP_CELL_PADDING;
+        if (width < STRIP_MIN_CELL_WIDTH) width = STRIP_MIN_CELL_WIDTH;
+        if (cellX + width > cellsLimit) break;
+        out.cells[out.cellCount] = fui::Rect{static_cast<int16_t>(cellX), static_cast<int16_t>(y),
+                                             static_cast<int16_t>(width), static_cast<int16_t>(rowHeight)};
+        out.cellItem[out.cellCount] = i;
+        out.cellCount++;
+        cellX += width + gap;
+      }
+    };
+    place(true);
+    if (out.cellCount == 0 && result.count > 0) place(false);
     out.prev = fui::Rect{static_cast<int16_t>(cursorX), static_cast<int16_t>(y), static_cast<int16_t>(arrowWidth),
                          static_cast<int16_t>(rowHeight)};
     out.next = fui::Rect{static_cast<int16_t>(rightLimit - arrowWidth), static_cast<int16_t>(y),

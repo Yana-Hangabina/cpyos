@@ -425,6 +425,11 @@ class GfxRenderer {
   enum class TextMeasureMode { Layout, Rendered };
   int getTextWidth(int fontId, const char* text, EpdFontFamily::Style style = EpdFontFamily::REGULAR,
                    BidiUtils::BidiBaseDir baseDir = BidiUtils::BidiBaseDir::AUTO) const;
+  /// True when every codepoint in `text` gets a real glyph from the face
+  /// drawText would pick (the same fallback chain, including SD fonts) rather
+  /// than the missing-glyph outline. Callers use it to avoid offering text
+  /// that would draw as tofu.
+  bool canRenderText(int fontId, const char* text, EpdFontFamily::Style style = EpdFontFamily::REGULAR) const;
   void drawCenteredText(int fontId, int y, const char* text, bool black = true,
                         EpdFontFamily::Style style = EpdFontFamily::REGULAR,
                         BidiUtils::BidiBaseDir baseDir = BidiUtils::BidiBaseDir::AUTO) const;

@@ -378,6 +378,19 @@ int GfxRenderer::resolveTextFontId(const int fontId, const char* text, const Epd
 #endif
 }
 
+bool GfxRenderer::canRenderText(const int fontId, const char* text, const EpdFontFamily::Style style) const {
+  if (text == nullptr || *text == '\0') return true;
+  const auto family = fontMap.find(resolveTextFontId(fontId, text, style));
+  if (family == fontMap.end()) return false;
+  const char* cursor = text;
+  uint32_t cp;
+  while ((cp = utf8NextCodepoint(reinterpret_cast<const uint8_t**>(&cursor)))) {
+    bool usedReplacement = false;
+    if (family->second.getGlyph(cp, style, &usedReplacement) == nullptr || usedReplacement) return false;
+  }
+  return true;
+}
+
 void GfxRenderer::prewarmFallbackText(const int fontId, const TextGetter getter, const void* ctx,
                                       const uint32_t textCount, const EpdFontFamily::Style style) const {
   if (getter == nullptr || textCount == 0) return;
