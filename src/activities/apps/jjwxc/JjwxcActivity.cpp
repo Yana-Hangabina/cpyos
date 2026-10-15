@@ -4506,7 +4506,7 @@ void JjwxcActivity::promptFirstN() {
   };
   char initial[8];
   snprintf(initial, sizeof(initial), "%d", firstN_);
-  startActivityForResultWith<KeyboardEntryActivity>(handler, tr(STR_JJWXC_RANGE_COUNT), initial, 6, InputType::Text);
+  startActivityForResultWith<KeyboardEntryActivity>(handler, tr(STR_JJWXC_RANGE_COUNT), initial, 6, InputType::Ascii);
 }
 
 void JjwxcActivity::promptRangeStart() {
@@ -4534,7 +4534,7 @@ void JjwxcActivity::promptRangeStart() {
   };
   char initial[8];
   snprintf(initial, sizeof(initial), "%d", rangeFrom_ >= 0 ? rangeFrom_ + 1 : 1);
-  startActivityForResultWith<KeyboardEntryActivity>(handler, tr(STR_JJWXC_RANGE_START), initial, 6, InputType::Text);
+  startActivityForResultWith<KeyboardEntryActivity>(handler, tr(STR_JJWXC_RANGE_START), initial, 6, InputType::Ascii);
 }
 
 void JjwxcActivity::promptRangeEnd() {
@@ -4558,7 +4558,7 @@ void JjwxcActivity::promptRangeEnd() {
   };
   char initial[8];
   snprintf(initial, sizeof(initial), "%d", rangeTo_ >= 0 ? rangeTo_ + 1 : maximum);
-  startActivityForResultWith<KeyboardEntryActivity>(handler, tr(STR_JJWXC_RANGE_END), initial, 6, InputType::Text);
+  startActivityForResultWith<KeyboardEntryActivity>(handler, tr(STR_JJWXC_RANGE_END), initial, 6, InputType::Ascii);
 }
 
 // Chapter actions. ReadPico maps its three strip keys to BTN_UP / BTN_BACK /
@@ -4637,7 +4637,7 @@ void JjwxcActivity::promptAccountName() {
     promptPassword();
   };
   startActivityForResultWith<KeyboardEntryActivity>(handler, tr(STR_JJWXC_ACCOUNT_NAME), accountName_, 64,
-                                                    InputType::Text);
+                                                    InputType::Ascii);
 }
 
 void JjwxcActivity::promptPassword() {
@@ -4720,7 +4720,7 @@ void JjwxcActivity::promptDeviceCode() {
     pendingDeviceCode_ = code;
     startLogin(true);
   };
-  startActivityForResultWith<KeyboardEntryActivity>(handler, tr(STR_JJWXC_DEVICE_CODE), "", 8, InputType::Text);
+  startActivityForResultWith<KeyboardEntryActivity>(handler, tr(STR_JJWXC_DEVICE_CODE), "", 8, InputType::Ascii);
 }
 
 void JjwxcActivity::startLogin(bool withDeviceCode) {

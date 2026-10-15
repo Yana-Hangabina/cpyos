@@ -133,7 +133,7 @@ void OpdsSettingsActivity::handleSelection() {
       }
     };
     startActivityForResultWith<KeyboardEntryActivity>(handler, tr(STR_USERNAME), editServer.username, 63,
-                                                      InputType::Text);
+                                                      InputType::Ascii);
   } else if (nav.selected == 3) {
     // Password
     auto handler = [this](const ActivityResult& result) {
@@ -145,7 +145,7 @@ void OpdsSettingsActivity::handleSelection() {
       }
     };
     startActivityForResultWith<KeyboardEntryActivity>(handler, tr(STR_PASSWORD), editServer.password, 63,
-                                                      InputType::Text);
+                                                      InputType::Ascii);
   } else if (nav.selected == 4 && !isNewServer) {
     // Delete flow is only available for existing servers.
     if (!OPDS_STORE.removeServer(static_cast<size_t>(serverIndex))) {

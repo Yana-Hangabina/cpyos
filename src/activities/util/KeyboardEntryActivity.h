@@ -12,7 +12,15 @@
 #include "activities/Activity.h"
 #include "util/ButtonNavigator.h"
 
-enum class InputType { Text, Password, Url };
+enum class InputType {
+  Text,  // free-form text; Chinese entry is offered where the platform supports it
+  // Accounts, device codes, numbers: the plain keyboard, and never the
+  // Chinese toggle -- a field whose content is ASCII by construction has no
+  // use for Pinyin, and the narrower keys are worth more than the option.
+  Ascii,
+  Password,
+  Url,
+};
 
 // Text entry on the FreeInkUI keyboard component: the SDK layout tables and
 // keyboard() do the key rendering and hit-rect registration, InteractionBuffer
@@ -51,6 +59,18 @@ class KeyboardEntryActivity : public Activity {
   bool chineseMode = false;
   bool imeActive = false;
   freeink::ui::KeyboardLayoutId layoutBeforeChinese = freeink::ui::KeyboardLayoutId::QwertyEn;
+
+  // The globe key spliced into the bottom row while Chinese entry is
+  // available, in the slot left of the mode key. Kind Lang draws the SDK's
+  // globe glyph; the value is app-owned so activateValue() can claim it.
+  static constexpr int16_t CHINESE_KEY = -5;
+  // Caller-owned copy of the active layer with that key spliced in, rebuilt
+  // whenever the base layer changes (baseLayout() returns statics, so the
+  // pointer is a complete cache key).
+  mutable freeink::ui::KeyboardLayout chineseLayout_{};
+  mutable freeink::ui::KeyboardRow chineseRowCache_[6] = {};
+  mutable freeink::ui::KeyboardKey chineseKeyCache_[8] = {};
+  mutable const freeink::ui::KeyboardLayout* chineseBaseCache = nullptr;
   // Raw lowercase Pinyin not yet committed; always a prefix of what the strip
   // is showing candidates for.
   std::string composition;
@@ -62,7 +82,6 @@ class KeyboardEntryActivity : public Activity {
   // same measurements so drawing and hit-testing cannot disagree.
   struct StripLayout {
     freeink::ui::Rect strip{};
-    freeink::ui::Rect toggle{};
     freeink::ui::Rect compose{};
     const char* composeText = nullptr;  // tail of `composition` that fits
     freeink::ui::Rect prev{};
@@ -163,6 +182,10 @@ class KeyboardEntryActivity : public Activity {
   // one byte so an oversized glyph cannot stall the wrap loop.
   int lineBreakEnd(std::string& s, int start, int maxWidth) const;
 
+  // The layer the SDK builds for the current state, as-is.
+  const freeink::ui::KeyboardLayout& baseLayout() const;
+  // baseLayout(), plus the globe key when Chinese entry is available. Drawing,
+  // hit-testing and button navigation all read this one function.
   const freeink::ui::KeyboardLayout& currentLayout() const;
   const freeink::ui::KeyboardKey* selectedKey() const;
   int selectedLogicalIndex() const;

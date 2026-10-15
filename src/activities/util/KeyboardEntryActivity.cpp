@@ -5,7 +5,9 @@
 #include <I18n.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <cstring>
+#include <iterator>
 
 #include "KeyboardLayoutSet.h"
 #include "MappedInputManager.h"
@@ -170,17 +172,24 @@ void KeyboardEntryActivity::onEnter() {
   touchRouter.holdMs = TOUCH_LONG_PRESS_MS;
   touchRouter.overrideHoldMs = TOUCH_DEL_LONG_PRESS_MS;
   interactionsReady = false;
-  // Chinese entry needs the SD Pinyin database, PSRAM for it, and a touch
-  // panel for the candidate strip — the strip is the only way to pick a
-  // candidate, so no touch means no Chinese mode. The load happens here, not
-  // on the first letter, so no keystroke pays half a second for it; on a card
-  // without the resource (and on no-PSRAM builds) this is a cheap no-op.
+  // Chinese entry needs a free-form text field (accounts, codes and numbers
+  // opt out via InputType::Ascii), the Pinyin database, PSRAM for it, touch to
+  // pick candidates, and room above the keyboard for the strip — without any
+  // of those the globe never appears and the keyboard is exactly the old one.
+  // The load happens here, not on the first letter, so no keystroke pays half
+  // a second for it; on a card without the resource (and on no-PSRAM builds)
+  // this is a cheap no-op.
   chineseMode = false;
   imeActive = false;
   composition.clear();
   candidateSkip = 0;
   chineseAvailable = inputType == InputType::Text && mappedInput.hasTouch() &&
                      pinyin::PinyinDb::shared().ensureLoaded();
+  if (chineseAvailable) {
+    StripLayout probe;
+    layoutStrip(probe);
+    chineseAvailable = !probe.strip.empty();
+  }
   requestUpdate();
 }
 
@@ -192,13 +201,54 @@ void KeyboardEntryActivity::onExit() {
   chineseMode = false;
 }
 
-const fui::KeyboardLayout& KeyboardEntryActivity::currentLayout() const {
+const fui::KeyboardLayout& KeyboardEntryActivity::baseLayout() const {
   if (symbols) return fui::builtinKeyboardLayout(layoutId, shifted, true, false, false);
   if (inputType == InputType::Url) {
     if (urlPanel) return URL_SNIPPET_LAYOUT;
     return shifted ? URL_SHIFT_LAYOUT : URL_LAYOUT;
   }
   return fui::builtinKeyboardLayout(layoutId, shifted, false, true, showLangKey);
+}
+
+// The globe sits in the bottom row's leftmost slot, before the mode key. Its
+// two units come out of the mode key and the space bar so the row still adds
+// up to the same width and OK keeps its size; a row too tight for that gets a
+// one-unit globe instead. The globe's value is app-owned (-5), so nothing
+// collides with the SDK's own control ids (-1..-4).
+const fui::KeyboardLayout& KeyboardEntryActivity::currentLayout() const {
+  const fui::KeyboardLayout& base = baseLayout();
+  if (!chineseAvailable || base.rows == nullptr || base.rowCount == 0) return base;
+  if (chineseBaseCache == &base) return chineseLayout_;
+  const size_t bottom = base.rowCount - 1;
+  const fui::KeyboardRow& source = base.rows[bottom];
+  if (source.keys == nullptr || source.insetUnits != 0 || source.count + 1 > std::size(chineseKeyCache_)) return base;
+
+  for (size_t i = 0; i <= bottom; i++) chineseRowCache_[i] = base.rows[i];
+  size_t modeIndex = SIZE_MAX;
+  size_t spaceIndex = SIZE_MAX;
+  for (size_t i = 0; i < source.count; i++) {
+    chineseKeyCache_[i + 1] = source.keys[i];
+    if (source.keys[i].kind == fui::KeyKind::Mode) modeIndex = i + 1;
+    if (source.keys[i].kind == fui::KeyKind::Space) spaceIndex = i + 1;
+  }
+  uint8_t globeUnits = 2;
+  if (modeIndex != SIZE_MAX && chineseKeyCache_[modeIndex].widthUnits >= 2) {
+    chineseKeyCache_[modeIndex].widthUnits -= 1;
+  } else {
+    globeUnits = 1;
+  }
+  if (spaceIndex != SIZE_MAX && chineseKeyCache_[spaceIndex].widthUnits >= 3) {
+    chineseKeyCache_[spaceIndex].widthUnits -= 1;
+  } else if (globeUnits == 2) {
+    globeUnits = 1;
+  }
+  chineseKeyCache_[0] = fui::KeyboardKey{nullptr, nullptr, fui::KeyKind::Lang, fui::StateNormal, CHINESE_KEY,
+                                         globeUnits, true, nullptr};
+  chineseRowCache_[bottom] =
+      fui::KeyboardRow{chineseKeyCache_, static_cast<uint8_t>(source.count + 1), 0, source.independentKeyWidth};
+  chineseLayout_ = fui::KeyboardLayout{chineseRowCache_, base.rowCount};
+  chineseBaseCache = &base;
+  return chineseLayout_;
 }
 
 const fui::KeyboardKey* KeyboardEntryActivity::selectedKey() const {
@@ -399,12 +449,9 @@ void KeyboardEntryActivity::layoutStrip(StripLayout& out) const {
   const int gap = KEYBOARD_MIN_GAP;
   const int rowHeight = height - 2 * margin;
   const int y = top + margin;
-  const int toggleWidth = UiHighDpiProfile::enabled ? 96 : 64;
-  out.toggle = fui::Rect{static_cast<int16_t>(pageWidth - margin - toggleWidth), static_cast<int16_t>(y),
-                         static_cast<int16_t>(toggleWidth), static_cast<int16_t>(rowHeight)};
 
   int cursorX = margin;
-  const int rightLimit = out.toggle.x - gap;
+  const int rightLimit = pageWidth - margin;
   if (!composition.empty()) {
     // Show the tail of the composition: the letters just typed are the ones
     // the candidates are for.
@@ -493,17 +540,6 @@ void KeyboardEntryActivity::drawStrip(const StripLayout& layout) {
       }
     }
   }
-
-  // The toggle labels its target: "中" enters Chinese, "En" returns to English.
-  const char* label = chineseMode ? "En" : "\xe4\xb8\xad";
-  const fui::Rect& toggle = layout.toggle;
-  if (chineseMode) {
-    renderer.fillRect(toggle.x, toggle.y, toggle.width, toggle.height, true);
-    renderer.drawText(UI_12_FONT_ID, centeredX(toggle, label, UI_12_FONT_ID), centeredY(toggle), label, false);
-  } else {
-    renderer.drawRect(toggle.x, toggle.y, toggle.width, toggle.height, true);
-    renderer.drawText(UI_12_FONT_ID, centeredX(toggle, label, UI_12_FONT_ID), centeredY(toggle), label, true);
-  }
 }
 
 bool KeyboardEntryActivity::handleStripTap(const int x, const int y) {
@@ -511,10 +547,6 @@ bool KeyboardEntryActivity::handleStripTap(const int x, const int y) {
   StripLayout layout;
   layoutStrip(layout);
   if (layout.strip.empty() || !layout.strip.contains(static_cast<int16_t>(x), static_cast<int16_t>(y))) return false;
-  if (layout.toggle.contains(static_cast<int16_t>(x), static_cast<int16_t>(y))) {
-    setChineseMode(!chineseMode);
-    return true;
-  }
   if (chineseMode && imeActive) {
     if (layout.prev.contains(static_cast<int16_t>(x), static_cast<int16_t>(y))) {
       pageCandidates(-1, layout.cellCount);
@@ -574,6 +606,12 @@ bool KeyboardEntryActivity::activateValue(const int16_t value, const bool longPr
       symbols = false;
       shifted = false;
       clampSelection();
+      return true;
+    case CHINESE_KEY:
+      delPressCount = 0;
+      hintVisible = false;
+      if (!chineseAvailable) return false;
+      setChineseMode(!chineseMode);
       return true;
     case fui::QWERTY_KEY_ENTER:
       // Unconfirmed Pinyin never silently disappears into a saved field.
