@@ -19,6 +19,7 @@
 #include "JjwxcHttpTransport.h"
 #include "JjwxcPsramAllocator.h"
 #include "JjwxcStore.h"
+#include "JjwxcTextWrap.h"
 
 class HalFile;
 
@@ -116,23 +117,31 @@ class JjwxcActivity final : public Activity {
   // measuring every code point against the font -- far too expensive to redo per
   // frame, and a mismatch would push the action rows off the panel.
   //
-  // All Y values are relative to listTop(); all sizes are in panel pixels derived
-  // from the theme's safe area and metrics, never from the 684x1216 panel.
+  // All Y values are relative to blockTop() (listTop() minus the page's own scroll
+  // offset); all sizes are in panel pixels derived from the theme's safe area and
+  // metrics, never from the 684x1216 panel.
   struct DetailLayout {
     int contentWidth = -1;  // the width this was computed for; a change recomputes
     int coverW = 0;         // 0 when there is no cover to draw
     int coverH = 0;
     int factX = 0;          // left edge of the fact lines
-    int factWidth = 0;      // their truncation width
+    int factWidth = 0;      // their wrap width
+    // Wrapped fact lines TO DRAW: a prefix of factLines_, cut back when the collapsed
+    // page has to choose between the facts and the action rows (factCut says so).
     int factLines = 0;
+    bool factCut = false;
     int blurbX = 0;
     int blurbY = 0;      // top of the blurb heading
     int blurbWidth = 0;  // wrap width of the body
-    int blurbLines = 0;  // wrapped body lines, the heading excluded
+    int blurbLines = 0;  // wrapped body lines drawn, the heading excluded
     // True when the body did not fit the space left above the action rows, so the
     // last drawn line gets an ellipsis instead of stopping mid-sentence.
     bool blurbCut = false;
-    int height = 0;  // what rowTop() adds to listTop()
+    // Which mode this was computed in. Part of the cache key: an expanded page has no
+    // row reserve and no cap, so reusing a collapsed layout for it (or the reverse)
+    // would draw a different number of lines than the geometry reports.
+    bool expanded = false;
+    int height = 0;  // what rowTop() adds to blockTop()
   };
 
   void enter(State next);
@@ -294,6 +303,9 @@ class JjwxcActivity final : public Activity {
   // feeds both the block height (so rowTop()/visibleRows() and therefore the row
   // hit-test move down with it) and the drawing loop, which is what keeps
   // drawing and hit-testing on one geometry source (AGENTS.md rule #14).
+  // BookDetail does NOT go through this: its facts wrap, so they are composed and
+  // wrapped once into factText_/factLines_ by buildDetailFacts() instead of being
+  // re-measured per frame. See composeDetailFact().
   bool infoLine(int index, char* buf, size_t bufSize) const;
   int infoLineCount() const;
   int infoBlockHeight() const;
@@ -303,24 +315,66 @@ class JjwxcActivity final : public Activity {
   // frame.
   const DetailLayout& detailLayout() const;
   void renderBookDetail() const;
+  // The i-th fact of the detail block, composed as "label  value" into `buf`, plus how
+  // that fact may be broken: novelTags at its separators, novelClass at its dashes,
+  // everything else stays on one clipped line as before. False once the block's fields
+  // are exhausted. This is the ONLY place those fields are read for display, so
+  // buildDetailFacts() and nothing else decides what a fact says. The break rule comes
+  // out as a parameter rather than being keyed on `index`: which facts are present
+  // depends on the response (a book with nothing blocked has no "blocked" line), so the
+  // tags are not at a fixed index.
+  bool composeDetailFact(int index, char* buf, size_t bufSize, jjwxc::WrapField* field) const;
+  // Composes every fact and wraps it into factText_/factLines_ at `wrapWidth`. Called
+  // from detailLayout(), i.e. once per invalidation, never per frame.
+  void buildDetailFacts(int wrapWidth) const;
+  // Copies cached fact line `index` into `buf`, NUL-terminated. False when there is no
+  // such line.
+  bool detailFactLine(int index, char* buf, size_t bufSize) const;
   // The blurb body: novelIntro when the service sent one, otherwise the one-line
   // novelIntroShort. Never null; empty means "draw no blurb section at all".
   const char* blurbText() const;
   size_t blurbLen() const;
+  // Pixel width of `len` bytes of UTF-8 in `fontId`. Sums per-code-point advances, so
+  // it never needs a NUL-terminated copy and never measures half a sequence.
+  int measureTextWidth(const char* text, size_t len, int fontId) const;
   // Byte length of the wrapped line of `text` starting at `start`, or 0 at the end.
-  // One greedy walk shared by the counting pass and the drawing pass, so the block
-  // height and what actually appears cannot disagree. Always consumes at least one
-  // code point, so a glyph wider than the whole line cannot spin forever, and never
-  // returns a length that ends inside a code point.
+  // Thin renderer-facing wrapper over jjwxc::wrapLineLen(), whose rules the host test
+  // pins; shared by the counting pass and the drawing pass, so the block height and
+  // what actually appears cannot disagree. Always consumes at least one code point, so
+  // a glyph wider than the whole line cannot spin forever, and never returns a length
+  // that ends inside a code point.
   size_t measureWrappedLine(const char* text, size_t textLen, size_t start, int fontId, int maxWidth) const;
+  // The detail page's expand/collapse row. Flips blurbExpanded_, drops the cached
+  // layout so it is recomputed in the new mode, rebuilds the row label and puts the
+  // page's scroll back where a reader expects it.
+  void toggleBlurb();
   void moveSelection(int delta);
   void moveSelectionByPage(int pages);
   void navigateListButtons();
   void ensureVisible();
   int visibleRows() const;
   int listTop() const;
+  // Top edge the detail block is drawn at, i.e. listTop() minus the page's own scroll.
+  // Never above listTop() for the rows below it: maxDetailScroll() stops the page at the
+  // block's own height, which is what keeps renderRows()' clip and rowTouch()'s
+  // "y < top is not a row" on the geometry they were written for.
+  int blockTop() const;
   int rowTop() const;
   int rowHeight() const;
+  // Bottom edge of the content viewport: the theme's safe area, bounded by the panel
+  // height the renderer reports (rule #8 -- never a literal 1216 here).
+  int detailViewportBottom() const;
+  int detailViewportHeight() const;
+  // How far the detail page may scroll, and the clamps that keep it there.
+  int maxDetailScroll() const;
+  void clampDetailScroll();
+  // One page of detail scroll. False when there was nothing to scroll, so the caller
+  // can fall back to paging the rows.
+  bool scrollDetailByPage(int pages);
+  int detailPageSize() const;
+  // Moves the page so the selected action row is inside the viewport. BookDetail's
+  // equivalent of the row-window scroll every other list uses.
+  void ensureDetailRowVisible();
 
   // ---- state ----
   State state_ = State::Disclaimer;
@@ -541,6 +595,29 @@ class JjwxcActivity final : public Activity {
   // the blurb or the cover.
   mutable DetailLayout detailLayout_;
   mutable bool detailLayoutValid_ = false;
+  // Wrapped-line bookkeeping for the detail block, all of it PSRAM-backed and all of
+  // it rebuilt by detailLayout() rather than per frame. This is what keeps measuring a
+  // 1,900-byte blurb and a sixteen-line fact column out of the render path, and it is
+  // why the two are byte ranges (jjwxc::WrapLine) instead of std::string lines: a
+  // vector of strings would put every character back into the ~40 KB of internal RAM
+  // this app has left (see the PsramString comment above).
+  // factText_ owns the composed "label  value" bytes that factLines_ indexes into.
+  mutable jjwxc::PsramString factText_;
+  mutable std::vector<jjwxc::WrapLine, jjwxc::PsramAllocator<jjwxc::WrapLine>> factLines_;
+  // Byte ranges of blurbText(), so drawing a scrolled page skips lines instead of
+  // re-measuring every one of them from the start of the paragraph.
+  mutable std::vector<jjwxc::WrapLine, jjwxc::PsramAllocator<jjwxc::WrapLine>> blurbLines_;
+  // blurbLen() the cached ranges were built for. Part of the layout cache's validity:
+  // a blurb that changed under the cache would otherwise be indexed by stale offsets.
+  mutable size_t blurbLinesForLen_ = 0;
+  // False = the blurb is clamped to what leaves the action rows on the first screen;
+  // true = it takes its full wrapped height and the page scrolls through it. Reset by
+  // enter(), so a book always opens collapsed.
+  bool blurbExpanded_ = false;
+  // Pixels the whole detail page (block AND rows) is scrolled up by. BookDetail is the
+  // only state that uses it; blockTop() folds it into every Y the block, the rows and
+  // the row hit-test are drawn from, so the two cannot drift apart.
+  int detailScroll_ = 0;
   // Persisted metadata of the novel being viewed; also what finalBookPath() is
   // derived from, so the artefact's name cannot drift with a server-side rename.
   JjwxcStore::NovelRecord novel_{};
@@ -738,4 +815,18 @@ class JjwxcActivity final : public Activity {
   // bytes; 8 KB covers a long one with margin and bounds a pathological reply. The
   // allocation is PSRAM, so this costs nothing that matters.
   static constexpr size_t kMaxIntroBytes = 8192;
+  // Action rows the COLLAPSED detail page guarantees to keep inside the first screen.
+  // Two rather than "all of them": a wrapped fact column plus a cover already costs most
+  // of a 1216-px panel, and reserving four to five rows left the blurb no lines at all
+  // while still not fitting. Two keeps the expand/collapse row and the first action on
+  // screen, which is what the page is for; the rest are one page gesture away. Note
+  // this also makes the row count independent of the expand row itself -- BookDetail
+  // always has at least two action rows, so min(rowCount, kDetailRowsReserve) is the
+  // same with and without it, and rebuildRows() can therefore ask "would the collapsed
+  // page hide something?" without the answer depending on the row that asks it.
+  static constexpr int kDetailRowsReserve = 2;
+  // Bound on the wrapped blurb lines one layout may hold. Only reached when expanded,
+  // where the text itself ends the walk long before this; it exists so a pathological
+  // reply cannot make the line list grow without limit.
+  static constexpr int kMaxBlurbLines = 4096;
 };

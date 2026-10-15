@@ -149,6 +149,21 @@ void copyWrappedLine(char* dst, const size_t dstSize, const char* src, const siz
   dst[n] = '\0';
 }
 
+// Marks a line whose continuation was left out, by cutting the line back by exactly what
+// the mark will add and then appending it. Both the fact column and the blurb use it: the
+// line was measured WITHOUT the mark, so appending it without shortening the text would
+// overflow the column by one glyph.
+void appendEllipsis(const GfxRenderer& renderer, const int fontId, char* buf, const size_t bufSize,
+                    const int maxWidth) {
+  if (buf == nullptr || bufSize == 0 || buf[0] == '\0') return;
+  const int markWidth = renderer.getTextWidth(fontId, kEllipsis);
+  if (markWidth <= 0 || maxWidth <= markWidth) return;
+  truncateToWidth(renderer, fontId, buf, maxWidth - markWidth);
+  const size_t used = strlen(buf);
+  const size_t markLen = strlen(kEllipsis);
+  if (used + markLen < bufSize) memcpy(buf + used, kEllipsis, markLen + 1);
+}
+
 // The catalogue sink needs both the activity (for the in-memory list) and the
 // merger that is streaming toc.bin, so it gets one context carrying both. The
 // merger lives on the worker task's stack for the duration of the fetch.
@@ -444,6 +459,10 @@ void JjwxcActivity::enter(State next) {
   state_ = next;
   selected_ = 0;
   scroll_ = 0;
+  // Every page opens collapsed and unscrolled: a book the user comes back to later should
+  // look like the one they left, not like a paragraph they had expanded once.
+  blurbExpanded_ = false;
+  detailScroll_ = 0;
   infoLineCount_ = -1;
   detailLayoutValid_ = false;
   // The cover belongs to one BookDetail screen: it is opened on the way in and let go
@@ -473,6 +492,10 @@ void JjwxcActivity::enter(State next) {
   if (next != State::DownloadRange) refreshPending_ = false;
   armInputBarrier();
   rebuildRows();
+  // The detail page's first row can be the expand/collapse marker, which is an affordance
+  // rather than the thing the user came here to do: land on the first real action instead,
+  // so a stray Confirm caches chapters rather than unfolding the blurb.
+  if (next == State::BookDetail && rows_.size() > 1 && rowIds_[0] == "intro") selected_ = 1;
   requestUpdate();
 }
 
@@ -717,6 +740,31 @@ void JjwxcActivity::rebuildRows() {
         rows_.push_back({tr(STR_JJWXC_REFRESH_CACHE), ""});
         rowIds_.push_back("refresh");
       }
+      // The expand/collapse row, decided from the COLLAPSED layout and never from the
+      // current one: an expanded page shows everything by definition, so asking "is
+      // anything hidden right now" would remove the very row the user needs in order to
+      // collapse it again. The reserve saturates at kDetailRowsReserve rows and this
+      // state always has at least that many action rows, so the answer is the same with
+      // and without this row -- it cannot decide its own existence into a loop.
+      const bool savedExpanded = blurbExpanded_;
+      blurbExpanded_ = false;
+      detailLayoutValid_ = false;
+      const DetailLayout& collapsed = detailLayout();
+      const bool hidden =
+          collapsed.factCut || collapsed.blurbCut || (blurbLen() > 0 && collapsed.blurbLines == 0);
+      blurbExpanded_ = savedExpanded;
+      detailLayoutValid_ = false;
+      if (hidden) {
+        // First, not last: the collapsed page guarantees only the first
+        // kDetailRowsReserve rows, so this is the one row that is always on screen, and
+        // an affordance the user has to scroll to find is not an affordance. The label is
+        // the section it controls (the blurb's own heading, or "more details" when the
+        // book has no blurb and it is the fact column that was cut); the subtitle is the
+        // state, so the row reads as an action rather than as a heading.
+        const char* label = blurbLen() > 0 ? tr(STR_JJWXC_DETAIL_INTRO) : tr(STR_MORE_DETAILS);
+        rows_.insert(rows_.begin(), Row{label, savedExpanded ? tr(STR_HIDE) : tr(STR_SHOW)});
+        rowIds_.insert(rowIds_.begin(), jjwxc::PsramString("intro"));
+      }
       break;
     }
     case State::DownloadRange: {
@@ -816,6 +864,10 @@ void JjwxcActivity::rebuildRows() {
       break;
   }
   if (selected_ >= static_cast<int>(rows_.size())) selected_ = rows_.empty() ? 0 : static_cast<int>(rows_.size()) - 1;
+  // The rows just changed, so the page's own scroll limit changed with them. Clamping
+  // here rather than at each call site is what keeps a stale offset from leaving the user
+  // looking at blank panel after a rebuild; it is free outside BookDetail.
+  clampDetailScroll();
 }
 
 void JjwxcActivity::moveSelection(int delta) {
@@ -3045,52 +3097,11 @@ bool JjwxcActivity::infoLine(const int index, char* buf, const size_t bufSize) c
 
   switch (state_) {
     case State::BookDetail:
-      compose(StrId::STR_JJWXC_DETAIL_AUTHOR, info_.authorName[0] ? info_.authorName : novel_.author);
-      if (emit()) return true;
-      compose(StrId::STR_JJWXC_DETAIL_CLASS, info_.novelClass);
-      if (emit()) return true;
-
-      value[0] = '\0';
-      if (info_.chapterCount != 0) {
-        snprintf(value, sizeof(value), "%lu", static_cast<unsigned long>(info_.chapterCount));
-      }
-      compose(StrId::STR_JJWXC_DETAIL_CHAPTERS, value);
-      if (emit()) return true;
-
-      snprintf(value, sizeof(value), "%lu/%lu", static_cast<unsigned long>(novel_.cachedChapterCount),
-               static_cast<unsigned long>(novel_.remoteChapterCount));
-      compose(StrId::STR_JJWXC_DETAIL_CACHED, value);
-      if (emit()) return true;
-
-      if (novel_.packagedChapterCount > novel_.cachedChapterCount) {
-        snprintf(value, sizeof(value), "%lu",
-                 static_cast<unsigned long>(novel_.packagedChapterCount - novel_.cachedChapterCount));
-        compose(StrId::STR_JJWXC_DETAIL_BLOCKED, value);
-        if (emit()) return true;
-      }
-
-      compose(StrId::STR_JJWXC_DETAIL_SIZE, info_.sizeText);
-      if (emit()) return true;
-
-      if (info_.vipChapterId != 0) {
-        snprintf(value, sizeof(value), "%lu", static_cast<unsigned long>(info_.vipChapterId));
-        compose(StrId::STR_JJWXC_DETAIL_VIP_FROM, value);
-      } else if (info_.chapterCount != 0) {
-        snprintf(line, sizeof(line), "%s", tr(STR_JJWXC_DETAIL_ALL_FREE));
-      }
-      if (emit()) return true;
-
-      compose(StrId::STR_JJWXC_DETAIL_LATEST, info_.lastChapterName);
-      if (emit()) return true;
-      compose(StrId::STR_JJWXC_DETAIL_UPDATED, info_.renewDate);
-      if (emit()) return true;
-      compose(StrId::STR_JJWXC_DETAIL_TAGS, info_.novelTags);
-      if (emit()) return true;
-      // The blurb is deliberately NOT one of these lines. Clipping novelIntro to a
-      // single 192-byte row is what made the detail page read as empty: the field is
-      // ~930 characters for a normal book and one line of it is a teaser with the end
-      // cut off. It is wrapped over as many lines as fit under this block instead --
-      // see detailLayout() and renderBookDetail(), which share one geometry source.
+      // Not here any more. The detail block's facts wrap (a ten-tag list is unreadable
+      // clipped to one line), and a wrapped fact is not one line, so this state composes
+      // its facts in composeDetailFact() and lays them out in buildDetailFacts() -- both
+      // driven by detailLayout(), which is still the one geometry source the drawing and
+      // the row hit-test share.
       return false;
 
     case State::DownloadRange:
@@ -3142,73 +3153,214 @@ bool JjwxcActivity::infoLine(const int index, char* buf, const size_t bufSize) c
 }
 
 // ---------------------------------------------------------------------------
-// The book-detail block: cover, facts beside it, blurb wrapped underneath
+// The book-detail block: cover, wrapped facts beside it, wrapped blurb under it
 // ---------------------------------------------------------------------------
 
 const char* JjwxcActivity::blurbText() const { return intro_.empty() ? info_.introShort : intro_.c_str(); }
 
 size_t JjwxcActivity::blurbLen() const { return intro_.empty() ? strlen(info_.introShort) : intro_.size(); }
 
-size_t JjwxcActivity::measureWrappedLine(const char* text, const size_t textLen, const size_t start, const int fontId,
-                                        const int maxWidth) const {
-  if (text == nullptr || start >= textLen) return 0;
-  // A hard break at the start of a line consumes just the break, so a blank line in
-  // the source (the gap this page puts between the tagline and the blurb) is a line
-  // of its own and both walks below count it the same way.
-  if (text[start] == '\n') return 1;
-  if (text[start] == '\r') return (start + 1 < textLen && text[start + 1] == '\n') ? 2 : 1;
+bool JjwxcActivity::composeDetailFact(const int index, char* buf, const size_t bufSize,
+                                     jjwxc::WrapField* field) const {
+  if (field != nullptr) *field = jjwxc::WrapField::Plain;
+  if (buf == nullptr || bufSize == 0 || index < 0) return false;
+  buf[0] = '\0';
 
-  size_t pos = start;
+  char line[kInfoLineBytes];
+  // Only ever holds a formatted integer; the text fields are passed straight to
+  // compose() from NovelInfo's own fixed buffers.
+  char value[24];
+  line[0] = '\0';
+  int n = 0;
+  // How the fact being composed may be broken. Reported through `field` rather than
+  // derived from `index` downstream: which facts exist depends on the response (a book
+  // with nothing blocked has no "blocked" line), so the tags are not at a fixed index.
+  jjwxc::WrapField want = jjwxc::WrapField::Plain;
+
+  // "label  value", or an empty line when the field is absent, so a novelbasicinfo
+  // response that omits a field never shows a dangling label. Two spaces rather than
+  // punctuation: the separator has to read the same in every language and cannot itself
+  // be a translated string.
+  const auto compose = [&line, &want](const StrId label, const char* text,
+                                      const jjwxc::WrapField f = jjwxc::WrapField::Plain) {
+    want = f;
+    if (text == nullptr || text[0] == '\0') {
+      line[0] = '\0';
+      return;
+    }
+    snprintf(line, sizeof(line), "%s  %s", I18N.get(label), text);
+  };
+  const auto emit = [&]() -> bool {
+    if (line[0] == '\0') return false;
+    if (n++ != index) return false;
+    snprintf(buf, bufSize, "%s", line);
+    if (field != nullptr) *field = want;
+    return true;
+  };
+
+  compose(StrId::STR_JJWXC_DETAIL_AUTHOR, info_.authorName[0] ? info_.authorName : novel_.author);
+  if (emit()) return true;
+  // A category path ("原创-纯爱-近代现代-爱情") clipped to one line loses its tail, so it
+  // breaks at its dashes instead. See JjwxcTextWrap.h for the rule and the host test
+  // that pins it.
+  compose(StrId::STR_JJWXC_DETAIL_CLASS, info_.novelClass, jjwxc::WrapField::Category);
+  if (emit()) return true;
+
+  value[0] = '\0';
+  if (info_.chapterCount != 0) {
+    snprintf(value, sizeof(value), "%lu", static_cast<unsigned long>(info_.chapterCount));
+  }
+  compose(StrId::STR_JJWXC_DETAIL_CHAPTERS, value);
+  if (emit()) return true;
+
+  snprintf(value, sizeof(value), "%lu/%lu", static_cast<unsigned long>(novel_.cachedChapterCount),
+           static_cast<unsigned long>(novel_.remoteChapterCount));
+  compose(StrId::STR_JJWXC_DETAIL_CACHED, value);
+  if (emit()) return true;
+
+  if (novel_.packagedChapterCount > novel_.cachedChapterCount) {
+    snprintf(value, sizeof(value), "%lu",
+             static_cast<unsigned long>(novel_.packagedChapterCount - novel_.cachedChapterCount));
+    compose(StrId::STR_JJWXC_DETAIL_BLOCKED, value);
+    if (emit()) return true;
+  }
+
+  compose(StrId::STR_JJWXC_DETAIL_SIZE, info_.sizeText);
+  if (emit()) return true;
+
+  if (info_.vipChapterId != 0) {
+    snprintf(value, sizeof(value), "%lu", static_cast<unsigned long>(info_.vipChapterId));
+    compose(StrId::STR_JJWXC_DETAIL_VIP_FROM, value);
+  } else if (info_.chapterCount != 0) {
+    want = jjwxc::WrapField::Plain;
+    snprintf(line, sizeof(line), "%s", tr(STR_JJWXC_DETAIL_ALL_FREE));
+  }
+  if (emit()) return true;
+
+  compose(StrId::STR_JJWXC_DETAIL_LATEST, info_.lastChapterName);
+  if (emit()) return true;
+  compose(StrId::STR_JJWXC_DETAIL_UPDATED, info_.renewDate);
+  if (emit()) return true;
+  // A ten-tag list is exactly as unreadable clipped as the category path was, and for
+  // the same reason: it is a list, not a sentence. Broken at its separators so no tag is
+  // ever split in half.
+  compose(StrId::STR_JJWXC_DETAIL_TAGS, info_.novelTags, jjwxc::WrapField::Tags);
+  if (emit()) return true;
+  // The blurb is deliberately NOT one of these facts. Clipping novelIntro to a single
+  // 192-byte row is what made the detail page read as empty: the field is ~930
+  // characters for a normal book and one line of it is a teaser with the end cut off. It
+  // is wrapped over as many lines as fit under this block instead -- see detailLayout()
+  // and renderBookDetail(), which share one geometry source.
+  return false;
+}
+
+void JjwxcActivity::buildDetailFacts(const int wrapWidth) const {
+  factText_.clear();
+  factLines_.clear();
+  const auto measure = [this](const char* s, const size_t n) { return measureTextWidth(s, n, kSmallFont); };
+  char buf[kInfoLineBytes];
+  for (int i = 0;; ++i) {
+    jjwxc::WrapField field = jjwxc::WrapField::Plain;
+    if (!composeDetailFact(i, buf, sizeof(buf), &field)) break;
+    const size_t textLen = strlen(buf);
+    if (textLen == 0) continue;
+    if (field == jjwxc::WrapField::Plain || wrapWidth <= 0) {
+      // One line, clipped to the column exactly as before this page could wrap.
+      if (wrapWidth > 0) truncateToWidth(renderer, kSmallFont, buf, wrapWidth);
+      const size_t keep = std::min(strlen(buf), static_cast<size_t>(0xFFFF));
+      if (keep == 0) continue;
+      const auto offset = static_cast<uint32_t>(factText_.size());
+      factText_.append(buf, keep);
+      factLines_.push_back({offset, static_cast<uint16_t>(keep)});
+      continue;
+    }
+    // Wrapped: each line's own bytes are appended, minus the separators the break
+    // consumed, so a continuation line never starts with a dangling space. The offsets
+    // therefore index factText_, not the composed line -- which is what lets the drawing
+    // loop copy a line out without composing or measuring anything.
+    for (size_t pos = 0; pos < textLen;) {
+      const size_t n = jjwxc::wrapLineLen(buf, textLen, pos, wrapWidth, field, measure);
+      if (n == 0) break;
+      size_t keep = std::min(n, textLen - pos);
+      while (keep > 0 && (buf[pos + keep - 1] == ' ' || buf[pos + keep - 1] == '\t')) --keep;
+      if (keep > 0 && keep <= 0xFFFF) {
+        const auto offset = static_cast<uint32_t>(factText_.size());
+        factText_.append(buf + pos, keep);
+        factLines_.push_back({offset, static_cast<uint16_t>(keep)});
+      }
+      pos += n;
+    }
+  }
+}
+
+bool JjwxcActivity::detailFactLine(const int index, char* buf, const size_t bufSize) const {
+  if (buf == nullptr || bufSize == 0) return false;
+  buf[0] = '\0';
+  if (index < 0 || static_cast<size_t>(index) >= factLines_.size()) return false;
+  const auto& wl = factLines_[static_cast<size_t>(index)];
+  if (wl.offset >= factText_.size()) return false;
+  const size_t avail = factText_.size() - wl.offset;
+  copyWrappedLine(buf, bufSize, factText_.data() + wl.offset, std::min<size_t>(wl.bytes, avail));
+  return true;
+}
+
+int JjwxcActivity::measureTextWidth(const char* text, const size_t len, const int fontId) const {
+  if (text == nullptr || len == 0) return 0;
   int width = 0;
   char glyph[8];
-  while (pos < textLen) {
-    if (text[pos] == '\n' || text[pos] == '\r') break;
-    // Length of the code point at pos, from its lead byte. A stray continuation byte
-    // (a malformed stream) is consumed one byte at a time, which keeps the walk
-    // moving instead of spinning on it.
-    const auto lead = static_cast<unsigned char>(text[pos]);
-    size_t len = 1;
-    if (lead >= 0xF0) len = 4;
-    else if (lead >= 0xE0) len = 3;
-    else if (lead >= 0xC0) len = 2;
-    if (pos + len > textLen) len = textLen - pos;  // truncated tail: take what is left
-    if (len >= sizeof(glyph)) break;               // not a UTF-8 lead: stop rather than guess
-    memcpy(glyph, text + pos, len);
-    glyph[len] = '\0';
-    const int advance = renderer.getTextAdvanceX(fontId, glyph, EpdFontFamily::REGULAR);
-    // `pos > start` is what makes the return value non-zero for a glyph wider than
-    // the whole line: without it the caller would loop on the same position forever.
-    if (maxWidth > 0 && width + advance > maxWidth && pos > start) break;
-    width += advance;
-    pos += len;
+  for (size_t pos = 0; pos < len;) {
+    const size_t n = jjwxc::utf8CharLen(text, len, pos);
+    if (n == 0 || n >= sizeof(glyph)) break;  // not a UTF-8 lead: stop rather than guess
+    memcpy(glyph, text + pos, n);
+    glyph[n] = '\0';
+    width += renderer.getTextAdvanceX(fontId, glyph, EpdFontFamily::REGULAR);
+    pos += n;
   }
-  return pos - start;
+  return width;
+}
+
+size_t JjwxcActivity::measureWrappedLine(const char* text, const size_t textLen, const size_t start, const int fontId,
+                                        const int maxWidth) const {
+  // One greedy walk, shared by the counting pass and the drawing pass, so the block
+  // height and what actually appears cannot disagree. The rules live in JjwxcTextWrap.h
+  // (pure, host-tested); this only supplies the renderer's glyph advances.
+  return jjwxc::wrapLineLen(text, textLen, start, maxWidth, jjwxc::WrapField::Plain,
+                            [this, fontId](const char* s, const size_t n) { return measureTextWidth(s, n, fontId); });
 }
 
 const JjwxcActivity::DetailLayout& JjwxcActivity::detailLayout() const {
   const auto& metrics = UITheme::getInstance().getMetrics();
   const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, true);
   const int contentWidth = std::max(0, safe.width - 2 * metrics.contentSidePadding);
-  // Recomputed on a state change and on a content-width change, never per frame:
-  // counting the wrapped blurb measures every code point against the font.
-  if (detailLayoutValid_ && detailLayout_.contentWidth == contentWidth) return detailLayout_;
+  const size_t blurbBytes = blurbLen();
+  // Recomputed on a state change, on a content-width change, on the expand/collapse
+  // toggle and when the blurb itself changed -- never per frame, because counting
+  // wrapped lines measures every code point against the font.
+  if (detailLayoutValid_ && detailLayout_.contentWidth == contentWidth &&
+      detailLayout_.expanded == blurbExpanded_ && blurbLinesForLen_ == blurbBytes)
+    return detailLayout_;
 
   DetailLayout L;
   L.contentWidth = contentWidth;
+  L.expanded = blurbExpanded_;
   const int factLineH = renderer.getLineHeight(kSmallFont);
   const int blurbLineH = renderer.getLineHeight(kListFont);
-  // Same bottom edge visibleRows() uses, so the block and the action rows below it
-  // are measured against each other rather than against the raw panel.
-  const int viewportBottom = safe.y + safe.height - metrics.verticalSpacing;
-  const int available = std::max(0, viewportBottom - listTop());
-  // The rows are the point of the page: a blurb that pushed them off the panel would
-  // be both unreadable and unreachable, since the hit-test below would report a
-  // viewport with nothing in it. They are few (two to four), so reserving all of them
-  // costs less than a screenful of prose.
-  const int rowsReserve = static_cast<int>(rows_.size()) * rowHeight();
-
-  const int factLines = infoLineCount();
-  L.factLines = factLines;
+  // Same bottom edge visibleRows() uses, so the block and the action rows below it are
+  // measured against each other rather than against the raw panel.
+  const int available = detailViewportHeight();
+  // The rows are the point of the page: a blurb that pushed them off the panel would be
+  // both unreadable and unreachable, since the hit-test below would report a viewport
+  // with nothing in it. Collapsed, the block therefore gets only what is left once the
+  // first kDetailRowsReserve rows are paid for; expanded, it gets the whole viewport and
+  // the page scrolls instead (maxDetailScroll()).
+  const int rowsReserve = blurbExpanded_
+                              ? 0
+                              : std::min(static_cast<int>(rows_.size()), kDetailRowsReserve) * rowHeight();
+  // Everything the block may cost, kInfoBlockGap included, so that
+  // L.height + rowsReserve <= available holds by construction. That inequality is the
+  // whole guarantee the collapsed page rests on: rowTop() = listTop() + L.height, so the
+  // reserved rows end at rowTop() + rowsReserve <= viewportBottom.
+  const int budget = std::max(0, available - rowsReserve - kInfoBlockGap);
 
   // Cover slot. Reserved when a thumbnail is open OR when a cover URL is known -- the
   // second case draws the theme's placeholder, so an offline book and a book whose
@@ -3218,9 +3370,9 @@ const JjwxcActivity::DetailLayout& JjwxcActivity::detailLayout() const {
   if (wantCover && contentWidth > 0) {
     int coverW = std::min(kCoverThumbWidth, contentWidth * 40 / 100);
     int coverH = coverW * 7 / 5;  // the service's own 300x420 aspect
-    // Never taller than what is left above the rows once one blurb line and its
-    // heading are paid for.
-    const int maxH = std::max(0, available - rowsReserve - blurbLineH - kBlurbGap);
+    // Never taller than what is left above the rows once the blurb's heading and its gap
+    // are paid for.
+    const int maxH = std::max(0, budget - blurbLineH - kBlurbGap);
     if (coverH > maxH) {
       coverH = maxH;
       coverW = coverH * 5 / 7;
@@ -3233,35 +3385,57 @@ const JjwxcActivity::DetailLayout& JjwxcActivity::detailLayout() const {
   L.factX = L.coverW > 0 ? L.coverW + kCoverGap : 0;
   L.factWidth = std::max(0, contentWidth - L.factX);
 
+  // The facts, wrapped at the column width. Built before the height is settled because
+  // the height IS the wrapped line count; nothing above depends on that count, so there
+  // is no cycle to break.
+  buildDetailFacts(L.factWidth);
+  const int factTotal = static_cast<int>(factLines_.size());
+  int factLines = factTotal;
+  // A wrapped fact column can be taller than the whole panel -- sixteen lines for a book
+  // with a long category path, a long latest-chapter name and ten tags -- and the action
+  // rows still have to be on the first screen. Collapsed, the column is therefore cut
+  // back to the budget and factCut says so; the expand row is what brings the rest back,
+  // so nothing is lost, only deferred.
+  if (!blurbExpanded_ && factLineH > 0 && factTotal * factLineH > budget) {
+    factLines = std::max(0, budget / factLineH);
+    L.factCut = factLines < factTotal;
+  }
+  L.factLines = factLines;
+
   // The top band is whichever of the picture and the fact column is taller; the two
   // sit side by side, so the shorter one simply ends early.
   int y = std::max(L.coverH, factLines * factLineH);
 
-  const size_t len = blurbLen();
   L.blurbX = 0;
   L.blurbWidth = contentWidth;
-  const int room = available - rowsReserve - y - kBlurbGap - blurbLineH;
-  const int maxBlurbLines = room > 0 ? room / blurbLineH : 0;
-  if (len > 0 && L.blurbWidth > 0 && maxBlurbLines > 0) {
-    const char* text = blurbText();
-    y += kBlurbGap;
-    L.blurbY = y;
-    y += blurbLineH;  // the heading
-    // Stops one line past the budget: enough to know the text was cut, without
-    // measuring a 900-character blurb that cannot be shown.
-    int lines = 0;
-    for (size_t pos = 0; pos < len && lines <= maxBlurbLines;) {
-      const size_t n = measureWrappedLine(text, len, pos, kListFont, L.blurbWidth);
-      if (n == 0) break;
-      pos += n;
-      ++lines;
+  blurbLines_.clear();
+  blurbLinesForLen_ = blurbBytes;
+  if (blurbBytes > 0 && L.blurbWidth > 0) {
+    // Collapsed: only as many wrapped lines as still leave the reserved rows inside the
+    // viewport, which can legitimately be zero. Expanded: all of them, and the page
+    // scrolls. The heading is not free, so it comes out of the room first.
+    const int room = budget - y - kBlurbGap - blurbLineH;
+    const int linesThatFit = room > 0 && blurbLineH > 0 ? room / blurbLineH : 0;
+    const int maxLines = std::clamp(blurbExpanded_ ? kMaxBlurbLines : linesThatFit, 0, kMaxBlurbLines);
+    if (maxLines > 0) {
+      y += kBlurbGap;
+      L.blurbY = y;
+      y += blurbLineH;  // the heading
+      const char* text = blurbText();
+      size_t pos = 0;
+      // Stops at the budget: one line short of the whole paragraph, which is enough to
+      // know the text was cut without measuring a 900-character blurb that cannot be
+      // shown collapsed anyway.
+      while (pos < blurbBytes && static_cast<int>(blurbLines_.size()) < maxLines) {
+        const size_t n = measureWrappedLine(text, blurbBytes, pos, kListFont, L.blurbWidth);
+        if (n == 0) break;
+        blurbLines_.push_back({static_cast<uint32_t>(pos), static_cast<uint16_t>(std::min<size_t>(n, 0xFFFF))});
+        pos += n;
+      }
+      L.blurbLines = static_cast<int>(blurbLines_.size());
+      L.blurbCut = pos < blurbBytes;
+      y += L.blurbLines * blurbLineH;
     }
-    if (lines > maxBlurbLines) {
-      lines = maxBlurbLines;
-      L.blurbCut = true;
-    }
-    L.blurbLines = lines;
-    y += lines * blurbLineH;
   }
 
   // Nothing at all to show -- no metadata, no cover, no blurb, which is what an
@@ -3275,21 +3449,85 @@ const JjwxcActivity::DetailLayout& JjwxcActivity::detailLayout() const {
   return detailLayout_;
 }
 
-int JjwxcActivity::rowTop() const { return listTop() + infoBlockHeight(); }
+int JjwxcActivity::blockTop() const { return listTop() - (state_ == State::BookDetail ? detailScroll_ : 0); }
+
+int JjwxcActivity::rowTop() const { return blockTop() + infoBlockHeight(); }
 
 int JjwxcActivity::rowHeight() const {
   return renderer.getLineHeight(kListFont) + renderer.getLineHeight(kSmallFont) + 10;
 }
 
-int JjwxcActivity::visibleRows() const {
+int JjwxcActivity::detailViewportBottom() const {
   const auto& metrics = UITheme::getInstance().getMetrics();
   const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, true);
-  const int bottom = safe.y + safe.height - metrics.verticalSpacing;
+  // The theme's safe area is already inside the panel; the panel height the renderer
+  // reports is the hard bound (rule #8 -- never a literal panel size in an activity).
+  return std::min(safe.y + safe.height - metrics.verticalSpacing, renderer.getScreenHeight());
+}
+
+int JjwxcActivity::detailViewportHeight() const { return std::max(0, detailViewportBottom() - listTop()); }
+
+int JjwxcActivity::visibleRows() const {
+  const int bottom = detailViewportBottom();
   const int h = rowHeight();
   return h > 0 ? std::max(1, (bottom - rowTop()) / h) : 1;
 }
 
+int JjwxcActivity::maxDetailScroll() const {
+  if (state_ != State::BookDetail) return 0;
+  const int blockH = infoBlockHeight();
+  const int rowsH = static_cast<int>(rows_.size()) * rowHeight();
+  const int overflow = blockH + rowsH - detailViewportHeight();
+  if (overflow <= 0) return 0;
+  // Never further than the block's own height. rowTop() = listTop() - detailScroll_ +
+  // blockH then stays >= listTop(), which is what keeps renderRows()' clip, its scroll
+  // hint and rowTouch()'s "a tap above `top` is not a row" on the geometry they were
+  // written for: the rows can be pushed BELOW the viewport, never above it.
+  return std::min(blockH, overflow);
+}
+
+void JjwxcActivity::clampDetailScroll() { detailScroll_ = std::clamp(detailScroll_, 0, maxDetailScroll()); }
+
+int JjwxcActivity::detailPageSize() const {
+  // A page of the content viewport, less one line of text so the reader keeps a line of
+  // context across the turn. Never smaller than one row, or a page gesture would crawl.
+  return std::max(rowHeight(), detailViewportHeight() - renderer.getLineHeight(kListFont));
+}
+
+bool JjwxcActivity::scrollDetailByPage(const int pages) {
+  if (pages == 0) return false;
+  const int maxScroll = maxDetailScroll();
+  if (maxScroll <= 0) return false;
+  const int next = std::clamp(detailScroll_ + pages * detailPageSize(), 0, maxScroll);
+  if (next == detailScroll_) return false;  // already at that end: let the rows page
+  detailScroll_ = next;
+  requestUpdate();
+  return true;
+}
+
+void JjwxcActivity::ensureDetailRowVisible() {
+  const int h = rowHeight();
+  if (h <= 0 || selected_ < 0 || static_cast<size_t>(selected_) >= rows_.size()) return;
+  // scroll_ is 0 in this state, so row i sits at rowTop() + i * h.
+  const int y = rowTop() + selected_ * h;
+  const int bottom = detailViewportBottom();
+  if (y < listTop()) {
+    detailScroll_ -= listTop() - y;
+  } else if (y + h > bottom) {
+    detailScroll_ += y + h - bottom;
+  }
+  clampDetailScroll();
+}
+
 void JjwxcActivity::ensureVisible() {
+  if (state_ == State::BookDetail) {
+    // One scroll for the whole page. The rows are laid out from rowTop() in order and the
+    // PAGE moves to follow the selection, so the row window stays at 0 and cannot
+    // disagree with the block above it -- which is what two independent scrolls would do.
+    scroll_ = 0;
+    ensureDetailRowVisible();
+    return;
+  }
   const int vis = visibleRows();
   if (selected_ < scroll_) scroll_ = selected_;
   else if (selected_ >= scroll_ + vis) scroll_ = selected_ - vis + 1;
@@ -3312,14 +3550,20 @@ void JjwxcActivity::renderHeader(const char* title, const char* subtitle) const 
 }
 
 void JjwxcActivity::renderRows() const {
-  if (rows_.empty()) {
-    renderer.drawCenteredText(kBodyFont, rowTop() + rowHeight(), tr(STR_JJWXC_EMPTY));
-    return;
-  }
   const auto& metrics = UITheme::getInstance().getMetrics();
   const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, true);
   const int x = safe.x + metrics.contentSidePadding;
   const int h = rowHeight();
+  const int viewportBottom = detailViewportBottom();
+  // BookDetail scrolls its whole page, so an expanded blurb can push the row viewport
+  // off the bottom entirely. There is then nothing to draw, nothing to hit-test and
+  // nothing wrong: this is a state, not a fault, and both the empty-list message and the
+  // geometry warning below would be noise (or worse, off-screen drawing).
+  if (rowTop() >= viewportBottom) return;
+  if (rows_.empty()) {
+    renderer.drawCenteredText(kBodyFont, rowTop() + rowHeight(), tr(STR_JJWXC_EMPTY));
+    return;
+  }
   const int vis = visibleRows();
   const int last = std::min(scroll_ + vis, static_cast<int>(rows_.size()));
 
@@ -3334,10 +3578,14 @@ void JjwxcActivity::renderRows() const {
   // one of rowTop(), rowHeight() or visibleRows() returned something impossible, and the
   // geometry dump below is what identifies which. ClipScope is the same tool three other
   // activities in this repo use for exactly this symptom.
-  const int viewportBottom = safe.y + safe.height - metrics.verticalSpacing;
   const GfxRenderer::ClipScope clip(renderer, safe.x, rowTop(), safe.width,
                                     viewportBottom > rowTop() ? viewportBottom - rowTop() : 0);
-  if (rowTop() + vis * h > viewportBottom || scroll_ < 0 || vis <= 0) {
+  // `vis` has a floor of 1, so a page that leaves room for LESS than one row (an expanded
+  // blurb, or a fact column that had to be cut) satisfies rowTop() + vis*h > bottom while
+  // being perfectly sane. Only the impossible cases are reported: a per-frame LOG_ERR that
+  // fires on a legitimate state is exactly the log flood this clip exists to stop.
+  const int roomBelow = viewportBottom - rowTop();
+  if (scroll_ < 0 || vis <= 0 || (roomBelow >= h && rowTop() + vis * h > viewportBottom)) {
     LOG_ERR(kTag, "list geometry is off-screen: rowTop=%d rowH=%d vis=%d scroll=%d rows=%u last=%d bottom=%d",
             rowTop(), h, vis, scroll_, (unsigned)rows_.size(), last, viewportBottom);
   }
@@ -3432,25 +3680,31 @@ void JjwxcActivity::renderInfoBlock() const {
 }
 
 // Draws the book-detail block from the cached layout. Every number it uses comes out
-// of detailLayout(), and every line it draws is measured by the same
-// measureWrappedLine() the layout counted with, so what appears on the panel and what
-// rowTop() tells the hit-tester are the same geometry.
+// of detailLayout(), and every line it draws is one the layout measured and recorded,
+// so what appears on the panel and what rowTop() tells the hit-tester are the same
+// geometry.
 //
-// Allocation-free: the cover's Bitmap and its row scratch were created when the state
-// was entered, the two text buffers are on the stack, and the only per-frame work is
-// the wrap walk itself.
+// Allocation-free and measurement-free: the cover's Bitmap and its row scratch were
+// created when the state was entered, the wrapped lines were recorded by the layout
+// pass, and the two text buffers are on the stack. Per frame this only copies lines out
+// of PSRAM and skips the ones the page has scrolled past.
 void JjwxcActivity::renderBookDetail() const {
   const DetailLayout& L = detailLayout();
   const auto& metrics = UITheme::getInstance().getMetrics();
   const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, true);
   const int x0 = safe.x + metrics.contentSidePadding;
-  const int top = listTop();
+  const int top = blockTop();
+  const int viewportBottom = detailViewportBottom();
+  // The page scrolls, so the block can be partly above the viewport; without the clip it
+  // would paint over the header. Same tool renderRows() uses for the same reason.
+  const GfxRenderer::ClipScope clip(renderer, safe.x, listTop(), safe.width,
+                                    std::max(0, viewportBottom - listTop()));
 
   // drawBitmap() scales a bitmap DOWN to fit the box and never up
   // (GfxRenderer.cpp:1887), which is why the thumbnail is generated at exactly the
   // size this slot asks for: on the panel it was sized for it is a 1:1 blit, and on a
   // narrower one it shrinks once rather than twice.
-  if (L.coverW > 0 && L.coverH > 0) {
+  if (L.coverW > 0 && L.coverH > 0 && top + L.coverH > listTop() && top < viewportBottom) {
     const Rect slot{x0, top, L.coverW, L.coverH};
     if (coverBitmap_) {
       renderer.drawBitmap(*coverBitmap_, slot.x, slot.y, slot.width, slot.height);
@@ -3465,43 +3719,40 @@ void JjwxcActivity::renderBookDetail() const {
   if (L.factLines > 0 && L.factWidth > 0) {
     char buf[kInfoLineBytes];
     const int lineH = renderer.getLineHeight(kSmallFont);
-    int y = top;
     for (int i = 0; i < L.factLines; ++i) {
-      if (!infoLine(i, buf, sizeof(buf))) break;
-      // Clipped to the column, not wrapped: the column's height is part of the layout
-      // the rows below are positioned from.
-      truncateToWidth(renderer, kSmallFont, buf, L.factWidth);
+      const int y = top + i * lineH;
+      if (y + lineH <= listTop()) continue;  // scrolled above the viewport
+      if (y >= viewportBottom) break;        // and so is everything after it
+      if (!detailFactLine(i, buf, sizeof(buf))) break;
+      if (i == L.factLines - 1 && L.factCut) appendEllipsis(renderer, kSmallFont, buf, sizeof(buf), L.factWidth);
       renderer.drawText(kSmallFont, x0 + L.factX, y, buf, true);
-      y += lineH;
     }
   }
 
   if (L.blurbLines <= 0) return;
   const int lineH = renderer.getLineHeight(kListFont);
-  renderer.drawText(kListFont, x0 + L.blurbX, top + L.blurbY, tr(STR_JJWXC_DETAIL_INTRO), true, EpdFontFamily::BOLD);
+  const int headingY = top + L.blurbY;
+  if (headingY + lineH > listTop() && headingY < viewportBottom) {
+    renderer.drawText(kListFont, x0 + L.blurbX, headingY, tr(STR_JJWXC_DETAIL_INTRO), true, EpdFontFamily::BOLD);
+  }
 
   const char* text = blurbText();
   const size_t len = blurbLen();
-  const int ellipsisWidth = renderer.getTextWidth(kListFont, kEllipsis);
   char buf[kBlurbLineBytes];
-  int y = top + L.blurbY + lineH;
-  size_t pos = 0;
-  for (int i = 0; i < L.blurbLines && pos < len; ++i, y += lineH) {
-    const size_t n = measureWrappedLine(text, len, pos, kListFont, L.blurbWidth);
-    if (n == 0) break;
-    copyWrappedLine(buf, sizeof(buf), text + pos, n);
-    if (i == L.blurbLines - 1 && L.blurbCut && ellipsisWidth > 0 && L.blurbWidth > ellipsisWidth) {
-      // The line was measured without the mark, so it is cut back by exactly what the
-      // mark adds. Without this the last line would overflow the column by one glyph.
-      truncateToWidth(renderer, kListFont, buf, L.blurbWidth - ellipsisWidth);
-      const size_t used = strlen(buf);
-      const size_t markLen = strlen(kEllipsis);
-      if (used + markLen < sizeof(buf)) memcpy(buf + used, kEllipsis, markLen + 1);
-    }
+  for (int i = 0; i < L.blurbLines; ++i) {
+    const int y = headingY + lineH * (i + 1);
+    if (y + lineH <= listTop()) continue;
+    if (y >= viewportBottom) break;
+    if (static_cast<size_t>(i) >= blurbLines_.size()) break;
+    const auto& wl = blurbLines_[static_cast<size_t>(i)];
+    // The blurb is replaced by the worker and the offsets by the layout pass; if the two
+    // ever disagree, stop rather than index past the paragraph.
+    if (wl.offset >= len) break;
+    copyWrappedLine(buf, sizeof(buf), text + wl.offset, std::min<size_t>(wl.bytes, len - wl.offset));
+    if (i == L.blurbLines - 1 && L.blurbCut) appendEllipsis(renderer, kListFont, buf, sizeof(buf), L.blurbWidth);
     // An empty line is the gap between the tagline and the blurb: counted by the
     // layout so the two agree, and drawn as nothing.
     if (buf[0] != '\0') renderer.drawText(kListFont, x0 + L.blurbX, y, buf, true);
-    pos += n;
   }
 }
 
@@ -3821,7 +4072,13 @@ void JjwxcActivity::loop() {
   // reports, so the two cannot both claim one contact.
   const auto swipe = mappedInput.wasSwipe();
   if (swipe == MappedInputManager::SwipeDir::Up || swipe == MappedInputManager::SwipeDir::Down) {
-    moveSelectionByPage(swipe == MappedInputManager::SwipeDir::Up ? 1 : -1);
+    const int pages = swipe == MappedInputManager::SwipeDir::Up ? 1 : -1;
+    // BookDetail scrolls the whole page -- block and rows together -- rather than
+    // windowing the rows, because an expanded blurb is taller than the panel and the
+    // action rows have to be able to reach the top. Falls through to paging the rows when
+    // the page has nothing to scroll, which is every other state (and a detail page whose
+    // content already fits).
+    if (!scrollDetailByPage(pages)) moveSelectionByPage(pages);
     return;
   }
 
@@ -3888,8 +4145,15 @@ void JjwxcActivity::loop() {
 void JjwxcActivity::navigateListButtons() {
   buttonNavigator_.onPreviousPress([this] { moveSelection(-1); });
   buttonNavigator_.onNextPress([this] { moveSelection(1); });
-  buttonNavigator_.onPreviousContinuous([this] { moveSelectionByPage(-1); });
-  buttonNavigator_.onNextContinuous([this] { moveSelectionByPage(1); });
+  // Held, the same keys page. On BookDetail a page moves the whole page (see the swipe
+  // path in loop() for why), and only falls back to windowing the rows when there is
+  // nothing to scroll.
+  buttonNavigator_.onPreviousContinuous([this] {
+    if (!scrollDetailByPage(-1)) moveSelectionByPage(-1);
+  });
+  buttonNavigator_.onNextContinuous([this] {
+    if (!scrollDetailByPage(1)) moveSelectionByPage(1);
+  });
 }
 
 void JjwxcActivity::moveSelectionByPage(const int pages) {
@@ -4143,7 +4407,9 @@ void JjwxcActivity::promptClearAccount() {
 void JjwxcActivity::showBookActions() {
   if (selected_ < 0 || static_cast<size_t>(selected_) >= rowIds_.size()) return;
   const std::string id(rowIds_[static_cast<size_t>(selected_)].c_str());
-  if (id == "cache") {
+  if (id == "intro") {
+    toggleBlurb();
+  } else if (id == "cache") {
     loadChapters(State::DownloadRange);
   } else if (id == "chapters") {
     loadChapters(State::ChapterList);
@@ -4152,6 +4418,43 @@ void JjwxcActivity::showBookActions() {
   } else if (id == "refresh") {
     promptRefresh();
   }
+}
+
+// Expands or collapses the detail block. This is the one input on this page that changes
+// the page's own geometry, so it invalidates everything derived from it: the cached
+// layout (which rebuildRows() drops), the row label, and the scroll offset -- an offset
+// that was sane for a 400-px block is not sane for a 5,000-px one, and a stale value
+// would leave the user looking at blank panel with the rows unreachable.
+void JjwxcActivity::toggleBlurb() {
+  blurbExpanded_ = !blurbExpanded_;
+  detailScroll_ = 0;
+  // Rebuilds the row (its subtitle is the state) and drops detailLayoutValid_, so the
+  // next geometry read recomputes in the new mode.
+  rebuildRows();
+  if (blurbExpanded_) {
+    // Put the paragraph the user just asked for at the top of the viewport. An expanded
+    // blurb sits under a full (uncut) fact column, so at offset 0 it is entirely below
+    // the fold and the only visible effect of the tap would be an ellipsis disappearing
+    // -- which reads as a tap that did nothing. Clamped, so a short expansion that
+    // already fits does not move the page at all.
+    detailScroll_ = std::max(0, detailLayout().blurbY);
+  }
+  // Collapsing starts back at the top: the cover, the facts and the action rows are what
+  // the collapsed page is for, and an offset that was sane for a 5,000-px block is not
+  // sane for a 700-px one.
+  clampDetailScroll();
+  scroll_ = 0;
+  if (selected_ >= static_cast<int>(rows_.size())) {
+    selected_ = rows_.empty() ? 0 : static_cast<int>(rows_.size()) - 1;
+  }
+  // Deliberately NOT ensureVisible(): that follows the selection, and expanding makes the
+  // block thousands of pixels tall, so "show the selected row" would throw the user
+  // straight past the paragraph they just asked to read. Navigation moves the offset
+  // afterwards, which is what the page scroll is for.
+  // A screenful of prose appearing or disappearing is worth a full waveform; the fast LUT
+  // ghosts the previous layout badly at this scale.
+  fullRefreshPending_ = true;
+  requestUpdate();
 }
 
 // Refresh is an explicit choice, never a consequence of the EPUB already
