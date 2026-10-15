@@ -345,10 +345,16 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
         // / The water-ripple turn is a capability of Read Pico's epdiy LCD path
         // (EpdiyLcd/src/e0470_page_turn); other panels lack the engine, so the entry
         // is absent entirely rather than inert.
+        //
+        // Deliberately NOT .withTextSettings(): that flag hides an entry from the main
+        // Settings list (SettingsActivity skips inTextSettings rows) and shows it only in
+        // the in-reader text-settings screen, which is right for per-book typography like
+        // font size but wrong here. This is a device capability the user sets once, and
+        // two people looking for it in the Settings menu and the reader category both
+        // failed to find it while it lived behind that flag.
         SettingInfo::Enum(StrId::STR_PAGE_TURN_EFFECT, &CrossPointSettings::pageTurnEffect,
                           {StrId::STR_TURN_EFFECT_DIRECT, StrId::STR_TURN_EFFECT_WATER}, "pageTurnEffect",
-                          StrId::STR_CAT_READER)
-            .withTextSettings(),
+                          StrId::STR_CAT_READER),
 #endif
     });
     v.insert(v.end(), {
