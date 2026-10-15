@@ -1,6 +1,6 @@
 diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/include/EpdiyLcd.h sdk_work/libs/display/EpdiyLcd/include/EpdiyLcd.h
---- sdk_pristine/libs/display/EpdiyLcd/include/EpdiyLcd.h	2026-10-15 10:58:55
-+++ sdk_work/libs/display/EpdiyLcd/include/EpdiyLcd.h	2026-10-15 11:00:14
+--- sdk_pristine/libs/display/EpdiyLcd/include/EpdiyLcd.h	2026-10-15 14:24:25
++++ sdk_work/libs/display/EpdiyLcd/include/EpdiyLcd.h	2026-10-15 14:26:14
 @@ -120,6 +120,17 @@
  /// documents the same trap; this keeps a base image for the same reason.
  bool epdiyLcdDrawGray(const uint8_t* lsb, const uint8_t* msb, EpdiyLcdRefresh mode, bool turnOff);
@@ -20,8 +20,8 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/include/EpdiyLcd.h s
  /// / Enter low power: drop the rails and release LCD_CAM/GDMA/RMT.
  void epdiyLcdDeepSleep();
 diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk_work/libs/display/EpdiyLcd/src/EpdiyLcd.cpp
---- sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp	2026-10-15 10:58:55
-+++ sdk_work/libs/display/EpdiyLcd/src/EpdiyLcd.cpp	2026-10-15 11:00:14
+--- sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp	2026-10-15 14:24:25
++++ sdk_work/libs/display/EpdiyLcd/src/EpdiyLcd.cpp	2026-10-15 14:26:14
 @@ -31,6 +31,7 @@
  // / epdiy headers without extern "C" guards are wrapped here; re-wrapping the
  // guarded ones is harmless.
@@ -112,8 +112,8 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk
  
  }  // namespace freeink
 diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/e0470/e0470_epaper_waveform.c sdk_work/libs/display/EpdiyLcd/src/e0470/e0470_epaper_waveform.c
---- sdk_pristine/libs/display/EpdiyLcd/src/e0470/e0470_epaper_waveform.c	2026-10-15 10:58:55
-+++ sdk_work/libs/display/EpdiyLcd/src/e0470/e0470_epaper_waveform.c	2026-10-15 11:00:14
+--- sdk_pristine/libs/display/EpdiyLcd/src/e0470/e0470_epaper_waveform.c	2026-10-15 14:24:25
++++ sdk_work/libs/display/EpdiyLcd/src/e0470/e0470_epaper_waveform.c	2026-10-15 14:26:14
 @@ -80,6 +80,33 @@
      .temp_intervals = e0470_intervals,
  };
@@ -212,8 +212,8 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/e0470/e0470_epap
 +    e0470_textturn_soft_settle();
  }
 diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/e0470/include/e0470_epaper_waveform.h sdk_work/libs/display/EpdiyLcd/src/e0470/include/e0470_epaper_waveform.h
---- sdk_pristine/libs/display/EpdiyLcd/src/e0470/include/e0470_epaper_waveform.h	2026-10-15 10:58:55
-+++ sdk_work/libs/display/EpdiyLcd/src/e0470/include/e0470_epaper_waveform.h	2026-10-15 11:00:14
+--- sdk_pristine/libs/display/EpdiyLcd/src/e0470/include/e0470_epaper_waveform.h	2026-10-15 14:24:25
++++ sdk_work/libs/display/EpdiyLcd/src/e0470/include/e0470_epaper_waveform.h	2026-10-15 14:26:14
 @@ -78,6 +78,8 @@
  ///      「旧文字擦白」18 相晚 5 相开始，中间整页是白的；左对齐后两者同起拍，是交叉
  ///      淡化，没有白场，相数仍是 37（比未裁剪的 48 相快约 120ms）。
@@ -262,8 +262,8 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/e0470/include/e0
  #ifdef __cplusplus
 diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/e0470_page_turn/e0470_page_turn.c sdk_work/libs/display/EpdiyLcd/src/e0470_page_turn/e0470_page_turn.c
 --- sdk_pristine/libs/display/EpdiyLcd/src/e0470_page_turn/e0470_page_turn.c	1970-01-01 08:00:00
-+++ sdk_work/libs/display/EpdiyLcd/src/e0470_page_turn/e0470_page_turn.c	2026-10-15 11:00:14
-@@ -0,0 +1,412 @@
++++ sdk_work/libs/display/EpdiyLcd/src/e0470_page_turn/e0470_page_turn.c	2026-10-15 14:26:14
+@@ -0,0 +1,492 @@
 +/*
 + * SPDX-FileCopyrightText: 2026 mindreset
 + * SPDX-License-Identifier: Apache-2.0
@@ -299,9 +299,17 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/e0470_page_turn/
 +#define TURN_BANDS_MAX 32
 +#define TURN_PHASE_CAP 40
 +#define TURN_LINE_MAX 2048
++// 每个相位表 1 KiB（256 项 × 32 位），正好是 calc_epd_input_1ppB_1k_S3_VE 一行要读的量。
++// / One phase row is 1 KiB (256 entries x 32 bits), exactly what calc_epd_input_1ppB_1k_S3_VE reads per line.
++#define TURN_LUT_BYTES 1024
 +
-+static uint8_t (*s_lut)[1024];
-+static const uint8_t* s_lut_ptr[TURN_PHASE_CAP];
++static uint8_t (*s_lut)[TURN_LUT_BYTES];
++// 内部 RAM 热窗口：只装本拍活跃条带的那几行。/ Internal hot window: only the rows of the bands active this tick.
++static uint8_t (*s_hot)[TURN_LUT_BYTES];
++static int s_hot_slots;
++// 按绝对相位号索引，指向热窗口里的槽；未激活的相位是 NULL，扫描永远不该读到它。
++// / Indexed by absolute phase, pointing at a hot-window slot; inactive phases stay NULL and the scan must never index them.
++static const uint8_t* s_hot_ptr[TURN_PHASE_CAP];
 +static int s_band0[TURN_BANDS_MAX];
 +static int s_band1[TURN_BANDS_MAX];
 +static int8_t s_band_phase[TURN_BANDS_MAX];
@@ -313,6 +321,10 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/e0470_page_turn/
 +void e0470_page_turn_release(void) {
 +    heap_caps_free(s_lut);
 +    s_lut = NULL;
++    heap_caps_free(s_hot);
++    s_hot = NULL;
++    s_hot_slots = 0;
++    memset(s_hot_ptr, 0, sizeof(s_hot_ptr));
 +    s_lut_src = NULL;
 +    s_lut_n = 0;
 +}
@@ -488,10 +500,15 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/e0470_page_turn/
 +}
 +
 +static bool build_luts(const EpdWaveformPhases* gl) {
-+    // 37 KiB 相位表按需放入 PSRAM；避免长期占用 WiFi 和 USB 需要的内部内存。
-+    // Allocate the 37 KiB phase table in PSRAM on demand, preserving internal RAM for WiFi and USB.
++    // 40 KiB 全表留在 PSRAM：内部 RAM 空闲只有 ~40 KiB，整表搬进来会吃掉显示 DMA 那块
++    // 45 KiB 连续内存周围的余量。扫描期间真正被逐行读的只有本拍活跃条带的那几行，
++    // 它们在开扫前搬进 ensure_hot_window() 分配的内部窗口。
++    // / The whole 40 KiB table stays in PSRAM: only ~40 KiB of internal RAM is free, and
++    // moving the table in would eat the headroom around the display DMA's 45 KiB
++    // contiguous block. The scan only reads the rows of the bands active in a tick, and
++    // those are copied into the internal window from ensure_hot_window() before scanning.
 +    if (!s_lut) {
-+        s_lut = heap_caps_aligned_alloc(16, sizeof(uint8_t[TURN_PHASE_CAP][1024]),
++        s_lut = heap_caps_aligned_alloc(16, sizeof(uint8_t[TURN_PHASE_CAP][TURN_LUT_BYTES]),
 +                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 +        if (!s_lut) return false;
 +    }
@@ -499,10 +516,53 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/e0470_page_turn/
 +    const int n = gl->phases < TURN_PHASE_CAP ? gl->phases : TURN_PHASE_CAP;
 +    for (int phase = 0; phase < n; phase++) {
 +        epd_build_1ppB_lut_1k(s_lut[phase], gl, phase);
-+        s_lut_ptr[phase] = s_lut[phase];
 +    }
 +    s_lut_src = gl;
 +    s_lut_n = gl->phases;
++    return true;
++}
++
++// 供行线程在扫描临界区里逐行读相位表（render_lcd.c 的 ctx->phase_luts[phase] 交给
++// calc_epd_input_1ppB_1k_S3_VE）。PSRAM 与 LCD DMA 挂在同一条总线上、又走 cache，
++// 逐行回读会把供数拖过 16us 的行预算，行队列被抽干就是 EPD_DRAW_EMPTY_LINE_QUEUE。
++// 所以每拍只把「这一拍真会被读到的」条带 LUT 先拷进内部 RAM，拷贝发生在 setter 和
++// epd_draw_base 之前，扫描开始后不再碰 PSRAM 里的全表。
++// / The feeder threads read the phase rows per line inside the scan critical section
++// (render_lcd.c hands ctx->phase_luts[phase] to calc_epd_input_1ppB_1k_S3_VE). PSRAM
++// sits behind the cache on the same bus as the LCD DMA, so reading it line by line
++// pushes the feeder past the 16 us line budget and drains the queue into
++// EPD_DRAW_EMPTY_LINE_QUEUE. Each tick therefore copies only the band LUTs that tick
++// will actually read into internal RAM, before the setters and epd_draw_base, so no
++// PSRAM row is touched once the scan is running.
++static bool ensure_hot_window(int slots) {
++    if (s_hot != NULL && s_hot_slots >= slots) return true;
++    // 窗口尺寸和内部 RAM 余量必须能从设备日志里读出来，不能靠推算：45 KiB 的 DMA
++    // 连续块是否还够，取决于这里的 largest free block。
++    // / The window size and the internal headroom must be readable from a device log
++    // rather than assumed: whether the 45 KiB contiguous DMA block still fits is exactly
++    // what the largest-free-block figure below answers.
++    const unsigned free_before = (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
++    const unsigned block_before = (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
++    heap_caps_free(s_hot);
++    s_hot = NULL;
++    s_hot_slots = 0;
++    s_hot = heap_caps_aligned_alloc(16, (size_t)slots * TURN_LUT_BYTES,
++                                    MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
++    if (s_hot == NULL) {
++        // 用 ESP_LOGE 而不是 ESP_LOGI：这个构建的 CONFIG_LOG_DEFAULT_LEVEL 是 ERROR，
++        // I/W 级根本不出串口，写在那里的诊断等于没写。
++        // / ESP_LOGE rather than ESP_LOGI: this build sets CONFIG_LOG_DEFAULT_LEVEL to
++        // ERROR, so info and warn never reach the serial port and a diagnostic logged
++        // there is a diagnostic not taken.
++        ESP_LOGE(TAG, "hot window alloc failed: want %d B, internal free %u largest %u",
++                 slots * TURN_LUT_BYTES, free_before, block_before);
++        return false;
++    }
++    s_hot_slots = slots;
++    ESP_LOGE(TAG, "hot window %d B = %d slots x %d in internal RAM; free %u->%u largest %u->%u",
++             slots * TURN_LUT_BYTES, slots, TURN_LUT_BYTES, free_before,
++             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), block_before,
++             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
 +    return true;
 +}
 +
@@ -578,6 +638,9 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/e0470_page_turn/
 +    if (assigned != bands) return EPD_DRAW_INVALID_CROP;
 +
 +    if (!build_luts(gl)) return EPD_DRAW_NO_PHASES_AVAILABLE;
++    // 窗口拿不到就不上电、不扫描，让调用方落回普通推送。
++    // / Without a window, do not power the panel or scan; let the caller fall back to an ordinary push.
++    if (!ensure_hot_window(bands)) return EPD_DRAW_NO_PHASES_AVAILABLE;
 +    epd_poweron();
 +
 +    const int64_t t_all = esp_timer_get_time();
@@ -597,6 +660,15 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/e0470_page_turn/
 +        if (line_ph) memset(s_line_phase, -1, (size_t)fb_h);
 +
 +        bool any = false;
++        // 每拍重填：只有下面这个循环认出的活跃相位才会拿到槽位，其余保持 NULL。
++        // 供行线程只会用 line_phase/col_band_phase 里 >=0 的值去索引，而那两个数组
++        // 每拍都先被清成 -1、且只在这里跟槽位同时写入，所以 NULL 项永远读不到。
++        // / Refilled every tick: only the active phases this loop accepts get a slot, the
++        // rest stay NULL. The feeder indexes phase_luts solely with values >= 0 from
++        // line_phase/col_band_phase, both cleared to -1 each tick and written only here
++        // alongside a slot, so a NULL entry can never be read.
++        memset(s_hot_ptr, 0, sizeof(s_hot_ptr));
++        int hot_used = 0;
 +        for (int band = 0; band < bands; band++) {
 +            const int phase = tick - band * launch_step;
 +            if (phase < 0 || phase >= nphase) continue;
@@ -604,6 +676,14 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/e0470_page_turn/
 +            const int b = s_band1[band];
 +            if (a >= b) continue;
 +            s_band_phase[band] = (int8_t)phase;
++            // 槽位数上界就是本循环的迭代次数 bands，而 ensure_hot_window(bands) 已经
++            // 保证 s_hot_slots >= bands，所以这里不需要再做边界检查。
++            // / The slot count is bounded by this loop's bands iterations, and
++            // ensure_hot_window(bands) already guarantees s_hot_slots >= bands, so no
++            // bounds check is needed here.
++            memcpy(s_hot[hot_used], s_lut[phase], TURN_LUT_BYTES);
++            s_hot_ptr[phase] = s_hot[hot_used];
++            ++hot_used;
 +            if (line_ph) {
 +                memset(hl->dirty_lines + a, 1, (size_t)(b - a));
 +                memset(s_line_phase + a, (int)(int8_t)phase, (size_t)(b - a));
@@ -620,10 +700,10 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/e0470_page_turn/
 +            if (xe > xs) {
 +                memset(hl->dirty_columns + xs / 2, 0xFF, (size_t)((xe - xs) / 2));
 +            }
-+            epd_set_line_phase_luts(s_lut_ptr, s_line_phase);
++            epd_set_line_phase_luts(s_hot_ptr, s_line_phase);
 +        } else {
 +            memset(hl->dirty_lines + y0, 1, (size_t)(y1 - y0));
-+            epd_set_col_phase_luts(s_lut_ptr, s_band0, s_band1, s_band_phase, bands);
++            epd_set_col_phase_luts(s_hot_ptr, s_band0, s_band1, s_band_phase, bands);
 +        }
 +
 +        const int64_t t_draw = esp_timer_get_time();
@@ -678,7 +758,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/e0470_page_turn/
 +}
 diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/e0470_page_turn/e0470_page_turn.h sdk_work/libs/display/EpdiyLcd/src/e0470_page_turn/e0470_page_turn.h
 --- sdk_pristine/libs/display/EpdiyLcd/src/e0470_page_turn/e0470_page_turn.h	1970-01-01 08:00:00
-+++ sdk_work/libs/display/EpdiyLcd/src/e0470_page_turn/e0470_page_turn.h	2026-10-15 11:00:14
++++ sdk_work/libs/display/EpdiyLcd/src/e0470_page_turn/e0470_page_turn.h	2026-10-15 14:26:14
 @@ -0,0 +1,68 @@
 +/*
 + * SPDX-FileCopyrightText: 2026 mindreset
@@ -749,8 +829,8 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/e0470_page_turn/
 +}
 +#endif
 diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/epdiy.h sdk_work/libs/display/EpdiyLcd/src/epdiy/src/epdiy.h
---- sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/epdiy.h	2026-10-15 10:58:55
-+++ sdk_work/libs/display/EpdiyLcd/src/epdiy/src/epdiy.h	2026-10-15 11:00:14
+--- sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/epdiy.h	2026-10-15 14:24:25
++++ sdk_work/libs/display/EpdiyLcd/src/epdiy/src/epdiy.h	2026-10-15 14:26:14
 @@ -529,6 +529,14 @@
      const EpdWaveform* waveform
  );
@@ -767,8 +847,8 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/epdiy.
  void epd_build_1ppB_lut_1k(uint8_t* lut, const EpdWaveformPhases* phases, int frame);
  
 diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/output_common/render_context.h sdk_work/libs/display/EpdiyLcd/src/epdiy/src/output_common/render_context.h
---- sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/output_common/render_context.h	2026-10-15 10:58:55
-+++ sdk_work/libs/display/EpdiyLcd/src/epdiy/src/output_common/render_context.h	2026-10-15 11:00:14
+--- sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/output_common/render_context.h	2026-10-15 14:24:25
++++ sdk_work/libs/display/EpdiyLcd/src/epdiy/src/output_common/render_context.h	2026-10-15 14:26:14
 @@ -64,6 +64,14 @@
      /// LUT building function. Must not be NULL
      lut_build_func_t lut_build_func;
@@ -785,8 +865,8 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/output
      /// one for each thread.
      LineQueue_t line_queues[NUM_RENDER_THREADS];
 diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/output_lcd/render_lcd.c sdk_work/libs/display/EpdiyLcd/src/epdiy/src/output_lcd/render_lcd.c
---- sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/output_lcd/render_lcd.c	2026-10-15 10:58:55
-+++ sdk_work/libs/display/EpdiyLcd/src/epdiy/src/output_lcd/render_lcd.c	2026-10-15 11:00:14
+--- sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/output_lcd/render_lcd.c	2026-10-15 14:24:25
++++ sdk_work/libs/display/EpdiyLcd/src/epdiy/src/output_lcd/render_lcd.c	2026-10-15 14:26:14
 @@ -253,7 +253,29 @@
              buf = lq_current(lq);
          }
@@ -819,8 +899,8 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/output
          // apply the line mask
          epd_apply_line_mask_VE(buf, ctx->line_mask, ctx->display_width / 4);
 diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/render.c sdk_work/libs/display/EpdiyLcd/src/epdiy/src/render.c
---- sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/render.c	2026-10-15 10:58:55
-+++ sdk_work/libs/display/EpdiyLcd/src/epdiy/src/render.c	2026-10-15 11:00:14
+--- sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/render.c	2026-10-15 14:24:25
++++ sdk_work/libs/display/EpdiyLcd/src/epdiy/src/render.c	2026-10-15 14:26:14
 @@ -38,6 +38,44 @@
  static bool board_init_attempted;
  static bool renderer_ready;
@@ -894,8 +974,8 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/render
      if (render_context.error & EPD_DRAW_EMPTY_LINE_QUEUE) {
          ESP_LOGE("epdiy", "line buffer underrun occurred!");
 diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/include/FreeInkDisplay.h sdk_work/libs/display/FreeInkDisplay/include/FreeInkDisplay.h
---- sdk_pristine/libs/display/FreeInkDisplay/include/FreeInkDisplay.h	2026-10-15 10:58:55
-+++ sdk_work/libs/display/FreeInkDisplay/include/FreeInkDisplay.h	2026-10-15 11:00:14
+--- sdk_pristine/libs/display/FreeInkDisplay/include/FreeInkDisplay.h	2026-10-15 14:24:25
++++ sdk_work/libs/display/FreeInkDisplay/include/FreeInkDisplay.h	2026-10-15 14:26:14
 @@ -104,6 +104,11 @@
    bool commitGrayscale16();
    void cancelGrayscale16();
@@ -909,8 +989,8 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/include/FreeIn
    void clearScreen(uint8_t color = 0xFF) const;
    void drawImage(const uint8_t* imageData, uint16_t x, uint16_t y, uint16_t w, uint16_t h,
 diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/FreeInkDisplay.cpp sdk_work/libs/display/FreeInkDisplay/src/FreeInkDisplay.cpp
---- sdk_pristine/libs/display/FreeInkDisplay/src/FreeInkDisplay.cpp	2026-10-15 10:58:55
-+++ sdk_work/libs/display/FreeInkDisplay/src/FreeInkDisplay.cpp	2026-10-15 11:00:14
+--- sdk_pristine/libs/display/FreeInkDisplay/src/FreeInkDisplay.cpp	2026-10-15 14:24:25
++++ sdk_work/libs/display/FreeInkDisplay/src/FreeInkDisplay.cpp	2026-10-15 14:26:14
 @@ -1005,6 +1005,10 @@
    return _driver->commitGrayscale16(frameBuffer);
  }
@@ -923,8 +1003,8 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/FreeInkDis
    if (_nativeGrayActive && _driver) _driver->cancelGrayscale16();
    _nativeGrayActive = false;
 diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.cpp sdk_work/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.cpp
---- sdk_pristine/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.cpp	2026-10-15 10:58:55
-+++ sdk_work/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.cpp	2026-10-15 11:00:14
+--- sdk_pristine/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.cpp	2026-10-15 14:24:25
++++ sdk_work/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.cpp	2026-10-15 14:26:14
 @@ -182,6 +182,11 @@
    epdiyLcdStashBase(fb);
  }
@@ -938,8 +1018,8 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/driver/Epd
    static EpdiyLcdDriver driver(FREEINK_EPDIY_LCD_CONFIG());
    return driver;
 diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.h sdk_work/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.h
---- sdk_pristine/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.h	2026-10-15 10:58:55
-+++ sdk_work/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.h	2026-10-15 11:00:14
+--- sdk_pristine/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.h	2026-10-15 14:24:25
++++ sdk_work/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.h	2026-10-15 14:26:14
 @@ -97,6 +97,7 @@
    // / Combined base: see above.
    void displayGrayscaleBaseWithContext(EpdBus& bus, const uint8_t* fb, RefreshMode fallback, bool turnOff,
@@ -949,8 +1029,8 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/driver/Epd
   private:
    const EpdiyLcdConfig& _cfg;
 diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/driver/PanelDriver.h sdk_work/libs/display/FreeInkDisplay/src/driver/PanelDriver.h
---- sdk_pristine/libs/display/FreeInkDisplay/src/driver/PanelDriver.h	2026-10-15 10:58:55
-+++ sdk_work/libs/display/FreeInkDisplay/src/driver/PanelDriver.h	2026-10-15 11:00:14
+--- sdk_pristine/libs/display/FreeInkDisplay/src/driver/PanelDriver.h	2026-10-15 14:24:25
++++ sdk_work/libs/display/FreeInkDisplay/src/driver/PanelDriver.h	2026-10-15 14:26:14
 @@ -232,6 +232,11 @@
    // non-flashing. Drivers may use this to widen their drive set (re-blacken
    // the unchanged background each update) or bias their deghost direction.
