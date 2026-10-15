@@ -95,6 +95,12 @@ void drawBookText(const GfxRenderer& renderer, const RecentBook& book, const int
 }  // namespace
 
 void InxRecentActivity::selectMainTabContentEdge(const MainTabContentEdge edge) {
+  if (layout() == InxRecentLayout::Dashboard) {
+    // Key navigation from the tab strip lands on the first/last dashboard
+    // slot, not on a book index the dashboard does not use.
+    selected = MainTabs::contentEdgeIndex(edge, kDashSlots);
+    return;
+  }
   selected = MainTabs::contentEdgeIndex(edge, books ? static_cast<int>(books->size()) : 0);
 }
 

@@ -3856,10 +3856,12 @@ void JjwxcActivity::renderProgress() const {
     }
     renderer.drawCenteredText(kListFont, y, line, true);
     y += renderer.getLineHeight(kListFont) + 12;
+    // The theme's progress bar (CPY draws the water wave with the duck riding
+    // the fill edge; INX keeps the plain outlined bar). The extra headroom
+    // above the track gives the duck room without crowding the count line.
     const int barW = safe.width - 2 * metrics.contentSidePadding;
-    const int filled = static_cast<int>(barW * std::min(done, total) / total);
-    renderer.drawRect(x, y, barW, 10, true);
-    if (filled > 0) renderer.fillRect(x + 1, y + 1, std::max(0, filled - 2), 8, true);
+    y += 16;
+    GUI.drawProgressBar(renderer, Rect{x, y, barW, 10}, std::min(done, total), total, false);
     y += 26;
   } else {
     renderer.drawCenteredText(kListFont, y, tr(STR_JJWXC_BUSY_HINT), true);
