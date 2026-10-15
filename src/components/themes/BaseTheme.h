@@ -360,7 +360,7 @@ class BaseTheme {
     (void)rect; (void)title; }
   // Empty-list placeholder: a centred message over the theme's own backdrop.
   virtual void drawEmptyState(const GfxRenderer& renderer, Rect rect, const char* message) const;
-  static void drawSplash(const GfxRenderer& renderer, const char* status, const char* version = nullptr);
+  virtual void drawSplash(const GfxRenderer& renderer, const char* status, const char* version = nullptr) const;
   // Also draws the wall clock opposite the battery when the user enabled
   // SETTINGS.clockShowInHeader and system time is valid. On touch boards a
   // tappable back button leads the band (see HeaderBackTapTarget); root

@@ -613,6 +613,40 @@ void CpyTheme::drawEmptyState(const GfxRenderer& renderer, const Rect rect, cons
   }
 }
 
+void CpyTheme::drawSplash(const GfxRenderer& renderer, const char* status, const char* version) const {
+  renderer.clearScreen();
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer);
+
+  constexpr int duckSize = 260;
+  const int duckX = safe.x + (safe.width - duckSize) / 2;
+  const int waterTop = safe.y + safe.height / 2 + 40;
+  constexpr int bandHeight = 44;
+  const int duckY = waterTop - duckSize * 30 / 64;  // the 260px art's waterline row
+  drawUprightIcon(renderer, cpy_duck_swim_260, duckX, duckY);
+
+  // Water band under the duck: dithered fill with a sine top edge.
+  constexpr float kTwoPi = 6.2831853f;
+  const auto waveAt = [waterTop](const int x) {
+    return waterTop + static_cast<int>(std::lround(3.0f * std::sin(static_cast<float>(x) * kTwoPi / 28.0f)));
+  };
+  for (int x = 0; x < safe.width; ++x) {
+    const int y0 = waveAt(x);
+    renderer.fillRectDither(safe.x + x, y0 + 1, 1, std::max(1, waterTop + bandHeight - y0 - 1), Color::LightGray);
+    if (x + 1 < safe.width) renderer.drawLine(safe.x + x, y0, safe.x + x + 1, waveAt(x + 1), true);
+  }
+
+  const int wordmarkY = waterTop + bandHeight + 48;
+  UITheme::drawCenteredText(renderer, safe, UI_12_FONT_ID, wordmarkY, tr(STR_CPY_WORDMARK), true,
+                            EpdFontFamily::BOLD);
+  if (status && *status) {
+    UITheme::drawCenteredText(renderer, safe, UI_10_FONT_ID, wordmarkY + renderer.getLineHeight(UI_12_FONT_ID) + 12,
+                              status);
+  }
+  if (version) {
+    UITheme::drawCenteredText(renderer, safe, SMALL_FONT_ID, safe.y + safe.height - 36, version);
+  }
+}
+
 void CpyTheme::drawMainTabTitle(const GfxRenderer& renderer, const Rect rect, const char* title) const {
   renderer.fillRect(rect.x, rect.y, rect.width, rect.height, false);
   const int hairlineY = rect.y + rect.height - 1;
