@@ -16,7 +16,6 @@
 //   /.crosspoint/jjwxc/cookies                obfuscated WAP cookie jar (the session)
 //   /.crosspoint/jjwxc/account                obfuscated login name + password
 //   /.crosspoint/jjwxc/device                 obfuscated fingerprint; never cleared
-//   /.crosspoint/jjwxc/autobuy                one digit: the AutoBuy policy
 //   /.crosspoint/jjwxc/disclaimer             one-byte ToS marker
 //   /.crosspoint/jjwxc/<novelId>/novel.bin    JXN1 header + one NovelRecord
 //   /.crosspoint/jjwxc/<novelId>/toc.bin      JXT1 header + one TocRecord per chapter
@@ -47,7 +46,6 @@ constexpr const char* kCredentialsPath = "/.crosspoint/jjwxc/credentials";
 constexpr const char* kCookiesPath = "/.crosspoint/jjwxc/cookies";
 constexpr const char* kAccountPath = "/.crosspoint/jjwxc/account";
 constexpr const char* kDevicePath = "/.crosspoint/jjwxc/device";
-constexpr const char* kAutoBuyPath = "/.crosspoint/jjwxc/autobuy";
 constexpr const char* kDisclaimerPath = "/.crosspoint/jjwxc/disclaimer";
 // Finished books live outside `.crosspoint`: LibraryBuilder skips every entry
 // whose name starts with '.' (lib/LibraryIndex/LibraryBuilder.cpp:196, used at
@@ -269,24 +267,6 @@ struct TocSummary {
   uint32_t lastPending = 0;
   bool hasPending = false;
 };
-
-// What a cache run may do about a VIP chapter this account has not bought.
-//
-// Asking is not free of consequences: JJWXC runs the account's own auto-purchase
-// setting server-side, so merely *requesting* such a chapter can spend money
-// (measured: code 1013 "余额不足，自动购买失败"). No request parameter turns that
-// off -- buildChapterContentUrl sends only novelId/chapterId/versionCode/token --
-// and ownership cannot be known without asking, so a VIP chapter the account has
-// already paid for is indistinguishable from one it has not. The only safe
-// client-side control is therefore how many purchase attempts one run may cause.
-enum class AutoBuy : uint8_t {
-  Ask = 0,      // default: prompt once per run whose range holds such a chapter
-  Continue = 1, // request them all; each refusal becomes a stub and the run goes on
-  Stop = 2,     // request them, but end the run at the first refusal
-};
-
-bool loadAutoBuy(AutoBuy& out);
-bool saveAutoBuy(AutoBuy policy);
 
 // Walks toc.bin once and reports its summary plus the highest ordinal that would
 // go into the EPUB. The download job uses the count to size the packaging

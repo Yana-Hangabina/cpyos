@@ -142,7 +142,6 @@ class JjwxcActivity final : public Activity {
   void fail(jjwxc::Status s);
   static StrId statusMessageId(jjwxc::Status s);
   static const char* stateLabel(uint8_t rawState);
-  static const char* autoBuyPolicyLabel(JjwxcStore::AutoBuy policy);
 
   // Job runner. `openAfter` marks the job as one that hands the finished EPUB
   // straight to the reader; it is a launch parameter rather than a field the
@@ -191,18 +190,11 @@ class JjwxcActivity final : public Activity {
   void promptRangeStart();
   void promptRangeEnd();
   void startCaching(uint32_t fromOrdinal, uint32_t toOrdinal, bool openAfter, CacheMode mode);
-  // Shared by startCaching() and by the consent prompt's relaunch, so a run that was
-  // parked for a question resumes with exactly the parameters the user picked.
+  // The launch half of startCaching(): the part that runs once Wi-Fi is up, so a
+  // withNetwork() that the user backs out of never touches the download state.
   void launchCacheJob(uint32_t fromOrdinal, uint32_t toOrdinal, bool openAfter, CacheMode mode, State origin);
   void cacheSingleChapter(uint32_t ordinal, bool openAfter);
   void cacheChapterRange(uint32_t fromOrdinal, uint32_t toOrdinal);
-  // Asks what a run may do about VIP chapters the account has not bought, then
-  // relaunches the run that was waiting. Reached only from pollJob(), because the
-  // question has to be asked before the first request rather than after a refusal.
-  void promptAutoBuy(uint32_t pendingCount);
-  // The range page's own row for changing the remembered answer without waiting for
-  // a run to ask.
-  void promptAutoBuyPolicy();
   // Points the reader at one chapter instead of at whatever progress.bin last held.
   // Written after invalidateReaderCache() and before handOffToReader().
   void writeReaderSpineTarget(const std::string& path, uint32_t spineIndex);
@@ -578,19 +570,8 @@ class JjwxcActivity final : public Activity {
   bool openAfterJob_ = false;
   // Which chapters the running job may touch.
   CacheMode cacheMode_ = CacheMode::Incremental;
-  // Parameters of the running cache job. Kept in members rather than only in the
-  // job lambda because a run parked on the auto-purchase question has to be
-  // relaunched by pollJob(), which no longer has that lambda.
-  uint32_t jobFrom_ = 0;
-  uint32_t jobTo_ = 0;
-  bool jobOpenAfter_ = false;
-  State jobOrigin_ = State::DownloadRange;
-  // Non-zero while a cache job is parked waiting for the auto-purchase question to
-  // be answered: the number of chapters in its range that would trigger a purchase
-  // attempt. Written by the worker, read by pollJob().
-  std::atomic<uint32_t> jobConsentNeeded_{0};
-  // Chapters the running job left alone: a known refusal it did not re-request, or
-  // everything after the refusal that ended a Stop run. Shown in the progress page
+  // Chapters the running job left alone: a recorded refusal it did not re-request,
+  // or everything after the refusal that ended the run. Shown in the progress page
   // and the completion summary, because "done" alone would read as "cached".
   std::atomic<uint32_t> dlSkipped_{0};
   // Chapters that got a real body during the running job. Distinct from dlSkipped_
@@ -599,8 +580,9 @@ class JjwxcActivity final : public Activity {
   // True while the running job is a cache run, so pollJob() ends it with the count
   // summary instead of silently re-entering the range page.
   bool jobWasCache_ = false;
-  // Set when a Stop run ended at the first refusal instead of reaching the end of
-  // the range, plus where it ended, so the summary can say so.
+  // Set when a run ended at a purchase refusal the App API path can actually have
+  // caused (see jjwxc::refusalEndsRun) instead of reaching the end of the range,
+  // plus where it ended, so the summary can say so.
   bool jobStoppedAtPurchase_ = false;
   uint32_t jobStoppedOrdinal_ = 0;
   // Spine index the reader should open at, or -1 to leave progress.bin alone.
@@ -609,12 +591,6 @@ class JjwxcActivity final : public Activity {
   // Only a single-chapter run sets it; the worker turns it into jobTargetSpine_
   // once it knows how many packaged chapters sit ahead of it.
   int jobTargetOrdinal_ = -1;
-  // Persisted in /.crosspoint/jjwxc/autobuy. `autoBuy_` is what the running job
-  // consults and may carry a one-off "this time only" answer; `autoBuyStored_` is
-  // what the card holds and what the range page displays. pollJob() restores the
-  // former from the latter once a cache run ends.
-  JjwxcStore::AutoBuy autoBuy_ = JjwxcStore::AutoBuy::Ask;
-  JjwxcStore::AutoBuy autoBuyStored_ = JjwxcStore::AutoBuy::Ask;
   // Set by the refresh confirmation and consumed by whichever range preset the
   // user then picks; enter() drops it as soon as the range screen is left, so a
   // refresh can never leak into an unrelated later download.

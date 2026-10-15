@@ -1765,6 +1765,23 @@ RefusalVerdict classifyChapterRefusal(const Status status, const long businessCo
   return RefusalVerdict::UnknownRefusal;
 }
 
+bool refusalEndsRun(const RefusalVerdict verdict, const bool servedFromWap) {
+  // Only a refusal the classifier read as "this account may not read this chapter"
+  // is a purchase question at all. An unknown code is not: it may be a rate limit or
+  // a client rejection wearing an unfamiliar number, and the caller bounds that with
+  // its own streak guard instead of ending the run on the first one.
+  if (verdict != RefusalVerdict::Unpurchased) return false;
+  // WAP answers an unpurchased VIP chapter with 302 -> /buy/<nid>/<cid>: it declines
+  // and points at the purchase page, so nothing was bought and nothing could have
+  // been. Per-chapter, and the run carries on.
+  //
+  // chapterContent is the path that can charge the account, because requesting a VIP
+  // chapter there runs the account's server-side auto-subscription (measured: 1013
+  // "余额不足，自动购买失败" and the string "1010"). A purchase refusal on that path
+  // ends the run rather than repeating the attempt for every remaining chapter.
+  return !servedFromWap;
+}
+
 Status fetchChapter(Transport& t, const Credentials& cred, const char* novelId, uint32_t chapterId,
                     const Scratch& scratch, ChapterMeta& outMeta, TextSink onText, void* textCtx, TextSink onSayBody,
                     void* sayCtx) {

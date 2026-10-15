@@ -747,11 +747,17 @@ update this section.
   encryption** — the device has to be able to read its own password back, so anyone
   holding the device can too. It is only written at all when the user picked "save
   account and password" at login, and only after the server accepted that login.
-- `autobuy` is one decimal digit and a newline: `0` ask, `1` allow auto-purchase,
-  `2` stop at the first unpurchased chapter. No secret, so no obfuscation — the same
-  treatment as `disclaimer`. It exists because merely *requesting* an unpurchased VIP
-  chapter makes JJWXC run the account's own auto-purchase setting server-side, and
-  no request parameter turns that off.
+- `autobuy` is **obsolete and no longer read**. Older builds stored one decimal digit
+  and a newline here (`0` ask, `1` allow auto-purchase, `2` stop at the first
+  unpurchased chapter), unobfuscated like `disclaimer`. The policy it held gated a
+  purchase the device cannot make: an unpurchased VIP chapter is fetched over WAP,
+  which answers `302 -> /buy/<novelId>/<chapterId>` and buys nothing. The policy, its
+  consent dialog and this file's reader are gone; a card that still holds the file is
+  simply ignored, and nothing cleans it up. The one protection that was real survives
+  in code rather than on the card — see `jjwxc::refusalEndsRun()` in
+  `lib/JjwxcApi/src/JjwxcProtocol.h`, which ends a cache run only for a purchase
+  refusal that arrived over the App API path, where requesting a chapter really does
+  run the account's server-side auto-subscription.
 - `disclaimer` records that the user accepted the JJWXC disclaimer. Any non-empty
   file counts as accepted; logging out preserves it.
 - `<novelId>/toc.bin` is `JXT1` (`0x3154584A`), one 116-byte record per remote

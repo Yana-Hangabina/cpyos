@@ -370,28 +370,6 @@ bool saveDevice(const DeviceIdentity& dev) {
 }
 
 // ---------------------------------------------------------------------------
-// Auto-purchase policy
-//
-// A single digit in a plain file: there is no secret here, only a preference, so
-// it gets the same treatment as `disclaimer` rather than the obfuscated blobs.
-// ---------------------------------------------------------------------------
-
-bool loadAutoBuy(AutoBuy& out) {
-  out = AutoBuy::Ask;
-  std::string stored;
-  if (!readSmallFile(kAutoBuyPath, stored, 8)) return false;
-  const long value = strtol(stored.c_str(), nullptr, 10);
-  if (value < static_cast<long>(AutoBuy::Ask) || value > static_cast<long>(AutoBuy::Stop)) return false;
-  out = static_cast<AutoBuy>(value);
-  return true;
-}
-
-bool saveAutoBuy(const AutoBuy policy) {
-  if (!Storage.ensureDirectoryExists("/.crosspoint") || !Storage.ensureDirectoryExists(kRoot)) return false;
-  return writeSmallFile(kAutoBuyPath, std::to_string(static_cast<int>(policy)) + "\n");
-}
-
-// ---------------------------------------------------------------------------
 // Paths
 // ---------------------------------------------------------------------------
 

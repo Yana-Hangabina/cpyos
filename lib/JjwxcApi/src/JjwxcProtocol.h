@@ -500,6 +500,35 @@ bool codeIsChapterRefusal(long code);
 //     a valid token, and 1010 arrives as a string.
 RefusalVerdict classifyChapterRefusal(Status status, long businessCode, bool chapterIsVip, TokenLiveness liveness);
 
+// Second half of the same decision, and a pure function for the same reason: the
+// host tests pin it instead of a copy of it. Only consulted for a verdict that
+// classifyChapterRefusal() called per-chapter (Unpurchased / UnknownRefusal) --
+// every other verdict already ends the run on its own.
+//
+// `servedFromWap` is the path the body was actually requested from, i.e. the
+// catalogue's own isVip flag, which is what selects between /vip/<nid>/<cid> and
+// chapterContent. It is NOT a user preference and NOT chapterLooksVip(): the
+// question is where the request went, because only one of the two paths can spend
+// money.
+//
+//   * WAP declines an unpurchased VIP chapter with 302 -> /buy/<nid>/<cid>. It
+//     serves a pointer to the purchase page and nothing else; no request the device
+//     can make buys anything. Such a refusal is per-chapter information, so the run
+//     writes a placeholder and carries on. Ending it there instead made a
+//     selectively purchased book uncachable (measured: 176 of 195 chapters never
+//     asked about, including ones the account had paid for).
+//   * chapterContent, by contrast, runs the account's own server-side
+//     auto-subscription: requesting the chapter IS the purchase attempt (measured:
+//     code 1013 "余额不足，自动购买失败", code "1010" already subscribed). A refusal
+//     arriving on that path means the service tried to charge the account, so the
+//     run stops and says where, rather than quietly firing the same attempt at every
+//     remaining chapter.
+//
+// UnknownRefusal is deliberately excluded even on the App API path: an unknown code
+// is not evidence of a purchase attempt, and the caller's bounded streak guard is
+// what stops a rate limit from being stamped into the rest of the book.
+bool refusalEndsRun(RefusalVerdict verdict, bool servedFromWap);
+
 struct ChapterMeta {
   // The reply's own echo of the chapter it served, 0 when the reply did not carry one.
   //

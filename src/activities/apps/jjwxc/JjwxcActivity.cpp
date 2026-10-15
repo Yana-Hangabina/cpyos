@@ -383,13 +383,10 @@ void JjwxcActivity::onEnter() {
   refreshPending_ = false;
   appendOnlyRun_ = true;
   jobPackageFailed_ = false;
-  jobConsentNeeded_.store(0);
   jobStoppedAtPurchase_ = false;
   jobStoppedOrdinal_ = 0;
   jobTargetSpine_ = -1;
   dlSkipped_ = 0;
-  JjwxcStore::loadAutoBuy(autoBuy_);
-  autoBuyStored_ = autoBuy_;
   tokenProbed_ = false;
   tokenLiveness_ = jjwxc::TokenLiveness::Alive;
   probeStatus_ = jjwxc::Status::Ok;
@@ -600,18 +597,6 @@ const char* JjwxcActivity::stateLabel(const uint8_t rawState) {
   return tr(STR_JJWXC_STATE_MISSING);
 }
 
-const char* JjwxcActivity::autoBuyPolicyLabel(const JjwxcStore::AutoBuy policy) {
-  switch (policy) {
-    case JjwxcStore::AutoBuy::Continue:
-      return tr(STR_JJWXC_AUTOBUY_CONTINUE);
-    case JjwxcStore::AutoBuy::Stop:
-      return tr(STR_JJWXC_AUTOBUY_STOP);
-    case JjwxcStore::AutoBuy::Ask:
-      break;
-  }
-  return tr(STR_JJWXC_AUTOBUY_ASK);
-}
-
 // ---------------------------------------------------------------------------
 // Row model
 // ---------------------------------------------------------------------------
@@ -760,16 +745,14 @@ void JjwxcActivity::rebuildRows() {
 
       if (tocSummary_.unpurchased > 0) {
         // Re-requesting a recorded refusal is the only way a chapter bought later,
-        // on the phone, ever reaches the card -- and the only action here that can
-        // spend money again, so it is separate from the presets and says how many.
+        // on the phone, ever reaches the card -- so it is its own row and says how
+        // many. It is also the only preset that re-sends a request the service may
+        // answer with a purchase attempt (cacheChapterRange's refusal branch), which
+        // is why it is not folded into "uncached".
         snprintf(sub, sizeof(sub), "%lu", static_cast<unsigned long>(tocSummary_.unpurchased));
         rows_.push_back({tr(STR_JJWXC_RETRY_UNPURCHASED), sub});
         rowIds_.push_back("retry");
       }
-
-      snprintf(sub, sizeof(sub), "%s", autoBuyPolicyLabel(autoBuyStored_));
-      rows_.push_back({tr(STR_JJWXC_AUTOBUY_ROW), sub});
-      rowIds_.push_back("autobuy");
 
       if (rangeFrom_ >= 0 && rangeTo_ >= 0) {
         snprintf(sub, sizeof(sub), "%d - %d", rangeFrom_ + 1, rangeTo_ + 1);
@@ -893,7 +876,6 @@ bool JjwxcActivity::startJob(std::function<void()> body, const char* busyText, c
   jobDetailCode_ = 0;
   jobServerMessage_[0] = '\0';
   jobAccountPersisted_.store(false);
-  jobConsentNeeded_.store(0);
   openAfterJob_ = openAfter;
   jobRunning_ = true;
   busyText_ = busyText ? busyText : "";
@@ -1052,22 +1034,9 @@ void JjwxcActivity::pollJob() {
   const bool openAfter = openAfterJob_;
   openAfterJob_ = false;
 
-  // A cache job parked before its first request. Its range holds VIP chapters this
-  // account may not own, and merely asking the server about one runs the account's
-  // own auto-purchase setting (measured: code 1013 "余额不足，自动购买失败"), so the
-  // run waits for an answer instead of starting. Nothing was fetched and nothing was
-  // written, so there is no partial state to report.
-  const uint32_t consent = jobConsentNeeded_.exchange(0);
-  if (!cancelled && consent > 0) {
-    promptAutoBuy(consent);
-    return;
-  }
   const bool wasCache = jobWasCache_;
   jobWasCache_ = false;
   cacheMode_ = CacheMode::Incremental;
-  // A "this time only" answer applied to the run that just finished and to nothing
-  // else.
-  autoBuy_ = autoBuyStored_;
 
   if (cancelled) {
     // Keep what the stream already delivered instead of discarding it: a
@@ -2524,48 +2493,6 @@ void JjwxcActivity::cacheChapterRange(uint32_t fromOrdinal, uint32_t toOrdinal) 
     return;
   }
 
-  // Consent gate, and it has to be here rather than in startCaching(): deciding
-  // whether the range holds purchasable chapters means reading its toc records,
-  // and an input handler must not walk the card. Asking the server is what can
-  // spend money, so the run parks before its first request and pollJob() turns the
-  // count into a prompt. A parked run has written nothing.
-  if (autoBuy_ == JjwxcStore::AutoBuy::Ask) {
-    uint32_t vipPending = 0;
-    JjwxcStore::TocRecord scan;
-    for (uint32_t i = fromOrdinal; i <= toOrdinal; ++i) {
-      if (!toc.read(i, scan)) break;
-      if (JjwxcStore::isReadable(scan.state)) continue;
-      const bool refused = scan.state == static_cast<uint8_t>(JjwxcStore::ChapterState::Unpurchased);
-      const bool locked = scan.state == static_cast<uint8_t>(JjwxcStore::ChapterState::Locked);
-      // Count only what this mode will actually ask the server about. An author-
-      // locked chapter can never be bought, so it is never a purchase risk.
-      bool willRequest = false;
-      switch (cacheMode_) {
-        case CacheMode::Incremental:
-          // A recorded refusal is left alone, so it cannot trigger a purchase.
-          willRequest = !refused && !locked && chapterLooksVip(scan);
-          break;
-        case CacheMode::Refresh:
-          willRequest = !locked && (refused || chapterLooksVip(scan));
-          break;
-        case CacheMode::RetryBlocked:
-          // The whole point of this mode is to re-request the refusals, which makes
-          // it the one path that can spend money *again* -- so it is gated too, and
-          // an explicit tap on the row is not treated as consent on its own.
-          willRequest = refused;
-          break;
-      }
-      if (willRequest) ++vipPending;
-    }
-    if (vipPending > 0) {
-      toc.close();
-      jobConsentNeeded_.store(vipPending);
-      LOG_INF(kTag, "cache parked: %lu chapter(s) in range may trigger auto-purchase",
-              static_cast<unsigned long>(vipPending));
-      return;
-    }
-  }
-
   jjwxc::Scratch scratch{scratch_, scratchCap_};
   const uint32_t now = static_cast<uint32_t>(time(nullptr));
   uint32_t written = 0;
@@ -2679,11 +2606,15 @@ void JjwxcActivity::cacheChapterRange(uint32_t fromOrdinal, uint32_t toOrdinal) 
     // empty is not a problem there, it is what selects the plaintext branch. Only VIP
     // bodies need the sid, and only they carry the AES envelope, the CSS displacement
     // and the per-session font watermark.
-    const bool vip = rec.isVip != 0;
-    const jjwxc::Status s =
-        vip ? fetchWapVipChapter(novelId_.c_str(), rec.chapterId, meta, &JjwxcActivity::onChapterText, &sink)
-            : jjwxc::fetchChapter(transport_, cred_, novelId_.c_str(), rec.chapterId, scratch, meta,
-                                  &JjwxcActivity::onChapterText, &sink, nullptr, nullptr);
+    //
+    // This flag is also the refusal branch's answer to "could that request have spent
+    // money", so it is named for the path it selects rather than for the chapter.
+    const bool servedFromWap = rec.isVip != 0;
+    const jjwxc::Status s = servedFromWap
+                                ? fetchWapVipChapter(novelId_.c_str(), rec.chapterId, meta,
+                                                     &JjwxcActivity::onChapterText, &sink)
+                                : jjwxc::fetchChapter(transport_, cred_, novelId_.c_str(), rec.chapterId, scratch, meta,
+                                                      &JjwxcActivity::onChapterText, &sink, nullptr, nullptr);
     if (s == jjwxc::Status::Ok && !sink.failed && meta.chapterId != 0 && meta.chapterId != rec.chapterId) {
       // The reply says it served a different chapter than the one asked for. Discard the
       // body rather than write it: this is the check that would have caught the
@@ -2811,36 +2742,43 @@ void JjwxcActivity::cacheChapterRange(uint32_t fromOrdinal, uint32_t toOrdinal) 
         dlSkipped_ = skipped;
         LOG_INF(kTag, "chapter %lu refused (code=%ld, %s); placeholder written, continuing",
                 static_cast<unsigned long>(rec.chapterId), meta.businessCode, jjwxc::statusText(s));
-        // Under Stop, end the run only when this refusal could actually have cost money --
-        // and on the WAP path it cannot. A VIP chapter is fetched from /vip/<nid>/<cid>,
-        // and an unpurchased one answers 302 -> /buy/<nid>/<cid>: the service declines to
-        // serve it and points at the purchase page. Nothing was bought and nothing could
-        // have been, so the refusal is per-chapter information and the run carries on.
+        // Whether this refusal ends the run is a property of the PATH the chapter was
+        // requested from, not of any user preference:
         //
-        // Ending the run here instead was App API behaviour, where requesting a VIP chapter
-        // triggered the account's own server-side auto-subscription (code 1013, "余额不足").
-        // It survived the migration to WAP and made a selectively purchased book
-        // uncachable: the device stopped at the first gap, so every chapter the user HAD
-        // bought after it was skipped and left Missing. Measured on a 197-chapter book --
+        //   * WAP (/vip/<nid>/<cid>) answers an unpurchased VIP chapter with
+        //     302 -> /buy/<nid>/<cid>. It declines to serve it and points at the
+        //     purchase page; it cannot buy anything. So the placeholder written above
+        //     is the whole story and the run carries on. Ending the run here instead
+        //     made a selectively purchased book uncachable -- measured on a
+        //     197-chapter book:
         //
-        //   VIP chapter 20 is not purchased (https://m.jjwxc.net/buy/2169869/20)
-        //   chapter 20 refused (code=0, 需要购买); placeholder written, continuing
-        //   auto-purchase policy is Stop; ending the run at ordinal 19
-        //   cached 0 new (20 readable, 1 stubs, 176 skipped), 21 in book
+        //       VIP chapter 20 is not purchased (https://m.jjwxc.net/buy/2169869/20)
+        //       chapter 20 refused (code=0, 需要购买); placeholder written, continuing
+        //       cached 0 new (20 readable, 1 stubs, 176 skipped), 21 in book
         //
-        // Twenty free chapters in, one stub, and 176 chapters never asked about -- which
-        // also made "重试未购买章" useless past the first gap, since it hit the same break.
+        //     Twenty free chapters in, one stub, and 176 chapters never asked about --
+        //     including the ones the account HAD bought -- which also made "重试未购买章"
+        //     useless past the first gap, since it hit the same break.
+        //   * chapterContent (the App API) runs the account's own server-side auto-
+        //     subscription: requesting the chapter IS the purchase attempt (measured:
+        //     code 1013 "余额不足，自动购买失败" and the string "1010" already
+        //     subscribed). A purchase refusal on that path means the service just
+        //     tried to charge the account, so the run stops rather than fire the same
+        //     attempt at every remaining chapter. It is only reached for a chapter the
+        //     catalogue called free, i.e. when that catalogue's isVip flag is stale.
         //
-        // The App API path is still reachable and is the one case Stop still honours: a
-        // chapter whose catalogue isVip flag is stale goes to chapterContent instead, and
-        // a purchase gate there means an auto-subscribe really was attempted.
-        if (autoBuy_ == JjwxcStore::AutoBuy::Stop && !vip) {
+        // refusalEndsRun() is a pure function in the library so the host tests pin this
+        // rule instead of a copy of it. The run still ends Ok: the stub above stands,
+        // the book is packaged with everything already on the card, and the completion
+        // summary says which chapter it stopped at.
+        if (jjwxc::refusalEndsRun(verdict, servedFromWap)) {
           jobStoppedAtPurchase_ = true;
           jobStoppedOrdinal_ = i;
           skipped += toOrdinal - i;
           dlSkipped_ = skipped;
           dlDone_ = i - fromOrdinal + 1;
-          LOG_INF(kTag, "auto-purchase policy is Stop; ending the run at ordinal %lu", static_cast<unsigned long>(i));
+          LOG_INF(kTag, "purchase refusal on the App API path (code=%ld); ending the run at ordinal %lu",
+                  meta.businessCode, static_cast<unsigned long>(i));
           break;
         }
       } else {
@@ -2986,8 +2924,8 @@ void JjwxcActivity::startCaching(uint32_t fromOrdinal, uint32_t toOrdinal, const
   // Consumed here rather than on leaving the range page. enter() only drops it when
   // the next state is not DownloadRange, so a confirmed refresh survived its own run:
   // the page title stayed "刷新缓存" afterwards and every later preset became an
-  // unconfirmed full re-download, which also re-triggered a purchase attempt on
-  // every refused chapter.
+  // unconfirmed full re-download, re-requesting every chapter the account had been
+  // refused.
   refreshPending_ = false;
   // No token check here on purpose: scanning the range for a VIP chapter would
   // mean up to N SD reads inside an input handler. The job decides per chapter
@@ -3018,10 +2956,6 @@ void JjwxcActivity::launchCacheJob(const uint32_t fromOrdinal, const uint32_t to
   returnState_ = origin;
   busyText_ = tr(STR_JJWXC_DOWNLOADING);
   cacheMode_ = mode;
-  jobFrom_ = fromOrdinal;
-  jobTo_ = toOrdinal;
-  jobOpenAfter_ = openAfter;
-  jobOrigin_ = origin;
   jobWasCache_ = true;
   jobStoppedAtPurchase_ = false;
   jobStoppedOrdinal_ = 0;
@@ -3037,96 +2971,6 @@ void JjwxcActivity::launchCacheJob(const uint32_t fromOrdinal, const uint32_t to
 
   launchJob([this, fromOrdinal, toOrdinal] { cacheChapterRange(fromOrdinal, toOrdinal); },
             tr(STR_JJWXC_DOWNLOADING), openAfter);
-}
-
-// The parked run's question. Asked from pollJob() rather than from startCaching()
-// because answering it needs a walk of the range's toc records, and asked before
-// the first request because the request is what can spend money.
-void JjwxcActivity::promptAutoBuy(const uint32_t pendingCount) {
-  // Off the busy page and back on the list the run started from, so the dialog has
-  // a sensible background and Back from it lands somewhere useful. enter() dismisses
-  // any popup, so it has to come first. reapJob() already dropped busyScreen_.
-  enter(jobOrigin_);
-
-  char body[kInfoLineBytes];
-  snprintf(body, sizeof(body), tr(STR_JJWXC_AUTOBUY_BODY_FMT), static_cast<unsigned long>(pendingCount));
-  const char* options[] = {tr(STR_JJWXC_AUTOBUY_CONTINUE_ONCE), tr(STR_JJWXC_AUTOBUY_STOP_ONCE),
-                           tr(STR_JJWXC_AUTOBUY_CONTINUE_ALWAYS), tr(STR_JJWXC_AUTOBUY_STOP_ALWAYS)};
-  optionPopup_.showMessage(tr(STR_JJWXC_AUTOBUY_TITLE), body, options,
-                           static_cast<int>(sizeof(options) / sizeof(options[0])), 0, [this](const int index) {
-                             JjwxcStore::AutoBuy resolved;
-                             bool remember = false;
-                             switch (index) {
-                               case 0:
-                                 resolved = JjwxcStore::AutoBuy::Continue;
-                                 break;
-                               case 1:
-                                 resolved = JjwxcStore::AutoBuy::Stop;
-                                 break;
-                               case 2:
-                                 resolved = JjwxcStore::AutoBuy::Continue;
-                                 remember = true;
-                                 break;
-                               case 3:
-                                 resolved = JjwxcStore::AutoBuy::Stop;
-                                 remember = true;
-                                 break;
-                               default:
-                                 // Back dismisses without firing the callback, so this
-                                 // only guards against a future option count change.
-                                 return;
-                             }
-                             autoBuy_ = resolved;
-                             if (remember) {
-                               autoBuyStored_ = resolved;
-                               if (!JjwxcStore::saveAutoBuy(resolved)) LOG_ERR(kTag, "saveAutoBuy failed");
-                             }
-                             // The run was parked before its first request and wrote
-                             // nothing, so relaunching it is a clean start rather than
-                             // a resume.
-                             withNetwork(
-                                 [this] { launchCacheJob(jobFrom_, jobTo_, jobOpenAfter_, cacheMode_, jobOrigin_); },
-                                 jobOrigin_);
-                           });
-  requestUpdate();
-}
-
-// The remembered answer, editable from the range page. Three options rather than
-// promptAutoBuy()'s four: there is no run in flight, so "this time only" would mean
-// nothing here.
-void JjwxcActivity::promptAutoBuyPolicy() {
-  const char* options[] = {tr(STR_JJWXC_AUTOBUY_ASK), tr(STR_JJWXC_AUTOBUY_CONTINUE), tr(STR_JJWXC_AUTOBUY_STOP)};
-  int initial = static_cast<int>(autoBuyStored_);
-  if (initial < 0 || initial > static_cast<int>(JjwxcStore::AutoBuy::Stop)) initial = 0;
-  optionPopup_.showMessage(tr(STR_JJWXC_AUTOBUY_TITLE), tr(STR_JJWXC_AUTOBUY_POLICY_HINT), options,
-                           static_cast<int>(sizeof(options) / sizeof(options[0])), initial, [this](const int index) {
-                             JjwxcStore::AutoBuy resolved;
-                             switch (index) {
-                               case 1:
-                                 resolved = JjwxcStore::AutoBuy::Continue;
-                                 break;
-                               case 2:
-                                 resolved = JjwxcStore::AutoBuy::Stop;
-                                 break;
-                               case 0:
-                                 resolved = JjwxcStore::AutoBuy::Ask;
-                                 break;
-                               default:
-                                 return;
-                             }
-                             autoBuy_ = resolved;
-                             autoBuyStored_ = resolved;
-                             if (!JjwxcStore::saveAutoBuy(resolved)) {
-                               showMessage(tr(STR_JJWXC_ERR_STORAGE), State::DownloadRange);
-                               return;
-                             }
-                             // The policy is a row subtitle, so the rows have to be
-                             // rebuilt for the new answer to show.
-                             infoLineCount_ = -1;
-                             rebuildRows();
-                             requestUpdate();
-                           });
-  requestUpdate();
 }
 
 void JjwxcActivity::cacheSingleChapter(const uint32_t ordinal, const bool openAfter) {
@@ -4092,12 +3936,12 @@ void JjwxcActivity::onListConfirm() {
         startCaching(tocSummary_.firstPending, tocSummary_.lastPending, /*openAfter=*/false, mode);
       } else if (id == "retry") {
         // Explicitly asked for, so the range is the refused chapters only and the
-        // mode is what makes the run touch nothing else. This is the one path that
-        // re-requests a recorded refusal, and therefore the one that can spend money
-        // again -- which is why it is its own row rather than part of "uncached".
+        // mode is what makes the run touch nothing else. This is the only path that
+        // re-requests a recorded refusal, which over WAP costs nothing (an
+        // unpurchased chapter is declined with 302 -> /buy) but is how a chapter
+        // bought later, on the phone, ever reaches the card -- which is why it is
+        // its own row rather than part of "uncached".
         startCaching(tocSummary_.firstPending, tocSummary_.lastPending, /*openAfter=*/false, CacheMode::RetryBlocked);
-      } else if (id == "autobuy") {
-        promptAutoBuyPolicy();
       } else if (id == "custom") {
         promptRangeStart();
       }
