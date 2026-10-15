@@ -37,7 +37,10 @@ constexpr int16_t kGrabberHeight = 5;     // fui::SheetProps default, mirrored h
 constexpr int16_t kSliderRowHeight = 56;  // the pill itself (finger-sized)
 constexpr int16_t kTileHeight = UiHighDpiProfile::enabled ? UiHighDpiProfile::buttonHeight : 84;
 constexpr int16_t kTileGap = UiHighDpiProfile::enabled ? UiHighDpiProfile::controlGap : 16;
-constexpr int kTileCols = 2;
+// One full-width tile per row: the CPY control center is a list of settings
+// rows, and a single-column grid is exactly that with every touch target and
+// theme token (controlRadius, row rhythm) staying on the shared path.
+constexpr int kTileCols = 1;
 // One percent per press, on the -/+ buttons and on the physical Left/Right keys
 // alike (both repeat while held), so a level can be set exactly.
 constexpr int BRIGHTNESS_STEP = 1;
