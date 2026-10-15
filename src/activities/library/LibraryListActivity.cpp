@@ -729,6 +729,22 @@ void LibraryListActivity::rebuildActionTrampoline(const fui::ActionEvent&, void*
 // Title and author for one entry, read straight from the index. Only ever
 // called for rows about to be drawn, so at most a screenful of strings exists
 // at once.
+void LibraryListActivity::appendSourceSuffix(const int entry, std::string& author) {
+  std::string path;
+  if (entry < pinnedCount()) {
+    const auto& books = RECENT_BOOKS.getBooks();
+    if (entry < 0 || entry >= static_cast<int>(books.size())) return;
+    path = books[static_cast<size_t>(entry)].path;
+  } else {
+    const uint16_t ordinal = index.ordinalForRow(sortOrder, static_cast<uint16_t>(rowFor(entry)));
+    library::ClixRecord record{};
+    if (ordinal == 0xFFFF || !index.readRecord(ordinal, record) || !index.readPath(record, path)) return;
+  }
+  if (path.rfind("/JJWXC/", 0) != 0) return;
+  if (!author.empty()) author += " \xc2\xb7 ";
+  author += I18N.get(StrId::STR_JJWXC_TITLE);
+}
+
 bool LibraryListActivity::rowTextFor(const int entry, std::string& title, std::string& author, std::string* fileName) {
   title.clear();
   author.clear();
@@ -935,7 +951,10 @@ void LibraryListActivity::buildRows(UiScreen& screen) {
           formatInitialHeading(initial, heading);
         item.sectionHeading = heading.c_str();
       }
-      if (!authorGrouped && !author.empty()) item.subtitle = author.c_str();
+      if (!authorGrouped) {
+        appendSourceSuffix(entry, author);
+        if (!author.empty()) item.subtitle = author.c_str();
+      }
     }
 
     item.label = title.c_str();

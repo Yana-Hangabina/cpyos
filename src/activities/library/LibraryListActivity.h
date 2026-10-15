@@ -106,6 +106,10 @@ class LibraryListActivity final : public UiTabListActivity {
   // fileName, when asked for, is the on-card name the row's icon derives from
   // (the display title may come from metadata and carry no extension).
   bool rowTextFor(int entry, std::string& title, std::string& author, std::string* fileName = nullptr);
+  // Appends " · <source>" to the author line for books that came from a store
+  // app (today: JJWXC exports under /JJWXC/, which the card-wide index picks
+  // up like any other book — the shelf already mixes sources).
+  void appendSourceSuffix(int entry, std::string& author);
   uint32_t titleInitialFor(int entry);
   bool buildGroupStarts();
   int groupForBook(int bookEntry) const;
