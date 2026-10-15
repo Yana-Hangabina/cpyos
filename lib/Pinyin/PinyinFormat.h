@@ -142,6 +142,23 @@ inline bool pydbRangeFits(uint32_t offset, uint64_t bytes, uint64_t totalSize) {
 
 }  // namespace detail
 
+// Header-only check for a database burnt into a flash data partition (the
+// flasher writes the same file, header first). Confirms the magic, the version
+// and that the promised size fits the partition, so the caller can size and
+// fill its buffer before the file has been read. The CRC still runs later,
+// over the whole image, through validatePydb().
+inline PydbValidity checkBundledPydbHeader(const uint8_t* header, const size_t headerSize, const size_t partitionSize,
+                                           size_t& totalSize) {
+  if (header == nullptr || headerSize < PYDB_HEADER_SIZE) return PydbValidity::TooSmall;
+  PydbHeader h;
+  memcpy(&h, header, sizeof(h));
+  if (memcmp(h.magic, PYDB_MAGIC, sizeof(PYDB_MAGIC)) != 0) return PydbValidity::BadMagic;
+  if (h.version != PYDB_VERSION) return PydbValidity::UnknownVersion;
+  if (h.totalSize < PYDB_HEADER_SIZE || h.totalSize > partitionSize) return PydbValidity::SizeMismatch;
+  totalSize = h.totalSize;
+  return PydbValidity::Ok;
+}
+
 // Structural check plus CRC. `data` need not be aligned.
 inline PydbValidity validatePydb(const uint8_t* data, const size_t size) {
   if (size < PYDB_HEADER_SIZE) return PydbValidity::TooSmall;

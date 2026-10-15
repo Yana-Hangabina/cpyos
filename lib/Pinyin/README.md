@@ -7,22 +7,45 @@ card. Ported from [read-pico-reader](https://github.com/wegooo-cell/read-pico-re
 per-character polyphonic alternatives, no semantic guessing, phrases ahead of
 single characters, and candidate pages that never truncate a reading.
 
-## Why the data lives on the card
+## Where the data lives
 
-The generated database is about 349 KB — several times the firmware's remaining
-flash — so it is a card resource, not a build input:
+The generated database is about 349 KB — several times the app image's
+remaining flash — so it never rides in the application. It has two sources, and
+the loader takes them in order:
+
+| Source | How it gets there | Role |
+|---|---|---|
+| `/pinyin.dat` on the SD card | copy it, or upload through the web UI's file manager (`/upload` with `path=/`) | the updatable copy; replace the table without reflashing |
+| Bundled in the data partition | written by the flasher (second image, see below) | what makes a freshly flashed device work with no card preparation at all |
 
 | Piece | Where |
 |---|---|
 | `scripts/generate_pinyin_db.py`, `scripts/pinyin/phrases.tsv` | repo; regenerates the database from the pinned wheel |
-| `/pinyin.dat` (SD card root) | the only thing the device reads; copy it or upload it through the web UI's file manager (`/upload` with `path=/`) |
 | Pinyin dictionary data (pypinyin 0.55.0) | MIT, see `scripts/pinyin/LICENSE.pypinyin` |
 
-Everything degrades cleanly when the file is absent, unreadable, or corrupt:
-validation refuses the image (magic, section bounds, whole-file CRC), and both
-features fall back to their old behaviour. No-PSRAM builds (the C3 targets) can
-never load it, so the feature is simply absent there — the firmware says so in
-one log line and moves on.
+**Flashing bundles it.** CrossMux's partition tables carry a data partition
+(`data`/`spiffs`, readpico: 3.38 MB at `0xc90000`) that nothing mounts — no
+code in the tree registers a filesystem there, and a device dump shows it
+erased. The flasher writes the same `pinyin.dat` file into it as a second
+image, and the firmware, finding no card copy, reads it into PSRAM exactly like
+the card file:
+
+```sh
+# readpico; the offset comes from partitions.csv
+~/.platformio/penv/bin/python -m esptool --chip esp32s3 --port "$PORT" --baud 921600 \
+  write_flash 0x10000 firmware.bin 0xc90000 build/pinyin.dat
+```
+
+The firmware only ever *reads* that partition: a board whose data partition
+holds a real filesystem, or another board's payload, fails the 96-byte header
+check and keeps its old behaviour. Load order means a card file shadows the
+bundled copy — that is how the table is updated without a reflash.
+
+Everything degrades cleanly when neither source has the file, or the copy is
+unreadable or corrupt: validation refuses the image (magic, section bounds,
+whole-file CRC), and both features fall back to their old behaviour. No-PSRAM
+builds (the C3 targets) can never load it, so the feature is simply absent
+there — the firmware says so in one log line and moves on.
 
 ## Layout
 
