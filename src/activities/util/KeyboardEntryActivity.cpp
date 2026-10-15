@@ -10,6 +10,7 @@
 #include "KeyboardLayoutSet.h"
 #include "MappedInputManager.h"
 #include "components/UITheme.h"
+#include "components/UiHighDpiProfile.h"
 #include "components/themes/lyra/LyraTheme.h"
 #include "fontIds.h"
 
@@ -22,6 +23,14 @@ constexpr int KEYBOARD_MIN_GAP = 6;
 constexpr int KEYBOARD_PANEL_PADDING = 4;
 constexpr int BUTTON_KEY_HEIGHT = 42;
 constexpr int BUTTON_KEYBOARD_HINT_GAP = 4;
+
+// Candidate strip under the input field. Only the last 128 bytes of committed
+// text ever reach the engine (it looks at most 24 back), matching rpr's cap.
+constexpr size_t PRECEDING_MAX = 128;
+constexpr int STRIP_CELL_PADDING = 16;
+constexpr int STRIP_MIN_CELL_WIDTH = 44;
+
+int stripHeight(const bool highDpi) { return highDpi ? 76 : 48; }
 
 int keyboardGap(const ThemeMetrics& metrics, const bool compact = false) {
   return compact ? KEYBOARD_MIN_GAP : std::max(metrics.keyboardKeySpacing, KEYBOARD_MIN_GAP);
@@ -161,10 +170,27 @@ void KeyboardEntryActivity::onEnter() {
   touchRouter.holdMs = TOUCH_LONG_PRESS_MS;
   touchRouter.overrideHoldMs = TOUCH_DEL_LONG_PRESS_MS;
   interactionsReady = false;
+  // Chinese entry needs the SD Pinyin database, PSRAM for it, and a touch
+  // panel for the candidate strip — the strip is the only way to pick a
+  // candidate, so no touch means no Chinese mode. The load happens here, not
+  // on the first letter, so no keystroke pays half a second for it; on a card
+  // without the resource (and on no-PSRAM builds) this is a cheap no-op.
+  chineseMode = false;
+  imeActive = false;
+  composition.clear();
+  candidateSkip = 0;
+  chineseAvailable = inputType == InputType::Text && mappedInput.hasTouch() &&
+                     pinyin::PinyinDb::shared().ensureLoaded();
   requestUpdate();
 }
 
-void KeyboardEntryActivity::onExit() { Activity::onExit(); }
+void KeyboardEntryActivity::onExit() {
+  Activity::onExit();
+  // Release the PSRAM session with the screen that owns it.
+  ime.end();
+  imeActive = false;
+  chineseMode = false;
+}
 
 const fui::KeyboardLayout& KeyboardEntryActivity::currentLayout() const {
   if (symbols) return fui::builtinKeyboardLayout(layoutId, shifted, true, false, false);
@@ -273,6 +299,227 @@ bool KeyboardEntryActivity::backspaceUtf8() {
   return true;
 }
 
+// --- Chinese Pinyin entry ----------------------------------------------------
+//
+// The strip above the keyboard owns everything Chinese: the toggle that enters
+// the mode, the Pinyin being composed, and the candidate cells. Chinese mode
+// changes how letter keys route (composition instead of text) and pins the
+// layout to QWERTY — it adds no key tables, so the SDK layouts stay untouched.
+
+void KeyboardEntryActivity::setChineseMode(const bool enabled) {
+  if (enabled == chineseMode || !chineseAvailable) return;
+  if (enabled) {
+    if (!imeActive) imeActive = ime.begin(pinyin::PinyinDb::shared().tables());
+    if (!imeActive) return;  // no PSRAM session: stay in the Latin fallback
+    // Pinyin reads Latin letters; whatever script was active, Chinese entry
+    // uses the QWERTY table. Leaving restores the user's layout.
+    layoutBeforeChinese = layoutId;
+    layoutId = fui::KeyboardLayoutId::QwertyEn;
+    symbols = false;
+    urlPanel = false;
+    shifted = false;
+    chineseMode = true;
+    composition.clear();
+    candidateSkip = 0;
+    refreshCandidates();
+  } else {
+    chineseMode = false;
+    composition.clear();
+    candidateSkip = 0;
+    layoutId = layoutBeforeChinese;
+    shifted = false;
+  }
+  clampSelection();
+}
+
+bool KeyboardEntryActivity::requestCandidates(const size_t skip) {
+  if (!imeActive) return false;
+  char before[PRECEDING_MAX + 1];
+  const size_t pos = std::min(cursorPos, text.length());
+  const size_t n = std::min(pos, PRECEDING_MAX);
+  if (n > 0) memcpy(before, text.data() + (pos - n), n);
+  before[n] = 0;
+  // `nine` stays false: this keyboard has no digit grid, and the engine's T9
+  // path is only reachable from one.
+  return ime.candidatesPage(composition.c_str(), false, nullptr, before, skip);
+}
+
+void KeyboardEntryActivity::refreshCandidates() {
+  candidateSkip = 0;
+  requestCandidates(0);
+}
+
+bool KeyboardEntryActivity::commitCandidateAt(const size_t index) {
+  if (!imeActive) return false;
+  const pinyin::ImeResult& result = ime.result();
+  if (index >= result.count) return false;
+  const pinyin::ImeCandidate& item = result.items[index];
+  const size_t length = strlen(item.text);
+  if (maxLength != 0 && text.length() + length > maxLength) return false;
+  insertUtf8(item.text);
+  if (item.consume <= composition.size()) composition.erase(0, item.consume);
+  refreshCandidates();
+  return true;
+}
+
+void KeyboardEntryActivity::pageCandidates(const int direction, const size_t visibleCount) {
+  if (!imeActive) return;
+  const size_t step = visibleCount > 0 ? visibleCount : 1;
+  if (direction > 0) {
+    if (!requestCandidates(candidateSkip + step) || ime.result().count == 0) {
+      requestCandidates(candidateSkip);  // put the current page back
+      return;
+    }
+    candidateSkip += step;
+  } else {
+    if (candidateSkip == 0) return;
+    candidateSkip = candidateSkip > step ? candidateSkip - step : 0;
+    requestCandidates(candidateSkip);
+  }
+}
+
+void KeyboardEntryActivity::layoutStrip(StripLayout& out) const {
+  out = StripLayout{};
+  if (!chineseAvailable) return;
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const fui::Rect kb = keyboardRect();
+  const int pageWidth = renderer.getScreenWidth();
+  const int lineHeight = renderer.getLineHeight(UI_12_FONT_ID);
+  const int underlineBottom = inputStartY() + inputLineCount() * lineHeight + metrics.verticalSpacing + 4;
+  const int height = stripHeight(UiHighDpiProfile::enabled);
+  const int bottom = kb.y - KEYBOARD_MIN_GAP;
+  const int top = bottom - height;
+  // No room between the field and the keys: no strip, and with it no way to
+  // pick a candidate, so the toggle does not appear either.
+  if (top < underlineBottom + 4) return;
+  out.strip = fui::Rect{0, static_cast<int16_t>(top), static_cast<int16_t>(pageWidth),
+                        static_cast<int16_t>(height)};
+
+  const int margin = 8;
+  const int gap = KEYBOARD_MIN_GAP;
+  const int rowHeight = height - 2 * margin;
+  const int y = top + margin;
+  const int toggleWidth = UiHighDpiProfile::enabled ? 96 : 64;
+  out.toggle = fui::Rect{static_cast<int16_t>(pageWidth - margin - toggleWidth), static_cast<int16_t>(y),
+                         static_cast<int16_t>(toggleWidth), static_cast<int16_t>(rowHeight)};
+
+  int cursorX = margin;
+  const int rightLimit = out.toggle.x - gap;
+  if (!composition.empty()) {
+    // Show the tail of the composition: the letters just typed are the ones
+    // the candidates are for.
+    const char* shown = composition.c_str();
+    const int maxWidth = pageWidth / 4;
+    int width = renderer.getTextWidth(UI_12_FONT_ID, shown);
+    while (width > maxWidth && *shown) {
+      shown++;
+      width = renderer.getTextWidth(UI_12_FONT_ID, shown);
+    }
+    if (*shown) {
+      out.compose = fui::Rect{static_cast<int16_t>(cursorX), static_cast<int16_t>(y), static_cast<int16_t>(width),
+                              static_cast<int16_t>(rowHeight)};
+      out.composeText = shown;
+      cursorX += width + gap;
+    }
+  }
+  if (chineseMode && imeActive) {
+    const pinyin::ImeResult& result = ime.result();
+    const int arrowWidth = rowHeight;
+    const int cellsLimit = rightLimit - arrowWidth - gap;
+    int cellX = cursorX + arrowWidth + gap;
+    for (size_t i = 0; i < result.count && out.cellCount < StripLayout::MAX_CELLS; i++) {
+      int width = renderer.getTextWidth(UI_12_FONT_ID, result.items[i].text) + STRIP_CELL_PADDING;
+      if (width < STRIP_MIN_CELL_WIDTH) width = STRIP_MIN_CELL_WIDTH;
+      if (cellX + width > cellsLimit) break;
+      out.cells[out.cellCount] = fui::Rect{static_cast<int16_t>(cellX), static_cast<int16_t>(y),
+                                           static_cast<int16_t>(width), static_cast<int16_t>(rowHeight)};
+      out.cellItem[out.cellCount] = i;
+      out.cellCount++;
+      cellX += width + gap;
+    }
+    out.prev = fui::Rect{static_cast<int16_t>(cursorX), static_cast<int16_t>(y), static_cast<int16_t>(arrowWidth),
+                         static_cast<int16_t>(rowHeight)};
+    out.next = fui::Rect{static_cast<int16_t>(rightLimit - arrowWidth), static_cast<int16_t>(y),
+                         static_cast<int16_t>(arrowWidth), static_cast<int16_t>(rowHeight)};
+  }
+}
+
+void KeyboardEntryActivity::drawStrip(const StripLayout& layout) {
+  const int lineHeight = renderer.getLineHeight(UI_12_FONT_ID);
+  const auto centeredY = [&](const fui::Rect& rect) { return rect.y + (rect.height - lineHeight) / 2; };
+  const auto centeredX = [&](const fui::Rect& rect, const char* text, const int font) {
+    return rect.x + (rect.width - renderer.getTextWidth(font, text)) / 2;
+  };
+
+  if (layout.composeText != nullptr) {
+    const fui::Rect& rect = layout.compose;
+    renderer.drawText(UI_12_FONT_ID, rect.x, centeredY(rect), layout.composeText, true);
+    // A rule marks the Pinyin as pending input, not committed text.
+    renderer.drawLine(rect.x, rect.bottom() - 3, rect.right(), rect.bottom() - 3, 1, true);
+  }
+
+  if (chineseMode && imeActive) {
+    const pinyin::ImeResult& result = ime.result();
+    const bool canPrev = candidateSkip > 0;
+    const bool canNext =
+        result.hasMore ||
+        (layout.cellCount > 0 && layout.cellItem[layout.cellCount - 1] + 1 < result.count);
+    if (canPrev) renderer.drawText(SMALL_FONT_ID, centeredX(layout.prev, "<", SMALL_FONT_ID), centeredY(layout.prev), "<");
+    if (canNext) renderer.drawText(SMALL_FONT_ID, centeredX(layout.next, ">", SMALL_FONT_ID), centeredY(layout.next), ">");
+    for (size_t i = 0; i < layout.cellCount; i++) {
+      const fui::Rect& cell = layout.cells[i];
+      const char* text = result.items[layout.cellItem[i]].text;
+      const int textX = centeredX(cell, text, UI_12_FONT_ID);
+      if (i == 0) {
+        // The leading candidate is what Space and OK would commit: paint it
+        // as chosen, the same inverted style the key layer uses.
+        renderer.fillRect(cell.x, cell.y, cell.width, cell.height, true);
+        renderer.drawText(UI_12_FONT_ID, textX, centeredY(cell), text, false);
+      } else {
+        renderer.drawRect(cell.x, cell.y, cell.width, cell.height, true);
+        renderer.drawText(UI_12_FONT_ID, textX, centeredY(cell), text, true);
+      }
+    }
+  }
+
+  // The toggle labels its target: "中" enters Chinese, "En" returns to English.
+  const char* label = chineseMode ? "En" : "\xe4\xb8\xad";
+  const fui::Rect& toggle = layout.toggle;
+  if (chineseMode) {
+    renderer.fillRect(toggle.x, toggle.y, toggle.width, toggle.height, true);
+    renderer.drawText(UI_12_FONT_ID, centeredX(toggle, label, UI_12_FONT_ID), centeredY(toggle), label, false);
+  } else {
+    renderer.drawRect(toggle.x, toggle.y, toggle.width, toggle.height, true);
+    renderer.drawText(UI_12_FONT_ID, centeredX(toggle, label, UI_12_FONT_ID), centeredY(toggle), label, true);
+  }
+}
+
+bool KeyboardEntryActivity::handleStripTap(const int x, const int y) {
+  if (!chineseAvailable) return false;
+  StripLayout layout;
+  layoutStrip(layout);
+  if (layout.strip.empty() || !layout.strip.contains(static_cast<int16_t>(x), static_cast<int16_t>(y))) return false;
+  if (layout.toggle.contains(static_cast<int16_t>(x), static_cast<int16_t>(y))) {
+    setChineseMode(!chineseMode);
+    return true;
+  }
+  if (chineseMode && imeActive) {
+    if (layout.prev.contains(static_cast<int16_t>(x), static_cast<int16_t>(y))) {
+      pageCandidates(-1, layout.cellCount);
+      return true;
+    }
+    if (layout.next.contains(static_cast<int16_t>(x), static_cast<int16_t>(y))) {
+      pageCandidates(1, layout.cellCount);
+      return true;
+    }
+    for (size_t i = 0; i < layout.cellCount; i++) {
+      if (layout.cells[i].contains(static_cast<int16_t>(x), static_cast<int16_t>(y)))
+        return commitCandidateAt(layout.cellItem[i]);
+    }
+  }
+  return false;
+}
+
 bool KeyboardEntryActivity::activateValue(const int16_t value, const bool longPress) {
   switch (value) {
     case fui::QWERTY_KEY_SHIFT:
@@ -317,12 +564,30 @@ bool KeyboardEntryActivity::activateValue(const int16_t value, const bool longPr
       clampSelection();
       return true;
     case fui::QWERTY_KEY_ENTER:
+      // Unconfirmed Pinyin never silently disappears into a saved field.
+      if (chineseMode && !composition.empty() && ime.result().count == 0) return false;
+      if (chineseMode && !composition.empty()) commitCandidateAt(0);
       onComplete(text);
       return false;
     case fui::QWERTY_KEY_BACKSPACE:
       if (longPress) {
+        // The long press still means "start over" — but only over what is
+        // being composed; the committed text is one more deliberate press
+        // away, so a half-typed Pinyin can never eat the field's contents.
+        if (chineseMode && !composition.empty()) {
+          composition.clear();
+          candidateSkip = 0;
+          refreshCandidates();
+          return true;
+        }
         text.clear();
         cursorPos = 0;
+        return true;
+      }
+      if (chineseMode && !composition.empty()) {
+        composition.pop_back();
+        candidateSkip = 0;
+        refreshCandidates();
         return true;
       }
       delPressCount++;
@@ -340,6 +605,26 @@ bool KeyboardEntryActivity::activateValue(const int16_t value, const bool longPr
       const char* out = longPress ? fui::keyboardAltOutputFor(layer, value) : nullptr;
       if (!out) out = fui::keyboardOutputFor(layer, value);
       if (!out) return false;
+      if (chineseMode) {
+        // Space commits the leading candidate, exactly like rpr's 选择 key;
+        // with nothing composing it stays an ordinary space.
+        if (value == fui::QWERTY_KEY_SPACE) {
+          if (!composition.empty()) return commitCandidateAt(0);
+          insertUtf8(" ");
+          return true;
+        }
+        const char c = out[0];
+        const bool singleLetter =
+            c != 0 && out[1] == 0 && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'));
+        if (singleLetter) {
+          if (composition.size() < pinyin::kImeRawMax) {
+            composition.push_back(c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c);
+            candidateSkip = 0;
+            refreshCandidates();
+          }
+          return true;
+        }
+      }
       insertUtf8(out);
       if (shifted && !symbols) {
         shifted = false;  // shift auto-releases after one character
@@ -631,6 +916,15 @@ void KeyboardEntryActivity::loop() {
 
   size_t touchedCursorPos = 0;
   bool touchedPasswordToggle = false;
+  if (mappedInput.wasScreenTapped(tx, ty)) {
+    // The candidate strip sits between the field and the keys; its taps are
+    // consumed here so they never fall through to cursor placement or the key
+    // router below.
+    if (handleStripTap(tx, ty)) {
+      requestUpdate();
+      return;
+    }
+  }
   if (mappedInput.wasScreenTapped(tx, ty) && cursorPositionFromPoint(tx, ty, touchedCursorPos, touchedPasswordToggle)) {
     if (touchedPasswordToggle) {
       passwordVisible = !passwordVisible;
@@ -1013,6 +1307,12 @@ void KeyboardEntryActivity::render(RenderLock&&) {
   const fui::Rect kbRect = keyboardRect();
   const fui::Rect keysRect = keyboardKeysRect();
 
+  // The Chinese strip (toggle + composing Pinyin + candidates) lives in the
+  // band between the field and the keys and owns it while it is up.
+  StripLayout strip;
+  layoutStrip(strip);
+  if (!strip.strip.empty()) drawStrip(strip);
+
   const int tipsLh = renderer.getLineHeight(SMALL_FONT_ID);
   const int underlineBottom = inputY + inputHeight + lineHeight + metrics.verticalSpacing + 4;
   auto drawTip = [&](const char* tip, int y) { renderer.drawCenteredText(SMALL_FONT_ID, y, tip, true); };
@@ -1028,7 +1328,7 @@ void KeyboardEntryActivity::render(RenderLock&&) {
     tipCount = 1 + (inputType == InputType::Url ? 1 : 0) + (!text.empty() ? 1 : 0);
   }
 
-  if ((!UITheme::getInstance().hasMainTabs() || !mappedInput.hasTouch()) && tipCount > 0) {
+  if (strip.strip.empty() && (!UITheme::getInstance().hasMainTabs() || !mappedInput.hasTouch()) && tipCount > 0) {
     int y = (underlineBottom + kbRect.y) / 2 - (tipCount + 1) * tipsLh / 2;
     drawTip(tr(STR_KB_TIPS), y);
     y += tipsLh;

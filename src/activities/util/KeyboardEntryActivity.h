@@ -1,6 +1,8 @@
 #pragma once
 #include <FreeInkUIGfxRenderer.h>
 #include <GfxRenderer.h>
+#include <PinyinDb.h>
+#include <PinyinIme.h>
 
 #include <atomic>
 #include <cstdint>
@@ -39,6 +41,48 @@ class KeyboardEntryActivity : public Activity {
   size_t maxLength;
   InputType inputType;
   bool passwordVisible = false;
+
+  // --- Chinese Pinyin entry -------------------------------------------------
+  // Available when a Text field has the SD Pinyin database, PSRAM to hold it,
+  // and a touch panel to drive the candidate strip (the strip is the only way
+  // to choose a candidate, so no touch means no Chinese mode). English input
+  // is the untouched fallback in every other case.
+  bool chineseAvailable = false;
+  bool chineseMode = false;
+  bool imeActive = false;
+  freeink::ui::KeyboardLayoutId layoutBeforeChinese = freeink::ui::KeyboardLayoutId::QwertyEn;
+  // Raw lowercase Pinyin not yet committed; always a prefix of what the strip
+  // is showing candidates for.
+  std::string composition;
+  pinyin::PinyinIme ime;
+  // First item of the current candidate page (the engine's `skip`).
+  size_t candidateSkip = 0;
+
+  // The strip's geometry, computed once per paint and once per tap from the
+  // same measurements so drawing and hit-testing cannot disagree.
+  struct StripLayout {
+    freeink::ui::Rect strip{};
+    freeink::ui::Rect toggle{};
+    freeink::ui::Rect compose{};
+    const char* composeText = nullptr;  // tail of `composition` that fits
+    freeink::ui::Rect prev{};
+    freeink::ui::Rect next{};
+    static constexpr size_t MAX_CELLS = 8;
+    freeink::ui::Rect cells[MAX_CELLS];
+    size_t cellItem[MAX_CELLS] = {};  // index into the IME result per cell
+    size_t cellCount = 0;
+  };
+
+  void layoutStrip(StripLayout& out) const;
+  void drawStrip(const StripLayout& layout);
+  // Ask the engine for a page starting at `skip`, with the committed text
+  // before the caret as the continuation context.
+  bool requestCandidates(size_t skip);
+  void refreshCandidates();
+  bool commitCandidateAt(size_t index);
+  void pageCandidates(int direction, size_t visibleCount);
+  bool handleStripTap(int x, int y);
+  void setChineseMode(bool enabled);
 
   ButtonNavigator buttonNavigator;
 
