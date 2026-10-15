@@ -148,6 +148,11 @@ class HalDisplay {
   bool canUseTextTransition() const;
   void cancelGrayscale();
 
+  // Water-ripple page turn request for panels that can stagger the reveal
+  // (Read Pico). >0 forward, <0 backward, 0 off; applies to the next presented
+  // frame only and is a no-op on panels without the capability.
+  void setPageTurnDirection(int direction);
+
   // Runtime geometry passthrough — the authoritative source for every layout
   // decision (GfxRenderer reads exactly these in its begin()). Prefer them over
   // the compile-time constants above, which only describe the panel before the

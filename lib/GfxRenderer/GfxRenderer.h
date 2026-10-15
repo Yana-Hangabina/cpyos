@@ -490,6 +490,11 @@ class GfxRenderer {
   bool supportsContinuousImageReading() const;
   bool canUseTextTransition() const;
   void cancelGrayscale() const;
+
+  // Water-ripple page turn request (Read Pico only; no-op elsewhere and in the
+  // simulator). >0 forward, <0 backward, 0 off; consumed by the next presented
+  // frame. Call right before the commit of an ordinary sequential page turn.
+  void setPageTurnDirection(int direction) const;
   bool storeBwBuffer();  // Returns true if buffer was stored successfully
   // Restore and free the stored buffer. resyncPanelBaseline rewrites the
   // controller's differential baseline to the restored frame — correct after

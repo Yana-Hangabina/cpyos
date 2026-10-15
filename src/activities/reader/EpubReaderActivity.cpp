@@ -308,6 +308,7 @@ EpubReaderActivity::~EpubReaderActivity() {
 }
 
 void EpubReaderActivity::onExit() {
+  waterTurnDirection = 0;  // 未消费的动画请求不跨 Activity 存活 / an unconsumed request never outlives the reader
   if (footnoteDepth > 0 && epub) {
     const SavedPosition& origin = savedPositions[0];
     saveProgress(origin.spineIndex, origin.pageNumber, 0);
@@ -1448,6 +1449,12 @@ void EpubReaderActivity::toggleAutoPageTurn(const uint8_t requestedPageTurnRate)
 bool EpubReaderActivity::pageTurn(bool isForwardTurn) {
   if (!section) return false;
   READING_STATS.noteActivity();
+  // 水波纹请求随翻页动作记录；只有 renderContents 的顺序文字页提交会消费它，
+  // 书末分支会清掉。没有该引擎的面板在 PanelDriver 默认实现里是 no-op。
+  // / The water-ripple request is recorded with the turn itself; only the sequential
+  // text-page commit in renderContents consumes it, and the end-of-book branch below
+  // clears it. Panels without the engine no-op via the PanelDriver default.
+  waterTurnDirection = SETTINGS.pageTurnEffect == 1 ? (isForwardTurn ? 1 : -1) : 0;
   {
     RenderLock lock;
     clearDeferredReposition();
@@ -1466,6 +1473,7 @@ bool EpubReaderActivity::pageTurn(bool isForwardTurn) {
       return true;
     } else {
       currentSpineIndex = epub->getSpineItemsCount();
+      waterTurnDirection = 0;  // 书末选项界面不是顺序翻页 / the end-of-book screen is not a turn
       lastPageTurnTime = millis();
       return true;
     }
@@ -2556,6 +2564,18 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
 #endif
   renderStatusBar();
   const auto tBwRender = millis();
+
+  // 水波纹翻页只对顺序文字页生效：图片页、绝对灰阶图片页与清屏周期保持现有路径。
+  // 请求交给显示层后由下一次推帧消费一次（pushFrame 内部还有 mode==Full 的第二道
+  // 闸门），这里消费后立即清零，重排/换字体等非顺序渲染不会误触发动画。
+  // / Water-ripple turns are for sequential text pages only: image pages, absolute
+  // grayscale image pages and due cleans keep the existing path. The display layer
+  // consumes the request on its next frame push (pushFrame gates on mode==Full as a
+  // second check); clearing it here keeps reflows and font changes unanimated.
+  const bool waterTurnOk = waterTurnDirection != 0 && !absoluteImageGrayscale && !pageHasImages &&
+                           !cleanImageBasePending;
+  renderer.setPageTurnDirection(waterTurnOk ? waterTurnDirection : 0);
+  waterTurnDirection = 0;
 
   if (absoluteImageGrayscale) {
     const auto baseMode = cleanImageBasePending ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH;

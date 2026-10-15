@@ -409,6 +409,9 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t sleepTimeoutMinutes = 10;
   // E-ink refresh frequency (default 15 pages)
   uint8_t refreshFrequency = REFRESH_15;
+  // 翻页效果（仅 Read Pico 提供入口）：0 = 直接刷新，1 = 水波纹错相揭页。
+  // / Page turn effect (Read Pico only): 0 = instant refresh, 1 = water-ripple reveal.
+  uint8_t pageTurnEffect = 0;
   uint8_t hyphenationEnabled = 0;
 
   // Reader screen margin settings

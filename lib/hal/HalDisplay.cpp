@@ -218,6 +218,8 @@ void HalDisplay::cancelGrayscale() {
   einkDisplay.beginDisplayWork();
 }
 
+void HalDisplay::setPageTurnDirection(int direction) { einkDisplay.setPageTurnDirection(direction); }
+
 uint16_t HalDisplay::getDisplayWidth() const { return einkDisplay.getDisplayWidth(); }
 
 uint16_t HalDisplay::getDisplayHeight() const { return einkDisplay.getDisplayHeight(); }

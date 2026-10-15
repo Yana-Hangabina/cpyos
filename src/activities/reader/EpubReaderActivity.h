@@ -36,6 +36,12 @@ class EpubReaderActivity final : public ReaderActivity {
   unsigned long pageTurnDuration = 0UL;
   uint8_t pageTurnRate = 15;
   int8_t pendingManualTurn = 0;
+  // 水波纹翻页请求：pageTurn() 记录方向（±1），renderContents() 在提交前交给显示层
+  // 并清零；非顺序翻页（章节跳转、重排、图片页、清屏周期）不消费它。
+  // / Water-ripple turn request: pageTurn() records the direction (±1);
+  // renderContents() hands it to the display layer right before the commit and
+  // clears it. Non-sequential renders never consume it.
+  int8_t waterTurnDirection = 0;
   bool pendingPercentJump = false;
   float pendingSpineProgress = 0.0f;
   bool pendingScreenshot = false;

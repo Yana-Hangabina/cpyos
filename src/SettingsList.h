@@ -339,6 +339,17 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
         SettingInfo::Toggle(StrId::STR_EMBEDDED_STYLE, &CrossPointSettings::embeddedStyle, "embeddedStyle",
                             StrId::STR_CAT_READER)
             .withTextSettings(),
+#if FREEINK_DEVICE_READPICO
+        // 水波纹翻页是 Read Pico epdiy LCD 路径的能力（EpdiyLcd/src/e0470_page_turn）；
+        // 其余面板没有这个引擎，条目整个不出现，避免"选了没反应"。
+        // / The water-ripple turn is a capability of Read Pico's epdiy LCD path
+        // (EpdiyLcd/src/e0470_page_turn); other panels lack the engine, so the entry
+        // is absent entirely rather than inert.
+        SettingInfo::Enum(StrId::STR_PAGE_TURN_EFFECT, &CrossPointSettings::pageTurnEffect,
+                          {StrId::STR_TURN_EFFECT_DIRECT, StrId::STR_TURN_EFFECT_WATER}, "pageTurnEffect",
+                          StrId::STR_CAT_READER)
+            .withTextSettings(),
+#endif
     });
     v.insert(v.end(), {
         SettingInfo::Enum(StrId::STR_FAKE_BOLD, &CrossPointSettings::fakeBold,

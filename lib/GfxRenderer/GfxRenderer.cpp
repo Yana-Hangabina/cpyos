@@ -2907,6 +2907,14 @@ bool GfxRenderer::canUseTextTransition() const {
 
 void GfxRenderer::cancelGrayscale() const { ::cancelGrayscale(display); }
 
+void GfxRenderer::setPageTurnDirection(int direction) const {
+#ifdef SIMULATOR
+  (void)direction;
+#else
+  display.setPageTurnDirection(direction);
+#endif
+}
+
 void GfxRenderer::freeBwBufferChunks() {
   for (auto& bwBufferChunk : bwBufferChunks) {
     if (bwBufferChunk) {
