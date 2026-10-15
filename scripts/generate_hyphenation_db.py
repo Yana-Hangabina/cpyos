@@ -40,13 +40,11 @@ MAX_ENTRIES = 16
 # makes a diff between them readable.
 LANGUAGES = ["en", "fr", "de", "ru", "es", "it", "pl", "sv", "uk", "fi", "pt"]
 
-# Partition map shared with the firmware (HyphenationStore.h) and with the Pinyin
-# database, which owns offset 0 of the same data/spiffs partition. 0x80000 is
-# skipped on purpose: twelve bytes there are not 0xFF in the factory image, their
-# purpose is unknown, and nothing in this tree reads them. See the comment on
-# HYPN_PARTITION_OFFSET before moving it.
-PINYIN_PARTITION_OFFSET = 0
-HYPHEN_PARTITION_OFFSET = 0x90000
+# Where this container lands in the data/spiffs partition is NOT decided here: the
+# loader's HYPN_PARTITION_OFFSET (HyphenationStore.h) is the single source of truth,
+# and scripts/generate_data_manifest.py reads it out of that header, checks the layout
+# for overlaps and for the reserved factory bytes at 0x80000, and emits the addresses
+# that exp/flash_device.sh writes. This script only packs bytes.
 
 ARRAY_RE = re.compile(
     r"constexpr\s+uint8_t\s+(\w+)_trie_data\[\]\s*=\s*\{(.*?)\}\s*;", re.S)
@@ -182,20 +180,6 @@ def verify(path, entries):
     return len(data)
 
 
-def guard_partition_map(repo):
-    """The Pinyin database owns offset 0 of the same partition; refuse to collide."""
-    pinyin = os.path.join(repo, "build", "pinyin.dat")
-    if not os.path.exists(pinyin):
-        return
-    size = os.path.getsize(pinyin)
-    if size > HYPHEN_PARTITION_OFFSET:
-        fail("build/pinyin.dat is %d bytes, which overruns the %d bytes reserved for it "
-             "before the hyphenation container at 0x%x. Move HYPN_PARTITION_OFFSET up in "
-             "lib/Epub/Epub/hyphenation/HyphenationStore.h and re-flash both images."
-             % (size, HYPHEN_PARTITION_OFFSET, HYPHEN_PARTITION_OFFSET))
-    print("partition map ok: pinyin.dat %d bytes fits below 0x%x" % (size, HYPHEN_PARTITION_OFFSET))
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -224,7 +208,6 @@ def main():
               % (target, size, len(entries)))
         return
 
-    guard_partition_map(args.repo)
     image, crc = build(entries)
 
     out = args.out or os.path.join(args.repo, "build", "hyphen.dat")

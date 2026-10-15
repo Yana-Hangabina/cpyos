@@ -136,12 +136,20 @@ because resolving is what triggers the load and hyphenation is off by default.
 ### Data partition map
 
 The bundled copy is written into the `spiffs` partition, which nothing in this tree
-mounts:
+mounts. The map is **generated**, not remembered: `scripts/generate_data_manifest.py`
+writes `build/data_manifest.txt`, taking the partition's base and size from
+`partitions.csv` and the hyphenation offset from `HYPN_PARTITION_OFFSET` in
+`HyphenationStore.h` -- so the C++ loader stays the only source of truth for where it
+reads from, and a flashing tool can read the manifest instead of hardcoding
+addresses. The generator refuses a layout whose blobs overlap, that runs past the
+partition, or that touches the reserved gap below.
 
 ```sh
+python3 scripts/generate_hyphenation_db.py       # -> build/hyphen.dat
+python3 scripts/generate_data_manifest.py        # -> build/data_manifest.txt
 esptool ... write_flash 0x10000 firmware.bin \
                         0xc90000 build/pinyin.dat \
-                        0xd20000 build/hyphen.dat     # 0xc90000 + 0x90000
+                        0xd20000 build/hyphen.dat     # both addresses from the manifest
 ```
 
 | Partition offset | Flash address | Contents |
@@ -155,11 +163,16 @@ esptool ... write_flash 0x10000 firmware.bin \
 non-erased bytes in the whole 3.38 MB partition, they predate this project, and
 nothing here reads them. The container is placed past them rather than over them:
 routing around an unexplained factory artifact costs one line in a flash command,
-and overwriting one is not reversible.
+and overwriting one is not reversible. The manifest generator treats that gap as a
+hard constraint, so a future blob cannot be moved onto it by accident.
 
-The generator refuses to emit a container if `build/pinyin.dat` has outgrown its
-reservation, and the loader bounds-checks against the partition size, so the map
-cannot be violated silently.
+This is also why the two datasets are **not** merged into one container at partition
+offset 0: 701,256 bytes laid out contiguously would span `0x80000`, so a combined
+container would either overwrite those bytes or need the same reserved gap encoded in
+its format -- the knowledge would move, not disappear. Merging would also couple two
+unrelated pipelines (Pinyin needs a pinned wheel download, hyphenation is repacked
+offline from headers) behind one version number, and would require changing
+`PinyinDb::loadBundled()`, which reads from offset 0 unconditionally.
 
 ### Verifying that the move changed nothing
 

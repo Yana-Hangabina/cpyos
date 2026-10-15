@@ -57,10 +57,12 @@ namespace hyphenation {
 // unexplained factory artifact costs one line in a flash command, and overwriting
 // one is not reversible.
 //
-// 0x90000 still leaves the Pinyin database 232 KB of growth room. scripts/generate_
-// hyphenation_db.py refuses to emit a container if build/pinyin.dat has outgrown
-// that reservation, and the loader bounds-checks against the partition size, so the
-// map cannot be violated silently.
+// 0x90000 still leaves the Pinyin database 232 KB of growth room. This constant is
+// the only source of truth for the offset: scripts/generate_data_manifest.py reads it
+// out of this header, checks the whole layout for overlaps and for the reserved gap,
+// and emits the addresses the flashing tool writes. The loader additionally
+// bounds-checks every read against the partition size, so a map that somehow did get
+// violated fails here rather than reading another blob's bytes.
 inline constexpr uint32_t HYPN_PARTITION_OFFSET = 0x90000u;
 
 class HyphenationStore {
