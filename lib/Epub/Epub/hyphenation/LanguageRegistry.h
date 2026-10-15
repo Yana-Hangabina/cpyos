@@ -9,11 +9,11 @@ struct LanguageEntry {
   const char* cliName;
   const char* primaryTag;
   const LanguageHyphenator* hyphenator;
-  // The descriptor this language's hyphenator holds a reference to. Exposed so a
-  // build that loads tries from storage can install them after construction; in an
-  // embedded build it simply points at the copy of the generated descriptor.
-  // Mutable through a const entry on purpose -- the bytes arrive later, the
-  // hyphenator's reference does not change.
+  // The descriptor this language's hyphenator holds a reference to, so a build that
+  // loads tries from storage can install them after construction. nullptr in an
+  // embedded build, where the descriptor is a const alias for the generated one and
+  // nothing ever writes to it -- the install path is compiled out there and must not
+  // dereference this.
   SerializedHyphenationPatterns* patterns;
 };
 

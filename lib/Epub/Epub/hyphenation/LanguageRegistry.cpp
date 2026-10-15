@@ -30,13 +30,21 @@ namespace {
 
 // Each hyphenator holds a *reference* to its descriptor, so the descriptor has to be
 // an object with static lifetime that outlives the hyphenator. Where the bytes come
-// from is the only thing that differs between builds: embedded builds copy them out
-// of the generated header, storage builds leave the descriptor empty and fill it in
-// on first use (see getLanguageHyphenatorForPrimaryTag below).
+// from is the only thing that differs between builds: embedded builds alias the
+// generated descriptor, storage builds get a mutable object the loader fills in on
+// first use (see getLanguageHyphenatorForPrimaryTag below).
+//
+// The alias matters: a mutable *copy* would put 12 bytes per language in .data --
+// 132 bytes of internal RAM plus their flash initialiser -- on builds that never
+// write to them, and the C3 build has no PSRAM to trade against.
 #if defined(CROSSPOINT_EMBED_HYPHENATION)
-#define CROSSPOINT_HYPHENATION_PATTERNS(NAME, EMBEDDED) SerializedHyphenationPatterns NAME = EMBEDDED
+#define CROSSPOINT_HYPHENATION_PATTERNS(NAME, EMBEDDED) const SerializedHyphenationPatterns& NAME = EMBEDDED
+// Never installed into, so the registry publishes no writable slot. The install path
+// below is compiled out in this configuration and must not dereference this.
+#define CROSSPOINT_HYPHENATION_SLOT(NAME) nullptr
 #else
 #define CROSSPOINT_HYPHENATION_PATTERNS(NAME, EMBEDDED) SerializedHyphenationPatterns NAME{}
+#define CROSSPOINT_HYPHENATION_SLOT(NAME) &NAME
 #endif
 
 // English hyphenation patterns (3/3 minimum prefix/suffix length)
@@ -69,19 +77,22 @@ LanguageHyphenator portugueseHyphenator(portuguesePatterns, isLatinLetter, toLow
 using EntryArray = std::array<LanguageEntry, 11>;
 
 const EntryArray& entries() {
-  static const EntryArray kEntries = {{{"english", "en", &englishHyphenator, &englishPatterns},
-                                       {"french", "fr", &frenchHyphenator, &frenchPatterns},
-                                       {"german", "de", &germanHyphenator, &germanPatterns},
-                                       {"russian", "ru", &russianHyphenator, &russianPatterns},
-                                       {"spanish", "es", &spanishHyphenator, &spanishPatterns},
-                                       {"italian", "it", &italianHyphenator, &italianPatterns},
-                                       {"polish", "pl", &polishHyphenator, &polishPatterns},
-                                       {"swedish", "sv", &swedishHyphenator, &swedishPatterns},
-                                       {"ukrainian", "uk", &ukrainianHyphenator, &ukrainianPatterns},
-                                       {"finnish", "fi", &finnishHyphenator, &finnishPatterns},
-                                       {"portuguese", "pt", &portugueseHyphenator, &portuguesePatterns}}};
+  static const EntryArray kEntries = {{{"english", "en", &englishHyphenator, CROSSPOINT_HYPHENATION_SLOT(englishPatterns)},
+                                       {"french", "fr", &frenchHyphenator, CROSSPOINT_HYPHENATION_SLOT(frenchPatterns)},
+                                       {"german", "de", &germanHyphenator, CROSSPOINT_HYPHENATION_SLOT(germanPatterns)},
+                                       {"russian", "ru", &russianHyphenator, CROSSPOINT_HYPHENATION_SLOT(russianPatterns)},
+                                       {"spanish", "es", &spanishHyphenator, CROSSPOINT_HYPHENATION_SLOT(spanishPatterns)},
+                                       {"italian", "it", &italianHyphenator, CROSSPOINT_HYPHENATION_SLOT(italianPatterns)},
+                                       {"polish", "pl", &polishHyphenator, CROSSPOINT_HYPHENATION_SLOT(polishPatterns)},
+                                       {"swedish", "sv", &swedishHyphenator, CROSSPOINT_HYPHENATION_SLOT(swedishPatterns)},
+                                       {"ukrainian", "uk", &ukrainianHyphenator, CROSSPOINT_HYPHENATION_SLOT(ukrainianPatterns)},
+                                       {"finnish", "fi", &finnishHyphenator, CROSSPOINT_HYPHENATION_SLOT(finnishPatterns)},
+                                       {"portuguese", "pt", &portugueseHyphenator,
+                                        CROSSPOINT_HYPHENATION_SLOT(portuguesePatterns)}}};
   return kEntries;
 }
+
+#undef CROSSPOINT_HYPHENATION_SLOT
 
 }  // namespace
 
