@@ -92,7 +92,9 @@ class HyphenationStore {
 #if !defined(SIMULATOR)
   bool readIndexFromPartition();
 #endif
-  bool loadBlob(const HyphEntry& entry, Slot& slot);
+  // `outOfMemory` distinguishes a transient refusal from a permanent one: only the
+  // permanent kind is latched, because PSRAM pressure comes and goes.
+  bool loadBlob(const HyphEntry& entry, Slot& slot, bool& outOfMemory);
   void rememberFailure(const char lang2[2]);
   void invalidateIndex();
 

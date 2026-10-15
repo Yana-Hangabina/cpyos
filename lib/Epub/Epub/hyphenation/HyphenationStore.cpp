@@ -69,8 +69,14 @@ bool HyphenationStore::patterns(const char lang2[2], SerializedHyphenationPatter
     return false;
   }
   Slot& slot = slots_[slotCount_];
-  if (!loadBlob(entry, slot)) {
-    rememberFailure(lang2);
+  bool outOfMemory = false;
+  if (!loadBlob(entry, slot, outOfMemory)) {
+    // A permanent refusal (corrupt blob, language absent, unreadable file) is latched
+    // so it is not retried per section. Running out of PSRAM is not latched: that is
+    // a transient condition -- fonts and the JJWXC containers come and go -- and
+    // turning it into a session-long "this language cannot hyphenate" would be a
+    // decision made from a moment that has already passed.
+    if (!outOfMemory) rememberFailure(lang2);
     return false;
   }
 
@@ -262,14 +268,17 @@ bool HyphenationStore::readIndexFromPartition() {
 
 #endif  // !SIMULATOR
 
-bool HyphenationStore::loadBlob(const HyphEntry& entry, Slot& slot) {
+bool HyphenationStore::loadBlob(const HyphEntry& entry, Slot& slot, bool& outOfMemory) {
+  outOfMemory = false;
   if (!memory::psramHasHeadroom(entry.blobSize, entry.blobSize, kContiguousReserve)) {
     LOG_ERR(kTag, "no PSRAM headroom for a %u byte trie", (unsigned)entry.blobSize);
+    outOfMemory = true;
     return false;
   }
   memory::ByteBuffer buffer = memory::makePsramByteBufferUninitializedNoThrow(entry.blobSize);
   if (!buffer) {
     LOG_ERR(kTag, "allocation of %u bytes failed", (unsigned)entry.blobSize);
+    outOfMemory = true;
     return false;
   }
 
