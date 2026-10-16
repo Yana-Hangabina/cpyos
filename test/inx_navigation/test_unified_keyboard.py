@@ -86,16 +86,11 @@ struct Renderer {
 } renderer;
 struct UITheme {
   static UITheme& getInstance() { static UITheme value; return value; }
-  bool usesModernLayout() const {
-    return SETTINGS.uiTheme == CrossPointSettings::UI_THEME::INX || SETTINGS.uiTheme == CrossPointSettings::UI_THEME::CPY;
-  }
+  bool usesModernLayout() const { return true; }
   const ThemeMetrics& getMetrics() const {
+    // CPY is the only theme; it bakes the high-DPI profile into its values.
     static ThemeMetrics metrics;
-    const ThemeMetrics* all[]={&CpyMetrics::values};
-    metrics=*all[int(SETTINGS.uiTheme)];
-    // CPY bakes the profile itself (metricsIncludeProfile) and layers
-    // post-profile overrides; INX keeps the legacy re-apply (idempotent).
-    if (SETTINGS.uiTheme==CrossPointSettings::UI_THEME::INX) UiHighDpiProfile::apply(metrics);
+    metrics = CpyMetrics::values;
     return metrics;
   }
   Rect getScreenSafeArea(const Renderer& r) const {
@@ -329,4 +324,4 @@ with tempfile.TemporaryDirectory(prefix='unified-keyboard-', dir=os.environ.get(
             # same keys. Draw geometry is theme-specific and self-checked inside
             # the harness (published hit rectangles must match the painted keys).
             assert scenes[scene,0][0]==keys, ('key tables',scene,theme)
-    print(f'{len(regular)//2} X3/X4 and {len(high)//2} ReadPico scenarios across the two shipped theme metrics (INX, CPY); four orientations, input layers, hit boundaries and one-shot holds passed')
+    print(f'{len(regular)} X3/X4 and {len(high)} ReadPico CPY scenarios; four orientations, input layers, hit boundaries and one-shot holds passed')
