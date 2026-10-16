@@ -304,7 +304,11 @@ class JjwxcActivity final : public Activity {
   // the chapter page -- infoBlockHeight() is the header half's height and both
   // drawing functions live off rowTop()/rowHeight().
   void renderCpyAccountHeader() const;
-  void renderCpyAccountRows() const;
+  // Frame 13's row language for every remaining app list (account, menu,
+  // shelf, library, search, range presets): 96px single-line rows with the
+  // subtitle as the right-hand value. Short action lists ride in the design's
+  // card; long browsing lists stay plain.
+  void renderCpyPlainRows(bool withCard) const;
   // CPY (frame 12) book detail: the action pills that replace the rows band, and
   // (in renderBookDetail) the card framing the cover + facts. cpyDetailPillLayout
   // is the one geometry source for the drawing, the tap test and rowHeight(),

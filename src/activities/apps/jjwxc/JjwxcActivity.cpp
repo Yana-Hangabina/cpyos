@@ -3607,11 +3607,17 @@ void JjwxcActivity::renderRows() const {
     return;
   }
   if (UITheme::getInstance().usesCpyLayout() && state_ == State::Account) {
-    renderCpyAccountRows();
+    renderCpyPlainRows(true);
     return;
   }
   if (UITheme::getInstance().usesCpyLayout() && state_ == State::BookDetail) {
     renderCpyDetailPills();
+    return;
+  }
+  if (UITheme::getInstance().usesCpyLayout()) {
+    // The remaining app lists -- menu, shelf, library, search, range presets
+    // -- take the same row language; short action menus ride in the card.
+    renderCpyPlainRows(state_ == State::Menu || state_ == State::DownloadRange);
     return;
   }
   const int vis = visibleRows();
@@ -3815,26 +3821,34 @@ void JjwxcActivity::renderCpyAccountHeader() const {
   renderer.drawLine(x, gy + 4, x + w, gy + 4, true);
 }
 
-// Design frame 13's rows half: the account rows inside the design's card, the
-// subtitle as the row's right-hand value, chevrons in the CPY two-line idiom,
-// and the shelf list's whole-row inversion for the cursor.
-void JjwxcActivity::renderCpyAccountRows() const {
+// Design frame 13's rows half: single-line 96px rows, the subtitle as the
+// row's right-hand value, chevrons in the CPY two-line idiom, and the shelf
+// list's whole-row inversion for the cursor. `withCard` wraps short action
+// lists (account, menu, range presets) in the design's card; long browsing
+// lists (shelf, library, search) stay plain so the card's side padding does
+// not eat the value column.
+void JjwxcActivity::renderCpyPlainRows(const bool withCard) const {
   const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, true);
   constexpr int kSidePad = 32;
   constexpr int kPad = 24;  // .row padding: 0 24px, inside the ring
-  const int cardX = safe.x + kSidePad;
-  const int cardW = safe.width - kSidePad * 2;
   const int top = rowTop();
   const int h = rowHeight();
   const int n = static_cast<int>(rows_.size());
   if (n <= 0) return;
   const int bottom = detailViewportBottom();
 
-  // The card wraps the rows: 2px ring above the first and below the last.
-  GUI.drawCardFrame(renderer, Rect{cardX, top - 4, cardW, n * h + 8}, false);
-
-  const int textX = cardX + 2 + kPad;
-  const int rightX = cardX + cardW - 2 - kPad;
+  int textX = safe.x + kSidePad;
+  int rightX = safe.x + safe.width - kSidePad;
+  int cardX = 0;
+  int cardW = 0;
+  if (withCard) {
+    cardX = safe.x + kSidePad;
+    cardW = safe.width - kSidePad * 2;
+    // The card wraps the rows: 2px ring above the first and below the last.
+    GUI.drawCardFrame(renderer, Rect{cardX, top - 4, cardW, n * h + 8}, false);
+    textX = cardX + 2 + kPad;
+    rightX = cardX + cardW - 2 - kPad;
+  }
   const int titleLine = renderer.getLineHeight(kListFont);
   const int smallLine = renderer.getLineHeight(kSmallFont);
   const GfxRenderer::ClipScope clip(renderer, safe.x, top, safe.width, std::max(0, bottom - top));
@@ -3843,7 +3857,9 @@ void JjwxcActivity::renderCpyAccountRows() const {
   for (int i = scroll_; i < last; ++i) {
     const int y = top + (i - scroll_) * h;
     const bool cursor = i == selected_;
-    if (cursor) renderer.fillRect(cardX + 2, y, cardW - 4, h, true);
+    if (cursor) {
+      renderer.fillRect(withCard ? cardX + 2 : safe.x, y, withCard ? cardW - 4 : safe.width, h, true);
+    }
     if (i > 0) renderer.drawLine(textX, y, rightX, y, true);
     renderer.drawText(kListFont, textX, y + (h - titleLine) / 2, rows_[i].title.c_str(), !cursor,
                       cursor ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
@@ -3983,8 +3999,16 @@ void JjwxcActivity::renderDisclaimer() const {
   const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, true);
   const int x = safe.x + metrics.contentSidePadding;
   int y = safe.y + metrics.verticalSpacing;
-  renderer.drawText(kBodyFont, x, y, tr(STR_JJWXC_DISCLAIMER_TITLE), true, EpdFontFamily::BOLD);
-  y += renderer.getLineHeight(kBodyFont) + 8;
+  const bool cpy = UITheme::getInstance().usesCpyLayout();
+  if (cpy) {
+    // Frame 18/19's page type: the standard sub-page bar (round back + title +
+    // battery) over the body, exactly like every other CPY page.
+    renderHeader(tr(STR_JJWXC_DISCLAIMER_TITLE), nullptr);
+    y = safe.y + metrics.headerHeight + 12;
+  } else {
+    renderer.drawText(kBodyFont, x, y, tr(STR_JJWXC_DISCLAIMER_TITLE), true, EpdFontFamily::BOLD);
+    y += renderer.getLineHeight(kBodyFont) + 8;
+  }
 
   // Fixed lines rather than a wrapped paragraph: the wording is short and this
   // avoids pulling in the reader's layout engine for one screen.
@@ -3999,8 +4023,24 @@ void JjwxcActivity::renderDisclaimer() const {
   const Rect acceptRect{safe.x, y, safe.width, rowHeight()};
   // Cached so the input handler hit-tests the same geometry it drew.
   disclaimerAcceptY_ = y;
-  const bool fg = GUI.drawSelectionBackground(renderer, acceptRect);
-  renderer.drawText(kBodyFont, x, y + 6, tr(STR_JJWXC_ACCEPT), fg, EpdFontFamily::BOLD);
+  if (cpy) {
+    // The design's primary pill, centred in the same accept band the hit-test
+    // reads -- drawing and hit stay on one geometry.
+    constexpr int kPillH = 64;
+    constexpr int kPillPad = 32;
+    const int pillW = std::min(safe.width - kPillPad * 2, 360);
+    const int pillX = safe.x + (safe.width - pillW) / 2;
+    const int pillY = y + (rowHeight() - kPillH) / 2;
+    renderer.fillRoundedRect(pillX, pillY, pillW, kPillH, kPillH / 2, Color::Black);
+    const char* label = tr(STR_JJWXC_ACCEPT);
+    const int textW = renderer.getTextWidth(kBodyFont, label);
+    const int lineH = renderer.getLineHeight(kBodyFont);
+    renderer.drawText(kBodyFont, pillX + (pillW - textW) / 2, pillY + (kPillH - lineH) / 2, label, false,
+                      EpdFontFamily::BOLD);
+  } else {
+    const bool fg = GUI.drawSelectionBackground(renderer, acceptRect);
+    renderer.drawText(kBodyFont, x, y + 6, tr(STR_JJWXC_ACCEPT), fg, EpdFontFamily::BOLD);
+  }
 }
 
 void JjwxcActivity::renderInfoBlock() const {
@@ -4181,7 +4221,21 @@ void JjwxcActivity::renderMessage() const {
     pos += used;
   }
   y += 10;
-  renderer.drawCenteredText(kSmallFont, y, tr(STR_JJWXC_PRESS_OK));
+  if (UITheme::getInstance().usesCpyLayout()) {
+    // Frame 19's page type: an OK pill. The old hint was actively wrong on
+    // this hardware -- ReadPico has no Confirm key at all.
+    constexpr int kPillH = 64;
+    constexpr int kPillW = 220;
+    const int pillX = safe.x + (safe.width - kPillW) / 2;
+    renderer.fillRoundedRect(pillX, y, kPillW, kPillH, kPillH / 2, Color::Black);
+    const char* label = tr(STR_OK_BUTTON);
+    const int textW = renderer.getTextWidth(kBodyFont, label);
+    const int lineH = renderer.getLineHeight(kBodyFont);
+    renderer.drawText(kBodyFont, pillX + (kPillW - textW) / 2, y + (kPillH - lineH) / 2, label, false,
+                      EpdFontFamily::BOLD);
+  } else {
+    renderer.drawCenteredText(kSmallFont, y, tr(STR_JJWXC_PRESS_OK));
+  }
 }
 
 // Generic "a job owns the screen" page. State::Downloading keeps its own page
@@ -4354,6 +4408,15 @@ void JjwxcActivity::loop() {
   if (sleepHoldoffUntil_ != 0 &&
       (mappedInput.wasAnyPressed() || mappedInput.wasAnyReleased() || mappedInput.wasScreenTouchReleased())) {
     sleepHoldoffUntil_ = 0;
+  }
+
+  // CPY: the message page draws an OK pill, so a tap must honour it the way
+  // the Back key already does. One release, one dismissal; the entry-frame
+  // gate above keeps the opening gesture from closing it again.
+  if (state_ == State::Message && UITheme::getInstance().usesCpyLayout() &&
+      mappedInput.wasScreenTouchReleased()) {
+    enter(returnState_);
+    return;
   }
 
   if (optionPopup_.handleInput(mappedInput, [this] { requestUpdate(); })) {
