@@ -18,6 +18,7 @@ twice:
 |---|---|---|
 | `FREEINK_FONT_ENABLE_CFF=1` | `cff_fixture.otf` (CFF outlines) | loads, glyphs rasterize with non-zero coverage |
 | `FREEINK_FONT_ENABLE_CFF=1` | DejaVu Sans (TrueType outlines) | still loads — no tt regression |
+| `FREEINK_FONT_ENABLE_CFF=1` | padded CFF (generated) via split stream | loads and renders when CFF tables fall past a 4 KB / 64 KB RAM prefix, tail reads actually happen |
 | `FREEINK_FONT_ENABLE_CFF=0` | `cff_fixture.otf` | **rejected** (0x02) — the test goes red if rejection ever stops being real |
 | `FREEINK_FONT_ENABLE_CFF=0` | DejaVu Sans | still loads |
 
@@ -26,6 +27,22 @@ No cmake/gtest; mirrors `src/*/run_*.sh`. Run from anywhere:
 ```sh
 bash test/otf_support/run_otf_support_test.sh
 ```
+
+The split-stream case mirrors the firmware's real read pattern
+(`SdCardFontSystem::prefixRead`: RAM prefix cache + SD tail). CFF puts its
+outline and encoding tables at the end of the file, so this is the one shape
+where a buffer-oriented host test would miss a defect — the device never hands
+FreeType a whole file. `gen_tail_fixture.py` rebuilds the padded fixture at
+test time (needs fontTools; the case skips when unavailable).
+
+## Device check
+
+Drop a CFF-flavored `.otf` (e.g. a Source Han / Noto CJK `OTF`, not the
+`TTF`/`.ttc` variants) into `/fonts/` or `/.fonts/` on the SD card, select it
+in the reader font settings, and turn a few pages. Logs to look for with
+serial console on: the face family name in the `SDFS` load line, and no
+`FT_New_Face`-style rejection (the pre-patch failure signature was the font
+being listed and every glyph missing).
 
 ## Fixture provenance
 

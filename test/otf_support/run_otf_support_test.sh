@@ -62,5 +62,24 @@ fi
 echo "-- .ttf still loads on the CFF-less build --"
 "$BUILD_DIR/nocff/test" "$TTF_FIXTURE" 0
 
+# Split-stream pressure: the firmware serves streamed faces from a RAM prefix
+# plus SD tail reads, so CFF's end-of-file tables must survive reads that
+# straddle the cache boundary. Generated on the fly (needs fontTools); skip
+# when unavailable, like the submodule fixtures above.
+TAIL_FIXTURE="$BUILD_DIR/cff_tail.otf"
+if python3 -c "import fontTools" 2>/dev/null; then
+  python3 "$SCRIPT_DIR/gen_tail_fixture.py" "$CFF_FIXTURE" "$TAIL_FIXTURE" >/dev/null
+  cc -std=c99 -O1 $INC -DFREEINK_FONT_ENABLE_CFF=1 -o "$BUILD_DIR/stream_test" \
+    "$SCRIPT_DIR/OtfStreamHostTest.c" "$BUILD_DIR/cff"/ft_*.o -lm
+  echo "-- split-stream (64 KB prefix of a padded CFF file) --"
+  "$BUILD_DIR/stream_test" "$TAIL_FIXTURE" 65536
+  echo "-- split-stream (4 KB prefix) --"
+  "$BUILD_DIR/stream_test" "$TAIL_FIXTURE" 4096
+  echo "-- fully-cached prefix (no tail reads expected) --"
+  "$BUILD_DIR/stream_test" "$TAIL_FIXTURE" 99999999
+else
+  echo "SKIP: fontTools unavailable for the split-stream fixture"
+fi
+
 echo ""
 echo "ALL OTF SUPPORT CHECKS PASSED"
