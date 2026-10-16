@@ -730,7 +730,9 @@ void InxRecentActivity::render(RenderLock&&) {
   const auto& metrics = UITheme::getInstance().getMetrics();
   const int width = renderer.getScreenWidth();
   const Rect safeArea = UITheme::getInstance().getScreenSafeArea(renderer, false, false);
-  drawPageHeader(Rect{0, metrics.topPadding, width, metrics.headerHeight}, tr(STR_MENU_RECENT_BOOKS));
+  // The band title is the page name, not the underlying activity's old name:
+  // CPY's home is the dashboard (frame 02 titles it 首页, matching the tab).
+  drawPageHeader(Rect{0, metrics.topPadding, width, metrics.headerHeight}, tr(STR_HOME_SHORTCUT));
   const Rect content = contentRect();
 
   if (content.width > 0 && content.height > 0) {

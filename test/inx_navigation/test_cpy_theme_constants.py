@@ -31,7 +31,9 @@ int main() {
 
   // CPY signature values the frozen design depends on.
   static_assert(CpyMetrics::values.mainTabTitleHeight == (UiHighDpiProfile::enabled ? 88 : 64));
-  static_assert(CpyMetrics::values.batteryWidth == 46);
+  // The high-DPI pill must fit the three-digit worst case in its cavity
+  // (measured: "100" = 46px in UI_10, cavity = width - 6).
+  static_assert(CpyMetrics::values.batteryWidth == (UiHighDpiProfile::enabled ? 64 : 46));
   static_assert(CpyMetrics::values.batteryHeight == 26);
   static_assert(CpyMetrics::values.listRowGap == 0);
   static_assert(CpyMetrics::values.listRowRadius == 0);

@@ -23,7 +23,9 @@ constexpr ThemeMetrics makeValues() {
   metrics.topPadding = 0;
   metrics.verticalSpacing = 8;
 
-  metrics.batteryWidth = 46;
+  // Sized so the three-digit worst case ("100") lives inside the cavity at
+  // this profile's digit font: measured 46px for UI_10, cavity = width - 6.
+  metrics.batteryWidth = UiHighDpiProfile::enabled ? 64 : 46;
   metrics.batteryHeight = 26;
 
   metrics.headerHeight = UiHighDpiProfile::enabled ? 112 : 84;

@@ -386,9 +386,10 @@ void FrontlightPanelActivity::buildPanelScreen(UiScreen& screen) {
     screen.spacer(theme.spaceSm);
   }
 
-  // Quick-setting tiles. Two columns of finger-sized cards; a tile whose
-  // setting is currently on draws filled (StateChecked -> selected style).
-  // Touch boards only — the tiles are touch targets.
+  // Quick-setting tiles as full-width rows (one per line on the sheet, like
+  // the design's control-center rows); a tile whose setting is currently on
+  // draws filled (StateChecked -> selected style). Touch boards only — the
+  // tiles are touch targets.
   if (mappedInput.hasTouch()) {
     static constexpr StrId kOrientNames[4] = {StrId::STR_PORTRAIT, StrId::STR_LANDSCAPE_CW,
                                               StrId::STR_ORIENTATION_INVERTED, StrId::STR_LANDSCAPE_CCW};
@@ -413,6 +414,10 @@ void FrontlightPanelActivity::buildPanelScreen(UiScreen& screen) {
     gridProps.items = gridItems;
     gridProps.count = static_cast<uint16_t>(kTileCount);
     gridProps.action = ACTION_TILE;
+    // The columns constant drives both the height reservation above and the
+    // drawn grid; passing only the former left the sheet four rows tall with
+    // two drawn until this line existed.
+    gridProps.columns = static_cast<uint8_t>(kTileCols);
     gridProps.tileHeight = kTileHeight;
     gridProps.gap = kTileGap;
     gridProps.iconOnRight = true;
