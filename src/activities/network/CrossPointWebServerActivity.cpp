@@ -651,13 +651,42 @@ void CrossPointWebServerActivity::renderServerRunning() const {
   } else {
     // STA mode display (original behavior)
     // std::string ipInfo = "IP Address: " + connectedIP;
+    const std::string webInfo = std::string("http://") + connectedIP + urlSuffix;
+    const std::string hostnameUrl = std::string(tr(STR_OR_HTTP_PREFIX)) + AP_HOSTNAME + ".local" + urlSuffix;
+    if (UITheme::getInstance().usesCpyLayout()) {
+      // Design frame 29: the transfer page's whole job -- heading, the URL
+      // big enough to type, and a scan-sized QR -- in one card.
+      constexpr int kPad = 20;
+      constexpr int kQrSize = 240;
+      const int bigLine = renderer.getLineHeight(NOTOSANS_18_FONT_ID);
+      const int smallLine = renderer.getLineHeight(SMALL_FONT_ID);
+      const int cardHeight = kPad * 2 + height10 * 2 + sectionGap + bigLine + 6 + smallLine + sectionGap + kQrSize;
+      GUI.drawCardFrame(renderer,
+                        Rect{body.x + metrics.contentSidePadding, startY,
+                             body.width - 2 * metrics.contentSidePadding, cardHeight},
+                        false);
+      int innerY = startY + kPad;
+      renderer.drawCenteredText(UI_10_FONT_ID, innerY, tr(STR_OPEN_URL_HINT), true, EpdFontFamily::BOLD);
+      innerY += height10;
+      renderer.drawCenteredText(UI_10_FONT_ID, innerY, tr(STR_SCAN_QR_HINT), true, EpdFontFamily::BOLD);
+      innerY += height10 + sectionGap;
+      renderer.drawCenteredText(NOTOSANS_18_FONT_ID, innerY, webInfo.c_str(), true, EpdFontFamily::BOLD);
+      innerY += bigLine + 6;
+      renderer.drawCenteredText(SMALL_FONT_ID, innerY, hostnameUrl.c_str(), true);
+      innerY += smallLine + sectionGap;
+      const Rect qrBounds(safeArea.x + (pageWidth - kQrSize) / 2, innerY, kQrSize, kQrSize);
+      QrUtils::drawQrCode(renderer, qrBounds, webInfo);
+      const auto labels = mappedInput.mapLabels(tr(STR_EXIT), "", "", "");
+      GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+      return;
+    }
+
     renderer.drawCenteredText(UI_10_FONT_ID, startY, tr(STR_OPEN_URL_HINT), true, EpdFontFamily::BOLD);
     startY += height10;
     renderer.drawCenteredText(UI_10_FONT_ID, startY, tr(STR_SCAN_QR_HINT), true, EpdFontFamily::BOLD);
     startY += height10 + sectionGap;
 
     // Show QR code for URL
-    std::string webInfo = std::string("http://") + connectedIP + urlSuffix;
     const Rect qrBounds(safeArea.x + (pageWidth - QR_CODE_WIDTH) / 2, startY, QR_CODE_WIDTH, QR_CODE_HEIGHT);
     QrUtils::drawQrCode(renderer, qrBounds, webInfo);
     startY += QR_CODE_HEIGHT + sectionGap;
@@ -667,7 +696,6 @@ void CrossPointWebServerActivity::renderServerRunning() const {
     startY += height10 + relatedGap;
 
     // Also show hostname URL
-    std::string hostnameUrl = std::string(tr(STR_OR_HTTP_PREFIX)) + AP_HOSTNAME + ".local" + urlSuffix;
     renderer.drawCenteredText(SMALL_FONT_ID, startY, hostnameUrl.c_str(), true);
   }
 
