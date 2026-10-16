@@ -294,6 +294,11 @@ class JjwxcActivity final : public Activity {
   // Rendering
   void renderHeader(const char* title, const char* subtitle) const;
   void renderRows() const;
+  // CPY (frame 14) chapter rows: a number gutter, the title, and a state tag or
+  // the 起/止 range markers, one line per row. Its own function rather than a
+  // branch inside renderRows() because the row language shares nothing with the
+  // two-line title+subtitle defaults.
+  void renderCpyChapterRows() const;
   void renderDisclaimer() const;
   void renderMessage() const;
   void renderProgress() const;

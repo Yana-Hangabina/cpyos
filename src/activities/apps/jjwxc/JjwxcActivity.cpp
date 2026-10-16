@@ -3454,6 +3454,10 @@ int JjwxcActivity::blockTop() const { return listTop() - (state_ == State::BookD
 int JjwxcActivity::rowTop() const { return blockTop() + infoBlockHeight(); }
 
 int JjwxcActivity::rowHeight() const {
+  // CPY's chapter list is the design's one-line lrow (frame 14: 96px, number
+  // gutter + title + tag). The smaller kMaxRows-era cap is unaffected -- this
+  // only changes how tall each of the same rows is drawn and hit.
+  if (UITheme::getInstance().usesCpyLayout() && state_ == State::ChapterList) return 96;
   return renderer.getLineHeight(kListFont) + renderer.getLineHeight(kSmallFont) + 10;
 }
 
@@ -3564,6 +3568,10 @@ void JjwxcActivity::renderRows() const {
     renderer.drawCenteredText(kBodyFont, rowTop() + rowHeight(), tr(STR_JJWXC_EMPTY));
     return;
   }
+  if (UITheme::getInstance().usesCpyLayout() && state_ == State::ChapterList) {
+    renderCpyChapterRows();
+    return;
+  }
   const int vis = visibleRows();
   const int last = std::min(scroll_ + vis, static_cast<int>(rows_.size()));
 
@@ -3622,6 +3630,98 @@ void JjwxcActivity::renderRows() const {
     if (hintY > maxY) hintY = maxY;
     if (hintY < rowTop()) hintY = rowTop();
     renderer.drawText(kSmallFont, x, hintY, hint, true);
+  }
+}
+
+// Design frame 14's chapter rows: a monospace-looking number gutter, the title,
+// and either the range marker (起/止) or the cache-state tag at the right end.
+// The row language is the design's .lrow -- 96px, 32px side padding -- and the
+// cursor borrows the shelf list's whole-row inversion. A black row is therefore
+// one of two things, and the marker text tells them apart: an endpoint carries
+// 起/止, a cursor does not. Drawn and hit on one geometry (rowHeight()/rowTop())
+// exactly like the default renderer.
+void JjwxcActivity::renderCpyChapterRows() const {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, true);
+  const int top = rowTop();
+  const int bottom = detailViewportBottom();
+  const int h = rowHeight();
+  const int sidePad = 32;  // the design's .lrow padding, not metrics: frame 14 is explicit
+  const int x0 = safe.x + sidePad;
+  const int rightX = safe.x + safe.width - sidePad;
+  constexpr int kGutter = 56;  // .lrow .no width
+  constexpr int kGap = 16;     // .lrow gap
+  const int titleX = x0 + kGutter + kGap;
+  const int titleLine = renderer.getLineHeight(kListFont);
+  const int smallLine = renderer.getLineHeight(kSmallFont);
+
+  const bool haveRange = rangeFrom_ >= 0 && rangeTo_ >= 0;
+  const int lo = haveRange ? std::min(rangeFrom_, rangeTo_) : -1;
+  const int hi = haveRange ? std::max(rangeFrom_, rangeTo_) : -1;
+
+  const GfxRenderer::ClipScope clip(renderer, safe.x, top, safe.width, bottom > top ? bottom - top : 0);
+  const int last = std::min(scroll_ + visibleRows(), static_cast<int>(rows_.size()));
+  char buf[48];
+  for (int i = scroll_; i < last; ++i) {
+    const int y = top + (i - scroll_) * h;
+    const bool isStart = haveRange && i == lo;
+    const bool isEnd = haveRange && i == hi;
+    const bool cursor = i == selected_;
+    const bool inverted = isStart || isEnd || cursor;
+    if (inverted) renderer.fillRect(safe.x, y, safe.width, h, true);
+
+    // The number gutter is the row's ordinal, one-based and zero-padded, so the
+    // column has a stable width (the design shows 019, not 19).
+    snprintf(buf, sizeof(buf), "%03d", i + 1);
+    renderer.drawText(kSmallFont, x0, y + (h - smallLine) / 2, buf, !inverted);
+
+    renderer.drawText(kListFont, titleX, y + (h - titleLine) / 2, rows_[i].title.c_str(), !inverted);
+
+    if (isStart || isEnd) {
+      // Marker, not tag: the design puts 起/止 where the tag would sit. A
+      // one-chapter range is both, and shows both.
+      const char* marker = isStart && isEnd ? nullptr : (isStart ? tr(STR_JJWXC_RANGE_MARK_FROM) : tr(STR_JJWXC_RANGE_MARK_TO));
+      if (marker) {
+        const int w = renderer.getTextWidth(kListFont, marker);
+        renderer.drawText(kListFont, rightX - w, y + (h - titleLine) / 2, marker, !inverted);
+      } else {
+        snprintf(buf, sizeof(buf), "%s·%s", tr(STR_JJWXC_RANGE_MARK_FROM), tr(STR_JJWXC_RANGE_MARK_TO));
+        const int w = renderer.getTextWidth(kListFont, buf);
+        renderer.drawText(kListFont, rightX - w, y + (h - titleLine) / 2, buf, !inverted);
+      }
+    } else {
+      const uint8_t rawState = i < static_cast<int>(chapterStates_.size()) ? chapterStates_[i] : 0;
+      const bool isVip = i < static_cast<int>(chapters_.size()) && chapters_[i].isVip;
+      // One tag, as the design draws it -- VIP rides inside it rather than
+      // getting a second chip, because on this page the only decision a VIP
+      // flag feeds is whether an unpurchased row will stay dark.
+      snprintf(buf, sizeof(buf), "%s%s", stateLabel(rawState), isVip ? " · VIP" : "");
+      const int textW = renderer.getTextWidth(kSmallFont, buf);
+      const int padX = 10;  // .lrow .tag padding: 2px 10px
+      const int tagW = textW + padX * 2;
+      const int tagH = smallLine + 8;
+      const int tagX = rightX - tagW;
+      const int tagY = y + (h - tagH) / 2;
+      renderer.drawRoundedRect(tagX, tagY, tagW, tagH, 1, 8, !inverted);
+      renderer.drawText(kSmallFont, tagX + padX, tagY + (tagH - smallLine) / 2, buf, !inverted);
+    }
+
+    // The design's hairline under every row (border-bottom: 1px). Invisible on
+    // an inverted row either way, so no branch.
+    renderer.drawLine(safe.x, y + h - 1, safe.x + safe.width, y + h - 1, true);
+  }
+
+  // Position readout, the shelf's language ("12/69") rather than the old "▼
+  // n/m" hint. Clamped into the leftover band exactly like the default
+  // renderer's hint: under the last row, or over its empty lower half.
+  if (!rows_.empty()) {
+    snprintf(buf, sizeof(buf), "%d / %d", selected_ + 1, static_cast<int>(rows_.size()));
+    const int w = renderer.getTextWidth(kSmallFont, buf);
+    const int maxY = bottom - smallLine;
+    int hintY = top + (last - scroll_) * h + 4;
+    if (hintY > maxY) hintY = maxY;
+    if (hintY < top) hintY = top;
+    renderer.drawText(kSmallFont, rightX - w, hintY, buf, true);
   }
 }
 
@@ -3914,13 +4014,24 @@ void JjwxcActivity::render(RenderLock&&) {
         case State::ChapterList: title = tr(STR_JJWXC_CHAPTERS); break;
         default: break;
       }
+      char cpyTitle[96] = {};
       char subtitle[96] = {};
       if (state_ == State::ChapterList && !chapters_.empty()) {
         // The range endpoints moved into the info block, so the one header line
         // is free to say how a chapter is activated -- which differs by hardware,
         // because ReadPico has no physical Confirm key at all.
-        snprintf(subtitle, sizeof(subtitle), "%s",
-                 mappedInput.hasTouch() ? tr(STR_JJWXC_TAP_CHAPTER_HINT) : tr(STR_JJWXC_KEY_CHAPTER_HINT));
+        if (UITheme::getInstance().usesCpyLayout()) {
+          // Frame 14: the count rides in the title (章节列表 · 186 章); the
+          // tap hint is the INX shape and stays on that side.
+          char countLine[32];
+          snprintf(countLine, sizeof(countLine), tr(STR_JJWXC_CHAPTERS_COUNT),
+                   static_cast<unsigned long>(tocSummary_.count));
+          snprintf(cpyTitle, sizeof(cpyTitle), "%s · %s", tr(STR_JJWXC_CHAPTERS), countLine);
+          title = cpyTitle;
+        } else {
+          snprintf(subtitle, sizeof(subtitle), "%s",
+                   mappedInput.hasTouch() ? tr(STR_JJWXC_TAP_CHAPTER_HINT) : tr(STR_JJWXC_KEY_CHAPTER_HINT));
+        }
       } else if (state_ == State::SearchResults && searchTotal_ > 0) {
         snprintf(subtitle, sizeof(subtitle), "%s  %lu", tr(STR_JJWXC_SEARCH), static_cast<unsigned long>(searchTotal_));
       }
