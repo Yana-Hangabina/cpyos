@@ -200,13 +200,6 @@ inline std::vector<StrId> buildLongPressMenuValues() {
   return {VALUES, VALUES + count};
 }
 
-inline std::vector<StrId> homeThemeValues() {
-  // Order must match CrossPointSettings::UI_THEME (the stored value is the
-  // index). INX retires once CPY has proven itself.
-  static constexpr StrId VALUES[] = {StrId::STR_THEME_INX, StrId::STR_THEME_CPY};
-  return {VALUES, VALUES + std::size(VALUES)};
-}
-
 // Shared settings list used by both the device settings UI and the web settings API.
 // Each entry has a key (for JSON API) and category (for grouping).
 // ACTION-type entries and entries without a key are device-only.
@@ -230,7 +223,7 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
     statusBarClockValues[CrossPointSettings::STATUS_BAR_CLOCK_LEFT] = StrId::STR_DIR_LEFT;
 
     std::vector<SettingInfo> v;
-    constexpr size_t entryCount = 86
+    constexpr size_t entryCount = 85
 #if FREEINK_CAP_FRONTLIGHT
                                   + 1
 #endif
@@ -273,8 +266,6 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
                           {StrId::STR_PAGES_1, StrId::STR_PAGES_5, StrId::STR_PAGES_10, StrId::STR_PAGES_15,
                            StrId::STR_PAGES_30, StrId::STR_NEVER},
                           "refreshFrequency", StrId::STR_CAT_DISPLAY),
-        SettingInfo::Enum(StrId::STR_UI_THEME, &CrossPointSettings::uiTheme, homeThemeValues(), "uiTheme",
-                          StrId::STR_CAT_DISPLAY),
     });
     v.insert(v.end(), {
         SettingInfo::Enum(StrId::STR_INX_RECENT_LAYOUT, &CrossPointSettings::inxRecentLayout,

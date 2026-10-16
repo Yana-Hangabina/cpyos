@@ -206,7 +206,6 @@ struct SettingInfo {
 class SettingsActivity final : public UiTabListActivity {
   int selectedCategoryIndex = 0;  // Currently selected category
   int settingsCount = 0;
-  uint8_t expandedCategories = 0;
 
   // Per-category settings derived from shared list + device-only actions
   std::vector<SettingInfo> displaySettings;
@@ -217,7 +216,6 @@ class SettingsActivity final : public UiTabListActivity {
 
   bool preserveQuickResumeTimeoutOn = false;
   bool quickResumeTimeoutAutoEnabled = false;
-  bool dictionariesLoaded = false;
 
   OptionPopup optionPopup;
 
@@ -228,10 +226,8 @@ class SettingsActivity final : public UiTabListActivity {
   // refreshed every buildScreen() call by assigning into the existing
   // strings (no vector growth).
   std::vector<std::string> rowValues_;
-  std::vector<std::string> rowLabels_;
   std::vector<freeink::ui::ListItem> rowItems_;
   void rebuildRowItems();
-  void rebuildAccordionRows();
 
   static constexpr int categoryCount = 4;
   static constexpr StrId categoryNames[categoryCount] = {StrId::STR_CAT_DISPLAY, StrId::STR_CAT_READER,
@@ -254,14 +250,8 @@ class SettingsActivity final : public UiTabListActivity {
 
   static std::string settingValueText(const SettingInfo& setting);
   void selectCategory(int categoryIndex);
-  void applyUiSettingChange(uint8_t CrossPointSettings::* valuePtr);
 
   void toggleCurrentSetting();
-  void toggleAccordionSetting(int categoryIndex, int settingIndex);
-  void toggleAccordionCategory(int categoryIndex);
-  bool usesAccordion() const;
-  const std::vector<SettingInfo>& settingsForCategory(int categoryIndex) const;
-  std::array<int, categoryCount> accordionSettingCounts() const;
   void openOtaUpdate();
   void openSleepTimeoutPicker();
   void openReadingBackgroundMenu();
@@ -280,6 +270,6 @@ class SettingsActivity final : public UiTabListActivity {
   void onExit() override;
   void render(RenderLock&&) override;
   MainTab mainTab() const override { return MainTab::Settings; }
-  bool mainTabBackReturnsToTabs() const override { return !usesAccordion() || expandedCategories == 0; }
+  bool mainTabBackReturnsToTabs() const override { return true; }
   void selectMainTabContentEdge(MainTabContentEdge edge) override;
 };

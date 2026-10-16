@@ -272,10 +272,6 @@ SettingsActivity::SettingsActivity(GfxRenderer& renderer, MappedInputManager& ma
     : UiTabListActivity("Settings", renderer, mappedInput) {}
 
 void SettingsActivity::selectMainTabContentEdge(const MainTabContentEdge edge) {
-  if (usesAccordion()) {
-    moveSelectionTo(MainTabs::contentEdgeIndex(edge, listCount()));
-    return;
-  }
   moveRingTo(MainTabs::contentEdgeIndex(edge, settingsCount) + (settingsCount > 0 ? 1 : 0));
 }
 
@@ -290,22 +286,15 @@ void SettingsActivity::rebuildSettingsLists() {
   sdFontSystem.refreshIfDirty();
 
   std::vector<DictionaryEntry> dictionaries;
-  if (!usesAccordion() || dictionariesLoaded) DictionaryRegistry::discover(dictionaries);
+  DictionaryRegistry::discover(dictionaries);
 
   for (auto& setting : getSettingsList(&sdFontSystem.registry(), &dictionaries)) {
     if (setting.category == StrId::STR_NONE_OPT || home_button::isSetting(setting.valuePtr)) continue;
-    // The layout pickers on the tab path. CPY keeps shelf/apps/tab-position
-    // live (LibraryListActivity::usesCoverGrid and the apps/tab layouts still
-    // honour them) and hides only the home-layout picker -- CPY's home is a
-    // fixed dashboard, so that one would be a dead control. Legacy non-modern
-    // themes also hide the other three; the pinned settings review encodes
-    // exactly this split.
-    const bool cpyTabPath = !usesAccordion() && UITheme::getInstance().usesCpyLayout();
-    if (!usesAccordion() &&
-        (setting.valuePtr == &CrossPointSettings::inxRecentLayout ||
-         (!cpyTabPath && (setting.valuePtr == &CrossPointSettings::inxLibraryLayout ||
-                          setting.valuePtr == &CrossPointSettings::inxAppsLayout ||
-                          setting.valuePtr == &CrossPointSettings::inxTabPosition)))) {
+    // The shelf/apps/tab-position layouts stay live under CPY
+    // (LibraryListActivity::usesCoverGrid and the apps/tab layouts honour
+    // them); only the home-layout picker is dead -- CPY's home is a fixed
+    // dashboard. The pinned settings review encodes exactly this split.
+    if (setting.valuePtr == &CrossPointSettings::inxRecentLayout) {
       continue;
     }
     if (setting.category == StrId::STR_CAT_DISPLAY) {
@@ -391,13 +380,8 @@ void SettingsActivity::rebuildSettingsLists() {
   systemSettings.push_back(SettingInfo::Action(StrId::STR_SD_FIRMWARE_UPDATE, SettingAction::SdFirmwareUpdate));
   systemSettings.push_back(SettingInfo::Action(StrId::STR_PLUGINS, SettingAction::Plugins));
   systemSettings.push_back(SettingInfo::Action(StrId::STR_KEYBOARD_LAYOUTS, SettingAction::KeyboardLayouts));
-  if (usesAccordion()) {
-    systemSettings.push_back(SettingInfo::Action(StrId::STR_LANGUAGE, SettingAction::Language));
-    systemSettings.push_back(SettingInfo::Action(StrId::STR_ABOUT, SettingAction::About));
-  } else {
-    systemSettings.push_back(SettingInfo::Action(StrId::STR_ABOUT, SettingAction::About));
-    systemSettings.push_back(SettingInfo::Action(StrId::STR_LANGUAGE, SettingAction::Language));
-  }
+  systemSettings.push_back(SettingInfo::Action(StrId::STR_ABOUT, SettingAction::About));
+  systemSettings.push_back(SettingInfo::Action(StrId::STR_LANGUAGE, SettingAction::Language));
   readerSettings.insert(readerSettings.begin(),
                         SettingInfo::Action(StrId::STR_TEXT_SETTINGS, SettingAction::TextSettings));
   readerSettings.insert(readerSettings.begin() + 1,
@@ -432,8 +416,6 @@ void SettingsActivity::onEnter() {
   // Reset selection to first category (ring position 0, the tab bar, comes
   // from the base's per-tab nav reset)
   selectedCategoryIndex = 0;
-  expandedCategories = 0;
-  dictionariesLoaded = !usesAccordion();
   preserveQuickResumeTimeoutOn =
       SETTINGS.quickResumeSleepScreen == CrossPointSettings::QUICK_RESUME_SLEEP_SCREEN::QUICK_RESUME_AFTER_TIMEOUT;
   quickResumeTimeoutAutoEnabled = false;
@@ -468,10 +450,6 @@ void SettingsActivity::selectCategory(const int categoryIndex) {
 // list changes, never from buildScreen(), which only refreshes rowValues_
 // content and rowItems_[].value pointers in place.
 void SettingsActivity::rebuildRowItems() {
-  if (usesAccordion()) {
-    rebuildAccordionRows();
-    return;
-  }
   const auto& settings = *currentSettings;
   rowValues_.assign(settings.size(), std::string());
   rowItems_.clear();
@@ -484,32 +462,10 @@ void SettingsActivity::rebuildRowItems() {
   }
 }
 
-int SettingsActivity::listCount() const {
-  return usesAccordion() ? InxAccordionGeometry::visibleCount(accordionSettingCounts(), expandedCategories)
-                         : settingsCount;
-}
+int SettingsActivity::listCount() const { return settingsCount; }
 
-freeink::ui::ListNav& SettingsActivity::activeNav() { return usesAccordion() ? nav : UiTabListActivity::activeNav(); }
+freeink::ui::ListNav& SettingsActivity::activeNav() { return UiTabListActivity::activeNav(); }
 
-void SettingsActivity::rebuildAccordionRows() {
-  const auto counts = accordionSettingCounts();
-  const int count = InxAccordionGeometry::visibleCount(counts, expandedCategories);
-  rowLabels_.resize(static_cast<size_t>(count));
-  rowValues_.resize(static_cast<size_t>(count));
-  rowItems_.clear();
-  rowItems_.reserve(static_cast<size_t>(count));
-  for (int index = 0; index < count; ++index) {
-    const auto row = InxAccordionGeometry::rowAt(counts, expandedCategories, index);
-    const bool category = row.isCategory();
-    rowLabels_[index] = category ? I18N.get(categoryNames[row.category])
-                                 : std::string("  ") + I18N.get(settingsForCategory(row.category)[row.setting].nameId);
-    fui::ListItem item;
-    item.label = rowLabels_[index].c_str();
-    item.actionValue = static_cast<int16_t>(index);
-    if (category) item.state = fui::StateEmphasized;
-    rowItems_.push_back(item);
-  }
-}
 
 void SettingsActivity::onTabAction(const int index) {
   if (optionPopup.isActive()) return;
@@ -522,15 +478,6 @@ void SettingsActivity::onTabAction(const int index) {
 
 void SettingsActivity::activateIndex(const int index) {
   if (optionPopup.isActive()) return;
-  if (usesAccordion()) {
-    const auto row = InxAccordionGeometry::rowAt(accordionSettingCounts(), expandedCategories, index);
-    if (row.isCategory())
-      toggleAccordionCategory(row.category);
-    else
-      toggleAccordionSetting(row.category, row.setting);
-    app.clearTapFlash();
-    return;
-  }
   (void)index;  // toggleCurrentSetting reads the ring position
   // Most rows repaint a different surface (popup, sub-activity, new value);
   // a lingering tap flash would gray an unrelated element.
@@ -545,14 +492,7 @@ void SettingsActivity::activateIndex(const int index) {
   }
 }
 
-void SettingsActivity::onRowAction(const fui::ActionEvent& event) {
-  if (!usesAccordion()) {
-    UiTabListActivity::onRowAction(event);
-    return;
-  }
-  nav.selected = event.value;
-  activateIndex(event.value);
-}
+void SettingsActivity::onRowAction(const fui::ActionEvent& event) { UiTabListActivity::onRowAction(event); }
 
 void SettingsActivity::onExit() {
   Activity::onExit();
@@ -560,33 +500,12 @@ void SettingsActivity::onExit() {
   UITheme::getInstance().reload();  // Re-apply theme in case it was changed
 }
 
-void SettingsActivity::applyUiSettingChange(uint8_t CrossPointSettings::* valuePtr) {
-  // Theme changes take effect immediately, on this screen — reload the theme
-  // and re-derive the app's tokens so the very next repaint is in the new look.
-  if (valuePtr != &CrossPointSettings::uiTheme) {
-    return;
-  }
-  RenderLock lock(*this);
-  UITheme::getInstance().reload();
-  expandedCategories = 0;
-  nav.reset();
-  rebuildSettingsLists();
-  // Re-derive the shared tokens for the new look; the gate stays closed until
-  // the repaint that rebuilds the interaction table in the new layout.
-  resetUi();
-}
 
 bool SettingsActivity::handleCustomInput() {
   return optionPopup.handleInput(mappedInput, [this] { requestUpdate(); });
 }
 
-void SettingsActivity::navigateButtons() {
-  if (usesAccordion()) {
-    UiListActivity::navigateButtons();
-    return;
-  }
-  UiTabListActivity::navigateButtons();
-}
+void SettingsActivity::navigateButtons() { UiTabListActivity::navigateButtons(); }
 
 void SettingsActivity::stepTab(const int direction) {
   // Ring position 0 stays on the tab bar; a row selection collapses to the
@@ -600,26 +519,6 @@ void SettingsActivity::stepTab(const int direction) {
 }
 
 bool SettingsActivity::handleButtons() {
-  if (usesAccordion()) {
-    if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-      activateIndex(nav.selected);
-      return true;
-    }
-    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-      if (expandedCategories != 0) {
-        const auto row = InxAccordionGeometry::rowAt(accordionSettingCounts(), expandedCategories, nav.selected);
-        const uint8_t mask = row.category >= 0 ? static_cast<uint8_t>(uint8_t{1} << row.category) : 0;
-        expandedCategories =
-            (mask != 0 && (expandedCategories & mask) != 0) ? static_cast<uint8_t>(expandedCategories & ~mask) : 0;
-        rebuildAccordionRows();
-        nav.selected = std::min<int>(nav.selected, listCount() - 1);
-        nav.follow(listCount());
-        requestUpdate();
-      }
-      return true;
-    }
-    return false;
-  }
   if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
     if (ringPos() == 0) {
       stepTab(1);
@@ -644,62 +543,10 @@ bool SettingsActivity::handleButtons() {
   return false;
 }
 
-bool SettingsActivity::usesAccordion() const {
-  // CPY (user call, 2026-10-16): the first screen is the category tab bar
-  // over the selected category's rows -- no accordion nesting, no long flat
-  // scroll. INX keeps the accordion it has always had.
-  return UITheme::getInstance().hasMainTabs() && !UITheme::getInstance().usesCpyLayout();
-}
 
-const std::vector<SettingInfo>& SettingsActivity::settingsForCategory(const int categoryIndex) const {
-  switch (categoryIndex) {
-    case 0:
-      return displaySettings;
-    case 1:
-      return readerSettings;
-    case 2:
-      return controlsSettings;
-    case 3:
-      return systemSettings;
-  }
-  return displaySettings;
-}
 
-std::array<int, SettingsActivity::categoryCount> SettingsActivity::accordionSettingCounts() const {
-  return {static_cast<int>(displaySettings.size()), static_cast<int>(readerSettings.size()),
-          static_cast<int>(controlsSettings.size()), static_cast<int>(systemSettings.size())};
-}
 
-void SettingsActivity::toggleAccordionCategory(const int categoryIndex) {
-  if (categoryIndex < 0 || categoryIndex >= categoryCount) return;
-  const uint8_t mask = static_cast<uint8_t>(uint8_t{1} << categoryIndex);
-  if (categoryIndex == 1 && !dictionariesLoaded && (expandedCategories & mask) == 0) {
-    dictionariesLoaded = true;
-    rebuildSettingsLists();
-  }
-  expandedCategories ^= mask;
-  rebuildAccordionRows();
-  nav.selected = InxAccordionGeometry::categoryRow(accordionSettingCounts(), expandedCategories, categoryIndex);
-  nav.follow(listCount());
-  requestUpdate();
-}
 
-void SettingsActivity::toggleAccordionSetting(const int categoryIndex, const int settingIndex) {
-  if (categoryIndex < 0 || categoryIndex >= categoryCount) return;
-  const auto& settings = settingsForCategory(categoryIndex);
-  if (settingIndex < 0 || settingIndex >= static_cast<int>(settings.size())) return;
-  selectedCategoryIndex = categoryIndex;
-  currentSettings = &settings;
-  settingsCount = static_cast<int>(settings.size());
-  tabNavs[static_cast<size_t>(categoryIndex)].selected = settingIndex + 1;
-  toggleCurrentSetting();
-  if (!usesAccordion()) return;
-  rebuildAccordionRows();
-  nav.selected =
-      InxAccordionGeometry::categoryRow(accordionSettingCounts(), expandedCategories, categoryIndex) + 1 + settingIndex;
-  nav.follow(listCount());
-  requestUpdate();
-}
 
 void SettingsActivity::toggleCurrentSetting() {
   mappedInput.resetHomeButtonInput();
@@ -742,10 +589,7 @@ void SettingsActivity::toggleCurrentSetting() {
 #endif
             syncQuickResumeTimeoutForSleepScreen(sleepScreenChanged, quickResumeTimeoutChanged);
             SETTINGS.saveToFile();
-            if (valuePtr == &CrossPointSettings::uiTheme)
-              applyUiSettingChange(valuePtr);
-            else
-              rebuildSettingsLists();
+            rebuildSettingsLists();
           });
       requestUpdate();
       return;
@@ -912,10 +756,7 @@ void SettingsActivity::toggleCurrentSetting() {
         });
         break;
       case SettingAction::About:
-        if (usesAccordion())
-          startActivityForResultWith<InxAboutActivity>(resultHandler);
-        else
-          startActivityForResultWith<AboutActivity>(resultHandler);
+        startActivityForResultWith<AboutActivity>(resultHandler);
         break;
       case SettingAction::Plugins:
         startActivityForResultWith<PluginCatalogActivity>(resultHandler);
@@ -938,12 +779,8 @@ void SettingsActivity::toggleCurrentSetting() {
 
   syncQuickResumeTimeoutForSleepScreen(sleepScreenChanged, quickResumeTimeoutChanged);
   SETTINGS.saveToFile();
-  if (changedValuePtr == &CrossPointSettings::uiTheme) {
-    applyUiSettingChange(changedValuePtr);
-  } else {
-    rebuildSettingsLists();
-    activeNav().selected = std::min(ringPos(), settingsCount);
-  }
+  rebuildSettingsLists();
+  activeNav().selected = std::min(ringPos(), settingsCount);
 }
 
 void SettingsActivity::confirmRestoreSystemSettings() {
@@ -1003,7 +840,6 @@ void SettingsActivity::releaseListsForMemoryHungryChild() {
   // leaves that heap to the child.
   std::vector<freeink::ui::ListItem>().swap(rowItems_);
   std::vector<std::string>().swap(rowValues_);
-  std::vector<std::string>().swap(rowLabels_);
   std::vector<SettingInfo>().swap(displaySettings);
   std::vector<SettingInfo>().swap(readerSettings);
   std::vector<SettingInfo>().swap(controlsSettings);
@@ -1135,49 +971,15 @@ void SettingsActivity::buildScreen(UiScreen& screen) {
     }
   };
   const auto& metrics = UITheme::getInstance().getMetrics();
-  const bool boldChineseCategories = usesAccordion() && I18N.getLanguage() == Language::ZH_CN;
   const Rect content = pageContentRect();
   screen.setContentMarginFromScreen(fui::Insets{
       static_cast<int16_t>(content.y), static_cast<int16_t>(renderer.getScreenWidth() - content.x - content.width),
       static_cast<int16_t>(renderer.getScreenHeight() - content.y - content.height), static_cast<int16_t>(content.x)});
 
-  if (usesAccordion()) {
-    const auto counts = accordionSettingCounts();
-    for (int i = 0; i < listCount(); ++i) {
-      const auto row = InxAccordionGeometry::rowAt(counts, expandedCategories, i);
-      rowValues_[i] = row.isCategory() ? ((expandedCategories & (uint8_t{1} << row.category)) != 0 ? "-" : "+")
-                                       : settingValueText(settingsForCategory(row.category)[row.setting]);
-      rowItems_[i].value = rowValues_[i].empty() ? nullptr : rowValues_[i].c_str();
-      rowItems_[i].toggle = false;
-      if (!row.isCategory()) applyCheckbox(settingsForCategory(row.category)[row.setting], rowItems_[i]);
-    }
-    fui::ListProps props;
-    props.items = rowItems_.data();
-    props.count = static_cast<uint16_t>(rowItems_.size());
-    props.action = ACTION_ROW;
-    props.inputMask = fui::InputTouch;
-    // Frame 06's rows run at the small text scale (26px in the mockup); the
-    // body size made every label read oversized inside the row rhythm.
-    props.labelText = screen.theme().smallText;
-    props.valueText = screen.theme().smallText;
-    syncListViewport(screen, props);
-    if (!showMainTabContentSelection()) props.selectedIndex = -1;
-    if (boldChineseCategories) {
-      props.labelText.bold = false;
-      props.valueText.bold = false;
-    }
-    GfxRenderer::SyntheticBoldScope syntheticBold(renderer, boldChineseCategories
-                                                                ? CrossPointSettings::SYNTHETIC_BOLD_STANDARD
-                                                                : CrossPointSettings::SYNTHETIC_BOLD_OFF);
-    screen.list(props);
-    return;
-  }
 
   {
-    GfxRenderer::SyntheticBoldScope syntheticBold(renderer, boldChineseCategories
-                                                                ? CrossPointSettings::SYNTHETIC_BOLD_STANDARD
-                                                                : CrossPointSettings::SYNTHETIC_BOLD_OFF);
-    buildTabBar(screen, boldChineseCategories);
+    GfxRenderer::SyntheticBoldScope syntheticBold(renderer, CrossPointSettings::SYNTHETIC_BOLD_OFF);
+    buildTabBar(screen, false);
   }
 
   // rowItems_ (label/actionValue) was built by rebuildRowItems() when the
@@ -1223,11 +1025,6 @@ void SettingsActivity::drawChrome() {
 }
 
 void SettingsActivity::drawFooter() {
-  if (usesAccordion()) {
-    const auto labels = mainTabButtonLabels(tr(STR_BACK), tr(STR_TOGGLE), listCount() > 1);
-    GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
-    return;
-  }
   const int ring = ringPos();
   const auto confirmLabel =
       (ring == 0) ? I18N.get(categoryNames[(selectedCategoryIndex + 1) % categoryCount])
