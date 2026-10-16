@@ -154,7 +154,8 @@ class CpyTheme final : public LyraTheme {
                        int selectedIndex) const override;
   void drawMainTabBar(const GfxRenderer& renderer, Rect rect, MainTab selected) const override;
   void drawMainTabStatusBar(const GfxRenderer& renderer, Rect rect) const override;
-  void drawMainTabTitle(const GfxRenderer& renderer, Rect rect, const char* title) const override;
+  void drawMainTabTitle(const GfxRenderer& renderer, Rect rect, const char* title, bool masthead = false) const override;
+  int mainTabMastheadHeight() const override { return UiHighDpiProfile::enabled ? 44 : 32; }
   // Empty state: the duck pattern tiles the backdrop and the message sits on
   // a white strip so it stays readable over the pattern.
   void drawEmptyState(const GfxRenderer& renderer, Rect rect, const char* message) const override;

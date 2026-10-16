@@ -705,34 +705,47 @@ void CpyTheme::drawSplash(const GfxRenderer& renderer, const char* status, const
   }
 }
 
-void CpyTheme::drawMainTabTitle(const GfxRenderer& renderer, const Rect rect, const char* title) const {
+void CpyTheme::drawMainTabTitle(const GfxRenderer& renderer, const Rect rect, const char* title,
+                                const bool masthead) const {
   renderer.fillRect(rect.x, rect.y, rect.width, rect.height, false);
   const int hairlineY = rect.y + rect.height - 1;
   renderer.drawLine(rect.x, hairlineY, rect.x + rect.width - 1, hairlineY, true);
 
+  // Masthead strip (home only, design frame 02): wordmark left, date right,
+  // hairlines above and below — the design's 报头双发丝线 signature.
+  int titleTop = rect.y;
+  const int titleHeightTotal = rect.height;
+  if (masthead) {
+    const int stripH = UiHighDpiProfile::enabled ? 44 : 32;
+    const int lineH = renderer.getLineHeight(UI_10_FONT_ID);
+    const int textY = rect.y + (stripH - lineH) / 2;
+    renderer.drawLine(rect.x, rect.y, rect.x + rect.width - 1, rect.y, true);
+    renderer.drawLine(rect.x, rect.y + stripH - 1, rect.x + rect.width - 1, rect.y + stripH - 1, true);
+    renderer.drawText(UI_10_FONT_ID, rect.x + kRowPadding, textY, tr(STR_CPY_WORDMARK));
+    const time_t now = time(nullptr);
+    if (now > 1700000000) {
+      struct tm local {};
+      localtime_r(&now, &local);
+      char date[16];
+      std::snprintf(date, sizeof(date), "%d/%d", local.tm_mon + 1, local.tm_mday);
+      const int dateWidth = renderer.getTextWidth(UI_10_FONT_ID, date);
+      renderer.drawText(UI_10_FONT_ID, rect.x + rect.width - kRowPadding - dateWidth, textY, date);
+    }
+    titleTop = rect.y + stripH;
+  }
+
   int textX = rect.x + kRowPadding;
   const int titleHeight = renderer.getLineHeight(UI_12_FONT_ID);
-  const int centerY = rect.y + (rect.height - 1) / 2;
+  const int rowHeight = titleHeightTotal - (titleTop - rect.y);
+  const int centerY = titleTop + (rowHeight - 1) / 2;
   if (title != nullptr) {
     constexpr int duckSize = 36;
     const int duckY = centerY - duckSize / 2;
     cpy_duck::draw(renderer, cpy_duck_stand_36, textX, duckY);
     textX += duckSize + 16;
   }
-  // Language-neutral date at the far right of the band (the design's masthead
-  // slot); skipped until the clock is plausible, like the standby faces.
-  const time_t now = time(nullptr);
+  // The date lives in the masthead strip; a non-masthead band has no date.
   int titleRight = rect.x + rect.width - kRowPadding;
-  if (now > 1700000000) {
-    struct tm local {};
-    localtime_r(&now, &local);
-    char date[16];
-    std::snprintf(date, sizeof(date), "%d/%d", local.tm_mon + 1, local.tm_mday);
-    const int dateWidth = renderer.getTextWidth(SMALL_FONT_ID, date);
-    renderer.drawText(SMALL_FONT_ID, titleRight - dateWidth,
-                      centerY - renderer.getLineHeight(SMALL_FONT_ID) / 2, date);
-    titleRight -= dateWidth + 16;
-  }
   if (title == nullptr || *title == '\0') return;
 
   const std::string shown =

@@ -657,19 +657,23 @@ void InxRecentActivity::drawDashboard(const Rect& content) {
     const RecentBook& book = (*books)[0];
     const std::string title = renderer.truncatedText(
         UI_12_FONT_ID, book.title.empty() ? book.path.c_str() : book.title.c_str(), textW, EpdFontFamily::BOLD);
-    renderer.drawText(UI_12_FONT_ID, textX, rects.firstCard.y + 30, title.c_str(), true, EpdFontFamily::BOLD);
+    renderer.drawText(UI_12_FONT_ID, textX, rects.firstCard.y + 24, title.c_str(), true, EpdFontFamily::BOLD);
     const std::string author = renderer.truncatedText(UI_10_FONT_ID, book.author.c_str(), textW);
-    renderer.drawText(UI_10_FONT_ID, textX, rects.firstCard.y + 66, author.c_str());
+    renderer.drawText(UI_10_FONT_ID, textX, rects.firstCard.y + 72, author.c_str());
 
     const ReadingBookStats* stats = statsAt(0);
     const int pct = stats != nullptr ? static_cast<int>(stats->lastProgressPercent) : 0;
-    GUI.drawProgressBar(renderer, Rect{textX, rects.firstCard.y + 108, std::min(textW, 260), 24},
+    // The bar clears the author line so the swim duck's head (drawn above the
+    // waterline) cannot touch it.
+    GUI.drawProgressBar(renderer, Rect{textX, rects.firstCard.y + 120, std::min(textW, 260), 24},
                         static_cast<size_t>(pct), 100, false);
-    char pctText[16];
-    std::snprintf(pctText, sizeof(pctText), "%d%%", pct);
-    renderer.drawText(UI_10_FONT_ID, textX, rects.firstCard.y + 148, pctText);
+    char pctValue[16];
+    std::snprintf(pctValue, sizeof(pctValue), "%d%%", pct);
+    char pctText[48];
+    std::snprintf(pctText, sizeof(pctText), I18N.get(StrId::STR_CPY_READ_PERCENT), pctValue);
+    renderer.drawText(UI_10_FONT_ID, textX, rects.firstCard.y + 160, pctText);
     const std::string resume = std::string(tr(STR_RESUME)) + " >";
-    renderer.drawText(UI_10_FONT_ID, textX, rects.firstCard.y + 182, resume.c_str(), true, EpdFontFamily::BOLD);
+    renderer.drawText(UI_10_FONT_ID, textX, rects.firstCard.y + 192, resume.c_str(), true, EpdFontFamily::BOLD);
   }
 
   // Slot 1: last-7-days chart.

@@ -18,7 +18,7 @@ int main() {
   const Rect safe{5, 5, 674, 1006};
   constexpr int kStatus = 48;
   constexpr int kTabBar = 96;
-  constexpr int kTitle = 88;
+  constexpr int kTitle = 132;  // masthead strip (44) + title row (88), shipped
 
   // Bottom tabs, status bar, title band: the band sits between status and
   // content, and content starts right below it.

@@ -355,9 +355,19 @@ class BaseTheme {
   virtual void drawMainTabBar(const GfxRenderer& renderer, Rect rect, MainTab selected) const;
   virtual void drawMainTabStatusBar(const GfxRenderer& renderer, Rect rect) const;
   // Themed title band above the content of a main-tab page (the rect comes
-  // from MainTabLayout::title; empty when no band is reserved).
-  virtual void drawMainTabTitle(const GfxRenderer& renderer, Rect rect, const char* title) const { (void)renderer;
-    (void)rect; (void)title; }
+  // from MainTabLayout::title; empty when no band is reserved). masthead draws
+  // the design's masthead strip (wordmark + date between hairlines) above the
+  // title row; only the home page's frame includes it.
+  virtual void drawMainTabTitle(const GfxRenderer& renderer, Rect rect, const char* title,
+                                bool masthead = false) const {
+    (void)renderer;
+    (void)rect;
+    (void)title;
+    (void)masthead;
+  }
+  // Extra band height the masthead strip needs on top of mainTabTitleHeight
+  // (home only); themes without a masthead reserve nothing.
+  virtual int mainTabMastheadHeight() const { return 0; }
   // Empty-list placeholder: a centred message over the theme's own backdrop.
   virtual void drawEmptyState(const GfxRenderer& renderer, Rect rect, const char* message) const;
   // Scrim behind transient modals (option popups, slider dialogs) that float
