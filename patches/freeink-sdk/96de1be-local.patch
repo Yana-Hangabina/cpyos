@@ -1143,3 +1143,59 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/driver/Pan
    // Capture the cancellation generation at the start of a logical UI render.
    // This must happen before CPU-side composition: input arriving while an old
    // frame is being composed must still cancel its optional post-refresh work.
+diff -ruN --exclude=.git sdk_pristine/libs/hardware/SDCardManager/src/SdmmcBlockDevice.cpp sdk_work/libs/hardware/SDCardManager/src/SdmmcBlockDevice.cpp
+--- sdk_pristine/libs/hardware/SDCardManager/src/SdmmcBlockDevice.cpp
++++ sdk_work/libs/hardware/SDCardManager/src/SdmmcBlockDevice.cpp
+@@ -116,8 +116,18 @@
+   // live in PSRAM / at an unaligned address, while native SDMMC requires an
+   // internal-RAM DMA buffer. Limiting each transfer to eight sectors keeps the
+   // buffer bounded at 4 KiB and avoids heap churn in the USB-MSC callbacks.
+-  _dmaBuffer = static_cast<uint8_t*>(heap_caps_malloc(kSectorSize * kMaxTransferSectors,
+-                                                      MALLOC_CAP_DMA | MALLOC_CAP_8BIT));
++  //
++  // Cache-line aligned, not merely word aligned. sdmmc_read_sectors() asks
++  // sdmmc_host_check_buffer_alignment() about the buffer, and that requires the
++  // alignment esp_cache_get_alignment() reports -- 64 B on this board, whose
++  // sdkconfig sets CONFIG_ESP32S3_DATA_CACHE_LINE_64B. A buffer failing the check
++  // is not rejected: the caller quietly allocates its own temporary DMA buffer and
++  // memcpys every chunk through it (components/sdmmc/sdmmc_cmd.c, sdmmc_read_sectors
++  // / sdmmc_write_sectors). That is a 4 KiB alloc+free per request on a board whose
++  // largest free internal block is ~30 KiB, paid on every sector of every copy.
++  // heap_caps_malloc only guarantees word alignment, so ask for the cache line.
++  _dmaBuffer = static_cast<uint8_t*>(heap_caps_aligned_alloc(kDmaBufferAlignment, kSectorSize * kMaxTransferSectors,
++                                                            MALLOC_CAP_DMA | MALLOC_CAP_8BIT));
+   if (!_dmaBuffer) {
+     free(card);
+     sdmmc_host_deinit();
+@@ -178,10 +188,13 @@
+   }
+ }
+ 
+-// esp-idf SDMMC uses DMA, which requires the transfer buffer to be in DMA-capable
+-// internal RAM and word-aligned. SdFat's cache buffers aren't guaranteed to be
+-// (PSRAM / arbitrary alignment), which makes sdmmc_read/write_sectors fail. Bounce
+-// through a DMA-capable buffer. (heap_caps_aligned_alloc via MALLOC_CAP_DMA.)
++// esp-idf's SDMMC path DMAs straight into the caller's buffer, so that buffer has
++// to be in DMA-capable internal RAM and aligned to the data cache line. SdFat's
++// cache buffers are guaranteed to be neither (PSRAM / arbitrary alignment). This
++// does not make sdmmc_read/write_sectors fail: on a buffer they cannot DMA from
++// they allocate a temporary one and memcpy every chunk through it, so an unaligned
++// caller silently pays a hidden alloc+copy per chunk. Bounce through a buffer we
++// own instead -- allocated once, cache-line aligned, in mount(); see _dmaBuffer.
+ bool SdmmcBlockDevice::readSectors(Sector_t sector, uint8_t* dst, size_t ns) {
+   if (!_card || !_dmaBuffer || !dst || ns == 0) return false;
+   while (ns > 0) {
+diff -ruN --exclude=.git sdk_pristine/libs/hardware/SDCardManager/src/SdmmcBlockDevice.h sdk_work/libs/hardware/SDCardManager/src/SdmmcBlockDevice.h
+--- sdk_pristine/libs/hardware/SDCardManager/src/SdmmcBlockDevice.h
++++ sdk_work/libs/hardware/SDCardManager/src/SdmmcBlockDevice.h
+@@ -44,6 +44,10 @@
+  private:
+   static constexpr size_t kSectorSize = 512;
+   static constexpr size_t kMaxTransferSectors = 8;
++  // The data cache line, which is what esp-idf's SDMMC DMA path requires of a
++  // caller-supplied buffer -- see the allocation site in the .cpp. Over-aligning
++  // is harmless, so this stays correct if a board narrows its cache line.
++  static constexpr size_t kDmaBufferAlignment = 64;
+ 
+   // esp-idf's sdmmc_card_t is a typedef of an anonymous struct, so it can't be
+   // forward-declared here (a `struct sdmmc_card_t;` tag is a different, conflicting
