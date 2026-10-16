@@ -225,6 +225,10 @@ bool Epub::parseContentOpf(BookMetadataCache::BookMetadata& bookMetadata, const 
     cssFiles = opfParser.cssFiles;
   }
 
+  if (!opfParser.fontFiles.empty()) {
+    embeddedFonts = opfParser.fontFiles;
+  }
+
   LOG_DBG("EBP", "Successfully parsed content.opf");
   return true;
 }

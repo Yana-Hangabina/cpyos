@@ -558,6 +558,15 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint16_t getPowerButtonDuration() const {
     return (shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::SLEEP) ? 10 : 400;
   }
+
+  // Transient per-book font override (A5: an EPUB-embedded font). Deliberately
+  // NOT persisted and NOT written by toJson/fromJson: the reader sets it when it
+  // opens a book that carries a loadable embedded font and clears it on exit, so
+  // it never leaks into another book or into settings editors. 0 = use the
+  // configured font. Honoured by getReaderFontId(), so every consumer
+  // (readerRenderSpec, dictionaries, footnotes) follows it with one assignment.
+  int readerFontOverrideId = 0;
+
   int getReaderFontId() const;
 
   // Drop the SD font selection and fall back to the built-in family. Legacy

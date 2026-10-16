@@ -15,6 +15,8 @@
 #include <Logging.h>
 #include <Memory.h>
 #include <SdCardFontCache.h>
+#include <SdCardFontSystem.h>
+#include <TtfEpdFont.h>
 #include <TrustedTime.h>
 #include <Txt.h>
 #include <WiFi.h>
@@ -294,6 +296,8 @@ bool EpubReaderActivity::updateChapterBuild() {
 }
 
 EpubReaderActivity::~EpubReaderActivity() {
+  // Idempotent backstop: onExit() normally already released the embedded font.
+  releaseEmbeddedFont();
   ImageBlock::setExtractor(nullptr, nullptr);
   settleOverlayRefresh();
   discardOverlayPage();
@@ -310,6 +314,9 @@ EpubReaderActivity::~EpubReaderActivity() {
 
 void EpubReaderActivity::onExit() {
   waterTurnDirection = 0;  // 未消费的动画请求不跨 Activity 存活 / an unconsumed request never outlives the reader
+  // A5: drop the book's embedded font (if any) before anything else is torn down,
+  // so the renderer never keeps a pointer to a freed face.
+  releaseEmbeddedFont();
   if (footnoteDepth > 0 && epub) {
     const SavedPosition& origin = savedPositions[0];
     saveProgress(origin.spineIndex, origin.pageNumber, 0);
@@ -326,6 +333,130 @@ void EpubReaderActivity::onExit() {
 #if FREEINK_DEVICE_EEGO_A4
   // EEGO uses a single-pass grayscale page; force a clean first frame after exit.
   renderer.requestNextFullRefresh();
+#endif
+}
+
+#if CROSSPOINT_VECTOR_FONTS
+namespace {
+// Reads an uncompressed zip member into a PSRAM buffer that grows by doubling. A
+// body font is megabytes, so this must never touch internal RAM; doubling keeps
+// the total copy at O(n), and the cap stops a corrupt or hostile entry from
+// exhausting PSRAM.
+class PsramGrowingSink final : public Print {
+ public:
+  static constexpr uint32_t kMaxBytes = 6u * 1024u * 1024u;
+
+  size_t write(uint8_t b) override { return write(&b, 1); }
+  size_t write(const uint8_t* data, size_t size) override {
+    if (size == 0) return 0;
+    if (size_ + size > kMaxBytes) {
+      overflowed_ = true;
+      return 0;
+    }
+    if (!ensure(static_cast<uint32_t>(size_ + size))) return 0;
+    memcpy(buf_.get() + size_, data, size);
+    size_ += size;
+    return size;
+  }
+
+  bool overflowed() const { return overflowed_; }
+  uint32_t size() const { return size_; }
+  memory::ByteBuffer take() {
+    size_ = cap_ = 0;
+    return std::move(buf_);
+  }
+
+ private:
+  bool ensure(uint32_t need) {
+    if (buf_ && cap_ >= need) return true;
+    uint32_t next = cap_ ? cap_ : 64u * 1024u;
+    while (next < need) next *= 2;
+    if (next > kMaxBytes) next = kMaxBytes;
+    auto grown = memory::makePsramByteBufferUninitializedNoThrow(next);
+    if (!grown) return false;
+    if (buf_) memcpy(grown.get(), buf_.get(), size_);
+    buf_ = std::move(grown);
+    cap_ = next;
+    return true;
+  }
+  memory::ByteBuffer buf_;
+  uint32_t size_ = 0;
+  uint32_t cap_ = 0;
+  bool overflowed_ = false;
+};
+
+std::string embeddedFontFamilyFromHref(const std::string& href) {
+  const size_t slash = href.find_last_of('/');
+  std::string stem = (slash == std::string::npos) ? href : href.substr(slash + 1);
+  const size_t dot = stem.find_last_of('.');
+  if (dot != std::string::npos) stem.resize(dot);
+  if (stem.empty()) stem = "epub";
+  return stem;
+}
+}  // namespace
+#endif
+
+void EpubReaderActivity::loadEmbeddedFontIfPresent() {
+#if CROSSPOINT_VECTOR_FONTS
+  if (!epub || epub->getEmbeddedFonts().empty()) return;
+  // An explicit SD-font choice wins: only take over the built-in default, so a
+  // book's own font never silently replaces a font the user picked.
+  if (SETTINGS.sdFontFamilyName[0] != '\0') return;
+
+  const auto pointSize = SETTINGS.fontPointSize;
+  const bool havePsram = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) > 0;
+  const size_t cacheBytes = havePsram ? 1024 * 1024 : 32 * 1024;
+  const uint16_t maxGlyphs = havePsram ? 4096 : 768;
+  const bool fourBit = renderer.getGrayscaleLevels() == 16;
+
+  for (const auto& href : epub->getEmbeddedFonts()) {
+    PsramGrowingSink sink;
+    if (!epub->readItemContentsToStream(href, sink, 4096, /*allowEarlyStop=*/false, /*psramChunkSize=*/64 * 1024)) {
+      LOG_DBG("ERS", "Embedded font read failed: %s", href.c_str());
+      continue;
+    }
+    const uint32_t fontBytes = sink.size();
+    if (sink.overflowed() || fontBytes < 512) {
+      LOG_DBG("ERS", "Embedded font rejected (size %u): %s", static_cast<unsigned>(fontBytes), href.c_str());
+      continue;
+    }
+    auto face = makeUniqueNoThrow<TtfEpdFont>();
+    if (!face) return;
+    auto bytes = sink.take();
+    face->addResidentSource(TtfEpdFont::Regular, bytes.get(), fontBytes);
+    if (!face->load(pointSize, /*twoBit=*/true, cacheBytes, maxGlyphs, fourBit)) {
+      LOG_DBG("ERS", "Embedded font parse failed: %s", href.c_str());
+      continue;
+    }
+    face->build(" ");
+    const std::string family = embeddedFontFamilyFromHref(href);
+    const int id = readerVectorFontId((family + "\x01epub").c_str(), static_cast<uint8_t>(pointSize));
+    renderer.insertFont(id, face->family());
+    renderer.registerTtfFont(id, face.get());
+    embeddedFontBytes_ = std::move(bytes);
+    embeddedFont_ = face.release();
+    embeddedFontId_ = id;
+    SETTINGS.readerFontOverrideId = id;
+    LOG_DBG("ERS", "Embedded EPUB font: %s @%upt id=%d (%u bytes)", family.c_str(), static_cast<unsigned>(pointSize), id,
+            static_cast<unsigned>(fontBytes));
+    return;
+  }
+#endif
+}
+
+void EpubReaderActivity::releaseEmbeddedFont() {
+#if CROSSPOINT_VECTOR_FONTS
+  if (embeddedFontId_ != 0) {
+    // Order mirrors SdCardFontSystem: drop the renderer's references first, then
+    // free the face (its FreeType faces read the resident bytes), then the bytes.
+    renderer.unregisterTtfFont(embeddedFontId_);
+    renderer.removeFont(embeddedFontId_);
+    embeddedFontId_ = 0;
+  }
+  SETTINGS.readerFontOverrideId = 0;
+  delete embeddedFont_;
+  embeddedFont_ = nullptr;
+  embeddedFontBytes_.reset();
 #endif
 }
 
@@ -463,6 +594,9 @@ bool EpubReaderActivity::loadBook() {
 
   loadLinkStack();
   loadCachedBookmarks();
+  // A5: honour a font carried inside the package, if any (and if the user has not
+  // chosen an SD font). Done last so the override applies to the first render.
+  loadEmbeddedFontIfPresent();
   return true;
 }
 

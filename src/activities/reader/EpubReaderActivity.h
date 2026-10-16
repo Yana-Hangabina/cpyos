@@ -4,6 +4,7 @@
 #include <Epub/FootnoteEntry.h>
 #include <Epub/PageLink.h>
 #include <Epub/Section.h>
+#include <VectorFontSupport.h>
 
 #include <atomic>
 #include <memory>
@@ -19,6 +20,8 @@
 #include "ReaderPageCache.h"
 #include "ReaderToolbarUi.h"
 #include "components/OptionPopup.h"
+
+class TtfEpdFont;
 
 class EpubReaderActivity final : public ReaderActivity {
   std::shared_ptr<Epub> epub;
@@ -186,6 +189,24 @@ class EpubReaderActivity final : public ReaderActivity {
   // still returns to where a followed link was tapped.
   void saveLinkStack() const;
   void loadLinkStack();
+
+  // A5: an EPUB-embedded font. When the book declares one in its OPF manifest and
+  // the user has not chosen an SD font, it is read out of the package into PSRAM,
+  // registered with the renderer, and applied book-wide through
+  // SETTINGS.readerFontOverrideId. The face and its bytes live for the reading
+  // session and are released on exit (see releaseEmbeddedFont).
+  // Declared unconditionally (they are no-ops without vector fonts); the state they
+  // manage needs a complete TtfEpdFont at destruction, so only the members are gated.
+  void loadEmbeddedFontIfPresent();
+  void releaseEmbeddedFont();
+#if CROSSPOINT_VECTOR_FONTS
+  // Raw pointer, not unique_ptr: the owning TU (EpubReaderActivity.cpp) is the
+  // only one with a complete TtfEpdFont, and unique_ptr would demand completeness
+  // from every TU that destroys the activity. Freed in releaseEmbeddedFont().
+  TtfEpdFont* embeddedFont_ = nullptr;
+  memory::ByteBuffer embeddedFontBytes_;
+  int embeddedFontId_ = 0;
+#endif
 
   uint16_t buildViewportWidth = 0;
   uint16_t buildViewportHeight = 0;

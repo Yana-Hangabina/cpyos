@@ -30,6 +30,9 @@ class Epub {
   std::unique_ptr<CssParser> cssParser;
   // CSS files
   std::vector<std::string> cssFiles;
+  // Font files declared in the OPF manifest (A5: EPUB-embedded fonts). Absolute
+  // zip paths, in manifest order; the reader picks the first loadable one.
+  std::vector<std::string> embeddedFonts;
   // Optional encrypted-entry accessor. Entries are decoded in memory and stay
   // encrypted at rest. Null when the accessor is not needed or unavailable.
   std::unique_ptr<freeink::content::ContentDecryptor> decryptor;
@@ -61,6 +64,9 @@ class Epub {
   const std::string& getTitle() const;
   const std::string& getAuthor() const;
   const std::string& getLanguage() const;
+  // Font files declared in the OPF manifest (A5: EPUB-embedded fonts), in
+  // manifest order; the reader picks the first loadable one.
+  const std::vector<std::string>& getEmbeddedFonts() const { return embeddedFonts; }
   std::string getCoverOverridePath() const;
   bool hasCoverOverride() const;
   std::string getCoverBmpPath(bool cropped = false, bool originalThresholds = false) const;

@@ -817,6 +817,10 @@ void CrossPointSettings::clearSdFontFamily() {
 }
 
 int CrossPointSettings::getReaderFontId() const {
+  // A book that carries a loadable embedded font overrides the settings font for
+  // its reading session (A5). Cleared on reader exit, so this is book-scoped.
+  if (readerFontOverrideId != 0) return readerFontOverrideId;
+
   // Check SD card font first
   if (sdFontFamilyName[0] != '\0' && sdFontIdResolver) {
     int id = sdFontIdResolver(sdFontResolverCtx, sdFontFamilyName, fontPointSize);

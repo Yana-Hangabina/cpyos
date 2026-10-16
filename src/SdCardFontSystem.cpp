@@ -675,4 +675,8 @@ void SdCardFontSystem::loadTtfFamily(const SdCardFontFamilyInfo& family, GfxRend
   LOG_DBG("SDFS", "Loaded TTF font: %s @ %upt (id %d)", family.name.c_str(), size, ttfFontId_);
 }
 
+// Public wrapper (distinct name) so a caller can mint an id with the SD font
+// system's scheme even though the implementation is internal to this file.
+int readerVectorFontId(const char* familyName, uint8_t pointSize) { return computeTtfFontId(familyName, pointSize); }
+
 #endif  // CROSSPOINT_VECTOR_FONTS
