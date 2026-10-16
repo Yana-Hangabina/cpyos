@@ -555,7 +555,7 @@ InxRecentActivity::DashLayout InxRecentActivity::dashboardLayout(const Rect& con
   const int x = content.x + pad;
   const int w = std::max(1, content.width - pad * 2);
   DashLayout out;
-  out.firstCard = Rect{x, content.y + 8, w, 228};
+  out.firstCard = Rect{x, content.y + 8, w, 272};
   // Frame 02: "近7天阅读 / 累计 X" is a bare section row above the card; the
   // card itself carries "每天阅读时长 / 日均 Y" over the bars.
   out.sectionHeader = Rect{x, out.firstCard.y + out.firstCard.height + 8, w, 52};
@@ -653,30 +653,30 @@ void InxRecentActivity::drawDashboard(const Rect& content) {
                             rects.firstCard.height - 4},
                        tr(STR_NO_RECENT_BOOKS));
   } else {
-    const Rect cover{rects.firstCard.x + 22, rects.firstCard.y + 22, 140, 184};
+    const Rect cover{rects.firstCard.x + 24, rects.firstCard.y + 24, 168, 224};
     drawBookCover(0, cover);
     const int textX = cover.x + cover.width + 24;
     const int textW = std::max(1, rects.firstCard.x + rects.firstCard.width - 24 - textX);
     const RecentBook& book = (*books)[0];
     const std::string title = renderer.truncatedText(
         UI_12_FONT_ID, book.title.empty() ? book.path.c_str() : book.title.c_str(), textW, EpdFontFamily::BOLD);
-    renderer.drawText(UI_12_FONT_ID, textX, rects.firstCard.y + 24, title.c_str(), true, EpdFontFamily::BOLD);
+    renderer.drawText(UI_12_FONT_ID, textX, rects.firstCard.y + 36, title.c_str(), true, EpdFontFamily::BOLD);
     const std::string author = renderer.truncatedText(UI_10_FONT_ID, book.author.c_str(), textW);
-    renderer.drawText(UI_10_FONT_ID, textX, rects.firstCard.y + 72, author.c_str());
+    renderer.drawText(UI_10_FONT_ID, textX, rects.firstCard.y + 88, author.c_str());
 
     const ReadingBookStats* stats = statsAt(0);
     const int pct = stats != nullptr ? static_cast<int>(stats->lastProgressPercent) : 0;
     // The bar clears the author line so the swim duck's head (drawn above the
     // waterline) cannot touch it.
-    GUI.drawProgressBar(renderer, Rect{textX, rects.firstCard.y + 120, std::min(textW, 260), 24},
+    GUI.drawProgressBar(renderer, Rect{textX, rects.firstCard.y + 140, std::min(textW, 260), 24},
                         static_cast<size_t>(pct), 100, false);
     char pctValue[16];
     std::snprintf(pctValue, sizeof(pctValue), "%d%%", pct);
     char pctText[48];
     std::snprintf(pctText, sizeof(pctText), I18N.get(StrId::STR_CPY_READ_PERCENT), pctValue);
-    renderer.drawText(UI_10_FONT_ID, textX, rects.firstCard.y + 160, pctText);
+    renderer.drawText(UI_10_FONT_ID, textX, rects.firstCard.y + 184, pctText);
     const std::string resume = std::string(tr(STR_RESUME)) + " >";
-    renderer.drawText(UI_10_FONT_ID, textX, rects.firstCard.y + 192, resume.c_str(), true, EpdFontFamily::BOLD);
+    renderer.drawText(UI_10_FONT_ID, textX, rects.firstCard.y + 218, resume.c_str(), true, EpdFontFamily::BOLD);
   }
 
   // Slot 1: last-7-days chart.
