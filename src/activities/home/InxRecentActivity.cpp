@@ -12,6 +12,7 @@
 #include "CrossPointSettings.h"
 #include "MappedInputManager.h"
 #include "ReadingStatsStore.h"
+#include "util/TimeUtils.h"
 #include "components/SubpageLayout.h"
 #include "components/UITheme.h"
 #include "components/icons/cover.h"
@@ -678,11 +679,35 @@ void InxRecentActivity::drawDashboard(const Rect& content) {
             [](const ReadingStatsAnalytics::TimelineDayEntry& a, const ReadingStatsAnalytics::TimelineDayEntry& b) {
               return a.dayOrdinal < b.dayOrdinal;
             });
+  // The design's week strip (frame 02): a fixed today-6..today window with
+  // zero days included, weekday labels and a baseline hairline. The sparse
+  // entries alone used to stretch a single day across the whole card. Without
+  // a plausible clock there is no calendar to project, so the sparse days
+  // draw as-is.
+  const time_t now = time(nullptr);
+  const bool weekWindow = now > 1700000000;
+  std::array<uint64_t, 7> weekMs{};
+  uint32_t todayOrdinal = 0;
+  int columnCount = static_cast<int>(days.size());
   uint64_t totalMs = 0;
   uint64_t maxMs = 1;
-  for (const auto& day : days) {
-    totalMs += day.totalReadingMs;
-    maxMs = std::max(maxMs, day.totalReadingMs);
+  if (weekWindow) {
+    todayOrdinal = TimeUtils::getLocalDayOrdinal(static_cast<uint32_t>(now));
+    for (const auto& day : READING_STATS.getReadingDays()) {
+      if (day.dayOrdinal <= todayOrdinal && todayOrdinal - day.dayOrdinal < weekMs.size()) {
+        weekMs[todayOrdinal - day.dayOrdinal] += day.readingMs;
+      }
+    }
+    for (const uint64_t ms : weekMs) {
+      totalMs += ms;
+      maxMs = std::max(maxMs, ms);
+    }
+    columnCount = static_cast<int>(weekMs.size());
+  } else {
+    for (const auto& day : days) {
+      totalMs += day.totalReadingMs;
+      maxMs = std::max(maxMs, day.totalReadingMs);
+    }
   }
   renderer.drawText(UI_10_FONT_ID, rects.statsCard.x + 24, rects.statsCard.y + 22, tr(STR_DASH_LAST7), true,
                     EpdFontFamily::BOLD);
@@ -694,20 +719,37 @@ void InxRecentActivity::drawDashboard(const Rect& content) {
   const int barAreaW = rects.statsCard.width - 48;
   const int baseline = rects.statsCard.y + 250;
   constexpr int maxBarH = 130;
-  if (!days.empty()) {
-    const int barW =
-        std::max(8, (barAreaW - static_cast<int>(days.size() - 1) * 12) / static_cast<int>(days.size()));
+  if (columnCount > 0) {
+    const int barW = std::max(8, (barAreaW - (columnCount - 1) * 12) / columnCount);
+    renderer.drawLine(barAreaX, baseline, barAreaX + barAreaW - 1, baseline, true);
     int bx = barAreaX;
-    for (const auto& day : days) {
-      const int barH =
-          day.totalReadingMs == 0
-              ? 10
-              : 10 + static_cast<int>(day.totalReadingMs * static_cast<uint64_t>(maxBarH - 10) / maxMs);
+    for (int i = 0; i < columnCount; ++i) {
+      // Oldest column left, today right (the mockup's week strip); weekMs is
+      // indexed by days-ago, so the column order flips against it.
+      const size_t daysAgo = weekWindow ? weekMs.size() - 1 - static_cast<size_t>(i) : 0;
+      const uint64_t ms = weekWindow ? weekMs[daysAgo] : days[static_cast<size_t>(i)].totalReadingMs;
+      const int barH = ms == 0 ? 10 : 10 + static_cast<int>(ms * static_cast<uint64_t>(maxBarH - 10) / maxMs);
       renderer.fillRoundedRect(bx, baseline - barH, barW, barH, 8, Color::Black);
-      const std::string label = ReadingStatsAnalytics::formatDayOrdinalLabel(day.dayOrdinal);
-      const std::string shown = renderer.truncatedText(SMALL_FONT_ID, label.c_str(), barW + 8);
-      UITheme::drawCenteredText(renderer, Rect{bx - 4, baseline + 6, barW + 8, 24}, SMALL_FONT_ID, baseline + 8,
-                                shown.c_str());
+      std::string shown;
+      if (weekWindow) {
+        // Day-of-month numbers (the title band's language-neutral date口径):
+        // the almanac's weekday words ("星期四") do not fit a 70px column in
+        // the high-DPI UI face and truncated to "星…", which says nothing.
+        const uint32_t ordinal = todayOrdinal - static_cast<uint32_t>(daysAgo);
+        int year = 0;
+        unsigned month = 0;
+        unsigned dayOfMonth = 0;
+        if (TimeUtils::getDateFromDayOrdinal(ordinal, year, month, dayOfMonth)) {
+          char buf[8];
+          std::snprintf(buf, sizeof(buf), "%u", dayOfMonth);
+          shown = buf;
+        }
+      } else {
+        shown = ReadingStatsAnalytics::formatDayOrdinalLabel(days[static_cast<size_t>(i)].dayOrdinal);
+      }
+      const std::string truncated = renderer.truncatedText(UI_10_FONT_ID, shown.c_str(), barW + 8);
+      UITheme::drawCenteredText(renderer, Rect{bx - 4, baseline + 6, barW + 8, 24}, UI_10_FONT_ID, baseline + 8,
+                                truncated.c_str());
       bx += barW + 12;
     }
   }
