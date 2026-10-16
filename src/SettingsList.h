@@ -227,7 +227,7 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
     statusBarClockValues[CrossPointSettings::STATUS_BAR_CLOCK_LEFT] = StrId::STR_DIR_LEFT;
 
     std::vector<SettingInfo> v;
-    constexpr size_t entryCount = 85
+    constexpr size_t entryCount = 86
 #if FREEINK_CAP_FRONTLIGHT
                                   + 1
 #endif
@@ -238,6 +238,9 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
                                   + 1
 #endif
 #if FREEINK_CAP_WARMLIGHT
+                                  + 1
+#endif
+#if FREEINK_DEVICE_READPICO
                                   + 1
 #endif
         ;
@@ -282,6 +285,8 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
                           {StrId::STR_LAYOUT_ICONS, StrId::STR_LAYOUT_LIST}, "inxAppsLayout", StrId::STR_CAT_DISPLAY),
         SettingInfo::Enum(StrId::STR_INX_TAB_POSITION, &CrossPointSettings::inxTabPosition,
                           {StrId::STR_TOP, StrId::STR_BOTTOM}, "inxTabPosition", StrId::STR_CAT_DISPLAY),
+    });
+    v.insert(v.end(), {
         // CPY-only row rhythm; hidden under INX in rebuildSettingsLists.
         SettingInfo::Enum(StrId::STR_UI_DENSITY, &CrossPointSettings::uiDensity,
                           {StrId::STR_DENSITY_COMFORTABLE, StrId::STR_DENSITY_COMPACT}, "uiDensity",
@@ -341,24 +346,26 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
         SettingInfo::Toggle(StrId::STR_EMBEDDED_STYLE, &CrossPointSettings::embeddedStyle, "embeddedStyle",
                             StrId::STR_CAT_READER)
             .withTextSettings(),
+    });
 #if FREEINK_DEVICE_READPICO
-        // 水波纹翻页是 Read Pico epdiy LCD 路径的能力（EpdiyLcd/src/e0470_page_turn）；
-        // 其余面板没有这个引擎，条目整个不出现，避免"选了没反应"。
-        // / The water-ripple turn is a capability of Read Pico's epdiy LCD path
-        // (EpdiyLcd/src/e0470_page_turn); other panels lack the engine, so the entry
-        // is absent entirely rather than inert.
-        //
-        // Deliberately NOT .withTextSettings(): that flag hides an entry from the main
-        // Settings list (SettingsActivity skips inTextSettings rows) and shows it only in
-        // the in-reader text-settings screen, which is right for per-book typography like
-        // font size but wrong here. This is a device capability the user sets once, and
-        // two people looking for it in the Settings menu and the reader category both
-        // failed to find it while it lived behind that flag.
+    // 水波纹翻页是 Read Pico epdiy LCD 路径的能力（EpdiyLcd/src/e0470_page_turn）；
+    // 其余面板没有这个引擎，条目整个不出现，避免"选了没反应"。
+    // / The water-ripple turn is a capability of Read Pico's epdiy LCD path
+    // (EpdiyLcd/src/e0470_page_turn); other panels lack the engine, so the entry
+    // is absent entirely rather than inert.
+    //
+    // Deliberately NOT .withTextSettings(): that flag hides an entry from the main
+    // Settings list (SettingsActivity skips inTextSettings rows) and shows it only in
+    // the in-reader text-settings screen, which is right for per-book typography like
+    // font size but wrong here. This is a device capability the user sets once, and
+    // two people looking for it in the Settings menu and the reader category both
+    // failed to find it while it lived behind that flag.
+    v.insert(v.end(), {
         SettingInfo::Enum(StrId::STR_PAGE_TURN_EFFECT, &CrossPointSettings::pageTurnEffect,
                           {StrId::STR_TURN_EFFECT_DIRECT, StrId::STR_TURN_EFFECT_WATER}, "pageTurnEffect",
                           StrId::STR_CAT_READER),
-#endif
     });
+#endif
     v.insert(v.end(), {
         SettingInfo::Enum(StrId::STR_FAKE_BOLD, &CrossPointSettings::fakeBold,
                           {StrId::STR_STATE_OFF, StrId::STR_FAKE_BOLD_LIGHT, StrId::STR_FAKE_BOLD_STANDARD,
