@@ -1154,9 +1154,16 @@ void SettingsActivity::buildScreen(UiScreen& screen) {
   const auto& metrics = UITheme::getInstance().getMetrics();
   const bool boldChineseCategories = usesAccordion() && I18N.getLanguage() == Language::ZH_CN;
   const Rect content = pageContentRect();
+  // CPY settings nest the rows inside the group card ring (margin 32 + 2px):
+  // a 34px content margin keeps every row's own background inside it, so the
+  // ring's side lines survive (they were painted over, sim 2026-10-17).
+  const int16_t sideMargin = (!usesAccordion() && UITheme::getInstance().usesCpyLayout()) ? 34 : content.x;
+  const int16_t rightMargin = (!usesAccordion() && UITheme::getInstance().usesCpyLayout())
+                                  ? 34
+                                  : static_cast<int16_t>(renderer.getScreenWidth() - content.x - content.width);
   screen.setContentMarginFromScreen(fui::Insets{
-      static_cast<int16_t>(content.y), static_cast<int16_t>(renderer.getScreenWidth() - content.x - content.width),
-      static_cast<int16_t>(renderer.getScreenHeight() - content.y - content.height), static_cast<int16_t>(content.x)});
+      static_cast<int16_t>(content.y), rightMargin,
+      static_cast<int16_t>(renderer.getScreenHeight() - content.y - content.height), sideMargin});
 
   if (usesAccordion()) {
     const auto counts = accordionSettingCounts();
@@ -1233,7 +1240,12 @@ void SettingsActivity::buildScreen(UiScreen& screen) {
   props.labelText = screen.theme().smallText;
   props.labelText.maxLines = 2;
   if (UITheme::getInstance().usesCpyLayout()) {
-    // Design frame 06 row metrics: a 40px leading glyph, 18px to the label.
+    // Design frame 06 row metrics: the card sits at margin 32 with a 2px ring
+    // and 24px row padding, so the row content runs [58, 626]. With the 34px
+    // content margin above, a 24px row inset reproduces that axis exactly
+    // (icons land at 58, the value/chevron flush at 626).
+    props.sidePadding = 24;
+    props.valueInset = 0;
     props.iconSize = 40;
     props.textGap = 18;
     // Design frame 06: rows inside a group carry no dividers; the group card
@@ -1275,19 +1287,35 @@ void SettingsActivity::drawChrome() {
     const int ruleY = grpTop + kCpyGroupHeaderH - 8;
     renderer.drawLine(content.x + 32, ruleY, content.x + content.width - 32, ruleY, true);
     renderer.drawLine(content.x + 32, ruleY + 4, content.x + content.width - 32, ruleY + 4, true);
-    const int listTop = grpTop + kCpyGroupHeaderH;
-    const int listBottom = content.y + content.height;
-    if (listBottom - listTop > 8) {
-      // 16px off each edge: the rows' own 32px text padding then reads as the
-      // card's inner air (the mockup's card margin + row padding pair).
-      constexpr int kRingInset = 16;
-      renderer.drawRoundedRect(content.x + kRingInset, listTop, content.width - kRingInset * 2, listBottom - listTop,
-                               2, 20, true);
-    }
   }
 }
 
 void SettingsActivity::drawFooter() {
+  // The group card ring lives here, AFTER the fui list pass: the list's row
+  // background covered the ring's side strokes when drawn in drawChrome (the
+  // top/bottom arcs survived because they sit outside the rows' y-span — sim
+  // forensics, 2026-10-17). drawFooter runs before displayBuffer in the same
+  // frame, so nothing paints over it.
+  if (!usesAccordion() && UITheme::getInstance().usesCpyLayout()) {
+    const auto& metrics = UITheme::getInstance().getMetrics();
+    const Rect content = pageContentRect();
+    const int tabBand =
+        mappedInput.hasTouch() ? 66 : static_cast<int>(UITheme::getInstance().getMetrics().tabBarHeight);
+    const int listTop = content.y + tabBand + metrics.verticalSpacing + kCpyGroupHeaderH - 2;
+    const int listBottom = content.y + content.height;
+    if (listBottom - listTop > 8) {
+      // Design grid: card margin 32, 2px ring — the rows (margins 34) nest
+      // inside it.
+      constexpr int kCardMargin = 32;
+      const int rx = content.x + kCardMargin;
+      const int rw = content.width - kCardMargin * 2;
+      const int rh = listBottom - listTop;
+      renderer.drawRoundedRect(rx, listTop, rw, rh, 2, 20, true);
+      renderer.fillRect(rx, listTop + 18, 2, rh - 36, true);
+      renderer.fillRect(rx + rw - 2, listTop + 18, 2, rh - 36, true);
+    }
+  }
+
   if (usesAccordion()) {
     const auto labels = mainTabButtonLabels(tr(STR_BACK), tr(STR_TOGGLE), listCount() > 1);
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);

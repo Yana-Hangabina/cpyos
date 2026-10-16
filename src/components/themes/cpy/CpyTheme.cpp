@@ -734,7 +734,11 @@ void CpyTheme::drawMainTabTitle(const GfxRenderer& renderer, const Rect rect, co
   // C3 keeps the legacy reader face because the subset does not fit its
   // flash budget (user feedback: the 18px alias read as a label, and the
   // built-in "serif" ids all resolve to one sans fallback).
-#if defined(CROSSMUX_UI_PROFILE_HIGH_DPI) && defined(BOARD_HAS_PSRAM)
+  // Same gate as the registration in main.cpp: the embedded serif exists in
+  // every high-density build (the simulator included — the stray BOARD_HAS_
+  // PSRAM condition kept it out of sim verification and hid a missing-glyph
+  // fallback). C3 has no high-density profile and keeps the legacy face.
+#if defined(CROSSMUX_UI_PROFILE_HIGH_DPI)
   constexpr int titleFont = NOTOSERIF_TITLE_FONT_ID;
 #else
   constexpr int titleFont = NOTOSERIF_18_FONT_ID;

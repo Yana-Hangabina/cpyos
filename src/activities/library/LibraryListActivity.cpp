@@ -1355,10 +1355,14 @@ void LibraryListActivity::buildCoverGrid(UiScreen& screen) {
     if (rowIndex >= rows) break;
     const int rowY = gridTop + row * kGridRowPitch;
     std::string rowTitles[kGridCols];
+    // A row that does not fill the grid keeps its cells left-aligned; the
+    // vacant positions carry NO decoration at all (user direction, 2026-10-
+    // 17: no centred rows, no leftover skeleton — the title strip simply
+    // ends after the real cells).
+    const int rowCols = std::min(kGridCols, count - rowIndex * kGridCols);
 
-    for (int col = 0; col < kGridCols; col++) {
+    for (int col = 0; col < rowCols; col++) {
       const int entry = rowIndex * kGridCols + col;
-      if (entry >= count) break;
       const int cellX = kGridSidePad + col * (cellWidth + kGridCellGap);
       const int coverX = cellX;
       const Rect cover{coverX, rowY, coverWidth, kGridCoverHeight};
@@ -1437,15 +1441,22 @@ void LibraryListActivity::buildCoverGrid(UiScreen& screen) {
     // retired (user feedback, 2026-10-16): the number says nothing (order
     // changes with the sort) while the title is what identifies the cell.
     const int stripY = rowY + kGridCoverHeight + kGridStripGapTop;
-    const int stripWidth = screenWidth - 2 * kGridSidePad;
-    renderer.fillRoundedRect(kGridSidePad, stripY, stripWidth, kGridStripHeight, kGridStripRadius, Color::White);
-    renderer.drawRoundedRect(kGridSidePad, stripY, stripWidth, kGridStripHeight, 1, kGridStripRadius, true);
-    for (int col = 0; col < kGridCols; col++) {
-      const int slotX = kGridSidePad + col * stripWidth / kGridCols;
-      const int slotW = (col + 1) * stripWidth / kGridCols - col * stripWidth / kGridCols;
-      if (col > 0) renderer.drawLine(slotX, stripY + 1, slotX, stripY + kGridStripHeight - 2, true);
+    // The strip spans exactly the cells this row uses — full rows keep the
+    // design's full-width band, a partial row ends after its last cell so no
+    // empty division marks the vacant slot. Dividers sit mid-gap between
+    // neighbouring cells.
+    const int stripX0 = kGridSidePad;
+    const int stripWidth = rowCols * cellWidth + std::max(0, rowCols - 1) * kGridCellGap;
+    renderer.fillRoundedRect(stripX0, stripY, stripWidth, kGridStripHeight, kGridStripRadius, Color::White);
+    renderer.drawRoundedRect(stripX0, stripY, stripWidth, kGridStripHeight, 1, kGridStripRadius, true);
+    for (int col = 0; col < rowCols; col++) {
+      const int slotX = stripX0 + col * (cellWidth + kGridCellGap);
+      const int slotW = cellWidth;
+      if (col > 0) {
+        const int dividerX = slotX - kGridCellGap / 2;
+        renderer.drawLine(dividerX, stripY + 1, dividerX, stripY + kGridStripHeight - 2, true);
+      }
       const int entry = rowIndex * kGridCols + col;
-      if (entry >= count) continue;
       const std::string shown = renderer.truncatedText(SMALL_FONT_ID, rowTitles[col].c_str(), slotW - 20);
       const int textY = stripY + (kGridStripHeight - renderer.getLineHeight(SMALL_FONT_ID)) / 2;
       renderer.drawText(SMALL_FONT_ID, slotX + (slotW - renderer.getTextWidth(SMALL_FONT_ID, shown.c_str())) / 2,
