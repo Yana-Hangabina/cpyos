@@ -1249,9 +1249,6 @@ void LibraryListActivity::buildCoverGrid(UiScreen& screen) {
 
       std::string author;
       rowTextFor(entry, rowTitles[col], author);
-      // Spine: the vertical serif title strip (design `.spine`).
-      drawVerticalText(renderer, NOTOSERIF_12_FONT_ID, cellX, kGridSpineWidth, rowY + 6,
-                       rowY + kGridCoverHeight - 6, rowTitles[col].c_str());
 
       const int slot = row * kGridCols + col;
       if (slot < kGridCoverSlots) {
@@ -1280,6 +1277,12 @@ void LibraryListActivity::buildCoverGrid(UiScreen& screen) {
       if (!drewCover) {
         // No cover yet: the mockup's framed placeholder with the title set
         // vertically, so the grid reads as a shelf even before prewarming.
+        // The serif spine strip (design `.spine`) only carries text in this
+        // case: with real cover art the numbered strip below already names
+        // the book, and a second vertical copy of the same title was pure
+        // duplication next to every cover (user call, 2026-10-16).
+        drawVerticalText(renderer, NOTOSERIF_12_FONT_ID, cellX, kGridSpineWidth, rowY + 6,
+                         rowY + kGridCoverHeight - 6, rowTitles[col].c_str());
         renderer.drawRoundedRect(cover.x, cover.y, cover.width, cover.height, 1, kGridCoverRadius, true);
         drawVerticalText(renderer, UI_10_FONT_ID, cover.x + 10, cover.width - 20, cover.y + 14,
                          cover.y + cover.height - 14, rowTitles[col].c_str());

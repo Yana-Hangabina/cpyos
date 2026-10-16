@@ -27,6 +27,16 @@ constexpr fui::ActionId ACTION_NEXT = 4;     // scrub row: next chapter
 constexpr fui::ActionId ACTION_SCRUB = 5;    // progress track: dragPermille along the book
 constexpr fui::ActionId ACTION_ROW = 6;      // panel list row, value = row index
 
+// D11 (design frames 09/10): the focused row's marker -- a solid ink bar at the
+// row's left edge, the design's alternative to a full-row inversion (inversion
+// stays reserved for current-value semantics). 6x40, BW1: set bit = ink, one
+// byte per row, MSB first.
+constexpr uint8_t kCpyFocusBarBits[40] = {0xFC, 0xFC, 0xFC, 0xFC, 0xFC, 0xFC, 0xFC, 0xFC, 0xFC, 0xFC,
+                                          0xFC, 0xFC, 0xFC, 0xFC, 0xFC, 0xFC, 0xFC, 0xFC, 0xFC, 0xFC,
+                                          0xFC, 0xFC, 0xFC, 0xFC, 0xFC, 0xFC, 0xFC, 0xFC, 0xFC, 0xFC,
+                                          0xFC, 0xFC, 0xFC, 0xFC, 0xFC, 0xFC, 0xFC, 0xFC, 0xFC, 0xFC};
+constexpr fui::BitmapRef kCpyFocusBar{kCpyFocusBarBits, 6, 40, fui::BitmapFormat::BW1, true};
+
 // Scrub row: two small round-cornered chapter buttons flanking a thin progress
 // track with a round knob -- the reading page's chrome is light, so the
 // controls stay slim rather than control-center sized.
@@ -307,6 +317,18 @@ void ReaderToolbarUi::buildPanel(UiScreen& screen) {
   // panel edge (theme bezel inset included) exactly like a full-screen list.
   // rowInset pulls the rows back to the title's spaceLg alignment.
   listProps_.rowInset = tokens.spaceLg;
+  // D11: the focused panel row is marked by the design's left ink bar, not a
+  // full-row inversion -- the list's built-in marker draws it at the selected
+  // row's left edge, and the row keeps its normal style (explicit rowStyles
+  // win over the theme's selection style). CPY only; INX keeps its look.
+  if (UITheme::getInstance().usesCpyLayout()) {
+    fui::StyleSet rowStyles = fui::defaultListRowStyles();
+    rowStyles.selected = rowStyles.normal;
+    listProps_.rowStyles = rowStyles;
+    listProps_.selectionMarker = fui::SelectionMarker::Bitmap;
+    listProps_.markerBitmap = kCpyFocusBar;
+    listProps_.markerInset = 6;
+  }
   const fui::Rect listRect = screen.body();
   const int count = std::max(0, model_.itemCount);
   // The nav owns selection + viewport (same fui::ListNav idiom as the list
