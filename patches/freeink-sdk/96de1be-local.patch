@@ -1,7 +1,22 @@
 diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/include/EpdiyLcd.h sdk_work/libs/display/EpdiyLcd/include/EpdiyLcd.h
 --- sdk_pristine/libs/display/EpdiyLcd/include/EpdiyLcd.h
 +++ sdk_work/libs/display/EpdiyLcd/include/EpdiyLcd.h
-@@ -98,6 +98,20 @@
+@@ -29,6 +29,14 @@
+   /// value outside 0..50, falls back to 20 °C — this board's table has a single
+   /// 0–50 °C range, so the value does not change which phases run.
+   float (*getTemperature)();
++  /// 推帧收尾时释放像素驱动（清 XOE），**保留高压轨**。可选：nullptr = 旧行为
++  /// （驱动自上电起一直保持）。面板图像双稳，放电无可见后果；下一次推帧的
++  /// powerOn 会重新抬起 XOE。Read Pico 用它避免静止画面长期受驱动。
++  /// / Release the pixel drive (drop XOE) at the END of a push, keeping the HV rails
++  /// up. Optional: nullptr keeps the old behaviour (drive held from power-on). The
++  /// image is bistable, so dropping the drive is not visible; the next push's powerOn
++  /// raises XOE again. Read Pico uses it so an idle frame is not left driven.
++  bool (*releaseDrive)();
+ };
+ 
+ /// 一行四段 + CKV，单位是像素钟个数（ckv 是 0.1µs）。对应 epdiy 的
+@@ -98,6 +106,20 @@
  /// the bit convention is the one handed to epdiyLcdBegin.
  bool epdiyLcdDraw(const uint8_t* fb, EpdiyLcdRefresh mode, bool turnOff);
  
@@ -22,7 +37,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/include/EpdiyLcd.h s
  /// 只把这一页留作底图，不推屏。给「底图与灰阶合并成一次波形」的宿主用：宿主随后调用
  /// epdiyLcdDrawGray()，由它用这张底图合成整页并只推一次。
  /// / Stash this page as the base WITHOUT presenting it. For hosts that combine the
-@@ -119,6 +133,17 @@
+@@ -119,6 +141,17 @@
  /// complement of the page), so pushing it yields a negative. LgfxEpdDriver.cpp:187-201
  /// documents the same trap; this keeps a base image for the same reason.
  bool epdiyLcdDrawGray(const uint8_t* lsb, const uint8_t* msb, EpdiyLcdRefresh mode, bool turnOff);
@@ -101,7 +116,24 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk
    return true;
  }
  
-@@ -182,6 +218,10 @@
+@@ -147,6 +183,16 @@
+   g_powerReady = false;
+ }
+ 
++// 推帧收尾：释放像素驱动、保留高压轨（见 EpdiyLcdPowerHooks::releaseDrive）。
++// 可选钩子；未提供时不做事（保持旧行为）。返回 false 只表示一次 I2C 写入失败，
++// 与图像无关。
++// / End-of-push: release the pixel drive, keep the HV rails (see
++// EpdiyLcdPowerHooks::releaseDrive). Optional hook; a no-op when absent (old
++// behaviour). false only means one I2C write failed — unrelated to the image.
++bool boardReleaseDrive() {
++  return g_cfg != nullptr && g_cfg->power.releaseDrive != nullptr && g_cfg->power.releaseDrive();
++}
++
+ void boardMeasureVcom(epd_ctrl_state_t* state) { (void)state; }
+ 
+ // 硬规则：面板 VCOM 是出厂写进 PMU 的，与这块玻璃配对，写错会永久损坏面板。
+@@ -182,6 +228,10 @@
    // 波形必须在 epd_hl_init 之前建好：E0470_WAVEFORM 的相位数据由它填。
    // / The waveform must be built before epd_hl_init(): it fills E0470_WAVEFORM.
    e0470_waveform_init();
@@ -112,7 +144,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk
  
    epd_set_board(&kBoard);
    if (!epd_init(&kBoard, &E0470_DISPLAY, EPD_OPTIONS_DEFAULT)) {
-@@ -250,6 +290,11 @@
+@@ -250,6 +300,11 @@
    if (!g_initialized) return;
    epd_deinit();
    epd_hl_deinit(&g_hl);
@@ -124,7 +156,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk
    heap_caps_free(g_base);
    g_base = nullptr;
    g_fb4 = nullptr;
-@@ -326,6 +371,62 @@
+@@ -326,6 +381,65 @@
      memset(g_hl.back_fb, 0xFF, static_cast<size_t>(epd_width()) / 2 * epd_height());
      mode = EpdiyLcdRefresh::Full;
    }
@@ -179,7 +211,10 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk
 +    ESP_LOGE("EpdiyLcd", "Water turn pacing: prefill %d->%d lines, scan=FULL 16us/line (no FAST profile in this port), tick %d us, err=%u",
 +             priorPrefill, kWaterTurnPrefillLines, E0470_TURN_FAST_TICK_US, static_cast<unsigned>(werr));
 +    if (werr == EPD_DRAW_SUCCESS) {
-+      if (turnOff) epd_poweroff();
++      if (turnOff)
++        epd_poweroff();
++      else
++        (void)boardReleaseDrive();
 +      return true;
 +    }
 +    ESP_LOGE("EpdiyLcd", "Water turn failed (%u); ordinary push follows", static_cast<unsigned>(werr));
@@ -187,7 +222,24 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk
    const int temperature = static_cast<int>(panelTemperature());
    // 文字转页表只在这次推送期间挂上，推完还原，避免影响后续档位的历史与差分基准。
    // / The text-turn table is attached only for this push; it is swapped back afterwards
-@@ -381,6 +482,9 @@
+@@ -357,7 +471,15 @@
+ #endif
+   g_baselineKnown = err == EPD_DRAW_SUCCESS;
+   if (!g_baselineKnown) ESP_LOGE("EpdiyLcd", "Frame failed (%u); clean retry required", static_cast<unsigned>(err));
+-  if (turnOff || !g_baselineKnown) epd_poweroff();
++  if (turnOff || !g_baselineKnown) {
++    epd_poweroff();
++  } else {
++    // 收尾释放像素驱动、保留高压轨：静止/无变化的画面不再受力（rc95 的“无变化释放”）。
++    // 下一次推帧的 epd_poweron() 会重新抬起 XOE。
++    // / End-of-push drive release with the rails kept: a still/unchanged frame is not
++    // left driven. The next push's epd_poweron() raises XOE again.
++    (void)boardReleaseDrive();
++  }
+   return g_baselineKnown;
+ }
+ 
+@@ -381,6 +503,9 @@
  void epdiyLcdCancelGrayscale16() {
    if (!g_nativeGrayActive) return;
    g_nativeGrayActive = false;
@@ -197,7 +249,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk
    if (epdiyLcdReady() && g_baselineKnown) {
      memcpy(g_fb4, g_hl.back_fb, static_cast<size_t>(epd_width()) / 2 * epd_height());
    }
-@@ -414,6 +518,47 @@
+@@ -414,6 +539,50 @@
    memcpy(g_base, fb, bytes);
  }
  
@@ -237,15 +289,18 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk
 +    ESP_LOGE("EpdiyLcd", "Area update failed (%u); clean retry required", static_cast<unsigned>(err));
 +  }
 +  // 高压轨保持不动：区域更新通常连续到来。掉轨只留给 turnOff（休眠/清屏）与失败。
-+  // / Keep the HV rails up: area updates usually arrive back to back. Drop the rails only
-+  // for turnOff (sleep/clean) and on failure.
++  // 成功则收尾释放像素驱动（保留轨），与整帧推送一致。
++  // / Keep the HV rails up: area updates usually arrive back to back. Drop the rails
++  // only for turnOff (sleep/clean) and on failure. On success release the pixel drive
++  // (rails kept), matching the full-frame push.
++  if (g_baselineKnown) (void)boardReleaseDrive();
 +  return g_baselineKnown;
 +}
 +
  bool epdiyLcdDrawGray(const uint8_t* lsb, const uint8_t* msb, EpdiyLcdRefresh mode, bool turnOff) {
    if (!g_started || g_fb4 == nullptr || g_cfg == nullptr) return false;
    if (g_base == nullptr || lsb == nullptr || msb == nullptr) return false;
-@@ -469,5 +614,7 @@
+@@ -469,5 +638,7 @@
  }
  
  bool epdiyLcdReady() { return g_started && g_fb4 != nullptr; }
@@ -1235,6 +1290,72 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/driver/Pan
    // Capture the cancellation generation at the start of a logical UI render.
    // This must happen before CPU-side composition: input arriving while an old
    // frame is being composed must still cancel its optional post-refresh work.
+diff -ruN --exclude=.git sdk_pristine/libs/hardware/BoardReadPico/include/BoardReadPico.h sdk_work/libs/hardware/BoardReadPico/include/BoardReadPico.h
+--- sdk_pristine/libs/hardware/BoardReadPico/include/BoardReadPico.h
++++ sdk_work/libs/hardware/BoardReadPico/include/BoardReadPico.h
+@@ -122,4 +122,10 @@
+ bool epdPowerOn();
+ void epdPowerOff();
+ 
++// Release the pixel drive (drop XOE) while KEEPING the HV rails up. Called at the
++// end of a frame push so an idle/still frame is not left driven; the next
++// epdPowerOn() re-raises XOE. Returns false only on an I2C error (the caller may
++// retry; the panel image is unaffected either way — it is bistable).
++bool epdReleaseDrive();
++
+ }  // namespace BoardReadPico
+diff -ruN --exclude=.git sdk_pristine/libs/hardware/BoardReadPico/src/ReadPicoEpdiyConfig.cpp sdk_work/libs/hardware/BoardReadPico/src/ReadPicoEpdiyConfig.cpp
+--- sdk_pristine/libs/hardware/BoardReadPico/src/ReadPicoEpdiyConfig.cpp
++++ sdk_work/libs/hardware/BoardReadPico/src/ReadPicoEpdiyConfig.cpp
+@@ -137,7 +137,8 @@
+       // / Reuse the board power hooks (ReadPicoPower.cpp): they already
+       // implement the verified board_poweron() order with the VCOM gate before any
+       // rail comes up.
+-      {&BoardReadPico::epdPrepare, &BoardReadPico::epdPowerOn, &BoardReadPico::epdPowerOff, nullptr},
++      {&BoardReadPico::epdPrepare, &BoardReadPico::epdPowerOn, &BoardReadPico::epdPowerOff, nullptr,
++       &BoardReadPico::epdReleaseDrive},
+   };
+   return cfg;
+ }
+diff -ruN --exclude=.git sdk_pristine/libs/hardware/BoardReadPico/src/ReadPicoPower.cpp sdk_work/libs/hardware/BoardReadPico/src/ReadPicoPower.cpp
+--- sdk_pristine/libs/hardware/BoardReadPico/src/ReadPicoPower.cpp
++++ sdk_work/libs/hardware/BoardReadPico/src/ReadPicoPower.cpp
+@@ -149,7 +149,14 @@
+ bool epdPowerOn() {
+   // These hooks own every rail line for the epdiy LCD adapter.
+   // Steps 1-4 are read-pico.md §1.4's verified board_poweron() order.
+-  if (g_railsOn) return true;
++  if (g_railsOn) {
++    // Rails already up: only make sure the pixel drive is asserted again, since
++    // epdReleaseDrive() may have cleared XOE at the end of the previous push.
++    // Nothing else in the sequence needs repeating (VCOM/PGOOD already settled).
++    const uint8_t out0 = static_cast<uint8_t>(detail::ioeOutput() | (1U << READPICO_IOE_XOE));
++    (void)detail::ioeSetOutput(out0);
++    return true;
++  }
+ 
+   // VCOM FIRST, read-only, BEFORE anything is energised.
+   //
+@@ -252,6 +259,19 @@
+   (void)syEn(false);
+   g_railsOn = false;
+   logLine("[RDP] EPD rails off\r\n");
++}
++
++bool epdReleaseDrive() {
++  // 推论无变化不会进入扫描器；同样需要退出上电时开启的驱动状态。
++  // 只清 XOE（输出使能），SY7636A 高压轨与 VCOM 保持不动——下一次 epdPowerOn()
++  // 在轨已开的分支里会把 XOE 抬回来。图像双稳，放电不影响显示。
++  // / An unchanged differential never enters the scanner, but must still exit the
++  // drive state that power-on enabled. Clear only XOE (output enable); the SY7636A
++  // HV rails and VCOM stay up, and the next epdPowerOn() re-raises XOE from its
++  // rails-already-on branch. The image is bistable, so this is not visible.
++  if (!g_railsOn) return true;
++  const uint8_t out0 = static_cast<uint8_t>(detail::ioeOutput() & ~(1U << READPICO_IOE_XOE));
++  return detail::ioeSetOutput(out0);
+ }
+ 
+ }  // namespace BoardReadPico
 diff -ruN --exclude=.git sdk_pristine/libs/hardware/SDCardManager/src/SdmmcBlockDevice.cpp sdk_work/libs/hardware/SDCardManager/src/SdmmcBlockDevice.cpp
 --- sdk_pristine/libs/hardware/SDCardManager/src/SdmmcBlockDevice.cpp
 +++ sdk_work/libs/hardware/SDCardManager/src/SdmmcBlockDevice.cpp
