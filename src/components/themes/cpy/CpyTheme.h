@@ -176,6 +176,8 @@ class CpyTheme final : public LyraTheme {
   // (tab bar height, battery pill, keyboard key height, menu rows): the
   // profile must not be re-applied on top of them.
   bool metricsIncludeProfile() const override { return true; }
+  bool supportsCompactDensity() const override { return true; }
+  void applyCompactDensity(ThemeMetrics& metrics) const override;
 
   // The battery pill, shared by the subpage header and the main-tab status
   // band. Percentage sits INSIDE the pill, split-colour at the fill edge; when

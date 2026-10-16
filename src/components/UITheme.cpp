@@ -123,8 +123,12 @@ void UITheme::setTheme(CrossPointSettings::UI_THEME type) {
 const ThemeMetrics& UITheme::getMetrics() const {
   // Touch availability can flip after static construction, and the setting can
   // change while this screen is open, so cache against the effective policy.
+  // The density picker (SETTINGS.uiDensity) joins the key the same way: the
+  // theme's static values cannot follow a runtime setting, so the compact
+  // variant is applied into the cached copy on recompute.
   const bool showButtonHints = currentTheme->buttonHintsVisible();
-  if (!metricsValid || showButtonHints != metricsForButtonHints) {
+  const bool compactDensity = currentTheme->supportsCompactDensity() && SETTINGS.uiDensity != 0;
+  if (!metricsValid || showButtonHints != metricsForButtonHints || compactDensity != metricsForCompactDensity) {
     adjustedMetrics = *currentMetrics;
     if (!currentTheme->metricsIncludeProfile()) {
       UiHighDpiProfile::apply(adjustedMetrics);
@@ -132,7 +136,11 @@ const ThemeMetrics& UITheme::getMetrics() const {
     if (!showButtonHints) {
       adjustedMetrics.buttonHintsHeight = 0;
     }
+    if (compactDensity) {
+      currentTheme->applyCompactDensity(adjustedMetrics);
+    }
     metricsForButtonHints = showButtonHints;
+    metricsForCompactDensity = compactDensity;
     metricsValid = true;
   }
   return adjustedMetrics;

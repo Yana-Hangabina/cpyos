@@ -58,6 +58,7 @@ class UITheme {
   mutable ThemeMetrics adjustedMetrics;
   mutable bool metricsValid = false;
   mutable bool metricsForButtonHints = false;
+  mutable bool metricsForCompactDensity = false;
 };
 
 // Helper macro to access current theme

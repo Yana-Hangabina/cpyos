@@ -98,10 +98,17 @@ inline freeink::ui::ThemeTokens uiThemeTokens(const freeink::ui::GfxRendererTarg
     tokens.listValueText = tokens.bodyText;
   }
   if (UiHighDpiProfile::enabled) {
+    // Compact density (CPY): the SDK row tokens follow the theme's density
+    // metric so the setting reaches fui-drawn lists (settings etc.) too;
+    // comfort keeps the profile's shipped 104px rhythm bit-for-bit.
+    const bool compactDensity =
+        UITheme::getInstance().getTheme().supportsCompactDensity() && SETTINGS.uiDensity != 0;
+    const int16_t rowHeight =
+        compactDensity ? static_cast<int16_t>(metrics.listRowHeight) : UiHighDpiProfile::rowHeight;
     tokens.minTouchSize = UiHighDpiProfile::buttonHeight;
-    tokens.rowHeight = UiHighDpiProfile::rowHeight;
-    tokens.listMinRowHeight = UiHighDpiProfile::rowHeight;
-    tokens.listTouchMinRowHeight = UiHighDpiProfile::rowHeight;
+    tokens.rowHeight = rowHeight;
+    tokens.listMinRowHeight = rowHeight;
+    tokens.listTouchMinRowHeight = rowHeight;
     tokens.listTouchRowPaddingY = 16;
     tokens.listTouchRowGap = UiHighDpiProfile::controlGap;
     tokens.spaceSm = 8;

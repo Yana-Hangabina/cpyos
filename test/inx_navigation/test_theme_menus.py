@@ -191,7 +191,7 @@ int main() {
             extras_cpy = set(cpy_rows) - set(baseline)
             if category == 0:
                 assert extras_cpy == {'STR_INX_LIBRARY_LAYOUT None', 'STR_INX_APPS_LAYOUT None',
-                                      'STR_INX_TAB_POSITION None'}, (flags, extras_cpy)
+                                      'STR_INX_TAB_POSITION None', 'STR_UI_DENSITY None'}, (flags, extras_cpy)
             else:
                 assert extras_cpy == set(), (flags, category, extras_cpy)
     print('Settings: 64 device/condition combinations × 7 themes (INX additions; CPY keeps the shelf/apps/tab-position pickers and hides the dead home-layout one); one Date & Time entry with or without RTC; shared entries/actions and retained upstream order pass')

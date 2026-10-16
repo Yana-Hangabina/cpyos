@@ -152,6 +152,21 @@ void CpyTheme::fillBatteryIcon(const GfxRenderer& renderer, const Rect rect, con
   if (gpio.isUsbConnected()) drawBatteryLightningBolt(renderer, rect.x + 4, rect.y + 2);
 }
 
+void CpyTheme::applyCompactDensity(ThemeMetrics& metrics) const {
+  // Compact tightens only the row rhythm so lists and settings show more per
+  // screen; the chrome (title band, tab bar, keyboard, cards) keeps its size
+  // so the identity and hit targets stay put.
+  if (UiHighDpiProfile::enabled) {
+    metrics.listRowHeight = 80;
+    metrics.listWithSubtitleRowHeight = 108;
+    metrics.menuRowHeight = 80;
+  } else {
+    metrics.listRowHeight = 56;
+    metrics.listWithSubtitleRowHeight = 68;
+    metrics.menuRowHeight = 56;
+  }
+}
+
 void CpyTheme::drawHeader(const GfxRenderer& renderer, const Rect rect, const char* title, const char* subtitle,
                           const bool backButton) const {
   renderer.fillRect(rect.x, rect.y, rect.width, rect.height, false);

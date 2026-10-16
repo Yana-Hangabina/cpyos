@@ -453,6 +453,11 @@ class BaseTheme {
   // themes must NOT have the profile re-applied at getMetrics() time, or their
   // overrides get clobbered on high-DPI boards.
   virtual bool metricsIncludeProfile() const { return false; }
+  // UI density: themes that offer the compact row rhythm opt in here; the
+  // override rewrites the row-height fields of the (already profile-applied)
+  // metrics copy. Base/INX keep the setting inert.
+  virtual bool supportsCompactDensity() const { return false; }
+  virtual void applyCompactDensity(ThemeMetrics& metrics) const { (void)metrics; }
   // Thumb generation height for home covers; 0 means use metrics.homeCoverHeight.
   // Themes with slots wider than 0.6 aspect override this so covers still fill.
   virtual int homeCoverThumbHeight(const GfxRenderer&) const { return 0; }

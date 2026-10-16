@@ -312,6 +312,10 @@ void SettingsActivity::rebuildSettingsLists() {
           UITheme::getInstance().usesCpyLayout()) {
         continue;
       }
+      // The density picker only drives the CPY row rhythm; INX has none.
+      if (setting.valuePtr == &CrossPointSettings::uiDensity && !UITheme::getInstance().usesCpyLayout()) {
+        continue;
+      }
       displaySettings.push_back(setting);
     } else if (setting.category == StrId::STR_CAT_READER) {
       // Settings merged into "Text Settings"
