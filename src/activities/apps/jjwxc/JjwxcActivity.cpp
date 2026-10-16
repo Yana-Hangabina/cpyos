@@ -28,6 +28,7 @@
 #include "activities/util/ConfirmationActivity.h"
 #include "activities/util/KeyboardEntryActivity.h"
 #include "components/UITheme.h"
+#include "components/themes/cpy/CpyTheme.h"
 #include "fontIds.h"
 #include "util/BookCacheUtils.h"
 
@@ -3043,6 +3044,13 @@ int JjwxcActivity::infoBlockHeight() const {
   // BookDetail's block is not a stack of equal lines any more -- it has a picture in
   // it -- so its height comes from the same cached layout the drawing uses.
   if (state_ == State::BookDetail) return detailLayout().height;
+  if (state_ == State::Account && UITheme::getInstance().usesCpyLayout()) {
+    // Frame 13's header half: the status card (2px ring + 24px padding + a
+    // 56px mascot slot), the 账号 group label, and the double rule. This is
+    // the sum of the constants renderCpyAccountHeader() draws with.
+    constexpr int kCardH = 108;
+    return 6 + kCardH + 14 + renderer.getLineHeight(UI_12_FONT_ID) + 6 + 5 + 6;
+  }
   const int lines = infoLineCount();
   if (lines <= 0) return 0;
   return lines * renderer.getLineHeight(kSmallFont) + kInfoBlockGap;
@@ -3454,10 +3462,11 @@ int JjwxcActivity::blockTop() const { return listTop() - (state_ == State::BookD
 int JjwxcActivity::rowTop() const { return blockTop() + infoBlockHeight(); }
 
 int JjwxcActivity::rowHeight() const {
-  // CPY's chapter list is the design's one-line lrow (frame 14: 96px, number
-  // gutter + title + tag). The smaller kMaxRows-era cap is unaffected -- this
-  // only changes how tall each of the same rows is drawn and hit.
-  if (UITheme::getInstance().usesCpyLayout() && state_ == State::ChapterList) return 96;
+  // CPY's chapter list and account page are the design's one-line rows (frame
+  // 14's .lrow, frame 13's .row: both 96px). The smaller kMaxRows-era cap is
+  // unaffected -- this only changes how tall each of the same rows is drawn
+  // and hit.
+  if (UITheme::getInstance().usesCpyLayout() && (state_ == State::ChapterList || state_ == State::Account)) return 96;
   return renderer.getLineHeight(kListFont) + renderer.getLineHeight(kSmallFont) + 10;
 }
 
@@ -3572,6 +3581,10 @@ void JjwxcActivity::renderRows() const {
     renderCpyChapterRows();
     return;
   }
+  if (UITheme::getInstance().usesCpyLayout() && state_ == State::Account) {
+    renderCpyAccountRows();
+    return;
+  }
   const int vis = visibleRows();
   const int last = std::min(scroll_ + vis, static_cast<int>(rows_.size()));
 
@@ -3641,7 +3654,6 @@ void JjwxcActivity::renderRows() const {
 // 起/止, a cursor does not. Drawn and hit on one geometry (rowHeight()/rowTop())
 // exactly like the default renderer.
 void JjwxcActivity::renderCpyChapterRows() const {
-  const auto& metrics = UITheme::getInstance().getMetrics();
   const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, true);
   const int top = rowTop();
   const int bottom = detailViewportBottom();
@@ -3725,6 +3737,102 @@ void JjwxcActivity::renderCpyChapterRows() const {
   }
 }
 
+// Design frame 13's header half: the status card -- mascot, state, one honest
+// detail line -- then the 账号 group label and the design's double rule. The
+// drawn segments and infoBlockHeight()'s sum are the same constants, so the
+// rows below cannot drift off the panel (AGENTS.md rule #14).
+void JjwxcActivity::renderCpyAccountHeader() const {
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, true);
+  constexpr int kSidePad = 32;
+  constexpr int kCardH = 108;  // ring included
+  constexpr int kPad = 24;
+  constexpr int kDuckSlot = 56;
+  constexpr int kDuck = 36;
+  const int x = safe.x + kSidePad;
+  const int w = safe.width - kSidePad * 2;
+  const int y = listTop() + 6;
+
+  GUI.drawCardFrame(renderer, Rect{x, y, w, kCardH}, false);
+  // The design's 56px mascot slot, the 36px stand asset centred in it.
+  CpyTheme::drawDuckStand(renderer, x + kPad + (kDuckSlot - kDuck) / 2, y + kPad + (kDuckSlot - kDuck) / 2);
+
+  const int textX = x + kPad + kDuckSlot + 18;
+  const int titleLine = renderer.getLineHeight(kListFont);
+  const int smallLine = renderer.getLineHeight(kSmallFont);
+  const bool loggedIn = haveSession();
+  char detail[64] = {};
+  if (loggedIn) {
+    // "Synced" is a claim. Only the loaded shelf can back it, so the count
+    // appears once the shelf has actually been fetched this session; before
+    // that the line stays honest about what is known.
+    if (!shelf_.empty()) {
+      snprintf(detail, sizeof(detail), tr(STR_JJWXC_SESSION_SHELF_FMT),
+               static_cast<unsigned long>(shelf_.size()));
+    } else {
+      snprintf(detail, sizeof(detail), "%s", tr(STR_JJWXC_SESSION_OK));
+    }
+  }
+  const char* status = loggedIn ? tr(STR_JJWXC_LOGGED_IN) : tr(STR_JJWXC_NEED_LOGIN);
+  const int blockH = titleLine + (detail[0] ? 4 + smallLine : 0);
+  const int ty = y + kPad + (kDuckSlot - blockH) / 2;
+  renderer.drawText(kListFont, textX, ty, status, true, EpdFontFamily::BOLD);
+  if (detail[0]) renderer.drawText(kSmallFont, textX, ty + titleLine + 4, detail, true);
+
+  // .grp + .dbl: the group label, then two hairlines 4px apart.
+  int gy = y + kCardH + 14;
+  renderer.drawText(UI_12_FONT_ID, x, gy, tr(STR_JJWXC_ACCOUNT), true, EpdFontFamily::BOLD);
+  gy += renderer.getLineHeight(UI_12_FONT_ID) + 6;
+  renderer.drawLine(x, gy, x + w, gy, true);
+  renderer.drawLine(x, gy + 4, x + w, gy + 4, true);
+}
+
+// Design frame 13's rows half: the account rows inside the design's card, the
+// subtitle as the row's right-hand value, chevrons in the CPY two-line idiom,
+// and the shelf list's whole-row inversion for the cursor.
+void JjwxcActivity::renderCpyAccountRows() const {
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, true);
+  constexpr int kSidePad = 32;
+  constexpr int kPad = 24;  // .row padding: 0 24px, inside the ring
+  const int cardX = safe.x + kSidePad;
+  const int cardW = safe.width - kSidePad * 2;
+  const int top = rowTop();
+  const int h = rowHeight();
+  const int n = static_cast<int>(rows_.size());
+  if (n <= 0) return;
+  const int bottom = detailViewportBottom();
+
+  // The card wraps the rows: 2px ring above the first and below the last.
+  GUI.drawCardFrame(renderer, Rect{cardX, top - 4, cardW, n * h + 8}, false);
+
+  const int textX = cardX + 2 + kPad;
+  const int rightX = cardX + cardW - 2 - kPad;
+  const int titleLine = renderer.getLineHeight(kListFont);
+  const int smallLine = renderer.getLineHeight(kSmallFont);
+  const GfxRenderer::ClipScope clip(renderer, safe.x, top, safe.width, std::max(0, bottom - top));
+
+  const int last = std::min(scroll_ + visibleRows(), n);
+  for (int i = scroll_; i < last; ++i) {
+    const int y = top + (i - scroll_) * h;
+    const bool cursor = i == selected_;
+    if (cursor) renderer.fillRect(cardX + 2, y, cardW - 4, h, true);
+    if (i > 0) renderer.drawLine(textX, y, rightX, y, true);
+    renderer.drawText(kListFont, textX, y + (h - titleLine) / 2, rows_[i].title.c_str(), !cursor,
+                      cursor ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
+    if (!rows_[i].subtitle.empty()) {
+      // The stored login name can be long; clip it so it never reaches the
+      // chevron. Half the free width is the cap, so the title keeps its half.
+      char val[64];
+      snprintf(val, sizeof(val), "%s", rows_[i].subtitle.c_str());
+      truncateToWidth(renderer, kSmallFont, val, std::max(24, (rightX - textX) / 2));
+      const int valW = renderer.getTextWidth(kSmallFont, val);
+      renderer.drawText(kSmallFont, rightX - 24 - valW, y + (h - smallLine) / 2, val, !cursor);
+    }
+    const int cy = y + h / 2;
+    renderer.drawLine(rightX - 6, cy - 7, rightX, cy, 2, !cursor);
+    renderer.drawLine(rightX, cy, rightX - 6, cy + 7, 2, !cursor);
+  }
+}
+
 void JjwxcActivity::renderDisclaimer() const {
   const auto& metrics = UITheme::getInstance().getMetrics();
   const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, true);
@@ -3757,6 +3865,10 @@ void JjwxcActivity::renderInfoBlock() const {
   // reads, so the drawing and the geometry cannot drift apart (rule #14).
   if (state_ == State::BookDetail) {
     renderBookDetail();
+    return;
+  }
+  if (state_ == State::Account && UITheme::getInstance().usesCpyLayout()) {
+    renderCpyAccountHeader();
     return;
   }
   const int count = infoLineCount();

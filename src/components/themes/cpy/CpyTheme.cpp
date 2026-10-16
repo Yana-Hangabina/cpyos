@@ -568,6 +568,10 @@ void CpyTheme::drawCardFrame(const GfxRenderer& renderer, const Rect rect, const
   renderer.fillRoundedRect(rect.x + 2, rect.y + 2, rect.width - 4, rect.height - 4, radius - 2, Color::White);
 }
 
+void CpyTheme::drawDuckStand(const GfxRenderer& renderer, const int x, const int y) {
+  cpy_duck::draw(renderer, cpy_duck_stand_36, x, y);
+}
+
 void CpyTheme::drawModalScrim(const GfxRenderer& renderer) const {
   // A light dither reads as a soft grey; modal open/close already pays a full
   // refresh, where a black mask flickers and ghosts far worse on e-ink.

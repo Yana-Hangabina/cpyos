@@ -299,6 +299,12 @@ class JjwxcActivity final : public Activity {
   // branch inside renderRows() because the row language shares nothing with the
   // two-line title+subtitle defaults.
   void renderCpyChapterRows() const;
+  // CPY (frame 13) account page: the status card carrying the mascot, and the
+  // account rows wrapped in the design's card. Geometry is the same split as
+  // the chapter page -- infoBlockHeight() is the header half's height and both
+  // drawing functions live off rowTop()/rowHeight().
+  void renderCpyAccountHeader() const;
+  void renderCpyAccountRows() const;
   void renderDisclaimer() const;
   void renderMessage() const;
   void renderProgress() const;
