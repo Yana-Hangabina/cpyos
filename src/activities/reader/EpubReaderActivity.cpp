@@ -31,6 +31,7 @@
 
 #include "AchievementsStore.h"
 #include "BleInput.h"
+#include "ChangedRegion.h"
 #include "BookmarkEntry.h"
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
@@ -3111,32 +3112,13 @@ void EpubReaderActivity::refreshStatusBarClockIfDue() {
   // The clock paint is the only change, so the bounding box of the differences
   // stays inside the status strip and never reaches the body. Report it in
   // physical panel coords (framebuffer row bytes) for displayWindow().
-  const int stride = renderer.getDisplayWidthBytes();
-  const int rows = renderer.getDisplayHeight();
-  const uint8_t* before = clockScratch_.get();
-  int minX = stride * 8, minY = rows, maxX = -1, maxY = -1;
-  for (int row = 0; row < rows; ++row) {
-    const uint8_t* rb = before + static_cast<size_t>(row) * stride;
-    const uint8_t* ra = fb + static_cast<size_t>(row) * stride;
-    if (memcmp(rb, ra, stride) == 0) continue;
-    int first = -1, last = -1;
-    for (int i = 0; i < stride; ++i) {
-      if (rb[i] != ra[i]) {
-        if (first < 0) first = i;
-        last = i;
-      }
-    }
-    if (row < minY) minY = row;
-    if (row > maxY) maxY = row;
-    const int fx = first * 8, lx = last * 8 + 7;
-    if (fx < minX) minX = fx;
-    if (lx > maxX) maxX = lx;
-  }
-  if (maxX < 0) return;  // nothing actually changed
+  const auto region = readerutil::changedRegion(clockScratch_.get(), fb, renderer.getDisplayHeight(),
+                                                renderer.getDisplayWidthBytes());
+  if (!region.valid) return;  // nothing actually changed
 
-  renderer.displayWindow(minX, minY, maxX - minX + 1, maxY - minY + 1);
-  LOG_DBG("ERS", "Clock tick: minute=%lld window=%d,%d %dx%d", static_cast<long long>(minute), minX, minY,
-          maxX - minX + 1, maxY - minY + 1);
+  renderer.displayWindow(region.x, region.y, region.width, region.height);
+  LOG_DBG("ERS", "Clock tick: minute=%lld window=%d,%d %dx%d", static_cast<long long>(minute), region.x, region.y,
+          region.width, region.height);
 }
 #endif
 
