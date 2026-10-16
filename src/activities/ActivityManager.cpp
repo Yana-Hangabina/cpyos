@@ -507,9 +507,13 @@ void ActivityManager::goToMainTab(const MainTab tab) {
       return;
     case MainTab::Library:
       // The unified index shelf took this slot once it grew the main-tab
-      // chrome (band/bar/status + band-derived content margins, CPY only);
-      // the file browser stays reachable from the home dashboard.
-      goToLibrary();
+      // chrome (band/bar/status + band-derived content margins). That chrome
+      // is CPY's; INX keeps opening the file browser exactly as before.
+      if (UITheme::getInstance().usesCpyLayout()) {
+        goToLibrary();
+      } else {
+        goToFileBrowser();
+      }
       return;
     case MainTab::Settings:
       goToSettings();
