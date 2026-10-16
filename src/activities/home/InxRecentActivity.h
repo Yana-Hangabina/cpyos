@@ -74,6 +74,7 @@ class InxRecentActivity final : public Activity {
   // Six ring slots: 0 = the first card, 1 = the chart, 2..5 = the tiles.
   struct DashLayout {
     Rect firstCard;
+    Rect sectionHeader;  // bare "近7天阅读 / 累计" row above the chart card
     Rect statsCard;
     Rect tiles[4];
   };

@@ -556,11 +556,14 @@ InxRecentActivity::DashLayout InxRecentActivity::dashboardLayout(const Rect& con
   const int w = std::max(1, content.width - pad * 2);
   DashLayout out;
   out.firstCard = Rect{x, content.y + 8, w, 228};
-  out.statsCard = Rect{x, out.firstCard.y + out.firstCard.height + 20, w, 300};
+  // Frame 02: "近7天阅读 / 累计 X" is a bare section row above the card; the
+  // card itself carries "每天阅读时长 / 日均 Y" over the bars.
+  out.sectionHeader = Rect{x, out.firstCard.y + out.firstCard.height + 8, w, 52};
+  out.statsCard = Rect{x, out.sectionHeader.y + out.sectionHeader.height + 4, w, 262};
   constexpr int gap = 16;
   const int tw = std::max(1, (w - gap * 3) / 4);
   for (int i = 0; i < 4; ++i) {
-    out.tiles[i] = Rect{x + i * (tw + gap), out.statsCard.y + out.statsCard.height + 20, tw, 110};
+    out.tiles[i] = Rect{x + i * (tw + gap), out.statsCard.y + out.statsCard.height + 24, tw, 110};
   }
   return out;
 }
@@ -678,8 +681,7 @@ void InxRecentActivity::drawDashboard(const Rect& content) {
 
   // Slot 1: last-7-days chart.
   GUI.drawCardFrame(renderer, rects.statsCard, selected == 1);
-  auto days = ReadingStatsAnalytics::buildTimelineEntries(7);
-  std::sort(days.begin(), days.end(),
+  auto days = ReadingStatsAnalytics::buildTimelineEntries(7);  std::sort(days.begin(), days.end(),
             [](const ReadingStatsAnalytics::TimelineDayEntry& a, const ReadingStatsAnalytics::TimelineDayEntry& b) {
               return a.dayOrdinal < b.dayOrdinal;
             });
@@ -713,15 +715,29 @@ void InxRecentActivity::drawDashboard(const Rect& content) {
       maxMs = std::max(maxMs, day.totalReadingMs);
     }
   }
-  renderer.drawText(UI_10_FONT_ID, rects.statsCard.x + 24, rects.statsCard.y + 22, tr(STR_DASH_LAST7), true,
+  // Frame 02: the section row ("近7天阅读 / 累计 X") is bare, above the card.
+  {
+    const int lineH = renderer.getLineHeight(UI_10_FONT_ID);
+    const int rowX = rects.sectionHeader.x;
+    const int rowRight = rects.sectionHeader.x + rects.sectionHeader.width;
+    const int textY = rects.sectionHeader.y + (rects.sectionHeader.height - lineH) / 2;
+    renderer.drawText(UI_10_FONT_ID, rowX, textY, tr(STR_DASH_LAST7), true, EpdFontFamily::BOLD);
+    const std::string totalText =
+        std::string(tr(STR_DASH_TOTAL)) + " " + ReadingStatsAnalytics::formatDurationHm(totalMs);
+    const int totalW = renderer.getTextWidth(UI_10_FONT_ID, totalText.c_str());
+    renderer.drawText(UI_10_FONT_ID, rowRight - totalW, textY, totalText.c_str());
+  }
+  // Card header: "每天阅读时长 / 日均 Y" over the bars (frame 02).
+  const std::string avgValue = ReadingStatsAnalytics::formatDurationHm(totalMs / 7);
+  const std::string avgText = std::string(I18N.get(StrId::STR_DASH_AVG)) + " " + avgValue;
+  const int avgW = renderer.getTextWidth(UI_10_FONT_ID, avgText.c_str());
+  renderer.drawText(UI_10_FONT_ID, rects.statsCard.x + 24, rects.statsCard.y + 22, I18N.get(StrId::STR_DASH_DAILY), true,
                     EpdFontFamily::BOLD);
-  const std::string totalText = std::string(tr(STR_DASH_TOTAL)) + " " + ReadingStatsAnalytics::formatDurationHm(totalMs);
-  const int totalW = renderer.getTextWidth(UI_10_FONT_ID, totalText.c_str());
-  renderer.drawText(UI_10_FONT_ID, rects.statsCard.x + rects.statsCard.width - 24 - totalW, rects.statsCard.y + 22,
-                    totalText.c_str());
+  renderer.drawText(UI_10_FONT_ID, rects.statsCard.x + rects.statsCard.width - 24 - avgW, rects.statsCard.y + 22,
+                    avgText.c_str());
   const int barAreaX = rects.statsCard.x + 24;
   const int barAreaW = rects.statsCard.width - 48;
-  const int baseline = rects.statsCard.y + 250;
+  const int baseline = rects.statsCard.y + 208;
   constexpr int maxBarH = 130;
   if (columnCount > 0) {
     const int barW = std::max(8, (barAreaW - (columnCount - 1) * 12) / columnCount);
