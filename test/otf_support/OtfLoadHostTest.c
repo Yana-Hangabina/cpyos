@@ -8,6 +8,7 @@
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #include FT_MODULE_H
+#include FT_TRUETYPE_TABLES_H
 
 #include <stdio.h>
 #include <string.h>
@@ -48,6 +49,22 @@ int main(int argc, char** argv) {
     return 1;
   }
   printf("face: family=%s glyphs=%ld\n", face->family_name, face->num_glyphs);
+
+  // Same acceptance criteria SdCardFontRegistry applies when it lists a loose
+  // font (FtFont::supportedFace): scalable outlines + a Unicode cmap. Error,
+  // not just mark, if a CFF face ever fails these — the registry would drop it
+  // before the driver ever gets a chance to render.
+  if (!FT_IS_SCALABLE(face)) {
+    fprintf(stderr, "FAIL: face is not scalable (registry would reject it)\n");
+    return 1;
+  }
+  if (FT_Select_Charmap(face, FT_ENCODING_UNICODE) != 0) {
+    fprintf(stderr, "FAIL: no Unicode cmap (registry would reject it)\n");
+    return 1;
+  }
+  if (FT_Get_Sfnt_Table(face, FT_SFNT_OS2) == NULL) {
+    printf("note: OS/2 absent — registry weight refinement falls back to filename\n");
+  }
 
   if (FT_Set_Pixel_Sizes(face, 0, 32)) {
     fprintf(stderr, "FAIL: FT_Set_Pixel_Sizes\n");
