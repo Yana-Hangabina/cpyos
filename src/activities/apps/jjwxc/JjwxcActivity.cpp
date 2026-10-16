@@ -3472,14 +3472,20 @@ int JjwxcActivity::blockTop() const { return listTop() - (state_ == State::BookD
 int JjwxcActivity::rowTop() const { return blockTop() + infoBlockHeight(); }
 
 int JjwxcActivity::rowHeight() const {
-  // CPY's chapter list and account page are the design's one-line rows (frame
-  // 14's .lrow, frame 13's .row: both 96px). BookDetail's "rows" are frame 12's
-  // pill band, whose height comes from the pill layout itself. The smaller
-  // kMaxRows-era cap is unaffected -- this only changes how tall each of the
-  // same rows is drawn and hit.
-  if (UITheme::getInstance().usesCpyLayout() && (state_ == State::ChapterList || state_ == State::Account)) return 96;
-  if (UITheme::getInstance().usesCpyLayout() && state_ == State::BookDetail) {
-    return cpyDetailPillLayout(0, nullptr, 0);
+  // CPY's list pages are all the design's one-line rows (frame 14's .lrow,
+  // frame 13's .row: both 96px) -- every state that draws rows through
+  // renderCpyPlainRows()/renderCpyChapterRows() must report that height here,
+  // or the rows silently fall back to the old two-line rhythm. BookDetail's
+  // "rows" are frame 12's pill band, whose height comes from the pill layout
+  // itself. The smaller kMaxRows-era cap is unaffected -- this only changes
+  // how tall each of the same rows is drawn and hit.
+  if (UITheme::getInstance().usesCpyLayout()) {
+    if (state_ == State::BookDetail) return cpyDetailPillLayout(0, nullptr, 0);
+    if (state_ == State::ChapterList || state_ == State::Account || state_ == State::Menu ||
+        state_ == State::Shelf || state_ == State::Library || state_ == State::SearchResults ||
+        state_ == State::DownloadRange) {
+      return 96;
+    }
   }
   return renderer.getLineHeight(kListFont) + renderer.getLineHeight(kSmallFont) + 10;
 }
