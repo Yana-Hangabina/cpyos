@@ -500,10 +500,25 @@ void CrossPointWebServerActivity::render(RenderLock&&) {
       GUI.drawHeader(renderer, Rect{safeArea.x, safeArea.y + metrics.topPadding, safeArea.width, metrics.headerHeight},
                      headerTitle(), nullptr);
       const Rect content = SubpageLayout::contentRect(safeArea, metrics);
-      const Rect text = SubpageLayout::insetHorizontal(content, metrics.contentSidePadding);
-      const int height = renderer.getLineHeight(UI_12_FONT_ID);
-      UITheme::drawCenteredText(renderer, text, UI_12_FONT_ID, SubpageLayout::centeredTop(content, height),
-                                tr(STR_STARTING_HOTSPOT));
+      if (UITheme::getInstance().usesCpyLayout()) {
+        // Frame 20's loading column: wave bar with the duck at the mockup's
+        // 55% mark (starting a hotspot has no true progress), bold title.
+        constexpr int kBarHeight = 40;
+        const int titleLine = renderer.getLineHeight(UI_12_FONT_ID);
+        const int barWidth = std::min(content.width - 2 * metrics.contentSidePadding, 420);
+        const int blockHeight = kBarHeight + 20 + titleLine;
+        int y = content.y + (content.height - blockHeight) / 2;
+        GUI.drawProgressBar(renderer, Rect{content.x + (content.width - barWidth) / 2, y, barWidth, kBarHeight}, 55,
+                            100, false);
+        y += kBarHeight + 20;
+        UITheme::drawCenteredText(renderer, content, UI_12_FONT_ID, y, tr(STR_STARTING_HOTSPOT), true,
+                                  EpdFontFamily::BOLD);
+      } else {
+        const Rect text = SubpageLayout::insetHorizontal(content, metrics.contentSidePadding);
+        const int height = renderer.getLineHeight(UI_12_FONT_ID);
+        UITheme::drawCenteredText(renderer, text, UI_12_FONT_ID, SubpageLayout::centeredTop(content, height),
+                                  tr(STR_STARTING_HOTSPOT));
+      }
     }
     renderer.displayBuffer();
   }
