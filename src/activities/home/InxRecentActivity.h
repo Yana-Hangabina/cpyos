@@ -46,6 +46,8 @@ class InxRecentActivity final : public Activity {
   size_t cachedCoverBytes = 0;
 #endif
   int selected = 0;
+  // Continue-card carousel position (most recent three; swipe left/right).
+  int dashRecent_ = 0;
   int thumbnailHeight = 0;
 
   InxRecentLayout layout() const;
@@ -84,6 +86,8 @@ class InxRecentActivity final : public Activity {
   void loopDashboard();
   void dashboardActivate(int index);
   void drawDashboard(const Rect& content);
+  void cycleDashRecent(int delta);
+  int dashRecentMax() const;
 
  public:
   explicit InxRecentActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)

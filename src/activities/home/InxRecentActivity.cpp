@@ -563,7 +563,7 @@ InxRecentActivity::DashLayout InxRecentActivity::dashboardLayout(const Rect& con
   constexpr int gap = 16;
   const int tw = std::max(1, (w - gap * 3) / 4);
   for (int i = 0; i < 4; ++i) {
-    out.tiles[i] = Rect{x + i * (tw + gap), out.statsCard.y + out.statsCard.height + 24, tw, 132};
+    out.tiles[i] = Rect{x + i * (tw + gap), out.statsCard.y + out.statsCard.height + 24, tw, 146};
   }
   return out;
 }
@@ -605,6 +605,18 @@ void InxRecentActivity::loopDashboard() {
     return;
   }
   const auto swipe = mappedInput.wasSwipe();
+  // Left/right cycles the continue card's recent books (swipe affordance the
+  // user asked for); up/down keeps moving between dashboard slots.
+  if (swipe == MappedInputManager::SwipeDir::Left ||
+      mappedInput.wasReleased(MappedInputManager::Button::Right)) {
+    cycleDashRecent(1);
+    return;
+  }
+  if (swipe == MappedInputManager::SwipeDir::Right ||
+      mappedInput.wasReleased(MappedInputManager::Button::Left)) {
+    cycleDashRecent(-1);
+    return;
+  }
   if (mappedInput.wasReleased(MappedInputManager::Button::NavNext) || swipe == MappedInputManager::SwipeDir::Up) {
     selected = (selected + 1) % kDashSlots;
     requestUpdate();
@@ -616,6 +628,18 @@ void InxRecentActivity::loopDashboard() {
     requestUpdate();
     return;
   }
+}
+
+int InxRecentActivity::dashRecentMax() const {
+  if (!books || books->empty()) return 0;
+  return std::min<int>(3, static_cast<int>(books->size()));
+}
+
+void InxRecentActivity::cycleDashRecent(const int delta) {
+  const int count = dashRecentMax();
+  if (count <= 0) return;
+  dashRecent_ = ((dashRecent_ + delta) % count + count) % count;
+  requestUpdate();
 }
 
 void InxRecentActivity::dashboardActivate(const int index) {
@@ -653,19 +677,21 @@ void InxRecentActivity::drawDashboard(const Rect& content) {
                             rects.firstCard.height - 4},
                        tr(STR_NO_RECENT_BOOKS));
   } else {
+    const int recentCount = dashRecentMax();
+    if (dashRecent_ >= recentCount) dashRecent_ = 0;
     const Rect cover{rects.firstCard.x + 24, rects.firstCard.y + 24, 168, 224};
-    drawBookCover(0, cover);
+    drawBookCover(dashRecent_, cover);
     const int textX = cover.x + cover.width + 24;
     const int cardRight = rects.firstCard.x + rects.firstCard.width - 24;
     const int textW = std::max(1, cardRight - textX);
-    const RecentBook& book = (*books)[0];
+    const RecentBook& book = (*books)[dashRecent_];
     const std::string title = renderer.truncatedText(
         UI_12_FONT_ID, book.title.empty() ? book.path.c_str() : book.title.c_str(), textW, EpdFontFamily::BOLD);
     renderer.drawText(UI_12_FONT_ID, textX, rects.firstCard.y + 32, title.c_str(), true, EpdFontFamily::BOLD);
     const std::string author = renderer.truncatedText(UI_10_FONT_ID, book.author.c_str(), textW);
     renderer.drawText(UI_10_FONT_ID, textX, rects.firstCard.y + 84, author.c_str());
 
-    const ReadingBookStats* stats = statsAt(0);
+    const ReadingBookStats* stats = statsAt(dashRecent_);
     const int pct = stats != nullptr ? static_cast<int>(stats->lastProgressPercent) : 0;
     // One row: the "已读 N%" label, then the wave bar stretched across the
     // remaining width (user feedback, 2026-10-16 — the stacked layout left a
@@ -699,6 +725,23 @@ void InxRecentActivity::drawDashboard(const Rect& content) {
     renderer.drawText(UI_12_FONT_ID, textX + (pillW - resumeW) / 2,
                       pillY + (kPillH - renderer.getLineHeight(UI_12_FONT_ID)) / 2, resume.c_str(), false,
                       EpdFontFamily::BOLD);
+    // Carousel position dots (recent three): filled = shown book; swipe
+    // left/right on the card cycles (user request, 2026-10-16).
+    if (recentCount > 1) {
+      constexpr int kDot = 10;
+      constexpr int kDotGap = 12;
+      const int dotsW = recentCount * kDot + (recentCount - 1) * kDotGap;
+      int dotX = cardRight - dotsW;
+      const int dotY = pillY + (kPillH - kDot) / 2;
+      for (int i = 0; i < recentCount; ++i) {
+        if (i == dashRecent_) {
+          renderer.fillRoundedRect(dotX, dotY, kDot, kDot, kDot / 2, Color::Black);
+        } else {
+          renderer.drawRoundedRect(dotX, dotY, kDot, kDot, 2, kDot / 2, true);
+        }
+        dotX += kDot + kDotGap;
+      }
+    }
   }
 
   // Slot 1: last-7-days chart.
@@ -808,12 +851,13 @@ void InxRecentActivity::drawDashboard(const Rect& content) {
   for (int i = 0; i < 4; ++i) {
     const Rect& tile = rects.tiles[i];
     GUI.drawCardFrame(renderer, tile, selected == 2 + i);
-    InxAppIcons::draw(renderer, kTileIcons[i], tile.x + (tile.width - InxAppIcons::size) / 2, tile.y + 26, 1, false);
-    // Off the bottom edge: the old fixed +72 line left only a sliver under
-    // the glyphs inside the 110px tile (user feedback: the label hugged the
-    // frame's lower edge).
+    // 2x (64px): at the native 32px the glyphs read as specks and two of them
+    // (Wi-Fi, file) were close to invisible (device feedback, 2026-10-16).
+    constexpr int kIconScale = 2;
+    const int iconPx = InxAppIcons::size * kIconScale;
+    InxAppIcons::draw(renderer, kTileIcons[i], tile.x + (tile.width - iconPx) / 2, tile.y + 16, kIconScale, false);
     const int labelH = renderer.getLineHeight(UI_10_FONT_ID);
-    const int labelY = tile.y + tile.height - 24 - labelH;
+    const int labelY = tile.y + tile.height - 22 - labelH;
     UITheme::drawCenteredText(renderer, Rect{tile.x, labelY, tile.width, labelH}, UI_10_FONT_ID, labelY,
                               I18N.get(kTileLabels[i]));
   }

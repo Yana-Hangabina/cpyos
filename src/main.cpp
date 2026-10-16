@@ -139,9 +139,18 @@ static bool wakePowerReleasePending = false;
 #include <builtinFonts/notosans_12_regular.h>
 #include <builtinFonts/notosans_cjk_14.h>
 #include <builtinFonts/notosans_cjk_16.h>
+#include <builtinFonts/notoserif_title_23.h>
 #endif
 EpdFont offlineReaderFont(&notosans_cjk_12);
 EpdFontFamily offlineReaderFontFamily(&offlineReaderFont);
+
+#ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
+// Embedded Song serif for page titles (~48px em): Noto Serif SC (OFL) subset
+// over lib/EpdFont/scripts/cn_title_chars.txt, rebuilt by
+// build-title-serif-font.sh. ReadPico only — the size does not fit C3.
+EpdFont titleSerifFont(&notoserif_title);
+EpdFontFamily titleSerifFamily(&titleSerifFont);
+#endif
 
 // Large UI text keeps the upstream face; INX restores its historical fallback
 // through the theme reload hook; Ubuntu UI families are shared by all themes.
@@ -598,6 +607,11 @@ bool setupDisplayAndFonts(bool seamless = false, bool logSdFontLoadHeap = false)
   renderer.setFallbackFont(CJK_UI_14_FONT_ID, CJK_UI_12_FONT_ID);
   renderer.setFallbackFont(CJK_UI_16_FONT_ID, CJK_UI_12_FONT_ID);
   renderer.setFallbackFont(CJK_UI_12_FONT_ID, kRtlFontId);
+  // Title serif: registered here so the whole-run fallback resolves too — a
+  // title outside the subset's coverage (non-CJK scripts) renders in the
+  // standard UI title face rather than dropping glyphs.
+  renderer.insertFont(NOTOSERIF_TITLE_FONT_ID, titleSerifFamily);
+  renderer.setFallbackFont(NOTOSERIF_TITLE_FONT_ID, UI_12_FONT_ID);
 #endif
   renderer.insertFont(CHINESE_CHESS_FONT_ID, chineseChessPieceFontFamily);
 

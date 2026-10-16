@@ -325,11 +325,16 @@ struct UITheme {
  const Metrics& getMetrics(){return metrics;}
  bool hasMainTabs(){return @INX@;}
  bool usesClassicTabs(){return false;}
+ bool usesCpyLayout(){return !@INX@;}
 };
 struct UiTabListActivity {
  int selected=0, ring=0; int16_t tabPillMaxPad=0;
  static constexpr int ACTION_TAB=3, TOUCH_TAB_BAR_HEIGHT=60;
  struct {bool touch=false; bool hasTouch(){return touch;}} mappedInput;
+ // The capsule path stays off here (production gates it on the CPY theme and
+ // on subclasses opting in); the traces below pin the shared non-capsule tab
+ // geometry either way.
+ bool cpyCapsuleTabs() const { return false; }
  fui::TabIndicator tabIndicator(int){return fui::TabIndicator::None;}
  int tabCount(){return 4;} int activeTab(){return selected;} int ringPos(){return ring;}
  const char* tabLabel(int i){static const char* labels[]={"Display","Reader","Controls","System"};return labels[i];}

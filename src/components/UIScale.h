@@ -26,7 +26,11 @@ inline UIScaleSpec uiScaleSpec(bool upstreamStyle = false) {
   if (UiHighDpiProfile::enabled) {
     spec.smallFontId = SMALL_FONT_ID;
     spec.bodyFontId = UI_10_FONT_ID;
-    spec.titleFontId = UI_12_FONT_ID;
+    // CPY titles (fui subpage headers and list titles) ride the embedded Song
+    // serif; INX keeps the historical UI face. The serif falls back
+    // whole-run to UI_12 for scripts outside its subset (see main.cpp).
+    spec.titleFontId = SETTINGS.uiTheme == CrossPointSettings::UI_THEME::INX ? UI_12_FONT_ID
+                                                                             : NOTOSERIF_TITLE_FONT_ID;
   }
   return spec;
 }

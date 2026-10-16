@@ -204,6 +204,11 @@ struct SettingInfo {
 };
 
 class SettingsActivity final : public UiTabListActivity {
+ public:
+  // The settings tabs render as shelf-style capsules (design frame 06).
+  bool cpyCapsuleTabs() const override { return true; }
+
+ private:
   int selectedCategoryIndex = 0;  // Currently selected category
   int settingsCount = 0;
   uint8_t expandedCategories = 0;

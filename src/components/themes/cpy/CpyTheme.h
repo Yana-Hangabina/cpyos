@@ -56,9 +56,10 @@ constexpr ThemeMetrics makeValues() {
   metrics.menuRowHeight = UiHighDpiProfile::enabled ? 96 : 64;
   metrics.menuSpacing = 0;
 
-  // 112 (was 96): at 96 the 56px icons plus the label filled the bar exactly,
-  // leaving zero headroom under the top edge (device feedback, 2026-10-16).
-  metrics.tabBarHeight = UiHighDpiProfile::enabled ? 112 : 60;
+  // 118 (was 96): at 96 the 56px icons plus the label filled the bar exactly
+  // with zero headroom; at 112 the labels still ran into the bottom screen
+  // edge (device feedback, 2026-10-16). The icons keep their 56px bitmaps.
+  metrics.tabBarHeight = UiHighDpiProfile::enabled ? 118 : 60;
   metrics.tabSpacing = 8;
   metrics.mainTabTitleHeight = UiHighDpiProfile::enabled ? 88 : 64;
 

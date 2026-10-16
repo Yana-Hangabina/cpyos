@@ -75,6 +75,24 @@ std::string ensureThumbnail(const std::string& bookPath, const int height, bool*
   return "";
 }
 
+std::string cachedThumbnail(const std::string& bookPath, const int height) {
+  if (height <= 0 || !Storage.exists(bookPath.c_str())) return "";
+
+  if (FsHelpers::hasEpubExtension(bookPath)) {
+    Epub epub(bookPath, "/.crosspoint");
+    const std::string path = epub.getThumbBmpPath(height);
+    return inspectCachedCover(path, false) == CachedCoverState::Ready ? path : "";
+  }
+
+  if (FsHelpers::hasXtcExtension(bookPath)) {
+    Xtc xtc(bookPath, "/.crosspoint");
+    const std::string path = xtc.getThumbBmpPath(height);
+    return inspectCachedCover(path, false) == CachedCoverState::Ready ? path : "";
+  }
+
+  return "";
+}
+
 std::string ensureFullCover(const std::string& bookPath, std::string* title, std::string* author, bool* generated) {
   if (title) title->clear();
   if (author) author->clear();

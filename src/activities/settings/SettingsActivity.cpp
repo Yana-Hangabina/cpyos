@@ -1206,6 +1206,11 @@ void SettingsActivity::buildScreen(UiScreen& screen) {
   // common fits-on-one-line case takes the renderer's fast path anyway.
   props.labelText = screen.theme().smallText;
   props.labelText.maxLines = 2;
+  if (UITheme::getInstance().usesCpyLayout()) {
+    // Design frame 06: rows inside a group carry no dividers; the group card
+    // ring is drawn under them by drawChrome.
+    props.separator = fui::SeparatorStyle::None;
+  }
   syncTabListViewport(screen, props);
   screen.list(props);
 }
@@ -1220,6 +1225,27 @@ void SettingsActivity::drawChrome() {
   // conflicts with button hints on non-touch devices.
   drawPageHeader(Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, tr(STR_SETTINGS_TITLE),
                  CROSSPOINT_VERSION);
+
+  // CPY: the group card (design frame 06's .card) — a dithered-gray rounded
+  // ring under the rows. Drawn here (immediate pass, before the frame) so the
+  // rows' own white background stays on top; the tab band owns the strip
+  // between the ring and the band.
+  if (!usesAccordion() && UITheme::getInstance().usesCpyLayout()) {
+    const Rect content = pageContentRect();
+    // Mirrors buildTabBar's band: capsules need 66 on touch, else the theme's
+    // tab bar height.
+    const int tabBand =
+        mappedInput.hasTouch() ? 66 : static_cast<int>(UITheme::getInstance().getMetrics().tabBarHeight);
+    const int listTop = content.y + tabBand + metrics.verticalSpacing;
+    const int listBottom = content.y + content.height;
+    if (listBottom - listTop > 8) {
+      // 16px off each edge: the rows' own 32px text padding then reads as the
+      // card's inner air (the mockup's card margin + row padding pair).
+      constexpr int kRingInset = 16;
+      renderer.drawRoundedRect(content.x + kRingInset, listTop, content.width - kRingInset * 2, listBottom - listTop,
+                               2, 20, true);
+    }
+  }
 }
 
 void SettingsActivity::drawFooter() {

@@ -1166,7 +1166,9 @@ void LibraryListActivity::buildHeader(UiScreen& screen) {
     header.trailingStyles.normal.border = fui::Paint::solid(fui::Color::Black);
     header.trailingStyles.normal.borderWidth = 2;
     header.trailingStyles.normal.radius = 16;
-    header.actionOffsetY = static_cast<int16_t>((kCpyChipsRowHeight - 8 - header.trailingSize) / 2);
+    // The buttons ride in the title band next to 「书架」 (design frame 03),
+    // so they center on the 88px band, not the chip row.
+    header.actionOffsetY = static_cast<int16_t>((mainTabLayout().title.height - 8 - header.trailingSize) / 2);
   }
   if (mappedInput.hasTouch() && !cpyChrome) {
     header.leadingIcon = fui::bitmapFromIcon(icon_header_back_32);
@@ -1187,14 +1189,16 @@ void LibraryListActivity::buildHeader(UiScreen& screen) {
   const auto frameRect = screen.frame().screen();
   // Header and tabs share a screen-relative boundary, independent of bezel insets.
   if (cpyChrome) {
-    // The fui header shrinks to the right end of the chip row and carries only
-    // the search/refresh buttons; the chips fill the rest (design frame 03).
-    // 152 wide: two 64px buttons + the SDK's 4px gap + margins.
+    // The search/refresh buttons ride at the right end of the 「书架」 title
+    // band (design frame 03: the actions share the title row); the chips row
+    // below is chips only. 152 wide: two 64px buttons + the SDK's 4px gap +
+    // margins.
     constexpr int16_t kIconsBandWidth = 152;
-    const int16_t iconsBandX =
-        static_cast<int16_t>(frameRect.x + frameRect.width - 20 - kIconsBandWidth);
+    const Rect band = mainTabLayout().title;
+    const int16_t iconsBandX = static_cast<int16_t>(band.x + band.width - 20 - kIconsBandWidth);
     fui::header(screen.frame(),
-                fui::Rect{iconsBandX, headerTop, kIconsBandWidth, kCpyChipsRowHeight}, header);
+                fui::Rect{iconsBandX, static_cast<int16_t>(band.y), kIconsBandWidth,
+                          static_cast<int16_t>(band.height)}, header);
     drawSourceChips(screen, headerTop);
     return;
   }
@@ -1245,8 +1249,15 @@ void LibraryListActivity::drawChrome() {
   // pre-integration paths.
   if (!UITheme::getInstance().usesCpyLayout()) return;
   const auto& metrics = UITheme::getInstance().getMetrics();
-  const char* title = headerSearchTitle.empty() ? tr(STR_LIBRARY) : headerSearchTitle.c_str();
-  drawPageHeader(Rect{0, metrics.topPadding, renderer.getScreenWidth(), metrics.headerHeight}, title);
+  // A long search query must not run under the in-band action buttons: the
+  // title starts after duck+gap and the buttons own the right ~172px.
+  const std::string shownTitle =
+      headerSearchTitle.empty()
+          ? std::string(tr(STR_LIBRARY))
+          : renderer.truncatedText(NOTOSERIF_18_FONT_ID, headerSearchTitle.c_str(),
+                                   renderer.getScreenWidth() - 84 - 172 - 16);
+  drawPageHeader(Rect{0, metrics.topPadding, renderer.getScreenWidth(), metrics.headerHeight},
+                 shownTitle.c_str());
 }
 
 bool LibraryListActivity::usesCoverGrid() const {
@@ -1312,6 +1323,20 @@ void LibraryListActivity::buildCoverGrid(UiScreen& screen) {
         }
         gridSlotEntry[slot] = static_cast<int16_t>(entry);
         gridSlotEpoch[slot] = gridEpoch;
+        // Cached thumbnails resolve inline so a sort/filter switch redraws
+        // covers in the SAME frame when the cache already exists (device
+        // feedback: the switch looked delayed); generation stays with the
+        // per-frame prewarm below.
+        if (gridCovers[slot] == GridCover::Unchecked) {
+          std::string bookPath;
+          if (slotBookPath(entry, bookPath)) {
+            const std::string cached = BookCoverLoader::cachedThumbnail(bookPath, kGridCoverHeight);
+            if (!cached.empty()) {
+              gridCoverPaths[slot] = cached;
+              gridCovers[slot] = GridCover::Ready;
+            }
+          }
+        }
       }
 
       bool drewCover = false;
@@ -1384,6 +1409,19 @@ void LibraryListActivity::buildCoverGrid(UiScreen& screen) {
                         gridTopRow * kGridCols, visibleRows * kGridCols);
 }
 
+bool LibraryListActivity::slotBookPath(const int entry, std::string& path) {
+  if (entry < pinnedCount()) {
+    const auto& books = RECENT_BOOKS.getBooks();
+    if (entry < 0 || entry >= static_cast<int>(books.size())) return false;
+    path = books[static_cast<size_t>(entry)].path;
+    return true;
+  }
+  const uint16_t ordinal = index.ordinalForRow(sortOrder, static_cast<uint16_t>(rowFor(entry)));
+  library::ClixRecord record{};
+  if (ordinal == 0xFFFF || !index.readRecord(ordinal, record) || !index.readPath(record, path)) return false;
+  return true;
+}
+
 bool LibraryListActivity::prepareNextGridCover() {
   // Runs after the frame is on the panel: cache probes and coverless books
   // are cheap and all go in one sweep; a book that actually PARSES stops the
@@ -1393,20 +1431,9 @@ bool LibraryListActivity::prepareNextGridCover() {
     if (gridCovers[slot] != GridCover::Unchecked || gridSlotEntry[slot] < 0) continue;
     const int entry = gridSlotEntry[slot];
     std::string path;
-    if (entry < pinnedCount()) {
-      const auto& books = RECENT_BOOKS.getBooks();
-      if (entry < 0 || entry >= static_cast<int>(books.size())) {
-        gridCovers[slot] = GridCover::Unavailable;
-        continue;
-      }
-      path = books[static_cast<size_t>(entry)].path;
-    } else {
-      const uint16_t ordinal = index.ordinalForRow(sortOrder, static_cast<uint16_t>(rowFor(entry)));
-      library::ClixRecord record{};
-      if (ordinal == 0xFFFF || !index.readRecord(ordinal, record) || !index.readPath(record, path)) {
-        gridCovers[slot] = GridCover::Unavailable;
-        continue;
-      }
+    if (!slotBookPath(entry, path)) {
+      gridCovers[slot] = GridCover::Unavailable;
+      continue;
     }
     bool generated = false;
     std::string thumb;
@@ -1423,6 +1450,49 @@ bool LibraryListActivity::prepareNextGridCover() {
     anyReady = true;
     if (generated) break;
   }
+
+  // Phase 2, off-screen prefetch: keep walking the WHOLE index one cover per
+  // frame, so a later sort or scroll finds its thumbnails already cached
+  // (device feedback: switching sort re-generated covers with a visible
+  // delay). Probes of cached entries are header reads and walk in one pass;
+  // the first uncached book generates and stops the pass, and the frame pump
+  // (requestUpdate) drives the next one. Ends for the session once every
+  // entry has been seen; an index/filter change (epoch) restarts it.
+  if (gridPrefetchEpoch != gridEpoch) {
+    gridPrefetchEpoch = gridEpoch;
+    gridPrefetchCursor = 0;
+    gridPrefetchDone = false;
+  }
+  const int total = bookRowCount();
+  while (!gridPrefetchDone && gridPrefetchCursor < total) {
+    std::string path;
+    if (!slotBookPath(gridPrefetchCursor, path)) {
+      gridPrefetchCursor++;
+      continue;
+    }
+    const int entry = gridPrefetchCursor;
+    gridPrefetchCursor++;
+    bool visibleSlot = false;
+    for (int i = 0; i < kGridCoverSlots; i++) {
+      if (gridSlotEntry[i] == entry) {
+        visibleSlot = true;  // its own pass owns it
+        break;
+      }
+    }
+    if (visibleSlot) continue;
+    bool generated = false;
+    std::string thumb;
+    {
+      GfxRenderer::FrameBufferLoan loan(renderer);
+      thumb = BookCoverLoader::ensureThumbnail(path, kGridCoverHeight, &generated);
+    }
+    if (generated) {
+      anyReady = true;  // pump the next frame
+      break;
+    }
+  }
+  if (gridPrefetchCursor >= total) gridPrefetchDone = true;
+
   if (anyReady) requestUpdate();
   return true;
 }

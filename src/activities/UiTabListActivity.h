@@ -30,6 +30,10 @@ class UiTabListActivity : public UiListActivity {
   // backdrop) must reserve the exact same band.
   static constexpr int16_t TOUCH_TAB_BAR_HEIGHT = 50;
 
+  // CPY: render the tabs as side-padded capsules (the shelf chip language,
+  // design frame 06) instead of full-slot pills. Settings opts in.
+  virtual bool cpyCapsuleTabs() const { return false; }
+
   UiTabListActivity(const char* name, GfxRenderer& renderer, MappedInputManager& mappedInput,
                     bool wantsTouchLongPress = false);
 

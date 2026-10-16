@@ -136,6 +136,13 @@ class LibraryListActivity final : public UiTabListActivity {
   // rebuild). Row POSITIONS renumber across those, so a slot must not keep a
   // cover just because "position 1" still exists.
   uint16_t gridEpoch = 0;
+  // Off-screen cover prefetch cursor (one generation per frame, monotonic;
+  // reset by an epoch change) and its done flag.
+  int gridPrefetchCursor = 0;
+  bool gridPrefetchDone = false;
+  uint16_t gridPrefetchEpoch = 0xFFFF;
+  // Resolves an entry to its book path (pinned recents, else the index).
+  bool slotBookPath(int entry, std::string& path);
   uint16_t gridSlotEpoch[kGridCoverSlots] = {};
   int gridTopRow = 0;
   bool usesCoverGrid() const;

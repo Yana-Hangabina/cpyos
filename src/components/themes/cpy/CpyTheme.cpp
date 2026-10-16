@@ -31,8 +31,10 @@
 #include "util/TimeUtils.h"
 
 namespace {
+// The tab glyphs are 56x56 bitmaps (icon_tab_*_56) — the drawing stride must
+// match them exactly.
 constexpr int kIconSize = UiHighDpiProfile::enabled ? UiHighDpiProfile::navigationIconSize : 38;
-constexpr int kTabBarLabelGap = 4;
+constexpr int kTabBarLabelGap = 2;
 constexpr int kIndicatorWidth = 56;
 constexpr int kIndicatorHeight = 4;
 constexpr int kRowPadding = 32;
@@ -727,10 +729,16 @@ void CpyTheme::drawMainTabTitle(const GfxRenderer& renderer, const Rect rect, co
   }
 
   int textX = rect.x + kRowPadding;
-  // 页标题 = 宋体特黑 (design doc line 42): the serif face, like the sleep
-  // clock, not the UI sans the band shipped with. 18px: the 14px face read as
-  // a label rather than a page title on the device (user feedback, 2026-10-16).
+  // 页标题 = 宋体特黑 (design doc line 42). ReadPico embeds a real Song serif
+  // at the mockups' ~48px (Noto Serif SC subset, main.cpp registration);
+  // C3 keeps the legacy reader face because the subset does not fit its
+  // flash budget (user feedback: the 18px alias read as a label, and the
+  // built-in "serif" ids all resolve to one sans fallback).
+#if defined(CROSSMUX_UI_PROFILE_HIGH_DPI) && defined(BOARD_HAS_PSRAM)
+  constexpr int titleFont = NOTOSERIF_TITLE_FONT_ID;
+#else
   constexpr int titleFont = NOTOSERIF_18_FONT_ID;
+#endif
   const int titleHeight = renderer.getLineHeight(titleFont);
   const int rowHeight = rect.height - (titleTop - rect.y);
   const int centerY = titleTop + (rowHeight - 1) / 2;
