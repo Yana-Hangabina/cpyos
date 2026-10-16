@@ -2964,14 +2964,20 @@ std::string EpubReaderActivity::textRowValue(int row) const {
     case 0:
       if (SETTINGS.sdFontFamilyName[0] != '\0') return SETTINGS.sdFontFamilyName;
       return I18N.get(kFamily[SETTINGS.fontFamily % CrossPointSettings::FONT_FAMILY_COUNT]);
+    // Value rows carry the design's inline stepper affordance: the row-edge
+    // taps behind "−" and "＋" step it (see the Row event handling).
     case 1:
-      return std::to_string(SETTINGS.fontPointSize) + " pt";
+      return "- " + std::to_string(SETTINGS.fontPointSize) + " pt ＋";
     case 2:
-      return I18N.get(kSpacingIds[SETTINGS.lineSpacing % CrossPointSettings::LINE_COMPRESSION_COUNT]);
+      return std::string("- ") +
+             I18N.get(kSpacingIds[SETTINGS.lineSpacing % CrossPointSettings::LINE_COMPRESSION_COUNT]) + " +";
     case 3:
-      return I18N.get(kAlignIds[SETTINGS.paragraphAlignment % CrossPointSettings::PARAGRAPH_ALIGNMENT_COUNT]);
+      return std::string("- ") +
+             I18N.get(kAlignIds[SETTINGS.paragraphAlignment % CrossPointSettings::PARAGRAPH_ALIGNMENT_COUNT]) + " +";
     case 4:
-      return I18N.get(kIndentIds[SETTINGS.firstLineIndent < std::size(kIndentIds) ? SETTINGS.firstLineIndent : 0]);
+      return std::string("- ") +
+             I18N.get(kIndentIds[SETTINGS.firstLineIndent < std::size(kIndentIds) ? SETTINGS.firstLineIndent : 0]) +
+             " +";
     default:
       return "";
   }
@@ -2983,6 +2989,45 @@ void EpubReaderActivity::applyTextSettingLive() {
   applyReaderTextSettings();
   discardOverlayPage();  // the stored page is laid out with the old settings
   requestUpdate();
+}
+
+// D5: the panel's inline steppers. Font size walks the shipped sizes (the
+// same list the picker shows); the enum rows wrap through their cycles. Each
+// step applies live -- no dialog, the page behind the sheet is the preview.
+void EpubReaderActivity::stepTextRow(const int row, const int delta) {
+  if (delta == 0) return;
+  switch (row) {
+    case 1: {
+      const auto sizes = readerFontPointSizes(&sdFontSystem.registry(), SETTINGS.sdFontFamilyName);
+      if (sizes.size() < 2) return;
+      const uint8_t current = snapToNearestPointSize(sizes, SETTINGS.fontPointSize);
+      size_t index = 0;
+      while (index < sizes.size() && sizes[index] != current) ++index;
+      if (index >= sizes.size()) index = 0;
+      const int next = std::clamp(static_cast<int>(index) + delta, 0, static_cast<int>(sizes.size()) - 1);
+      if (sizes[static_cast<size_t>(next)] == SETTINGS.fontPointSize) return;
+      SETTINGS.fontPointSize = sizes[static_cast<size_t>(next)];
+      applyTextSettingLive();
+      return;
+    }
+    case 2:
+    case 3:
+    case 4: {
+      const int wrap = row == 2   ? CrossPointSettings::LINE_COMPRESSION_COUNT
+                       : row == 3 ? CrossPointSettings::PARAGRAPH_ALIGNMENT_COUNT
+                                  : static_cast<int>(std::size(kIndentIds));
+      uint8_t* value = row == 2   ? &SETTINGS.lineSpacing
+                       : row == 3 ? &SETTINGS.paragraphAlignment
+                                  : &SETTINGS.firstLineIndent;
+      const uint8_t next = static_cast<uint8_t>((static_cast<int>(*value) + delta % wrap + wrap) % wrap);
+      if (next == *value) return;
+      *value = next;
+      applyTextSettingLive();
+      return;
+    }
+    default:
+      return;
+  }
 }
 
 // Settings-style option pickers for the Text panel's enum rows. Every
@@ -3523,6 +3568,20 @@ void EpubReaderActivity::handleOverlayInput() {
       }
       panelIndex = routed.value;
       panelCursorShown = false;
+      // D5: on the Text panel's value rows the row-edge taps are the inline
+      // steppers (the "− value ＋" the row draws); the middle keeps the full
+      // picker, so nothing the old popup offered is lost.
+      if (overlay == Overlay::Text && panelIndex >= 1 && panelIndex < kTextRowCount) {
+        const int third = renderer.getScreenWidth() / 3;
+        if (routed.x < third) {
+          stepTextRow(panelIndex, -1);
+          return;
+        }
+        if (routed.x > renderer.getScreenWidth() - third) {
+          stepTextRow(panelIndex, 1);
+          return;
+        }
+      }
       activateRow();
       return;
     default:
@@ -3554,6 +3613,31 @@ void EpubReaderActivity::handleOverlayInput() {
   // is how you cross a hundreds-of-chapters contents list without a press per
   // row. The jump fires once on the hold and swallows the release that ends it,
   // so it never doubles up with the tap step.
+  // D5: in the Text panel, Left/Right are the value steppers (press fires,
+  // holding repeats); Up/Down still move the cursor. The releases are
+  // consumed here so the cursor block below never double-fires.
+  if (overlay == Overlay::Text && count > 0 && panelIndex >= 1 && panelIndex < kTextRowCount) {
+    const auto heldStep = [this](const MappedInputManager::Button button, const int direction) {
+      if (mappedInput.wasPressed(button)) {
+        lastTextStepMs = millis();
+        stepTextRow(panelIndex, direction);
+        return true;
+      }
+      if (mappedInput.isPressed(button) && millis() - lastTextStepMs >= kTextStepRepeatMs) {
+        lastTextStepMs = millis();
+        stepTextRow(panelIndex, direction);
+        return true;
+      }
+      return false;
+    };
+    if (heldStep(MappedInputManager::Button::Right, 1)) return;
+    if (heldStep(MappedInputManager::Button::Left, -1)) return;
+    if (mappedInput.wasReleased(MappedInputManager::Button::Left) ||
+        mappedInput.wasReleased(MappedInputManager::Button::Right)) {
+      return;
+    }
+  }
+
   if (count > 0) {
     const bool up = mappedInput.isPressed(MappedInputManager::Button::Up) ||
                     mappedInput.isPressed(MappedInputManager::Button::Left);

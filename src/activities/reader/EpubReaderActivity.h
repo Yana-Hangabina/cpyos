@@ -122,6 +122,10 @@ class EpubReaderActivity final : public ReaderActivity {
   static constexpr unsigned long PANEL_HOLD_MS = 1500;
   static constexpr int PANEL_HOLD_STEP = 10;
   bool panelHoldJumped = false;
+  // D5 steppers: the Text panel's Left/Right step the focused value while
+  // held (press fires immediately, then repeats at this cadence).
+  static constexpr uint32_t kTextStepRepeatMs = 160;
+  uint32_t lastTextStepMs = 0;
   // Whether the panel draws its cursor row. Button boards always do; touch
   // boards only once a button has moved it, so a tapped row is not left inverted.
   bool panelCursorShown = false;
@@ -233,6 +237,10 @@ class EpubReaderActivity final : public ReaderActivity {
   std::string textRowName(int row) const;
   std::string textRowValue(int row) const;
   void showTextRowPopup(int row);
+  // D5: step a Text-panel value in place (font sizes / line spacing /
+  // alignment / indent), applying live -- the book behind the sheet is the
+  // preview. Row 0 (font family) is a list, not a value, and no-ops here.
+  void stepTextRow(int row, int delta);
   // Persist + re-paginate + re-render under the open panel (live preview).
   void applyTextSettingLive();
   void paintOverlayPopup();
