@@ -2,11 +2,11 @@
 
 > ## ⚠ SUPERSEDED — do not use this approach. Kept for the analysis and the fragments.
 >
-> ★ **Also historical in its references:** everything below talks about
-> `[env:readpico_usbmsc]`. That env no longer exists — USB MSC was merged into the
-> shipping `[env:readpico]` via the `[readpico_usb_msc]` flag block in
-> `platformio.ini`, which is where the `-D` route described here now lives. Read the
-> env names below as "the readpico build".
+> ★ **Status of the env it describes:** `[env:readpico_usbmsc]` still exists, but as
+> an **opt-in** build. USB MSC is merged and off by default: the flags live in the
+> `[readpico_usb_msc]` block in `platformio.ini`, which only that env pulls in, so a
+> normal `pio run -e readpico` produces a lean image with no U-disk entry. What the
+> `-D` route below replaced is still true and still lives in that block's comments.
 >
 > Injecting into `framework-arduinoespressif32/Kconfig.projbuild` **cannot survive a build**.
 > Changing `custom_sdkconfig` makes pioarduino print `*** Reinstall Arduino framework ***`
