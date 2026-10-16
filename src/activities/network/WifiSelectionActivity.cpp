@@ -1246,6 +1246,50 @@ void WifiSelectionActivity::renderConnecting(const Rect* screen, const ThemeMetr
   const int statusWidth = screen->width - metrics->contentSidePadding * 2;
   if (statusWidth <= 0 || screen->height < height) return;
 
+  if (UITheme::getInstance().usesCpyLayout()) {
+    // Design frame 20: the wave bar with the duck, a bold title, and the
+    // detail line, as one centred column. The bar is decorative here (an
+    // unknown-duration wait has no true progress), so the duck parks at the
+    // mockup's own 55% mark and no percentage is printed.
+    const char* title = nullptr;
+    if (state == WifiSelectionState::SCANNING) {
+      title = autoConnecting ? tr(STR_FINDING_SAVED_WIFI) : tr(STR_SCANNING);
+    } else {
+      title = autoConnecting ? tr(STR_CONNECTING_SAVED_WIFI) : tr(STR_CONNECTING);
+    }
+    constexpr int kBarHeight = 40;
+    constexpr int kColumnMax = 420;
+    const int columnWidth = std::min(statusWidth, kColumnMax);
+    const int columnX = screen->x + (screen->width - columnWidth) / 2;
+    const int titleLine = renderer.getLineHeight(UI_12_FONT_ID);
+    const int titleLines = static_cast<int>(renderer.wrappedText(UI_12_FONT_ID, title, columnWidth, 2).size());
+    char ssidInfo[26] = {};
+    const bool showSsid = state != WifiSelectionState::SCANNING;
+    if (showSsid) {
+      if (snprintf(ssidInfo, sizeof(ssidInfo), "%s%s", tr(STR_TO_PREFIX), selectedSSID.c_str()) > 25) {
+        const int length = utf8SafeTruncateBuffer(ssidInfo, 22);
+        snprintf(ssidInfo + length, sizeof(ssidInfo) - length, "...");
+      }
+    }
+    const int detailLine = showSsid ? renderer.getLineHeight(UI_10_FONT_ID) : 0;
+    const int blockHeight = kBarHeight + 20 + titleLines * titleLine + (showSsid ? 10 + detailLine : 0);
+    int y = screen->y + (screen->height - blockHeight) / 2;
+    GUI.drawProgressBar(renderer, Rect{columnX, y, columnWidth, kBarHeight}, 55, 100, false);
+    y += kBarHeight + 20;
+    UITheme::drawCenteredText(renderer, Rect{screen->x, y, screen->width, titleLine}, UI_12_FONT_ID, y, title, true,
+                              EpdFontFamily::BOLD);
+    y += titleLines * titleLine;
+    if (showSsid) {
+      y += 10;
+      UITheme::drawCenteredText(renderer, Rect{screen->x, y, screen->width, detailLine}, UI_10_FONT_ID, y, ssidInfo);
+    }
+    if (autoConnecting && !mappedInput.hasTouch()) {
+      const auto labels = mappedInput.mapLabels(tr(STR_CANCEL), tr(STR_SHOW_NETWORKS), "", "");
+      GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+    }
+    return;
+  }
+
   if (state == WifiSelectionState::SCANNING) {
     const char* statusText = autoConnecting ? tr(STR_FINDING_SAVED_WIFI) : tr(STR_SCANNING);
     const Rect statusBounds{statusX, screen->y, statusWidth, screen->height};
