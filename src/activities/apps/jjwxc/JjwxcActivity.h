@@ -305,6 +305,12 @@ class JjwxcActivity final : public Activity {
   // drawing functions live off rowTop()/rowHeight().
   void renderCpyAccountHeader() const;
   void renderCpyAccountRows() const;
+  // CPY (frame 12) book detail: the action pills that replace the rows band, and
+  // (in renderBookDetail) the card framing the cover + facts. cpyDetailPillLayout
+  // is the one geometry source for the drawing, the tap test and rowHeight(),
+  // so the band they reserve and the band they hit cannot differ.
+  int cpyDetailPillLayout(int top, Rect* out, int maxOut) const;
+  void renderCpyDetailPills() const;
   void renderDisclaimer() const;
   void renderMessage() const;
   void renderProgress() const;

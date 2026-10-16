@@ -3463,10 +3463,14 @@ int JjwxcActivity::rowTop() const { return blockTop() + infoBlockHeight(); }
 
 int JjwxcActivity::rowHeight() const {
   // CPY's chapter list and account page are the design's one-line rows (frame
-  // 14's .lrow, frame 13's .row: both 96px). The smaller kMaxRows-era cap is
-  // unaffected -- this only changes how tall each of the same rows is drawn
-  // and hit.
+  // 14's .lrow, frame 13's .row: both 96px). BookDetail's "rows" are frame 12's
+  // pill band, whose height comes from the pill layout itself. The smaller
+  // kMaxRows-era cap is unaffected -- this only changes how tall each of the
+  // same rows is drawn and hit.
   if (UITheme::getInstance().usesCpyLayout() && (state_ == State::ChapterList || state_ == State::Account)) return 96;
+  if (UITheme::getInstance().usesCpyLayout() && state_ == State::BookDetail) {
+    return cpyDetailPillLayout(0, nullptr, 0);
+  }
   return renderer.getLineHeight(kListFont) + renderer.getLineHeight(kSmallFont) + 10;
 }
 
@@ -3583,6 +3587,10 @@ void JjwxcActivity::renderRows() const {
   }
   if (UITheme::getInstance().usesCpyLayout() && state_ == State::Account) {
     renderCpyAccountRows();
+    return;
+  }
+  if (UITheme::getInstance().usesCpyLayout() && state_ == State::BookDetail) {
+    renderCpyDetailPills();
     return;
   }
   const int vis = visibleRows();
@@ -3833,6 +3841,86 @@ void JjwxcActivity::renderCpyAccountRows() const {
   }
 }
 
+// Frame 12's action pills: the same rows_ actions, left to right at the design's
+// 64px pill height, wrapped onto another line when the page width runs out.
+// Returns the band height -- what rowHeight() reports, so the collapsed layout's
+// row reserve pays for the whole band -- and optionally fills the per-pill rects
+// the drawing and the tap test share.
+int JjwxcActivity::cpyDetailPillLayout(const int top, Rect* out, const int maxOut) const {
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, true);
+  constexpr int kSidePad = 32;  // the design's pill-row padding: 24px 32px
+  constexpr int kPadX = 30;     // .pill padding: 0 30px
+  constexpr int kGap = 14;      // .chips gap
+  constexpr int kPillH = 64;    // .pill height
+  constexpr int kBandPad = 8;
+  const int left = safe.x + kSidePad;
+  const int right = safe.x + safe.width - kSidePad;
+  const int n = static_cast<int>(rows_.size());
+  int x = left;
+  int y = top + kBandPad;
+  int lines = 1;
+  for (int i = 0; i < n; ++i) {
+    const int w = renderer.getTextWidth(UI_10_FONT_ID, rows_[i].title.c_str()) + kPadX * 2;
+    if (x > left && x + w > right) {
+      x = left;
+      y += kPillH + kGap;
+      ++lines;
+    }
+    if (out != nullptr && i < maxOut) out[i] = Rect{x, y, w, kPillH};
+    x += w + kGap;
+  }
+  return lines * kPillH + (lines - 1) * kGap + kBandPad * 2;
+}
+
+void JjwxcActivity::renderCpyDetailPills() const {
+  const int n = static_cast<int>(rows_.size());
+  if (n <= 0) return;
+  const int top = rowTop();
+  if (top >= detailViewportBottom()) return;
+  constexpr int kMaxPills = 8;
+  Rect rects[kMaxPills];
+  cpyDetailPillLayout(top, rects, kMaxPills);
+  const int count = std::min(n, kMaxPills);
+
+  // The design's primary pill is the read action. That is the 打开本地 row when
+  // the book has a readable artefact; otherwise the first action (缓存章节) is
+  // what gets the reader there, so it carries the emphasis instead.
+  int primary = 0;
+  for (int i = 0; i < count; ++i) {
+    if (rowIds_[i] == "open") {
+      primary = i;
+      break;
+    }
+  }
+
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, true);
+  const int textLine = renderer.getLineHeight(UI_10_FONT_ID);
+  constexpr int kRadius = 32;  // a 64px pill is a full capsule
+  // The band scrolls with the block, so its clip starts at whichever of the band
+  // and the content viewport is lower -- a scrolled-up pill must not paint over
+  // the header, the same rule the block's own clip follows.
+  const int clipTop = std::max(top, listTop());
+  const GfxRenderer::ClipScope clip(renderer, safe.x, clipTop, safe.width,
+                                    std::max(0, detailViewportBottom() - clipTop));
+  for (int i = 0; i < count; ++i) {
+    const Rect& r = rects[i];
+    const char* label = rows_[i].title.c_str();
+    const bool isPrimary = i == primary;
+    if (isPrimary) {
+      renderer.fillRoundedRect(r.x, r.y, r.width, r.height, kRadius, Color::Black);
+    } else {
+      renderer.drawRoundedRect(r.x, r.y, r.width, r.height, 1, kRadius, true);
+    }
+    // The cursor is a ring -- the same "selected" language as the cover grid --
+    // so it stays readable through both pill styles.
+    if (i == selected_) {
+      renderer.drawRoundedRect(r.x - 3, r.y - 3, r.width + 6, r.height + 6, 2, kRadius + 3, true);
+    }
+    const int textW = renderer.getTextWidth(UI_10_FONT_ID, label);
+    renderer.drawText(UI_10_FONT_ID, r.x + (r.width - textW) / 2, r.y + (r.height - textLine) / 2, label, !isPrimary);
+  }
+}
+
 void JjwxcActivity::renderDisclaimer() const {
   const auto& metrics = UITheme::getInstance().getMetrics();
   const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, true);
@@ -3911,6 +3999,28 @@ void JjwxcActivity::renderBookDetail() const {
   // would paint over the header. Same tool renderRows() uses for the same reason.
   const GfxRenderer::ClipScope clip(renderer, safe.x, listTop(), safe.width,
                                     std::max(0, viewportBottom - listTop()));
+
+  // CPY (frame 12): the card frames the cover + facts band. Its extents come
+  // from the cached layout -- the same numbers the drawing below uses -- so it
+  // can never frame the wrong box. The bottom edge stops short when the blurb
+  // follows, because kBlurbGap is smaller than the card's padding and the
+  // heading would otherwise print on the ring.
+  if (UITheme::getInstance().usesCpyLayout()) {
+    const int contentW = L.factX + L.factWidth;
+    const int contentH = std::max(L.coverH, L.factLines * renderer.getLineHeight(kSmallFont));
+    if (contentW > 0 && contentH > 0) {
+      constexpr int kPad = 24;  // .card>.in padding
+      constexpr int kRing = 2;
+      const int bottomPad = L.blurbLines > 0 ? std::max(4, kBlurbGap - kRing - 2) : kPad;
+      int cardL = x0 - kPad - kRing;
+      int cardR = x0 + contentW + kPad + kRing;
+      if (cardL < safe.x) cardL = safe.x;
+      if (cardR > safe.x + safe.width) cardR = safe.x + safe.width;
+      const int cardT = top - kPad - kRing;
+      const int cardB = top + contentH + bottomPad + kRing;
+      if (cardB > cardT) GUI.drawCardFrame(renderer, Rect{cardL, cardT, cardR - cardL, cardB - cardT}, false);
+    }
+  }
 
   // drawBitmap() scales a bitmap DOWN to fit the box and never up
   // (GfxRenderer.cpp:1887), which is why the thumbnail is generated at exactly the
@@ -4307,6 +4417,27 @@ void JjwxcActivity::loop() {
     return;
   }
 
+  // CPY: BookDetail's "rows" are frame 12's pills, so the band hit-test is
+  // per-pill rects (from the same layout the drawing uses), not the y-slot
+  // rowTouch computes. A tap between pills hits nothing -- there is no other
+  // touch target below the block on this page.
+  const bool cpyDetail = UITheme::getInstance().usesCpyLayout() && state_ == State::BookDetail;
+  if (cpyDetail) {
+    constexpr int kMaxPills = 8;
+    Rect rects[kMaxPills];
+    cpyDetailPillLayout(rowTop(), rects, kMaxPills);
+    const int count = std::min(static_cast<int>(rows_.size()), kMaxPills);
+    for (int i = 0; i < count; ++i) {
+      if (mappedInput.wasTapInRect(rects[i].x, rects[i].y, rects[i].width, rects[i].height)) {
+        RenderLock lock(*this);
+        selected_ = i;
+        lock.unlock();
+        onListConfirm();
+        return;
+      }
+    }
+  }
+
   int row = -1;
   // rowTouch() returns a SCREEN-RELATIVE slot -- it computes (y - top) / rowStep and
   // knows nothing about scrolling. renderRows() draws absolute row i at
@@ -4324,7 +4455,8 @@ void JjwxcActivity::loop() {
   // Sokoban (SokobanGameActivity.cpp:203, `selectedLevel = scrollOffset + touched`) and
   // WeRead both add their scroll offset here; this list was the one that did not.
   const int bound = std::min(visibleRows(), static_cast<int>(rows_.size()));
-  const auto touch = mappedInput.rowTouch(row, rowTop(), rowHeight(), bound);
+  const auto touch = cpyDetail ? MappedInputManager::RowTouch::None
+                               : mappedInput.rowTouch(row, rowTop(), rowHeight(), bound);
   if (touch != MappedInputManager::RowTouch::None && row >= 0) {
     row += scroll_;
     if (row >= static_cast<int>(rows_.size())) row = -1;
