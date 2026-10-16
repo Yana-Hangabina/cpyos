@@ -735,7 +735,10 @@ void CpyTheme::drawMainTabTitle(const GfxRenderer& renderer, const Rect rect, co
   }
 
   int textX = rect.x + kRowPadding;
-  const int titleHeight = renderer.getLineHeight(UI_12_FONT_ID);
+  // 页标题 = 宋体特黑 (design doc line 42): the serif face, like the sleep
+  // clock, not the UI sans the band shipped with.
+  constexpr int titleFont = NOTOSERIF_14_FONT_ID;
+  const int titleHeight = renderer.getLineHeight(titleFont);
   const int rowHeight = titleHeightTotal - (titleTop - rect.y);
   const int centerY = titleTop + (rowHeight - 1) / 2;
   if (title != nullptr) {
@@ -749,8 +752,8 @@ void CpyTheme::drawMainTabTitle(const GfxRenderer& renderer, const Rect rect, co
   if (title == nullptr || *title == '\0') return;
 
   const std::string shown =
-      renderer.truncatedText(UI_12_FONT_ID, title, std::max(1, titleRight - textX), EpdFontFamily::BOLD);
-  renderer.drawText(UI_12_FONT_ID, textX, centerY - titleHeight / 2, shown.c_str(), true, EpdFontFamily::BOLD);
+      renderer.truncatedText(titleFont, title, std::max(1, titleRight - textX), EpdFontFamily::BOLD);
+  renderer.drawText(titleFont, textX, centerY - titleHeight / 2, shown.c_str(), true, EpdFontFamily::BOLD);
 }
 
 void CpyTheme::drawMainTabStatusBar(const GfxRenderer& renderer, const Rect rect) const {
