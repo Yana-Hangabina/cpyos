@@ -35,6 +35,9 @@ class LibraryListActivity final : public UiTabListActivity {
 
   void onEnter() override;
   void onExit() override;
+  // The unified shelf is the Library tab's screen (it replaced FileBrowser in
+  // the tab role; the file browser stays reachable from the home dashboard).
+  MainTab mainTab() const override { return MainTab::Library; }
 
  protected:
   // --- UiListActivity / UiTabListActivity contract ---------------------------
