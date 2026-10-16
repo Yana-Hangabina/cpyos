@@ -35,6 +35,10 @@ constexpr fui::ActionId ACTION_TILE = 6;  // value = tile index
 constexpr int16_t kPanelSideMargin = 16;
 constexpr int16_t kGrabberHeight = 5;     // fui::SheetProps default, mirrored here
 constexpr int16_t kSliderRowHeight = 56;  // the pill itself (finger-sized)
+// Design frame 17's .crow: 24px label + 14px padding with a hairline under
+// each row (~60px); the sheet is deliberately more compact than the settings
+// list, so these rows do NOT follow the density token.
+constexpr int16_t kTileRowHeight = 60;
 // One percent per press, on the -/+ buttons and on the physical Left/Right keys
 // alike (both repeat while held), so a level can be set exactly.
 constexpr int BRIGHTNESS_STEP = 1;
@@ -298,8 +302,12 @@ int FrontlightPanelActivity::computePanelBottom() const {
   // The control-center rows render through the theme's list rhythm: the base
   // row height plus the touch row padding the list adds on top (the resolved
   // rows come out taller than the bare minimum, and an under-reserved sheet
-  // clipped the last row). The density setting flows through these tokens.
-  y += static_cast<int>(tileCount) * (tokens.listMinRowHeight + tokens.listTouchRowPaddingY + 1);
+  // clipped the last row). CPY draws the design's compact .crow rows instead
+  // (frame 17), which bypasses the density token the way the mockup does.
+  const int rowBand = UITheme::getInstance().usesCpyLayout()
+                          ? kTileRowHeight
+                          : static_cast<int>(tokens.listMinRowHeight + tokens.listTouchRowPaddingY + 1);
+  y += static_cast<int>(tileCount) * rowBand;
   // The sheet's grabber band: content margin + grabber + air to the edge.
   // buildPanelScreen() feeds the same theme spacings into SheetProps.
   y += tokens.spaceLg + kGrabberHeight + tokens.spaceLg + tokens.spaceMd;
@@ -413,10 +421,21 @@ void FrontlightPanelActivity::buildPanelScreen(UiScreen& screen) {
     listProps.items = listItems;
     listProps.count = static_cast<uint16_t>(kTileCount);
     listProps.action = ACTION_TILE;
-    // Pin the row height to the same token the sheet reservation uses
+    // Pin the row height to the same band the sheet reservation uses
     // (computePanelBottom); letting the list resolve it from content made
-    // rows taller than reserved and clipped the last one.
-    listProps.rowHeight = uiThemeTokens(uiTarget, true).listMinRowHeight;
+    // rows taller than reserved and clipped the last one. CPY pins the
+    // design's compact .crow height and gets the mockup's row hairlines;
+    // other themes keep the density token and their own separator style.
+    if (UITheme::getInstance().usesCpyLayout()) {
+      listProps.rowHeight = kTileRowHeight;
+      // The mockup's .crow rows stack edge to edge -- the hairline IS the
+      // separation, there is no gap band (and reserving one would clip the
+      // last row).
+      listProps.rowGap = 0;
+      listProps.separator = fui::SeparatorStyle::Solid;
+    } else {
+      listProps.rowHeight = uiThemeTokens(uiTarget, true).listMinRowHeight;
+    }
     screen.list(listProps);
   }
 }
