@@ -65,6 +65,12 @@ void EpubReaderChapterSelectionActivity::refreshTocWindow(const int start) {
   if (clamped == windowStart) return;
 
   windowCount = total - clamped < TOC_WINDOW ? total - clamped : TOC_WINDOW;
+  // CPY (frame 10): the chapter being read stays marked even when the cursor
+  // moves away -- the list's own inversion only tracks the cursor.
+  const int currentToc = currentTocIndex >= 0 && currentTocIndex < total
+                             ? currentTocIndex
+                             : epub->getTocIndexForSpineIndex(currentSpineIndex);
+  const bool cpy = UITheme::getInstance().usesCpyLayout();
   for (int i = 0; i < windowCount; i++) {
     const auto tocItem = epub->getTocItem(clamped + i);
     std::string indent(tocItem.level > 0 ? (tocItem.level - 1) * 2 : 0, ' ');
@@ -72,6 +78,7 @@ void EpubReaderChapterSelectionActivity::refreshTocWindow(const int start) {
     fui::ListItem item;
     item.label = windowLabels[i].c_str();
     item.actionValue = static_cast<int16_t>(clamped + i);
+    if (cpy && clamped + i == currentToc) item.value = tr(STR_CURRENT_CHAPTER);
     windowItems[i] = item;
   }
   windowStart = clamped;

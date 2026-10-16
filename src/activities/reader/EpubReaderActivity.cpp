@@ -3219,6 +3219,11 @@ void EpubReaderActivity::renderOverlay() {
       const int depth = item.level > 1 ? (item.level - 1) * 2 : 0;
       return std::string(depth, ' ') + item.title;
     };
+    // CPY (frame 10): the chapter being read stays marked even when the
+    // cursor moves away (the same tag the standalone lists carry).
+    model.rowValue = [this](int i) {
+      return i == currentTocIndex() ? std::string(tr(STR_CURRENT_CHAPTER)) : std::string();
+    };
   } else if (overlay == Overlay::Text) {
     model.panelTitle = tr(STR_TOOL_TEXT);
     model.itemCount = kTextRowCount;
