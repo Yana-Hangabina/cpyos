@@ -8,7 +8,7 @@ here=Path(__file__).resolve().parent
 text=(root/'src/components/UiSliderDialog.h').read_text()
 trace=(here/'InxStyleParity.cpp').read_text().split('#ifdef UPSTREAM_THEME_PARITY')[0]
 fields=sorted(set(re.findall(r'metrics\.(\w+)',text)))+['capsuleRadius']
-lyra=(root/'src/components/themes/lyra/LyraTheme.h').read_text()
+lyra=(root/'src/components/themes/upstream/UpstreamStyleTheme.h').read_text()
 metrics='struct Metrics {'+''.join('int '+k+'='+re.search(r'\.'+k+r'\s*=\s*([^,}]+)',lyra)[1]+';' for k in fields)+'};'
 spec=text[text.index('struct UiSliderDialogSpec'):text.index('inline void buildSliderDialogScreen')]
 body=method(text,'buildSliderDialogScreen')
@@ -32,8 +32,8 @@ const fui::ThemeTokens& refreshSharedUiThemeTokens(const fui::GfxRendererTarget&
  static fui::ThemeTokens tokens;tokens=fui::themeTokensForLineHeight(target.lineHeight(1));return tokens;
 }
 @METRICS@
-namespace LyraMetrics {const Metrics values;}
-struct UITheme {static UITheme&getInstance(){static UITheme t;return t;}const Metrics&getMetrics(){return LyraMetrics::values;}};
+namespace UpstreamStyleMetrics {const Metrics values;}
+struct UITheme {static UITheme&getInstance(){static UITheme t;return t;}const Metrics&getMetrics(){return UpstreamStyleMetrics::values;}};
 const Metrics& uiThemeMetrics(bool=false){return UITheme::getInstance().getMetrics();}
 struct UiAppHost {using UiScreen=fui::Screen<24>;};
 struct MappedInputManager {bool touch=true;bool hasTouch()const{return touch;}};

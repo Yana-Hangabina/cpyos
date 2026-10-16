@@ -13,7 +13,7 @@
 #include "components/icons/inx_apps.h"
 #include "components/themes/BaseTheme.h"
 #include "components/themes/cpy/CpyTheme.h"
-#include "components/themes/inx/InxTheme.h"
+#include "components/themes/upstream/UpstreamStyleTheme.h"
 
 namespace {
 using DrawListMethod = void (BaseTheme::*)(const GfxRenderer&, Rect, int, int, const std::function<std::string(int)>&,

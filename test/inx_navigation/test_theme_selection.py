@@ -24,9 +24,7 @@ ui = (ROOT / 'src/components/UITheme.cpp').read_text()
 ui_header = (ROOT / 'src/components/UITheme.h').read_text()
 labels = (ROOT / 'src/SettingsList.h').read_text()
 enum = re.search(r'enum UI_THEME \{.*?\};', settings, re.S).group()
-label_method = method(labels, 'inline std::vector<StrId> homeThemeValues(')
-uses_modern = re.search(r'bool usesModernLayout\(\) const \{.*?\n  \}', ui_header, re.S).group()
-ids = sorted(set(re.findall(r'StrId::(\w+)', label_method)))
+uses_modern = re.search(r'bool usesModernLayout\(\) const \{[^}]*\}', ui_header, re.S).group()
 program = r'''
 #include <cassert>
 #include <memory>
@@ -36,14 +34,12 @@ program = r'''
 #define LOG_ERR(...) ((void)0)
 bool oom = false;
 struct CrossPointSettings { @ENUM@ uint8_t uiTheme=CPY; } SETTINGS;
-enum class StrId { @IDS@ };
 struct HalMemory { struct Heap {size_t totalBytes;}; static Heap getPsramHeap(){return {0u};} };
 struct ThemeMetrics {};
 struct BaseTheme {virtual ~BaseTheme()=default;};
-struct LyraTheme:BaseTheme{}; struct InxTheme:BaseTheme{}; struct CpyTheme:BaseTheme{};
+struct UpstreamStyleTheme:BaseTheme{}; struct CpyTheme:BaseTheme{};
 namespace BaseMetrics {const ThemeMetrics values{};}
-namespace LyraMetrics {const ThemeMetrics values{};}
-namespace InxMetrics {const ThemeMetrics values{};}
+namespace UpstreamStyleMetrics {const ThemeMetrics values{};}
 namespace CpyMetrics {const ThemeMetrics values{};}
 template<class T> std::unique_ptr<T> makeUniqueNoThrow(){return oom?nullptr:std::make_unique<T>();}
 struct Font {const int* data; Font(const int* p=nullptr):data(p){} }; using EpdFont=Font;
@@ -60,15 +56,11 @@ struct UITheme {
  void setTheme(CrossPointSettings::UI_THEME); void reload();
 };
 @METHODS@
-@LABELS@
 int main(){
- static_assert(CrossPointSettings::INX==0 && CrossPointSettings::CPY==1 && CrossPointSettings::UI_THEME_COUNT==2);
- const auto values=homeThemeValues();
- assert(values.size()==2 && values[0]==StrId::STR_THEME_INX && values[1]==StrId::STR_THEME_CPY);
- { SETTINGS.uiTheme=CrossPointSettings::INX; UITheme theme; theme.reload();
-   assert(theme.currentType==CrossPointSettings::INX);
-   assert(theme.currentMetrics==&InxMetrics::values);
-   assert(ui18RegularFont.data==&fallback && ui18BoldFont.data==&fallback); }
+ // CPY is the only theme and takes slot 0, so every stored legacy id (old
+ // INX=0 included) migrates for free; the loader clamp and setTheme both
+ // funnel unknown ids to CPY.
+ static_assert(CrossPointSettings::CPY==0 && CrossPointSettings::UI_THEME_COUNT==1);
  { SETTINGS.uiTheme=CrossPointSettings::CPY; UITheme theme; theme.reload();
    assert(theme.currentType==CrossPointSettings::CPY);
    assert(theme.currentMetrics==&CpyMetrics::values);
@@ -89,7 +81,7 @@ int main(){
    assert(theme.currentMetrics==&BaseMetrics::values); oom=false; }
 }
 '''
-for key, value in {'ENUM':enum,'IDS':','.join(ids),'LABELS':label_method,
+for key, value in {'ENUM':enum,
  'FONT_BINDINGS':'\n'.join(re.findall(r'^EpdFont ui(?:10|12)(?:Regular|Bold)Font\(&ubuntu_[^\n]+', ui, re.M)),
  'USESMODERN':uses_modern,
  'METHODS':'\n'.join(method(ui, name) for name in ['void UITheme::setTheme(', 'void UITheme::reload('])}.items():
@@ -98,4 +90,4 @@ with tempfile.TemporaryDirectory(prefix='theme-selection-') as tmp:
     source=Path(tmp)/'check.cpp'; binary=Path(tmp)/'check';source.write_text(program)
     subprocess.run(['c++','-std=c++20',str(source),'-o',str(binary)],check=True)
     subprocess.run([str(binary)],check=True)
-print('Theme registry: INX/CPY enum, picker labels, legacy-id migration, font binding and OOM fallback passed')
+print('Theme registry: CPY-only enum, legacy-id migration to CPY, font binding and OOM fallback passed')

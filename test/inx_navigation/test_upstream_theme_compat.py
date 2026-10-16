@@ -38,7 +38,7 @@ def trace(sdk, reader_ref, metrics_ref, directory, inx=False):
         (directory / name).write_text(text)
     (directory / 'fontIds.h').write_text(source(metrics_ref, 'src/fontIds.h'))
     (directory / "themes/lyra").mkdir(parents=True)
-    (directory / "themes/lyra/LyraTheme.h").write_text("#pragma once\n")
+    (directory / "themes/upstream/UpstreamStyleTheme.h").write_text("#pragma once\n")
     (directory / "UiHighDpiProfile.h").write_text((ROOT / "src/components/UiHighDpiProfile.h").read_text())
     settings = '''#pragma once
 struct CrossPointSettings {
@@ -74,8 +74,8 @@ inline void hideFreeInkListFocus(freeink::ui::ThemeTokens&) {}
     profile = '#include "UiHighDpiProfile.h"\n'
     profile += re.search(r'namespace UiHighDpiProfile \{.*?namespace UiHighDpiProfile', (ROOT/'src/components/themes/BaseTheme.h').read_text(), re.S).group() + '\n'
     assert inx, 'only the INX parity arm remains after the Lyra-family retirement'
-    metrics = [metric_namespace(metrics_ref, 'src/components/themes/lyra/LyraTheme.h', 'LyraMetrics'),
-               metric_namespace(metrics_ref, 'src/components/themes/inx/InxTheme.h', 'InxMetrics')]
+    metrics = [metric_namespace(metrics_ref, 'src/components/themes/upstream/UpstreamStyleTheme.h', 'UpstreamStyleMetrics'),
+               metric_namespace(metrics_ref, 'src/components/themes/upstream/UpstreamStyleTheme.h', 'InxMetrics')]
     names = ['InxMetrics']
     (directory / 'UITheme.h').write_text('#pragma once\n#include "CrossPointSettings.h"\n' + metrics_type + '\n' + profile +
         '\n'.join(metrics) + '\ninline constexpr ThemeMetrics parityMetrics[] = {' +
