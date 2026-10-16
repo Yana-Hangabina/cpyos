@@ -16,7 +16,7 @@ program = r'''
 #include "InxRecentLayout.h"
 #include "components/themes/BaseTheme.h"
 #include "components/themes/cpy/CpyTheme.h"
-#include "components/themes/inx/InxTheme.h"
+#include "components/themes/upstream/UpstreamStyleTheme.h"
 
 int main() {
   // The dashboard slot sits between Cover and Count; the picker arrays in
@@ -25,9 +25,8 @@ int main() {
   static_assert(static_cast<uint8_t>(InxRecentLayout::Count) == 6);
   static_assert(static_cast<uint8_t>(InxRecentLayout::Flow) == 0);
 
-  // INX/BASE must stay unbanded: only CPY reserves a main-tab title band.
+  // BASE must stay unbanded: only CPY reserves a main-tab title band.
   static_assert(BaseMetrics::values.mainTabTitleHeight == 0);
-  static_assert(InxMetrics::values.mainTabTitleHeight == 0);
 
   // CPY signature values the frozen design depends on.
   static_assert(CpyMetrics::values.mainTabTitleHeight == (UiHighDpiProfile::enabled ? 88 : 64));

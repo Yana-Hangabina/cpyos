@@ -10,7 +10,6 @@
 #include "AppVisibility.h"
 #include "BleKeyMapping.h"
 #include "InxItemLayout.h"
-#include "InxRecentLayout.h"
 #include "components/UiHighDpiProfile.h"
 #include "util/ReadingGuideLine.h"
 
@@ -252,7 +251,7 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // Lyra Carousel / Cover Grid were removed. Legacy stored values >= COUNT
   // (including the old INX=5) clamp to CPY on load, so every device lands on
   // the new default theme; INX stays selectable until it is retired.
-  enum UI_THEME { INX = 0, CPY = 1, UI_THEME_COUNT };
+  enum UI_THEME { CPY = 0, UI_THEME_COUNT };
   enum INX_TAB_POSITION { INX_TAB_TOP = 0, INX_TAB_BOTTOM = 1, INX_TAB_POSITION_COUNT };
 
   // Image rendering in EPUB reader
@@ -436,7 +435,9 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t uiDensity = 0;
   // Show front-button hints along the bottom edge on non-touch devices.
   uint8_t showButtonHints = 1;
-  uint8_t inxRecentLayout = static_cast<uint8_t>(InxRecentLayout::Flow);
+  // Dead storage: the INX layout variants are retired, but the field stays
+  // at its index so every later stored setting keeps its position.
+  uint8_t inxRecentLayout = 0;
   uint8_t inxLibraryLayout = static_cast<uint8_t>(InxItemLayout::Icons);
   uint8_t inxAppsLayout = static_cast<uint8_t>(InxItemLayout::Icons);
   uint8_t inxTabPosition = BoardConfig::hasTouch() ? INX_TAB_BOTTOM : INX_TAB_TOP;

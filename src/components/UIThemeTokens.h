@@ -4,17 +4,12 @@
 
 #include "SelectionCursorPolicy.h"
 #include "UITheme.h"
-#include "themes/lyra/LyraTheme.h"
+#include "themes/upstream/UpstreamStyleTheme.h"
 
 inline const ThemeMetrics& uiThemeMetrics(bool upstreamStyle = false) {
-  if (upstreamStyle && SETTINGS.uiTheme == CrossPointSettings::UI_THEME::INX) {
-    static constexpr ThemeMetrics lyra = [] {
-      auto metrics = LyraMetrics::values;
-      UiHighDpiProfile::apply(metrics);
-      return metrics;
-    }();
-    return lyra;
-  }
+  // The upstream-style metrics table only ever served the INX theme; with it
+  // retired the live theme's metrics are the one answer.
+  (void)upstreamStyle;
   return UITheme::getInstance().getMetrics();
 }
 
@@ -31,9 +26,8 @@ int16_t scrollInset(const Profile& profile, const uint8_t side) {
 // Keep INX's original advance-based alignment, including one-digit controls.
 inline void applyUiTextAlignment(freeink::ui::GfxRendererTarget& target, bool upstreamStyle = false) {
 #ifdef FREEINK_UI_THEME_LAYOUT_POLICY
-  target.setTextCentering(!upstreamStyle && SETTINGS.uiTheme == CrossPointSettings::UI_THEME::INX
-                              ? freeink::ui::TextCentering::Advance
-                              : freeink::ui::TextCentering::InkBounds);
+  (void)upstreamStyle;
+  target.setTextCentering(freeink::ui::TextCentering::InkBounds);
 #else
   (void)target;
 #endif

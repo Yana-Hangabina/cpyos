@@ -1,6 +1,6 @@
 #pragma once
 
-#include "components/themes/lyra/LyraTheme.h"
+#include "components/themes/upstream/UpstreamStyleTheme.h"
 
 // CPY ("脆皮鸭") theme: the Crispy Duck look frozen in
 // docs/plans/2026-10-15-cpyos-ui-theme-design.md and
@@ -128,7 +128,7 @@ constexpr ThemeMetrics makeValues() {
 inline constexpr ThemeMetrics values = makeValues();
 }  // namespace CpyMetrics
 
-class CpyTheme final : public LyraTheme {
+class CpyTheme final : public UpstreamStyleTheme {
  public:
   void fillBatteryIcon(const GfxRenderer& renderer, Rect rect, uint16_t percentage) const override;
   void drawHeader(const GfxRenderer& renderer, Rect rect, const char* title, const char* subtitle = nullptr,

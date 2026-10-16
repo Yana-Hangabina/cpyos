@@ -10,7 +10,7 @@
 #include "MappedInputManager.h"
 #include "ReaderUtils.h"
 #include "components/UITheme.h"
-#include "components/themes/lyra/LyraTheme.h"
+#include "components/themes/upstream/UpstreamStyleTheme.h"
 
 namespace fui = freeink::ui;
 

@@ -344,11 +344,8 @@ void BaseTheme::drawHintLabel(const GfxRenderer& renderer, const int fontId, con
 
 void BaseTheme::drawButtonHintsWithStyle(GfxRenderer& renderer, const char* btn1, const char* btn2, const char* btn3,
                                          const char* btn4, const bool upstreamStyle) const {
-  if (upstreamStyle && SETTINGS.uiTheme == CrossPointSettings::INX) {
-    static const LyraTheme theme;
-    theme.drawButtonHints(renderer, btn1, btn2, btn3, btn4);
-    return;
-  }
+  // The upstream-style hint row only ever drew for the retired INX theme.
+  (void)upstreamStyle;
   drawButtonHints(renderer, btn1, btn2, btn3, btn4);
 }
 

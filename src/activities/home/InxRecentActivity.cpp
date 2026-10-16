@@ -17,7 +17,6 @@
 #include "components/UITheme.h"
 #include "components/icons/cover.h"
 #include "components/icons/inx_apps.h"
-#include "components/themes/inx/InxTheme.h"
 #include "fontIds.h"
 #include "util/BookCoverLoader.h"
 #include "util/ReadingStatsAnalytics.h"
@@ -96,21 +95,9 @@ void drawBookText(const GfxRenderer& renderer, const RecentBook& book, const int
 }  // namespace
 
 void InxRecentActivity::selectMainTabContentEdge(const MainTabContentEdge edge) {
-  if (layout() == InxRecentLayout::Dashboard) {
-    // Key navigation from the tab strip lands on the first/last dashboard
-    // slot, not on a book index the dashboard does not use.
-    selected = MainTabs::contentEdgeIndex(edge, kDashSlots);
-    return;
-  }
-  selected = MainTabs::contentEdgeIndex(edge, books ? static_cast<int>(books->size()) : 0);
-}
-
-InxRecentLayout InxRecentActivity::layout() const {
-  // The CPY home is a fixed dashboard; the InxRecentLayout setting only drives
-  // the INX theme's five pickable variants.
-  if (UITheme::getInstance().usesCpyLayout()) return InxRecentLayout::Dashboard;
-  const auto value = static_cast<InxRecentLayout>(SETTINGS.inxRecentLayout);
-  return value < InxRecentLayout::Count && value != InxRecentLayout::Dashboard ? value : InxRecentLayout::Flow;
+  // Key navigation from the tab strip lands on the first/last dashboard slot,
+  // not on a book index the dashboard does not use.
+  selected = MainTabs::contentEdgeIndex(edge, kDashSlots);
 }
 
 Rect InxRecentActivity::contentRect() const {
@@ -296,9 +283,12 @@ bool InxRecentActivity::drawBookCover(const int bookIndex, const Rect& bounds) {
 #else
       if (tryDrawBookCover(path, bounds, targetCoverStates[bookIndex])) return true;
 #endif
-      if (book.coverBmpPath.find("[HEIGHT]") != std::string::npos &&
-          thumbnailHeight != InxMetrics::values.homeCoverHeight) {
-        path = UITheme::getCoverThumbPath(book.coverBmpPath, InxMetrics::values.homeCoverHeight);
+      // Frozen value: the INX layout's cover thumbnail height (InxMetrics used
+      // to provide it; the INX layouts are retired and this constant keeps the
+      // remaining fallback path behaving identically until they are cut too).
+      constexpr int kInxHomeCoverHeight = 226;
+      if (book.coverBmpPath.find("[HEIGHT]") != std::string::npos && thumbnailHeight != kInxHomeCoverHeight) {
+        path = UITheme::getCoverThumbPath(book.coverBmpPath, kInxHomeCoverHeight);
 #if defined(BOARD_HAS_PSRAM) && !defined(SIMULATOR) && !defined(CROSSPOINT_EMULATED)
         if (tryDrawBookCover(path, bounds, fallbackCoverStates[bookIndex], fallbackCoverCaches[bookIndex])) return true;
 #else
@@ -356,199 +346,8 @@ bool InxRecentActivity::prepareNextMissingCover() {
   return false;
 }
 
-int InxRecentActivity::indexFromPoint(const int x, const int y) const {
-  return InxRecentGeometry::indexFromPoint(contentRect(), x, y, selected, books ? static_cast<int>(books->size()) : 0,
-                                           layout());
-}
 
-void InxRecentActivity::loop() {
-  if (layout() == InxRecentLayout::Dashboard) {
-    loopDashboard();
-    return;
-  }
-  if (!books || books->empty()) return;
-
-  if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-    openSelected();
-    return;
-  }
-
-  int x = 0;
-  int y = 0;
-  if (mappedInput.wasScreenTouchDown(x, y)) {
-    const int touched = indexFromPoint(x, y);
-    if (touched >= 0 && touched != selected) {
-      selected = touched;
-      requestUpdate();
-    }
-    return;
-  }
-  if (mappedInput.wasScreenTapped(x, y)) {
-    const int touched = indexFromPoint(x, y);
-    if (touched >= 0) {
-      selected = touched;
-      openSelected();
-    }
-    return;
-  }
-
-  const int count = static_cast<int>(books->size());
-  const auto swipe = mappedInput.wasSwipe();
-  if (mappedInput.wasReleased(MappedInputManager::Button::NavNext) || swipe == MappedInputManager::SwipeDir::Up ||
-      swipe == MappedInputManager::SwipeDir::Left) {
-    selected = (selected + 1) % count;
-    requestUpdate();
-    return;
-  }
-  if (mappedInput.wasReleased(MappedInputManager::Button::NavPrevious) || swipe == MappedInputManager::SwipeDir::Down ||
-      swipe == MappedInputManager::SwipeDir::Right) {
-    selected = (selected + count - 1) % count;
-    requestUpdate();
-    return;
-  }
-}
-
-void InxRecentActivity::drawFlow(const Rect& content) {
-  const bool showSelection = showMainTabContentSelection();
-  const int count = static_cast<int>(books->size());
-  const RecentBook& book = (*books)[selected];
-  const int carouselHeight = std::max(1, content.height * 50 / 100);
-  const Rect carousel{content.x, content.y + 5, content.width, carouselHeight};
-  drawSparseInk(renderer, carousel);
-
-  const auto centerSize = InxCoverGeometry::fit(carousel.width, std::max(1, carousel.height * 94 / 100));
-  const Rect center{carousel.x + (carousel.width - centerSize.width) / 2,
-                    carousel.y + (carousel.height - centerSize.height) / 2, centerSize.width, centerSize.height};
-  setThumbnailHeight(center.height);
-  const auto sideSize = InxCoverGeometry::fit(carousel.width, std::max(1, center.height * 90 / 100));
-  const int sideTop = center.y + (center.height - sideSize.height) / 2;
-  const int sideGap = std::max(kGap, content.width * 4 / 100);
-  // The render scope clips side covers and all following text to the content area.
-  if (selected > 0) {
-    drawBookCover(selected - 1, Rect{center.x - sideSize.width - sideGap, sideTop, sideSize.width, sideSize.height});
-  }
-  if (selected + 1 < count) {
-    drawBookCover(selected + 1, Rect{center.x + center.width + sideGap, sideTop, sideSize.width, sideSize.height});
-  }
-  drawBookCover(selected, center);
-  if (showSelection) drawThickFrame(renderer, center);
-
-  const int dividerY = carousel.y + carousel.height + 10;
-  renderer.drawLine(content.x, dividerY, content.x + content.width - 1, dividerY, true);
-  const int textY = dividerY + 15;
-  const int textX = content.x + kPagePadding;
-  drawBookText(renderer, book, textX, textY, content.width - kPagePadding * 2, true);
-
-  const ReadingBookStats* stats = statsAt(selected);
-  const uint8_t progress = progressOf(stats);
-  const int progressY = textY + (UiHighDpiProfile::enabled ? renderer.getLineHeight(UI_10_FONT_ID) +
-                                                                 renderer.getLineHeight(SMALL_FONT_ID) + 24
-                                                           : 58);
-  const int progressWidth = std::max(24, (content.width - kPagePadding * 2) / 2);
-  drawMiniProgress(renderer, Rect{textX, progressY, progressWidth, kProgressHeight}, progress);
-  char percent[8];
-  snprintf(percent, sizeof(percent), "%u%%", static_cast<unsigned>(progress));
-  renderer.drawText(SMALL_FONT_ID, textX + progressWidth + 12,
-                    progressY - (renderer.getLineHeight(SMALL_FONT_ID) - kProgressHeight) / 2, percent);
-
-  const int metricsTop = progressY + (UiHighDpiProfile::enabled ? 48 : 34);
-  const int metricWidth = (content.width - kPagePadding * 2 - kGap) / 2;
-  const int metricHeight = std::max(1, (content.y + content.height - metricsTop) / 2);
-  const std::string total = stats ? ReadingStatsAnalytics::formatDurationHm(stats->totalReadingMs) : "0m";
-  const std::string last = stats ? ReadingStatsAnalytics::formatDurationHm(stats->lastSessionMs) : "0m";
-  char sessions[16];
-  char chapter[8];
-  snprintf(sessions, sizeof(sessions), "%u", stats ? static_cast<unsigned>(stats->sessions) : 0U);
-  snprintf(chapter, sizeof(chapter), "%u%%", stats ? static_cast<unsigned>(stats->chapterProgressPercent) : 0U);
-  drawMetric(renderer, textX, metricsTop, total.c_str(), tr(STR_TOTAL_TIME), metricWidth);
-  drawMetric(renderer, textX + metricWidth + kGap, metricsTop, sessions, tr(STR_SESSIONS), metricWidth);
-  drawMetric(renderer, textX, metricsTop + metricHeight, last.c_str(), tr(STR_LAST_SESSION), metricWidth);
-  drawMetric(renderer, textX + metricWidth + kGap, metricsTop + metricHeight, chapter, tr(STR_CHAPTER_PROGRESS),
-             metricWidth);
-}
-
-void InxRecentActivity::drawGrid(const Rect& content) {
-  const bool showSelection = showMainTabContentSelection();
-  const int start = InxRecentGeometry::pageStart(selected, static_cast<int>(books->size()), layout());
-  const int cellWidth = content.width / 2;
-  const int cellHeight = content.height / 2;
-  for (int slot = 0; slot < 4 && start + slot < static_cast<int>(books->size()); ++slot) {
-    const int index = start + slot;
-    const int column = slot % 2;
-    const int row = slot / 2;
-    const Rect cell{content.x + column * cellWidth + kGap / 2, content.y + row * cellHeight + kGap / 2,
-                    cellWidth - kGap, cellHeight - kGap};
-    if (showSelection && index == selected) drawSparseInk(renderer, cell);
-    const Rect cover = fitCoverRect(Rect{cell.x + kGap, cell.y + kGap, cell.width - kGap * 2, cell.height - kGap * 2});
-    if (slot == 0) setThumbnailHeight(cover.height);
-    drawBookCover(index, cover);
-    if (showSelection && index == selected) drawThickFrame(renderer, cover);
-    const int barWidth = std::max(24, cover.width - 30);
-    const int barX = cover.x + (cover.width - barWidth) / 2;
-    const int barY = cover.y + cover.height - 18;
-    renderer.fillRect(barX - 2, barY - 2, barWidth + 4, kProgressHeight + 4, false);
-    drawMiniProgress(renderer, Rect{barX, barY, barWidth, kProgressHeight}, progressOf(statsAt(index)));
-  }
-}
-
-void InxRecentActivity::drawList(const Rect& content) {
-  const bool showSelection = showMainTabContentSelection();
-  const int start = InxRecentGeometry::pageStart(selected, static_cast<int>(books->size()), layout());
-  const int rowHeight = content.height / 5;
-  for (int slot = 0; slot < 5 && start + slot < static_cast<int>(books->size()); ++slot) {
-    const int index = start + slot;
-    const Rect row{content.x, content.y + slot * rowHeight, content.width, rowHeight};
-    if (showSelection && index == selected) drawSparseInk(renderer, row);
-    const Rect cover = fitCoverRect(Rect{row.x + kPagePadding, row.y + 5, 88, row.height - 10});
-    if (slot == 0) setThumbnailHeight(cover.height);
-    drawBookCover(index, cover);
-    const int textX = cover.x + cover.width + 14;
-    const int textWidth = row.x + row.width - kPagePadding - textX;
-    drawBookText(renderer, (*books)[index], textX, row.y + 14, textWidth, true);
-    drawMiniProgress(renderer,
-                     Rect{textX, row.y + row.height - 15, std::max(24, textWidth * 80 / 100), kProgressHeight},
-                     progressOf(statsAt(index)));
-    if (slot + 1 < 5 && start + slot + 1 < static_cast<int>(books->size())) {
-      drawDottedSeparator(renderer, row.x + kGap, row.y + row.height - 1, row.width - kGap * 2);
-    }
-  }
-}
-
-void InxRecentActivity::drawIcons(const Rect& content) {
-  const bool showSelection = showMainTabContentSelection();
-  const int start = InxRecentGeometry::pageStart(selected, static_cast<int>(books->size()), layout());
-  const int cellWidth = content.width / 3;
-  const int cellHeight = content.height / 3;
-  for (int slot = 0; slot < 9 && start + slot < static_cast<int>(books->size()); ++slot) {
-    const int index = start + slot;
-    const int column = slot % 3;
-    const int row = slot / 3;
-    const Rect cell{content.x + column * cellWidth + 5, content.y + row * cellHeight + 5, cellWidth - 10,
-                    cellHeight - 10};
-    const Rect cover = fitCoverRect(Rect{cell.x + 4, cell.y + 4, cell.width - 8, cell.height - 8});
-    if (slot == 0) setThumbnailHeight(cover.height);
-    drawBookCover(index, cover);
-    drawProgressBadge(renderer, cover, progressOf(statsAt(index)));
-    if (showSelection && index == selected)
-      drawThickFrame(renderer, Rect{cover.x - 2, cover.y - 2, cover.width + 4, cover.height + 4});
-  }
-}
-
-void InxRecentActivity::drawCover(const Rect& content) {
-  const bool showSelection = showMainTabContentSelection();
-  constexpr int progressGap = 10;
-  const int progressBlockHeight = progressGap + 8;
-  const int targetWidth = std::max(1, content.width * 78 / 100);
-  const Rect cover = fitCoverRect(Rect{content.x + (content.width - targetWidth) / 2, content.y + 6, targetWidth,
-                                       std::max(1, content.height - progressBlockHeight - 12)});
-  setThumbnailHeight(cover.height);
-  drawBookCover(selected, cover);
-  if (showSelection) drawThickFrame(renderer, cover);
-  const int barWidth = std::max(24, cover.width * 80 / 100);
-  drawMiniProgress(renderer,
-                   Rect{cover.x + (cover.width - barWidth) / 2, cover.y + cover.height + progressGap, barWidth, 8},
-                   progressOf(statsAt(selected)));
-}
+void InxRecentActivity::loop() { loopDashboard(); }
 
 InxRecentActivity::DashLayout InxRecentActivity::dashboardLayout(const Rect& content) const {
   const int pad = UITheme::getInstance().getMetrics().contentSidePadding;
@@ -883,32 +682,7 @@ void InxRecentActivity::render(RenderLock&&) {
 
   if (content.width > 0 && content.height > 0) {
     const GfxRenderer::ClipScope clip(renderer, content.x, content.y, content.width, content.height);
-    if (layout() == InxRecentLayout::Dashboard) {
-      drawDashboard(content);
-    } else if (!books || books->empty()) {
-      GUI.drawEmptyState(renderer, content, tr(STR_NO_RECENT_BOOKS));
-    } else {
-      switch (layout()) {
-        case InxRecentLayout::Flow:
-          drawFlow(content);
-          break;
-        case InxRecentLayout::Grid:
-          drawGrid(content);
-          break;
-        case InxRecentLayout::List:
-          drawList(content);
-          break;
-        case InxRecentLayout::Icons:
-          drawIcons(content);
-          break;
-        case InxRecentLayout::Cover:
-          drawCover(content);
-          break;
-        case InxRecentLayout::Dashboard:
-        case InxRecentLayout::Count:
-          break;
-      }
-    }
+    drawDashboard(content);
   }
 
   const auto labels = mainTabButtonLabels(SETTINGS.standbyShortcutEnabled ? tr(STR_STANDBY_TITLE) : "", tr(STR_OPEN),

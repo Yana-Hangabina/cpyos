@@ -22,9 +22,7 @@ class UITheme {
   const BaseTheme& getTheme() const { return *currentTheme; }
   // Themes that drive the modern shell (main tabs, theme-metric row geometry,
   // FreeInkUI theme tokens). INX retires once CPY has proven itself.
-  bool usesModernLayout() const {
-    return currentType == CrossPointSettings::UI_THEME::INX || currentType == CrossPointSettings::UI_THEME::CPY;
-  }
+  bool usesModernLayout() const { return true; }
   bool hasMainTabs() const { return usesModernLayout(); }
   // CPY-specific page shapes that are not user-selectable layouts (the home
   // dashboard replaces the InxRecent layout setting).
