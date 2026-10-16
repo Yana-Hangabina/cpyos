@@ -294,8 +294,11 @@ void SettingsActivity::rebuildSettingsLists() {
 
   for (auto& setting : getSettingsList(&sdFontSystem.registry(), &dictionaries)) {
     if (setting.category == StrId::STR_NONE_OPT || home_button::isSetting(setting.valuePtr)) continue;
+    // The INX-only layout rows are hidden on the tab path -- EXCEPT
+    // inxLibraryLayout: CPY's shelf honours it as the list/grid style toggle
+    // (LibraryListActivity::usesCoverGrid), so hiding it would strand the
+    // shelf's style switch with no way to reach it.
     if (!usesAccordion() && (setting.valuePtr == &CrossPointSettings::inxRecentLayout ||
-                             setting.valuePtr == &CrossPointSettings::inxLibraryLayout ||
                              setting.valuePtr == &CrossPointSettings::inxAppsLayout ||
                              setting.valuePtr == &CrossPointSettings::inxTabPosition)) {
       continue;
@@ -636,7 +639,12 @@ bool SettingsActivity::handleButtons() {
   return false;
 }
 
-bool SettingsActivity::usesAccordion() const { return UITheme::getInstance().hasMainTabs(); }
+bool SettingsActivity::usesAccordion() const {
+  // CPY (user call, 2026-10-16): the first screen is the category tab bar
+  // over the selected category's rows -- no accordion nesting, no long flat
+  // scroll. INX keeps the accordion it has always had.
+  return UITheme::getInstance().hasMainTabs() && !UITheme::getInstance().usesCpyLayout();
+}
 
 const std::vector<SettingInfo>& SettingsActivity::settingsForCategory(const int categoryIndex) const {
   switch (categoryIndex) {
