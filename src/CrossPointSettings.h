@@ -252,7 +252,7 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // Lyra Carousel / Cover Grid were removed. Legacy stored values >= COUNT
   // (including the old INX=5) clamp to CPY on load, so every device lands on
   // the new default theme; INX stays selectable until it is retired.
-  enum UI_THEME { INX = 0, CPY = 1, UI_THEME_COUNT };
+  enum UI_THEME { CPY = 0, UI_THEME_COUNT };
   enum INX_TAB_POSITION { INX_TAB_TOP = 0, INX_TAB_BOTTOM = 1, INX_TAB_POSITION_COUNT };
 
   // Image rendering in EPUB reader

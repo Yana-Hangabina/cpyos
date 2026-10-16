@@ -5,7 +5,7 @@
 class GfxRenderer;
 
 // Lyra theme metrics (zero runtime cost)
-namespace LyraMetrics {
+namespace UpstreamStyleMetrics {
 constexpr ThemeMetrics values = {.batteryWidth = 16,
                                  .batteryHeight = 12,
                                  // Shared anchor for every header band, including the cover-grid
@@ -83,9 +83,9 @@ constexpr ThemeMetrics values = {.batteryWidth = 16,
                                  .controlRadius = 6,
                                  .sheetRadius = 6,
                                  .capsuleRadius = 6};
-}  // namespace LyraMetrics
+}  // namespace UpstreamStyleMetrics
 
-class LyraTheme : public BaseTheme {
+class UpstreamStyleTheme : public BaseTheme {
  public:
   // Component drawing methods
   void fillBatteryIcon(const GfxRenderer& renderer, Rect rect, uint16_t percentage) const override;

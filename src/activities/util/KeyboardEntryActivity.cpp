@@ -13,7 +13,7 @@
 #include "MappedInputManager.h"
 #include "components/UITheme.h"
 #include "components/UiHighDpiProfile.h"
-#include "components/themes/lyra/LyraTheme.h"
+#include "components/themes/upstream/UpstreamStyleTheme.h"
 #include "fontIds.h"
 
 namespace fui = freeink::ui;
@@ -934,7 +934,7 @@ fui::Rect KeyboardEntryActivity::keyboardRect() const {
     // height on keys. The underline and its 6px gap remain inside the input band.
     const int keyboardInputY =
         UITheme::getInstance().usesModernLayout()
-            ? std::max(inputStartY(), safe.y + LyraMetrics::values.topPadding + UiHighDpiProfile::headerHeight +
+            ? std::max(inputStartY(), safe.y + UpstreamStyleMetrics::values.topPadding + UiHighDpiProfile::headerHeight +
                                           UiHighDpiProfile::controlGap)
             : inputStartY();
     const int inputBottom = keyboardInputY + inputLineCount() * renderer.getLineHeight(UI_12_FONT_ID) +
@@ -950,7 +950,7 @@ fui::Rect KeyboardEntryActivity::keyboardRect() const {
   }
   const int height = keyboardKeysHeight(metrics, rows, hasTouch);
   const int hintGap = hasTouch
-                          ? (UITheme::getInstance().usesModernLayout() ? LyraMetrics::values.verticalSpacing
+                          ? (UITheme::getInstance().usesModernLayout() ? UpstreamStyleMetrics::values.verticalSpacing
                                                                        : metrics.verticalSpacing) -
                                 metrics.keyboardVerticalOffset
                           : BUTTON_KEYBOARD_HINT_GAP;

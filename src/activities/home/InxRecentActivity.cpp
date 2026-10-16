@@ -17,7 +17,6 @@
 #include "components/UITheme.h"
 #include "components/icons/cover.h"
 #include "components/icons/inx_apps.h"
-#include "components/themes/inx/InxTheme.h"
 #include "fontIds.h"
 #include "util/BookCoverLoader.h"
 #include "util/ReadingStatsAnalytics.h"
@@ -296,9 +295,12 @@ bool InxRecentActivity::drawBookCover(const int bookIndex, const Rect& bounds) {
 #else
       if (tryDrawBookCover(path, bounds, targetCoverStates[bookIndex])) return true;
 #endif
-      if (book.coverBmpPath.find("[HEIGHT]") != std::string::npos &&
-          thumbnailHeight != InxMetrics::values.homeCoverHeight) {
-        path = UITheme::getCoverThumbPath(book.coverBmpPath, InxMetrics::values.homeCoverHeight);
+      // Frozen value: the INX layout's cover thumbnail height (InxMetrics used
+      // to provide it; the INX layouts are retired and this constant keeps the
+      // remaining fallback path behaving identically until they are cut too).
+      constexpr int kInxHomeCoverHeight = 226;
+      if (book.coverBmpPath.find("[HEIGHT]") != std::string::npos && thumbnailHeight != kInxHomeCoverHeight) {
+        path = UITheme::getCoverThumbPath(book.coverBmpPath, kInxHomeCoverHeight);
 #if defined(BOARD_HAS_PSRAM) && !defined(SIMULATOR) && !defined(CROSSPOINT_EMULATED)
         if (tryDrawBookCover(path, bounds, fallbackCoverStates[bookIndex], fallbackCoverCaches[bookIndex])) return true;
 #else

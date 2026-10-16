@@ -23,8 +23,7 @@
 #include "components/SelectionCursorPolicy.h"
 #include "components/themes/BaseTheme.h"
 #include "components/themes/cpy/CpyTheme.h"
-#include "components/themes/inx/InxTheme.h"
-#include "components/themes/lyra/LyraTheme.h"
+#include "components/themes/upstream/UpstreamStyleTheme.h"
 #ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
 #include <builtinFonts/notosans_14_bold.h>
 #include <builtinFonts/notosans_14_regular.h>
@@ -87,11 +86,6 @@ void UITheme::setTheme(CrossPointSettings::UI_THEME type) {
   const ThemeMetrics* nextMetrics = &BaseMetrics::values;
 
   switch (type) {
-    case CrossPointSettings::UI_THEME::INX:
-      LOG_DBG("UI", "Using INX theme");
-      nextTheme = makeUniqueNoThrow<InxTheme>();
-      nextMetrics = &InxMetrics::values;
-      break;
     case CrossPointSettings::UI_THEME::CPY:
       LOG_DBG("UI", "Using CPY theme");
       nextTheme = makeUniqueNoThrow<CpyTheme>();

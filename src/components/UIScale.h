@@ -16,8 +16,7 @@ struct UIScaleSpec {
 inline UIScaleSpec uiScaleSpec(bool upstreamStyle = false) {
   UIScaleSpec spec{};
   spec.smallFontId = UI_10_FONT_ID;
-  spec.bodyFontId =
-      !upstreamStyle && SETTINGS.uiTheme == CrossPointSettings::UI_THEME::INX ? UI_10_FONT_ID : UI_12_FONT_ID;
+  spec.bodyFontId = UI_12_FONT_ID;
   // Titles use the UI font, not a reader font: fui headers draw book and
   // directory titles, and the built-in Ubuntu UI fonts cover Hebrew (plus the
   // size-matched SD CJK fallback) where the NotoSans reader subsets do not.
