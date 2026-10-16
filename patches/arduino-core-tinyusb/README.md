@@ -2,6 +2,12 @@
 
 > ## ⚠ SUPERSEDED — do not use this approach. Kept for the analysis and the fragments.
 >
+> ★ **Also historical in its references:** everything below talks about
+> `[env:readpico_usbmsc]`. That env no longer exists — USB MSC was merged into the
+> shipping `[env:readpico]` via the `[readpico_usb_msc]` flag block in
+> `platformio.ini`, which is where the `-D` route described here now lives. Read the
+> env names below as "the readpico build".
+>
 > Injecting into `framework-arduinoespressif32/Kconfig.projbuild` **cannot survive a build**.
 > Changing `custom_sdkconfig` makes pioarduino print `*** Reinstall Arduino framework ***`
 > and re-unpack the core tarball, which restores that file from the archive (mtime reverts to
