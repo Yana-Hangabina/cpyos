@@ -1050,6 +1050,40 @@ void AirPageActivity::renderQr(const Rect& viewport) {
   const auto& metrics = UITheme::getInstance().getMetrics();
   const int lineHeight = renderer.getLineHeight(SMALL_FONT_ID);
   const int reservedTextHeight = lineHeight * 2 + metrics.verticalSpacing * 2;
+
+  if (UITheme::getInstance().usesCpyLayout()) {
+    // Design frame 30: the QR shrinks into a card beside the pairing copy
+    // (the notice and connection states keep their place under it).
+    constexpr int kSide = 32;
+    constexpr int kPad = 20;
+    constexpr int kQrSize = 180;
+    const int titleLine = renderer.getLineHeight(UI_12_FONT_ID);
+    const int textX = viewport.x + kSide + kPad + kQrSize + 24;
+    const int textWidth = std::max(1, viewport.x + viewport.width - kSide - kPad - textX);
+    const auto lines = renderer.wrappedText(UI_12_FONT_ID, tr(STR_AIRPAGE_QR_HINT), textWidth, 3);
+    const int textBlock = static_cast<int>(lines.size()) * titleLine +
+                          static_cast<int>(lines.size() - 1) * metrics.verticalSpacing;
+    const int cardHeight = kPad * 2 + std::max(kQrSize, textBlock);
+    const Rect card{viewport.x + kSide, viewport.y, viewport.width - 2 * kSide, cardHeight};
+    GUI.drawCardFrame(renderer, card, false);
+    const Rect qrBounds{card.x + kPad, card.y + (cardHeight - kQrSize) / 2, kQrSize, kQrSize};
+    QrUtils::drawQrCode(renderer, qrBounds, uploadUrl_);
+    int textY = card.y + (cardHeight - textBlock) / 2;
+    for (const auto& line : lines) {
+      renderer.drawText(UI_12_FONT_ID, textX, textY, line.c_str(), true, EpdFontFamily::BOLD);
+      textY += titleLine + metrics.verticalSpacing;
+    }
+
+    const int hintY = card.y + card.height + metrics.verticalSpacing * 2;
+    GUI.drawHelpText(renderer, Rect{viewport.x, hintY, viewport.width, lineHeight}, noticeText());
+    const char* state = connectionText();
+    if (state[0] != '\0') {
+      GUI.drawHelpText(renderer,
+                       Rect{viewport.x, hintY + lineHeight + metrics.verticalSpacing, viewport.width, lineHeight}, state);
+    }
+    return;
+  }
+
   const int qrSize =
       std::max(1, std::min(viewport.width - metrics.contentSidePadding * 2, viewport.height - reservedTextHeight));
   const Rect qrBounds{viewport.x + (viewport.width - qrSize) / 2, viewport.y, qrSize, qrSize};
