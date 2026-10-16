@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "InxRecentLayout.h"
 #include "RecentBooksStore.h"
 #include "activities/Activity.h"
 
