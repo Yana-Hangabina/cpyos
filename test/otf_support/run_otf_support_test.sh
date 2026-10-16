@@ -77,6 +77,25 @@ if python3 -c "import fontTools" 2>/dev/null; then
   "$BUILD_DIR/stream_test" "$TAIL_FIXTURE" 4096
   echo "-- fully-cached prefix (no tail reads expected) --"
   "$BUILD_DIR/stream_test" "$TAIL_FIXTURE" 99999999
+
+  # Driver-order regressions the CFF registration could disturb: a TrueType
+  # Collection must still be claimed by the tt driver (tt is registered before
+  # cff), and driver choice follows CONTENT, not the file extension (a
+  # glyf-outline font named .otf must still load).
+  TTC_FIXTURE="$BUILD_DIR/dejavu.ttc"
+  python3 - "$TTF_FIXTURE" "$TTC_FIXTURE" <<'PYEOF'
+import sys
+from fontTools.ttLib import TTFont, TTCollection
+font = TTFont(sys.argv[1])
+col = TTCollection()
+col.fonts = [font, font]
+col.save(sys.argv[2])
+PYEOF
+  cp "$TTF_FIXTURE" "$BUILD_DIR/dejavu_ttflavor.otf"
+  echo "-- .ttc (TrueType collection) under the CFF build --"
+  "$BUILD_DIR/cff/test" "$TTC_FIXTURE" 0
+  echo "-- TrueType outlines named .otf (driver follows content) --"
+  "$BUILD_DIR/cff/test" "$BUILD_DIR/dejavu_ttflavor.otf" 0
 else
   echo "SKIP: fontTools unavailable for the split-stream fixture"
 fi
