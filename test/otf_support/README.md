@@ -44,6 +44,13 @@ serial console on: the face family name in the `SDFS` load line, and no
 `FT_New_Face`-style rejection (the pre-patch failure signature was the font
 being listed and every glyph missing).
 
+Getting the file onto the device without pulling the card: the web UI's
+**Files** page (Settings → File Transfer) accepts any file — open it, navigate
+into `/fonts`, and upload there (`/upload?path=/fonts` under the hood, no
+extension filter). The dedicated **Fonts** page uploads only the compressed
+`.cpfont` format by design, so a raw `.ttf`/`.otf` is rejected there with
+"Invalid .cpfont file" — that is not a symptom of this change.
+
 ## Fixture provenance
 
 `cff_fixture.otf` (13,884 B, sfnt tag `OTTO`) is a 39-codepoint subset — ASCII
