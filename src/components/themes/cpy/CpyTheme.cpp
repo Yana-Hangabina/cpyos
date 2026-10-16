@@ -3,7 +3,6 @@
 #include <GfxRenderer.h>
 #include <HalGPIO.h>
 #include <HalPowerManager.h>
-#include <SloppyDigits.h>
 
 #include <algorithm>
 #include <cmath>
@@ -21,6 +20,7 @@
 #include "components/UITheme.h"
 #include "components/UiAppHelpers.h"
 #include "components/icons/inx_apps.h"
+#include "CpyClockDraw.h"
 #include "CpyDuckDraw.h"
 #ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
 #include "components/icons/uiChromeIcons.h"
@@ -593,30 +593,24 @@ void CpyTheme::drawEmptyState(const GfxRenderer& renderer, const Rect rect, cons
   }
 }
 
-void CpyTheme::drawSleepScreen(const GfxRenderer& renderer, const char* status) const {
+void CpyTheme::drawSleepScreen(const GfxRenderer& renderer, const char* status, const char* bookTitle,
+                               const int readPercent) const {
   renderer.clearScreen();
   const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer);
+  const int centerX = safe.x + safe.width / 2;
 
-  // Hand-drawn wall clock in the upper band; skipped until the RTC/NTP time is
-  // plausible, exactly like the standby faces gate on isSynced().
-  const time_t now = time(nullptr);
-  if (now > 1700000000) {
+  // Songti extra-bold clock with the date line under it (design frame 08);
+  // nothing date-like until the clock is plausible, like the title band.
+  if (cpy_clock::clockPlausible()) {
     struct tm local {};
+    const time_t now = time(nullptr);
     localtime_r(&now, &local);
-    char buf[8];
-    std::snprintf(buf, sizeof(buf), "%02d:%02d", local.tm_hour, local.tm_min);
-    sloppy::Style style{};
-    sloppy::Seeds seeds{};
-    sloppy::rollStyle(0x5EED5EEDu, style);
-    sloppy::prepareSeeds(0x5EED5EEDu, style, seeds);
-    // sloppy::draw takes a mutable renderer reference although it only paints;
-    // bridge the theme's const contract (const_cast precedent: themes hold a
-    // const GfxRenderer for the whole draw path).
-    sloppy::draw(const_cast<GfxRenderer&>(renderer), style, seeds, buf,
-                 sloppy::Bounds{safe.x, safe.y + 40, safe.width, safe.height / 3});
+    const int clockTop = safe.y + safe.height * 21 / 100;
+    const int timeHeight = cpy_clock::drawTime(renderer, centerX, clockTop, local.tm_hour, local.tm_min);
+    cpy_clock::drawDateLine(renderer, centerX, clockTop + timeHeight + 12);
   }
 
-  const int waterTop = safe.y + safe.height * 2 / 3;
+  const int waterTop = safe.y + safe.height * 79 / 100;
   constexpr int bandHeight = 40;
   constexpr float kTwoPi = 6.2831853f;
   const auto waveAt = [waterTop](const int x) {
@@ -633,9 +627,32 @@ void CpyTheme::drawSleepScreen(const GfxRenderer& renderer, const char* status) 
   const int duckY = waterTop - duckSize * 46 / 64;
   cpy_duck::draw(renderer, cpy_duck_sleep_200, duckX, duckY);
 
-  if (status && *status) {
-    const int statusY = waterTop + bandHeight + 28;
-    UITheme::drawCenteredText(renderer, safe, UI_10_FONT_ID, statusY, status);
+  // "正在读" strip (frame 08's hairline-bounded band, 64px off the bottom):
+  // "书名 · 已读 42%". Falls back to the plain sleep status when no book is
+  // known (fresh card, or sleeping from the reader before home ever loaded).
+  static constexpr StrId kReadPercentFmt = StrId::STR_CPY_READ_PERCENT;
+  const int lineHeight = renderer.getLineHeight(cpy_clock::kDateFont);
+  const int stripBottom = safe.y + safe.height - 64;
+  const int stripTop = stripBottom - (lineHeight + 22);
+  const int textY = stripTop + 11;
+  renderer.drawLine(safe.x + 32, stripTop, safe.x + safe.width - 32, stripTop, true);
+  renderer.drawLine(safe.x + 32, stripBottom, safe.x + safe.width - 32, stripBottom, true);
+  if (bookTitle != nullptr && *bookTitle != '\0') {
+    char percent[16];
+    std::snprintf(percent, sizeof(percent), "%d%%", readPercent);
+    char suffix[64];
+    std::snprintf(suffix, sizeof(suffix), I18N.get(kReadPercentFmt), percent);
+    constexpr char kSep[] = " \xc2\xb7 ";
+    const int suffixWidth = renderer.getTextWidth(cpy_clock::kDateFont, suffix);
+    const int sepWidth = renderer.getTextWidth(cpy_clock::kDateFont, kSep);
+    const int maxTitleWidth = std::max(1, safe.width - 96 - suffixWidth - sepWidth);
+    const std::string shownTitle = renderer.truncatedText(cpy_clock::kDateFont, bookTitle, maxTitleWidth);
+    const std::string line = shownTitle + kSep + suffix;
+    const int width = renderer.getTextWidth(cpy_clock::kDateFont, line.c_str());
+    renderer.drawText(cpy_clock::kDateFont, centerX - width / 2, textY, line.c_str());
+  } else if (status != nullptr && *status != '\0') {
+    const int width = renderer.getTextWidth(cpy_clock::kDateFont, status);
+    renderer.drawText(cpy_clock::kDateFont, centerX - width / 2, textY, status);
   }
 }
 

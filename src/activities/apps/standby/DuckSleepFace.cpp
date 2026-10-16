@@ -2,44 +2,27 @@
 
 #include <Arduino.h>
 #include <GfxRenderer.h>
-#include <Logging.h>
-#include <Memory.h>
-#include <SloppyDigits.h>
 #include <time.h>
 
 #include <cmath>
 #include <cstdio>
 
 #include "StandbyTime.h"
+#include "components/themes/cpy/CpyClockDraw.h"
 #include "components/themes/cpy/CpyDuckDraw.h"
 
 namespace {
-// Reproducible hand-drawn style for the face; any constant works, the seeds
-// only need to be stable across boots.
-constexpr uint32_t kStyleSeed = 0x5EED5EEDu;
 constexpr float kTwoPi = 6.2831853f;
 }  // namespace
 
 void DuckSleepFace::onEnter() {
-  style_ = makeUniqueNoThrow<sloppy::Style>();
-  seeds_ = makeUniqueNoThrow<sloppy::Seeds>();
-  if (!style_ || !seeds_) {
-    LOG_ERR("STANDBY", "OOM allocating duck sleep state");
-    return;  // TickResult::None / render skip work when null
-  }
-  sloppy::rollStyle(kStyleSeed, *style_);
-  sloppy::prepareSeeds(kStyleSeed, *style_, *seeds_);
   startMs_ = millis();
   lastMin_ = -1;
 }
 
-void DuckSleepFace::onExit() {
-  seeds_.reset();
-  style_.reset();
-}
+void DuckSleepFace::onExit() {}
 
 StandbyFace::TickResult DuckSleepFace::tick() {
-  if (!style_ || !seeds_) return TickResult::None;
   const uint32_t nowMin = standby_time::getMinuteTick(startMs_);
   if (static_cast<int32_t>(nowMin) == lastMin_) return TickResult::None;
   lastMin_ = static_cast<int32_t>(nowMin);
@@ -51,18 +34,21 @@ StandbyFace::TickResult DuckSleepFace::tick() {
 }
 
 void DuckSleepFace::render(GfxRenderer& renderer, const Rect& viewport) {
-  if (!style_ || !seeds_ || viewport.width <= 0 || viewport.height <= 0) return;
+  if (viewport.width <= 0 || viewport.height <= 0) return;
 
+  // Songti extra-bold clock with the date line under it (frame 34's layout:
+  // the block sits high on the page, ratio-based so C3 scales with it).
   unsigned hh = 0;
   unsigned mm = 0;
   standby_time::getNowHHMM(startMs_, hh, mm);
-  char buf[8];
-  std::snprintf(buf, sizeof(buf), "%02u:%02u", hh, mm);
-  const sloppy::Bounds timeBounds{viewport.x, viewport.y, viewport.width, viewport.height / 2};
-  sloppy::draw(renderer, *style_, *seeds_, buf, timeBounds);
+  const int centerX = viewport.x + viewport.width / 2;
+  const int clockTop = viewport.y + viewport.height * 21 / 100;
+  const int timeHeight = cpy_clock::drawTime(renderer, centerX, clockTop, hh, mm);
+  cpy_clock::drawDateLine(renderer, centerX, clockTop + timeHeight + 12);
 
-  // Water band across the lower third, wave line on top of a light dither.
-  const int waterTop = viewport.y + viewport.height * 2 / 3;
+  // Water band low on the page (frame 34: ~220px off the bottom), wave line
+  // on top of a light dither.
+  const int waterTop = viewport.y + viewport.height * 79 / 100;
   constexpr int bandHeight = 40;
   const auto waveAt = [waterTop](const int x) {
     return waterTop + static_cast<int>(std::lround(3.0f * std::sin(static_cast<float>(x) * kTwoPi / 28.0f)));

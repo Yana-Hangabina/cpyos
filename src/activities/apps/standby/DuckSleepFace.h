@@ -1,15 +1,13 @@
 #pragma once
 
-#include <SloppyDigits.h>
-
 #include <cstdint>
-#include <memory>
 
 #include "StandbyFace.h"
 
-// "Duck sleep" — the CPY default Standby face: hand-drawn HH:MM (the same
-// sloppy digit engine as the clock face, for a consistent look) over the
-// sleeping duck on a dithered water band, zzz included in the art.
+// "Duck sleep" — the CPY default Standby face: Songti extra-bold HH:MM with a
+// language-neutral date line (the design's 锁屏时间 treatment), the sleeping
+// duck floating on a dithered water band. The sloppy hand-drawn clock stays
+// with the upstream clock face, which remains available as another face.
 class DuckSleepFace final : public StandbyFace {
  public:
   void onEnter() override;
@@ -20,10 +18,6 @@ class DuckSleepFace final : public StandbyFace {
   uint32_t secondsUntilNextWake() const override;
 
  private:
-  // Fixed style seed: the face must look the same every time, unlike the
-  // clock face where the shake gesture is the point.
-  std::unique_ptr<sloppy::Style> style_;
-  std::unique_ptr<sloppy::Seeds> seeds_;
   uint32_t startMs_ = 0;  // millis() anchor for the pre-sync fallback display
   int32_t lastMin_ = -1;  // last rendered minute tick
   int16_t lastTenMinuteBucket_ = -1;

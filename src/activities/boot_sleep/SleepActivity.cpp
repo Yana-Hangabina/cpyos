@@ -23,6 +23,8 @@
 
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
+#include "ReadingStatsStore.h"
+#include "RecentBooksStore.h"
 #include "activities/reader/ReaderUtils.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
@@ -659,7 +661,22 @@ void SleepActivity::renderCustomSleepScreen() const {
 // sequence, used once for the sleep image. It never runs the multi-flash GC
 // waveform (0xF7) that FULL_REFRESH selects (#2471's blinking complaint).
 void SleepActivity::renderDefaultSleepScreen() const {
-  GUI.drawSleepScreen(renderer, tr(STR_SLEEPING));
+  // "正在读" line for the CPY sleep face: the same sources the home dashboard's
+  // continue card uses; absent gracefully when nothing is known (fresh card,
+  // or sleeping from the reader before home ever loaded).
+  const char* bookTitle = nullptr;
+  int readPercent = 0;
+  {
+    const auto& books = RECENT_BOOKS.getBooks();
+    if (!books.empty()) {
+      const RecentBook& book = books.front();
+      bookTitle = book.title.empty() ? book.path.c_str() : book.title.c_str();
+      if (const ReadingBookStats* stats = READING_STATS.findMatchingBookForPath(book.path, book.title, book.author)) {
+        readPercent = static_cast<int>(stats->lastProgressPercent);
+      }
+    }
+  }
+  GUI.drawSleepScreen(renderer, tr(STR_SLEEPING), bookTitle, readPercent);
 
   // Make sleep screen dark unless light is selected in settings
   if (SETTINGS.sleepScreen != CrossPointSettings::SLEEP_SCREEN_MODE::LIGHT) {

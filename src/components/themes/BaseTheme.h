@@ -374,8 +374,10 @@ class BaseTheme {
   virtual void drawSplash(const GfxRenderer& renderer, const char* status, const char* version = nullptr) const;
   // Default sleep screen body (DARK/LIGHT modes); defaults to the splash.
   // SleepActivity inverts the whole frame for DARK afterwards, so themes paint
-  // the light version here.
-  virtual void drawSleepScreen(const GfxRenderer& renderer, const char* status) const;
+  // the light version here. bookTitle/readPercent carry the "currently
+  // reading" line some themes draw (empty title = no book to show).
+  virtual void drawSleepScreen(const GfxRenderer& renderer, const char* status, const char* bookTitle = nullptr,
+                               int readPercent = 0) const;
   // Also draws the wall clock opposite the battery when the user enabled
   // SETTINGS.clockShowInHeader and system time is valid. On touch boards a
   // tappable back button leads the band (see HeaderBackTapTarget); root

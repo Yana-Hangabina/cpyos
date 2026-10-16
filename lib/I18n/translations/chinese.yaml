@@ -5,6 +5,7 @@ _bcp47: "zh-CN"
 
 STR_CROSSPOINT: "CrossMux"
 STR_CPY_WORDMARK: "脆皮鸭OS"
+STR_CPY_READ_PERCENT: "已读 %s"
 STR_DASH_LAST7: "近7天阅读"
 STR_DASH_TOTAL: "累计"
 STR_BOOTING: "启动中"
