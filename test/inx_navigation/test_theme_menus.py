@@ -2,7 +2,9 @@
 """Sync review check: production menus/tabs with fixed host metrics, not full pages.
 
 Requires the reviewed Reader 38280863 and pre-sync 593c8dbc Git objects fetched by
-the sync workflow; CI fetches full history for these fixed references.
+the sync workflow; CI fetches full history for these fixed references. Locally
+they can be pulled one by one with `git fetch origin <full-sha>` (the fetched
+objects persist in the clone, so one pull makes the test runnable from then on).
 FREEINK_SDK_ROOT selects the reviewed candidate; defaults to the pinned SDK.
 """
 import os
@@ -71,7 +73,7 @@ def menus(directory):
 #define FREEINK_CAP_BLE_HID_HOST 1
 #define FREEINK_DEVICE_MURPHY_M4 0
 #define FREEINK_DEVICE_X4CLASSIC classic
-bool inx=false, touch=false, pro=false, classic=false, dictionary=false, rtc=false;
+bool inx=false, cpy=false, touch=false, pro=false, classic=false, dictionary=false, rtc=false;
 '''
     for enum, values in [('StrId', ids), ('SettingAction', actions)]:
         code += f'enum class {enum} {{' + ','.join(values) + '};\n'
@@ -97,6 +99,9 @@ struct SettingInfo {
 struct DictionaryEntry {};
 namespace DictionaryRegistry { void discover(std::vector<DictionaryEntry>& entries) {if(dictionary) entries.emplace_back();} }
 struct Fonts { void refreshIfDirty() {} int registry() {return 0;} };
+// Both shipped themes are modern (hasMainTabs/predicates in UITheme); the
+// rebuildSettingsLists body consults the theme for the CPY-only guard.
+struct UITheme { static UITheme& getInstance(){static UITheme t;return t;} bool usesCpyLayout(){return cpy;} };
 bool upstream=false;
 std::vector<SettingInfo> getSettingsList(int*, std::vector<DictionaryEntry>*) {
  std::vector<SettingInfo> result;
@@ -114,7 +119,7 @@ struct SettingsActivity {
  std::vector<SettingInfo>*currentSettings=nullptr;
  int selectedCategoryIndex=0, settingsCount=0; bool dictionariesLoaded=true;
  struct { int value=0; void refreshIfDirty(){} int& registry(){return value;} } sdFontSystem;
- bool usesAccordion() {return inx;}
+ bool usesAccordion() {return inx||cpy;}
  void rebuildRowItems(){}
  void rebuildSettingsLists();
  void reference();
@@ -128,7 +133,7 @@ int main() {
   rtc=flags&32;
   SETTINGS.shortPwrBtn=(flags&8)?CrossPointSettings::FOOTNOTES:0;
   for (int theme=0; theme<8; ++theme) {
-   inx=theme==5; upstream=theme==7; SettingsActivity s;
+   inx=theme==5; cpy=theme==6; upstream=theme==7; SettingsActivity s;
    const auto before=SETTINGS;
    if (upstream) s.reference(); else s.rebuildSettingsLists();
    assert(SETTINGS==before);
@@ -165,7 +170,7 @@ int main() {
             reference = parsed[flags, 7, category]
             common = set(baseline) & set(reference)
             assert [x for x in baseline if x in common] == [x for x in reference if x in common], (flags, category, [x for x in baseline if x in common], [x for x in reference if x in common])
-            for theme in (1,2,3,4,6):
+            for theme in (1,2,3,4):
                 assert parsed[flags,theme,category] == baseline, (flags,theme,category)
             inx_rows = parsed[flags,5,category]
             assert set(baseline) <= set(inx_rows), (flags,category,'shared setting hidden in INX')
@@ -174,7 +179,22 @@ int main() {
             # Added entries retain their category, relative order and action binding in INX too.
             extras = set(baseline) - set(reference)
             assert [x for x in baseline if x in extras] == [x for x in inx_rows if x in extras]
-    print('Settings: 64 device/condition combinations × 7 themes; one Date & Time entry with or without RTC; shared entries/actions and retained upstream order pass')
+            # theme 6 models CPY: modern chrome like INX, but the home is a fixed
+            # dashboard -- its layout picker must be hidden (a dead control
+            # otherwise) while the shelf/apps/tab-position pickers stay live.
+            # Set-based like the INX rows: accordion chrome deliberately swaps
+            # LANGUAGE ahead of ABOUT, so only membership is comparable.
+            cpy_rows = parsed[flags,6,category]
+            assert set(baseline) <= set(cpy_rows), (flags,category,'shared setting hidden in CPY')
+            for row in cpy_rows:
+                assert not row.startswith('STR_INX_RECENT_LAYOUT '), (flags,category,'dead CPY home-layout picker is back')
+            extras_cpy = set(cpy_rows) - set(baseline)
+            if category == 0:
+                assert extras_cpy == {'STR_INX_LIBRARY_LAYOUT None', 'STR_INX_APPS_LAYOUT None',
+                                      'STR_INX_TAB_POSITION None'}, (flags, extras_cpy)
+            else:
+                assert extras_cpy == set(), (flags, category, extras_cpy)
+    print('Settings: 64 device/condition combinations × 7 themes (INX additions; CPY keeps the shelf/apps/tab-position pickers and hides the dead home-layout one); one Date & Time entry with or without RTC; shared entries/actions and retained upstream order pass')
 
 
 def actions(directory):
