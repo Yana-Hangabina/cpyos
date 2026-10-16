@@ -241,13 +241,22 @@ void AppsMenuActivity::drawIconGrid(const Rect& rect, const int visibleCount, co
     const int appIndex = getAppIndexForVisibleIndex(visibleIndex);
     if (appIndex < 0) continue;
     const auto bounds = InxGridGeometry::cellBounds(slot, rect.width, rect.height);
-    const Rect cell{rect.x + bounds.x, rect.y + bounds.y, bounds.width, bounds.height};
+    // Frame 05 draws the app cards with 20px between them; the shared grid
+    // geometry insets 6 per side, so the CPY card look adds 4 more per side
+    // (the touch target keeps the full cell; only the painted card shrinks).
+    const bool cpyTiles = UITheme::getInstance().usesCpyLayout();
+    Rect cell{rect.x + bounds.x, rect.y + bounds.y, bounds.width, bounds.height};
+    if (cpyTiles) {
+      cell.x += 4;
+      cell.y += 4;
+      cell.width -= 8;
+      cell.height -= 8;
+    }
     const int iconScale = cell.height >= InxAppIcons::size * 2 + lineHeight + 18 ? 2 : 1;
     const int iconSize = InxAppIcons::size * iconScale;
     const bool isSelected = showSelection && visibleIndex == nav.selected;
     // CPY tiles are cards on a white grid (focus = solid ring, contents stay
     // black); INX keeps its full-cell inversion.
-    const bool cpyTiles = UITheme::getInstance().usesCpyLayout();
     if (cpyTiles) {
       GUI.drawCardFrame(renderer, cell, isSelected);
     } else if (isSelected) {
