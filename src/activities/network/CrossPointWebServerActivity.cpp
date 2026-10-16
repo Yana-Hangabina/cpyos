@@ -612,42 +612,82 @@ void CrossPointWebServerActivity::renderServerRunning() const {
   int startY = body.y + sectionGap;
   const int height10 = renderer.getLineHeight(UI_10_FONT_ID);
   if (isApMode) {
-    // AP mode display
-    renderer.drawText(UI_10_FONT_ID, body.x + metrics.contentSidePadding, startY, tr(STR_CONNECT_WIFI_HINT), true,
-                      EpdFontFamily::BOLD);
-    startY += height10 + sectionGap;
+    if (UITheme::getInstance().usesCpyLayout()) {
+      // Design frame 29 (STA/热点共型): the join card, then the transfer card.
+      constexpr int kPad = 16;
+      constexpr int kQrSize = 220;
+      const int bigLine = renderer.getLineHeight(NOTOSANS_18_FONT_ID);
+      const int smallLine = renderer.getLineHeight(SMALL_FONT_ID);
+      const int cardX = body.x + metrics.contentSidePadding;
+      const int cardW = body.width - 2 * metrics.contentSidePadding;
+      const std::string wifiConfig = std::string("WIFI:T:nopass;S:") + connectedSSID + ";;";
+      const std::string hostnameUrl = std::string("http://") + AP_HOSTNAME + ".local" + urlSuffix;
+      const std::string ipUrl = tr(STR_OR_HTTP_PREFIX) + connectedIP + urlSuffix;
 
-    // Show QR code for Wifi
-    // follows spec at https://github.com/zxing/zxing/wiki/Barcode-Contents#wi-fi-network-config-android-ios-11
-    const std::string wifiConfig = std::string("WIFI:T:nopass;S:") + connectedSSID + ";;";
-    const Rect qrBoundsWifi(body.x + metrics.contentSidePadding, startY, QR_CODE_WIDTH, QR_CODE_HEIGHT);
-    QrUtils::drawQrCode(renderer, qrBoundsWifi, wifiConfig);
+      // Join card: hint, WiFi QR, and the SSID beside it.
+      const int joinCardH = kPad * 2 + height10 + sectionGap + QR_CODE_HEIGHT;
+      GUI.drawCardFrame(renderer, Rect{cardX, startY, cardW, joinCardH}, false);
+      int innerY = startY + kPad;
+      renderer.drawText(UI_10_FONT_ID, cardX + kPad, innerY, tr(STR_CONNECT_WIFI_HINT), true, EpdFontFamily::BOLD);
+      innerY += height10 + sectionGap;
+      const Rect qrBoundsWifi(cardX + kPad, innerY, QR_CODE_WIDTH, QR_CODE_HEIGHT);
+      QrUtils::drawQrCode(renderer, qrBoundsWifi, wifiConfig);
+      const int sideTextX = cardX + kPad + QR_CODE_WIDTH + sectionGap;
+      const int sideTextWidth = std::max(1, cardX + cardW - kPad - sideTextX);
+      const std::string shownSsid = renderer.truncatedText(UI_10_FONT_ID, connectedSSID.c_str(), sideTextWidth);
+      renderer.drawText(UI_10_FONT_ID, sideTextX, innerY + 80, shownSsid.c_str());
+      startY += joinCardH + sectionGap;
 
-    // Show network name
-    const int sideTextX = body.x + metrics.contentSidePadding + QR_CODE_WIDTH + sectionGap;
-    const int sideTextWidth = std::max(1, body.x + body.width - metrics.contentSidePadding - sideTextX);
-    const std::string shownSsid = renderer.truncatedText(UI_10_FONT_ID, connectedSSID.c_str(), sideTextWidth);
-    renderer.drawText(UI_10_FONT_ID, sideTextX, startY + 80, shownSsid.c_str());
+      // Transfer card: heading, the URL big, and the URL QR.
+      const int cardH = kPad * 2 + height10 + sectionGap + bigLine + 6 + smallLine + sectionGap + kQrSize;
+      GUI.drawCardFrame(renderer, Rect{cardX, startY, cardW, cardH}, false);
+      innerY = startY + kPad;
+      renderer.drawCenteredText(UI_10_FONT_ID, innerY, tr(STR_OPEN_URL_HINT), true, EpdFontFamily::BOLD);
+      innerY += height10 + sectionGap;
+      renderer.drawCenteredText(NOTOSANS_18_FONT_ID, innerY, hostnameUrl.c_str(), true, EpdFontFamily::BOLD);
+      innerY += bigLine + 6;
+      renderer.drawCenteredText(SMALL_FONT_ID, innerY, ipUrl.c_str(), true);
+      innerY += smallLine + sectionGap;
+      const Rect qrBoundsUrl(safeArea.x + (pageWidth - kQrSize) / 2, innerY, kQrSize, kQrSize);
+      QrUtils::drawQrCode(renderer, qrBoundsUrl, hostnameUrl);
+    } else {
+      // AP mode display
+      renderer.drawText(UI_10_FONT_ID, body.x + metrics.contentSidePadding, startY, tr(STR_CONNECT_WIFI_HINT), true,
+                        EpdFontFamily::BOLD);
+      startY += height10 + sectionGap;
 
-    startY += QR_CODE_HEIGHT + sectionGap;
+      // Show QR code for Wifi
+      // follows spec at https://github.com/zxing/zxing/wiki/Barcode-Contents#wi-fi-network-config-android-ios-11
+      const std::string wifiConfig = std::string("WIFI:T:nopass;S:") + connectedSSID + ";;";
+      const Rect qrBoundsWifi(body.x + metrics.contentSidePadding, startY, QR_CODE_WIDTH, QR_CODE_HEIGHT);
+      QrUtils::drawQrCode(renderer, qrBoundsWifi, wifiConfig);
 
-    // Show primary URL (hostname)
-    renderer.drawText(UI_10_FONT_ID, body.x + metrics.contentSidePadding, startY, tr(STR_OPEN_URL_HINT), true,
-                      EpdFontFamily::BOLD);
-    startY += height10 + sectionGap;
+      // Show network name
+      const int sideTextX = body.x + metrics.contentSidePadding + QR_CODE_WIDTH + sectionGap;
+      const int sideTextWidth = std::max(1, body.x + body.width - metrics.contentSidePadding - sideTextX);
+      const std::string shownSsid = renderer.truncatedText(UI_10_FONT_ID, connectedSSID.c_str(), sideTextWidth);
+      renderer.drawText(UI_10_FONT_ID, sideTextX, startY + 80, shownSsid.c_str());
 
-    std::string hostnameUrl = std::string("http://") + AP_HOSTNAME + ".local" + urlSuffix;
-    std::string ipUrl = tr(STR_OR_HTTP_PREFIX) + connectedIP + urlSuffix;
+      startY += QR_CODE_HEIGHT + sectionGap;
 
-    // Show QR code for URL
-    const Rect qrBoundsUrl(body.x + metrics.contentSidePadding, startY, QR_CODE_WIDTH, QR_CODE_HEIGHT);
-    QrUtils::drawQrCode(renderer, qrBoundsUrl, hostnameUrl);
+      // Show primary URL (hostname)
+      renderer.drawText(UI_10_FONT_ID, body.x + metrics.contentSidePadding, startY, tr(STR_OPEN_URL_HINT), true,
+                        EpdFontFamily::BOLD);
+      startY += height10 + sectionGap;
 
-    // Show IP address as fallback
-    const std::string shownHost = renderer.truncatedText(UI_10_FONT_ID, hostnameUrl.c_str(), sideTextWidth);
-    const std::string shownIp = renderer.truncatedText(SMALL_FONT_ID, ipUrl.c_str(), sideTextWidth);
-    renderer.drawText(UI_10_FONT_ID, sideTextX, startY + 80, shownHost.c_str());
-    renderer.drawText(SMALL_FONT_ID, sideTextX, startY + 80 + height10 + relatedGap, shownIp.c_str());
+      std::string hostnameUrl = std::string("http://") + AP_HOSTNAME + ".local" + urlSuffix;
+      std::string ipUrl = tr(STR_OR_HTTP_PREFIX) + connectedIP + urlSuffix;
+
+      // Show QR code for URL
+      const Rect qrBoundsUrl(body.x + metrics.contentSidePadding, startY, QR_CODE_WIDTH, QR_CODE_HEIGHT);
+      QrUtils::drawQrCode(renderer, qrBoundsUrl, hostnameUrl);
+
+      // Show IP address as fallback
+      const std::string shownHost = renderer.truncatedText(UI_10_FONT_ID, hostnameUrl.c_str(), sideTextWidth);
+      const std::string shownIp = renderer.truncatedText(SMALL_FONT_ID, ipUrl.c_str(), sideTextWidth);
+      renderer.drawText(UI_10_FONT_ID, sideTextX, startY + 80, shownHost.c_str());
+      renderer.drawText(SMALL_FONT_ID, sideTextX, startY + 80 + height10 + relatedGap, shownIp.c_str());
+    }
   } else {
     // STA mode display (original behavior)
     // std::string ipInfo = "IP Address: " + connectedIP;
