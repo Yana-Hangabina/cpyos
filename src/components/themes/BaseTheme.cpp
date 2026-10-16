@@ -138,6 +138,13 @@ void drawBluetoothStatusIcon(const GfxRenderer& renderer, const int x, const int
 }  // namespace
 
 void BaseTheme::drawBatteryOutline(const GfxRenderer& renderer, int x, int y, int battWidth, int rectHeight) {
+  // CPY paints the fill as a rounded capsule (CpyTheme::fillBatteryIcon); the
+  // classic rectangle + nub outline around it read as a stray ring (reader
+  // status, device feedback 2026-10-17). Outline the same capsule instead.
+  if (UITheme::getInstance().usesCpyLayout()) {
+    renderer.drawRoundedRect(x, y, battWidth, rectHeight, 2, rectHeight / 2, true);
+    return;
+  }
 #ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
   if (battWidth == UiHighDpiProfile::batteryWidth && rectHeight == UiHighDpiProfile::batteryHeight) {
     drawTransparentBitmap(renderer, icon_battery_32x20, x, y, true);

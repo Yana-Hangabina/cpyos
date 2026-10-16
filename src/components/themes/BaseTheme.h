@@ -368,6 +368,10 @@ class BaseTheme {
   // Extra band height the masthead strip needs on top of mainTabTitleHeight
   // (home only); themes without a masthead reserve nothing.
   virtual int mainTabMastheadHeight() const { return 0; }
+  // Main bottom-tab-bar height. The shared default was the only source the
+  // layout ever consulted — theme metrics.tabBarHeight covers the sub-tab
+  // strips instead — so CPY sizes its roomier bar through this hook.
+  virtual int mainTabBarHeight() const { return UiHighDpiProfile::enabled ? UiHighDpiProfile::navigationHeight : 56; }
   // Empty-list placeholder: a centred message over the theme's own backdrop.
   virtual void drawEmptyState(const GfxRenderer& renderer, Rect rect, const char* message) const;
   // Scrim behind transient modals (option popups, slider dialogs) that float

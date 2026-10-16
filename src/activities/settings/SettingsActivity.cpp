@@ -25,6 +25,9 @@
 #include "ClearCacheActivity.h"
 #include "ClockSettingsActivity.h"
 #include "CrossPointSettings.h"
+#ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
+#include "components/icons/settings_icons.h"
+#endif
 #include "DictionaryDownloadActivity.h"
 #include "FontDownloadActivity.h"
 #include "HomeButtonSettingsActivity.h"
@@ -59,6 +62,9 @@
 namespace fui = freeink::ui;
 
 namespace {
+// Design frame 06: the group header (label + double rule) between the
+// capsule tabs and the card. drawChrome and the list spacer must agree.
+constexpr int16_t kCpyGroupHeaderH = 44;
 constexpr StrId OK_OPTION[] = {StrId::STR_OK_BUTTON};
 constexpr uint64_t BYTES_PER_TENTH_GB = 100000000ULL;
 
@@ -476,10 +482,21 @@ void SettingsActivity::rebuildRowItems() {
   rowValues_.assign(settings.size(), std::string());
   rowItems_.clear();
   rowItems_.reserve(settings.size());
+  const bool cpyIcons = UITheme::getInstance().usesCpyLayout();
   for (size_t i = 0; i < settings.size(); i++) {
     fui::ListItem item;
     item.label = I18N.get(settings[i].nameId);
     item.actionValue = static_cast<int16_t>(i);
+    // Design frame 06: every row carries a leading glyph; rows without a
+    // sensible match stay icon-less rather than wear a misleading one. Gated
+    // to the high-density profile so C3 does not pay the icon table's flash.
+    if (cpyIcons) {
+#ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
+      if (const freeink::Icon* icon = settings_icons::forSetting(settings[i].nameId)) {
+        item.icon = fui::bitmapFromIcon(*icon);
+      }
+#endif
+    }
     rowItems_.push_back(item);
   }
 }
@@ -1178,6 +1195,7 @@ void SettingsActivity::buildScreen(UiScreen& screen) {
                                                                 ? CrossPointSettings::SYNTHETIC_BOLD_STANDARD
                                                                 : CrossPointSettings::SYNTHETIC_BOLD_OFF);
     buildTabBar(screen, boldChineseCategories);
+    if (UITheme::getInstance().usesCpyLayout()) screen.spacer(kCpyGroupHeaderH);
   }
 
   // rowItems_ (label/actionValue) was built by rebuildRowItems() when the
@@ -1186,11 +1204,19 @@ void SettingsActivity::buildScreen(UiScreen& screen) {
   // vector growth) rather than building a new items/values vector on every
   // render.
   const auto& settings = *currentSettings;
+  const bool cpyRows = UITheme::getInstance().usesCpyLayout();
   for (size_t i = 0; i < settings.size(); i++) {
     rowValues_[i] = settingValueText(settings[i]);
-    rowItems_[i].value = rowValues_[i].empty() ? nullptr : rowValues_[i].c_str();
     rowItems_[i].toggle = false;
     applyCheckbox(settings[i], rowItems_[i]);
+    // Design frame 06: picker rows end with a chevron. The SDK ListItem has
+    // no chevron slot, so the value string carries it; toggle rows keep the
+    // switch and no value (setCheckboxRow nulls it — the checkbox-row pin
+    // asserts exactly that).
+    if (cpyRows && !rowItems_[i].toggle) {
+      rowValues_[i] += rowValues_[i].empty() ? ">" : " >";
+    }
+    rowItems_[i].value = rowItems_[i].toggle || rowValues_[i].empty() ? nullptr : rowValues_[i].c_str();
   }
 
   fui::ListProps props;
@@ -1207,6 +1233,9 @@ void SettingsActivity::buildScreen(UiScreen& screen) {
   props.labelText = screen.theme().smallText;
   props.labelText.maxLines = 2;
   if (UITheme::getInstance().usesCpyLayout()) {
+    // Design frame 06 row metrics: a 40px leading glyph, 18px to the label.
+    props.iconSize = 40;
+    props.textGap = 18;
     // Design frame 06: rows inside a group carry no dividers; the group card
     // ring is drawn under them by drawChrome.
     props.separator = fui::SeparatorStyle::None;
@@ -1236,7 +1265,17 @@ void SettingsActivity::drawChrome() {
     // tab bar height.
     const int tabBand =
         mappedInput.hasTouch() ? 66 : static_cast<int>(UITheme::getInstance().getMetrics().tabBarHeight);
-    const int listTop = content.y + tabBand + metrics.verticalSpacing;
+    // Group header (design frame 06 .grp + .dbl): the category name over a
+    // double hairline, between the capsules and the card. The list reserves
+    // the same band via the screen spacer in buildScreen.
+    const int grpTop = content.y + tabBand + metrics.verticalSpacing;
+    renderer.drawText(UI_12_FONT_ID, content.x + 32,
+                      grpTop + (kCpyGroupHeaderH - renderer.getLineHeight(UI_12_FONT_ID)) / 2 - 6,
+                      I18N.get(categoryNames[selectedCategoryIndex]), true, EpdFontFamily::BOLD);
+    const int ruleY = grpTop + kCpyGroupHeaderH - 8;
+    renderer.drawLine(content.x + 32, ruleY, content.x + content.width - 32, ruleY, true);
+    renderer.drawLine(content.x + 32, ruleY + 4, content.x + content.width - 32, ruleY + 4, true);
+    const int listTop = grpTop + kCpyGroupHeaderH;
     const int listBottom = content.y + content.height;
     if (listBottom - listTop > 8) {
       // 16px off each edge: the rows' own 32px text padding then reads as the

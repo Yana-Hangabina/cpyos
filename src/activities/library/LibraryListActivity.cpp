@@ -182,6 +182,7 @@ void LibraryListActivity::onEnter() {
   app.on(ACTION_REBUILD, &LibraryListActivity::rebuildActionTrampoline, this);
   app.on(ACTION_BACK, &LibraryListActivity::backActionTrampoline, this);
   app.on(ACTION_CHIP, &LibraryListActivity::chipActionTrampoline, this);
+  app.on(ACTION_SORT, &LibraryListActivity::sortActionTrampoline, this);
 
   // Recent is backed by the resident store. Prune before opening the index so
   // its persistence write never overlaps the long-lived index reader.
@@ -841,6 +842,28 @@ void LibraryListActivity::setSourceChip(const int value) {
   requestUpdate();
 }
 
+void LibraryListActivity::sortActionTrampoline(const fui::ActionEvent&, void* user) {
+  static_cast<LibraryListActivity*>(user)->promptSortMenu();
+}
+
+void LibraryListActivity::promptSortMenu() {
+  const char* options[] = {tr(STR_LIBRARY_TAB_RECENT), tr(STR_LIBRARY_TAB_TITLE), tr(STR_LIBRARY_TAB_AUTHOR),
+                           tr(STR_SORT_REVERSE)};
+  app.clearTapFlash();
+  optionPopup.show(tr(STR_LIBRARY), tr(STR_LIBRARY), options, 4, activeTabIndex, [this](const int choice) {
+    swallowHeldReleases();
+    if (choice >= 0 && choice < TAB_SLOTS) {
+      selectTab(choice, false);
+    } else if (choice == 3) {
+      selectTab(activeTabIndex, true);
+    }
+    requestUpdate();
+  });
+  // show() itself does not repaint; without this the menu stayed invisible
+  // until the next unrelated update (caught in the sim).
+  requestUpdate();
+}
+
 // Title and author for one entry, read straight from the index. Only ever
 // called for rows about to be drawn, so at most a screenful of strings exists
 // at once.
@@ -1161,6 +1184,11 @@ void LibraryListActivity::buildHeader(UiScreen& screen) {
     // min-touch to 64 keeps the pair metrically disjoint.
     header.status.showBattery = false;
     header.status.clockText = nullptr;
+    // Plain style, no edges: the popup style's background fill covered the
+    // title band's bottom hairline under the buttons (device feedback: a gap
+    // in the rule).
+    header.styles = fui::plainStyles(fui::Paint::solid(fui::Color::Black));
+    header.borderEdges = fui::EdgesNone;
     header.trailingSize = 64;
     header.minTouchSize = 64;
     header.trailingStyles.normal.border = fui::Paint::solid(fui::Color::Black);
@@ -1240,6 +1268,29 @@ void LibraryListActivity::drawSourceChips(UiScreen& screen, const int rowY) {
         fui::Rect{static_cast<int16_t>(x), static_cast<int16_t>(y), static_cast<int16_t>(chipWidth), kCpyChipHeight},
         ACTION_CHIP, static_cast<int16_t>(chip.value), fui::InputTouch);
     x += chipWidth + kCpyChipGap;
+  }
+
+  // Sort dropdown capsule at the row's right end: current order + a drawn
+  // triangle (no glyph risk). Tapping opens the order menu (device feedback:
+  // one control row, not the old chips + full-slot sort strip).
+  {
+    const char* sortLabel = tabLabelFor(activeTabIndex);
+    const int labelW = renderer.getTextWidth(UI_10_FONT_ID, sortLabel);
+    constexpr int kArrow = 20;
+    const int capsuleW = labelW + kCpyChipPadX * 2 + kArrow;
+    const int capsuleX = renderer.getScreenWidth() - kCpyChipsSidePad - capsuleW;
+    renderer.fillRoundedRect(capsuleX, y, capsuleW, kCpyChipHeight, kCpyChipRadius, Color::White);
+    renderer.drawRoundedRect(capsuleX, y, capsuleW, kCpyChipHeight, 1, kCpyChipRadius, true);
+    const int sortTextY = y + (kCpyChipHeight - renderer.getLineHeight(UI_10_FONT_ID)) / 2;
+    renderer.drawText(UI_10_FONT_ID, capsuleX + kCpyChipPadX, sortTextY, sortLabel);
+    const int triX = capsuleX + kCpyChipPadX + labelW + 6;
+    const int triY = y + kCpyChipHeight / 2;
+    const int xs[3] = {triX, triX + 12, triX + 6};
+    const int ys[3] = {triY - 4, triY - 4, triY + 5};
+    renderer.fillPolygon(xs, ys, 3);
+    screen.frame().hit(fui::Rect{static_cast<int16_t>(capsuleX), static_cast<int16_t>(y),
+                                 static_cast<int16_t>(capsuleW), kCpyChipHeight},
+                       ACTION_SORT, 0, fui::InputTouch);
   }
 }
 
@@ -1613,8 +1664,9 @@ void LibraryListActivity::render(RenderLock&& lock) {
       // the sort strip, above the position readout line over the tab bar. The
       // strip is reserved explicitly — without it the duck lattice ran under
       // the sort labels (sim review, 2026-10-16).
-      const int16_t stripH = mappedInput.hasTouch() ? TOUCH_TAB_BAR_HEIGHT
-                                                    : static_cast<int16_t>(metrics.tabBarHeight);
+      // The shelf folds its sort into the chip row (cpyHideTabStrip), so the
+      // band starts right below the action row — no strip reservation.
+      const int16_t stripH = 0;
       band.y += kCpyChipsRowHeight + stripH;
       band.height = std::max(0, band.height - kCpyChipsRowHeight - stripH -
                                     renderer.getLineHeight(SMALL_FONT_ID) - metrics.verticalSpacing);

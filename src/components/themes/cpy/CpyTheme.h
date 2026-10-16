@@ -56,10 +56,9 @@ constexpr ThemeMetrics makeValues() {
   metrics.menuRowHeight = UiHighDpiProfile::enabled ? 96 : 64;
   metrics.menuSpacing = 0;
 
-  // 118 (was 96): at 96 the 56px icons plus the label filled the bar exactly
-  // with zero headroom; at 112 the labels still ran into the bottom screen
-  // edge (device feedback, 2026-10-16). The icons keep their 56px bitmaps.
-  metrics.tabBarHeight = UiHighDpiProfile::enabled ? 118 : 60;
+  // Sub-tab strips (settings sort rows etc.), not the main bottom bar — the
+  // main bar's height comes from mainTabBarHeight() above.
+  metrics.tabBarHeight = UiHighDpiProfile::enabled ? 96 : 60;
   metrics.tabSpacing = 8;
   metrics.mainTabTitleHeight = UiHighDpiProfile::enabled ? 88 : 64;
 
@@ -162,6 +161,11 @@ class CpyTheme final : public LyraTheme {
   // ride beside the clock and battery), so no extra band height is reserved
   // (device feedback: the separate strip wasted vertical space).
   int mainTabMastheadHeight() const override { return 0; }
+  // 126: the 56px tab glyphs plus the label line fill a 96px bar to the last
+  // pixel and the labels ran into the panel's bottom edge (three device
+  // reports). The icons keep their 56px bitmaps; the extra height is clearance
+  // above and below the icon+label stack.
+  int mainTabBarHeight() const override { return UiHighDpiProfile::enabled ? 126 : 60; }
   // Empty state: the duck pattern tiles the backdrop and the message sits on
   // a white strip so it stays readable over the pattern.
   void drawEmptyState(const GfxRenderer& renderer, Rect rect, const char* message) const override;

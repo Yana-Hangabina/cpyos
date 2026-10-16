@@ -19,6 +19,10 @@ program = r'''
 #include "components/lists/list.h"
 namespace fui=freeink::ui;
 struct CrossPointSettings { static constexpr int INX=5; int uiTheme=0; uint8_t value=0; } SETTINGS;
+// The extracted row refresh now consults the theme for its CPY-only trims
+// (chevron suffix, icon metrics); pinned off here so the historical-value
+// assertions below keep their INX-era meaning.
+struct UITheme { static UITheme& getInstance(){static UITheme t;return t;} bool usesCpyLayout(){return false;} };
 struct BaseTheme { static void setCheckboxRow(fui::ListItem&,bool); } GUI;
 @GUARD@
 enum class StrId { STR_STATE_OFF, STR_STATE_ON, OTHER };

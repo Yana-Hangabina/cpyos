@@ -680,6 +680,10 @@ void InxRecentActivity::drawDashboard(const Rect& content) {
     const int recentCount = dashRecentMax();
     if (dashRecent_ >= recentCount) dashRecent_ = 0;
     const Rect cover{rects.firstCard.x + 24, rects.firstCard.y + 24, 168, 224};
+    // Without this the dashboard ran with thumbnailHeight == 0: drawBookCover
+    // fell to the placeholder and prepareNextMissingCover refused to generate
+    // (device feedback: the continue card never showed a real cover).
+    setThumbnailHeight(cover.height);
     drawBookCover(dashRecent_, cover);
     const int textX = cover.x + cover.width + 24;
     const int cardRight = rects.firstCard.x + rects.firstCard.width - 24;
@@ -716,14 +720,18 @@ void InxRecentActivity::drawDashboard(const Rect& content) {
     // "继续阅读" is the card's primary action: a black filled pill (the
     // design's button language) instead of the old bold text link that read
     // as static copy (user feedback, 2026-10-16).
+    // Outlined capsule: an unfocused action must not read as inverted/pressed
+    // (device feedback, 2026-10-17); black fill is reserved for the focused
+    // state language used elsewhere (chips, disclosure pills).
     const std::string resume = std::string(tr(STR_RESUME)) + " >";
     const int resumeW = renderer.getTextWidth(UI_12_FONT_ID, resume.c_str(), EpdFontFamily::BOLD);
     constexpr int kPillH = 52;
     const int pillW = resumeW + 56;
     const int pillY = rects.firstCard.y + rects.firstCard.height - 24 - kPillH;
-    renderer.fillRoundedRect(textX, pillY, pillW, kPillH, kPillH / 2, Color::Black);
+    renderer.fillRoundedRect(textX, pillY, pillW, kPillH, kPillH / 2, Color::White);
+    renderer.drawRoundedRect(textX, pillY, pillW, kPillH, 2, kPillH / 2, true);
     renderer.drawText(UI_12_FONT_ID, textX + (pillW - resumeW) / 2,
-                      pillY + (kPillH - renderer.getLineHeight(UI_12_FONT_ID)) / 2, resume.c_str(), false,
+                      pillY + (kPillH - renderer.getLineHeight(UI_12_FONT_ID)) / 2, resume.c_str(), true,
                       EpdFontFamily::BOLD);
     // Carousel position dots (recent three): filled = shown book; swipe
     // left/right on the card cycles (user request, 2026-10-16).

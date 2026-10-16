@@ -6,6 +6,8 @@
 #include <cstdint>
 
 #include "components/themes/BaseTheme.h"
+#include "folder.h"
+#include "wifi.h"
 
 namespace InxAppIcons {
 inline constexpr int size = 32;
@@ -288,6 +290,14 @@ constexpr const uint8_t* get(const UIIcon icon) {
   switch (icon) {
     case UIIcon::Transfer:
       return Transfer.data();
+    // The home quick tiles drew Wifi/File as nothing at all: these enum values
+    // had no case here (the switch fell to `default: return nullptr`) even
+    // though the project owns 32x32 bitmaps for both (device feedback,
+    // 2026-10-17).
+    case UIIcon::Wifi:
+      return WifiIcon;
+    case UIIcon::File:
+      return FolderIcon;
     case UIIcon::Opds:
       return Opds.data();
     case UIIcon::ReadingStats:

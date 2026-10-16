@@ -61,7 +61,7 @@ MainTabLayout Activity::mainTabLayout() const {
     safe.height = std::max(0, safeBottom - safe.y);
   }
   return MainTabs::layout(safe, metrics.topPadding,
-                          tabsAtBottom                ? MainTabs::bottomBarHeight
+                          tabsAtBottom ? theme.getTheme().mainTabBarHeight()
                           : UiHighDpiProfile::enabled ? UiHighDpiProfile::navigationHeight
                                                       : metrics.headerHeight,
                           tabsAtBottom, showStatus ? MainTabs::statusBarHeight : 0,

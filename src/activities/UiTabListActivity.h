@@ -34,6 +34,10 @@ class UiTabListActivity : public UiListActivity {
   // design frame 06) instead of full-slot pills. Settings opts in.
   virtual bool cpyCapsuleTabs() const { return false; }
 
+  // CPY: drop the fui tab strip entirely — the shelf now carries its sort in
+  // a dropdown capsule on the chip row (one control row instead of two).
+  virtual bool cpyHideTabStrip() const { return false; }
+
   UiTabListActivity(const char* name, GfxRenderer& renderer, MappedInputManager& mappedInput,
                     bool wantsTouchLongPress = false);
 

@@ -68,6 +68,11 @@ class LibraryListActivity final : public UiTabListActivity {
   static constexpr freeink::ui::ActionId ACTION_REBUILD = ACTION_SEARCH + 1;
   static constexpr freeink::ui::ActionId ACTION_BACK = ACTION_REBUILD + 1;
   static constexpr freeink::ui::ActionId ACTION_CHIP = ACTION_BACK + 1;
+  static constexpr freeink::ui::ActionId ACTION_SORT = ACTION_CHIP + 1;
+  // The sort lives in a dropdown capsule on the chip row (device feedback:
+  // two stacked control rows wasted height and the design language is one
+  // row of capsules).
+  bool cpyHideTabStrip() const override { return true; }
 
   // Source filter (design frame 03's chip row). The WeRead chip filters the
   // books WeRead cached to /WeRead/*.epub: fully downloaded books DO land on
@@ -114,8 +119,12 @@ class LibraryListActivity final : public UiTabListActivity {
   static void rebuildActionTrampoline(const freeink::ui::ActionEvent& event, void* user);
   static void backActionTrampoline(const freeink::ui::ActionEvent& event, void* user);
   static void chipActionTrampoline(const freeink::ui::ActionEvent& event, void* user);
+  static void sortActionTrampoline(const freeink::ui::ActionEvent& event, void* user);
   // Applies a chip selection and re-runs the filter when it changed.
   void setSourceChip(int value);
+  // The sort dropdown: options over the three orders plus a direction
+  // toggle, applied through selectTab so the list rebuild stays in one path.
+  void promptSortMenu();
 
   // Data
   void applyFilter();

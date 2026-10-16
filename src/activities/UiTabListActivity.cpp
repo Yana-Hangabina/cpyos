@@ -134,6 +134,9 @@ void UiTabListActivity::syncTabListViewport(UiScreen& screen, fui::ListProps& pr
 }
 
 void UiTabListActivity::buildTabBar(UiScreen& screen, const bool boldLabels) {
+  // The shelf folds its sort control into the chip row (a dropdown capsule),
+  // so the shared tab strip stays out of the layout entirely.
+  if (UITheme::getInstance().hasMainTabs() && cpyHideTabStrip() && UITheme::getInstance().usesCpyLayout()) return;
   if (UITheme::getInstance().hasMainTabs()) {
     const auto& metrics = UITheme::getInstance().getMetrics();
 

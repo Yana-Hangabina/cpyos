@@ -121,10 +121,10 @@ void CpyTheme::drawBatteryPill(const GfxRenderer& renderer, const int right, con
   if (showPercent) {
     char text[8];
     std::snprintf(text, sizeof(text), "%u", static_cast<unsigned>(percentage));
-    // UI_10 reads at the mockup's digit proportion inside the 26px pill and
-    // keeps the three-digit worst case within the cavity; the big-band face
-    // overflowed into the screen edge at 100%.
-    const int fontId = UiHighDpiProfile::enabled ? UI_10_FONT_ID : STATUS_NUMERIC_FONT_ID;
+    // The numeric face only: the UI text faces render ~27px ink at high DPI,
+    // taller than the whole 26px pill (device feedback 2026-10-17: digits and
+    // pill out of proportion). The legacy numeric bitmap sits at ~17px.
+    constexpr int fontId = STATUS_NUMERIC_FONT_ID;
     const int textWidth = renderer.getTextWidth(fontId, text);
     const int textY = top + (height - renderer.getLineHeight(fontId)) / 2;
     if (textWidth + 10 <= cavityWidth) {
