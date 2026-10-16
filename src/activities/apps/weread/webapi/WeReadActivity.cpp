@@ -2459,6 +2459,23 @@ void WeReadActivity::render(RenderLock&&) {
       }
       const int lineHeight = renderer.getLineHeight(UI_10_FONT_ID);
       const int textGap = metrics.verticalSpacing;
+      if (UITheme::getInstance().usesCpyLayout()) {
+        // Design frame 11: the QR sits in a card with the two copy lines
+        // under it (the app-wide card frame, not a bare QR on white).
+        constexpr int kQrSize = 300;
+        constexpr int kPad = 20;
+        const int cardSide = kQrSize + 2 * kPad;
+        const int groupHeight = cardSide + textGap + lineHeight * 2;
+        const int cardY = content.y + std::max(0, (content.height - groupHeight) / 2);
+        const Rect card{content.x + (content.width - cardSide) / 2, cardY, cardSide, cardSide};
+        GUI.drawCardFrame(renderer, card, false);
+        QrUtils::drawQrCode(renderer, Rect{card.x + kPad, card.y + kPad, kQrSize, kQrSize}, qrUrl_);
+        renderer.drawCenteredText(UI_10_FONT_ID, card.y + card.height + textGap, tr(STR_WEREAD_SCAN_LOGIN));
+        char target[64];
+        snprintf(target, sizeof(target), "\"%s\"", tr(STR_WEREAD_TITLE));
+        renderer.drawCenteredText(UI_10_FONT_ID, card.y + card.height + textGap + lineHeight, target);
+        break;
+      }
       const int qrLimit = content.height - textGap - lineHeight * 2;
       const int qrSide = std::max(1, std::min(content.width * 4 / 5, qrLimit));
       const int groupHeight = qrSide + textGap + lineHeight * 2;
