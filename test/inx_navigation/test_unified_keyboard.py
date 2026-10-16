@@ -38,10 +38,9 @@ def metrics_code(ref=None):
     code += (ROOT/'src/components/UiHighDpiProfile.h').read_text().replace('#pragma once', '')
     code += re.search(r'namespace UiHighDpiProfile \{.*?namespace UiHighDpiProfile', (ROOT/'src/components/themes/BaseTheme.h').read_text(), re.S).group() + '\n'
     for path, name in [('src/components/themes/BaseTheme.h','Base'),
-                       ('src/components/themes/upstream/UpstreamStyleTheme.h','Lyra'),
-                       ('src/components/themes/upstream/UpstreamStyleTheme.h','Inx'),
+                       ('src/components/themes/upstream/UpstreamStyleTheme.h','UpstreamStyle'),
                        ('src/components/themes/cpy/CpyTheme.h','Cpy')]:
-        text = read(path) if name not in ('Inx','Cpy') else (ROOT/path).read_text()
+        text = read(path) if name != 'Cpy' else (ROOT/path).read_text()
         start = text.index(f'namespace {name}Metrics {{')
         end = text.index('\nclass ', start)
         code += text[start:end] + '\n'
@@ -92,7 +91,7 @@ struct UITheme {
   }
   const ThemeMetrics& getMetrics() const {
     static ThemeMetrics metrics;
-    const ThemeMetrics* all[]={&InxMetrics::values,&CpyMetrics::values};
+    const ThemeMetrics* all[]={&CpyMetrics::values};
     metrics=*all[int(SETTINGS.uiTheme)];
     // CPY bakes the profile itself (metricsIncludeProfile) and layers
     // post-profile overrides; INX keeps the legacy re-apply (idempotent).
