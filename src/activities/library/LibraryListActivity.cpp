@@ -1,5 +1,6 @@
 #include "LibraryListActivity.h"
 
+#include <Bitmap.h>
 #include <FreeInkUIIcon.h>
 #include <GfxRenderer.h>
 #include <HalDisplay.h>
@@ -16,6 +17,7 @@
 #include <cstdio>
 
 #include "CrossPointSettings.h"
+#include "InxItemLayout.h"
 #include "MappedInputManager.h"
 #include "RecentBooksStore.h"
 #include "activities/util/ConfirmationActivity.h"
@@ -27,6 +29,7 @@
 #include "components/icons/search32.h"
 #include "fontIds.h"
 #include "util/BookCacheUtils.h"
+#include "util/BookCoverLoader.h"
 
 namespace fui = freeink::ui;
 
@@ -43,6 +46,42 @@ constexpr int16_t kCpyChipGap = 14;
 constexpr int16_t kCpyChipPadX = 28;
 constexpr int16_t kCpyChipsSidePad = 32;  // matches the band's kRowPadding
 constexpr int16_t kCpyChipRadius = kCpyChipHeight / 2;
+
+// CPY cover grid (design frame 03): 32px side padding, 24px between cells,
+// a 26px serif "spine" left of a 254px-tall cover, then a 44px numbered
+// strip under each row (10px gap, 26px breath) -- the mockup's own numbers.
+constexpr int16_t kGridSidePad = 32;
+constexpr int16_t kGridCellGap = 24;
+constexpr int16_t kGridSpineWidth = 26;
+constexpr int16_t kGridSpineGap = 8;
+constexpr int16_t kGridCoverHeight = 254;
+constexpr int16_t kGridStripHeight = 44;
+constexpr int16_t kGridStripGapTop = 10;
+constexpr int16_t kGridRowGapBottom = 26;
+constexpr int16_t kGridTopInset = 10;
+constexpr int16_t kGridRowPitch =
+    kGridCoverHeight + kGridStripGapTop + kGridStripHeight + kGridRowGapBottom;
+constexpr int16_t kGridCoverRadius = 4;
+constexpr int16_t kGridStripRadius = 12;
+
+// One CJK glyph per line (design `.spine` / `.cover b { writing-mode:
+// vertical-rl }`). Latin stacks letter by letter, exactly like the mockup.
+void drawVerticalText(const GfxRenderer& renderer, const int fontId, const int colX, const int colWidth, int y,
+                      const int maxY, const char* text) {
+  if (text == nullptr) return;
+  const int step = renderer.getTextHeight(fontId) + 2;
+  const char* p = text;
+  while (*p != '\0' && y + step <= maxY) {
+    const auto c = static_cast<unsigned char>(*p);
+    const int len = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1;
+    char buf[5] = {};
+    for (int i = 0; i < len && p[i] != '\0'; i++) buf[i] = p[i];
+    const int width = renderer.getTextWidth(fontId, buf);
+    renderer.drawText(fontId, colX + (colWidth - width) / 2, y, buf);
+    y += step;
+    p += len;
+  }
+}
 
 constexpr int RECENT_TAB = 0;
 constexpr int TITLE_TAB = 1;
@@ -651,6 +690,7 @@ void LibraryListActivity::applyFilter() {
   filtered.reset();
   filteredCount = 0;
   filterFailed = false;
+  gridEpoch++;
   // The header shows the active query in place of the screen title, so the
   // reader can see what narrowed the list without reopening the keyboard.
   headerSearchTitle = query.empty() ? std::string() : "“" + query + "”";
@@ -835,11 +875,17 @@ bool LibraryListActivity::handleCustomInput() {
   if (swipe == MappedInputManager::SwipeDir::Up || swipe == MappedInputManager::SwipeDir::Down) {
     const int count = listCount();
     if (count > 0 && !tabsFocused()) {
-      const auto& nav = activeNav();
-      if (swipe == MappedInputManager::SwipeDir::Up) {
-        moveRingTo(ButtonNavigator::nextPageIndex(selectedEntry(), count, nav.pageRows()) + 1);
+      if (usesCoverGrid()) {
+        // Grid: a swipe steps one ROW of covers (design §2.9).
+        const int step = swipe == MappedInputManager::SwipeDir::Up ? kGridCols : -kGridCols;
+        moveRingTo(std::clamp(selectedEntry() + step, 0, count - 1) + 1);
       } else {
-        moveRingTo(ButtonNavigator::previousPageIndex(selectedEntry(), count, nav.pageRows()) + 1);
+        const auto& nav = activeNav();
+        if (swipe == MappedInputManager::SwipeDir::Up) {
+          moveRingTo(ButtonNavigator::nextPageIndex(selectedEntry(), count, nav.pageRows()) + 1);
+        } else {
+          moveRingTo(ButtonNavigator::previousPageIndex(selectedEntry(), count, nav.pageRows()) + 1);
+        }
       }
     }
     return true;
@@ -863,7 +909,8 @@ bool LibraryListActivity::handleButtons() {
       showRecentBookOptions(selectedEntry());
     } else if (deleteEligible()) {
       if (count > 0) promptDeleteBook(selectedEntry());
-    } else if (!groupsCollapsed && groupable()) {
+    } else if (!usesCoverGrid() && !groupsCollapsed && groupable()) {
+      // Grouping is a list-mode concept; the grid stays flat.
       collapseGroups(selectedEntry());
     } else {
       activateIndex(selectedEntry());
@@ -1148,6 +1195,177 @@ void LibraryListActivity::drawChrome() {
   drawPageHeader(Rect{0, metrics.topPadding, renderer.getScreenWidth(), metrics.headerHeight}, title);
 }
 
+bool LibraryListActivity::usesCoverGrid() const {
+  return UITheme::getInstance().usesCpyLayout() &&
+         SETTINGS.inxLibraryLayout == static_cast<uint8_t>(InxItemLayout::Icons);
+}
+
+void LibraryListActivity::buildCoverGrid(UiScreen& screen) {
+  const int count = bookRowCount();
+  if (count <= 0) return;
+
+  const int screenWidth = renderer.getScreenWidth();
+  const int cellWidth = (screenWidth - 2 * kGridSidePad - (kGridCols - 1) * kGridCellGap) / kGridCols;
+  const int coverWidth = cellWidth - kGridSpineWidth - kGridSpineGap;
+  const fui::Rect body = screen.body();
+  const int gridTop = body.y + kGridTopInset;
+  const int visibleRows = std::max(1, (static_cast<int>(body.height) - kGridTopInset) / kGridRowPitch);
+  const int rows = (count + kGridCols - 1) / kGridCols;
+
+  // Viewport follows the selection a row at a time; it only moves when the
+  // focused cell leaves the visible rows (the list's follow model, rowwise).
+  const int selRow = selectedEntry() / kGridCols;
+  const int maxTopRow = std::max(0, rows - visibleRows);
+  gridTopRow = std::clamp(gridTopRow, 0, maxTopRow);
+  if (selRow < gridTopRow) {
+    gridTopRow = selRow;
+  } else if (selRow >= gridTopRow + visibleRows) {
+    gridTopRow = selRow - visibleRows + 1;
+  }
+
+  const bool showSelection = showMainTabContentSelection();
+  const int selected = selectedEntry();
+  // Remember what each slot showed last frame: a slot whose entry is
+  // unchanged keeps its cover state; anything else restarts at Unchecked, so
+  // scrolling re-prewarms the covers that scroll into view.
+  int16_t prevSlotEntry[kGridCoverSlots];
+  for (int i = 0; i < kGridCoverSlots; i++) {
+    prevSlotEntry[i] = gridSlotEntry[i];
+    gridSlotEntry[i] = -1;
+  }
+
+  for (int row = 0; row < visibleRows; row++) {
+    const int rowIndex = gridTopRow + row;
+    if (rowIndex >= rows) break;
+    const int rowY = gridTop + row * kGridRowPitch;
+    std::string rowTitles[kGridCols];
+
+    for (int col = 0; col < kGridCols; col++) {
+      const int entry = rowIndex * kGridCols + col;
+      if (entry >= count) break;
+      const int cellX = kGridSidePad + col * (cellWidth + kGridCellGap);
+      const int coverX = cellX + kGridSpineWidth + kGridSpineGap;
+      const Rect cover{coverX, rowY, coverWidth, kGridCoverHeight};
+
+      std::string author;
+      rowTextFor(entry, rowTitles[col], author);
+      // Spine: the vertical serif title strip (design `.spine`).
+      drawVerticalText(renderer, NOTOSERIF_12_FONT_ID, cellX, kGridSpineWidth, rowY + 6,
+                       rowY + kGridCoverHeight - 6, rowTitles[col].c_str());
+
+      const int slot = row * kGridCols + col;
+      if (slot < kGridCoverSlots) {
+        if (prevSlotEntry[slot] != entry || gridSlotEpoch[slot] != gridEpoch) {
+          gridCovers[slot] = GridCover::Unchecked;
+          gridCoverPaths[slot].clear();
+        }
+        gridSlotEntry[slot] = static_cast<int16_t>(entry);
+        gridSlotEpoch[slot] = gridEpoch;
+      }
+
+      bool drewCover = false;
+      if (slot < kGridCoverSlots && gridCovers[slot] == GridCover::Ready && !gridCoverPaths[slot].empty()) {
+        HalFile file;
+        if (Storage.openFileForRead("LIB", gridCoverPaths[slot], file)) {
+          Bitmap bitmap(file);
+          if (bitmap.parseHeaders() == BmpReaderError::Ok && bitmap.getWidth() > 0 && bitmap.getHeight() > 0) {
+            drewCover = renderer.drawBitmapCropToFill(bitmap, cover.x, cover.y, cover.width, cover.height);
+          }
+        }
+        if (!drewCover) {
+          gridCovers[slot] = GridCover::Missing;
+          gridCoverPaths[slot].clear();
+        }
+      }
+      if (!drewCover) {
+        // No cover yet: the mockup's framed placeholder with the title set
+        // vertically, so the grid reads as a shelf even before prewarming.
+        renderer.drawRoundedRect(cover.x, cover.y, cover.width, cover.height, 1, kGridCoverRadius, true);
+        drawVerticalText(renderer, UI_10_FONT_ID, cover.x + 10, cover.width - 20, cover.y + 14,
+                         cover.y + cover.height - 14, rowTitles[col].c_str());
+      }
+      if (showSelection && entry == selected) {
+        renderer.drawRoundedRect(cover.x - 3, cover.y - 3, cover.width + 6, cover.height + 6, 3,
+                                 kGridCoverRadius + 3, true);
+      }
+      screen.frame().hit(
+          fui::Rect{static_cast<int16_t>(cellX), static_cast<int16_t>(rowY), static_cast<int16_t>(cellWidth),
+                    kGridCoverHeight},
+          ACTION_ROW, static_cast<int16_t>(entry), fui::InputTouch | fui::InputLongPress);
+    }
+
+    // Numbered strip under the row (design `.strip`): "01 <title>" per cell,
+    // one rounded box with dividers.
+    const int stripY = rowY + kGridCoverHeight + kGridStripGapTop;
+    const int stripWidth = screenWidth - 2 * kGridSidePad;
+    renderer.fillRoundedRect(kGridSidePad, stripY, stripWidth, kGridStripHeight, kGridStripRadius, Color::White);
+    renderer.drawRoundedRect(kGridSidePad, stripY, stripWidth, kGridStripHeight, 1, kGridStripRadius, true);
+    for (int col = 0; col < kGridCols; col++) {
+      const int slotX = kGridSidePad + col * stripWidth / kGridCols;
+      const int slotW = (col + 1) * stripWidth / kGridCols - col * stripWidth / kGridCols;
+      if (col > 0) renderer.drawLine(slotX, stripY + 1, slotX, stripY + kGridStripHeight - 2, true);
+      const int entry = rowIndex * kGridCols + col;
+      if (entry >= count) continue;
+      char num[8];
+      snprintf(num, sizeof(num), "%02d", entry + 1);
+      const std::string label = std::string(num) + " " + rowTitles[col];
+      const std::string shown = renderer.truncatedText(SMALL_FONT_ID, label.c_str(), slotW - 20);
+      const int textY = stripY + (kGridStripHeight - renderer.getLineHeight(SMALL_FONT_ID)) / 2;
+      renderer.drawText(SMALL_FONT_ID, slotX + (slotW - renderer.getTextWidth(SMALL_FONT_ID, shown.c_str())) / 2,
+                        textY, shown.c_str());
+      screen.frame().hit(fui::Rect{static_cast<int16_t>(slotX), static_cast<int16_t>(stripY),
+                                   static_cast<int16_t>(slotW), kGridStripHeight},
+                         ACTION_ROW, static_cast<int16_t>(entry), fui::InputTouch);
+    }
+  }
+
+  GUI.drawSideScrollBar(renderer, Rect{0, gridTop, screenWidth, static_cast<int>(body.height) - kGridTopInset}, count,
+                        gridTopRow * kGridCols, visibleRows * kGridCols);
+}
+
+bool LibraryListActivity::prepareNextGridCover() {
+  // Runs after the frame is on the panel: cache probes and coverless books
+  // are cheap and all go in one sweep; a book that actually PARSES stops the
+  // pass (one generation per frame -- the InxRecent prewarm pattern).
+  bool anyReady = false;
+  for (int slot = 0; slot < kGridCoverSlots; slot++) {
+    if (gridCovers[slot] != GridCover::Unchecked || gridSlotEntry[slot] < 0) continue;
+    const int entry = gridSlotEntry[slot];
+    std::string path;
+    if (entry < pinnedCount()) {
+      const auto& books = RECENT_BOOKS.getBooks();
+      if (entry < 0 || entry >= static_cast<int>(books.size())) {
+        gridCovers[slot] = GridCover::Unavailable;
+        continue;
+      }
+      path = books[static_cast<size_t>(entry)].path;
+    } else {
+      const uint16_t ordinal = index.ordinalForRow(sortOrder, static_cast<uint16_t>(rowFor(entry)));
+      library::ClixRecord record{};
+      if (ordinal == 0xFFFF || !index.readRecord(ordinal, record) || !index.readPath(record, path)) {
+        gridCovers[slot] = GridCover::Unavailable;
+        continue;
+      }
+    }
+    bool generated = false;
+    std::string thumb;
+    {
+      GfxRenderer::FrameBufferLoan loan(renderer);
+      thumb = BookCoverLoader::ensureThumbnail(path, kGridCoverHeight, &generated);
+    }
+    if (thumb.empty()) {
+      gridCovers[slot] = GridCover::Unavailable;
+      continue;
+    }
+    gridCoverPaths[slot] = thumb;
+    gridCovers[slot] = GridCover::Ready;
+    anyReady = true;
+    if (generated) break;
+  }
+  if (anyReady) requestUpdate();
+  return true;
+}
+
 void LibraryListActivity::buildScreen(UiScreen& screen) {
   const auto& metrics = UITheme::getInstance().getMetrics();
   // The position readout owns the line above the hints; rows must not overlap
@@ -1178,6 +1396,10 @@ void LibraryListActivity::buildScreen(UiScreen& screen) {
     // The placeholder is painted by render() after the frame: the theme's
     // drawEmptyState adds the CPY duck backdrop under the message, which a
     // plain centred-text component cannot do.
+    return;
+  }
+  if (usesCoverGrid()) {
+    buildCoverGrid(screen);
     return;
   }
   buildRows(screen);
@@ -1246,6 +1468,8 @@ const char* LibraryListActivity::emptyStateMessage() const {
 void LibraryListActivity::render(RenderLock&& lock) {
   if (optionPopup.processRender(renderer, mappedInput)) return;
   UiTabListActivity::render(std::move(lock));
+  // Grid covers prewarm one per frame, after the frame is already on screen.
+  if (bookRowCount() > 0 && usesCoverGrid() && prepareNextGridCover()) return;
   // Empty state: the fui frame drew the chrome and left the content band
   // blank, so the backdrop + message can land on top and refresh once more.
   // The band matches the fui content margins (header above, readout + hints

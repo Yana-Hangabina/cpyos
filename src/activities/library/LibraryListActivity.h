@@ -118,6 +118,26 @@ class LibraryListActivity final : public UiTabListActivity {
   void applyFilter();
   int bookRowCount() const;
   int rowFor(int entry) const;
+
+  // --- CPY cover grid (design frame 03), the default shelf style ------------
+  // Reads SETTINGS.inxLibraryLayout (the settings menu's 书架显示 selector):
+  // Icons -> cover grid, List -> the text rows. Covers are prewarmed one per
+  // frame: EPUB parsing is far too slow to do several in one pass.
+  static constexpr int kGridCols = 3;
+  static constexpr int kGridCoverSlots = 9;
+  enum class GridCover : uint8_t { Unchecked, Ready, Missing, Unavailable };
+  GridCover gridCovers[kGridCoverSlots] = {};
+  std::string gridCoverPaths[kGridCoverSlots];
+  int16_t gridSlotEntry[kGridCoverSlots] = {};
+  // Bumped whenever the entry list's meaning changes (filter, search, sort,
+  // rebuild). Row POSITIONS renumber across those, so a slot must not keep a
+  // cover just because "position 1" still exists.
+  uint16_t gridEpoch = 0;
+  uint16_t gridSlotEpoch[kGridCoverSlots] = {};
+  int gridTopRow = 0;
+  bool usesCoverGrid() const;
+  void buildCoverGrid(UiScreen& screen);
+  bool prepareNextGridCover();
   // fileName, when asked for, is the on-card name the row's icon derives from
   // (the display title may come from metadata and carry no extension).
   bool rowTextFor(int entry, std::string& title, std::string& author, std::string* fileName = nullptr);
