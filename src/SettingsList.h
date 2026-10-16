@@ -57,7 +57,10 @@ inline SettingInfo buildFontFamilySetting(const SdCardFontRegistry* registry) {
     // appending a marker cannot change the stored value.
     std::transform(families.begin(), families.end(), std::back_inserter(s.enumStringValues),
                    [](const SdCardFontFamilyInfo& f) {
-                     return f.vector ? f.name + "  " + I18N.get(StrId::STR_VECTOR_FONT_TAG) : f.name;
+                     // Tag follows the file's real extension (TTF/OTF/TTC); the
+                     // generic vector tag is only a fallback. An .otf is not a TTF.
+                     const char* tag = f.formatTag();
+                     return f.vector ? f.name + "  " + (tag ? tag : I18N.get(StrId::STR_VECTOR_FONT_TAG)) : f.name;
                    });
   } else {
     s.enumValues = std::move(enumValues);
