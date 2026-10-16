@@ -139,9 +139,14 @@ void TextSettingsActivity::onEnter() {
       entry.settingIndex = static_cast<uint8_t>(CrossPointSettings::BUILTIN_FONT_COUNT + i);
       // 矢量字体（.ttf/.otf/.ttc）是运行时光栅化的，任意字号都能显示；其余是预烤好的
       // .cpfont 字集。标记只进 label，不进 name —— 见 FontEntry::label 的说明。
+      // 标记按真实扩展名（TTF/OTF/TTC），不能把所有矢量字体都标成 TTF。
       // / Vector families are rasterized at runtime and work at any size; the rest are
-      // pre-rasterized .cpfont sets. The marker goes into `label`, never into `name`.
-      if (families[i].vector) entry.label = entry.name + "  " + I18N.get(StrId::STR_VECTOR_FONT_TAG);
+      // pre-rasterized .cpfont sets. The marker goes into `label`, never into `name`,
+      // and follows the file's real extension — an .otf is not a "TTF".
+      if (families[i].vector) {
+        const char* tag = families[i].formatTag();
+        entry.label = entry.name + "  " + (tag ? tag : I18N.get(StrId::STR_VECTOR_FONT_TAG));
+      }
       fonts_.push_back(std::move(entry));
     }
   }

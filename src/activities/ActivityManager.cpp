@@ -75,7 +75,19 @@ void ActivityManager::begin() {
   // (~3.5KB on Xtensa) with the scan converter's FT_RENDER_POOL_SIZE (4KB)
   // stack-resident band pool on top — a measured ~8KB peak that trips the
   // canary on an 8KB stack. Vector-font boards all have PSRAM-class RAM.
-  constexpr uint32_t renderTaskStackBytes = 16384;
+  //
+  // Raised 16K -> 32K for .otf (CFF) faces: the Adobe Type 2 interpreter's
+  // cf2_interpT2CharString reserves a SINGLE 16,128-byte stack frame (measured
+  // via `entry a1, 0x3f00` in the linked image; it is dominated by the three
+  // CF2_HintMapRecs embedded in CF2_GlyphPathRec, edge[CF2_MAX_HINT_EDGES] =
+  // 192 hint recs each). That frame alone is larger than the whole previous
+  // 16K stack, so any CFF glyph faulted during a section build overflowed —
+  // observed on device as "Stack canary watchpoint triggered (ActivityManager)"
+  // (name truncated from ActivityManagerRender) right after [ERS] section
+  // build. 32K covers the ~16.1K frame plus the ~7K layout chain with margin;
+  // the TT bytecode interpreter has no such frame, which is why TTF never hit
+  // this. Do not shrink back before re-measuring with a CFF face.
+  constexpr uint32_t renderTaskStackBytes = 32768;
 #else
   constexpr uint32_t renderTaskStackBytes = 8192;
 #endif
