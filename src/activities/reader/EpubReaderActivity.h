@@ -93,6 +93,16 @@ class EpubReaderActivity final : public ReaderActivity {
   // Build one page into one cache slot; only called from renderIdle().
   bool buildPageCacheSlot(int slot, const ReaderPageCacheKey& key, uint32_t generation);
   void freePageCache();
+
+  // A2: per-minute status-bar clock refresh. When the reader sits idle with a
+  // status-bar clock showing, the loop repaints only the status strip into the
+  // framebuffer and pushes a windowed differential refresh; only the changed
+  // clock pixels are driven, so the body text is never re-drawn. lastClockMinute_
+  // is the minute the panel currently shows (set wherever the status bar is
+  // painted), so the tick fires once per minute boundary.
+  mutable int64_t lastClockMinute_ = -1;
+  memory::ByteBuffer clockScratch_;
+  void refreshStatusBarClockIfDue();
 #endif
 
   bool bookmarkRemoved = false;

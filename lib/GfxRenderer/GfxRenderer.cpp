@@ -2847,6 +2847,23 @@ bool GfxRenderer::displayGrayscaleBase(HalDisplay::GrayscaleMode mode, HalDispla
 
 void GfxRenderer::preconditionGrayscale() const { display.preconditionGrayscale(); }
 
+void GfxRenderer::displayWindow(int x, int y, int w, int h) const {
+  if (w <= 0 || h <= 0) return;
+  // x/y/w/h are PHYSICAL panel-memory coordinates (framebuffer row bytes), not
+  // logical screen coordinates: callers that scan the raw framebuffer (the
+  // reader's clock bbox) already hold physical coords, and the display layer
+  // wants them too. Callers starting from a logical rect rotate in first.
+  int x0 = x < 0 ? 0 : x;
+  int y0 = y < 0 ? 0 : y;
+  int x1 = x + w - 1;
+  int y1 = y + h - 1;
+  if (x1 >= panelWidth) x1 = panelWidth - 1;
+  if (y1 >= panelHeight) y1 = panelHeight - 1;
+  if (x1 < x0 || y1 < y0) return;
+  display.displayWindow(static_cast<uint16_t>(x0), static_cast<uint16_t>(y0), static_cast<uint16_t>(x1 - x0 + 1),
+                        static_cast<uint16_t>(y1 - y0 + 1));
+}
+
 void GfxRenderer::preconditionGrayscale(int x, int y, int w, int h) const {
   if (w <= 0 || h <= 0) return;
   // Rotate the logical rect's opposite corners to physical panel coords; the

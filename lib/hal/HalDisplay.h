@@ -130,6 +130,12 @@ class HalDisplay {
 
   void displayGrayBuffer(bool turnOffScreen = false);
 
+  // Refresh only the framebuffer rect [x, x+w) x [y, y+h) in PHYSICAL panel
+  // coordinates (the caller rotates its logical rect in first). Panels without a
+  // windowed push fall back to a full-frame Fast refresh. Used by the reader's
+  // per-minute status-bar clock tick so the body text is never re-driven.
+  void displayWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool turnOffScreen = false);
+
   // Tiled grayscale: stream one band of a plane (lsbPlane selects LSB/MSB RAM)
   // straight to the controller; supportsStripGrayscale() gates the path. See
   // EInkDisplay::writeGrayscalePlaneStrip.

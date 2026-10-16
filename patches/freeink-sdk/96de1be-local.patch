@@ -1,10 +1,32 @@
 diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/include/EpdiyLcd.h sdk_work/libs/display/EpdiyLcd/include/EpdiyLcd.h
 --- sdk_pristine/libs/display/EpdiyLcd/include/EpdiyLcd.h
 +++ sdk_work/libs/display/EpdiyLcd/include/EpdiyLcd.h
-@@ -120,6 +120,17 @@
+@@ -98,6 +98,20 @@
+ /// the bit convention is the one handed to epdiyLcdBegin.
+ bool epdiyLcdDraw(const uint8_t* fb, EpdiyLcdRefresh mode, bool turnOff);
+ 
++/// 只更新矩形区域 [x, x+w) x [y, y+h)：把 `fb` 展开成 epdiy 的帧缓冲后，只对这个
++/// 区域做一次差分推送，区域外既不比对也不回写。坐标是 epdiy 帧缓冲的原始坐标
++/// （本板 1216x684，rotation 恒为 LANDSCAPE），调用方负责先把逻辑坐标旋转进来。
++/// 基准未知时拒绝（返回 false），因为区域差分没有整屏重写可以依赖；下一次整帧推送
++/// 会重建基准。高压轨保持不动（区域更新通常连续到来，掉轨再抬的代价更大）。
++/// / Update only the rect [x, x+w) x [y, y+h): expand `fb` into epdiy's framebuffer and
++/// run one differential push scoped to that rect -- nothing outside is diffed or copied
++/// back. Coordinates are epdiy framebuffer-native (1216x684 here; rotation is always
++/// LANDSCAPE), so the caller rotates its logical rect in first. Refused (false) when the
++/// baseline is unknown, since an area diff has no full rewrite to lean on; the next full
++/// push rebuilds it. The HV rails are left up (area updates usually arrive back to back,
++/// so dropping and re-raising costs more than holding).
++bool epdiyLcdUpdateArea(const uint8_t* fb, uint16_t x, uint16_t y, uint16_t w, uint16_t h, EpdiyLcdRefresh mode);
++
+ /// 只把这一页留作底图，不推屏。给「底图与灰阶合并成一次波形」的宿主用：宿主随后调用
+ /// epdiyLcdDrawGray()，由它用这张底图合成整页并只推一次。
+ /// / Stash this page as the base WITHOUT presenting it. For hosts that combine the
+@@ -119,6 +133,17 @@
+ /// complement of the page), so pushing it yields a negative. LgfxEpdDriver.cpp:187-201
  /// documents the same trap; this keeps a base image for the same reason.
  bool epdiyLcdDrawGray(const uint8_t* lsb, const uint8_t* msb, EpdiyLcdRefresh mode, bool turnOff);
- 
++
 +/// 水波纹翻页：请求把下一次推帧用错相条带揭页动画呈现（引擎在
 +/// src/e0470_page_turn/，移植自 read-pico-reader）。>0 向前、<0 向后、0 关闭。
 +/// 请求只消费一次；Full（清屏）帧与基准未知的帧忽略它，动画失败自动落回普通推送。
@@ -15,10 +37,9 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/include/EpdiyLcd.h s
 +/// Full (clean) frames and an unknown baseline ignore it, and a failed animation
 +/// falls back to the ordinary push.
 +void epdiyLcdSetWaterTurn(int direction);
-+
+ 
  /// 进入低功耗：掉轨并释放 LCD_CAM/GDMA/RMT。
  /// / Enter low power: drop the rails and release LCD_CAM/GDMA/RMT.
- void epdiyLcdDeepSleep();
 diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk_work/libs/display/EpdiyLcd/src/EpdiyLcd.cpp
 --- sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp
 +++ sdk_work/libs/display/EpdiyLcd/src/EpdiyLcd.cpp
@@ -176,7 +197,55 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk
    if (epdiyLcdReady() && g_baselineKnown) {
      memcpy(g_fb4, g_hl.back_fb, static_cast<size_t>(epd_width()) / 2 * epd_height());
    }
-@@ -469,5 +573,7 @@
+@@ -414,6 +518,47 @@
+   memcpy(g_base, fb, bytes);
+ }
+ 
++bool epdiyLcdUpdateArea(const uint8_t* fb, uint16_t x, uint16_t y, uint16_t w, uint16_t h, EpdiyLcdRefresh mode) {
++  if (!g_started || fb == nullptr || g_fb4 == nullptr || g_cfg == nullptr) return false;
++  if (w == 0 || h == 0) return false;
++  if (x >= epd_width() || y >= epd_height()) return false;
++  if (static_cast<int>(x) + w > epd_width()) w = static_cast<uint16_t>(epd_width() - x);
++  if (static_cast<int>(y) + h > epd_height()) h = static_cast<uint16_t>(epd_height() - y);
++  epd_poweron();
++  if (!g_powerReady) {
++    g_baselineKnown = false;
++    ESP_LOGE("EpdiyLcd", "Panel power-on failed; area update skipped");
++    epd_poweroff();
++    return false;
++  }
++  // 区域差分没有整屏重写可依赖：基准未知就拒绝，交给下一次整帧推送去重建。
++  // / An area diff has no full rewrite to lean on: refuse while the baseline is unknown
++  // and let the next full push rebuild it.
++  if (!g_baselineKnown) {
++    epd_poweroff();
++    return false;
++  }
++  fillFrom1bpp(fb);
++  const int temperature = static_cast<int>(panelTemperature());
++  const EpdWaveform* waveform = waveformFor(mode);
++  const bool swapWaveform = waveform != g_hl.waveform;
++  if (swapWaveform) epd_hl_waveform(&g_hl, waveform);
++  EpdRect area = {.x = static_cast<int>(x),
++                  .y = static_cast<int>(y),
++                  .width = static_cast<int>(w),
++                  .height = static_cast<int>(h)};
++  const auto err = epd_hl_update_area(&g_hl, drawModeFor(mode), temperature, area);
++  if (swapWaveform) epd_hl_waveform(&g_hl, &E0470_WAVEFORM);
++  g_baselineKnown = err == EPD_DRAW_SUCCESS;
++  if (!g_baselineKnown) {
++    ESP_LOGE("EpdiyLcd", "Area update failed (%u); clean retry required", static_cast<unsigned>(err));
++  }
++  // 高压轨保持不动：区域更新通常连续到来。掉轨只留给 turnOff（休眠/清屏）与失败。
++  // / Keep the HV rails up: area updates usually arrive back to back. Drop the rails only
++  // for turnOff (sleep/clean) and on failure.
++  return g_baselineKnown;
++}
++
+ bool epdiyLcdDrawGray(const uint8_t* lsb, const uint8_t* msb, EpdiyLcdRefresh mode, bool turnOff) {
+   if (!g_started || g_fb4 == nullptr || g_cfg == nullptr) return false;
+   if (g_base == nullptr || lsb == nullptr || msb == nullptr) return false;
+@@ -469,5 +614,7 @@
  }
  
  bool epdiyLcdReady() { return g_started && g_fb4 != nullptr; }
@@ -1105,7 +1174,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/FreeInkDis
 diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.cpp sdk_work/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.cpp
 --- sdk_pristine/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.cpp
 +++ sdk_work/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.cpp
-@@ -182,6 +182,11 @@
+@@ -182,6 +182,24 @@
    epdiyLcdStashBase(fb);
  }
  
@@ -1114,17 +1183,40 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/driver/Epd
 +  epdiyLcdSetWaterTurn(direction);
 +}
 +
++void EpdiyLcdDriver::displayWindow(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, uint16_t x, uint16_t y,
++                                   uint16_t w, uint16_t h, bool turnOff) {
++  (void)bus;
++  (void)prev;
++  (void)turnOff;  // 区域更新保持高压轨：连续的时钟刷新不值得每次掉轨再抬
++  if (!_ready) return;
++  // TextTurn：GL16 加全保持对角线，只有真正变化的像素被驱动。基准未知时拒绝，
++  // 由下一次整帧推送重建后区域刷新才会生效。
++  // / TextTurn: GL16 with the all-hold diagonal, so only changed pixels are driven.
++  // Refused while the baseline is unknown; the next full push rebuilds it.
++  epdiyLcdUpdateArea(fb, x, y, w, h, EpdiyLcdRefresh::TextTurn);
++}
++
  PanelDriver& epdiyLcdDriver() {
    static EpdiyLcdDriver driver(FREEINK_EPDIY_LCD_CONFIG());
    return driver;
 diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.h sdk_work/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.h
 --- sdk_pristine/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.h
 +++ sdk_work/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.h
-@@ -97,6 +97,7 @@
+@@ -97,6 +97,17 @@
    // / Combined base: see above.
    void displayGrayscaleBaseWithContext(EpdBus& bus, const uint8_t* fb, RefreshMode fallback, bool turnOff,
                                         RefreshContext context) override;
 +  void setPageTurnDirection(int direction) override;
++
++  // 只刷新一个矩形区域。整页里只有小块变化（阅读状态栏时钟）时走这里：区域外既不
++  // 差分也不回写。用 TextTurn（GL16 + 全保持对角线），未变化的像素完全不驱动，所以
++  // 既不闪也不把整页文字重推一遍。基类默认会把整帧按 Fast 推上去，代价大得多。
++  // / Refresh a single rect. Used when only a small part of the page changed (the reader
++  // status-bar clock): nothing outside the rect is diffed or written back. TextTurn
++  // (GL16 with the all-hold diagonal) drives no unchanged pixel, so it neither flashes
++  // nor re-pushes the body text. The base default would push the whole frame as Fast.
++  void displayWindow(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, uint16_t x, uint16_t y, uint16_t w,
++                     uint16_t h, bool turnOff) override;
  
   private:
    const EpdiyLcdConfig& _cfg;

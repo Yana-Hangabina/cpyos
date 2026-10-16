@@ -9,6 +9,7 @@
 #include <HalDisplay.h>
 #include <HalFrontlight.h>
 #include <HalGPIO.h>
+#include <HalPowerManager.h>
 #include <HalStorage.h>
 #include <I18n.h>
 #include <Logging.h>
@@ -720,6 +721,13 @@ void EpubReaderActivity::loop() {
     requestUpdate();
     return;
   }
+
+#if FREEINK_DEVICE_READPICO
+  // A2: tick the status-bar clock once a minute while the reader sits idle. It
+  // pushes a windowed refresh of just the changed clock pixels, so the page is
+  // never re-rendered for a clock update.
+  refreshStatusBarClockIfDue();
+#endif
 
 #if !FREEINK_DEVICE_READPICO
   constexpr unsigned long IDLE_PREWARM_DEBOUNCE_MS = 400;
@@ -2178,6 +2186,7 @@ void EpubReaderActivity::freePageCache() {
     pageCacheStash_[slot].reset();
     pageCache_[slot].state = ReaderPageCache::State::Empty;
   }
+  clockScratch_.reset();
 }
 
 void EpubReaderActivity::renderIdle(const uint32_t generation) {
@@ -2914,7 +2923,88 @@ void EpubReaderActivity::renderStatusBar() const {
 
   GUI.drawStatusBar(renderer, bookProgress, currentPage, pageCount, title, 0, textYOffset, true, currentPageBookmarked,
                     section ? section->isBuilding() : false);
+#if FREEINK_DEVICE_READPICO
+  // Remember which minute this paint shows, so the per-minute tick (A2) fires on
+  // the minute boundary instead of immediately after every render.
+  const uint32_t clockNow = TimeUtils::getCurrentValidTimestamp();
+  lastClockMinute_ = TimeUtils::isClockValid(clockNow) ? static_cast<int64_t>(clockNow) / 60 : -1;
+#endif
 }
+
+#if FREEINK_DEVICE_READPICO
+void EpubReaderActivity::refreshStatusBarClockIfDue() {
+  if (!section || !epub) return;
+  if (!SETTINGS.statusBarSpec().showsClock()) return;
+  if (renderer.isInverted()) return;
+  if (section->isBuilding()) return;
+  if (overlay != Overlay::None || fontPreview.active()) return;
+  if (automaticPageTurnActive || showBookmarkMessage || showDictionaryMessage) return;
+  if (loadFailurePopup.isActive() || endOfBookMenuActive()) return;
+  if (activityManager.isSwitchPending()) return;
+  // Only tick a page the panel already shows: the framebuffer must match the
+  // differential baseline, or a windowed diff would compare against stale pixels.
+  if (lastRenderCompleteMs == 0 || millis() - lastRenderCompleteMs < 900) return;
+  if (currentSpineIndex != renderedPageKey_.spine || section->currentPage != renderedPageKey_.page) return;
+
+  const uint32_t now = TimeUtils::getCurrentValidTimestamp();
+  if (!TimeUtils::isClockValid(now)) return;
+  const int64_t minute = static_cast<int64_t>(now) / 60;
+  if (minute == lastClockMinute_) return;
+
+  // Opportunistic: never block the render task; retry on a later loop tick.
+  RenderLock lock(RenderLock::Mode::Try);
+  if (!lock.ownsLock()) return;
+  // Input may have moved the page between the test above and taking the lock.
+  if (activityManager.isSwitchPending() || overlay != Overlay::None || section->isBuilding() ||
+      currentSpineIndex != renderedPageKey_.spine || section->currentPage != renderedPageKey_.page) {
+    return;
+  }
+
+  const size_t bufferSize = renderer.getBufferSize();
+  if (!clockScratch_) {
+    // The panel geometry is fixed for the life of the device, so one allocation
+    // covers every tick.
+    clockScratch_ = memory::makePsramByteBufferNoThrow(bufferSize);
+    if (!clockScratch_) return;
+  }
+  uint8_t* fb = renderer.getFrameBuffer();
+  memcpy(clockScratch_.get(), fb, bufferSize);
+
+  HalPowerManager::Lock powerLock;
+  renderer.setRenderMode(GfxRenderer::BW);
+  renderStatusBar();
+
+  // The clock paint is the only change, so the bounding box of the differences
+  // stays inside the status strip and never reaches the body. Report it in
+  // physical panel coords (framebuffer row bytes) for displayWindow().
+  const int stride = renderer.getDisplayWidthBytes();
+  const int rows = renderer.getDisplayHeight();
+  const uint8_t* before = clockScratch_.get();
+  int minX = stride * 8, minY = rows, maxX = -1, maxY = -1;
+  for (int row = 0; row < rows; ++row) {
+    const uint8_t* rb = before + static_cast<size_t>(row) * stride;
+    const uint8_t* ra = fb + static_cast<size_t>(row) * stride;
+    if (memcmp(rb, ra, stride) == 0) continue;
+    int first = -1, last = -1;
+    for (int i = 0; i < stride; ++i) {
+      if (rb[i] != ra[i]) {
+        if (first < 0) first = i;
+        last = i;
+      }
+    }
+    if (row < minY) minY = row;
+    if (row > maxY) maxY = row;
+    const int fx = first * 8, lx = last * 8 + 7;
+    if (fx < minX) minX = fx;
+    if (lx > maxX) maxX = lx;
+  }
+  if (maxX < 0) return;  // nothing actually changed
+
+  renderer.displayWindow(minX, minY, maxX - minX + 1, maxY - minY + 1);
+  LOG_DBG("ERS", "Clock tick: minute=%lld window=%d,%d %dx%d", static_cast<long long>(minute), minX, minY,
+          maxX - minX + 1, maxY - minY + 1);
+}
+#endif
 
 // ---------------------------------------------------------------------------
 // Toolbar reader menu

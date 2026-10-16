@@ -471,6 +471,13 @@ class GfxRenderer {
   // frame is displayed and before the grayscale planes are written.
   void preconditionGrayscale() const;
   void preconditionGrayscale(int x, int y, int w, int h) const;
+  // Refresh only the rect [x, x+w) x [y, y+h) in PHYSICAL panel-memory coords
+  // (framebuffer row bytes), not logical screen coords. Callers starting from a
+  // logical rect rotate it in first. Panels without a windowed push fall back to
+  // a full-frame Fast refresh, so callers may use it unconditionally. Used for
+  // the reader's per-minute clock tick, where only the status strip changed and
+  // the body must not re-drive.
+  void displayWindow(int x, int y, int w, int h) const;
   // Display the framebuffer as the base frame for a grayscale overlay that
   // follows (X3: OEM differential base waveform; others: plain display with
   // `fallback`).
