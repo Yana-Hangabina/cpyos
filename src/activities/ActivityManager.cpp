@@ -506,12 +506,10 @@ void ActivityManager::goToMainTab(const MainTab tab) {
       goToInxRecent();
       return;
     case MainTab::Library:
-      // NOTE: the design's unified index shelf (milestone 4) will take this
-      // slot; the one-line switch is not enough alone -- LibraryListActivity
-      // still renders its legacy fui chrome and none of the main-tab chrome
-      // (bar/band/status), which strands navigation. Until that integration
-      // lands, the tab keeps opening the file browser.
-      goToFileBrowser();
+      // The unified index shelf took this slot once it grew the main-tab
+      // chrome (band/bar/status + band-derived content margins, CPY only);
+      // the file browser stays reachable from the home dashboard.
+      goToLibrary();
       return;
     case MainTab::Settings:
       goToSettings();

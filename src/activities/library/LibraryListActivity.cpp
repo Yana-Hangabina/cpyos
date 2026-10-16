@@ -33,6 +33,10 @@ namespace fui = freeink::ui;
 namespace {
 constexpr int SIDE_PADDING = 12;
 constexpr unsigned long LONG_PRESS_MS = 1000;
+// CPY: the search/refresh action row under the duck band. The legacy header
+// band (metrics.headerHeight) is a title band; with the title in the duck
+// band an icon-only strip this tall reads as dead air, so it shrinks.
+constexpr int16_t kCpyActionRowHeight = 56;
 
 constexpr int RECENT_TAB = 0;
 constexpr int TITLE_TAB = 1;
@@ -1002,8 +1006,13 @@ void LibraryListActivity::formatAuthorHeading(const std::string& author, std::st
 void LibraryListActivity::buildHeader(UiScreen& screen) {
   const auto& metrics = UITheme::getInstance().getMetrics();
   const auto& theme = screen.theme();
+  // CPY: the band (drawn by drawChrome) owns duck+title; the fui header here
+  // shrinks to the search/refresh action row and rides below the band.
+  const bool cpyChrome = UITheme::getInstance().usesCpyLayout();
+  const int16_t headerTop =
+      cpyChrome ? static_cast<int16_t>(pageContentRect().y) : static_cast<int16_t>(metrics.topPadding);
   fui::HeaderProps header;
-  header.title = headerTitle();
+  header.title = cpyChrome ? nullptr : headerTitle();
   header.titleText = theme.titleText;
   header.titleText.align = theme.headerTitleAlign;
   header.sidePadding = theme.headerSidePadding;
@@ -1018,7 +1027,15 @@ void LibraryListActivity::buildHeader(UiScreen& screen) {
   // Same battery/clock band as every GUI.drawHeader screen; the header
   // heights are unified across themes, so the buttons derive from the band.
   GUI.applyHeaderStatus(renderer, header);
-  if (mappedInput.hasTouch()) {
+  if (cpyChrome) {
+    // The main-tab status strip already carries the clock and battery; the
+    // action row below the band must not repeat them, and its 48px buttons
+    // center in the compact row rather than the legacy title band.
+    header.status.showBattery = false;
+    header.status.clockText = nullptr;
+    header.actionOffsetY = static_cast<int16_t>((kCpyActionRowHeight - header.trailingSize) / 2 - 4);
+  }
+  if (mappedInput.hasTouch() && !cpyChrome) {
     header.leadingIcon = fui::bitmapFromIcon(icon_header_back_32);
     header.leadingAction = ACTION_BACK;
   }
@@ -1036,10 +1053,19 @@ void LibraryListActivity::buildHeader(UiScreen& screen) {
   }
   const auto frameRect = screen.frame().screen();
   // Header and tabs share a screen-relative boundary, independent of bezel insets.
-  fui::header(screen.frame(),
-              fui::Rect{frameRect.x, static_cast<int16_t>(metrics.topPadding), frameRect.width,
-                        static_cast<int16_t>(metrics.headerHeight)},
-              header);
+  const int16_t headerHeight =
+      cpyChrome ? kCpyActionRowHeight : static_cast<int16_t>(metrics.headerHeight);
+  fui::header(screen.frame(), fui::Rect{frameRect.x, headerTop, frameRect.width, headerHeight}, header);
+}
+
+void LibraryListActivity::drawChrome() {
+  // CPY: the standard main-tab chrome (status strip, duck title band, tab
+  // bar); the legacy fui header stays the title owner for INX and for the
+  // pre-integration paths.
+  if (!UITheme::getInstance().usesCpyLayout()) return;
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const char* title = headerSearchTitle.empty() ? tr(STR_LIBRARY) : headerSearchTitle.c_str();
+  drawPageHeader(Rect{0, metrics.topPadding, renderer.getScreenWidth(), metrics.headerHeight}, title);
 }
 
 void LibraryListActivity::buildScreen(UiScreen& screen) {
@@ -1048,8 +1074,24 @@ void LibraryListActivity::buildScreen(UiScreen& screen) {
   // it.
   const int16_t readoutReserved = static_cast<int16_t>(renderer.getLineHeight(SMALL_FONT_ID) + metrics.verticalSpacing);
   buildHeader(screen);
-  screen.setContentMarginFromScreen(fui::Insets{static_cast<int16_t>(metrics.topPadding + metrics.headerHeight), 0,
-                                                static_cast<int16_t>(metrics.buttonHintsHeight + readoutReserved), 0});
+  if (UITheme::getInstance().usesCpyLayout()) {
+    // CPY: the page band and the tab bar take the top and bottom bands (drawn
+    // by drawChrome); the icon row rides below the band. The list stops above
+    // the position readout, which sits in the last line above the tab bar.
+    // Button hints only exist on boards without touch, where they still
+    // occupy the bottom slot.
+    const bool hintsVisible = !mappedInput.hasTouch() && SETTINGS.showButtonHints;
+    const Rect page = pageContentRect();
+    screen.setContentMarginFromScreen(
+        fui::Insets{static_cast<int16_t>(page.y + kCpyActionRowHeight),
+                    static_cast<int16_t>(renderer.getScreenWidth() - page.x - page.width),
+                    static_cast<int16_t>(renderer.getScreenHeight() - page.y - page.height + readoutReserved +
+                                         (hintsVisible ? metrics.buttonHintsHeight : 0)),
+                    static_cast<int16_t>(page.x)});
+  } else {
+    screen.setContentMarginFromScreen(fui::Insets{static_cast<int16_t>(metrics.topPadding + metrics.headerHeight), 0,
+                                                  static_cast<int16_t>(metrics.buttonHintsHeight + readoutReserved), 0});
+  }
 
   if (!degraded) buildTabBar(screen);
   if (bookRowCount() == 0) {
@@ -1077,7 +1119,12 @@ void LibraryListActivity::drawPositionReadout() const {
   const auto& metrics = UITheme::getInstance().getMetrics();
   const int width = renderer.getTextWidth(SMALL_FONT_ID, buf);
   const int x = renderer.getScreenWidth() - width - SIDE_PADDING;
-  const int y = renderer.getScreenHeight() - metrics.buttonHintsHeight - renderer.getLineHeight(SMALL_FONT_ID);
+  // CPY: the tab bar owns the screen bottom, so the readout moves up into
+  // the line the content margins reserve above it.
+  const Rect page = pageContentRect();
+  const int y = UITheme::getInstance().usesCpyLayout()
+                    ? page.y + page.height - renderer.getLineHeight(SMALL_FONT_ID) - metrics.verticalSpacing / 2
+                    : renderer.getScreenHeight() - metrics.buttonHintsHeight - renderer.getLineHeight(SMALL_FONT_ID);
   renderer.drawText(SMALL_FONT_ID, x, y, buf, true);
 }
 
@@ -1101,7 +1148,10 @@ void LibraryListActivity::drawHoldHelp() const {
 
   const auto& metrics = UITheme::getInstance().getMetrics();
   const int lineHeight = renderer.getLineHeight(SMALL_FONT_ID);
-  const int y = renderer.getScreenHeight() - metrics.buttonHintsHeight - lineHeight;
+  const Rect page = pageContentRect();
+  const int y = UITheme::getInstance().usesCpyLayout()
+                    ? page.y + page.height - lineHeight - metrics.verticalSpacing / 2
+                    : renderer.getScreenHeight() - metrics.buttonHintsHeight - lineHeight;
   GUI.drawHelpText(renderer, Rect{SIDE_PADDING, y, renderer.getScreenWidth() / 2 - SIDE_PADDING, lineHeight}, help);
 }
 
@@ -1123,10 +1173,18 @@ void LibraryListActivity::render(RenderLock&& lock) {
   if (bookRowCount() == 0 && !optionPopup.isActive()) {
     const auto& metrics = UITheme::getInstance().getMetrics();
     Rect band = pageContentRect();
-    band.y += metrics.topPadding + metrics.headerHeight;
-    band.height = std::max(0, band.height - metrics.topPadding - metrics.headerHeight -
-                                  metrics.buttonHintsHeight - renderer.getLineHeight(SMALL_FONT_ID) -
-                                  metrics.verticalSpacing);
+    if (UITheme::getInstance().usesCpyLayout()) {
+      // Same band the fui content margins carve out: below the action row,
+      // above the position readout line over the tab bar.
+      band.y += kCpyActionRowHeight;
+      band.height = std::max(0, band.height - kCpyActionRowHeight - renderer.getLineHeight(SMALL_FONT_ID) -
+                                    metrics.verticalSpacing);
+    } else {
+      band.y += metrics.topPadding + metrics.headerHeight;
+      band.height = std::max(0, band.height - metrics.topPadding - metrics.headerHeight -
+                                    metrics.buttonHintsHeight - renderer.getLineHeight(SMALL_FONT_ID) -
+                                    metrics.verticalSpacing);
+    }
     GUI.drawEmptyState(renderer, band, emptyStateMessage());
     renderer.displayBuffer(HalDisplay::HALF_REFRESH);
   }

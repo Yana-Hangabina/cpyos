@@ -54,8 +54,9 @@ class LibraryListActivity final : public UiTabListActivity {
   bool handleCustomInput() override;
   bool handleButtons() override;
   void navigateButtons() override;
-  // The FreeInkUI header owns both the title and search touch target.
-  void drawChrome() override {}
+  // The FreeInkUI header owns both the title and search touch target; CPY
+  // overrides this to paint the main-tab band below.
+  void drawChrome() override;
   void drawFooter() override;
   // OptionPopup is a self-contained modal: it owns rendering (and the button
   // hints) whenever it is up.
