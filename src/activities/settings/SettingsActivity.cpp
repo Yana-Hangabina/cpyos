@@ -1143,8 +1143,10 @@ void SettingsActivity::buildScreen(UiScreen& screen) {
     props.count = static_cast<uint16_t>(rowItems_.size());
     props.action = ACTION_ROW;
     props.inputMask = fui::InputTouch;
-    props.labelText = screen.theme().bodyText;
-    props.valueText = screen.theme().bodyText;
+    // Frame 06's rows run at the small text scale (26px in the mockup); the
+    // body size made every label read oversized inside the row rhythm.
+    props.labelText = screen.theme().smallText;
+    props.valueText = screen.theme().smallText;
     syncListViewport(screen, props);
     if (!showMainTabContentSelection()) props.selectedIndex = -1;
     if (boldChineseCategories) {

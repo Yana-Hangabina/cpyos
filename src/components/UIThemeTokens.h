@@ -103,8 +103,16 @@ inline freeink::ui::ThemeTokens uiThemeTokens(const freeink::ui::GfxRendererTarg
     // comfort keeps the profile's shipped 104px rhythm bit-for-bit.
     const bool compactDensity =
         UITheme::getInstance().getTheme().supportsCompactDensity() && SETTINGS.uiDensity != 0;
+    // CPY (density-capable themes) take the row height from their metric in
+    // both densities — the theme's own 96px list rhythm was being masked by
+    // the profile's 104 here, which is also why rows read chunkier than the
+    // frames. Other themes keep the profile value.
     const int16_t rowHeight =
-        compactDensity ? static_cast<int16_t>(metrics.listRowHeight) : UiHighDpiProfile::rowHeight;
+        compactDensity
+            ? static_cast<int16_t>(metrics.listRowHeight)
+            : (UITheme::getInstance().getTheme().supportsCompactDensity()
+                   ? static_cast<int16_t>(metrics.listRowHeight)
+                   : UiHighDpiProfile::rowHeight);
     tokens.minTouchSize = UiHighDpiProfile::buttonHeight;
     tokens.rowHeight = rowHeight;
     tokens.listMinRowHeight = rowHeight;
