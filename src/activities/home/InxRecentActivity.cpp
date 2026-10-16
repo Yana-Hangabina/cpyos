@@ -740,9 +740,14 @@ void InxRecentActivity::drawDashboard(const Rect& content) {
   const int baseline = rects.statsCard.y + 208;
   constexpr int maxBarH = 130;
   if (columnCount > 0) {
-    const int barW = std::max(8, (barAreaW - (columnCount - 1) * 12) / columnCount);
+    // Frame 02's week strip is slim columns with air between them, not a
+    // continuous slab: fixed 36px bars, the rest spread evenly.
+    constexpr int kBarW = 36;
+    const int barW = kBarW < barAreaW / std::max(1, columnCount) ? kBarW : std::max(8, barAreaW / columnCount / 2);
+    const int barGap =
+        columnCount > 1 ? std::max(6, (barAreaW - columnCount * barW) / (columnCount - 1)) : 0;
     renderer.drawLine(barAreaX, baseline, barAreaX + barAreaW - 1, baseline, true);
-    int bx = barAreaX;
+    int bx = barAreaX + (columnCount > 1 ? 0 : (barAreaW - barW) / 2);
     for (int i = 0; i < columnCount; ++i) {
       // Oldest column left, today right (the mockup's week strip); weekMs is
       // indexed by days-ago, so the column order flips against it.
@@ -770,7 +775,7 @@ void InxRecentActivity::drawDashboard(const Rect& content) {
       const std::string truncated = renderer.truncatedText(UI_10_FONT_ID, shown.c_str(), barW + 8);
       UITheme::drawCenteredText(renderer, Rect{bx - 4, baseline + 6, barW + 8, 24}, UI_10_FONT_ID, baseline + 8,
                                 truncated.c_str());
-      bx += barW + 12;
+      bx += barW + barGap;
     }
   }
 
