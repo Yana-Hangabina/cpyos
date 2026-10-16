@@ -294,13 +294,18 @@ void SettingsActivity::rebuildSettingsLists() {
 
   for (auto& setting : getSettingsList(&sdFontSystem.registry(), &dictionaries)) {
     if (setting.category == StrId::STR_NONE_OPT || home_button::isSetting(setting.valuePtr)) continue;
-    // The INX-only layout rows are hidden on the tab path -- EXCEPT
-    // inxLibraryLayout: CPY's shelf honours it as the list/grid style toggle
-    // (LibraryListActivity::usesCoverGrid), so hiding it would strand the
-    // shelf's style switch with no way to reach it.
-    if (!usesAccordion() && (setting.valuePtr == &CrossPointSettings::inxRecentLayout ||
-                             setting.valuePtr == &CrossPointSettings::inxAppsLayout ||
-                             setting.valuePtr == &CrossPointSettings::inxTabPosition)) {
+    // The layout pickers on the tab path. CPY keeps shelf/apps/tab-position
+    // live (LibraryListActivity::usesCoverGrid and the apps/tab layouts still
+    // honour them) and hides only the home-layout picker -- CPY's home is a
+    // fixed dashboard, so that one would be a dead control. Legacy non-modern
+    // themes also hide the other three; the pinned settings review encodes
+    // exactly this split.
+    const bool cpyTabPath = !usesAccordion() && UITheme::getInstance().usesCpyLayout();
+    if (!usesAccordion() &&
+        (setting.valuePtr == &CrossPointSettings::inxRecentLayout ||
+         (!cpyTabPath && (setting.valuePtr == &CrossPointSettings::inxLibraryLayout ||
+                          setting.valuePtr == &CrossPointSettings::inxAppsLayout ||
+                          setting.valuePtr == &CrossPointSettings::inxTabPosition)))) {
       continue;
     }
     if (setting.category == StrId::STR_CAT_DISPLAY) {
