@@ -38,7 +38,7 @@ constexpr int16_t kScrubGap = 12;                                     // air bet
 // pill. The whole slot is the tap target; the row height sets its size.
 constexpr int16_t kToolRowH = UiHighDpiProfile::enabled ? 112 : 80;
 constexpr int16_t kToolPillInset = 10;
-constexpr int kToolCount = 3;
+constexpr int kToolCount = 4;
 // Bottom sheet height for the panels. ListNav fits whole rows in the remaining
 // list area; any spare pixels stay between the list and the switcher.
 constexpr int kPanelHeightPercent = 62;
@@ -113,10 +113,12 @@ void ReaderToolbarUi::buildToolRow(UiScreen& screen, const fui::LayoutAnchor anc
 #ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
   const fui::BitmapRef icons[kToolCount] = {fui::bitmapFromIcon(icon_reader_contents_48),
                                             fui::bitmapFromIcon(icon_reader_text_48),
+                                            fui::bitmapFromIcon(icon_reader_bookmark_48),
                                             fui::bitmapFromIcon(icon_reader_more_48)};
 #else
   const fui::BitmapRef icons[kToolCount] = {fui::bitmapFromIcon(icon_reader_contents_24),
                                             fui::bitmapFromIcon(icon_reader_text_24),
+                                            fui::bitmapFromIcon(icon_reader_bookmark_24),
                                             fui::bitmapFromIcon(icon_reader_more_24)};
 #endif
   // sideInset absorbs the difference between the two hosts' content bands

@@ -1078,14 +1078,9 @@ void EpubReaderActivity::jumpToPercent(const int percent) {
   jumpToFraction(static_cast<float>(clampPercent(percent)) / 100.0f);
 }
 
-void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction action) {
-  auto progressChangeResultHandler = [this](const ActivityResult& result) {
-    READING_STATS.resumeSession();
-    loadCachedBookmarks();
-    if (result.isCancelled) {
-      openReaderMenu();
-    } else {
-      const auto& sync = std::get<ProgressChangeResult>(result.data);
+// Shared by the menu-child-activity result handler and the in-sheet
+// bookmarks panel: jump the reader to a saved or computed progress point.
+void EpubReaderActivity::applyProgressChange(const ProgressChangeResult& sync) {
 
       if (sync.hasVisibleTextOffset && sync.spineIndex >= 0 && sync.spineIndex < epub->getSpineItemsCount()) {
         RenderLock lock;
@@ -1132,7 +1127,17 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
         nextPageNumber = targetPage;
       }
       requestUpdate();
+}
+
+void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction action) {
+  auto progressChangeResultHandler = [this](const ActivityResult& result) {
+    READING_STATS.resumeSession();
+    loadCachedBookmarks();
+    if (result.isCancelled) {
+      openReaderMenu();
+      return;
     }
+    applyProgressChange(std::get<ProgressChangeResult>(result.data));
   };
 
   switch (action) {
@@ -3091,6 +3096,11 @@ void EpubReaderActivity::openOverlay(Overlay target) {
       panelIndex = 0;
       toolbarUi->nav().reset();
       break;
+    case Overlay::Bookmarks:
+      loadCachedBookmarks();
+      panelIndex = 0;
+      toolbarUi->nav().reset();
+      break;
     case Overlay::More:
       panelIndex = 0;
       buildMoreActions();
@@ -3229,6 +3239,19 @@ void EpubReaderActivity::renderOverlay() {
     model.itemCount = kTextRowCount;
     model.rowText = [this](int i) { return textRowName(i); };
     model.rowValue = [this](int i) { return textRowValue(i); };
+  } else if (overlay == Overlay::Bookmarks) {
+    model.panelTitle = tr(STR_BOOKMARKS);
+    model.itemCount = static_cast<int>(cachedBookmarks.size());
+    model.rowText = [this](int i) {
+      const auto& bookmark = cachedBookmarks[static_cast<size_t>(i)];
+      return bookmark.name.empty() ? bookmark.summary : bookmark.name;
+    };
+    model.rowValue = [this](int i) {
+      char percent[8];
+      snprintf(percent, sizeof(percent), "%d%%",
+               static_cast<int>(cachedBookmarks[static_cast<size_t>(i)].percentage * 100.0f + 0.5f));
+      return std::string(percent);
+    };
   } else {
     model.panelTitle = tr(STR_TOOL_MORE);
     model.itemCount = static_cast<int>(moreItems.size());
@@ -3300,7 +3323,10 @@ void EpubReaderActivity::handleOverlayInput() {
     requestUpdate();
   };
   const auto toolOverlay = [](int tool) {
-    return tool == 0 ? Overlay::Contents : (tool == 1 ? Overlay::Text : Overlay::More);
+    return tool == 0   ? Overlay::Contents
+           : tool == 1 ? Overlay::Text
+           : tool == 2 ? Overlay::Bookmarks
+                       : Overlay::More;
   };
 
   // Touch first: FreeInkUI routes the frame against the tap targets the last
@@ -3337,13 +3363,13 @@ void EpubReaderActivity::handleOverlayInput() {
       return;
     }
     if (mappedInput.wasReleased(MappedInputManager::Button::Left)) {
-      focusedTool = (focusedTool + 2) % 3;
+      focusedTool = (focusedTool + 3) % 4;
       panelCursorShown = true;
       fastRedraw();
       return;
     }
     if (mappedInput.wasReleased(MappedInputManager::Button::Right)) {
-      focusedTool = (focusedTool + 1) % 3;
+      focusedTool = (focusedTool + 1) % 4;
       panelCursorShown = true;
       fastRedraw();
       return;
@@ -3361,9 +3387,10 @@ void EpubReaderActivity::handleOverlayInput() {
   }
 
   // --- Panels (Contents / Text / More) ---
-  const int count = overlay == Overlay::Contents ? epub->getTocItemsCount()
-                    : overlay == Overlay::Text   ? kTextRowCount
-                                                 : static_cast<int>(moreItems.size());
+  const int count = overlay == Overlay::Contents  ? epub->getTocItemsCount()
+                    : overlay == Overlay::Text    ? kTextRowCount
+                    : overlay == Overlay::Bookmarks ? static_cast<int>(cachedBookmarks.size())
+                                                  : static_cast<int>(moreItems.size());
   const int pageRows = std::max(1, toolbarUi->visibleRows());
 
   // Activate the highlighted row: change a value / jump to a chapter / run an
@@ -3413,6 +3440,25 @@ void EpubReaderActivity::handleOverlayInput() {
       overlay = Overlay::None;
       discardOverlayPage();
       requestUpdate();
+    } else if (overlay == Overlay::Bookmarks) {
+      const auto& bookmark = cachedBookmarks[static_cast<size_t>(panelIndex)];
+      ProgressChangeResult sync{};
+      sync.xpath = bookmark.xpath;
+      sync.percentage = bookmark.percentage;
+      sync.hasSavedProgress = true;
+      sync.hasVisibleTextOffset = bookmark.hasVisibleTextOffset;
+      sync.visibleTextOffset = bookmark.visibleTextOffset;
+      // The offset is spine-relative, so carry its spine even when the legacy
+      // page hints are stale. The jump validates the index.
+      sync.spineIndex = bookmark.computedSpineIndex;
+      if (bookmark.computedChapterPageCount > 0 && bookmark.computedChapterProgress < bookmark.computedChapterPageCount &&
+          bookmark.computedSpineIndex < epub->getSpineItemsCount()) {
+        sync.page = bookmark.computedChapterProgress;
+        sync.totalPages = bookmark.computedChapterPageCount;
+      }
+      overlay = Overlay::None;
+      discardOverlayPage();
+      applyProgressChange(sync);
     } else if (overlay == Overlay::More) {
       activateMoreRow(panelIndex);
     }

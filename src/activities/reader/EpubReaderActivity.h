@@ -111,7 +111,7 @@ class EpubReaderActivity final : public ReaderActivity {
   // Toolbar reader menu (SETTINGS.readerMenuStyle == READER_MENU_TOOLBAR): drawn
   // over the page instead of pushing the full-screen list menu. Select opens the
   // Toolbar; its tools open the Contents/Text/More bottom-sheet panels.
-  enum class Overlay { None, Toolbar, Contents, Text, More };
+  enum class Overlay { None, Toolbar, Contents, Text, Bookmarks, More };
   Overlay overlay = Overlay::None;
   int focusedTool = 0;  // toolbar tool focus: 0=Contents, 1=Text, 2=More
   int panelIndex = 0;   // selected row within the active panel
@@ -212,6 +212,9 @@ class EpubReaderActivity final : public ReaderActivity {
   bool jumpToFraction(float fraction);
   void jumpToPercent(int percent);
   void onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction action);
+  // Jump to a progress point read from a bookmark (the activity path and the
+  // in-sheet bookmarks panel share this body).
+  void applyProgressChange(const ProgressChangeResult& sync);
   // Live section position, or the values cached before a child screen
   // released the section.
   ChapterPosition chapterPosition() const;
