@@ -91,6 +91,11 @@ class ActivityManager {
 
   void begin();
   void loop();
+  // Smallest free stack (bytes) the render task has ever had. The vector-font
+  // layout/rasterization chain is the deepest stack user in the firmware
+  // (CFF's cf2_interpT2CharString frame alone is ~16 KB); the periodic memory
+  // log prints this so a creeping regression is visible before it canaries.
+  uint32_t renderStackMinFreeBytes() const;
   void cancelIdleRender() { idleRenderGeneration.fetch_add(1, std::memory_order_relaxed); }
   bool idleRenderCancelled(uint32_t generation) const {
     return generation != idleRenderGeneration.load(std::memory_order_relaxed) || isSwitchPending() ||
