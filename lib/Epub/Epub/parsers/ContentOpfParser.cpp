@@ -9,32 +9,13 @@
 #include <cstring>
 
 #include "Epub/BookMetadataCache.h"
+#include "Epub/FontManifest.h"
 
 namespace {
 constexpr char MEDIA_TYPE_NCX[] = "application/x-dtbncx+xml";
 constexpr char MEDIA_TYPE_CSS[] = "text/css";
 constexpr char MEDIA_TYPE_IMAGE_PREFIX[] = "image/";
 constexpr char itemCacheFile[] = "/.items.bin";
-
-// True for the media types that carry a real font file we could load (A5). The
-// OPF spec's canonical value is application/font-sfnt; the others are what real
-// EPUBs ship. A missing/odd media-type is covered by the extension check below.
-bool isFontMediaType(const std::string& mediaType) {
-  return mediaType == "application/font-sfnt" || mediaType == "application/vnd.ms-opentype" ||
-         mediaType == "application/x-font-ttf" || mediaType == "application/x-font-opentype" ||
-         mediaType == "application/font-woff" || mediaType == "font/ttf" || mediaType == "font/otf" ||
-         mediaType == "font/collection";
-}
-
-// Fallback when the manifest omits or mislabels the media type: these are the
-// extensions the font loader can actually parse.
-bool hasFontExtension(const std::string& href) {
-  auto endsWith = [&href](const char* ext) {
-    const size_t n = std::strlen(ext);
-    return href.size() >= n && href.compare(href.size() - n, n, ext) == 0;
-  };
-  return endsWith(".ttf") || endsWith(".otf") || endsWith(".ttc");
-}
 
 bool startsWithImageMediaType(const std::string& mediaType) {
   constexpr size_t prefixLen = sizeof(MEDIA_TYPE_IMAGE_PREFIX) - 1;
@@ -311,7 +292,8 @@ void XMLCALL ContentOpfParser::startElement(void* userData, const XML_Char* name
 
     // Collect embedded font files (A5). Bounded: the reader loads one, and a
     // manifest with hundreds of items must not grow this vector without limit.
-    if ((isFontMediaType(mediaType) || hasFontExtension(href)) && self->fontFiles.size() < 8) {
+    if ((epubfont::isFontMediaType(mediaType) || epubfont::hasFontExtension(href)) &&
+        self->fontFiles.size() < 8) {
       self->fontFiles.push_back(href);
     }
 

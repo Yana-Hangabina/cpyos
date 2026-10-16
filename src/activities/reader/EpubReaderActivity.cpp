@@ -1,6 +1,7 @@
 #include "EpubReaderActivity.h"
 
 #include <Epub/Page.h>
+#include <Epub/FontManifest.h>
 #include <Epub/blocks/TextBlock.h>
 #include <Epub/css/CssParser.h>
 #include <FontCacheManager.h>
@@ -386,14 +387,6 @@ class PsramGrowingSink final : public Print {
   bool overflowed_ = false;
 };
 
-std::string embeddedFontFamilyFromHref(const std::string& href) {
-  const size_t slash = href.find_last_of('/');
-  std::string stem = (slash == std::string::npos) ? href : href.substr(slash + 1);
-  const size_t dot = stem.find_last_of('.');
-  if (dot != std::string::npos) stem.resize(dot);
-  if (stem.empty()) stem = "epub";
-  return stem;
-}
 }  // namespace
 #endif
 
@@ -430,7 +423,7 @@ void EpubReaderActivity::loadEmbeddedFontIfPresent() {
       continue;
     }
     face->build(" ");
-    const std::string family = embeddedFontFamilyFromHref(href);
+    const std::string family = epubfont::familyFromHref(href);
     const int id = readerVectorFontId((family + "\x01epub").c_str(), static_cast<uint8_t>(pointSize));
     renderer.insertFont(id, face->family());
     renderer.registerTtfFont(id, face.get());
