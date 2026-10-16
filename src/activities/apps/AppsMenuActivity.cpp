@@ -264,12 +264,12 @@ void AppsMenuActivity::drawIconGrid(const Rect& rect, const int visibleCount, co
     }
 
     const int iconX = cell.x + (cell.width - iconSize) / 2;
-    const int iconY = cell.y + std::max(5, (cell.height - iconSize - lineHeight - 8) / 2);
+    const int iconY = cell.y + std::max(5, (cell.height - iconSize - lineHeight - 14) / 2);
     InxAppIcons::draw(renderer, kAppEntries[appIndex].icon, iconX, iconY, iconScale, isSelected && !cpyTiles);
     const std::string label =
         renderer.truncatedText(UI_10_FONT_ID, I18N.get(kAppEntries[appIndex].titleId), std::max(1, cell.width - 8));
     const int labelX = cell.x + (cell.width - renderer.getTextWidth(UI_10_FONT_ID, label.c_str())) / 2;
-    renderer.drawText(UI_10_FONT_ID, labelX, iconY + iconSize + 8, label.c_str(), cpyTiles || !isSelected);
+    renderer.drawText(UI_10_FONT_ID, labelX, iconY + iconSize + 14, label.c_str(), cpyTiles || !isSelected);
   }
 
   GUI.drawSideScrollBar(renderer, rect, visibleCount, start, InxGridGeometry::itemsPerPage);
