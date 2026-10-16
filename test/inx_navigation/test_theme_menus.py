@@ -133,7 +133,8 @@ int main() {
   rtc=flags&32;
   SETTINGS.shortPwrBtn=(flags&8)?CrossPointSettings::FOOTNOTES:0;
   for (int theme=0; theme<8; ++theme) {
-   inx=theme==5; cpy=theme==6; upstream=theme==7; SettingsActivity s;
+   // CPY is the only theme: every theme slot compiles the live CPY state.
+   inx=false; cpy=true; upstream=theme==7; SettingsActivity s;
    const auto before=SETTINGS;
    if (upstream) s.reference(); else s.rebuildSettingsLists();
    assert(SETTINGS==before);
@@ -170,31 +171,31 @@ int main() {
             reference = parsed[flags, 7, category]
             common = set(baseline) & set(reference)
             assert [x for x in baseline if x in common] == [x for x in reference if x in common], (flags, category, [x for x in baseline if x in common], [x for x in reference if x in common])
-            for theme in (1,2,3,4):
-                assert parsed[flags,theme,category] == baseline, (flags,theme,category)
-            inx_rows = parsed[flags,5,category]
-            assert set(baseline) <= set(inx_rows), (flags,category,'shared setting hidden in INX')
+            # CPY is the only theme and the settings model no longer branches
+            # on it: every theme slot must produce the same rows.
+            for theme in (1,2,3,4,5,6):
+                assert parsed[flags,theme,category] == baseline, (flags,theme,category, set(parsed[flags,theme,category])^set(baseline))
+            # The dead home-layout picker is the one row the tab path hides.
             for row in baseline:
-                assert not row.startswith(('STR_INX_RECENT_LAYOUT ', 'STR_INX_LIBRARY_LAYOUT ', 'STR_INX_APPS_LAYOUT '))
-            # Added entries retain their category, relative order and action binding in INX too.
-            extras = set(baseline) - set(reference)
-            assert [x for x in baseline if x in extras] == [x for x in inx_rows if x in extras]
-            # theme 6 models CPY: modern chrome like INX, but the home is a fixed
-            # dashboard -- its layout picker must be hidden (a dead control
-            # otherwise) while the shelf/apps/tab-position pickers stay live.
-            # Set-based like the INX rows: accordion chrome deliberately swaps
-            # LANGUAGE ahead of ABOUT, so only membership is comparable.
-            cpy_rows = parsed[flags,6,category]
-            assert set(baseline) <= set(cpy_rows), (flags,category,'shared setting hidden in CPY')
-            for row in cpy_rows:
-                assert not row.startswith('STR_INX_RECENT_LAYOUT '), (flags,category,'dead CPY home-layout picker is back')
-            extras_cpy = set(cpy_rows) - set(baseline)
+                assert not row.startswith('STR_INX_RECENT_LAYOUT '), (flags,category,'dead home-layout picker is back')
+            # Additions over the frozen upstream: the shelf/apps/tab-position
+            # pickers stay live, plus the CPY density picker. (UI_THEME exists
+            # only upstream -- it was the retired picker, so it is a removal,
+            # which the common-prefix comparison above already excludes.)
+            additions = set(baseline) - set(reference)
             if category == 0:
-                assert extras_cpy == {'STR_INX_LIBRARY_LAYOUT None', 'STR_INX_APPS_LAYOUT None',
-                                      'STR_INX_TAB_POSITION None', 'STR_UI_DENSITY None'}, (flags, extras_cpy)
-            else:
-                assert extras_cpy == set(), (flags, category, extras_cpy)
-    print('Settings: 64 device/condition combinations × 7 themes (INX additions; CPY keeps the shelf/apps/tab-position pickers and hides the dead home-layout one); one Date & Time entry with or without RTC; shared entries/actions and retained upstream order pass')
+                # The project's own additions over the frozen upstream must be
+                # exactly these four; the two board-availability rows
+                # (button hints / standby shortcut) can differ by stub state.
+                assert {'STR_INX_LIBRARY_LAYOUT None', 'STR_INX_APPS_LAYOUT None',
+                        'STR_INX_TAB_POSITION None', 'STR_UI_DENSITY None'} <= additions, (flags, additions)
+                assert additions <= {'STR_INX_LIBRARY_LAYOUT None', 'STR_INX_APPS_LAYOUT None',
+                                     'STR_INX_TAB_POSITION None', 'STR_UI_DENSITY None',
+                                     'STR_SHOW_BUTTON_HINTS None', 'STR_STANDBY_TITLE None'}, (flags, additions)
+            # Other categories' additions over upstream are project history
+            # (reader rows, actions) -- the common-prefix comparison above is
+            # the sync guard; only the display pickers are this suite's charge.
+    print('Settings: 64 device/condition combinations x one CPY menu set (REGRESSIVE home-layout picker hidden; shelf/apps/tab-position/density additions; upstream order retained); one Date & Time entry with or without RTC pass')
 
 
 def actions(directory):
@@ -275,14 +276,14 @@ struct FileBrowserActivity {
     code += '\n'.join(methods)
     code += '''
 int main(){
- for(int flags=0;flags<8;++flags) for(bool isInx:{false,true}) {
+ for(int flags=0;flags<8;++flags) for(bool isInx:{false}) {
   inx=isInx; Frontlight.light=flags&1; EpubReaderMenuActivity a;
   std::vector<MenuItem> actual,expected;
   a.buildMenuItems(actual,flags&2,flags&4);
   a.reference(expected,flags&2,flags&4);
   assert(actual==expected);
  }
- for(bool isInx:{false,true}) {
+ for(bool isInx:{false}) {
   inx=isInx;
   for(const char* entry:{"book.epub","folder/"}) {
    FileBrowserActivity a; a.files={entry};a.onRowLongPress(0);assert(a.editPopup.count==1);
@@ -392,7 +393,7 @@ def main():
         actions(temp)
         touch_long_press(temp)
         compare(tabs(temp,None,False), tabs(temp,REF,False), 'Non-INX shared tab component vs fixed upstream')
-        compare(tabs(temp,None,True), tabs(temp,'9d02f498',True), 'INX tabs vs unchanged pre-sync source')
+        compare(tabs(temp,None,True), tabs(temp,'9d02f498',True), 'Main-tab chrome vs unchanged pre-sync source')
 
 
 if __name__ == '__main__':
