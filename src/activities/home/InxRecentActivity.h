@@ -5,7 +5,6 @@
 #include <string>
 #include <vector>
 
-#include "InxRecentLayout.h"
 #include "RecentBooksStore.h"
 #include "activities/Activity.h"
 
@@ -48,10 +47,8 @@ class InxRecentActivity final : public Activity {
   int selected = 0;
   int thumbnailHeight = 0;
 
-  InxRecentLayout layout() const;
   Rect contentRect() const;
   const ReadingBookStats* statsAt(int index) const;
-  int indexFromPoint(int x, int y) const;
   void openSelected();
   void setThumbnailHeight(int displayHeight);
 #if defined(BOARD_HAS_PSRAM) && !defined(SIMULATOR) && !defined(CROSSPOINT_EMULATED)
@@ -64,11 +61,6 @@ class InxRecentActivity final : public Activity {
   bool drawBookCover(int bookIndex, const Rect& bounds);
   bool prepareNextMissingCover();
 
-  void drawFlow(const Rect& content);
-  void drawGrid(const Rect& content);
-  void drawList(const Rect& content);
-  void drawIcons(const Rect& content);
-  void drawCover(const Rect& content);
 
   // CPY home dashboard: continue-reading card, last-7-days chart, quick tiles.
   // Six ring slots: 0 = the first card, 1 = the chart, 2..5 = the tiles.
