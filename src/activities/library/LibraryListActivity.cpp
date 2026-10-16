@@ -33,10 +33,16 @@ namespace fui = freeink::ui;
 namespace {
 constexpr int SIDE_PADDING = 12;
 constexpr unsigned long LONG_PRESS_MS = 1000;
-// CPY: the search/refresh action row under the duck band. The legacy header
-// band (metrics.headerHeight) is a title band; with the title in the duck
-// band an icon-only strip this tall reads as dead air, so it shrinks.
-constexpr int16_t kCpyActionRowHeight = 56;
+// CPY: the source-chip row under the duck band (design frame 03: 8px top,
+// 56px chips, 18px bottom). The legacy header band (metrics.headerHeight) is
+// a title band; with the title in the duck band it reads as dead air, so the
+// search/refresh action buttons share this row at its right end.
+constexpr int16_t kCpyChipsRowHeight = 82;
+constexpr int16_t kCpyChipHeight = 56;
+constexpr int16_t kCpyChipGap = 14;
+constexpr int16_t kCpyChipPadX = 28;
+constexpr int16_t kCpyChipsSidePad = 32;  // matches the band's kRowPadding
+constexpr int16_t kCpyChipRadius = kCpyChipHeight / 2;
 
 constexpr int RECENT_TAB = 0;
 constexpr int TITLE_TAB = 1;
@@ -116,6 +122,7 @@ void LibraryListActivity::onEnter() {
   app.on(ACTION_SEARCH, &LibraryListActivity::searchActionTrampoline, this);
   app.on(ACTION_REBUILD, &LibraryListActivity::rebuildActionTrampoline, this);
   app.on(ACTION_BACK, &LibraryListActivity::backActionTrampoline, this);
+  app.on(ACTION_CHIP, &LibraryListActivity::chipActionTrampoline, this);
 
   // Recent is backed by the resident store. Prune before opening the index so
   // its persistence write never overlaps the long-lived index reader.
@@ -180,7 +187,7 @@ int LibraryListActivity::selectedEntry() const {
 // list the reader narrowed down on purpose, and the ascending toggle asks for
 // oldest-first, which pinned fresh reads would contradict.
 int LibraryListActivity::pinnedCount() const {
-  if (activeTabIndex != RECENT_TAB || !query.empty() || !isDescending(sortOrder)) return 0;
+  if (activeTabIndex != RECENT_TAB || hasFilter() || !isDescending(sortOrder)) return 0;
   return pinnedTotal;
 }
 
@@ -524,7 +531,7 @@ fui::TabIndicator LibraryListActivity::tabIndicator(const int index) const {
 }
 
 int LibraryListActivity::bookRowCount() const {
-  if (!query.empty()) return static_cast<int>(filteredCount);
+  if (hasFilter()) return static_cast<int>(filteredCount);
   // Pinned books already in the index are skipped below the pins, not doubled;
   // pinned books the index missed still show, so the difference stays split.
   const int pinned = pinnedCount();
@@ -538,7 +545,7 @@ int LibraryListActivity::listCount() const { return groupsCollapsed ? static_cas
 // With pins active, entries below pinnedCount() belong to the store and must
 // not reach this; the rest walk past the pinned books' own sort rows.
 int LibraryListActivity::rowFor(const int entry) const {
-  if (!query.empty()) {
+  if (hasFilter()) {
     if (entry < 0 || entry >= static_cast<int>(filteredCount) || !filtered) return 0;
     return filtered[entry];
   }
@@ -647,9 +654,11 @@ void LibraryListActivity::applyFilter() {
   // The header shows the active query in place of the screen title, so the
   // reader can see what narrowed the list without reopening the keyboard.
   headerSearchTitle = query.empty() ? std::string() : "“" + query + "”";
-  if (query.empty()) return;
+  if (!hasFilter()) return;
 
   const std::string needle = library::fold(query);
+  const bool chipOn = chipFilter != SourceChip::All;
+  const bool wantJjwxc = chipFilter == SourceChip::Jjwxc;
   // A Latin query also runs the Pinyin matcher, so "dushu" reaches 读书 and "ds"
   // its initials. It is deliberately an extra channel, not a replacement: the
   // fold match above still answers English titles, and a matcher miss costs
@@ -669,10 +678,22 @@ void LibraryListActivity::applyFilter() {
 
   uint16_t matchCount = 0;
   std::string author;
+  std::string path;
   for (int row = 0; row < total; row++) {
     const uint16_t ordinal = index.ordinalForRow(sortOrder, static_cast<uint16_t>(row));
     library::ClixRecord record{};
     if (ordinal == 0xFFFF || !index.readRecord(ordinal, record)) continue;
+    if (chipOn) {
+      // Same source predicate the row subtitle uses: store exports live under
+      // /JJWXC/ (the card-wide index picks them up like any other book).
+      path.clear();
+      if (!index.readPath(record, path)) continue;
+      if ((path.rfind("/JJWXC/", 0) == 0) != wantJjwxc) continue;
+      if (query.empty()) {
+        matches[matchCount++] = static_cast<uint16_t>(row);
+        continue;
+      }
+    }
     if (library::matchesQuery(std::string_view(record.fold, record.foldLen), needle)) {
       matches[matchCount++] = static_cast<uint16_t>(row);
       continue;
@@ -729,6 +750,21 @@ void LibraryListActivity::backActionTrampoline(const fui::ActionEvent&, void* us
 
 void LibraryListActivity::rebuildActionTrampoline(const fui::ActionEvent&, void* user) {
   static_cast<LibraryListActivity*>(user)->promptRebuildIndex();
+}
+
+void LibraryListActivity::chipActionTrampoline(const fui::ActionEvent& event, void* user) {
+  static_cast<LibraryListActivity*>(user)->setSourceChip(event.value);
+}
+
+void LibraryListActivity::setSourceChip(const int value) {
+  const auto chip = static_cast<SourceChip>(value);
+  if (chip == chipFilter) return;
+  chipFilter = chip;
+  applyFilter();
+  auto& nav = activeNav();
+  nav.selected = 0;
+  nav.top = 0;
+  requestUpdate();
 }
 
 // Title and author for one entry, read straight from the index. Only ever
@@ -1030,10 +1066,10 @@ void LibraryListActivity::buildHeader(UiScreen& screen) {
   if (cpyChrome) {
     // The main-tab status strip already carries the clock and battery; the
     // action row below the band must not repeat them, and its 48px buttons
-    // center in the compact row rather than the legacy title band.
+    // center in the chip row rather than the legacy title band.
     header.status.showBattery = false;
     header.status.clockText = nullptr;
-    header.actionOffsetY = static_cast<int16_t>((kCpyActionRowHeight - header.trailingSize) / 2 - 4);
+    header.actionOffsetY = static_cast<int16_t>((kCpyChipsRowHeight - header.trailingSize) / 2 - 4);
   }
   if (mappedInput.hasTouch() && !cpyChrome) {
     header.leadingIcon = fui::bitmapFromIcon(icon_header_back_32);
@@ -1053,9 +1089,53 @@ void LibraryListActivity::buildHeader(UiScreen& screen) {
   }
   const auto frameRect = screen.frame().screen();
   // Header and tabs share a screen-relative boundary, independent of bezel insets.
-  const int16_t headerHeight =
-      cpyChrome ? kCpyActionRowHeight : static_cast<int16_t>(metrics.headerHeight);
+  if (cpyChrome) {
+    // The fui header shrinks to the right end of the chip row and carries only
+    // the search/refresh buttons; the chips fill the rest (design frame 03).
+    constexpr int16_t kIconsBandWidth = 124;
+    const int16_t iconsBandX =
+        static_cast<int16_t>(frameRect.x + frameRect.width - 20 - kIconsBandWidth);
+    fui::header(screen.frame(),
+                fui::Rect{iconsBandX, headerTop, kIconsBandWidth, kCpyChipsRowHeight}, header);
+    drawSourceChips(screen, headerTop);
+    return;
+  }
+  const int16_t headerHeight = static_cast<int16_t>(metrics.headerHeight);
   fui::header(screen.frame(), fui::Rect{frameRect.x, headerTop, frameRect.width, headerHeight}, header);
+}
+
+void LibraryListActivity::drawSourceChips(UiScreen& screen, const int rowY) {
+  struct ChipDef {
+    StrId id;
+    SourceChip value;
+  };
+  const ChipDef chips[] = {
+      {StrId::STR_SHELF_FILTER_ALL, SourceChip::All},
+      {StrId::STR_SHELF_FILTER_LOCAL, SourceChip::Local},
+      {StrId::STR_SHELF_FILTER_JJWXC, SourceChip::Jjwxc},
+  };
+  int x = kCpyChipsSidePad;
+  // Design: .chips{ padding: 8px 32px 18px }, chip height 56, radius pill,
+  // 1px border when idle, solid inverted fill when selected.
+  const int y = rowY + 8;
+  for (const auto& chip : chips) {
+    const char* label = I18N.get(chip.id);
+    const int chipWidth = renderer.getTextWidth(UI_10_FONT_ID, label) + kCpyChipPadX * 2;
+    const bool selected = chipFilter == chip.value;
+    if (selected) {
+      renderer.fillRoundedRect(x, y, chipWidth, kCpyChipHeight, kCpyChipRadius, Color::Black);
+    } else {
+      renderer.fillRoundedRect(x, y, chipWidth, kCpyChipHeight, kCpyChipRadius, Color::White);
+      renderer.drawRoundedRect(x, y, chipWidth, kCpyChipHeight, 1, kCpyChipRadius, true);
+    }
+    const int textY = y + (kCpyChipHeight - renderer.getLineHeight(UI_10_FONT_ID)) / 2;
+    renderer.drawText(UI_10_FONT_ID, x + kCpyChipPadX, textY, label, !selected,
+                      selected ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
+    screen.frame().hit(
+        fui::Rect{static_cast<int16_t>(x), static_cast<int16_t>(y), static_cast<int16_t>(chipWidth), kCpyChipHeight},
+        ACTION_CHIP, static_cast<int16_t>(chip.value), fui::InputTouch);
+    x += chipWidth + kCpyChipGap;
+  }
 }
 
 void LibraryListActivity::drawChrome() {
@@ -1083,7 +1163,7 @@ void LibraryListActivity::buildScreen(UiScreen& screen) {
     const bool hintsVisible = !mappedInput.hasTouch() && SETTINGS.showButtonHints;
     const Rect page = pageContentRect();
     screen.setContentMarginFromScreen(
-        fui::Insets{static_cast<int16_t>(page.y + kCpyActionRowHeight),
+        fui::Insets{static_cast<int16_t>(page.y + kCpyChipsRowHeight),
                     static_cast<int16_t>(renderer.getScreenWidth() - page.x - page.width),
                     static_cast<int16_t>(renderer.getScreenHeight() - page.y - page.height + readoutReserved +
                                          (hintsVisible ? metrics.buttonHintsHeight : 0)),
@@ -1159,7 +1239,7 @@ void LibraryListActivity::drawHoldHelp() const {
 // included) whenever it is up, mirroring the FileBrowser pattern.
 const char* LibraryListActivity::emptyStateMessage() const {
   if (filterFailed) return tr(STR_LIBRARY_SEARCH_UNAVAILABLE);
-  if (query.empty()) return tr(STR_LIBRARY_EMPTY);
+  if (!hasFilter()) return tr(STR_LIBRARY_EMPTY);
   return tr(STR_LIBRARY_NO_RESULTS);
 }
 
@@ -1176,8 +1256,8 @@ void LibraryListActivity::render(RenderLock&& lock) {
     if (UITheme::getInstance().usesCpyLayout()) {
       // Same band the fui content margins carve out: below the action row,
       // above the position readout line over the tab bar.
-      band.y += kCpyActionRowHeight;
-      band.height = std::max(0, band.height - kCpyActionRowHeight - renderer.getLineHeight(SMALL_FONT_ID) -
+      band.y += kCpyChipsRowHeight;
+      band.height = std::max(0, band.height - kCpyChipsRowHeight - renderer.getLineHeight(SMALL_FONT_ID) -
                                     metrics.verticalSpacing);
     } else {
       band.y += metrics.topPadding + metrics.headerHeight;

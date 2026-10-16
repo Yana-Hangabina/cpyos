@@ -67,6 +67,14 @@ class LibraryListActivity final : public UiTabListActivity {
   static constexpr freeink::ui::ActionId ACTION_SEARCH = ACTION_TAB_USER;
   static constexpr freeink::ui::ActionId ACTION_REBUILD = ACTION_SEARCH + 1;
   static constexpr freeink::ui::ActionId ACTION_BACK = ACTION_REBUILD + 1;
+  static constexpr freeink::ui::ActionId ACTION_CHIP = ACTION_BACK + 1;
+
+  // Source filter (design frame 03's chip row). The WeRead chip the design
+  // shows is deliberately absent: WeRead books stream through the app and
+  // never land on the card, so it would be a permanently empty control.
+  enum class SourceChip : uint8_t { All, Local, Jjwxc };
+  SourceChip chipFilter = SourceChip::All;
+  bool hasFilter() const { return !query.empty() || chipFilter != SourceChip::All; }
 
   // Walk the card and write a fresh index. Blocking, with a popup: at ~70 books
   // it is well under a second, and it only runs when the index is missing or the
@@ -102,6 +110,9 @@ class LibraryListActivity final : public UiTabListActivity {
   static void searchActionTrampoline(const freeink::ui::ActionEvent& event, void* user);
   static void rebuildActionTrampoline(const freeink::ui::ActionEvent& event, void* user);
   static void backActionTrampoline(const freeink::ui::ActionEvent& event, void* user);
+  static void chipActionTrampoline(const freeink::ui::ActionEvent& event, void* user);
+  // Applies a chip selection and re-runs the filter when it changed.
+  void setSourceChip(int value);
 
   // Data
   void applyFilter();
@@ -124,6 +135,9 @@ class LibraryListActivity final : public UiTabListActivity {
 
   // Screen building
   void buildHeader(UiScreen& screen);
+  // CPY only: paints the source chips at the left of the header action row
+  // (design frame 03) and registers their touch targets.
+  void drawSourceChips(UiScreen& screen, int rowY);
   // Materializes ListItems and their strings for the visible window only.
   void buildRows(UiScreen& screen);
   static void formatInitialHeading(uint32_t initial, std::string& out);
