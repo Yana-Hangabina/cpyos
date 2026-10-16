@@ -69,10 +69,13 @@ class LibraryListActivity final : public UiTabListActivity {
   static constexpr freeink::ui::ActionId ACTION_BACK = ACTION_REBUILD + 1;
   static constexpr freeink::ui::ActionId ACTION_CHIP = ACTION_BACK + 1;
 
-  // Source filter (design frame 03's chip row). The WeRead chip the design
-  // shows is deliberately absent: WeRead books stream through the app and
-  // never land on the card, so it would be a permanently empty control.
-  enum class SourceChip : uint8_t { All, Local, Jjwxc };
+  // Source filter (design frame 03's chip row). The WeRead chip filters the
+  // books WeRead cached to /WeRead/*.epub: fully downloaded books DO land on
+  // the card as readable files, so the chip selects real content (the earlier
+  // "streams only, always empty" audit was wrong — verified on the device
+  // log, 2026-10-16). The three named chips are disjoint: 本地 excludes both
+  // app folders.
+  enum class SourceChip : uint8_t { All, Local, WeRead, Jjwxc };
   SourceChip chipFilter = SourceChip::All;
   bool hasFilter() const { return !query.empty() || chipFilter != SourceChip::All; }
 

@@ -9,9 +9,6 @@
 
 namespace fui = freeink::ui;
 
-namespace {
-constexpr int16_t TOUCH_TAB_BAR_HEIGHT = 50;
-}
 
 UiTabListActivity::UiTabListActivity(const char* name, GfxRenderer& renderer, MappedInputManager& mappedInput,
                                      const bool wantsTouchLongPress)

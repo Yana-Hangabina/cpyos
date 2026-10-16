@@ -42,18 +42,57 @@ constexpr unsigned long LONG_PRESS_MS = 1000;
 // search/refresh action buttons share this row at its right end.
 constexpr int16_t kCpyChipsRowHeight = 82;
 constexpr int16_t kCpyChipHeight = 56;
-constexpr int16_t kCpyChipGap = 14;
-constexpr int16_t kCpyChipPadX = 28;
+// Gap/pad trimmed from 14/28 when the fourth chip (微信读书) joined: at the
+// old metrics the row ran past the search/refresh buttons' band.
+constexpr int16_t kCpyChipGap = 10;
+constexpr int16_t kCpyChipPadX = 18;
 constexpr int16_t kCpyChipsSidePad = 32;  // matches the band's kRowPadding
 constexpr int16_t kCpyChipRadius = kCpyChipHeight / 2;
 
 // CPY cover grid (design frame 03): 32px side padding, 24px between cells,
-// a 26px serif "spine" left of a 254px-tall cover, then a 44px numbered
-// strip under each row (10px gap, 26px breath) -- the mockup's own numbers.
+// a 254px-tall cover, then a 44px title strip under each row (10px gap,
+// 26px breath) -- the mockup's own numbers. The mockup's 26px serif "spine"
+// column is retired along with all vertical titles (user feedback,
+// 2026-10-16): covers now fill the full cell width.
 constexpr int16_t kGridSidePad = 32;
 constexpr int16_t kGridCellGap = 24;
-constexpr int16_t kGridSpineWidth = 26;
-constexpr int16_t kGridSpineGap = 8;
+
+// CJK-aware greedy wrap for the coverless placeholder. GfxRenderer's
+// wrappedText only breaks on spaces, and a title like "CrossMux用户手册" is a
+// single word to it — it truncated to "CrossM…" in the grid (sim review,
+// 2026-10-16). Breaks per grapheme, trimming trailing spaces; when the line
+// budget runs out the remainder gets the usual ellipsis.
+std::vector<std::string> wrapCoverTitle(const GfxRenderer& renderer, const int fontId, const char* text,
+                                        const int maxWidth, const int maxLines) {
+  std::vector<std::string> lines;
+  if (text == nullptr || maxWidth <= 0 || maxLines <= 0) return lines;
+  std::string line;
+  for (const char* p = text; *p != '\0';) {
+    const auto c = static_cast<unsigned char>(*p);
+    const int len = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1;
+    std::string next = line;
+    next.append(p, static_cast<size_t>(len));
+    if (!line.empty() && renderer.getTextWidth(fontId, next.c_str()) > maxWidth) {
+      while (!line.empty() && line.back() == ' ') line.pop_back();
+      lines.push_back(line);
+      line.assign(p, static_cast<size_t>(len));
+    } else {
+      line.swap(next);
+    }
+    p += len;
+  }
+  if (!line.empty()) lines.push_back(line);
+  if (static_cast<int>(lines.size()) > maxLines) {
+    std::string rest;
+    for (size_t i = static_cast<size_t>(maxLines) - 1; i < lines.size(); ++i) {
+      if (!rest.empty()) rest += ' ';
+      rest += lines[i];
+    }
+    lines.resize(static_cast<size_t>(maxLines) - 1);
+    lines.push_back(renderer.truncatedText(fontId, rest.c_str(), maxWidth));
+  }
+  return lines;
+}
 constexpr int16_t kGridCoverHeight = 254;
 constexpr int16_t kGridStripHeight = 44;
 constexpr int16_t kGridStripGapTop = 10;
@@ -63,25 +102,6 @@ constexpr int16_t kGridRowPitch =
     kGridCoverHeight + kGridStripGapTop + kGridStripHeight + kGridRowGapBottom;
 constexpr int16_t kGridCoverRadius = 4;
 constexpr int16_t kGridStripRadius = 12;
-
-// One CJK glyph per line (design `.spine` / `.cover b { writing-mode:
-// vertical-rl }`). Latin stacks letter by letter, exactly like the mockup.
-void drawVerticalText(const GfxRenderer& renderer, const int fontId, const int colX, const int colWidth, int y,
-                      const int maxY, const char* text) {
-  if (text == nullptr) return;
-  const int step = renderer.getTextHeight(fontId) + 2;
-  const char* p = text;
-  while (*p != '\0' && y + step <= maxY) {
-    const auto c = static_cast<unsigned char>(*p);
-    const int len = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1;
-    char buf[5] = {};
-    for (int i = 0; i < len && p[i] != '\0'; i++) buf[i] = p[i];
-    const int width = renderer.getTextWidth(fontId, buf);
-    renderer.drawText(fontId, colX + (colWidth - width) / 2, y, buf);
-    y += step;
-    p += len;
-  }
-}
 
 constexpr int RECENT_TAB = 0;
 constexpr int TITLE_TAB = 1;
@@ -698,7 +718,6 @@ void LibraryListActivity::applyFilter() {
 
   const std::string needle = library::fold(query);
   const bool chipOn = chipFilter != SourceChip::All;
-  const bool wantJjwxc = chipFilter == SourceChip::Jjwxc;
   // A Latin query also runs the Pinyin matcher, so "dushu" reaches 读书 and "ds"
   // its initials. It is deliberately an extra channel, not a replacement: the
   // fold match above still answers English titles, and a matcher miss costs
@@ -724,11 +743,26 @@ void LibraryListActivity::applyFilter() {
     library::ClixRecord record{};
     if (ordinal == 0xFFFF || !index.readRecord(ordinal, record)) continue;
     if (chipOn) {
-      // Same source predicate the row subtitle uses: store exports live under
-      // /JJWXC/ (the card-wide index picks them up like any other book).
+      // Source predicate: the three named chips select disjoint folders —
+      // /JJWXC/ (the app's export shelf), /WeRead/ (books WeRead fully
+      // downloaded to the card) and 本地 (everything else the index picked up).
       path.clear();
       if (!index.readPath(record, path)) continue;
-      if ((path.rfind("/JJWXC/", 0) == 0) != wantJjwxc) continue;
+      const bool isJjwxc = path.rfind("/JJWXC/", 0) == 0;
+      const bool isWeRead = path.rfind("/WeRead/", 0) == 0;
+      switch (chipFilter) {
+        case SourceChip::Jjwxc:
+          if (!isJjwxc) continue;
+          break;
+        case SourceChip::WeRead:
+          if (!isWeRead) continue;
+          break;
+        case SourceChip::Local:
+          if (isJjwxc || isWeRead) continue;
+          break;
+        case SourceChip::All:
+          break;
+      }
       if (query.empty()) {
         matches[matchCount++] = static_cast<uint16_t>(row);
         continue;
@@ -821,9 +855,16 @@ void LibraryListActivity::appendSourceSuffix(const int entry, std::string& autho
     library::ClixRecord record{};
     if (ordinal == 0xFFFF || !index.readRecord(ordinal, record) || !index.readPath(record, path)) return;
   }
-  if (path.rfind("/JJWXC/", 0) != 0) return;
+  // Subtitle suffix naming the source folder, for both app shelves.
+  const char* sourceTag = nullptr;
+  if (path.rfind("/JJWXC/", 0) == 0) {
+    sourceTag = I18N.get(StrId::STR_JJWXC_TITLE);
+  } else if (path.rfind("/WeRead/", 0) == 0) {
+    sourceTag = I18N.get(StrId::STR_WEREAD_TITLE);
+  }
+  if (sourceTag == nullptr) return;
   if (!author.empty()) author += " \xc2\xb7 ";
-  author += I18N.get(StrId::STR_JJWXC_TITLE);
+  author += sourceTag;
 }
 
 bool LibraryListActivity::rowTextFor(const int entry, std::string& title, std::string& author, std::string* fileName) {
@@ -1112,11 +1153,20 @@ void LibraryListActivity::buildHeader(UiScreen& screen) {
   GUI.applyHeaderStatus(renderer, header);
   if (cpyChrome) {
     // The main-tab status strip already carries the clock and battery; the
-    // action row below the band must not repeat them, and its 48px buttons
-    // center in the chip row rather than the legacy title band.
+    // action row below the band must not repeat them. 64px bordered buttons:
+    // the un-sized buttons filled the band height (74px, 4px apart) yet read
+    // as tiny because the glyphs sat in unbounded white; their 96px min-touch
+    // expansions also overlapped, so a tap near the seam could fire the
+    // neighbor (device feedback, 2026-10-16). Sizing the button AND its
+    // min-touch to 64 keeps the pair metrically disjoint.
     header.status.showBattery = false;
     header.status.clockText = nullptr;
-    header.actionOffsetY = static_cast<int16_t>((kCpyChipsRowHeight - header.trailingSize) / 2 - 4);
+    header.trailingSize = 64;
+    header.minTouchSize = 64;
+    header.trailingStyles.normal.border = fui::Paint::solid(fui::Color::Black);
+    header.trailingStyles.normal.borderWidth = 2;
+    header.trailingStyles.normal.radius = 16;
+    header.actionOffsetY = static_cast<int16_t>((kCpyChipsRowHeight - 8 - header.trailingSize) / 2);
   }
   if (mappedInput.hasTouch() && !cpyChrome) {
     header.leadingIcon = fui::bitmapFromIcon(icon_header_back_32);
@@ -1139,7 +1189,8 @@ void LibraryListActivity::buildHeader(UiScreen& screen) {
   if (cpyChrome) {
     // The fui header shrinks to the right end of the chip row and carries only
     // the search/refresh buttons; the chips fill the rest (design frame 03).
-    constexpr int16_t kIconsBandWidth = 124;
+    // 152 wide: two 64px buttons + the SDK's 4px gap + margins.
+    constexpr int16_t kIconsBandWidth = 152;
     const int16_t iconsBandX =
         static_cast<int16_t>(frameRect.x + frameRect.width - 20 - kIconsBandWidth);
     fui::header(screen.frame(),
@@ -1159,6 +1210,9 @@ void LibraryListActivity::drawSourceChips(UiScreen& screen, const int rowY) {
   const ChipDef chips[] = {
       {StrId::STR_SHELF_FILTER_ALL, SourceChip::All},
       {StrId::STR_SHELF_FILTER_LOCAL, SourceChip::Local},
+      // Reuses the app's own title string — no new i18n key for a label that
+      // already exists in all 35 languages.
+      {StrId::STR_WEREAD_TITLE, SourceChip::WeRead},
       {StrId::STR_SHELF_FILTER_JJWXC, SourceChip::Jjwxc},
   };
   int x = kCpyChipsSidePad;
@@ -1206,7 +1260,7 @@ void LibraryListActivity::buildCoverGrid(UiScreen& screen) {
 
   const int screenWidth = renderer.getScreenWidth();
   const int cellWidth = (screenWidth - 2 * kGridSidePad - (kGridCols - 1) * kGridCellGap) / kGridCols;
-  const int coverWidth = cellWidth - kGridSpineWidth - kGridSpineGap;
+  const int coverWidth = cellWidth;
   const fui::Rect body = screen.body();
   const int gridTop = body.y + kGridTopInset;
   const int visibleRows = std::max(1, (static_cast<int>(body.height) - kGridTopInset) / kGridRowPitch);
@@ -1244,7 +1298,7 @@ void LibraryListActivity::buildCoverGrid(UiScreen& screen) {
       const int entry = rowIndex * kGridCols + col;
       if (entry >= count) break;
       const int cellX = kGridSidePad + col * (cellWidth + kGridCellGap);
-      const int coverX = cellX + kGridSpineWidth + kGridSpineGap;
+      const int coverX = cellX;
       const Rect cover{coverX, rowY, coverWidth, kGridCoverHeight};
 
       std::string author;
@@ -1275,17 +1329,22 @@ void LibraryListActivity::buildCoverGrid(UiScreen& screen) {
         }
       }
       if (!drewCover) {
-        // No cover yet: the mockup's framed placeholder with the title set
-        // vertically, so the grid reads as a shelf even before prewarming.
-        // The serif spine strip (design `.spine`) only carries text in this
-        // case: with real cover art the numbered strip below already names
-        // the book, and a second vertical copy of the same title was pure
-        // duplication next to every cover (user call, 2026-10-16).
-        drawVerticalText(renderer, NOTOSERIF_12_FONT_ID, cellX, kGridSpineWidth, rowY + 6,
-                         rowY + kGridCoverHeight - 6, rowTitles[col].c_str());
+        // No cover yet: the framed placeholder naming the book horizontally.
+        // The vertical spine + inner title reading is retired (user feedback,
+        // 2026-10-16): it duplicated the strip below, and on the one real
+        // coverless book (the bundled guide's EPUB ships no cover image) it
+        // read as a stuck artifact rather than a placeholder.
         renderer.drawRoundedRect(cover.x, cover.y, cover.width, cover.height, 1, kGridCoverRadius, true);
-        drawVerticalText(renderer, UI_10_FONT_ID, cover.x + 10, cover.width - 20, cover.y + 14,
-                         cover.y + cover.height - 14, rowTitles[col].c_str());
+        const auto lines = wrapCoverTitle(renderer, UI_12_FONT_ID, rowTitles[col].c_str(),
+                                          std::max(1, cover.width - 32), 4);
+        const int lineH = renderer.getLineHeight(UI_12_FONT_ID);
+        int ty = cover.y + (cover.height - static_cast<int>(lines.size()) * lineH) / 2;
+        for (const auto& line : lines) {
+          const int w = renderer.getTextWidth(UI_12_FONT_ID, line.c_str(), EpdFontFamily::BOLD);
+          renderer.drawText(UI_12_FONT_ID, cover.x + (cover.width - w) / 2, ty, line.c_str(), true,
+                            EpdFontFamily::BOLD);
+          ty += lineH;
+        }
       }
       if (showSelection && entry == selected) {
         renderer.drawRoundedRect(cover.x - 3, cover.y - 3, cover.width + 6, cover.height + 6, 3,
@@ -1297,8 +1356,10 @@ void LibraryListActivity::buildCoverGrid(UiScreen& screen) {
           ACTION_ROW, static_cast<int16_t>(entry), fui::InputTouch | fui::InputLongPress);
     }
 
-    // Numbered strip under the row (design `.strip`): "01 <title>" per cell,
-    // one rounded box with dividers.
+    // Titles strip under the row (design `.strip`): one rounded box with
+    // dividers, the book title per cell. The old "01"-style ordinal prefix is
+    // retired (user feedback, 2026-10-16): the number says nothing (order
+    // changes with the sort) while the title is what identifies the cell.
     const int stripY = rowY + kGridCoverHeight + kGridStripGapTop;
     const int stripWidth = screenWidth - 2 * kGridSidePad;
     renderer.fillRoundedRect(kGridSidePad, stripY, stripWidth, kGridStripHeight, kGridStripRadius, Color::White);
@@ -1309,10 +1370,7 @@ void LibraryListActivity::buildCoverGrid(UiScreen& screen) {
       if (col > 0) renderer.drawLine(slotX, stripY + 1, slotX, stripY + kGridStripHeight - 2, true);
       const int entry = rowIndex * kGridCols + col;
       if (entry >= count) continue;
-      char num[8];
-      snprintf(num, sizeof(num), "%02d", entry + 1);
-      const std::string label = std::string(num) + " " + rowTitles[col];
-      const std::string shown = renderer.truncatedText(SMALL_FONT_ID, label.c_str(), slotW - 20);
+      const std::string shown = renderer.truncatedText(SMALL_FONT_ID, rowTitles[col].c_str(), slotW - 20);
       const int textY = stripY + (kGridStripHeight - renderer.getLineHeight(SMALL_FONT_ID)) / 2;
       renderer.drawText(SMALL_FONT_ID, slotX + (slotW - renderer.getTextWidth(SMALL_FONT_ID, shown.c_str())) / 2,
                         textY, shown.c_str());
@@ -1481,11 +1539,15 @@ void LibraryListActivity::render(RenderLock&& lock) {
     const auto& metrics = UITheme::getInstance().getMetrics();
     Rect band = pageContentRect();
     if (UITheme::getInstance().usesCpyLayout()) {
-      // Same band the fui content margins carve out: below the action row,
-      // above the position readout line over the tab bar.
-      band.y += kCpyChipsRowHeight;
-      band.height = std::max(0, band.height - kCpyChipsRowHeight - renderer.getLineHeight(SMALL_FONT_ID) -
-                                    metrics.verticalSpacing);
+      // Same band the fui content margins carve out: below the action row and
+      // the sort strip, above the position readout line over the tab bar. The
+      // strip is reserved explicitly — without it the duck lattice ran under
+      // the sort labels (sim review, 2026-10-16).
+      const int16_t stripH = mappedInput.hasTouch() ? TOUCH_TAB_BAR_HEIGHT
+                                                    : static_cast<int16_t>(metrics.tabBarHeight);
+      band.y += kCpyChipsRowHeight + stripH;
+      band.height = std::max(0, band.height - kCpyChipsRowHeight - stripH -
+                                    renderer.getLineHeight(SMALL_FONT_ID) - metrics.verticalSpacing);
     } else {
       band.y += metrics.topPadding + metrics.headerHeight;
       band.height = std::max(0, band.height - metrics.topPadding - metrics.headerHeight -

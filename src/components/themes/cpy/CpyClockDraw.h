@@ -9,6 +9,7 @@
 // C3's non-high-DPI profile stays correct.
 #include <GfxRenderer.h>
 #include <I18n.h>
+#include <SloppyDigits.h>
 #include <time.h>
 
 #include <cstdio>
@@ -17,7 +18,6 @@
 
 namespace cpy_clock {
 
-inline constexpr int kTimeFont = NOTOSERIF_18_FONT_ID;
 inline constexpr int kDateFont = NOTOSERIF_12_FONT_ID;
 
 // The clock reads "21:47" like the mockups; the date row mirrors the title
@@ -27,13 +27,50 @@ inline constexpr int kDateFont = NOTOSERIF_12_FONT_ID;
 inline bool clockPlausible() { return time(nullptr) > 1700000000; }
 
 // Draws "HH:MM" centred at centerX with its top edge at top. Returns the
-// block height (line height) so callers can stack the date under it.
+// block height so callers can stack the date under it.
+//
+// The time renders through the sloppy digits' procedural stroke engine (its
+// Geometric alphabet with wobble/slant/rotation pinned to zero, so the
+// strokes come out clean) instead of a text face: the built-in serif fonts
+// cap out at 18px, which read as a footnote against the design's 96px clock
+// on the device (user feedback, 2026-10-16). The engine is font- and
+// SD-independent, so the face renders identically on every target.
 inline int drawTime(const GfxRenderer& renderer, const int centerX, const int top, const unsigned hh, const unsigned mm) {
-  char buf[8];
-  std::snprintf(buf, sizeof(buf), "%02u:%02u", hh, mm);
-  const int width = renderer.getTextWidth(kTimeFont, buf, EpdFontFamily::BOLD);
-  renderer.drawText(kTimeFont, centerX - width / 2, top, buf, true, EpdFontFamily::BOLD);
-  return renderer.getLineHeight(kTimeFont);
+  sloppy::Style style{};
+  style.alphabet = sloppy::AlphabetId::Geometric;
+  style.wobble = 0.0f;
+  style.strokeWidth = 6;
+  style.slantDeg = 0.0f;
+  style.digitRotateMax = 0.0f;
+  style.digitGap = 14;
+  style.oneIsPlain = false;
+  sloppy::Seeds seeds{};
+
+  // Template geometry (SloppyDigitAlphabets): digits are 100x160 units and a
+  // two-digit group is 100 + gap + 100 wide. The box height is picked so the
+  // uniform fit (which pads 8%) lands the digit ink at ~96px tall — the
+  // mockups' clock size; the group box keeps its aspect so height binds.
+  constexpr float kPad = 0.92f;
+  constexpr int kBoxH = static_cast<int>(96 / kPad) + 1;                       // 105
+  constexpr int kBoxW = static_cast<int>((214 * 0.62f) / kPad) + 2;            // ~146
+  constexpr int kGroupW = 128;   // (2*100+14) * (96/160), the served ink width
+  constexpr int kColonW = 12;
+  constexpr int kSideGap = 26;
+  constexpr int kGroupCenter = kColonW / 2 + kSideGap + kGroupW / 2;           // 96
+
+  char left[4];
+  char right[4];
+  std::snprintf(left, sizeof(left), "%02u", hh);
+  std::snprintf(right, sizeof(right), "%02u", mm);
+  sloppy::draw(renderer, style, seeds, left,
+               sloppy::Bounds{centerX - kGroupCenter - kBoxW / 2, top, kBoxW, kBoxH});
+  sloppy::draw(renderer, style, seeds, right,
+               sloppy::Bounds{centerX + kGroupCenter - kBoxW / 2, top, kBoxW, kBoxH});
+
+  // The colon: two square dots at the classic 1/3 and 2/3 heights.
+  renderer.fillRect(centerX - kColonW / 2, top + kBoxH * 27 / 100, kColonW, kColonW);
+  renderer.fillRect(centerX - kColonW / 2, top + kBoxH * 62 / 100, kColonW, kColonW);
+  return kBoxH;
 }
 
 // Draws the date row centred at centerX with its top edge at top (no-op until

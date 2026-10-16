@@ -500,7 +500,9 @@ void CpyTheme::drawMainTabBar(const GfxRenderer& renderer, const Rect rect, cons
   const int labelFont = SMALL_FONT_ID;
   const int labelHeight = renderer.getLineHeight(labelFont);
   const int contentHeight = kIconSize + kTabBarLabelGap + labelHeight;
-  const int top = rect.y + std::max(0, (rect.height - contentHeight) / 2);
+  // Keep a visible gap under the bar's top edge: with only centering the icon
+  // row sat flush against it whenever the box fit exactly (device feedback).
+  const int top = rect.y + std::max(10, (rect.height - contentHeight) / 2);
 
   for (size_t i = 0; i < MainTabs::values.size(); ++i) {
     const MainTab tab = MainTabs::values[i];
@@ -715,35 +717,22 @@ void CpyTheme::drawMainTabTitle(const GfxRenderer& renderer, const Rect rect, co
   const int hairlineY = rect.y + rect.height - 1;
   renderer.drawLine(rect.x, hairlineY, rect.x + rect.width - 1, hairlineY, true);
 
-  // Masthead strip (home only, design frame 02): wordmark left, date right,
-  // hairlines above and below — the design's 报头双发丝线 signature.
+  // The masthead strip is retired: mainTabMastheadHeight() is 0 and the
+  // wordmark + date moved into the status bar row. The branch stays for the
+  // base-class contract only; with no reserved height it can never draw.
   int titleTop = rect.y;
-  const int titleHeightTotal = rect.height;
-  if (masthead) {
-    const int stripH = UiHighDpiProfile::enabled ? 44 : 32;
-    const int lineH = renderer.getLineHeight(UI_10_FONT_ID);
-    const int textY = rect.y + (stripH - lineH) / 2;
-    renderer.drawLine(rect.x, rect.y, rect.x + rect.width - 1, rect.y, true);
-    renderer.drawLine(rect.x, rect.y + stripH - 1, rect.x + rect.width - 1, rect.y + stripH - 1, true);
-    renderer.drawText(UI_10_FONT_ID, rect.x + kRowPadding, textY, tr(STR_CPY_WORDMARK));
-    const time_t now = time(nullptr);
-    if (now > 1700000000) {
-      struct tm local {};
-      localtime_r(&now, &local);
-      char date[16];
-      std::snprintf(date, sizeof(date), "%d/%d", local.tm_mon + 1, local.tm_mday);
-      const int dateWidth = renderer.getTextWidth(UI_10_FONT_ID, date);
-      renderer.drawText(UI_10_FONT_ID, rect.x + rect.width - kRowPadding - dateWidth, textY, date);
-    }
+  if (masthead && mainTabMastheadHeight() > 0) {
+    const int stripH = mainTabMastheadHeight();
     titleTop = rect.y + stripH;
   }
 
   int textX = rect.x + kRowPadding;
   // 页标题 = 宋体特黑 (design doc line 42): the serif face, like the sleep
-  // clock, not the UI sans the band shipped with.
-  constexpr int titleFont = NOTOSERIF_14_FONT_ID;
+  // clock, not the UI sans the band shipped with. 18px: the 14px face read as
+  // a label rather than a page title on the device (user feedback, 2026-10-16).
+  constexpr int titleFont = NOTOSERIF_18_FONT_ID;
   const int titleHeight = renderer.getLineHeight(titleFont);
-  const int rowHeight = titleHeightTotal - (titleTop - rect.y);
+  const int rowHeight = rect.height - (titleTop - rect.y);
   const int centerY = titleTop + (rowHeight - 1) / 2;
   if (title != nullptr) {
     constexpr int duckSize = 36;
@@ -751,8 +740,7 @@ void CpyTheme::drawMainTabTitle(const GfxRenderer& renderer, const Rect rect, co
     cpy_duck::draw(renderer, cpy_duck_stand_36, textX, duckY);
     textX += duckSize + 16;
   }
-  // The date lives in the masthead strip; a non-masthead band has no date.
-  int titleRight = rect.x + rect.width - kRowPadding;
+  const int titleRight = rect.x + rect.width - kRowPadding;
   if (title == nullptr || *title == '\0') return;
 
   const std::string shown =
@@ -768,9 +756,30 @@ void CpyTheme::drawMainTabStatusBar(const GfxRenderer& renderer, const Rect rect
   const int textY = rect.y + (rect.height - renderer.getLineHeight(numericFontId)) / 2;
   const GfxRenderer::ClipScope clip(renderer, rect.x, rect.y, rect.width, rect.height);
 
-  char time[9] = "--:--";
-  TimeUtils::formatCurrentTime(time, sizeof(time), SETTINGS.clockFormat == 1);
-  renderer.drawText(numericFontId, std::max(rect.x, edgeInset), textY, time);
+  char timeText[9] = "--:--";
+  TimeUtils::formatCurrentTime(timeText, sizeof(timeText), SETTINGS.clockFormat == 1);
+  renderer.drawText(numericFontId, std::max(rect.x, edgeInset), textY, timeText);
+
+  // Masthead merged into this row (user feedback, 2026-10-16): the wordmark
+  // sits centred and the date tucks against the battery pill, replacing the
+  // separate 44px wordmark/date strip that used to sit above the title band.
+  const int metaLineH = renderer.getLineHeight(UI_10_FONT_ID);
+  const int metaY = rect.y + (rect.height - metaLineH) / 2;
+  const char* wordmark = tr(STR_CPY_WORDMARK);
+  const int wordmarkW = renderer.getTextWidth(UI_10_FONT_ID, wordmark);
+  renderer.drawText(UI_10_FONT_ID, rect.x + (rect.width - wordmarkW) / 2, metaY, wordmark);
+  const time_t now = time(nullptr);
+  if (now > 1700000000) {
+    struct tm local {};
+    localtime_r(&now, &local);
+    char date[16];
+    std::snprintf(date, sizeof(date), "%d/%d", local.tm_mon + 1, local.tm_mday);
+    const int dateW = renderer.getTextWidth(UI_10_FONT_ID, date);
+    renderer.drawText(UI_10_FONT_ID, right - CpyMetrics::values.batteryWidth - 16 - dateW, metaY, date);
+  }
+  // A single hairline under the row keeps the 报头 rule the strip carried.
+  renderer.drawLine(rect.x + kRowPadding, rect.y + rect.height - 1, rect.x + rect.width - kRowPadding,
+                    rect.y + rect.height - 1, true);
 
   const int pillTop = rect.y + (rect.height - CpyMetrics::values.batteryHeight) / 2;
   drawBatteryPill(renderer, right, pillTop, batteryPercentageVisible());

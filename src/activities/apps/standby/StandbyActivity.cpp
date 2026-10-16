@@ -582,12 +582,10 @@ void StandbyActivity::render(RenderLock&&) {
     return;
   }
 
-  // Top-center face title (or sync state). Small font, no chrome container,
-  // no separator line — Apple Standby-style minimal overlay.
-  if (clockValid) {
-    UITheme::drawCenteredText(renderer, faceViewport, SMALL_FONT_ID, overlayTop,
-                              I18n::getInstance().get(currentFace_->titleId()));
-  }
+  // No face-name label: the face itself is the label, and "鸭睡水波" above a
+  // clock read as clutter on the device (user feedback, 2026-10-16). The
+  // battery stays; the unsynced warning above still covers the !clockValid
+  // case.
 
   // Top-right battery icon (no percentage text). Reuses BaseTheme::drawBatteryRight.
   constexpr int kBatW = 16;

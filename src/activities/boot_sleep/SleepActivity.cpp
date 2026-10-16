@@ -656,10 +656,10 @@ void SleepActivity::renderCustomSleepScreen() const {
   renderDefaultSleepScreen();
 }
 
-// Sleep screens paint with a single HALF refresh (stock parity): the OEM X4
-// firmware's only clean refresh in normal operation is the single-pass 0xD7
-// sequence, used once for the sleep image. It never runs the multi-flash GC
-// waveform (0xF7) that FULL_REFRESH selects (#2471's blinking complaint).
+// The default (duck) sleep screen paints with a FULL refresh: a HALF push
+// leaves the previous page ghosting through the mostly-empty face, which the
+// device review flagged immediately (user feedback, 2026-10-16). The bitmap
+// sleep screens below keep their own HALF/parity choices.
 void SleepActivity::renderDefaultSleepScreen() const {
   // "正在读" line for the CPY sleep face: the same sources the home dashboard's
   // continue card uses; absent gracefully when nothing is known (fresh card,
@@ -683,7 +683,7 @@ void SleepActivity::renderDefaultSleepScreen() const {
     renderer.invertScreen();
   }
 
-  renderer.displayBuffer(HalDisplay::HALF_REFRESH);
+  renderer.displayBuffer(HalDisplay::FULL_REFRESH);
 }
 
 void SleepActivity::renderBitmapSleepScreen(const Bitmap& bitmap, const bool preserveBackground,

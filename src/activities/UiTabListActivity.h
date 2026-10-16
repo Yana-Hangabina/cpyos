@@ -25,6 +25,11 @@ class UiTabListActivity : public UiListActivity {
   static constexpr freeink::ui::ActionId ACTION_TAB = ACTION_USER;
   static constexpr freeink::ui::ActionId ACTION_TAB_USER = ACTION_USER + 1;
 
+  // Height of the fui sort-tab strip in touch layouts. Shared here because
+  // subclasses that paint under the strip (LibraryListActivity's empty-state
+  // backdrop) must reserve the exact same band.
+  static constexpr int16_t TOUCH_TAB_BAR_HEIGHT = 50;
+
   UiTabListActivity(const char* name, GfxRenderer& renderer, MappedInputManager& mappedInput,
                     bool wantsTouchLongPress = false);
 

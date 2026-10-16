@@ -563,7 +563,7 @@ InxRecentActivity::DashLayout InxRecentActivity::dashboardLayout(const Rect& con
   constexpr int gap = 16;
   const int tw = std::max(1, (w - gap * 3) / 4);
   for (int i = 0; i < 4; ++i) {
-    out.tiles[i] = Rect{x + i * (tw + gap), out.statsCard.y + out.statsCard.height + 24, tw, 110};
+    out.tiles[i] = Rect{x + i * (tw + gap), out.statsCard.y + out.statsCard.height + 24, tw, 132};
   }
   return out;
 }
@@ -656,27 +656,49 @@ void InxRecentActivity::drawDashboard(const Rect& content) {
     const Rect cover{rects.firstCard.x + 24, rects.firstCard.y + 24, 168, 224};
     drawBookCover(0, cover);
     const int textX = cover.x + cover.width + 24;
-    const int textW = std::max(1, rects.firstCard.x + rects.firstCard.width - 24 - textX);
+    const int cardRight = rects.firstCard.x + rects.firstCard.width - 24;
+    const int textW = std::max(1, cardRight - textX);
     const RecentBook& book = (*books)[0];
     const std::string title = renderer.truncatedText(
         UI_12_FONT_ID, book.title.empty() ? book.path.c_str() : book.title.c_str(), textW, EpdFontFamily::BOLD);
-    renderer.drawText(UI_12_FONT_ID, textX, rects.firstCard.y + 36, title.c_str(), true, EpdFontFamily::BOLD);
+    renderer.drawText(UI_12_FONT_ID, textX, rects.firstCard.y + 32, title.c_str(), true, EpdFontFamily::BOLD);
     const std::string author = renderer.truncatedText(UI_10_FONT_ID, book.author.c_str(), textW);
-    renderer.drawText(UI_10_FONT_ID, textX, rects.firstCard.y + 88, author.c_str());
+    renderer.drawText(UI_10_FONT_ID, textX, rects.firstCard.y + 84, author.c_str());
 
     const ReadingBookStats* stats = statsAt(0);
     const int pct = stats != nullptr ? static_cast<int>(stats->lastProgressPercent) : 0;
-    // The bar clears the author line so the swim duck's head (drawn above the
+    // One row: the "已读 N%" label, then the wave bar stretched across the
+    // remaining width (user feedback, 2026-10-16 — the stacked layout left a
+    // stubby 260px bar with the label orphaned on its own row). The row keeps
+    // clear of the author line so the swim duck's head (drawn above the
     // waterline) cannot touch it.
-    GUI.drawProgressBar(renderer, Rect{textX, rects.firstCard.y + 140, std::min(textW, 260), 24},
-                        static_cast<size_t>(pct), 100, false);
     char pctValue[16];
     std::snprintf(pctValue, sizeof(pctValue), "%d%%", pct);
     char pctText[48];
     std::snprintf(pctText, sizeof(pctText), I18N.get(StrId::STR_CPY_READ_PERCENT), pctValue);
-    renderer.drawText(UI_10_FONT_ID, textX, rects.firstCard.y + 184, pctText);
+    constexpr int kProgressRowTop = 148;
+    constexpr int kBarHeight = 24;
+    const int labelW = renderer.getTextWidth(UI_10_FONT_ID, pctText);
+    const int barX = textX + labelW + 16;
+    const int barW = std::max(24, cardRight - barX);
+    renderer.drawText(UI_10_FONT_ID, textX,
+                      rects.firstCard.y + kProgressRowTop + kBarHeight / 2 - renderer.getLineHeight(UI_10_FONT_ID) / 2,
+                      pctText);
+    GUI.drawProgressBar(renderer, Rect{barX, rects.firstCard.y + kProgressRowTop, barW, kBarHeight},
+                        static_cast<size_t>(pct), 100, false);
+
+    // "继续阅读" is the card's primary action: a black filled pill (the
+    // design's button language) instead of the old bold text link that read
+    // as static copy (user feedback, 2026-10-16).
     const std::string resume = std::string(tr(STR_RESUME)) + " >";
-    renderer.drawText(UI_10_FONT_ID, textX, rects.firstCard.y + 218, resume.c_str(), true, EpdFontFamily::BOLD);
+    const int resumeW = renderer.getTextWidth(UI_12_FONT_ID, resume.c_str(), EpdFontFamily::BOLD);
+    constexpr int kPillH = 52;
+    const int pillW = resumeW + 56;
+    const int pillY = rects.firstCard.y + rects.firstCard.height - 24 - kPillH;
+    renderer.fillRoundedRect(textX, pillY, pillW, kPillH, kPillH / 2, Color::Black);
+    renderer.drawText(UI_12_FONT_ID, textX + (pillW - resumeW) / 2,
+                      pillY + (kPillH - renderer.getLineHeight(UI_12_FONT_ID)) / 2, resume.c_str(), false,
+                      EpdFontFamily::BOLD);
   }
 
   // Slot 1: last-7-days chart.
@@ -786,9 +808,14 @@ void InxRecentActivity::drawDashboard(const Rect& content) {
   for (int i = 0; i < 4; ++i) {
     const Rect& tile = rects.tiles[i];
     GUI.drawCardFrame(renderer, tile, selected == 2 + i);
-    InxAppIcons::draw(renderer, kTileIcons[i], tile.x + (tile.width - InxAppIcons::size) / 2, tile.y + 22, 1, false);
-    UITheme::drawCenteredText(renderer, Rect{tile.x, tile.y + 66, tile.width, tile.height - 70}, UI_10_FONT_ID,
-                              tile.y + 72, I18N.get(kTileLabels[i]));
+    InxAppIcons::draw(renderer, kTileIcons[i], tile.x + (tile.width - InxAppIcons::size) / 2, tile.y + 26, 1, false);
+    // Off the bottom edge: the old fixed +72 line left only a sliver under
+    // the glyphs inside the 110px tile (user feedback: the label hugged the
+    // frame's lower edge).
+    const int labelH = renderer.getLineHeight(UI_10_FONT_ID);
+    const int labelY = tile.y + tile.height - 24 - labelH;
+    UITheme::drawCenteredText(renderer, Rect{tile.x, labelY, tile.width, labelH}, UI_10_FONT_ID, labelY,
+                              I18N.get(kTileLabels[i]));
   }
 }
 
