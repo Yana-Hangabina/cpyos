@@ -58,6 +58,9 @@ constexpr int kListFont = NOTOSANS_14_FONT_ID;
 // wants at least 6 px of visible space between interactive controls; the block
 // itself is inert text, and 12 px keeps it clear of the selection background.
 constexpr int kInfoBlockGap = 12;
+// CPY frame 12: the double rule between the pill band and the blurb, with its
+// gaps (5px rule block + air on both sides).
+constexpr int kCpyBlurbRuleBlock = 17;
 // Longest composed info-block line: label + a 96-byte NovelInfo text field.
 constexpr size_t kInfoLineBytes = 192;
 // Longest one wrapped blurb line held on the stack while it is drawn. At
@@ -3418,17 +3421,24 @@ const JjwxcActivity::DetailLayout& JjwxcActivity::detailLayout() const {
   L.blurbWidth = contentWidth;
   blurbLines_.clear();
   blurbLinesForLen_ = blurbBytes;
+  // CPY (frame 12): the blurb lives BELOW the pill band, so it never competes
+  // with the actions for the first screen -- it is not part of this block's
+  // height at all, and nothing about it is ever cut (the page scrolls).
+  const bool cpy = UITheme::getInstance().usesCpyLayout();
   if (blurbBytes > 0 && L.blurbWidth > 0) {
     // Collapsed: only as many wrapped lines as still leave the reserved rows inside the
     // viewport, which can legitimately be zero. Expanded: all of them, and the page
     // scrolls. The heading is not free, so it comes out of the room first.
     const int room = budget - y - kBlurbGap - blurbLineH;
     const int linesThatFit = room > 0 && blurbLineH > 0 ? room / blurbLineH : 0;
-    const int maxLines = std::clamp(blurbExpanded_ ? kMaxBlurbLines : linesThatFit, 0, kMaxBlurbLines);
+    const int maxLines =
+        cpy ? kMaxBlurbLines : std::clamp(blurbExpanded_ ? kMaxBlurbLines : linesThatFit, 0, kMaxBlurbLines);
     if (maxLines > 0) {
-      y += kBlurbGap;
-      L.blurbY = y;
-      y += blurbLineH;  // the heading
+      if (!cpy) {
+        y += kBlurbGap;
+        L.blurbY = y;
+        y += blurbLineH;  // the heading
+      }
       const char* text = blurbText();
       size_t pos = 0;
       // Stops at the budget: one line short of the whole paragraph, which is enough to
@@ -3441,8 +3451,8 @@ const JjwxcActivity::DetailLayout& JjwxcActivity::detailLayout() const {
         pos += n;
       }
       L.blurbLines = static_cast<int>(blurbLines_.size());
-      L.blurbCut = pos < blurbBytes;
-      y += L.blurbLines * blurbLineH;
+      L.blurbCut = !cpy && pos < blurbBytes;
+      if (!cpy) y += L.blurbLines * blurbLineH;
     }
   }
 
@@ -3494,8 +3504,19 @@ int JjwxcActivity::maxDetailScroll() const {
   if (state_ != State::BookDetail) return 0;
   const int blockH = infoBlockHeight();
   const int rowsH = static_cast<int>(rows_.size()) * rowHeight();
-  const int overflow = blockH + rowsH - detailViewportHeight();
+  // CPY (frame 12): the blurb sits below the pill band and is the page's tail,
+  // so it is what the extra scroll range is for. The pill hit-test guards
+  // against taps above listTop when the band has scrolled up; the block-height
+  // cap below exists for the default layout's geometry assumptions.
+  int below = 0;
+  const bool cpy = UITheme::getInstance().usesCpyLayout();
+  if (cpy && blurbLen() > 0 && detailLayout().blurbLines > 0) {
+    const int blurbLineH = renderer.getLineHeight(kListFont);
+    below = kBlurbGap + blurbLineH * (1 + detailLayout().blurbLines) + kCpyBlurbRuleBlock;
+  }
+  const int overflow = blockH + rowsH + below - detailViewportHeight();
   if (overflow <= 0) return 0;
+  if (cpy) return overflow;
   // Never further than the block's own height. rowTop() = listTop() - detailScroll_ +
   // blockH then stays >= listTop(), which is what keeps renderRows()' clip, its scroll
   // hint and rowTouch()'s "a tap above `top` is not a row" on the geometry they were
@@ -3919,6 +3940,42 @@ void JjwxcActivity::renderCpyDetailPills() const {
     const int textW = renderer.getTextWidth(UI_10_FONT_ID, label);
     renderer.drawText(UI_10_FONT_ID, r.x + (r.width - textW) / 2, r.y + (r.height - textLine) / 2, label, !isPrimary);
   }
+
+  // Design frame 12's page order: card, actions, the double rule, then the
+  // blurb. The synopsis is the page's tail and the one part that scrolls past
+  // (maxDetailScroll() pays for it), so the actions always own the first
+  // screen.
+  const DetailLayout& L = detailLayout();
+  {
+    const int bandH = cpyDetailPillLayout(top, nullptr, 0);
+    int y = top + bandH;
+    constexpr int kSidePad = 32;
+    const int x = safe.x + kSidePad;
+    const int w = safe.width - kSidePad * 2;
+    renderer.drawLine(x, y, x + w, y, true);
+    renderer.drawLine(x, y + 4, x + w, y + 4, true);
+    y += kCpyBlurbRuleBlock;
+    if (L.blurbLines > 0) {
+      const int lineH = renderer.getLineHeight(kListFont);
+      if (y + lineH > listTop() && y < detailViewportBottom()) {
+        renderer.drawText(kListFont, x, y, tr(STR_JJWXC_DETAIL_INTRO), true, EpdFontFamily::BOLD);
+      }
+      y += lineH;
+      const char* text = blurbText();
+      const size_t len = blurbLen();
+      char buf[kBlurbLineBytes];
+      for (int i = 0; i < L.blurbLines; ++i) {
+        const int ly = y + i * lineH;
+        if (ly + lineH <= listTop()) continue;  // scrolled above the viewport
+        if (ly >= detailViewportBottom()) break;
+        if (static_cast<size_t>(i) >= blurbLines_.size()) break;
+        const auto& wl = blurbLines_[static_cast<size_t>(i)];
+        if (wl.offset >= len) break;
+        copyWrappedLine(buf, sizeof(buf), text + wl.offset, std::min<size_t>(wl.bytes, len - wl.offset));
+        if (buf[0] != '\0') renderer.drawText(kListFont, x, ly, buf, true);
+      }
+    }
+  }
 }
 
 void JjwxcActivity::renderDisclaimer() const {
@@ -4052,6 +4109,9 @@ void JjwxcActivity::renderBookDetail() const {
   }
 
   if (L.blurbLines <= 0) return;
+  // CPY (frame 12): the blurb is drawn below the pill band, not inside this
+  // block -- see renderCpyDetailPills().
+  if (UITheme::getInstance().usesCpyLayout()) return;
   const int lineH = renderer.getLineHeight(kListFont);
   const int headingY = top + L.blurbY;
   if (headingY + lineH > listTop() && headingY < viewportBottom) {
@@ -4428,6 +4488,9 @@ void JjwxcActivity::loop() {
     cpyDetailPillLayout(rowTop(), rects, kMaxPills);
     const int count = std::min(static_cast<int>(rows_.size()), kMaxPills);
     for (int i = 0; i < count; ++i) {
+      // The band scrolls with the page; a band that has scrolled up must not
+      // answer taps in the header its rect would otherwise reach into.
+      if (rects[i].y < listTop() || rects[i].y >= detailViewportBottom()) continue;
       if (mappedInput.wasTapInRect(rects[i].x, rects[i].y, rects[i].width, rects[i].height)) {
         RenderLock lock(*this);
         selected_ = i;
