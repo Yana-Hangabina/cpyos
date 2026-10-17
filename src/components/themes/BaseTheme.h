@@ -325,6 +325,11 @@ class BaseTheme {
                        bool showPercentage = true) const;  // Left aligned (reader mode)
   void drawBatteryRight(const GfxRenderer& renderer, Rect rect, bool showPercentage = true,
                         int numericFontId = STATUS_NUMERIC_FONT_ID) const;
+  // Reader status-bar battery: draws the indicator starting at (x, y) and returns
+  // the horizontal space it used, so the status lane can place the clock after it.
+  // Capsule-style themes override this to match their header chrome (CPY: same pill
+  // as the home header, percentage inside) instead of the classic outline + text.
+  virtual int drawStatusBarBattery(const GfxRenderer& renderer, int x, int y, bool showPercent) const;
   virtual void fillBatteryIcon(const GfxRenderer& renderer, Rect rect, uint16_t percentage) const;
   void drawButtonHintsWithStyle(GfxRenderer& renderer, const char* btn1, const char* btn2, const char* btn3,
                                 const char* btn4, bool upstreamStyle) const;

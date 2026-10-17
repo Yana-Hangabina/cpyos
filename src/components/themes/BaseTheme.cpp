@@ -237,6 +237,19 @@ void BaseTheme::drawBatteryLeft(const GfxRenderer& renderer, Rect rect, const bo
   fillBatteryIcon(renderer, iconRect, percentage);
 }
 
+int BaseTheme::drawStatusBarBattery(const GfxRenderer& renderer, const int x, const int y,
+                                    const bool showPercent) const {
+  const auto metrics = UITheme::getInstance().getMetrics();
+  drawBatteryLeft(renderer, Rect{x, y, metrics.batteryWidth, metrics.batteryHeight}, showPercent);
+  int width = metrics.batteryWidth;
+  if (showPercent) {
+    const uint16_t percentage = powerManager.getBatteryPercentage();
+    width += batteryPercentSpacing +
+             renderer.getTextWidth(STATUS_NUMERIC_FONT_ID, (std::to_string(percentage) + "%").c_str());
+  }
+  return width;
+}
+
 void BaseTheme::drawCoverPlaceholder(const GfxRenderer& renderer, Rect rect) {
   if (rect.width <= 0 || rect.height <= 0) return;
   const int topHeight = rect.height / 3;
@@ -1190,19 +1203,11 @@ void BaseTheme::drawStatusBar(GfxRenderer& renderer, const float bookProgress, c
   const bool showBatteryPercentage = sb.showBatteryPercent;
 
   if (sb.showBattery) {
-    GUI.drawBatteryLeft(renderer,
-                        Rect{leftClusterX + leftClusterWidth, textY, metrics.batteryWidth, metrics.batteryHeight},
-                        showBatteryPercentage);
-    int batteryWidth = metrics.batteryWidth;
-
-    if (showBatteryPercentage) {
-      const uint16_t percentage = powerManager.getBatteryPercentage();
-      // width of icon + spacing + text for layout purposes
-      batteryWidth += batteryPercentSpacing +
-                      renderer.getTextWidth(STATUS_NUMERIC_FONT_ID, (std::to_string(percentage) + "%").c_str());
-    }
-
-    leftClusterWidth += batteryWidth;
+    // The theme owns the presentation and reports the width it used: CPY draws the
+    // same capsule as the home header (number inside), other themes keep the
+    // classic outline + text beside it.
+    leftClusterWidth +=
+        GUI.drawStatusBarBattery(renderer, leftClusterX + leftClusterWidth, textY, showBatteryPercentage);
   }
 
   // Draw the system clock on every board; an external RTC is optional.
@@ -1220,7 +1225,13 @@ void BaseTheme::drawStatusBar(GfxRenderer& renderer, const float bookProgress, c
       clockX = rightClusterX - rightClusterWidth - (rightClusterWidth > 0 ? 10 : 0) - clockTextWidth;
       rightClusterWidth += clockTextWidth + 10;
     }
-    renderer.drawText(STATUS_NUMERIC_FONT_ID, clockX, textY, timeBuf);
+    // The numeric face's ascent differs from the status text face, so drawing both
+    // at textY leaves the clock sitting high (device feedback 2026-10-17). Align
+    // the two baselines instead: drawText's y is the ascent top, so the baseline is
+    // y + ascender.
+    const int clockY = textY + renderer.getFontAscenderSize(textFontId) -
+                       renderer.getFontAscenderSize(STATUS_NUMERIC_FONT_ID);
+    renderer.drawText(STATUS_NUMERIC_FONT_ID, clockX, clockY, timeBuf);
   }
 
   if (showStatusBarTextLane && bleinput::isConnected()) {

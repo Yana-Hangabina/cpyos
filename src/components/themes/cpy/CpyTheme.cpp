@@ -143,6 +143,16 @@ void CpyTheme::drawBatteryPill(const GfxRenderer& renderer, const int right, con
   if (charging) drawBatteryLightningBolt(renderer, x + inset + 1, top + (height - 14) / 2);
 }
 
+int CpyTheme::drawStatusBarBattery(const GfxRenderer& renderer, const int x, const int y,
+                                   const bool showPercent) const {
+  // Same capsule as the header pill, so the reader's bar and the home chrome agree
+  // on where the percentage lives. The classic icon offsets itself a few pixels
+  // down to sit with the text; keep that so the pill's centre matches the lane.
+  const int top = y + (UiHighDpiProfile::enabled ? 8 : 6);
+  drawBatteryPill(renderer, x + CpyMetrics::values.batteryWidth, top, showPercent);
+  return CpyMetrics::values.batteryWidth;
+}
+
 void CpyTheme::fillBatteryIcon(const GfxRenderer& renderer, const Rect rect, const uint16_t percentage) const {
   // Rounded capsule fill for the bands that still compose their own battery
   // (reader status). The shell battery re-draws through drawBatteryPill.

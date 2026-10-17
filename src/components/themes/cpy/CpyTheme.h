@@ -199,6 +199,10 @@ class CpyTheme final : public UpstreamStyleTheme {
   // the fill is too narrow to hold the text it moves to the pill's right.
   static void drawBatteryPill(const GfxRenderer& renderer, int right, int top, bool showPercent);
 
+  // Reader status bar: use the same capsule as the header chrome, so the number
+  // sits inside it there too. The rect's width/height are the pill metrics.
+  int drawStatusBarBattery(const GfxRenderer& renderer, int x, int y, bool showPercent) const override;
+
  private:
   static Rect tabChipRect(const GfxRenderer& renderer, const Rect& band, const std::vector<TabInfo>& tabs, int index);
 };

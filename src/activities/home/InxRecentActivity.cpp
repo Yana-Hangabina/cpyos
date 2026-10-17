@@ -148,8 +148,15 @@ void InxRecentActivity::onExit() {
 }
 
 void InxRecentActivity::openSelected() {
-  if (!books || selected < 0 || selected >= static_cast<int>(books->size())) return;
-  onSelectBook((*books)[selected].path);
+  if (!books || books->empty()) return;
+  // Slot 0 is the continue card, and swiping it cycles which recent book it shows
+  // (dashRecent_). The tap must open THAT book: `selected` is a dashboard slot,
+  // not a book index, so using it here always opened books[0] no matter how far
+  // the card had been swiped.
+  const int recentCount = dashRecentMax();
+  const int index = (selected == 0) ? std::clamp(dashRecent_, 0, recentCount - 1) : selected;
+  if (index < 0 || index >= static_cast<int>(books->size())) return;
+  onSelectBook((*books)[index].path);
 }
 
 void InxRecentActivity::setThumbnailHeight(const int displayHeight) {
