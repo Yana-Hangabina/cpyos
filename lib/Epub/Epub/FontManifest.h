@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <string>
+#include <string_view>
 
 // Pure helpers for EPUB-embedded-font discovery (A5). Kept dependency-free so
 // they can be host-tested (see cpyos/src/font_manifest) without expat or the
@@ -20,7 +21,7 @@ inline bool isFontMediaType(const std::string& mediaType) {
 // True when the href ends in an extension the font loader can parse. Covers
 // manifests that omit or mislabel the media type. Case-sensitive, as EPUB hrefs
 // are; real packages use lower case.
-inline bool hasFontExtension(const std::string& href) {
+inline bool hasFontExtension(const std::string_view href) {
   const auto endsWith = [&href](const char* ext) {
     const size_t n = std::char_traits<char>::length(ext);
     return href.size() >= n && href.compare(href.size() - n, n, ext) == 0;

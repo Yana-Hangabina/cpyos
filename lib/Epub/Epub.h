@@ -67,6 +67,11 @@ class Epub {
   // Font files declared in the OPF manifest (A5: EPUB-embedded fonts), in
   // manifest order; the reader picks the first loadable one.
   const std::vector<std::string>& getEmbeddedFonts() const { return embeddedFonts; }
+  // Fill embeddedFonts from the package's own file list when the OPF-derived list
+  // is empty. Needed because load() returns from the metadata cache without
+  // re-parsing the OPF, so the manifest-derived list only exists on a cache build.
+  // Bounded and idempotent; a no-op once the list is non-empty.
+  void discoverEmbeddedFontsFromZip();
   std::string getCoverOverridePath() const;
   bool hasCoverOverride() const;
   std::string getCoverBmpPath(bool cropped = false, bool originalThresholds = false) const;

@@ -392,10 +392,13 @@ class PsramGrowingSink final : public Print {
 
 void EpubReaderActivity::loadEmbeddedFontIfPresent() {
 #if CROSSPOINT_VECTOR_FONTS
-  if (!epub || epub->getEmbeddedFonts().empty()) return;
-  // An explicit SD-font choice wins: only take over the built-in default, so a
-  // book's own font never silently replaces a font the user picked.
-  if (SETTINGS.sdFontFamilyName[0] != '\0') return;
+  if (!epub) return;
+  // The OPF-derived list is only built while the metadata cache is generated;
+  // Epub::load() short-circuits from that cache on later opens, so fall back to
+  // the package's own file list. This is what made the font silently disappear
+  // after the first open on the device.
+  epub->discoverEmbeddedFontsFromZip();
+  if (epub->getEmbeddedFonts().empty()) return;
 
   const auto pointSize = SETTINGS.fontPointSize;
   const bool havePsram = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) > 0;
@@ -3064,6 +3067,8 @@ void EpubReaderActivity::refreshStatusBarClockIfDue() {
   if (!section || !epub) return;
   if (!SETTINGS.statusBarSpec().showsClock()) return;
   if (renderer.isInverted()) return;
+  // A reading background paints under the bar; clearing the strip would erase it.
+  if (SETTINGS.readingBackgroundEnabled) return;
   if (section->isBuilding()) return;
   if (overlay != Overlay::None || fontPreview.active()) return;
   if (automaticPageTurnActive || showBookmarkMessage || showDictionaryMessage) return;
@@ -3100,6 +3105,21 @@ void EpubReaderActivity::refreshStatusBarClockIfDue() {
 
   HalPowerManager::Lock powerLock;
   renderer.setRenderMode(GfxRenderer::BW);
+  // The page render draws the bar onto a cleared framebuffer, so its background is
+  // white. Repainting over the previous clock leaves the old glyph pixels in place
+  // (overlapping digits) and pushes them back to the panel every minute -- the
+  // ghosting the first on-device run showed. Clear the reserved strip first: the
+  // reader reserves statusBarHeight above the viewable bottom inset for the bar.
+  int insetTop = 0, insetRight = 0, insetBottom = 0, insetLeft = 0;
+  renderer.getOrientedViewableTRBL(&insetTop, &insetRight, &insetBottom, &insetLeft);
+  const int stripTop =
+      std::max(0, renderer.getScreenHeight() - insetBottom - UITheme::getInstance().getStatusBarHeight());
+  // Never clear a row the last layout used for body text: the high-density profile
+  // lets content reuse the bar's unused top space, and the margins that layout was
+  // built with are recorded in the page key.
+  const int contentBottom = renderer.getScreenHeight() - renderedPageKey_.bottom;
+  const int clearTop = std::max(stripTop, contentBottom);
+  renderer.fillRect(0, clearTop, renderer.getScreenWidth(), renderer.getScreenHeight() - clearTop, false);
   renderStatusBar();
 
   // The clock paint is the only change, so the bounding box of the differences

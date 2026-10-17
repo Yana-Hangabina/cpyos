@@ -14,6 +14,7 @@
 #include <cstring>
 #include <vector>
 
+#include "Epub/FontManifest.h"
 #include "Epub/parsers/ContainerParser.h"
 #include "Epub/parsers/ContentOpfParser.h"
 #include "Epub/parsers/TocNavParser.h"
@@ -300,6 +301,20 @@ bool Epub::parseTocNavFile() const {
 
   LOG_DBG("EBP", "Parsed TOC nav items");
   return true;
+}
+
+void Epub::discoverEmbeddedFontsFromZip() {
+  if (!embeddedFonts.empty()) return;
+  ZipFile zf(filepath);
+  if (!zf.enumerateFilePaths([&](std::string_view filePath) {
+        if (embeddedFonts.size() >= 8) return;
+        if (!epubfont::hasFontExtension(filePath)) return;
+        if (std::find(embeddedFonts.begin(), embeddedFonts.end(), std::string(filePath)) != embeddedFonts.end()) return;
+        LOG_DBG("EBP", "Discovered font in the package: %.*s", static_cast<int>(filePath.size()), filePath.data());
+        embeddedFonts.emplace_back(filePath);
+      })) {
+    LOG_ERR("EBP", "Failed to enumerate ZIP file paths for embedded-font discovery");
+  }
 }
 
 void Epub::discoverCssFilesFromZip() {
