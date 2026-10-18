@@ -2625,6 +2625,9 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
   // skip the two gray-plane passes and the AA waveform; image pages keep their own
   // grayscale path.
   const bool fastPageTurn = SETTINGS.fastPageTurn != 0 && !pageHasImages;
+  // DU drives far less charge than GL16; at the default 15-page cadence ghosting
+  // is obvious. Cap the interval at 5 pages while fast turn is on.
+  if (fastPageTurn && pagesUntilFullRefresh > 5) pagesUntilFullRefresh = 5;
   const bool needsTextGrayscale = grayscaleEnabled && SETTINGS.textAntiAliasing && !fastPageTurn;
   // Images write the BW buffer directly; keep them, backgrounds and faux bold on the existing path.
   // Synthetic bold no longer rules 16-level text out: the glyph renderer applies

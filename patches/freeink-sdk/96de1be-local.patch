@@ -91,7 +91,7 @@ diff -ruN sdk_pristine/libs/display/EpdiyLcd/include/EpdiyLcd.h sdk_work/libs/di
  /// / Enter low power: drop the rails and release LCD_CAM/GDMA/RMT.
 diff -ruN sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk_work/libs/display/EpdiyLcd/src/EpdiyLcd.cpp
 --- sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp	2026-10-15 10:58:55
-+++ sdk_work/libs/display/EpdiyLcd/src/EpdiyLcd.cpp	2026-10-18 20:54:01
++++ sdk_work/libs/display/EpdiyLcd/src/EpdiyLcd.cpp	2026-10-18 21:11:06
 @@ -9,8 +9,8 @@
  
  #include <EpdiyLcd.h>
@@ -407,7 +407,7 @@ diff -ruN sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk_work/libs/disp
    if (swapWaveform) epd_hl_waveform(&g_hl, &E0470_WAVEFORM);
  #if FREEINK_READPICO_DIAGNOSTICS
    int diffMs, drawMs, copyMs;
-@@ -357,36 +585,60 @@
+@@ -357,36 +585,63 @@
  #endif
    g_baselineKnown = err == EPD_DRAW_SUCCESS;
    if (!g_baselineKnown) ESP_LOGE("EpdiyLcd", "Frame failed (%u); clean retry required", static_cast<unsigned>(err));
@@ -447,7 +447,10 @@ diff -ruN sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk_work/libs/disp
 +  // pending semantics) but no longer turns the rails off: turnOff=true costs the
 +  // fixed 500 ms hold in epdPowerOff(), while the AA path keeps the rails up for
 +  // the whole session anyway. The push still releases the pixel drive.
-+  if (!pushFrame(clean ? EpdiyLcdRefresh::Full : EpdiyLcdRefresh::Half, false, false)) return false;
++  // Ordinary 16-level pages use the text-turn table (GL16 with an all-hold
++  // diagonal): unchanged pixels are not driven, so ghosting does not build up
++  // the way the default GL16 table made it. A due clean still goes GC16.
++  if (!pushFrame(clean ? EpdiyLcdRefresh::Full : EpdiyLcdRefresh::TextTurn, false, false)) return false;
    epdiyLcdStashBase(bwProxy);
    return true;
  }
@@ -472,7 +475,7 @@ diff -ruN sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk_work/libs/disp
    if (!g_started || fb == nullptr || g_fb4 == nullptr || g_cfg == nullptr) return false;
  
  #if FREEINK_READPICO_DIAGNOSTICS
-@@ -402,10 +654,36 @@
+@@ -402,10 +657,36 @@
  #if FREEINK_READPICO_DIAGNOSTICS
    recordConversion(conversionStartedUs);
  #endif
@@ -510,7 +513,7 @@ diff -ruN sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk_work/libs/disp
    if (!g_started || fb == nullptr || g_base == nullptr || g_cfg == nullptr) return;
    // 只留底图：不展开、不推帧。灰阶提交会用它合成整页，所以整帧只被一种波形驱动一次。
    // / Stash only: no expansion, no frame push. The grey commit composes the whole page
-@@ -414,7 +692,60 @@
+@@ -414,7 +695,60 @@
    memcpy(g_base, fb, bytes);
  }
  
@@ -572,7 +575,7 @@ diff -ruN sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk_work/libs/disp
    if (!g_started || g_fb4 == nullptr || g_cfg == nullptr) return false;
    if (g_base == nullptr || lsb == nullptr || msb == nullptr) return false;
  
-@@ -459,15 +790,30 @@
+@@ -459,15 +793,30 @@
  #if FREEINK_READPICO_DIAGNOSTICS
    recordConversion(conversionStartedUs);
  #endif
