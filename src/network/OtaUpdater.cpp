@@ -266,6 +266,16 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
     return flashOk ? HTTP_ERROR : INTERNAL_UPDATE_ERROR;
   }
 
+  // esp_ota_end() only verifies the image against its own embedded hash. A
+  // complete image of a different build (swapped server, different release)
+  // would pass that. The manifest's size is the one external fact we have:
+  // refuse a transfer that did not deliver exactly that many bytes.
+  if (otaSize > 0 && processedSize != otaSize) {
+    LOG_ERR("OTA", "Firmware size mismatch: got %zu, manifest %zu", processedSize, otaSize);
+    esp_ota_abort(otaHandle);
+    return INTERNAL_UPDATE_ERROR;
+  }
+
   esp_err = esp_ota_end(otaHandle);  // verifies the written image
   if (esp_err != ESP_OK) {
     LOG_ERR("OTA", "esp_ota_end failed: %s", esp_err_to_name(esp_err));
