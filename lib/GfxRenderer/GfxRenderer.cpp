@@ -1356,10 +1356,25 @@ void GfxRenderer::fillRectImpl(const int x, const int y, const int width, const 
   // the mirroring applies. Only this path slows down, and only during the 16-level pass;
   // every other render path keeps the byte-level fill below.
   if (grayscale16Buffer != nullptr) {
-    const bool black = (C == Color::Black);
+    // Map every fill colour to its real 4-bit level. Treating LightGray/DarkGray
+    // as "not black" painted them white, which is why the home dashboard's card
+    // and chart frames vanished once the home screen moved onto the 16-level
+    // canvas (their backgrounds are dithered grays).
+    int gray = 0;
+    if constexpr (C == Color::Black) {
+      gray = 0;
+    } else if constexpr (C == Color::White) {
+      gray = 255;
+    } else if constexpr (C == Color::LightGray) {
+      gray = 170;
+    } else if constexpr (C == Color::DarkGray) {
+      gray = 85;
+    } else {
+      return;
+    }
     for (int py = ly0; py < ly1; ++py) {
       for (int px = lx0; px < lx1; ++px) {
-        drawPixel(px, py, black);
+        drawGrayscale16Pixel(px, py, static_cast<uint8_t>(gray));
       }
     }
     return;
