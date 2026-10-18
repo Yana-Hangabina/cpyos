@@ -358,6 +358,8 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
         SettingInfo::Enum(StrId::STR_PAGE_TURN_EFFECT, &CrossPointSettings::pageTurnEffect,
                           {StrId::STR_TURN_EFFECT_DIRECT, StrId::STR_TURN_EFFECT_WATER}, "pageTurnEffect",
                           StrId::STR_CAT_READER),
+        SettingInfo::Toggle(StrId::STR_FAST_PAGE_TURN, &CrossPointSettings::fastPageTurn, "fastPageTurn",
+                            StrId::STR_CAT_READER),
     });
 #endif
     v.insert(v.end(), {

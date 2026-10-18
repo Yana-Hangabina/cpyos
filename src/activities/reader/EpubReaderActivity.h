@@ -93,6 +93,9 @@ class EpubReaderActivity final : public ReaderActivity {
   ReaderPageCacheKey pageCacheKey(int page, int top, int right, int bottom, int left) const;
   uint32_t idleRenderDelayMs() const override;
   void renderIdle(uint32_t generation) override;
+  // Build the forward slot at the end of renderContents: the idle pass it
+  // replaced ran too late and was cancelled by the next tap in most turns.
+  void prebuildForwardSlot();
   // Build one page into one cache slot; only called from renderIdle().
   bool buildPageCacheSlot(int slot, const ReaderPageCacheKey& key, uint32_t generation);
   void freePageCache();

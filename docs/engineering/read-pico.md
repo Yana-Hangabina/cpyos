@@ -5,7 +5,9 @@ The confirmed 4.7-inch UI is documented in [high-dpi-ui-profile.md](high-dpi-ui-
 ## Current implementation — 2026-09-30
 
 Read Pico uses the SDK's **epdiy LCD_CAM + GDMA + RMT** backend for the
-E0470A01 1216×684 raw parallel panel. The earlier Lovyan i80 experiment and
+E0470A01 1216×684 raw parallel panel. Panel scans can be deferred so page turns
+overlap the next page's layout; the contract, the paths that stay synchronous and
+the revert switch are in [async-push.md](async-push.md). The earlier Lovyan i80 experiment and
 converted waveforms have been removed. `ReadPicoPower.cpp` retains the board's
 rail timing and factory-PMU VCOM handling; neither calibration nor scan timing
 was retuned in this review. Reader text keeps its existing four-tone

@@ -101,6 +101,9 @@ class ActivityManager {
     return generation != idleRenderGeneration.load(std::memory_order_relaxed) || isSwitchPending() ||
            requestedUpdate.load();
   }
+  // Snapshot for work started inside render(): a later input cancels it through
+  // the same generation/requestedUpdate checks as the idle pass.
+  uint32_t idleRenderGenerationNow() const { return idleRenderGeneration.load(std::memory_order_relaxed); }
 
   // Will replace currentActivity and drop all activities on stack
   void replaceActivity(std::unique_ptr<Activity>&& newActivity);

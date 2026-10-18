@@ -2299,7 +2299,9 @@ ReaderPageCacheKey EpubReaderActivity::pageCacheKey(const int page, const int to
       .left = left,
       .orientation = SETTINGS.orientation,
       .fakeBold = SETTINGS.fakeBold,
-      .antiAliasing = SETTINGS.textAntiAliasing != 0,
+      // A fast turn caches B/W pixels only; keep it a distinct key so switching
+      // the setting cannot hand a base-only slot to the anti-aliased path.
+      .antiAliasing = SETTINGS.textAntiAliasing != 0 && SETTINGS.fastPageTurn == 0,
       .inverted = renderer.isInverted(),
       .background = SETTINGS.readingBackgroundEnabled != 0,
       .guideLine = SETTINGS.readingGuideLineEnabled != 0,
@@ -2307,7 +2309,10 @@ ReaderPageCacheKey EpubReaderActivity::pageCacheKey(const int page, const int to
       .guideOffset = SETTINGS.readingGuideLineOffset};
 }
 
-uint32_t EpubReaderActivity::idleRenderDelayMs() const { return pageCacheFailed_ ? 0 : 400; }
+// The forward slot is now built at the end of renderContents itself, so the
+// scheduled idle pass would only duplicate work (and the old 10 ms window was
+// still missed often). 0 means "never arm the idle pass" in the render loop.
+uint32_t EpubReaderActivity::idleRenderDelayMs() const { return 0; }
 
 void EpubReaderActivity::freePageCache() {
   for (int slot = 0; slot < kPageCacheSlots; ++slot) {
@@ -2356,23 +2361,32 @@ void EpubReaderActivity::renderIdle(const uint32_t generation) {
     return;
   }
 
-  // Slot 0 covers the page a forward turn lands on, slot 1 the page a backward turn
-  // lands on. Both are worth building: a reader turns both ways, and one slot could only
-  // ever cover +1, which made every backward turn a guaranteed miss. A reading pace
-  // leaves room for both (~700 ms each); an unusually fast test pace cuts the second
-  // short, which is what the cancelled() check between them is for.
+  // Forward only. Building both directions took ~1.4 s at ~700 ms per slot, so a
+  // normal ~1 s turn cancelled the pass before either slot was ready and the cache
+  // almost never hit (measured: one hit in dozens of turns). One forward slot fits
+  // inside the gap between turns; a backward turn simply renders as before.
   auto forward = layout;
   ++forward.page;
   if (forward.page < static_cast<int>(section->pageCount)) buildPageCacheSlot(0, forward, generation);
-  if (cancelled() || pageCacheFailed_) return;
-  auto backward = layout;
-  --backward.page;
-  if (backward.page >= 0) buildPageCacheSlot(1, backward, generation);
+}
+
+// Build the page a forward turn lands on, right after the current page was pushed.
+// The old idle pass started 10–400 ms later and was cancelled by the next tap in
+// most turns (measured: one hit in 36). Cancellation still applies through the
+// generation snapshot: input increments it or sets requestedUpdate.
+void EpubReaderActivity::prebuildForwardSlot() {
+  if (!pageCacheEligible()) return;
+  const auto& layout = renderedPageKey_;
+  if (layout != pageCacheKey(section->currentPage, layout.top, layout.right, layout.bottom, layout.left)) return;
+  auto forward = layout;
+  ++forward.page;
+  if (forward.page >= static_cast<int>(section->pageCount)) return;
+  buildPageCacheSlot(0, forward, activityManager.idleRenderGenerationNow());
 }
 
 // Build one page into one slot. Returns true when the slot ends up holding a finished
-// page; every other exit leaves it Skipped and logs why. Runs only from renderIdle(),
-// on the render task while holding the render lock. Cancellation must be bounded.
+// page; every other exit leaves it Skipped and logs why. Runs on the render task while
+// holding the render lock. Cancellation must be bounded.
 bool EpubReaderActivity::buildPageCacheSlot(const int slot, const ReaderPageCacheKey& key, const uint32_t generation) {
   const auto cancelled = [&] { return activityManager.idleRenderCancelled(generation); };
   if (pageCache_[slot].attempted(key)) {
@@ -2496,10 +2510,16 @@ bool EpubReaderActivity::buildPageCacheSlot(const int slot, const ReaderPageCach
     return !cancelled();
   };
 
-  if (!renderPlane(GfxRenderer::BW, pageCacheBase_[slot].get()) ||
-      !renderPlane(GfxRenderer::GRAYSCALE_LSB, pageCacheLsb_[slot].get()) ||
-      !renderPlane(GfxRenderer::GRAYSCALE_MSB, pageCacheMsb_[slot].get()) || cancelled())
+  if (!renderPlane(GfxRenderer::BW, pageCacheBase_[slot].get())) return false;
+  // A fast turn never pushes the gray planes, so do not render them (~2/3 of the
+  // build time). The key's antiAliasing flag keeps these slots apart.
+  if (SETTINGS.fastPageTurn == 0) {
+    if (!renderPlane(GfxRenderer::GRAYSCALE_LSB, pageCacheLsb_[slot].get()) ||
+        !renderPlane(GfxRenderer::GRAYSCALE_MSB, pageCacheMsb_[slot].get()) || cancelled())
+      return false;
+  } else if (cancelled()) {
     return false;
+  }
 #ifdef ENABLE_CHINESE_VERSION
   pageCacheMissingCodepoint_[slot] = fcm ? fcm->consumeMissingChineseCodepoint() : 0;
 #endif
@@ -2577,6 +2597,12 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
   std::optional<FontCacheManager::PrewarmScope> prewarmScope;
   // A hit copies finished pixels; it does not need reader glyphs or a scan pass.
   if (!pageCacheHit && fcm->needsPrewarmScan(fontId)) {
+    // Font prewarm reads glyph/kern data from SD, or from internal flash for a
+    // flash-cached .cpfont. Internal-flash reads disable the caches, which must
+    // never overlap a panel scan, and the prewarm's rasterisation would also
+    // widen ISR latency. Join the previous scan first; this runs once per font
+    // switch, so it does not cost the ordinary page turn its overlap.
+    renderer.waitRefreshComplete();
     prewarmScope.emplace(*fcm);
     // Scan pass records the page text only (status bar glyphs are flash-resident
     // UI fonts and would otherwise shadow the reader font in the prewarm).
@@ -2594,7 +2620,11 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
   const bool cleanImageBasePending = manualRefreshPending || pagesUntilFullRefresh <= 1;
   // Night mode renders crisp B/W; the SDK disables every grayscale display path.
   const bool grayscaleEnabled = !renderer.isInverted();
-  const bool needsTextGrayscale = grayscaleEnabled && SETTINGS.textAntiAliasing;
+  // Fast page turn: B/W only, pushed with the single-phase DU waveform. Text pages
+  // skip the two gray-plane passes and the AA waveform; image pages keep their own
+  // grayscale path.
+  const bool fastPageTurn = SETTINGS.fastPageTurn != 0 && !pageHasImages;
+  const bool needsTextGrayscale = grayscaleEnabled && SETTINGS.textAntiAliasing && !fastPageTurn;
   // Images write the BW buffer directly; keep them, backgrounds and faux bold on the existing path.
   const bool use16LevelText = needsTextGrayscale && !pageHasImages && renderer.getGrayscaleLevels() == 16 &&
                               sdFontSystem.readerFaceIsFourBit() && !SETTINGS.readingBackgroundEnabled &&
@@ -2609,7 +2639,8 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
   // to the plain B/W frame, which keeps text and image together.
   const bool needsAnyGrayscale = grayscaleEnabled && SETTINGS.textAntiAliasing;
 #else
-  const bool needsAnyGrayscale = grayscaleEnabled && (SETTINGS.textAntiAliasing || pageHasImages);
+  // needsTextGrayscale already excludes fast page turns; images keep their own path.
+  const bool needsAnyGrayscale = grayscaleEnabled && (needsTextGrayscale || pageHasImages);
 #endif
   const bool absoluteImageGrayscale = grayscaleEnabled && pageHasImages && !gpio.deviceIsX3() &&
                                       display.getController() == HalDisplay::Controller::UC8279 &&
@@ -2640,6 +2671,15 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
 #if FREEINK_DEVICE_EEGO_A4
   const bool overlapRefresh =
       tiledGrayscale && renderer.supportsAsyncRefresh() && !pageHasImages && !needsTextGrayscale;
+#elif FREEINK_DEVICE_READPICO
+  // Read Pico 没有 strip upload（tiledGrayscale 为假），但 epdiy 驱动在
+  // displayStart() 返回前就把帧缓冲拷进自己的 4bpp 差分缓冲，扫描期间宿主可以
+  // 立刻重画。所以普通翻页都能把 ~415ms 的扫描与下一页的排版重叠起来。
+  // / Read Pico has no strip uploads (tiledGrayscale is false), but the epdiy
+  // driver copies the frame into its own 4 bpp difference buffer before
+  // displayStart() returns, so the host may redraw while the panel scans. Every
+  // plain page turn therefore overlaps the ~415 ms scan with the next layout.
+  const bool overlapRefresh = renderer.supportsAsyncRefresh() && !pageHasImages;
 #else
   const bool overlapRefresh = tiledGrayscale && renderer.supportsAsyncRefresh() && !pageHasImages;
 #endif
@@ -3021,6 +3061,7 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
               tBwRender - tPrewarm, tDisplay - tBwRender, tEnd - t0);
     }
   }
+  prebuildForwardSlot();
 }
 
 void EpubReaderActivity::renderStatusBar() const {
