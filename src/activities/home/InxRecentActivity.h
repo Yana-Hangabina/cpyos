@@ -63,6 +63,9 @@ class InxRecentActivity final : public Activity {
 #endif
   bool drawBookCover(int bookIndex, const Rect& bounds);
   bool prepareNextMissingCover();
+  // One progress push while covers are generated, then a single final push:
+  // the old code pushed a full refresh per missing cover (N covers = N scans).
+  bool coverProgressPushed_ = false;
 
 
   // CPY home dashboard: continue-reading card, last-7-days chart, quick tiles.

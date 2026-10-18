@@ -2329,7 +2329,7 @@ diff -ruN sdk_pristine/libs/display/FreeInkDisplay/src/FreeInkDisplay.cpp sdk_wo
  #if FREEINK_SSD1677_TEXT_ROUTING
 diff -ruN sdk_pristine/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.cpp sdk_work/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.cpp
 --- sdk_pristine/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.cpp	2026-10-15 10:58:55
-+++ sdk_work/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.cpp	2026-10-17 15:16:03
++++ sdk_work/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.cpp	2026-10-18 20:35:26
 @@ -122,6 +122,28 @@
    epdiyLcdDraw(fb, _lastBaseMode, turnOff);
  }
@@ -2387,7 +2387,7 @@ diff -ruN sdk_pristine/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.cpp
  void EpdiyLcdDriver::displayGrayscaleBaseWithContext(EpdBus& bus, const uint8_t* fb, RefreshMode fallback, bool turnOff,
                                                       RefreshContext context) {
    (void)bus;
-@@ -180,6 +223,24 @@
+@@ -180,6 +223,28 @@
    // / Defer: the host writes the LSB/MSB planes next and calls displayGray(), which
    // composes the whole page and presents it once.
    epdiyLcdStashBase(fb);
@@ -2406,9 +2406,13 @@ diff -ruN sdk_pristine/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.cpp
 +  if (!_ready) return;
 +  // TextTurn：GL16 加全保持对角线，只有真正变化的像素被驱动。基准未知时拒绝，
 +  // 由下一次整帧推送重建后区域刷新才会生效。
++  // 区段被拒（基准未知/区域无效）时整屏回退：popup 这类一次性提示不能静默丢失。
 +  // / TextTurn: GL16 with the all-hold diagonal, so only changed pixels are driven.
-+  // Refused while the baseline is unknown; the next full push rebuilds it.
-+  epdiyLcdUpdateArea(fb, x, y, w, h, EpdiyLcdRefresh::TextTurn);
++  // Refused while the baseline is unknown (the next full push rebuilds it). On
++  // refusal, fall back to a full push: one-shot popups must not vanish silently.
++  if (!epdiyLcdUpdateArea(fb, x, y, w, h, EpdiyLcdRefresh::TextTurn)) {
++    epdiyLcdDraw(fb, EpdiyLcdRefresh::Fast, false);
++  }
  }
  
  PanelDriver& epdiyLcdDriver() {

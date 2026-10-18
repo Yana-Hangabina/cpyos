@@ -1,7 +1,9 @@
 #include "BaseTheme.h"
 
+#include <ChangedRegion.h>
 #include <FreeInkUIGfxRenderer.h>
 #include <GfxRenderer.h>
+#include <Memory.h>
 #include <HalGPIO.h>
 #include <HalPowerManager.h>
 #include <HalStorage.h>
@@ -1058,6 +1060,13 @@ Rect BaseTheme::drawPopup(const GfxRenderer& renderer, const char* message) cons
   const int h = textHeight + marginY * 2;
   const int x = (renderer.getScreenWidth() - w) / 2;
 
+  // Snapshot the page so the popup can be pushed as a changed region instead of
+  // a full-panel scan. Allocation failure falls back to the blocking push.
+  auto before = memory::makePsramByteBufferUninitializedNoThrow(renderer.getBufferSize());
+  if (before) {
+    memcpy(before.get(), renderer.getFrameBuffer(), renderer.getBufferSize());
+  }
+
   const bool useRoundedPopup = metrics.popupCornerRadius > 0;
   if (useRoundedPopup) {
     renderer.fillRoundedRect(x - frameThickness, y - frameThickness, w + frameThickness * 2, h + frameThickness * 2,
@@ -1071,6 +1080,14 @@ Rect BaseTheme::drawPopup(const GfxRenderer& renderer, const char* message) cons
   const int textX = x + (w - textWidth) / 2;
   const int textY = y + marginY + metrics.popupTextBaselineOffsetY;
   renderer.drawText(UI_12_FONT_ID, textX, textY, message, metrics.popupTextInverted, popupFontFamily);
+  if (before) {
+    const auto region = readerutil::changedRegion(before.get(), renderer.getFrameBuffer(),
+                                                  renderer.getDisplayHeight(), renderer.getDisplayWidthBytes());
+    if (region.valid) {
+      renderer.displayWindow(region.x, region.y, region.width, region.height);
+      return Rect{x, y, w, h};
+    }
+  }
   renderer.displayBuffer();
   return Rect{x, y, w, h};
 }

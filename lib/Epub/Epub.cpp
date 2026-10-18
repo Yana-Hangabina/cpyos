@@ -81,7 +81,18 @@ bool convertOverrideCover(const Epub& epub, const std::string& outputPath, const
 }  // namespace
 
 Epub::Epub(std::string filepath, const std::string& cacheDir) : filepath(std::move(filepath)) {
-  cachePath = cacheDir + "/epub_" + std::to_string(std::hash<std::string>{}(this->filepath));
+  // Hash size and mtime too: a different book copied over the same path must not
+  // reuse the old book.bin/sections. If the file cannot be opened yet, keep the
+  // path-only key; the load path reports the failure anyway.
+  uint64_t bytes = 0;
+  uint32_t stamp = 0;
+  HalFile probe;
+  if (Storage.openFileForRead("EBP", this->filepath, probe)) {
+    bytes = probe.fileSize();
+    stamp = probe.modificationTime();
+  }
+  const std::string key = this->filepath + ":" + std::to_string(bytes) + ":" + std::to_string(stamp);
+  cachePath = cacheDir + "/epub_" + std::to_string(std::hash<std::string>{}(key));
 }
 
 bool Epub::findContentOpfFile(std::string* contentOpfFile, ZipFile* sharedZip) const {

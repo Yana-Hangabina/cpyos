@@ -38,7 +38,18 @@ class EpubReaderActivity final : public ReaderActivity {
   unsigned long lastPageTurnTime = 0UL;
   unsigned long pageTurnDuration = 0UL;
   uint8_t pageTurnRate = 15;
-  int8_t pendingManualTurn = 0;
+  // Two-deep turn queue: a fast double tap used to keep only the last direction
+  // and silently drop the page in between.
+  int8_t pendingTurns[2] = {0, 0};
+  uint8_t pendingTurnCount = 0;
+  void queueManualTurn(int8_t direction) {
+    if (pendingTurnCount < 2) {
+      pendingTurns[pendingTurnCount++] = direction;
+    } else {
+      pendingTurns[1] = direction;  // keep the newest; never grow
+    }
+  }
+  void clearPendingTurns() { pendingTurnCount = 0; }
   // 水波纹翻页请求：pageTurn() 记录方向（±1），renderContents() 在提交前交给显示层
   // 并清零；非顺序翻页（章节跳转、重排、图片页、清屏周期）不消费它。
   // / Water-ripple turn request: pageTurn() records the direction (±1);

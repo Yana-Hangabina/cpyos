@@ -340,7 +340,13 @@ bool InxRecentActivity::prepareNextMissingCover() {
         break;
     }
 
-    renderer.displayBuffer();
+    // Only the first cover pushes the page; the rest are generated silently and
+    // the final render push shows them all. A push per cover made the home
+    // screen scan the panel once per missing thumbnail.
+    if (!coverProgressPushed_) {
+      renderer.displayBuffer();
+      coverProgressPushed_ = true;
+    }
     {
       GfxRenderer::FrameBufferLoan loan(renderer);
       state = BookCoverLoader::ensureThumbnail((*books)[index].path, thumbnailHeight).empty()
@@ -709,4 +715,5 @@ void InxRecentActivity::render(RenderLock&&) {
   }
   if (prepareNextMissingCover()) return;
   renderer.displayBuffer();
+  coverProgressPushed_ = false;  // next pass gets its own single progress push
 }

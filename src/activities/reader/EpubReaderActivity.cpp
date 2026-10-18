@@ -32,7 +32,7 @@
 
 #include "AchievementsStore.h"
 #include "BleInput.h"
-#include "ChangedRegion.h"
+#include <ChangedRegion.h>
 #include "BookmarkEntry.h"
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
@@ -611,7 +611,7 @@ int EpubReaderActivity::bookPercentFor(const ChapterPosition& position) const {
 }
 
 void EpubReaderActivity::openReaderMenu() {
-  pendingManualTurn = 0;
+  clearPendingTurns();
   if (usesToolbarMenu()) {
     // Reached from a child activity's result handler (footnotes, bookmarks,
     // go-to-percent... cancelled back to the menu), so the framebuffer holds
@@ -1072,7 +1072,7 @@ void EpubReaderActivity::loop() {
     // Toolbar style: the page is on screen and in the framebuffer, so paint the
     // toolbar over it (one refresh) instead of pushing a full-screen menu.
     if (usesToolbarMenu() && section) {
-      pendingManualTurn = 0;
+      clearPendingTurns();
       openOverlay(Overlay::Toolbar);
     } else {
       openReaderMenu();
@@ -1103,13 +1103,14 @@ void EpubReaderActivity::loop() {
 
   constexpr unsigned long kMinManualTurnGapMs = 200;
   const bool turnGuardActive = RenderLock::peek() || (millis() - lastPageTurnTime) < kMinManualTurnGapMs;
-  if (pendingManualTurn != 0 && !turnGuardActive) {
+  if (pendingTurnCount > 0 && !turnGuardActive) {
     if (!section) {
-      pendingManualTurn = 0;
+      clearPendingTurns();
       return;
     }
-    const bool forward = pendingManualTurn > 0;
-    pendingManualTurn = 0;
+    const bool forward = pendingTurns[0] > 0;
+    if (pendingTurnCount > 1) pendingTurns[0] = pendingTurns[1];
+    --pendingTurnCount;
     const bool succeeded = pageTurn(forward);
     notePageTurn(forward, succeeded);
     requestUpdate();
@@ -1157,7 +1158,7 @@ void EpubReaderActivity::loop() {
 
   if (turnGuardActive) {
     activityManager.cancelIdleRender();
-    pendingManualTurn = prevTriggered ? -1 : 1;
+    queueManualTurn(prevTriggered ? -1 : 1);
     return;
   }
 
