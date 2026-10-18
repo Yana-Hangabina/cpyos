@@ -876,8 +876,12 @@ bool Epub::generateCoverBmp(bool cropped, bool originalThresholds) const {
       });
 }
 
-std::string Epub::getThumbBmpPath() const { return cachePath + "/thumb_[HEIGHT].bmp"; }
-std::string Epub::getThumbBmpPath(int height) const { return cachePath + "/thumb_" + std::to_string(height) + ".bmp"; }
+// "_g2": Gray2 (4-tone) thumbnails. The suffix keeps a 1-bit BMP cached by an
+// older firmware from being served as if it were grayscale.
+std::string Epub::getThumbBmpPath() const { return cachePath + "/thumb_[HEIGHT]_g2.bmp"; }
+std::string Epub::getThumbBmpPath(int height) const {
+  return cachePath + "/thumb_" + std::to_string(height) + "_g2.bmp";
+}
 
 bool Epub::generateThumbBmp(int height) const {
   // Already generated, return true
@@ -927,10 +931,10 @@ bool Epub::generateThumbBmpForCover(int height, const std::string& coverImageHre
   if (convertOverrideCover(
           *this, outputPath, "thumbnail",
           [targetWidth, height](HalFile& source, HalFile& output) {
-            return JpegToBmpConverter::jpegFileTo1BitBmpStreamWithSize(source, output, targetWidth, height);
+            return JpegToBmpConverter::jpegFileToBmpStreamWithSize(source, output, targetWidth, height);
           },
           [targetWidth, height](HalFile& source, HalFile& output) {
-            return PngToBmpConverter::pngFileTo1BitBmpStreamWithSize(source, output, targetWidth, height);
+            return PngToBmpConverter::pngFileToBmpStreamWithSize(source, output, targetWidth, height);
           })) {
     return true;
   }

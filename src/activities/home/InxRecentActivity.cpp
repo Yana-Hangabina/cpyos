@@ -684,7 +684,11 @@ void InxRecentActivity::drawDashboard(const Rect& content) {
 }
 
 void InxRecentActivity::render(RenderLock&&) {
-  renderer.clearScreen();
+  // Covers are Gray2 now; the 16-level canvas keeps their continuous tones while
+  // bitmap text/icons stay pure black/white. Falls back to the old path when the
+  // panel cannot do 16 levels.
+  const bool gray16 = renderer.beginGrayscale16();
+  if (!gray16) renderer.clearScreen();
   const auto& metrics = UITheme::getInstance().getMetrics();
   const int width = renderer.getScreenWidth();
   const Rect safeArea = UITheme::getInstance().getScreenSafeArea(renderer, false, false);
@@ -713,7 +717,15 @@ void InxRecentActivity::render(RenderLock&&) {
     GUI.drawBatteryRight(renderer, battery,
                          SETTINGS.hideBatteryPercentage != CrossPointSettings::HIDE_BATTERY_PERCENTAGE::HIDE_ALWAYS);
   }
-  if (prepareNextMissingCover()) return;
-  renderer.displayBuffer();
+  if (prepareNextMissingCover()) {
+    // Do not push a half-built cover page; the next pass re-begins the canvas.
+    if (gray16) renderer.cancelGrayscale16();
+    return;
+  }
+  if (gray16) {
+    renderer.commitGrayscale16(false);
+  } else {
+    renderer.displayBuffer();
+  }
   coverProgressPushed_ = false;  // next pass gets its own single progress push
 }

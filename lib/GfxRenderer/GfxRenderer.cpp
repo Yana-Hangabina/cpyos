@@ -1741,6 +1741,15 @@ bool GfxRenderer::drawBitmapCropToFill(const Bitmap& bitmap, const int x, const 
   const int cropLeft = (scaledWidth - targetWidth) / 2;
   const int cropTop = (scaledHeight - targetHeight) / 2;
 
+  // On a 16-level canvas the cover can keep its continuous tones: drawBitmap-
+  // Grayscale16() reads Gray8 rows and writes 4-bit levels. 1-bit sources keep
+  // the run-based path below.
+  if (grayscale16Buffer != nullptr && !bitmap.is1Bit()) {
+    const float cropFX = scaledWidth > 0 ? (2.0f * cropLeft / scaledWidth) : 0.0f;
+    const float cropFY = scaledHeight > 0 ? (2.0f * cropTop / scaledHeight) : 0.0f;
+    return drawBitmapGrayscale16(bitmap, x, y, targetWidth, targetHeight, cropFX, cropFY);
+  }
+
   // Same bounded two-row working set as drawBitmap(); a scaled image buffer would exceed the RAM budget.
   const int outputRowSize = (sourceWidth + 3) / 4;
   const size_t scratchSize = static_cast<size_t>(outputRowSize) + bitmap.getRowBytes();
