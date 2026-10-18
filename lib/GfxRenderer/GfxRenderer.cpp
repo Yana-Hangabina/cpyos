@@ -55,7 +55,8 @@ uint8_t* beginNativeGray(Display& display) {
   return nullptr;
 }
 template <typename Display>
-bool commitNativeGray(Display& display) {
+bool commitNativeGray(Display& display, bool clean) {
+  if constexpr (requires { display.commitGrayscale16(clean); }) return display.commitGrayscale16(clean);
   if constexpr (requires { display.commitGrayscale16(); }) return display.commitGrayscale16();
   return false;
 }
@@ -1801,9 +1802,9 @@ bool GfxRenderer::beginGrayscale16() {
   return true;
 }
 
-bool GfxRenderer::commitGrayscale16() const {
+bool GfxRenderer::commitGrayscale16(bool clean) const {
   if (!grayscale16Buffer) return false;
-  const bool committed = commitNativeGray(display);
+  const bool committed = commitNativeGray(display, clean);
   if (!committed) cancelNativeGray(display);
   grayscale16Buffer = nullptr;
   return committed;

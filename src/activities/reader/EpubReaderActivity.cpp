@@ -2627,9 +2627,11 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
   const bool fastPageTurn = SETTINGS.fastPageTurn != 0 && !pageHasImages;
   const bool needsTextGrayscale = grayscaleEnabled && SETTINGS.textAntiAliasing && !fastPageTurn;
   // Images write the BW buffer directly; keep them, backgrounds and faux bold on the existing path.
+  // Synthetic bold no longer rules 16-level text out: the glyph renderer applies
+  // the bold offset to the same 4-bit coverage the 16-level path consumes, so a
+  // reader no longer has to choose between bold and 16 gray levels.
   const bool use16LevelText = needsTextGrayscale && !pageHasImages && renderer.getGrayscaleLevels() == 16 &&
-                              sdFontSystem.readerFaceIsFourBit() && !SETTINGS.readingBackgroundEnabled &&
-                              SETTINGS.fakeBold == 0;
+                              sdFontSystem.readerFaceIsFourBit() && !SETTINGS.readingBackgroundEnabled;
 #if FREEINK_DEVICE_EEGO_A4
   // A4 single-refresh design: displayGrayBuffer() replaces the B/W base on the
   // panel, so whatever the gray pass draws IS the final frame. With text AA
@@ -2722,33 +2724,39 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
 #endif
   };
 
-  if (SETTINGS.readingBackgroundEnabled && !readingBackground::load(renderer)) renderer.clearScreen();
   unsigned long cacheBaseMs = 0;
+  // A 16-level page clears the frame in beginGrayscale16() and renders the whole
+  // page again; the base pass below would be discarded, so skip it. The cost is
+  // that the missing-codepoint prompt is detected one page later.
+  // / 16 级会清屏后整页重渲，下面这遍会被丢弃，跳过。代价是缺字提示延后一页。
+  if (!use16LevelText) {
+    if (SETTINGS.readingBackgroundEnabled && !readingBackground::load(renderer)) renderer.clearScreen();
 #if FREEINK_DEVICE_READPICO
-  if (pageCacheHit) {
-    const auto tBase = millis();
-    // The cache is the finished page, cleared margins and all, so no clearScreen
-    // is needed on this path.
-    memcpy(renderer.getFrameBuffer(), pageCacheBase_[pageCacheLiveSlot_].get(), renderer.getBufferSize());
-    cacheBaseMs = millis() - tBase;
-  } else
+    if (pageCacheHit) {
+      const auto tBase = millis();
+      // The cache is the finished page, cleared margins and all, so no clearScreen
+      // is needed on this path.
+      memcpy(renderer.getFrameBuffer(), pageCacheBase_[pageCacheLiveSlot_].get(), renderer.getBufferSize());
+      cacheBaseMs = millis() - tBase;
+    } else
 #endif
-  {
-    renderPageWithGuideLines();
-  }
+    {
+      renderPageWithGuideLines();
+    }
 #ifdef ENABLE_CHINESE_VERSION
 #if FREEINK_DEVICE_READPICO
-  const uint32_t missingCodepoint =
-      pageCacheHit ? pageCacheMissingCodepoint_[pageCacheLiveSlot_] : fcm->consumeMissingChineseCodepoint();
+    const uint32_t missingCodepoint =
+        pageCacheHit ? pageCacheMissingCodepoint_[pageCacheLiveSlot_] : fcm->consumeMissingChineseCodepoint();
 #else
-  const uint32_t missingCodepoint = fcm->consumeMissingChineseCodepoint();
+    const uint32_t missingCodepoint = fcm->consumeMissingChineseCodepoint();
 #endif
-  if (missingCodepoint != 0 && !FontDownloadActivity::wasChineseFontPromptShownThisBoot()) {
-    uint32_t expected = 0;
-    pendingMissingChineseCodepoint_.compare_exchange_strong(expected, missingCodepoint, std::memory_order_relaxed);
+    if (missingCodepoint != 0 && !FontDownloadActivity::wasChineseFontPromptShownThisBoot()) {
+      uint32_t expected = 0;
+      pendingMissingChineseCodepoint_.compare_exchange_strong(expected, missingCodepoint, std::memory_order_relaxed);
+    }
+#endif
+    renderStatusBar();
   }
-#endif
-  renderStatusBar();
   const auto tBwRender = millis();
 
   // 水波纹翻页只对顺序文字页生效：图片页、绝对灰阶图片页与清屏周期保持现有路径。
@@ -2808,6 +2816,11 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
   const auto tDisplay = millis();
 
   if (use16LevelText) {
+    // Consume the same refresh cadence as every other path: a due (or manual)
+    // clean goes out as GC16, ordinary pages as GL16. The old code reset the
+    // counter to 1 after every page, so periodic and manual cleans never ran.
+    const auto grayMode = ReaderUtils::consumeRefreshMode(pagesUntilFullRefresh);
+    const bool clean = grayMode == HalDisplay::FULL_REFRESH;
     // Native begin clears the frame, so render the complete page again.
     if (renderer.beginGrayscale16()) {
       renderPageWithGuideLines();
@@ -2816,10 +2829,10 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
         renderer.cancelGrayscale16();
         return;
       }
-      if (renderer.commitGrayscale16()) {
+      if (renderer.commitGrayscale16(clean)) {
         const auto tEnd = millis();
-        LOG_DBG("ERS", "Page render: 16-level text total=%lums", tEnd - t0);
-        pagesUntilFullRefresh = 1;
+        LOG_DBG("ERS", "Page render: 16-level text total=%lums clean=%d", tEnd - t0, clean ? 1 : 0);
+        // consumeRefreshMode() already advanced/reset the cadence.
         return;
       }
       LOG_ERR("ERS", "16-level text commit failed; displaying B/W");

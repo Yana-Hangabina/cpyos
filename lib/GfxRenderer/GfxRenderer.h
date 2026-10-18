@@ -558,7 +558,8 @@ class GfxRenderer {
   uint16_t getDisplayHeight() const { return panelHeight; }
   uint8_t getGrayscaleLevels() const;
   bool beginGrayscale16();
-  bool commitGrayscale16() const;
+  // clean=true commits through a full GC16 sweep (periodic/manual clean).
+  bool commitGrayscale16(bool clean = false) const;
   void cancelGrayscale16() const;
   bool isGrayscale16Active() const { return grayscale16Buffer != nullptr; }
   void drawGrayscale16Pixel(int x, int y, uint8_t gray) const;

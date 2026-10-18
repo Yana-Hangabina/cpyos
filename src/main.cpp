@@ -822,6 +822,9 @@ void setup() {
   // nothing aborts.
   if (!Storage.begin()) {
     LOG_ERR("MAIN", "SD card initialization failed");
+    // The SD write will fail, but checkPanic() also prints the report to the
+    // serial console; returning here without it lost the panic from the log.
+    HalSystem::checkPanic();
     const bool fontsReady = setupDisplayAndFonts(isSilentReboot);
     activityManager.goToFullScreenMessage("SD card error", EpdFontFamily::BOLD);
     activityManager.requestUpdateAndWait();

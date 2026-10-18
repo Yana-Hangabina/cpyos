@@ -1,6 +1,6 @@
 diff -ruN sdk_pristine/libs/display/EpdiyLcd/include/EpdiyLcd.h sdk_work/libs/display/EpdiyLcd/include/EpdiyLcd.h
 --- sdk_pristine/libs/display/EpdiyLcd/include/EpdiyLcd.h	2026-10-15 10:58:55
-+++ sdk_work/libs/display/EpdiyLcd/include/EpdiyLcd.h	2026-10-17 15:19:57
++++ sdk_work/libs/display/EpdiyLcd/include/EpdiyLcd.h	2026-10-18 20:54:01
 @@ -29,6 +29,14 @@
    /// value outside 0..50, falls back to 20 °C — this board's table has a single
    /// 0–50 °C range, so the value does not change which phases run.
@@ -16,6 +16,15 @@ diff -ruN sdk_pristine/libs/display/EpdiyLcd/include/EpdiyLcd.h sdk_work/libs/di
  };
  
  /// 一行四段 + CKV，单位是像素钟个数（ckv 是 0.1µs）。对应 epdiy 的
+@@ -89,7 +97,7 @@
+ // Borrow the existing front framebuffer. No allocation. Commit uses GL16 and
+ // promotes an unknown baseline to GC16; cancellation never changes the glass.
+ uint8_t* epdiyLcdBeginGrayscale16();
+-bool epdiyLcdCommitGrayscale16(const uint8_t* bwProxy);
++bool epdiyLcdCommitGrayscale16(const uint8_t* bwProxy, bool clean = false);
+ void epdiyLcdCancelGrayscale16();
+ 
+ /// 推一帧。`fb` 是 1bpp、MSB 在前、每行 width/8 字节、height 行；位约定由
 @@ -98,6 +106,45 @@
  /// the bit convention is the one handed to epdiyLcdBegin.
  bool epdiyLcdDraw(const uint8_t* fb, EpdiyLcdRefresh mode, bool turnOff);
@@ -82,7 +91,7 @@ diff -ruN sdk_pristine/libs/display/EpdiyLcd/include/EpdiyLcd.h sdk_work/libs/di
  /// / Enter low power: drop the rails and release LCD_CAM/GDMA/RMT.
 diff -ruN sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk_work/libs/display/EpdiyLcd/src/EpdiyLcd.cpp
 --- sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp	2026-10-15 10:58:55
-+++ sdk_work/libs/display/EpdiyLcd/src/EpdiyLcd.cpp	2026-10-18 19:57:16
++++ sdk_work/libs/display/EpdiyLcd/src/EpdiyLcd.cpp	2026-10-18 20:54:01
 @@ -9,8 +9,8 @@
  
  #include <EpdiyLcd.h>
@@ -398,7 +407,7 @@ diff -ruN sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk_work/libs/disp
    if (swapWaveform) epd_hl_waveform(&g_hl, &E0470_WAVEFORM);
  #if FREEINK_READPICO_DIAGNOSTICS
    int diffMs, drawMs, copyMs;
-@@ -357,13 +585,22 @@
+@@ -357,36 +585,60 @@
  #endif
    g_baselineKnown = err == EPD_DRAW_SUCCESS;
    if (!g_baselineKnown) ESP_LOGE("EpdiyLcd", "Frame failed (%u); clean retry required", static_cast<unsigned>(err));
@@ -422,20 +431,23 @@ diff -ruN sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk_work/libs/disp
    if (!epdiyLcdReady() || g_nativeGrayActive) return nullptr;
    g_nativeGrayActive = true;
    memset(g_fb4, 0xFF, static_cast<size_t>(epd_width()) / 2 * epd_height());
-@@ -371,22 +608,35 @@
+   return g_fb4;
  }
  
- bool epdiyLcdCommitGrayscale16(const uint8_t* bwProxy) {
+-bool epdiyLcdCommitGrayscale16(const uint8_t* bwProxy) {
++bool epdiyLcdCommitGrayscale16(const uint8_t* bwProxy, bool clean) {
 +  waitScan();
    if (!g_nativeGrayActive || !epdiyLcdReady() || bwProxy == nullptr) return false;
    g_nativeGrayActive = false;
 -  if (!pushFrame(EpdiyLcdRefresh::Half, true)) return false;
-+  // 16 灰阶提交仍然是同步的：它带着 turnOff，而且 FreeInkDisplay 的该路径没有
-+  // 异步 pending 语义。普通翻页与 AA 提交走下面的 _Async 变体。
-+  // / The 16-level commit stays synchronous: it turns the panel off and the
-+  // FreeInkDisplay path has no pending semantics for it. Ordinary turns and the
-+  // AA commit use the _Async variants below.
-+  if (!pushFrame(EpdiyLcdRefresh::Half, true, false)) return false;
++  // 16 灰阶提交仍然同步（FreeInkDisplay 的该路径没有异步 pending 语义），但不再
++  // 关轨：turnOff=true 会走 epdPowerOff() 的固定 500ms 保持，而 AA 路径本来就不关轨。
++  // 收尾仍释放像素驱动、保留高压轨，静止画面不受力。
++  // / The 16-level commit stays synchronous (its FreeInkDisplay path has no
++  // pending semantics) but no longer turns the rails off: turnOff=true costs the
++  // fixed 500 ms hold in epdPowerOff(), while the AA path keeps the rails up for
++  // the whole session anyway. The push still releases the pixel drive.
++  if (!pushFrame(clean ? EpdiyLcdRefresh::Full : EpdiyLcdRefresh::Half, false, false)) return false;
    epdiyLcdStashBase(bwProxy);
    return true;
  }
@@ -460,7 +472,7 @@ diff -ruN sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk_work/libs/disp
    if (!g_started || fb == nullptr || g_fb4 == nullptr || g_cfg == nullptr) return false;
  
  #if FREEINK_READPICO_DIAGNOSTICS
-@@ -402,10 +652,36 @@
+@@ -402,10 +654,36 @@
  #if FREEINK_READPICO_DIAGNOSTICS
    recordConversion(conversionStartedUs);
  #endif
@@ -498,7 +510,7 @@ diff -ruN sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk_work/libs/disp
    if (!g_started || fb == nullptr || g_base == nullptr || g_cfg == nullptr) return;
    // 只留底图：不展开、不推帧。灰阶提交会用它合成整页，所以整帧只被一种波形驱动一次。
    // / Stash only: no expansion, no frame push. The grey commit composes the whole page
-@@ -414,7 +690,60 @@
+@@ -414,7 +692,60 @@
    memcpy(g_base, fb, bytes);
  }
  
@@ -560,7 +572,7 @@ diff -ruN sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk_work/libs/disp
    if (!g_started || g_fb4 == nullptr || g_cfg == nullptr) return false;
    if (g_base == nullptr || lsb == nullptr || msb == nullptr) return false;
  
-@@ -459,15 +788,30 @@
+@@ -459,15 +790,30 @@
  #if FREEINK_READPICO_DIAGNOSTICS
    recordConversion(conversionStartedUs);
  #endif
@@ -2198,9 +2210,13 @@ diff -ruN sdk_pristine/libs/display/EpdiyLcd/test/host/transactions.cpp sdk_work
    assert(freeink::epdiyLcdDraw(fb, freeink::EpdiyLcdRefresh::Full, true));
 diff -ruN sdk_pristine/libs/display/FreeInkDisplay/include/FreeInkDisplay.h sdk_work/libs/display/FreeInkDisplay/include/FreeInkDisplay.h
 --- sdk_pristine/libs/display/FreeInkDisplay/include/FreeInkDisplay.h	2026-10-15 10:58:55
-+++ sdk_work/libs/display/FreeInkDisplay/include/FreeInkDisplay.h	2026-10-17 15:15:34
-@@ -104,6 +104,11 @@
-   bool commitGrayscale16();
++++ sdk_work/libs/display/FreeInkDisplay/include/FreeInkDisplay.h	2026-10-18 20:53:57
+@@ -101,9 +101,14 @@
+   uint32_t getBufferSize() const { return bufferSize; }
+   uint8_t getGrayscaleLevels() const { return BoardConfig::ACTIVE.grayscaleLevels; }
+   uint8_t* beginGrayscale16();
+-  bool commitGrayscale16();
++  bool commitGrayscale16(bool clean = false);
    void cancelGrayscale16();
  
 +  // Water-ripple page turn request for panels that can stagger the reveal
@@ -2223,7 +2239,7 @@ diff -ruN sdk_pristine/libs/display/FreeInkDisplay/include/FreeInkDisplay.h sdk_
  #ifdef EINK_DISPLAY_SINGLE_BUFFER_MODE
 diff -ruN sdk_pristine/libs/display/FreeInkDisplay/src/FreeInkDisplay.cpp sdk_work/libs/display/FreeInkDisplay/src/FreeInkDisplay.cpp
 --- sdk_pristine/libs/display/FreeInkDisplay/src/FreeInkDisplay.cpp	2026-10-15 10:58:55
-+++ sdk_work/libs/display/FreeInkDisplay/src/FreeInkDisplay.cpp	2026-10-18 11:50:10
++++ sdk_work/libs/display/FreeInkDisplay/src/FreeInkDisplay.cpp	2026-10-18 20:53:57
 @@ -608,6 +608,12 @@
    // pipeline (X3 DTM1 sync + conditioning). A plain waitBusy would skip that
    // and leave the controller mid-pipeline.
@@ -2269,8 +2285,18 @@ diff -ruN sdk_pristine/libs/display/FreeInkDisplay/src/FreeInkDisplay.cpp sdk_wo
    if (!acceptGrayscaleRows(0, lsbBuffer, 0, getDisplayHeight())) return;
  #if FREEINK_SSD1677_TEXT_ROUTING
    if (!_textAaPending) selectTextAaDriver(false);
-@@ -1005,6 +1027,10 @@
-   return _driver->commitGrayscale16(frameBuffer);
+@@ -997,14 +1019,18 @@
+   return buffer;
+ }
+ 
+-bool FreeInkDisplay::commitGrayscale16() {
++bool FreeInkDisplay::commitGrayscale16(bool clean) {
+   if (!_nativeGrayActive || !_driver) return false;
+   _nativeGrayActive = false;
+   _shadowValid = false;
+   _redRamSynced = false;
+-  return _driver->commitGrayscale16(frameBuffer);
++  return _driver->commitGrayscale16WithClean(frameBuffer, clean);
  }
  
 +void FreeInkDisplay::setPageTurnDirection(int direction) {
@@ -2418,8 +2444,24 @@ diff -ruN sdk_pristine/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.cpp
  PanelDriver& epdiyLcdDriver() {
 diff -ruN sdk_pristine/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.h sdk_work/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.h
 --- sdk_pristine/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.h	2026-10-15 10:58:55
-+++ sdk_work/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.h	2026-10-18 11:49:53
-@@ -97,6 +97,56 @@
++++ sdk_work/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.h	2026-10-18 20:54:01
+@@ -64,7 +64,14 @@
+   GrayscaleCapabilities grayscaleCapabilities(GrayscaleMode mode = GrayscaleMode::Overlay) const override;
+ 
+   uint8_t* beginGrayscale16() override { return _ready ? epdiyLcdBeginGrayscale16() : nullptr; }
+-  bool commitGrayscale16(const uint8_t* bwProxy) override { return _ready && epdiyLcdCommitGrayscale16(bwProxy); }
++  bool commitGrayscale16(const uint8_t* bwProxy) override {
++    return _ready && epdiyLcdCommitGrayscale16(bwProxy, false);
++  }
++  // clean=true raises the commit to a full GC16 sweep so the periodic/manual
++  // refresh cadence actually clears ghosting on the 16-level path too.
++  bool commitGrayscale16WithClean(const uint8_t* bwProxy, bool clean) override {
++    return _ready && epdiyLcdCommitGrayscale16(bwProxy, clean);
++  }
+   void cancelGrayscale16() override { epdiyLcdCancelGrayscale16(); }
+   void begin(EpdBus& bus) override;
+   void deepSleep(EpdBus& bus) override;
+@@ -97,6 +104,56 @@
    // / Combined base: see above.
    void displayGrayscaleBaseWithContext(EpdBus& bus, const uint8_t* fb, RefreshMode fallback, bool turnOff,
                                         RefreshContext context) override;
@@ -2478,8 +2520,21 @@ diff -ruN sdk_pristine/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.h s
    const EpdiyLcdConfig& _cfg;
 diff -ruN sdk_pristine/libs/display/FreeInkDisplay/src/driver/PanelDriver.h sdk_work/libs/display/FreeInkDisplay/src/driver/PanelDriver.h
 --- sdk_pristine/libs/display/FreeInkDisplay/src/driver/PanelDriver.h	2026-10-15 10:58:55
-+++ sdk_work/libs/display/FreeInkDisplay/src/driver/PanelDriver.h	2026-10-18 11:49:50
-@@ -188,6 +188,28 @@
++++ sdk_work/libs/display/FreeInkDisplay/src/driver/PanelDriver.h	2026-10-18 20:53:57
+@@ -117,6 +117,12 @@
+     (void)bwProxy;
+     return false;
+   }
++  // Clean variant: drivers that can raise the commit to a full GC16 sweep
++  // override this. The default keeps the old single-profile commit.
++  virtual bool commitGrayscale16WithClean(const uint8_t* bwProxy, bool clean) {
++    (void)clean;
++    return commitGrayscale16(bwProxy);
++  }
+   virtual void cancelGrayscale16() {}
+ 
+   // --- grayscale (dual-plane LSB/MSB) ---
+@@ -188,6 +194,28 @@
      (void)factoryMode;
      display(bus, fb, nullptr, RefreshMode::Fast, turnOff);
    }
@@ -2508,7 +2563,7 @@ diff -ruN sdk_pristine/libs/display/FreeInkDisplay/src/driver/PanelDriver.h sdk_
    // Diagnostic four-gray comparison. The full frame is first rendered with
    // the controller's flashing OTP waveform; `custom*` is then rebuilt with the
    // driver's non-flashing grayscale path. Default drivers keep the OTP frame.
-@@ -232,6 +254,11 @@
+@@ -232,6 +260,11 @@
    // non-flashing. Drivers may use this to widen their drive set (re-blacken
    // the unchanged background each update) or bias their deghost direction.
    virtual void setBackgroundHint(bool darkBackground) { (void)darkBackground; }
