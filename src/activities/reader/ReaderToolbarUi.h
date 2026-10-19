@@ -54,6 +54,9 @@ class ReaderToolbarUi : public UiAppHost {
     bool routed = false;  // the gate was open and a touch frame was routed
     int x = 0;            // touch position of the routed frame (logical px)
     int y = 0;
+    // Grid steppers synthesize x so the reader's row-edge stepping fires; keep
+    // route() from overwriting it with the real touch coordinate.
+    bool syntheticX = false;
   };
 
   explicit ReaderToolbarUi(GfxRenderer& renderer);
@@ -97,5 +100,7 @@ class ReaderToolbarUi : public UiAppHost {
   // them off the stack (AGENTS.md: locals stay under 256 bytes).
   freeink::ui::ButtonProps stepProps_;
   freeink::ui::ListProps listProps_;
-  freeink::ui::Rect pageIndicatorRect_{};
+  // Captured in screenFn: the synthetic step taps replay an x inside the
+  // left/right third, avoiding the reader's right-edge page strip.
+  int16_t screenWidth_ = 0;
 };
