@@ -697,7 +697,11 @@ void CpyTheme::drawSplash(const GfxRenderer& renderer, const char* status, const
   const int duckX = safe.x + (safe.width - duckSize) / 2;
   const int waterTop = safe.y + safe.height / 2 + 40;
   constexpr int bandHeight = 44;
-  const int duckY = waterTop - duckSize * 30 / 64;  // the 260px art's waterline row
+  // The asset's wave row is y=46 of the 64-unit art grid (same geometry the
+  // sleep duck uses); align it with the drawn waterline. A 30/64 guess here
+  // lifted the duck ~65px and left its built-in wave detached below the band.
+  constexpr int duckWaterline = 46;
+  const int duckY = waterTop - duckSize * duckWaterline / 64;
   cpy_duck::draw(renderer, cpy_duck_swim_260, duckX, duckY);
 
   // Water band under the duck: dithered fill with a sine top edge.
