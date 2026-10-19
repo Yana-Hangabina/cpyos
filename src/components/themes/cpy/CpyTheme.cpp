@@ -55,6 +55,22 @@ void drawIconBits(const GfxRenderer& renderer, const uint8_t* icon, const int x,
   }
 }
 
+UIIcon uiIconForTab(const MainTab tab) {
+  switch (tab) {
+    case MainTab::Recent:
+      return UIIcon::Recent;
+    case MainTab::Library:
+      return UIIcon::Library;
+    case MainTab::Settings:
+      return UIIcon::Settings;
+    case MainTab::Apps:
+      return UIIcon::Apps;
+    case MainTab::None:
+      return UIIcon::None;
+  }
+  return UIIcon::None;
+}
+
 const uint8_t* iconForTab(const MainTab tab) {
   switch (tab) {
     case MainTab::Recent:
@@ -524,8 +540,13 @@ void CpyTheme::drawMainTabBar(const GfxRenderer& renderer, const Rect rect, cons
     const int centerX = (left + right) / 2;
     const bool active = tab == selected;
 
-    if (const uint8_t* icon = iconForTab(tab)) {
-      drawIconBits(renderer, icon, centerX - kIconSize / 2, top);
+    const UIIcon ui = uiIconForTab(tab);
+    const bool modern = ui != UIIcon::None &&
+                        InxAppIcons::drawModern(renderer, ui, centerX - kIconSize / 2, top, kIconSize, false);
+    if (!modern) {
+      if (const uint8_t* icon = iconForTab(tab)) {
+        drawIconBits(renderer, icon, centerX - kIconSize / 2, top);
+      }
     }
     const char* label = tabLabel(i);
     const auto labelStyle = active ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR;

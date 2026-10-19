@@ -25,6 +25,11 @@ namespace {
 constexpr int kGap = UiHighDpiProfile::enabled ? UiHighDpiProfile::controlGap : 8;
 constexpr int kPagePadding = UiHighDpiProfile::enabled ? UiHighDpiProfile::contentPadding : 18;
 constexpr int kProgressHeight = 6;
+constexpr UIIcon kDashboardTileIcons[4] = {UIIcon::Transfer, UIIcon::Wifi, UIIcon::ReadingStats, UIIcon::File};
+constexpr StrId kDashboardTileLabels[4] = {StrId::STR_FILE_TRANSFER, StrId::STR_JOIN_NETWORK,
+                                           StrId::STR_READING_STATS, StrId::STR_BROWSE_FILES};
+constexpr int kDashboardTileIconScale = 2;
+constexpr int kDashboardTileIconSize = InxAppIcons::size * kDashboardTileIconScale;
 
 const char* titleOf(const RecentBook& book) { return book.title.empty() ? book.path.c_str() : book.title.c_str(); }
 
@@ -477,7 +482,21 @@ void InxRecentActivity::dashboardActivate(const int index) {
   }
 }
 
-void InxRecentActivity::drawDashboard(const Rect& content) {
+Rect InxRecentActivity::dashboardCoverRect(const Rect& content) const {
+  const DashLayout rects = dashboardLayout(content);
+  return Rect{rects.firstCard.x + 24, rects.firstCard.y + 24, 168, 224};
+}
+
+void InxRecentActivity::dashboardTileIconRects(const Rect& content, Rect out[4]) const {
+  const DashLayout rects = dashboardLayout(content);
+  for (int i = 0; i < 4; ++i) {
+    const Rect& tile = rects.tiles[i];
+    out[i] = Rect{tile.x + (tile.width - kDashboardTileIconSize) / 2, tile.y + 16, kDashboardTileIconSize,
+                  kDashboardTileIconSize};
+  }
+}
+
+void InxRecentActivity::drawDashboard(const Rect& content, const bool drawCoverArt) {
   const DashLayout rects = dashboardLayout(content);
   const bool hasBook = books != nullptr && !books->empty();
 
@@ -491,12 +510,17 @@ void InxRecentActivity::drawDashboard(const Rect& content) {
   } else {
     const int recentCount = dashRecentMax();
     if (dashRecent_ >= recentCount) dashRecent_ = 0;
-    const Rect cover{rects.firstCard.x + 24, rects.firstCard.y + 24, 168, 224};
+    const Rect cover = dashboardCoverRect(content);
     // Without this the dashboard ran with thumbnailHeight == 0: drawBookCover
     // fell to the placeholder and prepareNextMissingCover refused to generate
     // (device feedback: the continue card never showed a real cover).
     setThumbnailHeight(cover.height);
-    drawBookCover(dashRecent_, cover);
+    if (drawCoverArt) {
+      drawBookCover(dashRecent_, cover);
+    } else {
+      // The cover is committed separately as a native-gray rectangle.
+      renderer.fillRect(cover.x, cover.y, cover.width, cover.height, false);
+    }
     const int textX = cover.x + cover.width + 24;
     const int cardRight = rects.firstCard.x + rects.firstCard.width - 24;
     const int textW = std::max(1, cardRight - textX);
@@ -665,28 +689,26 @@ void InxRecentActivity::drawDashboard(const Rect& content) {
   }
 
   // Slots 2..5: quick tiles.
-  static constexpr UIIcon kTileIcons[4] = {UIIcon::Transfer, UIIcon::Wifi, UIIcon::ReadingStats, UIIcon::File};
-  static constexpr StrId kTileLabels[4] = {StrId::STR_FILE_TRANSFER, StrId::STR_JOIN_NETWORK,
-                                           StrId::STR_READING_STATS, StrId::STR_BROWSE_FILES};
   for (int i = 0; i < 4; ++i) {
     const Rect& tile = rects.tiles[i];
     GUI.drawCardFrame(renderer, tile, selected == 2 + i);
     // 2x (64px): at the native 32px the glyphs read as specks and two of them
     // (Wi-Fi, file) were close to invisible (device feedback, 2026-10-16).
-    constexpr int kIconScale = 2;
-    const int iconPx = InxAppIcons::size * kIconScale;
-    InxAppIcons::draw(renderer, kTileIcons[i], tile.x + (tile.width - iconPx) / 2, tile.y + 16, kIconScale, false);
+    InxAppIcons::draw(renderer, kDashboardTileIcons[i], tile.x + (tile.width - kDashboardTileIconSize) / 2,
+                      tile.y + 16, kDashboardTileIconScale, false);
     const int labelH = renderer.getLineHeight(UI_10_FONT_ID);
     const int labelY = tile.y + tile.height - 22 - labelH;
     UITheme::drawCenteredText(renderer, Rect{tile.x, labelY, tile.width, labelH}, UI_10_FONT_ID, labelY,
-                              I18N.get(kTileLabels[i]));
+                              I18N.get(kDashboardTileLabels[i]));
   }
 }
 
 void InxRecentActivity::render(RenderLock&&) {
-  // Covers are Gray2 now; the 16-level canvas keeps their continuous tones while
-  // bitmap text/icons stay pure black/white. Falls back to the old path when the
-  // panel cannot do 16 levels.
+  // One full-page 16-level pass. The cover keeps its Gray2 tones and the tile
+  // icons get their four levels in the same canvas. Partial-area scans are
+  // deliberately not used: on this raw LCD panel a partial scan can latch the
+  // source/gate driver state and produce a horizontal smear that only a reboot
+  // clears.
   const bool gray16 = renderer.beginGrayscale16();
   if (!gray16) renderer.clearScreen();
   const auto& metrics = UITheme::getInstance().getMetrics();
@@ -699,7 +721,7 @@ void InxRecentActivity::render(RenderLock&&) {
 
   if (content.width > 0 && content.height > 0) {
     const GfxRenderer::ClipScope clip(renderer, content.x, content.y, content.width, content.height);
-    drawDashboard(content);
+    drawDashboard(content, /*drawCoverArt=*/true);
   }
 
   const auto labels = mainTabButtonLabels(SETTINGS.standbyShortcutEnabled ? tr(STR_STANDBY_TITLE) : "", tr(STR_OPEN),
@@ -723,6 +745,14 @@ void InxRecentActivity::render(RenderLock&&) {
     return;
   }
   if (gray16) {
+    if (content.width > 0 && content.height > 0) {
+      Rect iconRects[4];
+      dashboardTileIconRects(content, iconRects);
+      for (int i = 0; i < 4; ++i) {
+        InxAppIcons::drawModernGray(renderer, kDashboardTileIcons[i], iconRects[i].x, iconRects[i].y,
+                                    kDashboardTileIconSize, false);
+      }
+    }
     renderer.commitGrayscale16(false);
   } else {
     renderer.displayBuffer();

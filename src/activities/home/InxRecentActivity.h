@@ -81,7 +81,9 @@ class InxRecentActivity final : public Activity {
   int dashboardIndexFromPoint(int x, int y) const;
   void loopDashboard();
   void dashboardActivate(int index);
-  void drawDashboard(const Rect& content);
+  void drawDashboard(const Rect& content, bool drawCoverArt);
+  Rect dashboardCoverRect(const Rect& content) const;
+  void dashboardTileIconRects(const Rect& content, Rect out[4]) const;
   void cycleDashRecent(int delta);
   int dashRecentMax() const;
 

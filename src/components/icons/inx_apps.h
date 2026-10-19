@@ -7,6 +7,7 @@
 
 #include "components/themes/BaseTheme.h"
 #include "folder.h"
+#include "inx_modern.h"
 #include "wifi.h"
 
 namespace InxAppIcons {
@@ -345,8 +346,75 @@ constexpr const uint8_t* get(const UIIcon icon) {
   }
 }
 
+inline uint8_t modernLevelDirect(const uint8_t* data, const int x, const int y) {
+  const int index = y * (ModernAppIcons::kSize / 4) + x / 4;
+  return static_cast<uint8_t>((data[index] >> (6 - 2 * (x & 3))) & 3);
+}
+
+inline uint8_t modernLevelAt(const uint8_t* data, const int x, const int y, const int size) {
+  if (size <= 0 || x < 0 || y < 0 || x >= size || y >= size) return 0;
+  if (size == ModernAppIcons::kSize) return modernLevelDirect(data, x, y);
+  // Box-average the source rectangle, so 32 px and the 56 px tab bar keep the
+  // anti-aliased edges instead of sampling one jagged source pixel.
+  int x0 = x * ModernAppIcons::kSize / size;
+  int y0 = y * ModernAppIcons::kSize / size;
+  int x1 = (x + 1) * ModernAppIcons::kSize / size;
+  int y1 = (y + 1) * ModernAppIcons::kSize / size;
+  if (x1 <= x0) x1 = x0 + 1;
+  if (y1 <= y0) y1 = y0 + 1;
+  if (x1 > ModernAppIcons::kSize) x1 = ModernAppIcons::kSize;
+  if (y1 > ModernAppIcons::kSize) y1 = ModernAppIcons::kSize;
+  int sum = 0;
+  int count = 0;
+  for (int sy = y0; sy < y1; ++sy) {
+    for (int sx = x0; sx < x1; ++sx) {
+      sum += modernLevelDirect(data, sx, sy);
+      ++count;
+    }
+  }
+  return count > 0 ? static_cast<uint8_t>((sum + count / 2) / count) : 0;
+}
+
+inline bool drawModern(const GfxRenderer& renderer, const UIIcon icon, const int x, const int y, const int size,
+                       const bool inverted) {
+  const uint8_t* data = ModernAppIcons::dataFor(icon);
+  if (!data || size <= 0) return false;
+  for (int oy = 0; oy < size; ++oy) {
+    int runStart = -1;
+    for (int ox = 0; ox <= size; ++ox) {
+      const bool ink = ox < size && modernLevelAt(data, ox, oy, size) >= 2;
+      if (ink && runStart < 0) {
+        runStart = ox;
+      } else if (!ink && runStart >= 0) {
+        renderer.fillRect(x + runStart, y + oy, ox - runStart, 1, !inverted);
+        runStart = -1;
+      }
+    }
+  }
+  return true;
+}
+
+// Native-gray pass for a page that already started a 16-level canvas. The
+// four source levels map to four panel tones; drawGrayscale16Pixel also keeps
+// the 1-bit proxy in sync at the 50% threshold.
+inline bool drawModernGray(const GfxRenderer& renderer, const UIIcon icon, const int x, const int y, const int size,
+                           const bool inverted) {
+  const uint8_t* data = ModernAppIcons::dataFor(icon);
+  if (!data || size <= 0 || !renderer.isGrayscale16Active()) return false;
+  for (int oy = 0; oy < size; ++oy) {
+    for (int ox = 0; ox < size; ++ox) {
+      const uint8_t level = modernLevelAt(data, ox, oy, size);
+      const uint8_t gray = inverted ? static_cast<uint8_t>(level * 85)
+                                    : static_cast<uint8_t>((3 - level) * 85);
+      renderer.drawGrayscale16Pixel(x + ox, y + oy, gray);
+    }
+  }
+  return true;
+}
+
 inline void draw(const GfxRenderer& renderer, const UIIcon icon, const int x, const int y, const int scale,
                  const bool inverted) {
+  if (scale > 0 && drawModern(renderer, icon, x, y, size * scale, inverted)) return;
   const uint8_t* bitmap = get(icon);
   if (!bitmap || scale <= 0) return;
   constexpr int rowBytes = size / 8;
