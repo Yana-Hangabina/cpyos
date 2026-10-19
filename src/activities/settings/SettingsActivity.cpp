@@ -65,6 +65,7 @@ namespace {
 // Design frame 06: the group header (label + double rule) between the
 // capsule tabs and the card. drawChrome and the list spacer must agree.
 constexpr int16_t kCpyGroupHeaderH = 44;
+constexpr int16_t kCpyGroupSectionGap = 12;
 constexpr StrId OK_OPTION[] = {StrId::STR_OK_BUTTON};
 constexpr uint64_t BYTES_PER_TENTH_GB = 100000000ULL;
 
@@ -172,7 +173,9 @@ SettingsGroup groupForSetting(const SettingInfo& setting) {
     return {StrId::STR_SET_GROUP_KEYS, 0};
   }
   if (ptr == &CS::touchReaderControls || ptr == &CS::pageTurnGesture || ptr == &CS::previousPageGesture ||
-      ptr == &CS::showReaderMenu || ptr == &CS::motionPageTurn || ptr == &CS::backShortToFileBrowser) {
+      ptr == &CS::showReaderMenu || ptr == &CS::backShortToFileBrowser ||
+      (setting.key != nullptr &&
+       (std::strcmp(setting.key, "tiltPageTurn") == 0 || std::strcmp(setting.key, "motionPageTurn") == 0))) {
     return {StrId::STR_SET_GROUP_TOUCH_GESTURES, 1};
   }
 
@@ -1221,7 +1224,7 @@ void SettingsActivity::buildScreen(UiScreen& screen) {
     // asserts exactly that). U+203A is the thin mark the mockup uses.
     if (cpyRows && !rowItems_[r].toggle) {
       std::string& value = rowValues_[static_cast<size_t>(settingIndex)];
-      value += value.empty() ? "\xe2\x80\xba" : " \xe2\x80\xba";
+      value += value.empty() ? ">" : " >";
     }
     const std::string& value = rowValues_[static_cast<size_t>(settingIndex)];
     rowItems_[r].value = rowItems_[r].toggle || value.empty() ? nullptr : value.c_str();
@@ -1239,13 +1242,18 @@ void SettingsActivity::buildScreen(UiScreen& screen) {
   // fails textStyleUnset and the list would substitute bodyText back); the
   // common fits-on-one-line case takes the renderer's fast path anyway.
   props.labelText = screen.theme().smallText;
-  props.labelText.maxLines = 2;
+  props.labelText.maxLines = 1;
+  // Fixed row rhythm so the per-group cards drawn in drawFooter can follow the
+  // list geometry exactly; the design's rows are single-line.
+  props.rowHeight = mappedInput.hasTouch() ? screen.theme().rowHeight
+                                           : static_cast<int16_t>(UITheme::getInstance().getMetrics().listRowHeight);
+  props.rowGap = 0;
   // Section headers inside the card (design frame 06 .grp): a bold label with
   // its own underline, airier than a row.
   props.headerText = screen.theme().smallText;
   props.headerText.bold = true;
   props.headerRowHeight = kCpyGroupHeaderH;
-  props.sectionGap = 12;
+  props.sectionGap = kCpyGroupSectionGap;
   if (UITheme::getInstance().usesCpyLayout()) {
     // Design frame 06 row metrics: the card sits at margin 32 with a 2px ring
     // and 24px row padding, so the row content runs [58, 626]. With the 34px
@@ -1269,6 +1277,10 @@ void SettingsActivity::buildScreen(UiScreen& screen) {
     props.toggleKnobInset = 3;
     props.toggleBorderWidth = 2;
   }
+  const fui::Rect listBody = screen.body();
+  listTop_ = listBody.y;
+  listBottom_ = listBody.bottom();
+  listRowH_ = props.rowHeight;
   syncTabListViewport(screen, props);
   screen.list(props);
 }
@@ -1295,24 +1307,49 @@ void SettingsActivity::drawFooter() {
   // top/bottom arcs survived because they sit outside the rows' y-span — sim
   // forensics, 2026-10-17). drawFooter runs before displayBuffer in the same
   // frame, so nothing paints over it.
-  if (UITheme::getInstance().usesCpyLayout()) {
-    const auto& metrics = UITheme::getInstance().getMetrics();
+  if (UITheme::getInstance().usesCpyLayout() && listRowH_ > 0 && listBottom_ > listTop_) {
     const Rect content = pageContentRect();
-    const int tabBand =
-        mappedInput.hasTouch() ? 66 : static_cast<int>(UITheme::getInstance().getMetrics().tabBarHeight);
-    const int listTop = content.y + tabBand + metrics.verticalSpacing - 2;
-    const int listBottom = content.y + content.height;
-    if (listBottom - listTop > 8) {
-      // Design grid: card margin 32, 2px ring — the rows (margins 34) nest
-      // inside it.
-      constexpr int kCardMargin = 32;
-      const int rx = content.x + kCardMargin;
-      const int rw = content.width - kCardMargin * 2;
-      const int rh = listBottom - listTop;
-      renderer.drawRoundedRect(rx, listTop, rw, rh, 2, 20, true);
-      renderer.fillRect(rx, listTop + 18, 2, rh - 36, true);
-      renderer.fillRect(rx + rw - 2, listTop + 18, 2, rh - 36, true);
+    constexpr int kCardMargin = 32;
+    const int rx = content.x + kCardMargin;
+    const int rw = content.width - kCardMargin * 2;
+    const int clipTop = listTop_;
+    const int clipBottom = listBottom_;
+    const GfxRenderer::ClipScope clip(renderer, content.x, clipTop, content.width, clipBottom - clipTop);
+    const auto drawCard = [&](const int top, const int bottom) {
+      const int y0 = std::max(top, clipTop);
+      const int y1 = std::min(bottom, clipBottom);
+      const int h = y1 - y0;
+      if (h < 8) return;
+      renderer.drawRoundedRect(rx, y0, rw, h, 2, 20, true);
+      renderer.fillRect(rx, y0 + 18, 2, h - 36, true);
+      renderer.fillRect(rx + rw - 2, y0 + 18, 2, h - 36, true);
+    };
+    // Design frame 06: each group is its own rounded card. The list layout is
+    // deterministic here (fixed row height, no row gap), so replay its cursor
+    // from the viewport's top index and close a card at every next header.
+    int cursor = clipTop;
+    int groupStart = clipTop;
+    bool groupHasRow = false;
+    const int topIndex = activeNav().top;
+    const int count = static_cast<int>(rowItems_.size());
+    for (int i = topIndex; i < count; ++i) {
+      if (rowItems_[i].isHeader) {
+        if (groupHasRow) drawCard(groupStart, cursor);
+        groupHasRow = false;
+        if (i != topIndex) cursor += kCpyGroupSectionGap;
+        if (cursor + kCpyGroupHeaderH > clipBottom) break;
+        cursor += kCpyGroupHeaderH;
+        groupStart = cursor;
+        continue;
+      }
+      if (cursor + listRowH_ > clipBottom) break;
+      if (!groupHasRow) {
+        groupHasRow = true;
+        if (groupStart < clipTop) groupStart = clipTop;
+      }
+      cursor += listRowH_;
     }
+    if (groupHasRow) drawCard(groupStart, cursor);
   }
 
   const int ring = ringPos();

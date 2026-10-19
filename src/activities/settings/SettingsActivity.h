@@ -241,6 +241,11 @@ class SettingsActivity final : public UiTabListActivity {
   int firstSelectableRing() const;
   int lastSelectableRing() const;
   int nextSelectableRing(int from, int direction) const;
+  // Geometry captured in buildScreen() for the per-group card rings drawn in
+  // drawFooter() after the list pass.
+  int16_t listTop_ = 0;
+  int16_t listBottom_ = 0;
+  int16_t listRowH_ = 0;
 
   static constexpr int categoryCount = 4;
   static constexpr StrId categoryNames[categoryCount] = {StrId::STR_CAT_DISPLAY, StrId::STR_CAT_READER,
