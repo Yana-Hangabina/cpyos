@@ -232,7 +232,15 @@ class SettingsActivity final : public UiTabListActivity {
   // strings (no vector growth).
   std::vector<std::string> rowValues_;
   std::vector<freeink::ui::ListItem> rowItems_;
+  // List row -> index into *currentSettings; -1 marks a group header row.
+  // Group headers make the list no longer 1:1 with the setting vector, so
+  // every action/selection path goes through this map.
+  std::vector<int16_t> rowSettingIndex_;
   void rebuildRowItems();
+  int settingIndexAtRow(int row) const;
+  int firstSelectableRing() const;
+  int lastSelectableRing() const;
+  int nextSelectableRing(int from, int direction) const;
 
   static constexpr int categoryCount = 4;
   static constexpr StrId categoryNames[categoryCount] = {StrId::STR_CAT_DISPLAY, StrId::STR_CAT_READER,

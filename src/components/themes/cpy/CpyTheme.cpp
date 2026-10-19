@@ -797,32 +797,33 @@ void CpyTheme::drawMainTabTitle(const GfxRenderer& renderer, const Rect rect, co
 
 void CpyTheme::drawMainTabStatusBar(const GfxRenderer& renderer, const Rect rect) const {
   if (rect.width <= 0 || rect.height <= 0) return;
-  const int numericFontId = UiHighDpiProfile::enabled ? SMALL_FONT_ID : STATUS_NUMERIC_FONT_ID;
+  // One type size for the whole meta row (device feedback): the clock used to
+  // be smaller than the wordmark and date, which read as three stray elements.
+  // The pill's digits keep their own mono face; the row's text does not.
+  constexpr int metaFontId = UI_10_FONT_ID;
   constexpr int edgeInset = 32;
   const int right = std::min(rect.x + rect.width - 1, renderer.getScreenWidth() - edgeInset);
-  const int textY = rect.y + (rect.height - renderer.getLineHeight(numericFontId)) / 2;
+  const int textY = rect.y + (rect.height - renderer.getLineHeight(metaFontId)) / 2;
   const GfxRenderer::ClipScope clip(renderer, rect.x, rect.y, rect.width, rect.height);
 
   char timeText[9] = "--:--";
   TimeUtils::formatCurrentTime(timeText, sizeof(timeText), SETTINGS.clockFormat == 1);
-  renderer.drawText(numericFontId, std::max(rect.x, edgeInset), textY, timeText);
+  renderer.drawText(metaFontId, std::max(rect.x, edgeInset), textY, timeText);
 
   // Masthead merged into this row (user feedback, 2026-10-16): the wordmark
   // sits centred and the date tucks against the battery pill, replacing the
   // separate 44px wordmark/date strip that used to sit above the title band.
-  const int metaLineH = renderer.getLineHeight(UI_10_FONT_ID);
-  const int metaY = rect.y + (rect.height - metaLineH) / 2;
   const char* wordmark = tr(STR_CPY_WORDMARK);
-  const int wordmarkW = renderer.getTextWidth(UI_10_FONT_ID, wordmark);
-  renderer.drawText(UI_10_FONT_ID, rect.x + (rect.width - wordmarkW) / 2, metaY, wordmark);
+  const int wordmarkW = renderer.getTextWidth(metaFontId, wordmark);
+  renderer.drawText(metaFontId, rect.x + (rect.width - wordmarkW) / 2, textY, wordmark);
   const time_t now = time(nullptr);
   if (now > 1700000000) {
     struct tm local {};
     localtime_r(&now, &local);
     char date[16];
     std::snprintf(date, sizeof(date), "%d/%d", local.tm_mon + 1, local.tm_mday);
-    const int dateW = renderer.getTextWidth(UI_10_FONT_ID, date);
-    renderer.drawText(UI_10_FONT_ID, right - CpyMetrics::values.batteryWidth - 16 - dateW, metaY, date);
+    const int dateW = renderer.getTextWidth(metaFontId, date);
+    renderer.drawText(metaFontId, right - CpyMetrics::values.batteryWidth - 16 - dateW, textY, date);
   }
   // A single hairline under the row keeps the 报头 rule the strip carried.
   renderer.drawLine(rect.x + kRowPadding, rect.y + rect.height - 1, rect.x + rect.width - kRowPadding,

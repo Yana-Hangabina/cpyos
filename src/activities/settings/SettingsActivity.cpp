@@ -85,6 +85,120 @@ enum class AboutRow : uint8_t {
 
 enum class StorageLoadState : uint8_t { Loading, Available, Unavailable };
 
+// Design frame 06 groups: each chip is a top-level section, and the rows
+// inside it are split into named sub-groups instead of repeating the chip's
+// own name. rank orders the groups inside a category; settings that do not
+// match any rule fall into "Other" so nothing can drop out of the list.
+struct SettingsGroup {
+  StrId label;
+  uint8_t rank;
+};
+
+SettingsGroup groupForSetting(const SettingInfo& setting) {
+  using CS = CrossPointSettings;
+  const auto ptr = setting.valuePtr;
+
+  switch (setting.action) {
+    case SettingAction::RemapFrontButtons:
+    case SettingAction::HomeButton:
+      return {StrId::STR_SET_GROUP_KEYS, 0};
+    case SettingAction::TextSettings:
+    case SettingAction::DownloadFonts:
+    case SettingAction::ManageDictionaries:
+      return {StrId::STR_SET_GROUP_FONTS_DICTS, 4};
+    case SettingAction::CustomiseStatusBar:
+    case SettingAction::ReadingStatsSettings:
+      return {StrId::STR_SET_GROUP_STATUS_STATS, 5};
+    case SettingAction::Network:
+    case SettingAction::KOReaderSync:
+    case SettingAction::OPDSBrowser:
+      return {StrId::STR_SET_GROUP_NETWORK_TRANSFER, 1};
+    case SettingAction::ClockSettings:
+    case SettingAction::Language:
+      return {StrId::STR_SET_GROUP_TIME_LANGUAGE, 4};
+    case SettingAction::AppVisibility:
+    case SettingAction::ClearCache:
+    case SettingAction::RestoreSystemSettings:
+    case SettingAction::CheckForUpdates:
+    case SettingAction::SdFirmwareUpdate:
+    case SettingAction::Plugins:
+    case SettingAction::KeyboardLayouts:
+      return {StrId::STR_SET_GROUP_APPS_MAINTENANCE, 3};
+    case SettingAction::About:
+      return {StrId::STR_ABOUT, 5};
+    case SettingAction::Bluetooth:
+      return {StrId::STR_SET_GROUP_OTHER, 2};
+    case SettingAction::None:
+      break;
+  }
+
+  // Display
+  if (ptr == &CS::sleepScreen || ptr == &CS::sleepScreenCoverMode || ptr == &CS::sleepScreenCoverFilter ||
+      ptr == &CS::quickResumeSleepScreen || ptr == &CS::standbyShortcutEnabled) {
+    return {StrId::STR_SET_GROUP_SLEEP_STANDBY, 0};
+  }
+  if (ptr == &CS::hideBatteryPercentage || ptr == &CS::refreshFrequency || ptr == &CS::fadingFix ||
+      ptr == &CS::showButtonHints || ptr == &CS::frontlightRestoreOnWake || ptr == &CS::screenInverted) {
+    return {StrId::STR_SET_GROUP_SCREEN_REFRESH, 1};
+  }
+  if (ptr == &CS::inxLibraryLayout || ptr == &CS::inxAppsLayout || ptr == &CS::inxTabPosition ||
+      ptr == &CS::uiDensity) {
+    return {StrId::STR_SET_GROUP_LAYOUT, 2};
+  }
+
+  // Reader
+  if (ptr == &CS::fontFamily || ptr == &CS::fakeBold || ptr == &CS::extraParagraphSpacing ||
+      ptr == &CS::firstLineIndent || ptr == &CS::paragraphIndentSpaces || ptr == &CS::textAntiAliasing ||
+      ptr == &CS::hyphenationEnabled) {
+    return {StrId::STR_SET_GROUP_TEXT_LAYOUT, 0};
+  }
+  if (ptr == &CS::focusReadingEnabled || ptr == &CS::readingBackgroundEnabled ||
+      ptr == &CS::readingGuideLineEnabled || ptr == &CS::readingGuideLineStyle ||
+      setting.signedValuePtr == &CS::readingGuideLineOffset) {
+    return {StrId::STR_SET_GROUP_READING_AIDS, 1};
+  }
+  if (ptr == &CS::pageTurnEffect || ptr == &CS::fastPageTurn || ptr == &CS::pageTurnDirection ||
+      ptr == &CS::orientation || ptr == &CS::readerMenuStyle) {
+    return {StrId::STR_SET_GROUP_PAGE_DIRECTION, 2};
+  }
+  if (ptr == &CS::imageRendering || ptr == &CS::imageScaling) {
+    return {StrId::STR_SET_GROUP_IMAGES, 3};
+  }
+
+  // Controls
+  if (ptr == &CS::sideButtonLayout || ptr == &CS::frontButtonFollowOrientation ||
+      ptr == &CS::longPressButtonBehavior || ptr == &CS::longPressMenuFunction || ptr == &CS::shortPwrBtn ||
+      ptr == &CS::pwrBtnFootnoteBack || ptr == &CS::doubleClickPwrLight) {
+    return {StrId::STR_SET_GROUP_KEYS, 0};
+  }
+  if (ptr == &CS::touchReaderControls || ptr == &CS::pageTurnGesture || ptr == &CS::previousPageGesture ||
+      ptr == &CS::showReaderMenu || ptr == &CS::motionPageTurn || ptr == &CS::backShortToFileBrowser) {
+    return {StrId::STR_SET_GROUP_TOUCH_GESTURES, 1};
+  }
+
+  // System
+  if (ptr == &CS::sleepTimeoutMinutes
+#if CROSSPOINT_CAP_SOUND_FEEDBACK
+      || ptr == &CS::soundFeedbackLevel
+#endif
+#if FREEINK_CAP_HAPTIC
+      || ptr == &CS::hapticFeedbackLevel
+#endif
+#if CROSSPOINT_CAP_BUZZER_FEEDBACK
+      || ptr == &CS::buzzerFeedbackSource || ptr == &CS::buzzerPitch || ptr == &CS::buzzerStrength
+#endif
+  ) {
+    return {StrId::STR_SET_GROUP_POWER_FEEDBACK, 0};
+  }
+  if (ptr == &CS::showHiddenFiles || ptr == &CS::libraryUseMetadata ||
+      ptr == &CS::removeReadBooksFromRecents || ptr == &CS::moveFinishedToReadFolder) {
+    return {StrId::STR_SET_GROUP_STORAGE_DATA, 2};
+  }
+
+  return {StrId::STR_SET_GROUP_OTHER, 9};
+}
+
+
 class InxAboutActivity final : public Activity {
  public:
   InxAboutActivity(GfxRenderer& renderer, MappedInputManager& mappedInput) : Activity("About", renderer, mappedInput) {}
@@ -278,7 +392,7 @@ SettingsActivity::SettingsActivity(GfxRenderer& renderer, MappedInputManager& ma
     : UiTabListActivity("Settings", renderer, mappedInput) {}
 
 void SettingsActivity::selectMainTabContentEdge(const MainTabContentEdge edge) {
-  moveRingTo(MainTabs::contentEdgeIndex(edge, settingsCount) + (settingsCount > 0 ? 1 : 0));
+  moveRingTo(edge == MainTabContentEdge::First ? firstSelectableRing() : lastSelectableRing());
 }
 
 void SettingsActivity::rebuildSettingsLists() {
@@ -459,27 +573,84 @@ void SettingsActivity::rebuildRowItems() {
   const auto& settings = *currentSettings;
   rowValues_.assign(settings.size(), std::string());
   rowItems_.clear();
-  rowItems_.reserve(settings.size());
+  rowSettingIndex_.clear();
+  rowItems_.reserve(settings.size() + 6);
+  rowSettingIndex_.reserve(settings.size() + 6);
+
+  // Design frame 06: a section header per logical group, not one header that
+  // just repeats the chip above it. Grouping is applied here (display order
+  // only) so the shared setting list and its persistence order stay intact.
+  std::vector<uint16_t> order(settings.size());
+  for (uint16_t i = 0; i < order.size(); ++i) order[i] = i;
+  std::stable_sort(order.begin(), order.end(), [&settings](const uint16_t left, const uint16_t right) {
+    return groupForSetting(settings[left]).rank < groupForSetting(settings[right]).rank;
+  });
+
   const bool cpyIcons = UITheme::getInstance().usesCpyLayout();
-  for (size_t i = 0; i < settings.size(); i++) {
+  StrId currentGroup = StrId::STR_NONE_OPT;
+  for (const uint16_t index : order) {
+    const SettingInfo& setting = settings[index];
+    const SettingsGroup group = groupForSetting(setting);
+    if (group.label != currentGroup) {
+      fui::ListItem header;
+      header.label = I18N.get(group.label);
+      header.isHeader = true;
+      header.actionValue = -1;
+      rowItems_.push_back(header);
+      rowSettingIndex_.push_back(-1);
+      currentGroup = group.label;
+    }
+
     fui::ListItem item;
-    item.label = I18N.get(settings[i].nameId);
-    item.actionValue = static_cast<int16_t>(i);
+    item.label = I18N.get(setting.nameId);
+    item.actionValue = static_cast<int16_t>(index);
     // Design frame 06: every row carries a leading glyph; rows without a
     // sensible match stay icon-less rather than wear a misleading one. Gated
     // to the high-density profile so C3 does not pay the icon table's flash.
     if (cpyIcons) {
 #ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
-      if (const freeink::Icon* icon = settings_icons::forSetting(settings[i].nameId)) {
+      if (const freeink::Icon* icon = settings_icons::forSetting(setting.nameId)) {
         item.icon = fui::bitmapFromIcon(*icon);
       }
 #endif
     }
     rowItems_.push_back(item);
+    rowSettingIndex_.push_back(static_cast<int16_t>(index));
   }
 }
 
-int SettingsActivity::listCount() const { return settingsCount; }
+int SettingsActivity::settingIndexAtRow(const int row) const {
+  if (row < 0 || row >= static_cast<int>(rowSettingIndex_.size())) return -1;
+  return rowSettingIndex_[static_cast<size_t>(row)];
+}
+
+int SettingsActivity::firstSelectableRing() const {
+  for (size_t i = 0; i < rowSettingIndex_.size(); ++i) {
+    if (rowSettingIndex_[i] >= 0) return static_cast<int>(i) + 1;
+  }
+  return 0;
+}
+
+int SettingsActivity::lastSelectableRing() const {
+  for (int i = static_cast<int>(rowSettingIndex_.size()) - 1; i >= 0; --i) {
+    if (rowSettingIndex_[static_cast<size_t>(i)] >= 0) return i + 1;
+  }
+  return 0;
+}
+
+int SettingsActivity::nextSelectableRing(const int from, const int direction) const {
+  const int ringSize = listCount() + 1;
+  if (ringSize <= 1) return from;
+  int ring = from;
+  for (int step = 0; step < ringSize; ++step) {
+    ring = direction > 0 ? ButtonNavigator::nextIndex(ring, ringSize)
+                         : ButtonNavigator::previousIndex(ring, ringSize);
+    if (ring == 0 || settingIndexAtRow(ring - 1) >= 0) return ring;
+  }
+  return from;
+}
+
+int SettingsActivity::listCount() const { return static_cast<int>(rowItems_.size()); }
 
 freeink::ui::ListNav& SettingsActivity::activeNav() { return UiTabListActivity::activeNav(); }
 
@@ -522,7 +693,32 @@ bool SettingsActivity::handleCustomInput() {
   return optionPopup.handleInput(mappedInput, [this] { requestUpdate(); });
 }
 
-void SettingsActivity::navigateButtons() { UiTabListActivity::navigateButtons(); }
+void SettingsActivity::navigateButtons() {
+  if (mappedInput.wasPressed(MappedInputManager::Button::NavNext) ||
+      mappedInput.wasPressed(MappedInputManager::Button::NavPrevious)) {
+    navigationStartedOnTabs = ringPos() == 0;
+  }
+  // Section header rows are not selectable: step over them instead of letting
+  // Confirm land on a row that has no setting behind it.
+  buttonNavigator.onNextPress([this] { moveRingTo(nextSelectableRing(ringPos(), 1)); });
+  buttonNavigator.onPreviousPress([this] { moveRingTo(nextSelectableRing(ringPos(), -1)); });
+  buttonNavigator.onNextContinuous([this] {
+    if (navigationStartedOnTabs) {
+      activeNav().selected = 0;
+    } else if (ringPos() == 0 && listCount() > 0) {
+      activeNav().selected = firstSelectableRing();
+    }
+    stepTab(1);
+  });
+  buttonNavigator.onPreviousContinuous([this] {
+    if (navigationStartedOnTabs) {
+      activeNav().selected = 0;
+    } else if (ringPos() == 0 && listCount() > 0) {
+      activeNav().selected = firstSelectableRing();
+    }
+    stepTab(-1);
+  });
+}
 
 void SettingsActivity::stepTab(const int direction) {
   // Ring position 0 stays on the tab bar; a row selection collapses to the
@@ -531,7 +727,7 @@ void SettingsActivity::stepTab(const int direction) {
   selectedCategoryIndex = direction > 0 ? ButtonNavigator::nextIndex(selectedCategoryIndex, categoryCount)
                                         : ButtonNavigator::previousIndex(selectedCategoryIndex, categoryCount);
   selectCategory(selectedCategoryIndex);
-  activeNav().selected = onTabBar ? 0 : 1;
+  activeNav().selected = onTabBar ? 0 : firstSelectableRing();
   requestUpdate();
 }
 
@@ -567,7 +763,7 @@ bool SettingsActivity::handleButtons() {
 
 void SettingsActivity::toggleCurrentSetting() {
   mappedInput.resetHomeButtonInput();
-  int selectedSetting = ringPos() - 1;
+  const int selectedSetting = settingIndexAtRow(ringPos() - 1);
   if (selectedSetting < 0 || selectedSetting >= settingsCount) {
     return;
   }
@@ -1004,28 +1200,31 @@ void SettingsActivity::buildScreen(UiScreen& screen) {
   {
     GfxRenderer::SyntheticBoldScope syntheticBold(renderer, CrossPointSettings::SYNTHETIC_BOLD_OFF);
     buildTabBar(screen, false);
-    if (UITheme::getInstance().usesCpyLayout()) screen.spacer(kCpyGroupHeaderH);
   }
 
-  // rowItems_ (label/actionValue) was built by rebuildRowItems() when the
-  // category was last selected/rebuilt; only the live value text needs
-  // refreshing here, by assigning into the existing rowValues_ strings (no
-  // vector growth) rather than building a new items/values vector on every
-  // render.
+  // rowItems_ (label/actionValue plus group headers) was built by
+  // rebuildRowItems() when the category was last selected/rebuilt; only the
+  // live value text needs refreshing here. Headers have no setting behind
+  // them, so every refresh goes through rowSettingIndex_.
   const auto& settings = *currentSettings;
   const bool cpyRows = UITheme::getInstance().usesCpyLayout();
-  for (size_t i = 0; i < settings.size(); i++) {
-    rowValues_[i] = settingValueText(settings[i]);
-    rowItems_[i].toggle = false;
-    applyCheckbox(settings[i], rowItems_[i]);
+  for (size_t r = 0; r < rowSettingIndex_.size(); ++r) {
+    const int settingIndex = rowSettingIndex_[r];
+    if (settingIndex < 0) continue;
+    const SettingInfo& setting = settings[static_cast<size_t>(settingIndex)];
+    rowValues_[static_cast<size_t>(settingIndex)] = settingValueText(setting);
+    rowItems_[r].toggle = false;
+    applyCheckbox(setting, rowItems_[r]);
     // Design frame 06: picker rows end with a chevron. The SDK ListItem has
     // no chevron slot, so the value string carries it; toggle rows keep the
     // switch and no value (setCheckboxRow nulls it — the checkbox-row pin
-    // asserts exactly that).
-    if (cpyRows && !rowItems_[i].toggle) {
-      rowValues_[i] += rowValues_[i].empty() ? ">" : " >";
+    // asserts exactly that). U+203A is the thin mark the mockup uses.
+    if (cpyRows && !rowItems_[r].toggle) {
+      std::string& value = rowValues_[static_cast<size_t>(settingIndex)];
+      value += value.empty() ? "\xe2\x80\xba" : " \xe2\x80\xba";
     }
-    rowItems_[i].value = rowItems_[i].toggle || rowValues_[i].empty() ? nullptr : rowValues_[i].c_str();
+    const std::string& value = rowValues_[static_cast<size_t>(settingIndex)];
+    rowItems_[r].value = rowItems_[r].toggle || value.empty() ? nullptr : value.c_str();
   }
 
   fui::ListProps props;
@@ -1041,6 +1240,12 @@ void SettingsActivity::buildScreen(UiScreen& screen) {
   // common fits-on-one-line case takes the renderer's fast path anyway.
   props.labelText = screen.theme().smallText;
   props.labelText.maxLines = 2;
+  // Section headers inside the card (design frame 06 .grp): a bold label with
+  // its own underline, airier than a row.
+  props.headerText = screen.theme().smallText;
+  props.headerText.bold = true;
+  props.headerRowHeight = kCpyGroupHeaderH;
+  props.sectionGap = 12;
   if (UITheme::getInstance().usesCpyLayout()) {
     // Design frame 06 row metrics: the card sits at margin 32 with a 2px ring
     // and 24px row padding, so the row content runs [58, 626]. With the 34px
@@ -1051,8 +1256,18 @@ void SettingsActivity::buildScreen(UiScreen& screen) {
     props.iconSize = 40;
     props.textGap = 18;
     // Design frame 06: rows inside a group carry no dividers; the group card
-    // ring is drawn under them by drawChrome.
+    // ring is drawn under them by drawFooter.
     props.separator = fui::SeparatorStyle::None;
+    // Pill switch (design frame 06 .sw): 56x32 track, fully rounded, with a
+    // 24px round knob and a 2px ink outline. The SDK default is a square
+    // 38x18 track with square corners — the legacy CrossMux look.
+    props.toggleCheckbox = false;
+    props.toggleWidth = 56;
+    props.toggleHeight = 32;
+    props.toggleRadius = 16;
+    props.toggleKnobRadius = 12;
+    props.toggleKnobInset = 3;
+    props.toggleBorderWidth = 2;
   }
   syncTabListViewport(screen, props);
   screen.list(props);
@@ -1069,27 +1284,9 @@ void SettingsActivity::drawChrome() {
   drawPageHeader(Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, tr(STR_SETTINGS_TITLE),
                  CROSSPOINT_VERSION);
 
-  // CPY: the group card (design frame 06's .card) — a dithered-gray rounded
-  // ring under the rows. Drawn here (immediate pass, before the frame) so the
-  // rows' own white background stays on top; the tab band owns the strip
-  // between the ring and the band.
-  if (UITheme::getInstance().usesCpyLayout()) {
-    const Rect content = pageContentRect();
-    // Mirrors buildTabBar's band: capsules need 66 on touch, else the theme's
-    // tab bar height.
-    const int tabBand =
-        mappedInput.hasTouch() ? 66 : static_cast<int>(UITheme::getInstance().getMetrics().tabBarHeight);
-    // Group header (design frame 06 .grp + .dbl): the category name over a
-    // double hairline, between the capsules and the card. The list reserves
-    // the same band via the screen spacer in buildScreen.
-    const int grpTop = content.y + tabBand + metrics.verticalSpacing;
-    renderer.drawText(UI_12_FONT_ID, content.x + 32,
-                      grpTop + (kCpyGroupHeaderH - renderer.getLineHeight(UI_12_FONT_ID)) / 2 - 6,
-                      I18N.get(categoryNames[selectedCategoryIndex]), true, EpdFontFamily::BOLD);
-    const int ruleY = grpTop + kCpyGroupHeaderH - 8;
-    renderer.drawLine(content.x + 32, ruleY, content.x + content.width - 32, ruleY, true);
-    renderer.drawLine(content.x + 32, ruleY + 4, content.x + content.width - 32, ruleY + 4, true);
-  }
+  // The category name lives in the capsule above; the old second copy of it
+  // (a group label + double rule between the capsules and the card) is gone.
+  // Group names now live inside the list, one per sub-section.
 }
 
 void SettingsActivity::drawFooter() {
@@ -1103,7 +1300,7 @@ void SettingsActivity::drawFooter() {
     const Rect content = pageContentRect();
     const int tabBand =
         mappedInput.hasTouch() ? 66 : static_cast<int>(UITheme::getInstance().getMetrics().tabBarHeight);
-    const int listTop = content.y + tabBand + metrics.verticalSpacing + kCpyGroupHeaderH - 2;
+    const int listTop = content.y + tabBand + metrics.verticalSpacing - 2;
     const int listBottom = content.y + content.height;
     if (listBottom - listTop > 8) {
       // Design grid: card margin 32, 2px ring — the rows (margins 34) nest
@@ -1119,10 +1316,13 @@ void SettingsActivity::drawFooter() {
   }
 
   const int ring = ringPos();
+  const int settingIndex = settingIndexAtRow(ring - 1);
   const auto confirmLabel =
       (ring == 0) ? I18N.get(categoryNames[(selectedCategoryIndex + 1) % categoryCount])
-                  : (ring > 0 && (*currentSettings)[ring - 1].nameId == StrId::STR_TIME_TO_SLEEP ? tr(STR_SELECT)
-                                                                                                 : tr(STR_TOGGLE));
+                  : (settingIndex >= 0 &&
+                             (*currentSettings)[static_cast<size_t>(settingIndex)].nameId == StrId::STR_TIME_TO_SLEEP
+                         ? tr(STR_SELECT)
+                         : tr(STR_TOGGLE));
 
   const auto labels = mappedInput.mapLabels(tr(STR_BACK), confirmLabel, tr(STR_DIR_UP), tr(STR_DIR_DOWN));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
