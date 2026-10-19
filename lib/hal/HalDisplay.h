@@ -167,7 +167,11 @@ class HalDisplay {
   uint16_t getDisplayHeight() const;
   uint8_t getGrayscaleLevels() const;
   uint8_t* beginGrayscale16();
+  uint8_t* beginGrayscale16From1bpp(const uint8_t* fb);
   bool commitGrayscale16(bool clean = false);
+  bool commitGrayscale16Area(const uint8_t* bwProxy, uint16_t x, uint16_t y, uint16_t w, uint16_t h,
+                             bool clean = false);
+  bool commitGrayscale16Areas(const freeink::GrayArea* areas, int count, bool clean = false);
   void cancelGrayscale16();
   uint16_t getDisplayWidthBytes() const;
   uint32_t getBufferSize() const;

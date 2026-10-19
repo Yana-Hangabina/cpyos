@@ -98,6 +98,11 @@ class GfxRenderer {
   // reading-stats screens) without threading the mode through every render path.
   mutable bool nextRefreshOverridePending = false;
   mutable HalDisplay::RefreshMode nextRefreshOverride = HalDisplay::FAST_REFRESH;
+  // UI pages run differential GL16, never DU. Even GL16 leaves a little
+  // residue over a long chain, so promote every Nth UI push to a FULL GC16
+  // sweep. ContinuousReading is excluded: the reader owns its cadence.
+  static constexpr uint8_t kUiFastRefreshInterval = 6;
+  mutable uint8_t uiFastRefreshCount = 0;
   std::vector<uint8_t*> bwBufferChunks;
   std::map<int, EpdFontFamily> fontMap;
   // Mutable because ensureSdCardFontReady() is const (called from layout code
@@ -558,8 +563,26 @@ class GfxRenderer {
   uint16_t getDisplayHeight() const { return panelHeight; }
   uint8_t getGrayscaleLevels() const;
   bool beginGrayscale16();
+  // Start a 16-level pass without clearing the current 1bpp page, so fast UI
+  // stays on screen and only a rectangle is redrawn with native grays.
+  bool beginGrayscale16FromFrameBuffer();
   // clean=true commits through a full GC16 sweep (periodic/manual clean).
   bool commitGrayscale16(bool clean = false) const;
+  // Commit one logical-coordinate rectangle of the native gray front, then
+  // force the next full B/W page through GC16 to clear those midtones.
+  bool commitGrayscale16Area(int x, int y, int width, int height, bool clean = false) const;
+  struct GrayAreaRect {
+    int x;
+    int y;
+    int width;
+    int height;
+  };
+  // Commit several logical rectangles from the same native gray front in one
+  // panel pass. Falls back to false when the driver cannot batch them.
+  bool commitGrayscale16Areas(const GrayAreaRect* areas, int count, bool clean = false) const;
+  // Schedule one GC16 sweep for the next B/W presentation. Used when an
+  // activity that left native-gray pixels on the glass is being replaced.
+  void requestFullRefreshNext() const;
   void cancelGrayscale16() const;
   bool isGrayscale16Active() const { return grayscale16Buffer != nullptr; }
   void drawGrayscale16Pixel(int x, int y, uint8_t gray) const;

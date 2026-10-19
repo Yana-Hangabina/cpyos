@@ -229,7 +229,18 @@ uint16_t HalDisplay::getDisplayWidth() const { return einkDisplay.getDisplayWidt
 uint16_t HalDisplay::getDisplayHeight() const { return einkDisplay.getDisplayHeight(); }
 uint8_t HalDisplay::getGrayscaleLevels() const { return einkDisplay.getGrayscaleLevels(); }
 uint8_t* HalDisplay::beginGrayscale16() { return einkDisplay.beginGrayscale16(); }
+uint8_t* HalDisplay::beginGrayscale16From1bpp(const uint8_t* fb) {
+  return einkDisplay.beginGrayscale16From1bpp(fb);
+}
 bool HalDisplay::commitGrayscale16(bool clean) { return einkDisplay.commitGrayscale16(clean); }
+bool HalDisplay::commitGrayscale16Area(const uint8_t* bwProxy, uint16_t x, uint16_t y, uint16_t w, uint16_t h,
+                                       bool clean) {
+  (void)bwProxy;
+  return einkDisplay.commitGrayscale16Area(x, y, w, h, clean);
+}
+bool HalDisplay::commitGrayscale16Areas(const freeink::GrayArea* areas, int count, bool clean) {
+  return einkDisplay.commitGrayscale16Areas(areas, count, clean);
+}
 void HalDisplay::cancelGrayscale16() { einkDisplay.cancelGrayscale16(); }
 
 uint16_t HalDisplay::getDisplayWidthBytes() const { return einkDisplay.getDisplayWidthBytes(); }

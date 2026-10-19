@@ -55,6 +55,24 @@ uint8_t* beginNativeGray(Display& display) {
   return nullptr;
 }
 template <typename Display>
+uint8_t* beginNativeGrayFrom1bpp(Display& display, const uint8_t* fb) {
+  if constexpr (requires { display.beginGrayscale16From1bpp(fb); }) return display.beginGrayscale16From1bpp(fb);
+  return nullptr;
+}
+template <typename Display>
+bool commitNativeGrayArea(Display& display, const uint8_t* fb, uint16_t x, uint16_t y, uint16_t w, uint16_t h,
+                          bool clean) {
+  if constexpr (requires { display.commitGrayscale16Area(fb, x, y, w, h, clean); })
+    return display.commitGrayscale16Area(fb, x, y, w, h, clean);
+  return false;
+}
+template <typename Display>
+bool commitNativeGrayAreas(Display& display, const freeink::GrayArea* areas, int count, bool clean) {
+  if constexpr (requires { display.commitGrayscale16Areas(areas, count, clean); })
+    return display.commitGrayscale16Areas(areas, count, clean);
+  return false;
+}
+template <typename Display>
 bool commitNativeGray(Display& display, bool clean) {
   if constexpr (requires { display.commitGrayscale16(clean); }) return display.commitGrayscale16(clean);
   if constexpr (requires { display.commitGrayscale16(); }) return display.commitGrayscale16();
@@ -1372,9 +1390,77 @@ void GfxRenderer::fillRectImpl(const int x, const int y, const int width, const 
     } else {
       return;
     }
-    for (int py = ly0; py < ly1; ++py) {
-      for (int px = lx0; px < lx1; ++px) {
-        drawGrayscale16Pixel(px, py, static_cast<uint8_t>(gray));
+
+    // Large fills (the dashboard cards, chart and tiles are most of the home
+    // page) must not call drawGrayscale16Pixel() once per pixel: that repeats
+    // the rotation, the clip and the B/W-proxy write for every pixel. Rotate the
+    // rect once, then write 4bpp nibbles and the 1-bit proxy row-wise. Rotation
+    // is rigid, so the physical bbox of the two corners is exactly the filled
+    // rect. The resulting image is identical to the per-pixel path.
+    int paX, paY, pbX, pbY;
+    rotateCoordinates(orientation, lx0, ly0, &paX, &paY, panelWidth, panelHeight);
+    rotateCoordinates(orientation, lx1 - 1, ly1 - 1, &pbX, &pbY, panelWidth, panelHeight);
+    int phyX0 = std::max(0, std::min(paX, pbX));
+    int phyX1 = std::min(panelWidth - 1, std::max(paX, pbX));
+    int phyY0 = std::max(0, std::min(paY, pbY));
+    int phyY1 = std::min(panelHeight - 1, std::max(paY, pbY));
+    if (phyX0 > phyX1 || phyY0 > phyY1) return;
+
+    const uint8_t level = static_cast<uint8_t>((static_cast<unsigned>(gray) + 8) / 17);
+    const uint8_t pair = static_cast<uint8_t>((level << 4) | level);
+    const int grayStride = panelWidth / 2;
+    const int fbStartByte = phyX0 >> 3;
+    const int fbEndByte = phyX1 >> 3;
+    const uint8_t fbHeadMask = static_cast<uint8_t>(0xFFu >> (phyX0 & 7));
+    const uint8_t fbTailMask = static_cast<uint8_t>(0xFFu << (7 - (phyX1 & 7)));
+    const bool proxyBlack = level < 8;
+
+    for (int py = phyY0; py <= phyY1; ++py) {
+      uint8_t* grow = grayscale16Buffer + static_cast<size_t>(py) * grayStride;
+      const int firstByte = phyX0 >> 1;
+      const int lastByte = phyX1 >> 1;
+      // 4bpp layout matches drawGrayscale16Pixel(): even x is the low nibble,
+      // odd x the high nibble.
+      if (firstByte == lastByte) {
+        const uint8_t mask =
+            (phyX0 != phyX1) ? 0xFF : ((phyX0 & 1) != 0 ? 0xF0 : 0x0F);
+        grow[firstByte] = static_cast<uint8_t>((grow[firstByte] & ~mask) | (pair & mask));
+      } else {
+        if ((phyX0 & 1) != 0) {
+          grow[firstByte] = static_cast<uint8_t>((grow[firstByte] & 0x0F) | (level << 4));
+        } else {
+          grow[firstByte] = pair;
+        }
+        if (lastByte > firstByte + 1) {
+          memset(grow + firstByte + 1, pair, static_cast<size_t>(lastByte - firstByte - 1));
+        }
+        if ((phyX1 & 1) != 0) {
+          grow[lastByte] = pair;
+        } else {
+          grow[lastByte] = static_cast<uint8_t>((grow[lastByte] & 0xF0) | level);
+        }
+      }
+
+      uint8_t* brow = frameBuffer + static_cast<size_t>(py) * panelWidthBytes;
+      if (fbStartByte == fbEndByte) {
+        const uint8_t mask = static_cast<uint8_t>(fbHeadMask & fbTailMask);
+        if (proxyBlack) {
+          brow[fbStartByte] &= static_cast<uint8_t>(~mask);
+        } else {
+          brow[fbStartByte] |= mask;
+        }
+      } else if (proxyBlack) {
+        brow[fbStartByte] &= static_cast<uint8_t>(~fbHeadMask);
+        if (fbEndByte > fbStartByte + 1) {
+          memset(brow + fbStartByte + 1, 0x00, static_cast<size_t>(fbEndByte - fbStartByte - 1));
+        }
+        brow[fbEndByte] &= static_cast<uint8_t>(~fbTailMask);
+      } else {
+        brow[fbStartByte] |= fbHeadMask;
+        if (fbEndByte > fbStartByte + 1) {
+          memset(brow + fbStartByte + 1, 0xFF, static_cast<size_t>(fbEndByte - fbStartByte - 1));
+        }
+        brow[fbEndByte] |= fbTailMask;
       }
     }
     return;
@@ -1826,11 +1912,99 @@ bool GfxRenderer::beginGrayscale16() {
   return true;
 }
 
+bool GfxRenderer::beginGrayscale16FromFrameBuffer() {
+  if (grayscale16Buffer || _stripActive || !frameBuffer || getGrayscaleLevels() != 16) return false;
+  grayscale16Buffer = beginNativeGrayFrom1bpp(display, frameBuffer);
+  if (!grayscale16Buffer) return false;
+  setRenderMode(BW);
+  return true;
+}
+
+bool GfxRenderer::commitGrayscale16Area(int x, int y, int width, int height, const bool clean) const {
+  if (!grayscale16Buffer || width <= 0 || height <= 0) return false;
+
+  const int lx0 = std::max(0, x);
+  const int ly0 = std::max(0, y);
+  const int lx1 = std::min(getScreenWidth(), x + width);
+  const int ly1 = std::min(getScreenHeight(), y + height);
+  if (lx0 >= lx1 || ly0 >= ly1) return false;
+
+  int paX, paY, pbX, pbY;
+  rotateCoordinates(orientation, lx0, ly0, &paX, &paY, panelWidth, panelHeight);
+  rotateCoordinates(orientation, lx1 - 1, ly1 - 1, &pbX, &pbY, panelWidth, panelHeight);
+  const int phyX0 = std::max(0, std::min(paX, pbX));
+  const int phyY0 = std::max(0, std::min(paY, pbY));
+  const int phyX1 = std::min(panelWidth - 1, std::max(paX, pbX));
+  const int phyY1 = std::min(panelHeight - 1, std::max(paY, pbY));
+  if (phyX0 > phyX1 || phyY0 > phyY1) return false;
+
+  const bool committed =
+      commitNativeGrayArea(display, frameBuffer, static_cast<uint16_t>(phyX0), static_cast<uint16_t>(phyY0),
+                           static_cast<uint16_t>(phyX1 - phyX0 + 1), static_cast<uint16_t>(phyY1 - phyY0 + 1),
+                           clean);
+  if (!committed) cancelNativeGray(display);
+  grayscale16Buffer = nullptr;
+  if (committed) uiFastRefreshCount = 0;
+  return committed;
+}
+
+bool GfxRenderer::commitGrayscale16Areas(const GrayAreaRect* areas, const int count, const bool clean) const {
+  if (!grayscale16Buffer || areas == nullptr || count <= 0) return false;
+  constexpr int kMaxAreas = 12;
+  if (count > kMaxAreas) return false;
+
+  freeink::GrayArea physical[kMaxAreas];
+  int physicalCount = 0;
+  for (int i = 0; i < count; ++i) {
+    const GrayAreaRect& area = areas[i];
+    if (area.width <= 0 || area.height <= 0) continue;
+    const int lx0 = std::max(0, area.x);
+    const int ly0 = std::max(0, area.y);
+    const int lx1 = std::min(getScreenWidth(), area.x + area.width);
+    const int ly1 = std::min(getScreenHeight(), area.y + area.height);
+    if (lx0 >= lx1 || ly0 >= ly1) continue;
+
+    int paX, paY, pbX, pbY;
+    rotateCoordinates(orientation, lx0, ly0, &paX, &paY, panelWidth, panelHeight);
+    rotateCoordinates(orientation, lx1 - 1, ly1 - 1, &pbX, &pbY, panelWidth, panelHeight);
+    const int phyX0 = std::max(0, std::min(paX, pbX));
+    const int phyY0 = std::max(0, std::min(paY, pbY));
+    const int phyX1 = std::min(panelWidth - 1, std::max(paX, pbX));
+    const int phyY1 = std::min(panelHeight - 1, std::max(paY, pbY));
+    if (phyX0 > phyX1 || phyY0 > phyY1) continue;
+    physical[physicalCount++] = {static_cast<uint16_t>(phyX0), static_cast<uint16_t>(phyY0),
+                                 static_cast<uint16_t>(phyX1 - phyX0 + 1),
+                                 static_cast<uint16_t>(phyY1 - phyY0 + 1)};
+  }
+  if (physicalCount == 0) return false;
+
+  const bool committed = commitNativeGrayAreas(display, physical, physicalCount, clean);
+  if (!committed) cancelNativeGray(display);
+  grayscale16Buffer = nullptr;
+  if (committed) uiFastRefreshCount = 0;
+  return committed;
+}
+
+void GfxRenderer::requestFullRefreshNext() const {
+  nextRefreshOverridePending = true;
+  nextRefreshOverride = HalDisplay::FULL_REFRESH;
+  uiFastRefreshCount = 0;
+}
+
 bool GfxRenderer::commitGrayscale16(bool clean) const {
   if (!grayscale16Buffer) return false;
   const bool committed = commitNativeGray(display, clean);
   if (!committed) cancelNativeGray(display);
   grayscale16Buffer = nullptr;
+  if (committed) {
+    // A 16-level frame leaves midtones on the glass. The next 1-bit page's
+    // FAST/DU waveform cannot erase them, so a card, cover or anti-aliased
+    // glyph turns into a ghost as soon as the user leaves the page. Promote the
+    // next B/W presentation to a FULL GC16 sweep; the one-shot override is
+    // consumed by displayBuffer()/displayBufferAsync().
+    nextRefreshOverridePending = true;
+    nextRefreshOverride = HalDisplay::FULL_REFRESH;
+  }
   return committed;
 }
 
@@ -2226,6 +2400,34 @@ void GfxRenderer::displayBuffer(HalDisplay::RefreshMode refreshMode, DisplayRefr
     effectiveRefreshMode = nextRefreshOverride;
     nextRefreshOverridePending = false;
   }
+#if FREEINK_DEVICE_READPICO
+  // This panel latches its source/gate driver state on the DU profile. FAST is
+  // therefore never a safe presentation mode here, for UI or reader pages.
+  if (effectiveRefreshMode == HalDisplay::FAST_REFRESH) {
+    effectiveRefreshMode = HalDisplay::HALF_REFRESH;
+  }
+#endif
+  if (context == DisplayRefreshContext::Normal) {
+    // System UI pages must not use DU. The fast profile leaves a low-contrast
+    // horizontal smear that no later GC16 reliably removes, which is exactly
+    // the failure the reference reader documents for its 8-phase system-page
+    // DU experiment. Promote every UI FAST push to GL16 (the driver maps Half
+    // to the text-turn table) and run a true GC16 sweep periodically.
+    if (effectiveRefreshMode == HalDisplay::FAST_REFRESH) {
+      effectiveRefreshMode = HalDisplay::HALF_REFRESH;
+    }
+    if (effectiveRefreshMode == HalDisplay::HALF_REFRESH) {
+      if (uiFastRefreshCount < kUiFastRefreshInterval) ++uiFastRefreshCount;
+      if (uiFastRefreshCount >= kUiFastRefreshInterval) {
+        effectiveRefreshMode = HalDisplay::FULL_REFRESH;
+        uiFastRefreshCount = 0;
+      }
+    } else if (effectiveRefreshMode == HalDisplay::FULL_REFRESH) {
+      uiFastRefreshCount = 0;
+    }
+    LOG_DBG("GFX", "UI push mode=%u fastCount=%u", static_cast<unsigned>(effectiveRefreshMode),
+            static_cast<unsigned>(uiFastRefreshCount));
+  }
 #ifdef SIMULATOR
   (void)context;
   display.displayBuffer(effectiveRefreshMode, fadingFix);
@@ -2239,6 +2441,27 @@ void GfxRenderer::displayBufferAsync(const HalDisplay::RefreshMode refreshMode, 
   if (nextRefreshOverridePending) {
     effectiveRefreshMode = nextRefreshOverride;
     nextRefreshOverridePending = false;
+  }
+#if FREEINK_DEVICE_READPICO
+  // This panel latches its source/gate driver state on the DU profile. FAST is
+  // therefore never a safe presentation mode here, for UI or reader pages.
+  if (effectiveRefreshMode == HalDisplay::FAST_REFRESH) {
+    effectiveRefreshMode = HalDisplay::HALF_REFRESH;
+  }
+#endif
+  if (context == DisplayRefreshContext::Normal) {
+    if (effectiveRefreshMode == HalDisplay::FAST_REFRESH) {
+      effectiveRefreshMode = HalDisplay::HALF_REFRESH;
+    }
+    if (effectiveRefreshMode == HalDisplay::HALF_REFRESH) {
+      if (uiFastRefreshCount < kUiFastRefreshInterval) ++uiFastRefreshCount;
+      if (uiFastRefreshCount >= kUiFastRefreshInterval) {
+        effectiveRefreshMode = HalDisplay::FULL_REFRESH;
+        uiFastRefreshCount = 0;
+      }
+    } else if (effectiveRefreshMode == HalDisplay::FULL_REFRESH) {
+      uiFastRefreshCount = 0;
+    }
   }
   // The async path has no turn-off-screen hook, which the sunlight fading fix
   // relies on; keep those users on the blocking path.
@@ -2874,6 +3097,17 @@ void GfxRenderer::preconditionGrayscale() const { display.preconditionGrayscale(
 
 void GfxRenderer::displayWindow(int x, int y, int w, int h) const {
   if (w <= 0 || h <= 0) return;
+#if FREEINK_DEVICE_READPICO
+  // Partial-area scans latch this panel's source/gate driver state. Push the
+  // whole page through the normal differential GL16 path instead; the clock
+  // tick and popups still update, but no windowed scan ever reaches the glass.
+  (void)x;
+  (void)y;
+  (void)w;
+  (void)h;
+  displayBuffer(HalDisplay::HALF_REFRESH);
+  return;
+#endif
   // x/y/w/h are PHYSICAL panel-memory coordinates (framebuffer row bytes), not
   // logical screen coordinates: callers that scan the raw framebuffer (the
   // reader's clock bbox) already hold physical coords, and the display layer

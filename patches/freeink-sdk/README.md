@@ -152,10 +152,32 @@ gray, so each needs on-panel comparison, not just a host test.
      returning `false` from `EpdiyLcdDriver::supportsAsyncDisplay()` (or dropping the
      Read Pico `overlapRefresh` branch) — both fall back to the previous blocking path.
 
+7. **Refresh-path stabilization after the panel-latch regression (2026-10-19).**
+   Long DU/partial-refresh chains could latch this raw panel's source/gate driver state:
+   the framebuffer stayed crisp, but the glass showed a horizontal smear that no later
+   refresh could clear (only a reboot). Three display-side changes remove the paths that
+   caused it:
+   - **FULL is a real full.** `waveformFor(Full)` now selects `E0470_FULL_WAVEFORM`, the
+     untrimmed 48-phase GC16 (the default table is trimmed to 36), and the frame goes
+     through the standard `epd_hl_update_screen_full`. Never fabricate `back_fb`: the
+     waveform is a transition table indexed by `(from,to)`, so a made-up previous state
+     injects the wrong drive sequence into every pixel.
+   - **16-level pages use full-page GL16, not TextTurn.** `epdiyLcdCommitGrayscale16`
+     pushes `EpdiyLcdRefresh::Half` with a new `forceAllLines` flag, which calls
+     `epd_hl_update_screen_full` with the GL16 table. Every line is processed, so the real
+     optical state and `back_fb` stay aligned; TextTurn's held diagonal let them drift.
+   - **No DU and no partial-area scans on Read Pico.** The firmware promotes every
+     `FAST_REFRESH` to HALF and routes `displayWindow` through a full-page differential
+     push. The multi-area API (`epdiyLcdCommitGrayscale16Areas` etc.) is present but
+     currently unused; `epdiyLcdUpdateArea` remains available for hosts that can use it,
+     but must not be used on this panel.
+   Verification: `test/host/transactions.cpp` gained the `E0470_FULL_WAVEFORM` stub and
+   the async-prefill expectation now matches the shipped 96-line cushion.
+
 ## Upgrading an older tree
 
-This patch grew from 20 to 25 files when item 6 landed, and its idempotence marker moved
-from `e0470_textturn_soft_settle` to `epd_draw_base_start`. A working tree that still
+This patch grew from 20 to 26 files when items 6 and 7 landed; the idempotence marker
+moved from `e0470_textturn_soft_settle` to `epd_draw_base_start` when item 6 landed. A working tree that still
 carries the earlier version cannot be patched in place: `apply.sh` detects that state and
 refuses. Restore the tree to `96de1be` first (re-checkout in a scratch clone, then
 `rsync` the SDK content over `freeink-sdk/`, **never** `git submodule update --init` on a
