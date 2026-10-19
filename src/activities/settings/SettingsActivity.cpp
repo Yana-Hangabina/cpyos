@@ -1188,12 +1188,12 @@ void SettingsActivity::buildScreen(UiScreen& screen) {
   };
   const auto& metrics = UITheme::getInstance().getMetrics();
   const Rect content = pageContentRect();
-  // CPY settings nest the rows inside the group card ring (margin 32 + 2px):
-  // a 34px content margin keeps every row's own background inside it, so the
-  // ring's side lines survive (they were painted over, sim 2026-10-17).
-  const int16_t sideMargin = UITheme::getInstance().usesCpyLayout() ? 34 : content.x;
+  // The list band spans the screen; the ROWS are inset 34 by rowInset so the
+  // scroll track can live in the 32px card margin instead of on the card's
+  // right border (device feedback, 2026-10-20).
+  const int16_t sideMargin = UITheme::getInstance().usesCpyLayout() ? 0 : content.x;
   const int16_t rightMargin = UITheme::getInstance().usesCpyLayout()
-                                  ? 34
+                                  ? 0
                                   : static_cast<int16_t>(renderer.getScreenWidth() - content.x - content.width);
   screen.setContentMarginFromScreen(fui::Insets{
       static_cast<int16_t>(content.y), rightMargin,
@@ -1263,6 +1263,10 @@ void SettingsActivity::buildScreen(UiScreen& screen) {
     props.valueInset = 0;
     props.iconSize = 40;
     props.textGap = 18;
+    // Rows sit inside the 32px card ring; the track is pushed into that outer
+    // margin so it never rides the card's right border.
+    props.rowInset = 34;
+    props.scrollIndicatorInset = 6;
     // Design frame 06: rows inside a group carry no dividers; the group card
     // ring is drawn under them by drawFooter.
     props.separator = fui::SeparatorStyle::None;
@@ -1315,14 +1319,24 @@ void SettingsActivity::drawFooter() {
     const int clipTop = listTop_;
     const int clipBottom = listBottom_;
     const GfxRenderer::ClipScope clip(renderer, content.x, clipTop, content.width, clipBottom - clipTop);
-    const auto drawCard = [&](const int top, const int bottom) {
+    // Open ends: when a group continues past the viewport, its rounded end is
+    // pushed outside the clip so only the straight sides reach the edge. A
+    // closed bottom on every page made a long group look like a series of
+    // separate cards (device feedback, 2026-10-20).
+    const auto drawCard = [&](const int top, const int bottom, const bool roundTop, const bool roundBottom) {
       const int y0 = std::max(top, clipTop);
       const int y1 = std::min(bottom, clipBottom);
-      const int h = y1 - y0;
-      if (h < 8) return;
-      renderer.drawRoundedRect(rx, y0, rw, h, 2, 20, true);
-      renderer.fillRect(rx, y0 + 18, 2, h - 36, true);
-      renderer.fillRect(rx + rw - 2, y0 + 18, 2, h - 36, true);
+      if (y1 - y0 < 4) return;
+      constexpr int kEndExtend = 24;  // > card radius; the arc lands outside the clip
+      const int drawTop = roundTop ? y0 : y0 - kEndExtend;
+      const int drawBottom = roundBottom ? y1 : y1 + kEndExtend;
+      renderer.drawRoundedRect(rx, drawTop, rw, drawBottom - drawTop, 2, 20, true);
+      const int sideTop = y0 + (roundTop ? 18 : 0);
+      const int sideBottom = y1 - (roundBottom ? 18 : 0);
+      if (sideBottom > sideTop) {
+        renderer.fillRect(rx, sideTop, 2, sideBottom - sideTop, true);
+        renderer.fillRect(rx + rw - 2, sideTop, 2, sideBottom - sideTop, true);
+      }
     };
     // Design frame 06: each group is its own rounded card. The list layout is
     // deterministic here (fixed row height, no row gap), so replay its cursor
@@ -1330,26 +1344,30 @@ void SettingsActivity::drawFooter() {
     int cursor = clipTop;
     int groupStart = clipTop;
     bool groupHasRow = false;
+    bool groupRoundTop = false;  // no visible header => the group began above
     const int topIndex = activeNav().top;
     const int count = static_cast<int>(rowItems_.size());
     for (int i = topIndex; i < count; ++i) {
       if (rowItems_[i].isHeader) {
-        if (groupHasRow) drawCard(groupStart, cursor);
+        if (groupHasRow) drawCard(groupStart, cursor, groupRoundTop, true);
         groupHasRow = false;
         if (i != topIndex) cursor += kCpyGroupSectionGap;
         if (cursor + kCpyGroupHeaderH > clipBottom) break;
         cursor += kCpyGroupHeaderH;
         groupStart = cursor;
+        groupRoundTop = true;
         continue;
       }
-      if (cursor + listRowH_ > clipBottom) break;
-      if (!groupHasRow) {
-        groupHasRow = true;
-        if (groupStart < clipTop) groupStart = clipTop;
+      if (cursor + listRowH_ > clipBottom) {
+        // More rows of this group follow below the viewport: leave the card
+        // open at the bottom so paging reads as one continuous surface.
+        if (groupHasRow) drawCard(groupStart, clipBottom, groupRoundTop, false);
+        return;
       }
+      if (!groupHasRow) groupHasRow = true;
       cursor += listRowH_;
     }
-    if (groupHasRow) drawCard(groupStart, cursor);
+    if (groupHasRow) drawCard(groupStart, cursor, groupRoundTop, true);
   }
 
   const int ring = ringPos();
