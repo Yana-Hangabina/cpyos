@@ -84,7 +84,10 @@ class ReaderToolbarUi : public UiAppHost {
   static void onAction(const freeink::ui::ActionEvent& event, void* user);
   void buildToolbar(UiScreen& screen);
   void buildPanel(UiScreen& screen);
-  void buildToolRow(UiScreen& screen, freeink::ui::LayoutAnchor anchor, int16_t sideInset);
+  // One tab strip for both states: the toolbar shows it idle above the scrub
+  // row, a panel shows the active tab filled. Same geometry, same labels, so
+  // opening a panel reads as the sheet (and its header) growing upward.
+  void buildToolTabs(UiScreen& screen, freeink::ui::Rect row, int activeTool);
 
   Model model_;
   Routed pending_;

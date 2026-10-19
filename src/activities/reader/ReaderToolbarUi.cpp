@@ -81,11 +81,6 @@ constexpr int16_t kScrubButton =
     UiHighDpiProfile::enabled ? UiHighDpiProfile::buttonHeight : 36;  // chapter step buttons (square)
 constexpr int16_t kScrubKnob = UiHighDpiProfile::enabled ? 28 : 16;   // round knob on the 2px progress track
 constexpr int16_t kScrubGap = 12;                                     // air between the buttons and the track
-// Tool row: a 24px glyph centred in each slot, the active slot in an outline
-// pill. The whole slot is the tap target; the row height sets its size.
-constexpr int16_t kToolRowH = UiHighDpiProfile::enabled ? 112 : 80;
-constexpr int16_t kToolPillInset = 10;
-constexpr int kToolCount = 4;
 // Bottom sheet height for the panels. ListNav fits whole rows in the remaining
 // list area; any spare pixels stay between the list and the switcher.
 constexpr int kPanelHeightPercent = 62;
@@ -166,56 +161,43 @@ void ReaderToolbarUi::screenFn(UiScreen& screen, void* user) {
   }
 }
 
-// The Contents / Text / More row: three equal slots, an icon centred in each,
-// the active one inside an outline pill (the theme's control radius). Each
-// slot is registered as one tap target, so the row stays light (no filled
-// tiles, no labels -- the glyphs carry the meaning).
-void ReaderToolbarUi::buildToolRow(UiScreen& screen, const fui::LayoutAnchor anchor, const int16_t sideInset) {
+// The Contents / Text / Bookmarks / More strip. The toolbar draws it idle
+// above the scrub row; a panel draws the same strip at its top edge with the
+// open tool filled. Keeping one builder (and one geometry) is what makes the
+// sheet read as one surface growing upward rather than an icon page swapping
+// to an unrelated text page.
+void ReaderToolbarUi::buildToolTabs(UiScreen& screen, const fui::Rect row, const int activeTool) {
   const auto& tokens = screen.theme();
-  constexpr int iconSize = UiHighDpiProfile::enabled ? UiHighDpiProfile::controlIconSize : 24;
-#ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
-  const fui::BitmapRef icons[kToolCount] = {fui::bitmapFromIcon(icon_reader_contents_48),
-                                            fui::bitmapFromIcon(icon_reader_text_48),
-                                            fui::bitmapFromIcon(icon_reader_bookmark_48),
-                                            fui::bitmapFromIcon(icon_reader_more_48)};
-#else
-  const fui::BitmapRef icons[kToolCount] = {fui::bitmapFromIcon(icon_reader_contents_24),
-                                            fui::bitmapFromIcon(icon_reader_text_24),
-                                            fui::bitmapFromIcon(icon_reader_bookmark_24),
-                                            fui::bitmapFromIcon(icon_reader_more_24)};
-#endif
-  // sideInset absorbs the difference between the two hosts' content bands
-  // (the toolbar's is spaceLg-inset, the panel's is full width): the slots
-  // must land on the same x either way, or the icons jump when a tap swaps
-  // the toolbar for a panel.
-  const fui::Rect row = screen.take(anchor, kToolRowH).inset(fui::Insets{0, sideInset, 0, sideInset});
-  const int16_t slotW = static_cast<int16_t>(row.width / kToolCount);
-  // Theme radius as-is (the frontlight panel pattern); the fill clamps to
-  // the shape's own height so round themes cannot overshoot.
-  const uint8_t pillRadius = tokens.controlRadius;
-  for (int i = 0; i < kToolCount; ++i) {
-    const fui::Rect slot{static_cast<int16_t>(row.x + slotW * i), row.y, slotW, row.height};
-    if (i == model_.activeTool) {
-      screen.target().stroke(slot.inset(fui::Insets{4, kToolPillInset, 4, kToolPillInset}),
-                             fui::Paint::solid(fui::Color::Black), 2, pillRadius);
+  static constexpr StrId kTabLabels[kToolTabs] = {StrId::STR_TOOL_CONTENTS, StrId::STR_TOOL_TYPESETTING,
+                                                  StrId::STR_BOOKMARKS, StrId::STR_TOOL_MORE};
+  const int16_t tabW = static_cast<int16_t>((row.width - kPanelTabGap * (kToolTabs - 1)) / kToolTabs);
+  const uint8_t radius = static_cast<uint8_t>(std::max<int16_t>(8, tokens.controlRadius));
+  for (int i = 0; i < kToolTabs; ++i) {
+    const fui::Rect tab{static_cast<int16_t>(row.x + i * (tabW + kPanelTabGap)), row.y, tabW, row.height};
+    const bool active = i == activeTool;
+    fui::TextStyle style = tokens.bodyText;
+    style.align = fui::TextAlign::Center;
+    if (active) {
+      screen.target().fill(tab, fui::Paint::solid(fui::Color::Black), radius);
+      style.color = fui::Color::White;
+      style.bold = true;
+    } else {
+      screen.target().stroke(tab, fui::Paint::solid(fui::Color::Black), 2, radius);
     }
-    const fui::Rect iconRect{static_cast<int16_t>(slot.x + (slot.width - iconSize) / 2),
-                             static_cast<int16_t>(slot.y + (slot.height - iconSize) / 2),
-                             static_cast<int16_t>(iconSize), static_cast<int16_t>(iconSize)};
-    screen.target().bitmap(iconRect, icons[i], fui::BitmapMode::Center);
-    screen.frame().hit(slot, ACTION_TOOL, static_cast<int16_t>(i), fui::InputTouch);
+    screen.target().text(tab, I18N.get(kTabLabels[i]), style);
+    screen.frame().hit(tab, ACTION_TOOL, static_cast<int16_t>(i), fui::InputTouch);
   }
 }
 
 void ReaderToolbarUi::buildToolbar(UiScreen& screen) {
   const auto& tokens = screen.theme();
 
-  // Sheet height from its content: scrub row, meta line, tool row, and the
-  // air between them (a full spaceLg under the scrub row, so the progress
-  // track and its chapter buttons don't crowd the meta line).
+  // Sheet height from its content: tab strip, scrub row, meta line, and the
+  // air between them. The tab strip is the same one the expanded panels use,
+  // so the two states share their top edge element.
   const int16_t metaH = screen.target().lineHeight(tokens.smallText.font);
-  const int16_t contentH = static_cast<int16_t>(tokens.spaceMd + kScrubButton + tokens.spaceLg + metaH +
-                                                tokens.spaceSm + kToolRowH + tokens.spaceSm);
+  const int16_t contentH = static_cast<int16_t>(tokens.spaceSm + kPanelTabH + tokens.spaceMd + kScrubButton +
+                                                tokens.spaceLg + metaH + tokens.spaceSm);
   fui::SheetProps sheetProps;
   sheetProps.anchor = fui::SheetEdge::Bottom;
   sheetProps.dismissAction = ACTION_DISMISS;
@@ -228,7 +210,9 @@ void ReaderToolbarUi::buildToolbar(UiScreen& screen) {
       static_cast<int16_t>(sheetProps.grabberMargin + sheetProps.grabberHeight + sheetProps.grabberInset);
   screen.sheet(sheetProps, static_cast<int16_t>(contentH + grabberBand));
   screen.insetContent(fui::Insets{0, tokens.spaceLg, 0, tokens.spaceLg});
-  screen.spacer(tokens.spaceMd);
+  screen.spacer(tokens.spaceSm);
+
+  buildToolTabs(screen, screen.takeTop(kPanelTabH, tokens.spaceMd), model_.activeTool);
 
   // Scrub row: < [progress track + knob: tap/drag to jump] >
   {
@@ -294,8 +278,6 @@ void ReaderToolbarUi::buildToolbar(UiScreen& screen) {
     if (model_.chapterTitle) screen.target().text(titleRect, model_.chapterTitle, titleStyle);
     if (model_.pageInfo) screen.target().text(line, model_.pageInfo, infoStyle);
   }
-
-  buildToolRow(screen, fui::LayoutAnchor::Top, 0);  // content band already spaceLg-inset
 }
 
 void ReaderToolbarUi::buildPanel(UiScreen& screen) {
@@ -341,28 +323,8 @@ void ReaderToolbarUi::buildPanel(UiScreen& screen) {
   // Design frames 09/10: the sheet carries its own tab strip. It replaces both
   // the old panel title and the bottom icon switcher, so every tab is visible
   // whichever panel is open.
-  {
-    const fui::Rect row = screen.takeTop(kPanelTabH, tokens.spaceMd).inset(fui::Insets{0, side, 0, side});
-    static constexpr StrId kTabLabels[kToolTabs] = {StrId::STR_TOOL_CONTENTS, StrId::STR_TOOL_TYPESETTING,
-                                                    StrId::STR_BOOKMARKS, StrId::STR_TOOL_MORE};
-    const int16_t tabW = static_cast<int16_t>((row.width - kPanelTabGap * (kToolTabs - 1)) / kToolTabs);
-    const uint8_t radius = static_cast<uint8_t>(std::max<int16_t>(8, tokens.controlRadius));
-    for (int i = 0; i < kToolTabs; ++i) {
-      const fui::Rect tab{static_cast<int16_t>(row.x + i * (tabW + kPanelTabGap)), row.y, tabW, row.height};
-      const bool active = model_.activeTool == i;
-      fui::TextStyle style = tokens.bodyText;
-      style.align = fui::TextAlign::Center;
-      if (active) {
-        screen.target().fill(tab, fui::Paint::solid(fui::Color::Black), radius);
-        style.color = fui::Color::White;
-        style.bold = true;
-      } else {
-        screen.target().stroke(tab, fui::Paint::solid(fui::Color::Black), 2, radius);
-      }
-      screen.target().text(tab, I18N.get(kTabLabels[i]), style);
-      screen.frame().hit(tab, ACTION_TOOL, static_cast<int16_t>(i), fui::InputTouch);
-    }
-  }
+  buildToolTabs(screen, screen.takeTop(kPanelTabH, tokens.spaceMd).inset(fui::Insets{0, side, 0, side}),
+                model_.activeTool);
 
   if (textPanel) {
     // Font row (design .srow): label left, current face + picker mark right.
