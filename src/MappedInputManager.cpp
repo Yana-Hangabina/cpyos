@@ -425,6 +425,10 @@ MappedInputManager::SwipeDir MappedInputManager::wasSwipe() const {
   return SwipeDir::None;
 }
 
+bool MappedInputManager::wasSwipeGeometry(int& sx, int& sy, int& ex, int& ey) const {
+  return decodeSwipe(sx, sy, ex, ey);
+}
+
 // Edge classification (which swipe counts as an edge gesture) lives in the
 // SDK; only the MEANING of each edge — back, menu, home, light panel, and the
 // home-key remap — is decided here.
@@ -487,7 +491,18 @@ bool MappedInputManager::wasMenuGesture() const { return wasTopEdgeDownSwipe(); 
 bool MappedInputManager::wasReaderMenuSwipeUp() const { return gpio.hasHomeKey() && wasBottomEdgeUpSwipe(); }
 
 bool MappedInputManager::wasHomeGesture() const {
-  return gpio.hasHomeKey() ? homeAction == HomeButtonAction::Home : wasBottomEdgeUpSwipe();
+  if (gpio.hasHomeKey()) return homeAction == HomeButtonAction::Home;
+  // The bottom-edge up-swipe doubles as a page-down scroll on long lists. The
+  // SDK's edge band is 14% of the screen (~170px here), which overlaps the
+  // natural start of a scroll and made comment/chapter lists exit Home
+  // mid-gesture. Keep the shortcut, but only from the last 48px so it has to
+  // be deliberate.
+  int sx = 0;
+  int sy = 0;
+  int ex = 0;
+  int ey = 0;
+  if (!decodeSwipe(sx, sy, ex, ey)) return false;
+  return sy >= renderer.getScreenHeight() - 48 && sy > ey;
 }
 
 bool MappedInputManager::wasLightPanelGesture() const {
