@@ -431,9 +431,13 @@ void ReaderToolbarUi::buildPanel(UiScreen& screen) {
   listProps_.inputMask = fui::InputTouch;  // physical buttons stay with the reader
   listProps_.rowHeight = listRowH;
   listProps_.rowGap = listRowGap;
-  listProps_.toggleCheckbox = true;
+  listProps_.toggleCheckbox = false;
   listProps_.toggleWidth = UiHighDpiProfile::enabled ? 48 : 28;
-  listProps_.toggleHeight = UiHighDpiProfile::enabled ? 48 : 28;
+  listProps_.toggleHeight = UiHighDpiProfile::enabled ? 28 : 18;
+  listProps_.toggleRadius = UiHighDpiProfile::enabled ? 14 : 9;
+  listProps_.toggleKnobRadius = UiHighDpiProfile::enabled ? 10 : 6;
+  listProps_.toggleKnobInset = 3;
+  listProps_.toggleBorderWidth = 2;
   listProps_.labelText = tokens.bodyText;
   listProps_.sidePadding = 0;
   listProps_.rowInset = tokens.spaceLg;
