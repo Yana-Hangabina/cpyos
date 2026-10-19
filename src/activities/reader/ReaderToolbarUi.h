@@ -78,6 +78,11 @@ class ReaderToolbarUi : public UiAppHost {
   freeink::ui::ListNav& nav() { return nav_; }
   // Rows one page holds, measured after the first render.
   int visibleRows() const { return nav_.pageRows(); }
+  // Current sheet's top edge in logical screen pixels, and the bottom of the
+  // grabber band. The reader uses these to tell a grabber swipe (collapse /
+  // expand) from an ordinary list scroll.
+  int sheetTop() const { return sheetTop_; }
+  int grabberZoneBottom() const { return sheetTop_ + 64; }
 
  private:
   static void screenFn(UiScreen& screen, void* user);
@@ -106,4 +111,5 @@ class ReaderToolbarUi : public UiAppHost {
   // Captured in screenFn: the synthetic step taps replay an x inside the
   // left/right third, avoiding the reader's right-edge page strip.
   int16_t screenWidth_ = 0;
+  int16_t sheetTop_ = 0;
 };

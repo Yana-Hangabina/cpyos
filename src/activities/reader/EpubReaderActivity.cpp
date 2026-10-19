@@ -3655,8 +3655,25 @@ void EpubReaderActivity::handleOverlayInput() {
   // render registered and hands back the action it mapped to.
   const auto routed = toolbarUi->route(mappedInput);
 
+  // Grabber gestures: up on the toolbar's grabber opens the chapter list, down
+  // on a panel's grabber collapses to the toolbar. Other swipes remain list
+  // scrolling. (Device feedback: Back now leaves the reading surface entirely.)
+  int swipeSx = 0;
+  int swipeSy = 0;
+  int swipeEx = 0;
+  int swipeEy = 0;
+  const bool hasSwipeGeometry = mappedInput.wasSwipeGeometry(swipeSx, swipeSy, swipeEx, swipeEy);
+  const auto swipeDir = mappedInput.wasSwipe();
+  const bool grabberSwipe =
+      hasSwipeGeometry && swipeSy >= toolbarUi->sheetTop() && swipeSy < toolbarUi->grabberZoneBottom();
+
   // --- Toolbar ---
   if (overlay == Overlay::Toolbar) {
+    if (grabberSwipe && swipeDir == MappedInputManager::SwipeDir::Up) {
+      focusedTool = 0;
+      openOverlay(Overlay::Contents);
+      return;
+    }
     switch (routed.event) {
       case ReaderToolbarUi::Event::Dismiss:
         closeOverlayToPage();
@@ -3864,10 +3881,15 @@ void EpubReaderActivity::handleOverlayInput() {
     default:
       break;
   }
-  // Swipe up/down pages the list. Checked before the routed-frame return:
-  // FUI routes every touch frame over the sheet, so a swipe's frames count as
-  // routed (without dispatching -- too much travel for a tap) and the gesture
-  // would otherwise never be seen.
+  // Swipe up/down pages the list, unless the gesture started on the grabber:
+  // dragging that down collapses this panel back to the toolbar.
+  if (grabberSwipe && swipeDir == MappedInputManager::SwipeDir::Down) {
+    dismissPanel();
+    return;
+  }
+  // Checked before the routed-frame return: FUI routes every touch frame over
+  // the sheet, so a swipe's frames count as routed (without dispatching -- too
+  // much travel for a tap) and the gesture would otherwise never be seen.
   const auto swipe = mappedInput.wasSwipe();
   if (swipe == MappedInputManager::SwipeDir::Up || swipe == MappedInputManager::SwipeDir::Down) {
     pageList(swipe == MappedInputManager::SwipeDir::Up ? 1 : -1);
@@ -3876,7 +3898,7 @@ void EpubReaderActivity::handleOverlayInput() {
   if (routed.routed) return;  // consumed by the chrome (title band, dead space)
 
   if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-    dismissPanel();
+    closeOverlayToPage();
     return;
   }
 

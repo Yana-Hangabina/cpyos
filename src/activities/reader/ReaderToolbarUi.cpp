@@ -191,6 +191,7 @@ void ReaderToolbarUi::buildToolTabs(UiScreen& screen, const fui::Rect row, const
 
 void ReaderToolbarUi::buildToolbar(UiScreen& screen) {
   const auto& tokens = screen.theme();
+  const fui::Rect safe = screen.frame().safeRect();
 
   // Sheet height from its content: tab strip, scrub row, meta line, and the
   // air between them. The tab strip is the same one the expanded panels use,
@@ -208,7 +209,9 @@ void ReaderToolbarUi::buildToolbar(UiScreen& screen) {
   sheetProps.grabberInset = static_cast<int16_t>(tokens.spaceLg + tokens.spaceMd);
   const int16_t grabberBand =
       static_cast<int16_t>(sheetProps.grabberMargin + sheetProps.grabberHeight + sheetProps.grabberInset);
-  screen.sheet(sheetProps, static_cast<int16_t>(contentH + grabberBand));
+  const int16_t sheetH = static_cast<int16_t>(contentH + grabberBand);
+  sheetTop_ = static_cast<int16_t>(safe.y + safe.height - sheetH);
+  screen.sheet(sheetProps, sheetH);
   screen.insetContent(fui::Insets{0, tokens.spaceLg, 0, tokens.spaceLg});
   screen.spacer(tokens.spaceSm);
 
@@ -318,6 +321,7 @@ void ReaderToolbarUi::buildPanel(UiScreen& screen) {
     if (sheetRows < 1) sheetRows = 1;
     sheetH = static_cast<int16_t>(chrome + sheetRows * listStride - listRowGap);
   }
+  sheetTop_ = static_cast<int16_t>(safe.y + safe.height - sheetH);
   screen.sheet(sheetProps, sheetH);
 
   // Design frames 09/10: the sheet carries its own tab strip. It replaces both
