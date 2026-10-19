@@ -155,13 +155,12 @@ gray, so each needs on-panel comparison, not just a host test.
 7. **Refresh-path stabilization after the panel-latch regression (2026-10-19).**
    Long DU/partial-refresh chains could latch this raw panel's source/gate driver state:
    the framebuffer stayed crisp, but the glass showed a horizontal smear that no later
-   refresh could clear (only a reboot). Three display-side changes remove the paths that
-   caused it:
-   - **FULL is a real full.** `waveformFor(Full)` now selects `E0470_FULL_WAVEFORM`, the
-     untrimmed 48-phase GC16 (the default table is trimmed to 36), and the frame goes
-     through the standard `epd_hl_update_screen_full`. Never fabricate `back_fb`: the
-     waveform is a transition table indexed by `(from,to)`, so a made-up previous state
-     injects the wrong drive sequence into every pixel.
+   refresh could clear (only a reboot). The final combination that stayed clean:
+   - **FULL stays on the calibrated 36-phase GC16.** `E0470_FULL_WAVEFORM` (the untrimmed
+     48-phase reference) is deliberately *not* used: this board's line timing is
+     calibrated against the default table, and every-FULL 48-phase over-drove the panel.
+     FULL also goes through the standard `epd_hl_update_screen_full`; never fabricate
+     `back_fb`, because the waveform is a `(from,to)` transition table.
    - **16-level pages use full-page GL16, not TextTurn.** `epdiyLcdCommitGrayscale16`
      pushes `EpdiyLcdRefresh::Half` with a new `forceAllLines` flag, which calls
      `epd_hl_update_screen_full` with the GL16 table. Every line is processed, so the real
@@ -171,8 +170,14 @@ gray, so each needs on-panel comparison, not just a host test.
      push. The multi-area API (`epdiyLcdCommitGrayscale16Areas` etc.) is present but
      currently unused; `epdiyLcdUpdateArea` remains available for hosts that can use it,
      but must not be used on this panel.
-   Verification: `test/host/transactions.cpp` gained the `E0470_FULL_WAVEFORM` stub and
-   the async-prefill expectation now matches the shipped 96-line cushion.
+   - **Blocking scans only.** `EpdiyLcdDriver::supportsAsyncDisplay()` and
+     `supportsAsyncGrayDisplay()` return false: the deferred/overlapped scan state was one
+     of the paths that could leave the panel latched.
+   - **Per-phase line-queue reset.** Before each scanned phase the two feeder queues are
+     checked; if `current != last` the log names the queue and both are reset. A single
+     disturbed frame can then no longer poison every later frame with out-of-order lines.
+   Verification: `test/host/transactions.cpp` carries the waveform stubs and the
+   async-prefill expectation now matches the shipped 96-line cushion.
 
 ## Upgrading an older tree
 

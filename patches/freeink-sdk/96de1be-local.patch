@@ -330,24 +330,21 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk
  }
  
  namespace {
-@@ -281,7 +437,15 @@
+@@ -281,7 +437,12 @@
  // and push it back to black, and that erase is the flash a turn shows. Every other
  // profile keeps the table epd_hl_init attached.
  const EpdWaveform* waveformFor(EpdiyLcdRefresh mode) {
 -  return mode == EpdiyLcdRefresh::TextTurn ? &E0470_TEXTTURN_WAVEFORM : &E0470_WAVEFORM;
 +  if (mode == EpdiyLcdRefresh::TextTurn) return &E0470_TEXTTURN_WAVEFORM;
-+  // FULL is the ghost-clearing pass. The default table is the trimmed 36-phase
-+  // GC16 (slack removed for speed); that leaves accumulated DU smear partly on
-+  // the glass even when every pixel is driven. Use the untrimmed 48-phase GC16
-+  // for FULL so the erase/saturation tail is intact.
-+  // / FULL exists to clear ghosts; the trimmed table cuts the slack that does
-+  // that, so use the complete 48-phase GC16 here.
-+  if (mode == EpdiyLcdRefresh::Full) return &E0470_FULL_WAVEFORM;
++  // The default table is the 36-phase GC16 the board timing was calibrated
++  // against. E0470_FULL_WAVEFORM (48 phases) is the untrimmed reference table;
++  // it is not part of that calibration and over-drove the panel when used for
++  // every FULL, latching the source/gate driver state.
 +  return &E0470_WAVEFORM;
  }
  
  // 1bpp 页 -> epdiy 4bpp。展开表把调用方的位约定翻成 epdiy 的灰度级；本玻璃实测
-@@ -313,7 +477,59 @@
+@@ -313,7 +474,59 @@
  }
  #endif
  
@@ -408,7 +405,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk
    epd_poweron();
    if (!g_powerReady) {
      g_baselineKnown = false;
-@@ -326,10 +542,105 @@
+@@ -326,10 +539,105 @@
      memset(g_hl.back_fb, 0xFF, static_cast<size_t>(epd_width()) / 2 * epd_height());
      mode = EpdiyLcdRefresh::Full;
    }
@@ -515,7 +512,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk
    const EpdWaveform* waveform = waveformFor(mode);
    const bool swapWaveform = waveform != g_hl.waveform;
    if (swapWaveform) epd_hl_waveform(&g_hl, waveform);
-@@ -338,8 +649,45 @@
+@@ -338,8 +646,45 @@
    // / Full takes the all-lines-and-columns-dirty path; every other profile is pushed
    // differentially, and it is only a differential push that lets the held diagonal
    // actually skip a pixel.
@@ -563,7 +560,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk
    if (swapWaveform) epd_hl_waveform(&g_hl, &E0470_WAVEFORM);
  #if FREEINK_READPICO_DIAGNOSTICS
    int diffMs, drawMs, copyMs;
-@@ -357,36 +705,204 @@
+@@ -357,36 +702,204 @@
  #endif
    g_baselineKnown = err == EPD_DRAW_SUCCESS;
    if (!g_baselineKnown) ESP_LOGE("EpdiyLcd", "Frame failed (%u); clean retry required", static_cast<unsigned>(err));
@@ -772,7 +769,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk
    if (!g_started || fb == nullptr || g_fb4 == nullptr || g_cfg == nullptr) return false;
  
  #if FREEINK_READPICO_DIAGNOSTICS
-@@ -402,10 +918,36 @@
+@@ -402,10 +915,36 @@
  #if FREEINK_READPICO_DIAGNOSTICS
    recordConversion(conversionStartedUs);
  #endif
@@ -810,7 +807,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk
    if (!g_started || fb == nullptr || g_base == nullptr || g_cfg == nullptr) return;
    // 只留底图：不展开、不推帧。灰阶提交会用它合成整页，所以整帧只被一种波形驱动一次。
    // / Stash only: no expansion, no frame push. The grey commit composes the whole page
-@@ -414,7 +956,60 @@
+@@ -414,7 +953,60 @@
    memcpy(g_base, fb, bytes);
  }
  
@@ -872,7 +869,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk
    if (!g_started || g_fb4 == nullptr || g_cfg == nullptr) return false;
    if (g_base == nullptr || lsb == nullptr || msb == nullptr) return false;
  
-@@ -459,15 +1054,34 @@
+@@ -459,15 +1051,34 @@
  #if FREEINK_READPICO_DIAGNOSTICS
    recordConversion(conversionStartedUs);
  #endif
@@ -1970,7 +1967,27 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/output
 diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/output_lcd/render_lcd.c sdk_work/libs/display/EpdiyLcd/src/epdiy/src/output_lcd/render_lcd.c
 --- sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/output_lcd/render_lcd.c
 +++ sdk_work/libs/display/EpdiyLcd/src/epdiy/src/output_lcd/render_lcd.c
-@@ -207,6 +207,16 @@
+@@ -77,6 +77,19 @@
+         epd_lcd_frame_done_cb((frame_done_func_t)handle_lcd_frame_done, ctx);
+         prepare_context_for_next_frame(ctx);
+ 
++        // Both feeders must be idle here (the previous frame joined above).
++        // A leftover ring index means a feeder missed a line; from then on the
++        // two queues can hand the ISR lines out of order, which shows as a
++        // horizontal smear that survives every later refresh. Reset per frame
++        // so a single disturbed frame cannot poison the rest of the session.
++        for (int i = 0; i < NUM_RENDER_THREADS; i++) {
++            if (ctx->line_queues[i].current != ctx->line_queues[i].last) {
++                ESP_LOGE("epd_lcd", "line queue %d not empty (%d/%d); resetting", i,
++                         (int)ctx->line_queues[i].current, (int)ctx->line_queues[i].last);
++            }
++            lq_reset(&ctx->line_queues[i]);
++        }
++
+         // start both feeder tasks
+         xTaskNotifyGive(ctx->feed_tasks[!xPortGetCoreID()]);
+         xTaskNotifyGive(ctx->feed_tasks[xPortGetCoreID()]);
+@@ -207,6 +220,16 @@
  
      // index of the line that triggers the frame output when processed
      int trigger_line = int_min(s_prefill_lines, max_y - min_y);
@@ -1987,7 +2004,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/output
  
      while (l = atomic_fetch_add(&ctx->lines_prepared, 1), l < ctx->lines_total) {
          ctx->line_threads[l] = thread_id;
-@@ -253,7 +263,29 @@
+@@ -253,7 +276,29 @@
              buf = lq_current(lq);
          }
  
@@ -2863,7 +2880,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/driver/Epd
    void cancelGrayscale16() override { epdiyLcdCancelGrayscale16(); }
    void begin(EpdBus& bus) override;
    void deepSleep(EpdBus& bus) override;
-@@ -97,6 +124,56 @@
+@@ -97,6 +124,60 @@
    // / Combined base: see above.
    void displayGrayscaleBaseWithContext(EpdBus& bus, const uint8_t* fb, RefreshMode fallback, bool turnOff,
                                         RefreshContext context) override;
@@ -2890,7 +2907,11 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/driver/Epd
 +  // already copied it into epdiy's 4 bpp framebuffer, and the scan reads the
 +  // difference image, not the caller's buffer. Full (clean) and turnOff frames
 +  // still complete synchronously and return false.
-+  bool supportsAsyncDisplay() const override { return _ready; }
++  // The deferred scan can leave the LCD_CAM/line-feeder state latched after
++  // long mixed sessions; a blocking scan per frame is the only state that has
++  // stayed clean on this panel. Keep the async implementation for other
++  // boards' drivers, but do not advertise it here.
++  bool supportsAsyncDisplay() const override { return false; }
 +  bool displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
 +  void displayFinish(EpdBus& bus, const uint8_t* fb) override;
 +
@@ -2898,7 +2919,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/driver/Epd
 +  // displayGrayFinish()（经 FreeInkDisplay::syncPendingAsync）收尾。
 +  // / The anti-aliased commit can be deferred too: after the start the host
 +  // moves on, and displayGrayFinish() (through syncPendingAsync) joins the scan.
-+  bool supportsAsyncGrayDisplay() const override { return _ready; }
++  bool supportsAsyncGrayDisplay() const override { return false; }
 +  bool displayGrayStart(EpdBus& bus, const uint8_t* fb, bool turnOff, const unsigned char* lut,
 +                        bool factoryMode) override;
 +  void displayGrayFinish(EpdBus& bus) override;
