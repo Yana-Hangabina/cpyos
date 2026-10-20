@@ -1267,6 +1267,11 @@ void SettingsActivity::buildScreen(UiScreen& screen) {
     // margin so it never rides the card's right border.
     props.rowInset = 34;
     props.scrollIndicatorInset = 6;
+    // Fill the last incomplete row slot with a clipped preview of the next
+    // setting instead of leaving an empty band above the tab bar. The preview
+    // is non-interactive; scrolling reveals the full row.
+    props.partialTrailingRow = true;
+    props.partialTrailingMinHeight = 24;
     // Design frame 06: rows inside a group carry no dividers; the group card
     // ring is drawn under them by drawFooter.
     props.separator = fui::SeparatorStyle::None;
@@ -1359,9 +1364,9 @@ void SettingsActivity::drawFooter() {
         continue;
       }
       if (cursor + listRowH_ > clipBottom) {
-        // More rows of this group follow below the viewport: leave the card
-        // open at the bottom so paging reads as one continuous surface.
-        if (groupHasRow) drawCard(groupStart, clipBottom, groupRoundTop, false);
+        // A partial next row is still painted (partialTrailingRow): keep the
+        // group card open through it, including the first row after a header.
+        if (groupHasRow || groupRoundTop) drawCard(groupStart, clipBottom, groupRoundTop, false);
         return;
       }
       if (!groupHasRow) groupHasRow = true;
