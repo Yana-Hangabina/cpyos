@@ -205,6 +205,7 @@ bool PdfReaderActivity::loadBook() {
     currentPage = std::min(debugInitialPage, pdf->pageCount() - 1);
   }
   loadBookmarks();
+  loadPageNotes();
   fullCacheComplete_ = fullCacheMarkerValid();
   const int total = pdf->pageCount();
   const uint8_t startPercent =
@@ -365,6 +366,79 @@ bool PdfReaderActivity::ensureFullCache(const int usableWidth, const int pageHei
   fullCacheComplete_ = true;
   LOG_ERR("PDF", "full cache complete pages=%d", total);
   return true;
+}
+
+void PdfReaderActivity::loadPageNotes() {
+  pageNotes_.clear();
+  if (cachePath_.empty()) return;
+  HalFile file;
+  if (!Storage.openFileForRead("PDF", cachePath_ + "/annotations.bin", file)) return;
+  const int size = static_cast<int>(file.fileSize());
+  if (size <= 0 || size > 64 * 1024) {
+    file.close();
+    return;
+  }
+  std::vector<uint8_t> raw(static_cast<size_t>(size));
+  const int n = file.read(raw.data(), size);
+  file.close();
+  if (n != size) return;
+  // Same codec the EPUB reader uses; a damaged file is rejected whole.
+  annotations::deserialize(raw.data(), raw.size(), pageNotes_);
+}
+
+bool PdfReaderActivity::savePageNotes() {
+  if (cachePath_.empty()) return false;
+  const auto bytes = annotations::serialize(pageNotes_);
+  HalFile file;
+  if (!Storage.openFileForWrite("PDF", cachePath_ + "/annotations.bin", file)) return false;
+  file.write(bytes.data(), bytes.size());
+  file.close();
+  return true;
+}
+
+const annotations::Annotation* PdfReaderActivity::noteForPage(const int page) const {
+  for (const auto& note : pageNotes_) {
+    if (note.spineIndex == static_cast<uint16_t>(page)) return &note;
+  }
+  return nullptr;
+}
+
+void PdfReaderActivity::editPageNote() {
+  if (!pdf) return;
+  const annotations::Annotation* existing = noteForPage(currentPage);
+  const std::string initial = existing ? existing->note : std::string();
+  startActivityForResultWith<KeyboardEntryActivity>(
+      [this](const ActivityResult& result) {
+        READING_STATS.resumeSession();
+        if (result.isCancelled) {
+          requestUpdate();
+          return;
+        }
+        const auto& kb = std::get<KeyboardResult>(result.data);
+        std::string text = annotations::clampUtf8(kb.text, annotations::kMaxNoteBytes);
+        while (!text.empty() && (text.back() == ' ' || text.back() == '\n')) text.pop_back();
+        pageNotes_.erase(std::remove_if(pageNotes_.begin(), pageNotes_.end(),
+                                        [this](const annotations::Annotation& a) {
+                                          return a.spineIndex == static_cast<uint16_t>(currentPage);
+                                        }),
+                         pageNotes_.end());
+        if (!text.empty()) {
+          annotations::Annotation note{};
+          note.spineIndex = static_cast<uint16_t>(currentPage);
+          note.startOffset = 0;
+          note.endOffset = 1;  // whole page: the marker covers this page
+          note.kind = static_cast<uint8_t>(annotations::Kind::Note);
+          // The page's first line makes the note recognisable once listed.
+          note.quote = reflowLines_.empty() ? std::string() : annotations::clampUtf8(reflowLines_.front(), annotations::kMaxQuoteBytes);
+          note.note = text;
+          note.chapterTitle = annotations::clampUtf8(getBookTitle(), annotations::kMaxTitleBytes);
+          pageNotes_.push_back(std::move(note));
+        }
+        annotations::normalize(pageNotes_);
+        savePageNotes();
+        requestUpdate();
+      },
+      tr(STR_PDF_PAGE_NOTE), initial, 400, InputType::Text);
 }
 
 void PdfReaderActivity::loadBookmarks() {
@@ -806,6 +880,10 @@ void PdfReaderActivity::openReaderMenu() {
 void PdfReaderActivity::onReaderMenuConfirm(const int action) {
   using MenuAction = EpubReaderMenuActivity::MenuAction;
   switch (static_cast<MenuAction>(action)) {
+    case MenuAction::PDF_PAGE_NOTE: {
+      editPageNote();
+      return;
+    }
     case MenuAction::GO_TO_PAGE: {
       const std::string initial = std::to_string(currentPage + 1);
       startActivityForResultWith<KeyboardEntryActivity>(
@@ -1114,6 +1192,10 @@ bool PdfReaderActivity::renderReflow(const int usableWidth, const int pageTop, c
     y += lineHeight;
   }
   if (showStatus) drawStatusBar();
+  // A page carrying a note gets a small marker so it can be found again.
+  if (noteForPage(currentPage)) {
+    renderer.fillRect(renderer.getScreenWidth() - 14, pageTop + 6, 8, 8, true);
+  }
   renderer.displayBuffer(reflowScreen_ == 0 ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH);
   (void)usableWidth;
   return true;

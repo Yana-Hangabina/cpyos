@@ -10,6 +10,7 @@
 
 #include "ReaderActivity.h"
 #include "ReaderToolbarUi.h"
+#include "Epub/AnnotationStore.h"
 #include "pdf/PdfDocument.h"
 
 class PdfReaderActivity final : public ReaderActivity {
@@ -22,6 +23,7 @@ class PdfReaderActivity final : public ReaderActivity {
   bool fullCacheActive_ = false;
   int currentPage = 0;
   std::vector<int> bookmarks_;
+  std::vector<annotations::Annotation> pageNotes_;
 
   std::unique_ptr<ReaderToolbarUi> toolbarUi;
   bool toolbarOpen = false;
@@ -53,6 +55,10 @@ class PdfReaderActivity final : public ReaderActivity {
   void writeFullCacheMarker();
   void drawCacheProgress(int done, int total);
   void loadBookmarks();
+  void loadPageNotes();
+  bool savePageNotes();
+  const annotations::Annotation* noteForPage(int page) const;
+  void editPageNote();
   bool saveBookmarks();
   void toggleBookmark(int page);
   bool isPageBookmarked(int page) const;
