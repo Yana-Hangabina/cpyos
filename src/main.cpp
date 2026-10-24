@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include <BoardConfig.h>
+#include <DeviceSecret.h>
 #include <Epub.h>
 #include <FontCacheManager.h>
 #include <FontDecompressor.h>
@@ -39,9 +40,20 @@
 #include "ReadingStatsStore.h"
 #include "RecentBooksStore.h"
 #include "SdCardFontSystem.h"
+#include "UiCjkFallbacks.h"
+#include "Epub/hyphenation/HyphenationEmbedding.h"
+#if !defined(CROSSPOINT_EMBED_HYPHENATION)
+#include "Epub/hyphenation/HyphenationStore.h"
+#endif
+#if defined(CROSSPOINT_EXTERNAL_FONTS)
+#include "ExternalFontPackStorage.h"
+#endif
 #include "WifiCredentialStore.h"
 #include "activities/Activity.h"
 #include "activities/ActivityManager.h"
+#if defined(CROSSPOINT_MUPDF)
+#include "activities/reader/PdfReaderActivity.h"
+#endif
 #ifdef ENABLE_CHINESE_VERSION
 #include "activities/settings/FontDownloadActivity.h"
 #include "activities/settings/TextSettingsActivity.h"
@@ -71,6 +83,9 @@ SET_LOOP_TASK_STACK_SIZE(24 * 1024)
 #if CROSSPOINT_CAP_SOUND_FEEDBACK
 #include <SoundFeedback.h>
 #endif
+#if CROSSPOINT_CAP_BUZZER_FEEDBACK
+#include "BuzzerFeedback.h"
+#endif
 
 GfxRenderer renderer(display);
 MappedInputManager mappedInputManager(gpio, renderer);
@@ -85,6 +100,11 @@ static unsigned long lastX4ProPowerClickAt = 0;
 namespace {
 constexpr unsigned long X4PRO_POWER_DOUBLE_CLICK_MS = 500;
 constexpr unsigned long X4PRO_POWER_CLICK_MAX_HOLD_MS = 300;
+#if CROSSPOINT_CAP_BUZZER_FEEDBACK
+static_assert(static_cast<uint8_t>(BuzzerFeedback::Pitch::Deep) == CrossPointSettings::BUZZER_PITCH_DEEP);
+static_assert(static_cast<uint8_t>(BuzzerFeedback::Pitch::Soft) == CrossPointSettings::BUZZER_PITCH_SOFT);
+static_assert(static_cast<uint8_t>(BuzzerFeedback::Pitch::Crisp) == CrossPointSettings::BUZZER_PITCH_CRISP);
+#endif
 #if CROSSPOINT_CAP_SOUND_FEEDBACK
 static_assert(CrossPointSettings::SOUND_FEEDBACK_OFF == static_cast<uint8_t>(SoundFeedback::Level::Off));
 static_assert(CrossPointSettings::SOUND_FEEDBACK_LOW == static_cast<uint8_t>(SoundFeedback::Level::Low));
@@ -139,18 +159,59 @@ static bool wakePowerReleasePending = false;
 #include <builtinFonts/notosans_12_regular.h>
 #include <builtinFonts/notosans_cjk_14.h>
 #include <builtinFonts/notosans_cjk_16.h>
+#if !defined(CROSSPOINT_EXTERNAL_FONTS)
 #include <builtinFonts/notoserif_title_23.h>
 #endif
-EpdFont offlineReaderFont(&notosans_cjk_12);
+#endif
+
+#if defined(CROSSPOINT_EXTERNAL_FONTS)
+// Read Pico: the 12pt GB2312 face and the title serif are loaded from
+// /.crosspoint/font_pack.dat into PSRAM by setupDisplayAndFonts().  Keeping the
+// static EpdFontData here (not the pack buffer) means EpdFont's pointer stays
+// valid once the loader fills it.
+static EpdFontData externalCjk12Data;
+static const EpdFontData& cjk12Face() { return externalCjk12Data; }
+#else
+static const EpdFontData& cjk12Face() { return notosans_cjk_12; }
+#endif
+EpdFont offlineReaderFont(&cjk12Face());
 EpdFontFamily offlineReaderFontFamily(&offlineReaderFont);
 
 #ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
 // Embedded Song serif for page titles (~48px em): Noto Serif SC (OFL) subset
 // over lib/EpdFont/scripts/cn_title_chars.txt, rebuilt by
 // build-title-serif-font.sh. ReadPico only — the size does not fit C3.
-EpdFont titleSerifFont(&notoserif_title);
+#if defined(CROSSPOINT_EXTERNAL_FONTS)
+static EpdFontData externalTitleData;
+static const EpdFontData& titleFace() { return externalTitleData; }
+#else
+static const EpdFontData& titleFace() { return notoserif_title; }
+#endif
+EpdFont titleSerifFont(&titleFace());
 EpdFontFamily titleSerifFamily(&titleSerifFont);
 #endif
+
+void useBuiltinFontFallback() {
+#if defined(CROSSPOINT_EXTERNAL_FONTS) && defined(CROSSMUX_UI_PROFILE_HIGH_DPI)
+  externalCjk12Data = notosans_cjk_14;
+  externalTitleData = notosans_cjk_14;
+#endif
+}
+
+void refreshExternalFontFaces() {
+#if defined(CROSSPOINT_EXTERNAL_FONTS)
+  EpdFontData extCjk12;
+  EpdFontData extTitle;
+  if (loadExternalFontPack(extCjk12, extTitle)) {
+    externalCjk12Data = extCjk12;
+#if defined(CROSSMUX_UI_PROFILE_HIGH_DPI)
+    externalTitleData = extTitle;
+#endif
+  } else {
+    useBuiltinFontFallback();
+  }
+#endif
+}
 
 // Large UI text keeps the upstream face; INX restores its historical fallback
 // through the theme reload hook; Ubuntu UI families are shared by all themes.
@@ -178,6 +239,12 @@ extern EpdFont ui12BoldFont;
 EpdFontFamily ui12FontFamily(&ui12RegularFont, &ui12BoldFont);
 
 #ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
+// Size-matched CJK faces for the UI, with the wide 12pt face behind them.
+// The 14pt/16pt subsets carry only the i18n vocabulary (803 glyphs), so UI
+// copy keeps the size the theme was designed around; a string containing a
+// character outside that vocabulary falls through to the GB2312 12pt face
+// (6,879 glyphs) instead of drawing tofu. applyUiCjkFallbacks() wires the
+// chain, and SETTINGS.uiDensity picks this chain or the all-12pt compact one.
 EpdFontFamily cjk8FontFamily(&offlineReaderFont);
 EpdFont cjk14Font(&notosans_cjk_14);
 EpdFont cjk16Font(&notosans_cjk_16);
@@ -194,7 +261,7 @@ EpdFont cjk10Font(&notosans_cjk_10);
 EpdFontFamily cjk8FontFamily(&cjk8Font);
 EpdFontFamily cjk10FontFamily(&cjk10Font);
 #endif
-EpdFont cjk12Font(&notosans_cjk_12);
+EpdFont cjk12Font(&cjk12Face());
 EpdFontFamily cjk12FontFamily(&cjk12Font);
 
 // Chinese chess piece glyphs (subset CJK font, 14 characters at 16pt).
@@ -514,6 +581,9 @@ void enterDeepSleep(bool fromTimeout = false) {
 #if CROSSPOINT_CAP_SOUND_FEEDBACK
   SoundFeedback::shutdown();
 #endif
+#if CROSSPOINT_CAP_BUZZER_FEEDBACK
+  BuzzerFeedback::shutdown();
+#endif
   display.deepSleep();
 #if !FREEINK_DEVICE_EEGO_A4
   Storage.prepareForDeepSleep();
@@ -524,6 +594,18 @@ void enterDeepSleep(bool fromTimeout = false) {
 }
 
 bool setupDisplayAndFonts(bool seamless = false, bool logSdFontLoadHeap = false) {
+#if defined(CROSSPOINT_EXTERNAL_FONTS)
+  {
+    EpdFontData extCjk12;
+    EpdFontData extTitle;
+    if (loadExternalFontPack(extCjk12, extTitle)) {
+      externalCjk12Data = extCjk12;
+#if defined(CROSSMUX_UI_PROFILE_HIGH_DPI)
+      externalTitleData = extTitle;
+#endif
+    }
+  }
+#endif
 #if FREEINK_DEVICE_X4PRO
   // X4 Pro batches use SSD1677 or UC81xx. Resolve the controller before
   // display.begin(); C3 X3/X4 already do this once in HalGPIO::begin().
@@ -593,19 +675,13 @@ bool setupDisplayAndFonts(bool seamless = false, bool logSdFontLoadHeap = false)
 #endif
 #ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
   renderer.insertFont(UiHighDpiProfile::reader12FontId, offlineReaderFontFamily);
-  // Same-size Chinese UI first, then common Chinese and Ubuntu script coverage.
   renderer.insertFont(CJK_UI_14_FONT_ID, ui14FallbackFamily);
   renderer.insertFont(CJK_UI_16_FONT_ID, ui16FallbackFamily);
-  renderer.setFallbackFont(READER_STATUS_FONT_ID, CJK_UI_12_FONT_ID);
-  renderer.setFallbackFont(READER_ESTIMATE_FONT_ID, CJK_UI_14_FONT_ID);
-  renderer.setFallbackFont(SMALL_FONT_ID, CJK_UI_12_FONT_ID);
-  renderer.setFallbackFont(UI_10_FONT_ID, CJK_UI_14_FONT_ID);
-  renderer.setFallbackFont(UI_12_FONT_ID, CJK_UI_16_FONT_ID);
-  renderer.setFallbackFont(NOTOSANS_18_FONT_ID, CJK_UI_16_FONT_ID);
-  renderer.setFallbackFont(CONTROL_18_FONT_ID, CJK_UI_16_FONT_ID);
+  // The CJK size policy lives in one place: comfortable = size-matched 14/16pt
+  // for UI copy with the wide 12pt face behind, compact = all 12pt. Driven by
+  // SETTINGS.uiDensity, so there is no second "Chinese size" setting.
+  applyUiCjkFallbacks(renderer, SETTINGS.uiDensity != 0);
   renderer.insertFont(kRtlFontId, rtlFontFamily);
-  renderer.setFallbackFont(CJK_UI_14_FONT_ID, CJK_UI_12_FONT_ID);
-  renderer.setFallbackFont(CJK_UI_16_FONT_ID, CJK_UI_12_FONT_ID);
   renderer.setFallbackFont(CJK_UI_12_FONT_ID, kRtlFontId);
   // Title serif: registered here so the whole-run fallback resolves too — a
   // title outside the subset's coverage (non-CJK scripts) renders in the
@@ -736,6 +812,22 @@ void setup() {
 #endif
 
   HalSystem::begin();
+#if !defined(CROSSPOINT_EMBED_HYPHENATION)
+  // The hyphenation loader reads the data partition.  Warm every trie here, on
+  // the main task, before the PSRAM-stack render task exists; otherwise loading
+  // a TXT/PDF section trips esp_task_stack_is_sane_cache_disabled().
+  hyphenation::HyphenationStore::shared().preloadAll();
+#endif
+#if !defined(SIMULATOR)
+  {
+    // NVS is internal flash; a PSRAM-stack task cannot read it (IDF asserts).
+    // Warm the cached secret here, on the main task, before the library /
+    // thumbnail scan can reach BookKey -> deviceSecret from the render task.
+    // The first protected EPUB open otherwise reboot-loops at boot.
+    uint8_t warmSecret[32];
+    if (!deviceSecret(warmSecret)) LOG_ERR("DSEC", "device secret preload failed");
+  }
+#endif
   const bool otaPendingAtBoot = HalOtaSlot::runningImageState() == HalOtaSlot::RunningImageState::PendingVerify;
 
   // Read-and-clear so a panic later in setup() doesn't loop into silent reboot.
@@ -826,7 +918,8 @@ void setup() {
     // serial console; returning here without it lost the panic from the log.
     HalSystem::checkPanic();
     const bool fontsReady = setupDisplayAndFonts(isSilentReboot);
-    activityManager.goToFullScreenMessage("SD card error", EpdFontFamily::BOLD);
+    activityManager.goToFullScreenMessage("SD card error", EpdFontFamily::BOLD,
+                                         "Card missing or unreadable. Reinsert it, then retry.", true);
     activityManager.requestUpdateAndWait();
     if (otaPendingAtBoot && fontsReady) {
       if (HalOtaSlot::confirmRunningImage()) {
@@ -861,6 +954,9 @@ void setup() {
   READING_STATS.loadFromFile();
   ACHIEVEMENTS.loadFromFile();
   I18N.setLanguage(static_cast<Language>(SETTINGS.language));
+  // PSRAM targets rebuild the per-language offset tables here, before any UI
+  // calls tr(). No-op on targets that keep the tables in flash.
+  I18N.init();
   KOREADER_STORE.loadFromFile();
   OPDS_STORE.loadFromFile();
   UITheme::getInstance().reload();
@@ -1109,6 +1205,27 @@ void loop() {
 #if CROSSPOINT_CAP_SOUND_FEEDBACK
   SoundFeedback::update(SETTINGS.soundFeedbackLevel, gpio.physicalPressedMask());
 #endif
+#if CROSSPOINT_CAP_BUZZER_FEEDBACK
+  BuzzerFeedback::update();
+  if (SETTINGS.buzzerFeedbackSource != CrossPointSettings::BUZZER_FEEDBACK_OFF) {
+    const bool screenCue = SETTINGS.buzzerFeedbackSource == CrossPointSettings::BUZZER_FEEDBACK_SCREEN ||
+                           SETTINGS.buzzerFeedbackSource == CrossPointSettings::BUZZER_FEEDBACK_BOTH;
+    const bool keysCue = SETTINGS.buzzerFeedbackSource == CrossPointSettings::BUZZER_FEEDBACK_KEYS ||
+                         SETTINGS.buzzerFeedbackSource == CrossPointSettings::BUZZER_FEEDBACK_BOTH;
+    float nx = 0.0f;
+    float ny = 0.0f;
+    bool cue = screenCue && gpio.wasTouchTap(nx, ny);
+    if (!cue && keysCue) {
+      // Read Pico's three capacitive zones surface as these logical buttons
+      // (HalGPIO.cpp); the touch panel and the zones are mutually exclusive.
+      cue = gpio.wasPressed(HalGPIO::BTN_UP) || gpio.wasPressed(HalGPIO::BTN_BACK) ||
+            gpio.wasPressed(HalGPIO::BTN_DOWN);
+    }
+    if (cue) {
+      BuzzerFeedback::cue(static_cast<BuzzerFeedback::Pitch>(SETTINGS.buzzerPitch), SETTINGS.buzzerStrength);
+    }
+  }
+#endif
 
   if (activityManager.requiresExclusiveStorageLoop()) {
     // USB Drive handed the raw SD card to the host. Do not run screenshots,
@@ -1126,10 +1243,11 @@ void loop() {
     return;
   }
 
-  halTiltSensor.update(SETTINGS.tiltPageTurn, SETTINGS.orientation, activityManager.isReaderActivity());
+  halTiltSensor.update(SETTINGS.motionPageTurn, SETTINGS.orientation, activityManager.isReaderActivity());
   halClock.update();
 
   renderer.setFadingFix(SETTINGS.fadingFix);
+  renderer.setUiFullRefreshInterval(SETTINGS.getUiRefreshInterval());
 
   // The ROM console does not depend on Arduino USB CDC's connection state.
   if ((Serial || FREEINK_LOG_TRANSPORT == FREEINK_LOG_TRANSPORT_ROM_PRINTF) && millis() - lastMemPrint >= 10000) {
@@ -1160,6 +1278,67 @@ void loop() {
         logSerial.write(buf, bufferSize);
         logSerial.printf("SCREENSHOT_END\n");
       }
+#if defined(CROSSPOINT_MUPDF)
+      else if (cmd == "PDF") {
+        for (int i = 0; i <= 4; ++i) {
+          const std::string cache = "/.crosspoint/pdf_1404219513/page_" + std::to_string(i) + ".bmp";
+          if (Storage.exists(cache.c_str())) Storage.remove(cache.c_str());
+        }
+        PdfReaderActivity::debugInitialPage = 0;
+        LOG_ERR("PDF", "serial CMD:PDF opening /BOOKS/陈天宇.pdf");
+        activityManager.pushActivity(std::make_unique<PdfReaderActivity>(
+            renderer, mappedInputManager, "/BOOKS/陈天宇.pdf", false));
+      } else if (cmd == "PDFNEXT") {
+        auto* pdfActivity = static_cast<PdfReaderActivity*>(activityManager.currentActivityPtr());
+        if (pdfActivity) {
+          LOG_ERR("PDF", "serial CMD:PDFNEXT");
+          pdfActivity->pageTurn(true);
+          pdfActivity->requestUpdate();
+        }
+      } else if (cmd.startsWith("PDFNOTE")) {
+        int page = 0;
+        const int space = cmd.indexOf(' ');
+        if (space > 0) page = cmd.substring(space + 1).toInt() - 1;
+        if (page < 0) page = 0;
+        PdfReaderActivity::debugSeedNotePage = page;
+        PdfReaderActivity::debugInitialPage = page;
+        LOG_ERR("PDF", "serial CMD:PDFNOTE seeding a note on page %d", page + 1);
+        activityManager.pushActivity(std::make_unique<PdfReaderActivity>(
+            renderer, mappedInputManager, "/BOOKS/Machine Learning Yearning - 吴恩达.pdf", false));
+      } else if (cmd == "SELFTEST") {
+        PdfReaderActivity::debugSelfTest = true;
+        PdfReaderActivity::debugInitialPage = -1;
+        LOG_ERR("PDF", "serial CMD:SELFTEST walking every page");
+        activityManager.pushActivity(std::make_unique<PdfReaderActivity>(
+            renderer, mappedInputManager, "/BOOKS/Machine Learning Yearning - 吴恩达.pdf", false));
+      } else if (cmd == "REFLOW") {
+        PdfReaderActivity::debugReflowEnabled = true;
+        LOG_ERR("PDF", "serial CMD:REFLOW enabled for the next page render");
+      } else if (cmd == "PDFCACHE") {
+        // Rebuild the whole big-PDF page cache from page 1.  Debug-only: it
+        // drops the cache directory (meta/progress included) and leaves
+        // debugInitialPage at -1 so loop() does the background caching.
+        Storage.removeDir("/.crosspoint/pdf_1508938855");
+        PdfReaderActivity::debugInitialPage = -1;
+        LOG_ERR("PDF", "serial CMD:PDFCACHE rebuilding the big-PDF cache");
+        activityManager.pushActivity(std::make_unique<PdfReaderActivity>(
+            renderer, mappedInputManager, "/BOOKS/Machine Learning Yearning - 吴恩达.pdf", false));
+      } else if (cmd.startsWith("PDFBIG")) {
+        // Optional 1-based page for a focused render test: "CMD:PDFBIG 68".
+        // The stale cache entry is removed so renderPage really re-renders it.
+        int page = 0;
+        const int space = cmd.indexOf(' ');
+        if (space > 0) page = cmd.substring(space + 1).toInt() - 1;
+        if (page < 0) page = 0;
+        PdfReaderActivity::debugInitialPage = page;
+        // Same debug-only cache path the PDF command uses (fnv of the book).
+        const std::string stale = "/.crosspoint/pdf_1508938855/page_" + std::to_string(page) + ".bmp";
+        if (Storage.exists(stale.c_str())) Storage.remove(stale.c_str());
+        LOG_ERR("PDF", "serial CMD:PDFBIG opening big PDF at page %d", page + 1);
+        activityManager.pushActivity(std::make_unique<PdfReaderActivity>(
+            renderer, mappedInputManager, "/BOOKS/Machine Learning Yearning - 吴恩达.pdf", false));
+      }
+#endif
     }
   }
 

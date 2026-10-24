@@ -95,6 +95,8 @@ class PdfReaderActivity final : public ReaderActivity {
   /// Reflow is behind a serial switch until the extraction and the rotation are
   /// verified on a real page: "CMD:REFLOW".
   static bool debugReflowEnabled;
+  /// Serial self-test hook: seed a note on this page when the book opens (-1 off).
+  static int debugSeedNotePage;
   /// Serial self-test: render every page once inside this activity (same code
   /// path as reading, one page per loop tick) and print one summary line.
   static bool debugSelfTest;

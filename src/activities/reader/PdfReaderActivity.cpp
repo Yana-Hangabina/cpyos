@@ -172,6 +172,7 @@ size_t utf8Next(const std::string& s, size_t i, uint32_t& cp) {
 
 int PdfReaderActivity::debugInitialPage = -1;
 bool PdfReaderActivity::debugReflowEnabled = true;
+int PdfReaderActivity::debugSeedNotePage = -1;
 bool PdfReaderActivity::debugSelfTest = false;
 
 bool PdfReaderActivity::loadBook() {
@@ -206,6 +207,21 @@ bool PdfReaderActivity::loadBook() {
   }
   loadBookmarks();
   loadPageNotes();
+  if (debugSeedNotePage >= 0 && debugSeedNotePage < pdf->pageCount()) {
+    annotations::Annotation note{};
+    note.spineIndex = static_cast<uint16_t>(debugSeedNotePage);
+    note.startOffset = 0;
+    note.endOffset = 1;
+    note.kind = static_cast<uint8_t>(annotations::Kind::Note);
+    note.note = "seeded note";
+    note.chapterTitle = annotations::clampUtf8(getBookTitle(), annotations::kMaxTitleBytes);
+    pageNotes_.push_back(std::move(note));
+    annotations::normalize(pageNotes_);
+    savePageNotes();
+    LOG_ERR("PDF", "seeded note on page %d (%u total)", debugSeedNotePage + 1,
+            static_cast<unsigned>(pageNotes_.size()));
+    debugSeedNotePage = -1;
+  }
   fullCacheComplete_ = fullCacheMarkerValid();
   const int total = pdf->pageCount();
   const uint8_t startPercent =
