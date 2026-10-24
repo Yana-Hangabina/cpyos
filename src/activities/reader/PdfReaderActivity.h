@@ -69,6 +69,7 @@ class PdfReaderActivity final : public ReaderActivity {
   void onReaderMenuConfirm(int action);
   int progressPercent() const;
   bool pendingScreenshot = false;
+  mutable bool grayLogged = false;
 
   bool loadBook() override;
   std::string getBookTitle() const override;

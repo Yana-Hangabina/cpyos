@@ -550,6 +550,11 @@ static bool renderTiles(fz_context* ctx, fz_page* page, fz_matrix ctm, fz_irect 
 // tile alone, then the next tile ran out of PSRAM).  One pass with one output
 // pixmap decodes each image once; it costs width*height bytes of output
 // (674x873 = 588 KB) instead of an unbounded number of image tiles.
+// Defined further down (needs the pixmap helpers); used by the render paths.
+namespace {
+void stretchContrast(fz_context* ctx, fz_pixmap* pix, int* outLow, int* outHigh);
+}
+
 static bool renderWholePage(fz_context* ctx, fz_page* page, fz_matrix ctm, fz_irect bbox,
                             const std::string& bmpPath, bool skipImages) {
   HalFile out;
@@ -587,6 +592,9 @@ static bool renderWholePage(fz_context* ctx, fz_page* page, fz_matrix ctm, fz_ir
       dev->fill_image_mask = savedFillImageMask;
     }
     fz_close_device(ctx, dev);
+    int lo = 0, hi = 255;
+    stretchContrast(ctx, pix, &lo, &hi);
+    LOG_ERR("PDF", "auto-levels %d..%d", lo, hi);
     LOG_ERR("PDF", "close_device done free=%u", static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
     ok = writeBmpRows(out, ctx, pix, width);
     LOG_ERR("PDF", "bmp rows written ok=%d free=%u", ok ? 1 : 0,
@@ -641,6 +649,115 @@ void appendUtf8(std::string& out, int cp) {
 bool isWideByte(unsigned char c) { return c >= 0xE0; }  // UTF-8 lead of a 3/4-byte char
 
 constexpr size_t kMaxReflowChars = 12000;
+
+}  // namespace
+
+namespace {
+
+// Bounding box of the page's actual content, in page space.  A scanned or
+// exported image page usually carries white margins; filling the screen with
+// the margins intact is what makes an image page look small and off-centre.
+// A 96-px preview is enough to find the box and costs one cheap pass.
+fz_rect contentBoundsOf(fz_context* ctx, fz_page* page, const fz_rect& bounds) {
+  const float w = bounds.x1 - bounds.x0;
+  const float h = bounds.y1 - bounds.y0;
+  if (w <= 0 || h <= 0) return bounds;
+  const float s = std::min(96.0f / w, 96.0f / h);
+  if (s <= 0) return bounds;
+
+  const fz_matrix ctm = fz_concat(fz_scale(s, s), fz_translate(-bounds.x0, -bounds.y0));
+  const fz_irect ibox = fz_round_rect(fz_transform_rect(bounds, ctm));
+  fz_pixmap* pix = nullptr;
+  fz_device* dev = nullptr;
+  fz_rect out = bounds;
+  fz_var(pix);
+  fz_var(dev);
+  fz_try(ctx) {
+    pix = fz_new_pixmap_with_bbox(ctx, fz_device_gray(ctx), ibox, nullptr, 0);
+    fz_clear_pixmap_with_value(ctx, pix, 255);
+    dev = fz_new_draw_device(ctx, ctm, pix);
+    fz_run_page(ctx, page, dev, fz_identity, nullptr);
+    fz_close_device(ctx, dev);
+
+    const int pw = ibox.x1 - ibox.x0;
+    const int ph = ibox.y1 - ibox.y0;
+    const int stride = fz_pixmap_stride(ctx, pix);
+    const unsigned char* samples = fz_pixmap_samples(ctx, pix);
+    int minx = pw, miny = ph, maxx = -1, maxy = -1;
+    for (int y = 0; y < ph; ++y) {
+      const unsigned char* row = samples + static_cast<size_t>(y) * stride;
+      for (int x = 0; x < pw; ++x) {
+        if (row[x] < 245) {
+          if (x < minx) minx = x;
+          if (x > maxx) maxx = x;
+          if (y < miny) miny = y;
+          if (y > maxy) maxy = y;
+        }
+      }
+    }
+    if (maxx > minx && maxy > miny && (maxx - minx) > pw / 8 && (maxy - miny) > ph / 8) {
+      const float mx = (bounds.x1 - bounds.x0) * 0.01f;
+      const float my = (bounds.y1 - bounds.y0) * 0.01f;
+      out = fz_rect{bounds.x0 + minx / s - mx, bounds.y0 + miny / s - my, bounds.x0 + (maxx + 1) / s + mx,
+                    bounds.y0 + (maxy + 1) / s + my};
+      out = fz_intersect_rect(out, bounds);
+    }
+  }
+  fz_always(ctx) { fz_drop_device(ctx, dev); }
+  fz_catch(ctx) { out = bounds; }
+  fz_drop_pixmap(ctx, pix);
+  return out;
+}
+
+}  // namespace
+
+namespace {
+
+// Auto-levels for a rendered page.  A scan's ink lands in the middle of the
+// 0..255 range, which on a 16-level panel reads as grey instead of black; the
+// same page re-mapped so its darkest ink is 0 and its paper is 255 reads crisp.
+// Percentile clipping keeps a few stray pixels from flattening the whole page.
+void stretchContrast(fz_context* ctx, fz_pixmap* pix, int* outLow, int* outHigh) {
+  const int w = fz_pixmap_width(ctx, pix);
+  const int h = fz_pixmap_height(ctx, pix);
+  const int stride = fz_pixmap_stride(ctx, pix);
+  unsigned char* samples = fz_pixmap_samples(ctx, pix);
+  if (w <= 0 || h <= 0 || !samples) return;
+
+  size_t hist[256] = {};
+  const size_t total = static_cast<size_t>(w) * static_cast<size_t>(h);
+  for (int y = 0; y < h; ++y) {
+    const unsigned char* row = samples + static_cast<size_t>(y) * stride;
+    for (int x = 0; x < w; ++x) ++hist[row[x]];
+  }
+
+  const size_t clip = total / 200;  // 0.5 % at each end
+  size_t acc = 0;
+  int low = 0;
+  for (; low < 255; ++low) {
+    acc += hist[low];
+    if (acc > clip) break;
+  }
+  acc = 0;
+  int high = 255;
+  for (; high > 0; --high) {
+    acc += hist[high];
+    if (acc > clip) break;
+  }
+  if (outLow) *outLow = low;
+  if (outHigh) *outHigh = high;
+  if (high - low < 24) return;  // already contrasty (or blank)
+
+  unsigned char lut[256];
+  for (int i = 0; i < 256; ++i) {
+    const int v = (i - low) * 255 / (high - low);
+    lut[i] = static_cast<unsigned char>(v < 0 ? 0 : (v > 255 ? 255 : v));
+  }
+  for (int y = 0; y < h; ++y) {
+    unsigned char* row = samples + static_cast<size_t>(y) * stride;
+    for (int x = 0; x < w; ++x) row[x] = lut[row[x]];
+  }
+}
 
 }  // namespace
 
@@ -785,26 +902,27 @@ bool PdfDocument::renderPageToBmp(int pageNo, const std::string& bmpPath, int ma
 
   const auto layout = [&](const fz_rect& bounds, const bool useCover, const float factor, fz_matrix& outCtm,
                           fz_irect& outBbox, float& outScale) {
-    const float pageW = bounds.x1 - bounds.x0;
-    const float pageH = bounds.y1 - bounds.y0;
-    const float fit = std::min(static_cast<float>(maxWidth) / pageW, static_cast<float>(maxHeight) / pageH);
+    const float pageW = std::max(1.0f, bounds.x1 - bounds.x0);
+    const float pageH = std::max(1.0f, bounds.y1 - bounds.y0);
+    const float fitScale =
+        std::min(static_cast<float>(maxWidth) / pageW, static_cast<float>(maxHeight) / pageH) * factor;
     const float coverScale =
-        std::max(static_cast<float>(maxWidth) / pageW, static_cast<float>(maxHeight) / pageH);
-    outScale = (useCover ? coverScale : fit) * factor;
-    if (!useCover) {
-      outCtm = fz_scale(outScale, outScale);
-      outBbox = fz_round_rect(fz_transform_rect(bounds, outCtm));
-      return;
-    }
-    // Cover: scale to fill, then center-crop to the target box.
+        std::max(static_cast<float>(maxWidth) / pageW, static_cast<float>(maxHeight) / pageH) * factor;
+    outScale = useCover ? coverScale : fitScale;
+
+    // Work in device space: scale first, then translate the scaled page so its
+    // centre lands on the output centre.  The old code translated before
+    // scaling (fz_concat(translate, scale)) AND ignored bounds.x0/y0, which is
+    // why a cover page came out clipped on the left with white on the other
+    // three sides.
     const fz_matrix scaleMatrix = fz_scale(outScale, outScale);
-    const fz_rect transformed = fz_transform_rect(bounds, scaleMatrix);
-    const int pagePixelsW = static_cast<int>(transformed.x1 - transformed.x0);
-    const int pagePixelsH = static_cast<int>(transformed.y1 - transformed.y0);
-    const int cropX = std::max(0, pagePixelsW - maxWidth);
-    const int cropY = std::max(0, pagePixelsH - maxHeight);
-    outCtm = fz_concat(fz_translate(-cropX / 2, -cropY / 2), scaleMatrix);
-    outBbox = fz_irect{0, 0, maxWidth, maxHeight};
+    const fz_rect scaled = fz_transform_rect(bounds, scaleMatrix);
+    const int outW = useCover ? maxWidth : std::max(1, static_cast<int>(std::ceil(scaled.x1 - scaled.x0)));
+    const int outH = useCover ? maxHeight : std::max(1, static_cast<int>(std::ceil(scaled.y1 - scaled.y0)));
+    const float dx = scaled.x0 + (scaled.x1 - scaled.x0 - outW) / 2.0f;
+    const float dy = scaled.y0 + (scaled.y1 - scaled.y0 - outH) / 2.0f;
+    outCtm = fz_concat(scaleMatrix, fz_translate(-dx, -dy));
+    outBbox = fz_irect{0, 0, outW, outH};
   };
 
   fz_try(ctx_) {
@@ -814,8 +932,13 @@ bool PdfDocument::renderPageToBmp(int pageNo, const std::string& bmpPath, int ma
     const float height = bounds.y1 - bounds.y0;
     if (width <= 0 || height <= 0) fz_throw(ctx_, FZ_ERROR_FORMAT, "empty PDF page");
 
-    layout(bounds, cover, 1.0f, ctm, bbox, pageScale);
-    pageBounds = bounds;
+    // Image-only pages: trim the scan's white margins, then fit the remaining
+    // content to the screen.  Fitting (rather than cropping to fill) keeps every
+    // glyph of a scanned form on screen; with the margins gone the white border
+    // is already down to a few pixels.
+    const fz_rect target = cover ? contentBoundsOf(ctx_, page, bounds) : bounds;
+    layout(target, false, 1.0f, ctm, bbox, pageScale);
+    pageBounds = target;
     haveLayout = true;
     fz_set_image_budget(pageCount_ <= 32 ? 2LL * 1024 * 1024 : 96LL * 1024);
     LOG_ERR("PDF", "page bounds %.1fx%.1f scale=%.4f image-budget=%lld", width, height, pageScale,

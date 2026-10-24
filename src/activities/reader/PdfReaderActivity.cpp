@@ -1147,6 +1147,11 @@ void PdfReaderActivity::renderPage() {
             pageHeight);
     const bool hasText = pdf->pageCount() <= 32 && pdf->pageHasText(currentPage);
     const bool cover = pdf->pageCount() <= 32 && !hasText;
+    // A page can take seconds (whole-page rasterisation of a heavy PDF).  Put
+    // something on screen first so a turn never looks like a dead device.
+    renderer.clearScreen();
+    renderer.drawCenteredText(UI_10_FONT_ID, screenHeight / 2, tr(STR_LOADING), true, EpdFontFamily::BOLD);
+    renderer.displayBuffer(HalDisplay::FAST_REFRESH);
     // One call: the fallback ladder inside renderPageToBmp already resets the
     // context and trims between attempts.
     const bool rendered = renderPdfPage(*pdf, currentPage, bmpPath, usableWidth, pageHeight, cover);
@@ -1191,13 +1196,21 @@ void PdfReaderActivity::renderPage() {
   }
 
   const int x = marginLeft + (usableWidth - bitmap.getWidth()) / 2;
+  // Centre the fitted page vertically: a top-aligned page leaves all the slack
+  // as a white band at the bottom (measured 97 px against 36 px on top).
+  const int pageY = pageTop + std::max(0, (pageHeight - bitmap.getHeight()) / 2);
+  if (!grayLogged) {
+    grayLogged = true;
+    LOG_ERR("PDF", "display: grayscale levels=%u bitmap=%dx%d", renderer.getGrayscaleLevels(),
+            bitmap.getWidth(), bitmap.getHeight());
+  }
   bool shown = false;
   // The toolbar overlay is 1-bit FreeInkUI chrome.  Rendering the page through
   // the native 16-level path and then pushing the whole 1-bit framebuffer would
   // replace that gray page with its thresholded proxy, so while the toolbar is
   // open use the 1-bit page too; closing it restores the 16-level path.
   if (!toolbarOpen && renderer.beginGrayscale16()) {
-    if (renderer.drawBitmapGrayscale16(bitmap, x, pageTop, usableWidth, pageHeight)) {
+    if (renderer.drawBitmapGrayscale16(bitmap, x, pageY, usableWidth, pageHeight)) {
       if (showStatus) drawStatusBar();
       shown = renderer.commitGrayscale16();
     }
@@ -1208,7 +1221,7 @@ void PdfReaderActivity::renderPage() {
     // 1-bit fallback: Bitmap dithering turns the 8-bit page into the panel's
     // 2-bit/BW pipeline when the grayscale buffer is unavailable.
     renderer.clearScreen();
-    if (!renderer.drawBitmap(bitmap, x, pageTop, usableWidth, pageHeight, 0, 0)) {
+    if (!renderer.drawBitmap(bitmap, x, pageY, usableWidth, pageHeight, 0, 0)) {
       renderer.clearScreen();
       renderer.drawCenteredText(UI_10_FONT_ID, screenHeight / 2, tr(STR_PAGE_LOAD_ERROR), true, EpdFontFamily::BOLD);
       renderer.displayBuffer(HalDisplay::HALF_REFRESH);
