@@ -1,0 +1,20 @@
+# Read Pico with MuPDF in app0, OTA preserved.
+#
+# The default table gives each OTA slot 6.25 MiB and leaves 3.38 MiB for the
+# data partition.  MuPDF (external CMaps, no built-in fonts) adds ~1.70 MB, so
+# the slots must grow and spiffs must shrink:
+#
+#   app0/app1  0x730000 = 7,536,640 B each
+#   spiffs     0x180000 = 1,572,864 B  (existing pinyin/hyphen/i18n/web = 1.14 MB)
+#
+# The 12 factory bytes at spiffs offset 0x80000 remain untouched; the current
+# data manifest places the first blob at 0 and the second at 0x90000, so this
+# table only changes the partition size, not the offsets.
+#
+# Name,   Type, SubType, Offset,  Size, Flags
+nvs,      data, nvs,     0x9000,  0x5000,
+otadata,  data, ota,     0xe000,  0x2000,
+app0,     app,  ota_0,   0x10000, 0x730000,
+app1,     app,  ota_1,   0x740000,0x730000,
+spiffs,   data, spiffs,  0xe70000,0x180000,
+coredump, data, coredump,0xFF0000,0x10000,
