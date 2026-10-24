@@ -1305,6 +1305,16 @@ void loop() {
         LOG_ERR("PDF", "serial CMD:PDFNOTE seeding a note on page %d", page + 1);
         activityManager.pushActivity(std::make_unique<PdfReaderActivity>(
             renderer, mappedInputManager, "/BOOKS/Machine Learning Yearning - 吴恩达.pdf", false));
+      } else if (cmd.startsWith("PDFHL")) {
+        int page = 0;
+        const int space = cmd.indexOf(' ');
+        if (space > 0) page = cmd.substring(space + 1).toInt() - 1;
+        if (page < 0) page = 0;
+        PdfReaderActivity::debugSeedHighlightPage = page;
+        PdfReaderActivity::debugInitialPage = page;
+        LOG_ERR("PDF", "serial CMD:PDFHL seeding a highlight on page %d", page + 1);
+        activityManager.pushActivity(std::make_unique<PdfReaderActivity>(
+            renderer, mappedInputManager, "/BOOKS/Machine Learning Yearning - 吴恩达.pdf", false));
       } else if (cmd == "SELFTEST") {
         PdfReaderActivity::debugSelfTest = true;
         PdfReaderActivity::debugInitialPage = -1;

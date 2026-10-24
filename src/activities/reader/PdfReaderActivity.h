@@ -59,9 +59,18 @@ class PdfReaderActivity final : public ReaderActivity {
   bool savePageNotes();
   const annotations::Annotation* noteForPage(int page) const;
   void editPageNote();
+  void toggleScreenHighlight();
+  bool pageHasLineHighlight(int line) const;
   bool saveBookmarks();
   void toggleBookmark(int page);
   bool isPageBookmarked(int page) const;
+  // The Bookmarks panel lists bookmarks and page notes together: both are
+  // anchored to a page and both are "jump there" rows.
+  struct BookmarkRow {
+    int page;
+    bool note;
+  };
+  std::vector<BookmarkRow> bookmarkRows() const;
   int currentBookmarkIndex() const;
   int currentOutlineIndex() const;
   bool usesToolbarMenu() const;
@@ -97,6 +106,7 @@ class PdfReaderActivity final : public ReaderActivity {
   static bool debugReflowEnabled;
   /// Serial self-test hook: seed a note on this page when the book opens (-1 off).
   static int debugSeedNotePage;
+  static int debugSeedHighlightPage;
   /// Serial self-test: render every page once inside this activity (same code
   /// path as reading, one page per loop tick) and print one summary line.
   static bool debugSelfTest;

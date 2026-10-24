@@ -173,6 +173,7 @@ size_t utf8Next(const std::string& s, size_t i, uint32_t& cp) {
 int PdfReaderActivity::debugInitialPage = -1;
 bool PdfReaderActivity::debugReflowEnabled = true;
 int PdfReaderActivity::debugSeedNotePage = -1;
+int PdfReaderActivity::debugSeedHighlightPage = -1;
 bool PdfReaderActivity::debugSelfTest = false;
 
 bool PdfReaderActivity::loadBook() {
@@ -221,6 +222,19 @@ bool PdfReaderActivity::loadBook() {
     LOG_ERR("PDF", "seeded note on page %d (%u total)", debugSeedNotePage + 1,
             static_cast<unsigned>(pageNotes_.size()));
     debugSeedNotePage = -1;
+  }
+  if (debugSeedHighlightPage >= 0 && debugSeedHighlightPage < pdf->pageCount()) {
+    annotations::Annotation mark{};
+    mark.spineIndex = static_cast<uint16_t>(debugSeedHighlightPage);
+    mark.startOffset = 0;
+    mark.endOffset = 12;
+    mark.kind = static_cast<uint8_t>(annotations::Kind::Highlight);
+    mark.chapterTitle = annotations::clampUtf8(getBookTitle(), annotations::kMaxTitleBytes);
+    pageNotes_.push_back(std::move(mark));
+    annotations::normalize(pageNotes_);
+    savePageNotes();
+    LOG_ERR("PDF", "seeded highlight on page %d", debugSeedHighlightPage + 1);
+    debugSeedHighlightPage = -1;
   }
   fullCacheComplete_ = fullCacheMarkerValid();
   const int total = pdf->pageCount();
@@ -457,6 +471,35 @@ void PdfReaderActivity::editPageNote() {
       tr(STR_PDF_PAGE_NOTE), initial, 400, InputType::Text);
 }
 
+void PdfReaderActivity::toggleScreenHighlight() {
+  if (!reflowMode_ || reflowLines_.empty()) {
+    // A bitmap page has no text lines to underline; the note entry still works.
+    return;
+  }
+  // For PDF, annotation offsets are LINE indices (the EPUB reader uses text
+  // offsets; a PDF page has no stable text coordinate across re-renders).
+  const uint32_t start = static_cast<uint32_t>(reflowScreen_ * reflowLinesPerScreen_);
+  const uint32_t end = static_cast<uint32_t>(std::min<int>(
+      static_cast<int>(reflowLines_.size()), (reflowScreen_ + 1) * reflowLinesPerScreen_));
+  pageNotes_.erase(std::remove_if(pageNotes_.begin(), pageNotes_.end(),
+                                  [this, start](const annotations::Annotation& a) {
+                                    return a.spineIndex == static_cast<uint16_t>(currentPage) &&
+                                           a.kind == static_cast<uint8_t>(annotations::Kind::Highlight) &&
+                                           a.startOffset == start;
+                                  }),
+                   pageNotes_.end());
+  annotations::Annotation mark{};
+  mark.spineIndex = static_cast<uint16_t>(currentPage);
+  mark.startOffset = start;
+  mark.endOffset = end;
+  mark.kind = static_cast<uint8_t>(annotations::Kind::Highlight);
+  mark.chapterTitle = annotations::clampUtf8(getBookTitle(), annotations::kMaxTitleBytes);
+  pageNotes_.push_back(std::move(mark));
+  annotations::normalize(pageNotes_);
+  savePageNotes();
+  requestUpdate();
+}
+
 void PdfReaderActivity::loadBookmarks() {
   bookmarks_.clear();
   if (cachePath_.empty() || !pdf) return;
@@ -511,6 +554,14 @@ void PdfReaderActivity::toggleBookmark(const int page) {
     std::sort(bookmarks_.begin(), bookmarks_.end());
   }
   saveBookmarks();
+}
+
+std::vector<PdfReaderActivity::BookmarkRow> PdfReaderActivity::bookmarkRows() const {
+  std::vector<BookmarkRow> rows;
+  rows.reserve(bookmarks_.size() + pageNotes_.size());
+  for (const int page : bookmarks_) rows.push_back({page, false});
+  for (const auto& note : pageNotes_) rows.push_back({static_cast<int>(note.spineIndex), true});
+  return rows;
 }
 
 bool PdfReaderActivity::isPageBookmarked(const int page) const {
@@ -616,8 +667,9 @@ void PdfReaderActivity::activateToolbarRow(const int index) {
     return;
   }
   if (focusedTool == 2) {
-    if (!bookmarks_.empty() && index >= 0 && index < static_cast<int>(bookmarks_.size())) {
-      currentPage = bookmarks_[static_cast<size_t>(index)];
+    const auto rows = bookmarkRows();
+    if (index >= 0 && index < static_cast<int>(rows.size())) {
+      currentPage = std::clamp(rows[static_cast<size_t>(index)].page, 0, std::max(0, pdf->pageCount() - 1));
       closeToolbar();
     }
     return;
@@ -702,11 +754,23 @@ void PdfReaderActivity::handleToolbarInput() {
         }
         return;
       case ReaderToolbarUi::Event::ChapterAction:
-        if (focusedTool == 2 && routed.value >= 0 &&
-            routed.value < static_cast<int>(bookmarks_.size())) {
-          bookmarks_.erase(bookmarks_.begin() + routed.value);
-          saveBookmarks();
-          requestUpdate();
+        if (focusedTool == 2) {
+          const auto rows = bookmarkRows();
+          if (routed.value >= 0 && routed.value < static_cast<int>(rows.size())) {
+            const auto& row = rows[static_cast<size_t>(routed.value)];
+            if (row.note) {
+              pageNotes_.erase(std::remove_if(pageNotes_.begin(), pageNotes_.end(),
+                                              [&row](const annotations::Annotation& a) {
+                                                return a.spineIndex == static_cast<uint16_t>(row.page);
+                                              }),
+                               pageNotes_.end());
+              savePageNotes();
+            } else {
+              bookmarks_.erase(std::remove(bookmarks_.begin(), bookmarks_.end(), row.page), bookmarks_.end());
+              saveBookmarks();
+            }
+            requestUpdate();
+          }
         }
         return;
       default:
@@ -804,25 +868,31 @@ void PdfReaderActivity::renderToolbarOverlay() {
       model.panelTitle = tr(STR_BOOKMARKS);
       model.bookmarkAction = true;
       model.bookmarkActionRemove = isPageBookmarked(currentPage);
-      model.itemCount = bookmarks_.empty() ? 1 : static_cast<int>(bookmarks_.size());
-      model.rowText = [this](int i) {
-        if (bookmarks_.empty()) return std::string(tr(STR_NO_BOOKMARKS));
-        return std::to_string(bookmarks_[static_cast<size_t>(i)] + 1);
+      const auto rows = bookmarkRows();
+      model.itemCount = rows.empty() ? 1 : static_cast<int>(rows.size());
+      model.rowText = [this, rows](int i) {
+        if (rows.empty()) return std::string(tr(STR_NO_BOOKMARKS));
+        return std::to_string(rows[static_cast<size_t>(i)].page + 1);
       };
-      model.rowValue = [this](int i) {
-        if (bookmarks_.empty()) return std::string();
+      model.rowValue = [this, rows](int i) {
+        if (rows.empty()) return std::string();
+        if (rows[static_cast<size_t>(i)].note) return std::string(tr(STR_PDF_PAGE_NOTE));
         char percent[8];
         snprintf(percent, sizeof(percent), "%d%%",
-                 (bookmarks_[static_cast<size_t>(i)] + 1) * 100 / std::max(1, pdf->pageCount()));
+                 (rows[static_cast<size_t>(i)].page + 1) * 100 / std::max(1, pdf->pageCount()));
         return std::string(percent);
       };
-      model.rowTail = [this](int i) -> ReaderToolbarUi::RowTail {
+      model.rowTail = [rows](int i) -> ReaderToolbarUi::RowTail {
         return {ReaderToolbarUi::TailBadge::None,
-                (!bookmarks_.empty() && i < static_cast<int>(bookmarks_.size()))
-                    ? ReaderToolbarUi::TailAction::Delete
-                    : ReaderToolbarUi::TailAction::None};
+                (i < static_cast<int>(rows.size())) ? ReaderToolbarUi::TailAction::Delete
+                                                    : ReaderToolbarUi::TailAction::None};
       };
-      model.currentChapterIndex = currentBookmarkIndex();
+      model.currentChapterIndex = [&]() {
+        for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
+          if (!rows[static_cast<size_t>(i)].note && rows[static_cast<size_t>(i)].page == currentPage) return i;
+        }
+        return -1;
+      }();
       model.fullRowSelection = true;
     } else {
       model.panelTitle = tr(STR_TOOL_MORE);
@@ -898,6 +968,10 @@ void PdfReaderActivity::onReaderMenuConfirm(const int action) {
   switch (static_cast<MenuAction>(action)) {
     case MenuAction::PDF_PAGE_NOTE: {
       editPageNote();
+      return;
+    }
+    case MenuAction::PDF_HIGHLIGHT_SCREEN: {
+      toggleScreenHighlight();
       return;
     }
     case MenuAction::GO_TO_PAGE: {
@@ -1115,6 +1189,15 @@ void PdfReaderActivity::probeReflowSupport() {
           reflowBookEnabled_ ? "on" : "off");
 }
 
+bool PdfReaderActivity::pageHasLineHighlight(const int line) const {
+  for (const auto& a : pageNotes_) {
+    if (a.spineIndex != static_cast<uint16_t>(currentPage)) continue;
+    if (a.kind != static_cast<uint8_t>(annotations::Kind::Highlight)) continue;
+    if (line >= static_cast<int>(a.startOffset) && line < static_cast<int>(a.endOffset)) return true;
+  }
+  return false;
+}
+
 void PdfReaderActivity::resetReflow() {
   reflowMode_ = false;
   reflowPage_ = -1;
@@ -1202,8 +1285,13 @@ bool PdfReaderActivity::renderReflow(const int usableWidth, const int pageTop, c
   int y = pageTop;
   const int first = reflowScreen_ * reflowLinesPerScreen_;
   for (int i = first; i < first + reflowLinesPerScreen_ && i < static_cast<int>(reflowLines_.size()); ++i) {
+    const bool underlined = pageHasLineHighlight(i);
     if (!reflowLines_[i].empty()) {
       renderer.drawText(fontId, marginLeft, y, reflowLines_[i].c_str(), true);
+      if (underlined) {
+        const int width = renderer.getTextWidth(fontId, reflowLines_[i].c_str());
+        renderer.fillRect(marginLeft, y + lineHeight - 3, std::min(width, usableWidth), 2, true);
+      }
     }
     y += lineHeight;
   }

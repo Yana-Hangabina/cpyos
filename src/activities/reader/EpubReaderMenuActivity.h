@@ -35,7 +35,8 @@ class EpubReaderMenuActivity final : public UiListActivity {
     JJWXC_BOOK_DETAIL,
     // PDF-only: a note anchored to the current page (PDF bitmaps have no text
     // selection, so the note covers the page rather than a range).
-    PDF_PAGE_NOTE
+    PDF_PAGE_NOTE,
+    PDF_HIGHLIGHT_SCREEN
   };
 
   struct MenuItem {

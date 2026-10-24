@@ -53,6 +53,7 @@ void EpubReaderMenuActivity::buildMenuItems(std::vector<MenuItem>& items, bool h
     items.push_back({MenuAction::GO_TO_PERCENT, StrId::STR_GO_TO_PERCENT});
     items.push_back({MenuAction::TOGGLE_BOOKMARK, StrId::STR_TOGGLE_BOOKMARK});
     items.push_back({MenuAction::PDF_PAGE_NOTE, StrId::STR_PDF_PAGE_NOTE});
+    items.push_back({MenuAction::PDF_HIGHLIGHT_SCREEN, StrId::STR_PDF_HIGHLIGHT});
     items.push_back({MenuAction::SCREENSHOT, StrId::STR_SCREENSHOT_BUTTON});
     items.push_back({MenuAction::GO_HOME, StrId::STR_GO_HOME_BUTTON});
     items.push_back({MenuAction::DELETE_CACHE, StrId::STR_DELETE_CACHE});
