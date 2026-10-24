@@ -24,6 +24,7 @@
 #include <new>
 
 #include "CrossPointSettings.h"
+#include "Epub/FirstLineIndent.h"
 #include "Epub/hyphenation/HyphenationStore.h"
 #include "EpubReaderMenuActivity.h"
 #include "EpubReaderPercentSelectionActivity.h"
@@ -1046,9 +1047,13 @@ void PdfReaderActivity::buildReflow(const int usableWidth, const int pageHeight,
   if (hasImages && !allowMixed) return;
 
   const int fontId = SETTINGS.getReaderFontId();
+  // Match the EPUB reader's typography: the same line compression setting, and
+  // a first-line indent when the reader is configured to indent paragraphs.
+  const bool indent = SETTINGS.firstLineIndent == FirstLineIndent::Indent;
   for (const auto& para : paragraphs) {
     if (para.empty()) continue;
-    std::string line;
+    // U+3000 twice: the same two-character indent the EPUB reader applies.
+    std::string line = indent ? std::string("\xE3\x80\x80\xE3\x80\x80") : std::string();
     size_t i = 0;
     while (i < para.size()) {
       uint32_t cp = 0;
@@ -1085,7 +1090,7 @@ void PdfReaderActivity::buildReflow(const int usableWidth, const int pageHeight,
     return;
   }
 
-  const int lineHeight = std::max(1, renderer.getLineHeight(fontId) + 2);
+  const int lineHeight = std::max(1, renderer.getLineHeight(fontId, SETTINGS.getReaderLineCompression()) + 2);
   reflowLinesPerScreen_ = std::max(1, pageHeight / lineHeight);
   reflowScreens_ =
       std::max(1, static_cast<int>((reflowLines_.size() + reflowLinesPerScreen_ - 1) / reflowLinesPerScreen_));
@@ -1098,7 +1103,7 @@ bool PdfReaderActivity::renderReflow(const int usableWidth, const int pageTop, c
                                      const bool showStatus) {
   if (!reflowMode_ || reflowLines_.empty()) return false;
   const int fontId = SETTINGS.getReaderFontId();
-  const int lineHeight = std::max(1, renderer.getLineHeight(fontId) + 2);
+  const int lineHeight = std::max(1, renderer.getLineHeight(fontId, SETTINGS.getReaderLineCompression()) + 2);
   renderer.clearScreen();
   int y = pageTop;
   const int first = reflowScreen_ * reflowLinesPerScreen_;
