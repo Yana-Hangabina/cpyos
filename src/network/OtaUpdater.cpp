@@ -14,10 +14,12 @@
 // clang-format on
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "CrossMuxEndpoints.h"
 #include "FirmwareBoardTag.h"
@@ -58,19 +60,95 @@ static_assert(!isSameNightlyBuild("1.5.2-rc+5064d90", "nightly"));
 // path to api.github.com.
 constexpr size_t releaseUrlCapacity = 192;
 static_assert(releaseUrlCapacity < 256);
+
+#ifdef CPYOS_OTA_MANIFEST_URL
+struct DownloadCandidate {
+  const char* label;
+  std::string url;
+};
+
+bool startsWith(const std::string& value, const char* prefix) {
+  const size_t length = std::strlen(prefix);
+  return value.size() >= length && value.compare(0, length, prefix) == 0;
+}
+
+bool isGithubHosted(const std::string& url) {
+  return startsWith(url, "https://github.com/") || startsWith(url, "https://raw.githubusercontent.com/") ||
+         startsWith(url, "https://objects.githubusercontent.com/");
+}
+
+// The release manifest advertises a mirror-prefixed URL so firmware that
+// predates this probe (0.1.1 and earlier) also gets a fast download. Strip the
+// prefix to recover the canonical GitHub asset, then measure every route.
+std::string selectFastestDownloadUrl(const std::string& advertised) {
+  std::string origin = advertised;
+  for (size_t i = 0; i < CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRROR_COUNT; ++i) {
+    const char* prefix = CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRRORS[i];
+    if (startsWith(origin, prefix)) {
+      origin = origin.substr(std::strlen(prefix));
+      break;
+    }
+  }
+
+  std::vector<DownloadCandidate> candidates;
+  const auto add = [&candidates](const char* label, const std::string& url) {
+    for (const auto& existing : candidates) {
+      if (existing.url == url) return;
+    }
+    candidates.push_back({label, url});
+  };
+  add("direct", origin);
+  if (isGithubHosted(origin)) {
+    // Keep these in the same order as CPYOS_DOWNLOAD_MIRRORS.
+    static constexpr const char* kMirrorLabels[] = {"gh-proxy.org", "git.yylx.win", "ghfast.top",
+                                                      "gh-proxy.com", "github.tbap.top", "gh.dpik.top",
+                                                      "ghproxy.net"};
+    static_assert(sizeof(kMirrorLabels) / sizeof(kMirrorLabels[0]) ==
+                  CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRROR_COUNT);
+    for (size_t i = 0; i < CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRROR_COUNT; ++i) {
+      add(kMirrorLabels[i], std::string(CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRRORS[i]) + origin);
+    }
+  }
+  add("advertised", advertised);
+
+  if (candidates.size() == 1) return candidates.front().url;
+
+  size_t best = SIZE_MAX;
+  uint32_t bestBps = 0;
+  uint32_t bestFirstByte = UINT32_MAX;
+  for (size_t i = 0; i < candidates.size(); ++i) {
+    const auto probe = HttpDownloader::probeUrl(candidates[i].url, 32768, 6000);
+    if (!probe.ok) {
+      LOG_INF("OTA", "probe %s: failed after %u ms", candidates[i].label, static_cast<unsigned>(probe.elapsedMs));
+      continue;
+    }
+    const uint32_t bps = probe.bytesPerSecond();
+    LOG_INF("OTA", "probe %s: %u KB in %u ms (%u KB/s, first byte %u ms)", candidates[i].label,
+            static_cast<unsigned>(probe.bytes / 1024), static_cast<unsigned>(probe.elapsedMs),
+            static_cast<unsigned>(bps / 1024), static_cast<unsigned>(probe.firstByteMs));
+    if (best == SIZE_MAX || bps > bestBps || (bps == bestBps && probe.firstByteMs < bestFirstByte)) {
+      best = i;
+      bestBps = bps;
+      bestFirstByte = probe.firstByteMs;
+    }
+  }
+  if (best == SIZE_MAX) {
+    LOG_ERR("OTA", "all download routes failed to probe; falling back to %s", advertised.c_str());
+    return advertised;
+  }
+  LOG_INF("OTA", "download route: %s (%u KB/s)", candidates[best].label,
+          static_cast<unsigned>(bestBps / 1024));
+  return candidates[best].url;
+}
+#endif
 }  // namespace
 
 OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate(const Channel requestedChannel) {
   channel = requestedChannel;
-  char releaseUrl[releaseUrlCapacity];
+#ifndef CPYOS_OTA_MANIFEST_URL
   const char* channelQuery = channel == Channel::Nightly ? "&channel=nightly" : "";
-  const int releaseUrlLength =
-      snprintf(releaseUrl, sizeof(releaseUrl), CrossMuxEndpoints::OTA_MANIFEST_FORMAT, CrossMuxEndpoints::host(),
-               CrossMuxEndpoints::otaVariant(), channelQuery, HalSystem::getDeviceModel());
-  if (releaseUrlLength < 0 || static_cast<size_t>(releaseUrlLength) >= sizeof(releaseUrl)) {
-    LOG_ERR("OTA", "Release URL exceeds %zu bytes", sizeof(releaseUrl));
-    return INTERNAL_UPDATE_ERROR;
-  }
+  const char* const primaryHost = CrossMuxEndpoints::host();
+#endif
   LOG_DBG("OTA", "Checking %s channel (current: %s)", channel == Channel::Nightly ? "nightly" : "stable",
           CROSSPOINT_VERSION);
 
@@ -85,10 +163,51 @@ OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate(const Channel requestedCh
     LOG_ERR("OTA", "OOM: release parser (%zu bytes)", sizeof(ReleaseJsonParser));
     return INTERNAL_UPDATE_ERROR;
   }
-  const bool ok = HttpDownloader::fetchUrl(releaseUrl, [&releaseParser](const uint8_t* data, size_t len) {
+  // docs/07 F3: one host is a single point of failure, so a transport failure
+  // falls back to the other region's host once. Both serve the same manifest
+  // shape and the same firmware asset, and the download URL is taken from
+  // whichever manifest answered. Only the fetch is retried: a manifest that
+  // arrived but does not parse is a server contract problem the other host
+  // would answer identically.
+  bool ok = false;
+#ifdef CPYOS_OTA_MANIFEST_URL
+  // One static manifest, served by the project's GitHub Pages site. Both the
+  // stable and nightly selectors point at the same CPYOS release; isUpdateNewer
+  // compares its semver tag rather than treating it as a nightly SHA.
+  char releaseUrl[releaseUrlCapacity];
+  const int releaseUrlLength = snprintf(releaseUrl, sizeof(releaseUrl), "%s", CrossMuxEndpoints::CPYOS_OTA_URL);
+  if (releaseUrlLength < 0 || static_cast<size_t>(releaseUrlLength) >= sizeof(releaseUrl)) {
+    LOG_ERR("OTA", "Release URL exceeds %zu bytes", sizeof(releaseUrl));
+    return INTERNAL_UPDATE_ERROR;
+  }
+  ok = HttpDownloader::fetchUrl(releaseUrl, [&releaseParser](const uint8_t* data, size_t len) {
     releaseParser->feed(reinterpret_cast<const char*>(data), len);
     return true;
   });
+#else
+  for (size_t attempt = 0; attempt < 2 && !ok; attempt++) {
+    const char* const host = attempt == 0 ? primaryHost : CrossMuxEndpoints::alternateHost();
+    if (host == nullptr || std::strcmp(host, primaryHost) == 0) break;
+    char releaseUrl[releaseUrlCapacity];
+    const int releaseUrlLength = snprintf(releaseUrl, sizeof(releaseUrl), CrossMuxEndpoints::OTA_MANIFEST_FORMAT, host,
+                                          CrossMuxEndpoints::otaVariant(), channelQuery, HalSystem::getDeviceModel());
+    if (releaseUrlLength < 0 || static_cast<size_t>(releaseUrlLength) >= sizeof(releaseUrl)) {
+      LOG_ERR("OTA", "Release URL exceeds %zu bytes", sizeof(releaseUrl));
+      return INTERNAL_UPDATE_ERROR;
+    }
+    if (attempt > 0) {
+      // The first attempt may have streamed half a document before the transport
+      // died; start the parser and the note slots over.
+      releaseParser->reset();
+      for (auto& note : releaseNotes) note.fill('\0');
+      LOG_INF("OTA", "Release check via %s failed; retrying via %s", primaryHost, host);
+    }
+    ok = HttpDownloader::fetchUrl(releaseUrl, [&releaseParser](const uint8_t* data, size_t len) {
+      releaseParser->feed(reinterpret_cast<const char*>(data), len);
+      return true;
+    });
+  }
+#endif
   if (!ok) {
     LOG_ERR("OTA", "Release check fetch failed");
     return HTTP_ERROR;
@@ -132,7 +251,13 @@ bool OtaUpdater::isUpdateNewer() const {
     case Channel::Stable:
       break;
     case Channel::Nightly:
+#ifdef CPYOS_OTA_MANIFEST_URL
+      // CPYOS publishes one semver release manifest for both selectors. Treating
+      // its tag as a nightly SHA would make every check look like an update.
+      break;
+#else
       return !isSameNightlyBuild(CROSSPOINT_VERSION, latestVersion);
+#endif
   }
   if (latestVersion == CROSSPOINT_VERSION) return false;
 
@@ -176,10 +301,26 @@ bool OtaUpdater::isUpdateNewer() const {
 
 const std::string& OtaUpdater::getLatestVersion() const { return latestVersion; }
 
+void OtaUpdater::debugProbeDownloadMirrors() {
+#ifdef CPYOS_OTA_MANIFEST_URL
+  if (otaUrl.empty()) {
+    LOG_ERR("OTA", "probe: no firmware URL; run checkForUpdate first");
+    return;
+  }
+  selectFastestDownloadUrl(otaUrl);
+#else
+  LOG_INF("OTA", "probe: this build has no CPYOS mirror list");
+#endif
+}
+
 OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgress, void* ctx) {
   if (!isUpdateNewer()) {
     return UPDATE_OLDER_ERROR;
   }
+
+#ifdef CPYOS_OTA_MANIFEST_URL
+  otaUrl = selectFastestDownloadUrl(otaUrl);
+#endif
 
   // esp_https_ota is hardwired to esp-tls/mbedTLS, whose precompiled build on this
   // package can't negotiate TLS 1.3 (see SecureClient.h). Drive the OTA partition
