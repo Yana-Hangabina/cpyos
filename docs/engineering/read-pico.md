@@ -1414,8 +1414,8 @@ The repo's [`partitions.csv`](../../partitions.csv) and the board's factory
 | `nvs` | 0x9000, 0x5000 (20 KB) | 0x9000, 0x5000 (20 KB) |
 | `phy_init` | — | 0xE000, 0x1000 (4 KB) |
 | `otadata` | 0xE000, 0x2000 (8 KB) | — |
-| app slot(s) | `app0` 0x10000 **0x640000 (6.25 MB)** + `app1` 0x650000 6.25 MB | `factory` 0x10000 **0x200000 (2 MB)** |
-| data | `spiffs` 0xc90000, 0x360000 (3.375 MB); `coredump` 0xFF0000, 0x10000 | `spiffs` 5 MB |
+| app slot(s) | `app0` 0x10000 **0x730000 (7.19 MB)** + `app1` 0x740000 7.19 MB (`partitions_readpico.csv`, grown for MuPDF; the shared `partitions.csv` still serves the C3 targets at 6.25 MB) | `factory` 0x10000 **0x200000 (2 MB)** |
+| data | `spiffs` 0xe70000, 0x180000 (1.5 MB); `coredump` 0xFF0000, 0x10000 | `spiffs` 5 MB |
 
 Consequences:
 

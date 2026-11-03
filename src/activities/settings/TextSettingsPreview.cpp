@@ -64,7 +64,7 @@ void relayout(PreviewLayout& layout, const GfxRenderer& renderer, int fontId, in
 
   if (!parsed.layoutAndExtractLines(
           renderer, fontId, static_cast<uint16_t>(textWidth),
-          [&layout, maxLines](std::unique_ptr<TextBlock> line, uint32_t) {
+          [&layout, maxLines](std::unique_ptr<TextBlock> line, uint32_t, bool) {
             if (layout.lines.size() < maxLines) layout.lines.push_back(std::move(line));
             return true;
           },
@@ -141,12 +141,22 @@ void renderPreview(const GfxRenderer& renderer, PreviewLayout& layout, int previ
     layout.key = key;
   }
 
+  // Match what a reader page would actually look like: fast page turn draws the
+  // 1-bit glyphs the reader produces (no midtones), everything else gets the
+  // 16-level canvas the page now provides. The flag only affects this preview.
+  // Binary only when the sheet is showing the 1-bit mode; 16-level keeps the
+  // coverage the face provides (see TextSettingsActivity::previewUsesGrayscale).
+  GfxRenderer::setGrayscaleTextBinary(SETTINGS.fastPageTurn != 0 || SETTINGS.textAntiAliasing == 0, 7);
+
   // Draw the sample twice so the paragraph gap is visible
   GfxRenderer::SyntheticBoldScope syntheticBold(renderer, SETTINGS.fakeBold);
   int y = textTop;
   for (int paragraph = 0; paragraph < 2; paragraph++) {
     for (const auto& line : layout.lines) {
-      if (y + lineH > textBottomLimit) return;
+      if (y + lineH > textBottomLimit) {
+        GfxRenderer::setGrayscaleTextBinary(false);
+        return;
+      }
       line->render(renderer, fontId, textLeft, y);
       const int guideY = y + lineAdvance + SETTINGS.readingGuideLineOffset;
       if (SETTINGS.readingGuideLineEnabled &&
@@ -157,6 +167,7 @@ void renderPreview(const GfxRenderer& renderer, PreviewLayout& layout, int previ
     }
     y += paragraphGap;
   }
+  GfxRenderer::setGrayscaleTextBinary(false);
 }
 
 }  // namespace textsettings

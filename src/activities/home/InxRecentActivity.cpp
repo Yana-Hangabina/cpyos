@@ -4,10 +4,13 @@
 #include <GfxRenderer.h>
 #include <HalStorage.h>
 #include <I18n.h>
+#include <Logging.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 #include "CrossPointSettings.h"
 #include "MappedInputManager.h"
@@ -16,87 +19,70 @@
 #include "components/SubpageLayout.h"
 #include "components/UITheme.h"
 #include "components/icons/cover.h"
-#include "components/icons/inx_apps.h"
+#include "components/icons/listIcons48.h"
 #include "fontIds.h"
 #include "util/BookCoverLoader.h"
 #include "util/ReadingStatsAnalytics.h"
+#ifdef BOARD_HAS_PSRAM
+#include "activities/apps/jjwxc/JjwxcActivity.h"
+#include "activities/apps/jjwxc/JjwxcStore.h"
+#include "activities/apps/jjwxc/JjwxcUpdates.h"
+#endif
 
 namespace {
-constexpr int kGap = UiHighDpiProfile::enabled ? UiHighDpiProfile::controlGap : 8;
-constexpr int kPagePadding = UiHighDpiProfile::enabled ? UiHighDpiProfile::contentPadding : 18;
-constexpr int kProgressHeight = 6;
-constexpr UIIcon kDashboardTileIcons[4] = {UIIcon::Transfer, UIIcon::Wifi, UIIcon::ReadingStats, UIIcon::File};
-constexpr StrId kDashboardTileLabels[4] = {StrId::STR_FILE_TRANSFER, StrId::STR_JOIN_NETWORK,
-                                           StrId::STR_READING_STATS, StrId::STR_BROWSE_FILES};
-constexpr int kDashboardTileIconScale = 2;
-constexpr int kDashboardTileIconSize = InxAppIcons::size * kDashboardTileIconScale;
-
-const char* titleOf(const RecentBook& book) { return book.title.empty() ? book.path.c_str() : book.title.c_str(); }
-
-void drawMiniProgress(const GfxRenderer& renderer, const Rect rect, const uint8_t percent) {
-  renderer.fillRect(rect.x, rect.y, rect.width, rect.height, false);
-  renderer.drawRect(rect.x, rect.y, rect.width, rect.height);
-  const int innerWidth = std::max(0, rect.width - 2);
-  const int fillWidth = innerWidth * std::min<int>(percent, 100) / 100;
-  if (fillWidth > 0) renderer.fillRect(rect.x + 1, rect.y + 1, fillWidth, std::max(0, rect.height - 2));
+// Draws a fui Mask1 icon (0 bit = ink) at an arbitrary size. The older
+// drawIcon() rotates its input; these 48px Lucide assets are already upright
+// and are used unscaled-by-rotation throughout the settings UI.
+void drawMaskIcon(const GfxRenderer& renderer, const freeink::Icon& icon, const int x, const int y, const int size) {
+  renderer.drawMaskAA(icon.bits, icon.w, icon.h, x, y, size, size, true, true);
 }
 
-uint8_t progressOf(const ReadingBookStats* stats) { return stats ? stats->lastProgressPercent : 0; }
+const char* sourceLabelForPath(const std::string& path) {  if (path.rfind("/JJWXC/", 0) == 0) return I18N.get(StrId::STR_SOURCE_JJWXC);
+  if (path.rfind("/WeRead/", 0) == 0 || path.rfind("/WEREAD/", 0) == 0) return I18N.get(StrId::STR_SOURCE_WEREAD);
+  return I18N.get(StrId::STR_SOURCE_LOCAL);
+}
 
-void drawSparseInk(const GfxRenderer& renderer, const Rect rect) {
-  for (int y = rect.y; y < rect.y + rect.height; y += 2) {
-    for (int x = rect.x; x < rect.x + rect.width; x += 2) renderer.drawPixel(x, y, true);
+std::string relativeDayLabel(const uint32_t timestamp) {
+  if (timestamp == 0) return {};
+  const time_t now = time(nullptr);
+  if (now <= 1700000000 || timestamp <= 1700000000 || timestamp > static_cast<uint32_t>(now)) return {};
+  const uint32_t days = (static_cast<uint32_t>(now) - timestamp) / 86400U;
+  if (days == 0) return tr(STR_DASH_TODAY);
+  if (days == 1) return tr(STR_YESTERDAY);
+  char buf[32];
+  std::snprintf(buf, sizeof(buf), I18N.get(StrId::STR_DAYS_AGO_FMT), static_cast<unsigned>(days));
+  return buf;
+}
+
+// Pond wave progress: a thin sine baseline, a solid 10 px band over the read
+// portion, and a short marker at the boundary. Drawing it per pixel keeps the
+// wave crisp on the 1-bit panel; the line is only ~600 px wide.
+void drawWaveProgress(const GfxRenderer& renderer, const Rect rect, const int percent) {
+  constexpr float kTwoPi = 6.2831853f;
+  const int mid = rect.y + rect.height / 2;
+  const int amplitude = std::max(2, rect.height / 8);
+  const int clamped = std::clamp(percent, 0, 100);
+  const int fillWidth = rect.width * clamped / 100;
+  const auto waveY = [&](const int x) {
+    return mid + static_cast<int>(std::lround(static_cast<float>(amplitude) *
+                                             std::sin(static_cast<float>(x) * kTwoPi / 36.0f)));
+  };
+  for (int x = 0; x + 1 < rect.width; ++x) {
+    const int y0 = waveY(x);
+    const int y1 = waveY(x + 1);
+    if (x < fillWidth) {
+      const int top = std::min(y0, y1) - 4;
+      renderer.fillRect(rect.x + x, top, 1, 9, true);
+    } else {
+      renderer.drawLine(rect.x + x, y0, rect.x + x + 1, y1, true);
+    }
+  }
+  if (fillWidth > 0) {
+    const int markerX = rect.x + std::min(fillWidth, rect.width - 2);
+    renderer.fillRect(markerX, mid - amplitude - 4, 2, amplitude * 2 + 8, true);
   }
 }
 
-void drawDottedSeparator(const GfxRenderer& renderer, const int x, const int y, const int width) {
-  for (int px = x; px < x + width; px += 3) renderer.drawPixel(px, y, true);
-}
-
-Rect fitCoverRect(const Rect bounds) {
-  const auto size = InxCoverGeometry::fit(bounds.width, bounds.height);
-  return Rect{bounds.x + (bounds.width - size.width) / 2, bounds.y + (bounds.height - size.height) / 2, size.width,
-              size.height};
-}
-
-void drawThickFrame(const GfxRenderer& renderer, const Rect rect, const int thickness = 3) {
-  for (int inset = 0; inset < thickness; ++inset) {
-    renderer.drawRect(rect.x - inset, rect.y - inset, rect.width + inset * 2, rect.height + inset * 2, true);
-  }
-}
-
-void drawProgressBadge(const GfxRenderer& renderer, const Rect cover, const uint8_t progress) {
-  char label[8];
-  snprintf(label, sizeof(label), "%u%%", static_cast<unsigned>(progress));
-  const int textWidth = renderer.getTextWidth(SMALL_FONT_ID, label);
-  const int textHeight = renderer.getLineHeight(SMALL_FONT_ID);
-  const int width = std::max(24, textWidth + 8);
-  const int height = textHeight + 4;
-  const int x = cover.x + cover.width - width - 2;
-  const int y = cover.y + 2;
-  renderer.fillRect(x, y, width, height, true);
-  renderer.drawText(SMALL_FONT_ID, x + (width - textWidth) / 2, y + 2, label, false, EpdFontFamily::BOLD);
-}
-
-void drawMetric(const GfxRenderer& renderer, const int x, const int y, const char* value, const char* label,
-                const int width) {
-  const std::string shownValue = renderer.truncatedText(UI_12_FONT_ID, value, width, EpdFontFamily::BOLD);
-  const std::string shownLabel = renderer.truncatedText(SMALL_FONT_ID, label, width);
-  renderer.drawText(UI_12_FONT_ID, x, y, shownValue.c_str(), true, EpdFontFamily::BOLD);
-  renderer.drawText(SMALL_FONT_ID, x, y + renderer.getLineHeight(UI_12_FONT_ID) + 4, shownLabel.c_str());
-}
-
-void drawBookText(const GfxRenderer& renderer, const RecentBook& book, const int x, const int y, const int width,
-                  const bool author) {
-  const std::string title = renderer.truncatedText(UI_10_FONT_ID, titleOf(book), width, EpdFontFamily::BOLD);
-  renderer.drawText(UI_10_FONT_ID, x, y, title.c_str(), true, EpdFontFamily::BOLD);
-  if (author && !book.author.empty()) {
-    const std::string subtitle = renderer.truncatedText(SMALL_FONT_ID, book.author.c_str(), width);
-    renderer.drawText(SMALL_FONT_ID, x,
-                      y + (UiHighDpiProfile::enabled ? renderer.getLineHeight(UI_10_FONT_ID) + 6 : 27),
-                      subtitle.c_str());
-  }
-}
 }  // namespace
 
 void InxRecentActivity::selectMainTabContentEdge(const MainTabContentEdge edge) {
@@ -131,7 +117,12 @@ void InxRecentActivity::onEnter() {
     bookStats[i] = READING_STATS.findMatchingBookForPath(book.path, book.title, book.author);
   }
   selected = 0;
+  chapterInfo_.fill({});
+  for (size_t i = 0; i < std::min<size_t>(books->size(), chapterInfo_.size()); ++i) {
+    chapterInfo_[i] = readChapterInfo((*books)[i]);
+  }
   thumbnailHeight = 0;
+  coverLoadingSinceMs_ = 0;
   targetCoverStates.fill(CoverCacheState::Unchecked);
   fallbackCoverStates.fill(CoverCacheState::Unchecked);
 #if defined(BOARD_HAS_PSRAM) && !defined(SIMULATOR) && !defined(CROSSPOINT_EMULATED)
@@ -152,16 +143,24 @@ void InxRecentActivity::onExit() {
   Activity::onExit();
 }
 
+InxRecentActivity::CachedChapterInfo InxRecentActivity::readChapterInfo(const RecentBook& book) const {
+  CachedChapterInfo info;
+#ifdef BOARD_HAS_PSRAM
+  char novelId[32] = {};
+  if (!jjwxcUpdates::novelIdFromPath(book.path.c_str(), novelId, sizeof(novelId))) return info;
+  JjwxcStore::TocSummary summary;
+  uint32_t highest = 0;
+  if (!JjwxcStore::readTocSummary(novelId, summary, highest)) return info;
+  info.cached = summary.readable;
+  info.total = summary.count;
+#endif
+  return info;
+}
+
 void InxRecentActivity::openSelected() {
   if (!books || books->empty()) return;
-  // Slot 0 is the continue card, and swiping it cycles which recent book it shows
-  // (dashRecent_). The tap must open THAT book: `selected` is a dashboard slot,
-  // not a book index, so using it here always opened books[0] no matter how far
-  // the card had been swiped.
-  const int recentCount = dashRecentMax();
-  const int index = (selected == 0) ? std::clamp(dashRecent_, 0, recentCount - 1) : selected;
-  if (index < 0 || index >= static_cast<int>(books->size())) return;
-  onSelectBook((*books)[index].path);
+  // The continue card is books[0]; the recent row owns books[1..3].
+  onSelectBook((*books)[0].path);
 }
 
 void InxRecentActivity::setThumbnailHeight(const int displayHeight) {
@@ -285,6 +284,7 @@ bool InxRecentActivity::tryDrawBookCover(const std::string& path, const Rect& bo
 
 bool InxRecentActivity::drawBookCover(const int bookIndex, const Rect& bounds) {
   renderer.fillRect(bounds.x, bounds.y, bounds.width, bounds.height, false);
+
   if (books && bookIndex >= 0 && bookIndex < static_cast<int>(books->size()) &&
       bookIndex < static_cast<int>(RecentBooksStore::MAX_RECENT_BOOKS) && thumbnailHeight > 0) {
     const RecentBook& book = (*books)[bookIndex];
@@ -310,6 +310,17 @@ bool InxRecentActivity::drawBookCover(const int bookIndex, const Rect& bounds) {
     }
   }
 
+  // CPY: a quiet framed placeholder with a book glyph, not the retired INX
+  // slab (a black block that read as a broken thumbnail). The title already
+  // sits beside/below the cover, so repeating it here only duplicated text.
+  if (UITheme::getInstance().usesCpyLayout()) {
+    renderer.drawRoundedRect(bounds.x, bounds.y, bounds.width, bounds.height, 1, 12, true);
+    constexpr int iconSize = 36;
+    drawMaskIcon(renderer, icon_book_48, bounds.x + (bounds.width - iconSize) / 2,
+                 bounds.y + (bounds.height - iconSize) / 2, iconSize);
+    return false;
+  }
+
   const auto size = InxCoverGeometry::fit(bounds.width, bounds.height);
   const int x = bounds.x + (bounds.width - size.width) / 2;
   const int y = bounds.y + (bounds.height - size.height) / 2;
@@ -322,7 +333,9 @@ bool InxRecentActivity::drawBookCover(const int bookIndex, const Rect& bounds) {
 
 bool InxRecentActivity::prepareNextMissingCover() {
   if (!books || thumbnailHeight <= 0) return false;
-  const size_t count = std::min(books->size(), RecentBooksStore::MAX_RECENT_BOOKS);
+  // Home only shows the continue book and three recent covers; generating
+  // thumbnails for the other seven recents would delay the first paint.
+  const size_t count = std::min<size_t>(books->size(), 4);
   for (size_t index = 0; index < count; ++index) {
     CoverCacheState& state = targetCoverStates[index];
     switch (state) {
@@ -345,10 +358,14 @@ bool InxRecentActivity::prepareNextMissingCover() {
         break;
     }
 
-    // Only the first cover pushes the page; the rest are generated silently and
-    // the final render push shows them all. A push per cover made the home
-    // screen scan the panel once per missing thumbnail.
-    if (!coverProgressPushed_) {
+    // Do not push a progress frame on the pass that follows onEnter(): that pass
+    // draws the page with placeholder covers, and render() pushes the real page once
+    // every cover has settled — two panel refreshes for one screen, which is the
+    // double flash. Staying silent costs nothing (the page is already in the
+    // framebuffer); the deadline below only bounds how long a slow generator may
+    // leave the previous screen up.
+    if (coverLoadingSinceMs_ == 0) coverLoadingSinceMs_ = millis();
+    if (!coverProgressPushed_ && millis() - coverLoadingSinceMs_ > 700) {
       renderer.displayBuffer();
       coverProgressPushed_ = true;
     }
@@ -372,17 +389,32 @@ InxRecentActivity::DashLayout InxRecentActivity::dashboardLayout(const Rect& con
   const int x = content.x + pad;
   const int w = std::max(1, content.width - pad * 2);
   DashLayout out;
-  out.firstCard = Rect{x, content.y + 8, w, 272};
-  // Frame 02: "近7天阅读 / 累计 X" is a bare section row above the card; the
-  // card itself carries "每天阅读时长 / 日均 Y" over the bars.
-  out.sectionHeader = Rect{x, out.firstCard.y + out.firstCard.height + 8, w, 52};
-  out.statsCard = Rect{x, out.sectionHeader.y + out.sectionHeader.height + 4, w, 262};
-  constexpr int gap = 16;
-  const int tw = std::max(1, (w - gap * 3) / 4);
-  for (int i = 0; i < 4; ++i) {
-    out.tiles[i] = Rect{x + i * (tw + gap), out.statsCard.y + out.statsCard.height + 24, tw, 146};
+  int y = content.y + 4;
+  // Continue card is sized by its content: cover / right column end at +270,
+  // the wave takes the last 38 px. The freed height goes to the recent block
+  // (larger covers + author lines), so the page still closes above the dock.
+  out.firstCard = Rect{x, y, w, 318};
+  y += out.firstCard.height + 12;
+  out.todayCard = Rect{x, y, w, 140};
+  y += out.todayCard.height + 12;
+  out.recentCard = Rect{x, y, w, 370};
+  out.recentAll = Rect{x + w - 156, y, 132, 44};
+  constexpr int kColW = 168;
+  constexpr int kColGap = 26;
+  for (int i = 0; i < 3; ++i) {
+    out.recentBooks[i] = Rect{x + 22 + i * (kColW + kColGap), y + 50, kColW, 300};
   }
+  y += out.recentCard.height + 12;
+  out.syncRow = Rect{x, y, w, 96};
   return out;
+}
+
+bool InxRecentActivity::syncRowVisible() const {
+#ifdef BOARD_HAS_PSRAM
+  return jjwxcUpdates::sessionPresent();
+#else
+  return false;
+#endif
 }
 
 int InxRecentActivity::dashboardIndexFromPoint(const int x, const int y) const {
@@ -391,10 +423,12 @@ int InxRecentActivity::dashboardIndexFromPoint(const int x, const int y) const {
     return x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
   };
   if (hit(rects.firstCard)) return 0;
-  if (hit(rects.statsCard)) return 1;
-  for (int i = 0; i < 4; ++i) {
-    if (hit(rects.tiles[i])) return 2 + i;
+  if (hit(rects.todayCard)) return 1;
+  for (int i = 0; i < 3; ++i) {
+    if (hit(rects.recentBooks[i])) return 2 + i;
   }
+  if (hit(rects.recentAll)) return 5;
+  if (syncRowVisible() && hit(rects.syncRow)) return 6;
   return -1;
 }
 
@@ -422,85 +456,91 @@ void InxRecentActivity::loopDashboard() {
     return;
   }
   const auto swipe = mappedInput.wasSwipe();
-  // Left/right cycles the continue card's recent books (swipe affordance the
-  // user asked for); up/down keeps moving between dashboard slots.
-  if (swipe == MappedInputManager::SwipeDir::Left ||
-      mappedInput.wasReleased(MappedInputManager::Button::Right)) {
-    cycleDashRecent(1);
-    return;
-  }
-  if (swipe == MappedInputManager::SwipeDir::Right ||
-      mappedInput.wasReleased(MappedInputManager::Button::Left)) {
-    cycleDashRecent(-1);
-    return;
-  }
+  // Left/right no longer cycle a duplicate carousel; the recent row below is
+  // the one place to pick another book. Up/down keeps moving dashboard slots.
+  const int slotCount = syncRowVisible() ? kDashSlots : kDashSlots - 1;
+  if (selected >= slotCount) selected = slotCount - 1;
   if (mappedInput.wasReleased(MappedInputManager::Button::NavNext) || swipe == MappedInputManager::SwipeDir::Up) {
-    selected = (selected + 1) % kDashSlots;
+    selected = (selected + 1) % slotCount;
     requestUpdate();
     return;
   }
   if (mappedInput.wasReleased(MappedInputManager::Button::NavPrevious) ||
       swipe == MappedInputManager::SwipeDir::Down) {
-    selected = (selected + kDashSlots - 1) % kDashSlots;
+    selected = (selected + slotCount - 1) % slotCount;
     requestUpdate();
     return;
   }
 }
 
-int InxRecentActivity::dashRecentMax() const {
-  if (!books || books->empty()) return 0;
-  return std::min<int>(3, static_cast<int>(books->size()));
-}
-
-void InxRecentActivity::cycleDashRecent(const int delta) {
-  const int count = dashRecentMax();
-  if (count <= 0) return;
-  dashRecent_ = ((dashRecent_ + delta) % count + count) % count;
-  requestUpdate();
-}
-
 void InxRecentActivity::dashboardActivate(const int index) {
   switch (index) {
     case 0:
-      openSelected();  // opens the first recent book; no-op when the list is empty
+      openSelected();  // opens the selected recent book; no-op when the list is empty
       return;
     case 1:
-    case 4:
       activityManager.goToReadingStats();
       return;
     case 2:
-      activityManager.goToFileTransfer();
-      return;
     case 3:
-      activityManager.goToJoinNetwork();
+    case 4: {
+      // Recent covers: slot 2..4 map to books 1..3. The continue card owns
+      // books[0]; slot 2's "全部 N 本" header is handled in the touch path so
+      // the whole card header opens the full recent list.
+      const int bookIndex = index - 1;
+      if (books != nullptr && bookIndex >= 0 && bookIndex < static_cast<int>(books->size())) {
+        onSelectBook((*books)[bookIndex].path);
+      }
       return;
+    }
     case 5:
-      activityManager.goToFileBrowser();
+      activityManager.goToRecentBooks();
+      return;
+    case 6:
+      checkJjwxcUpdates();
       return;
     default:
       return;
   }
 }
 
-Rect InxRecentActivity::dashboardCoverRect(const Rect& content) const {
-  const DashLayout rects = dashboardLayout(content);
-  return Rect{rects.firstCard.x + 24, rects.firstCard.y + 24, 168, 224};
+void InxRecentActivity::checkJjwxcUpdates() {
+#ifdef BOARD_HAS_PSRAM
+  if (syncInFlight_ || !jjwxcUpdates::sessionPresent()) return;
+  // Same constraint as the shelf's sync button: the online shelf walk may only
+  // run in the app's PSRAM-stacked worker (a failed handshake on this task can
+  // freeze it for ~60 s), so the app is started as a child and returns here.
+  syncInFlight_ = true;
+  JjwxcActivity::requestDeepLink("", JjwxcActivity::DeepLinkAction::RefreshUpdates);
+  const bool started = startActivityForResultWith<JjwxcActivity>([this](const ActivityResult& result) {
+    syncInFlight_ = false;
+    jjwxcUpdates::invalidate();
+    const auto* jjwxcResult = std::get_if<JjwxcReaderResult>(&result.data);
+    const bool completed = jjwxcResult != nullptr && jjwxcResult->completed;
+    LOG_INF("HOME", "JJWXC update check %s", completed ? "ok" : "failed");
+    requestUpdate(true);
+  });
+  if (!started) {
+    syncInFlight_ = false;
+    JjwxcActivity::requestDeepLink("", JjwxcActivity::DeepLinkAction::None);
+    LOG_ERR("HOME", "OOM: JJWXC update check activity");
+  }
+#endif
 }
 
-void InxRecentActivity::dashboardTileIconRects(const Rect& content, Rect out[4]) const {
+Rect InxRecentActivity::dashboardCoverRect(const Rect& content) const {
   const DashLayout rects = dashboardLayout(content);
-  for (int i = 0; i < 4; ++i) {
-    const Rect& tile = rects.tiles[i];
-    out[i] = Rect{tile.x + (tile.width - kDashboardTileIconSize) / 2, tile.y + 16, kDashboardTileIconSize,
-                  kDashboardTileIconSize};
-  }
+  // Bottom aligns with the action row (right column ends at +270): the cover
+  // and everything on its right share one bottom edge.
+  return Rect{rects.firstCard.x + 24, rects.firstCard.y + 58, 140, 212};
 }
 
 void InxRecentActivity::drawDashboard(const Rect& content, const bool drawCoverArt) {
   const DashLayout rects = dashboardLayout(content);
   const bool hasBook = books != nullptr && !books->empty();
+  const auto& metrics = UITheme::getInstance().getMetrics();
 
-  // Slot 0: continue reading, or the empty-state card.
+  // ---- 01 continue card (604 x 400) ---------------------------------------
   GUI.drawCardFrame(renderer, rects.firstCard, selected == 0);
   if (!hasBook) {
     GUI.drawEmptyState(renderer,
@@ -508,198 +548,275 @@ void InxRecentActivity::drawDashboard(const Rect& content, const bool drawCoverA
                             rects.firstCard.height - 4},
                        tr(STR_NO_RECENT_BOOKS));
   } else {
-    const int recentCount = dashRecentMax();
-    if (dashRecent_ >= recentCount) dashRecent_ = 0;
+    // One book only: the carousel duplicated the recent block below, so the
+    // continue card always shows books[0] and the recent row owns the others.
+    constexpr int kContinueIndex = 0;
     const Rect cover = dashboardCoverRect(content);
-    // Without this the dashboard ran with thumbnailHeight == 0: drawBookCover
-    // fell to the placeholder and prepareNextMissingCover refused to generate
-    // (device feedback: the continue card never showed a real cover).
     setThumbnailHeight(cover.height);
     if (drawCoverArt) {
-      drawBookCover(dashRecent_, cover);
+      drawBookCover(kContinueIndex, cover);
     } else {
-      // The cover is committed separately as a native-gray rectangle.
       renderer.fillRect(cover.x, cover.y, cover.width, cover.height, false);
     }
-    const int textX = cover.x + cover.width + 24;
+
     const int cardRight = rects.firstCard.x + rects.firstCard.width - 24;
+    const int textX = cover.x + cover.width + 24;
     const int textW = std::max(1, cardRight - textX);
-    const RecentBook& book = (*books)[dashRecent_];
-    const std::string title = renderer.truncatedText(
-        UI_12_FONT_ID, book.title.empty() ? book.path.c_str() : book.title.c_str(), textW, EpdFontFamily::BOLD);
-    renderer.drawText(UI_12_FONT_ID, textX, rects.firstCard.y + 32, title.c_str(), true, EpdFontFamily::BOLD);
-    const std::string author = renderer.truncatedText(UI_10_FONT_ID, book.author.c_str(), textW);
-    renderer.drawText(UI_10_FONT_ID, textX, rects.firstCard.y + 84, author.c_str());
-
-    const ReadingBookStats* stats = statsAt(dashRecent_);
+    const RecentBook& book = (*books)[kContinueIndex];
+    const ReadingBookStats* stats = statsAt(kContinueIndex);
+    const CachedChapterInfo info = chapterInfo_[kContinueIndex];
     const int pct = stats != nullptr ? static_cast<int>(stats->lastProgressPercent) : 0;
-    // One row: the "已读 N%" label, then the wave bar stretched across the
-    // remaining width (user feedback, 2026-10-16 — the stacked layout left a
-    // stubby 260px bar with the label orphaned on its own row). The row keeps
-    // clear of the author line so the swim duck's head (drawn above the
-    // waterline) cannot touch it.
-    char pctValue[16];
-    std::snprintf(pctValue, sizeof(pctValue), "%d%%", pct);
-    char pctText[48];
-    std::snprintf(pctText, sizeof(pctText), I18N.get(StrId::STR_CPY_READ_PERCENT), pctValue);
-    constexpr int kProgressRowTop = 148;
-    constexpr int kBarHeight = 24;
-    const int labelW = renderer.getTextWidth(UI_10_FONT_ID, pctText);
-    const int barX = textX + labelW + 16;
-    const int barW = std::max(24, cardRight - barX);
-    renderer.drawText(UI_10_FONT_ID, textX,
-                      rects.firstCard.y + kProgressRowTop + kBarHeight / 2 - renderer.getLineHeight(UI_10_FONT_ID) / 2,
-                      pctText);
-    GUI.drawProgressBar(renderer, Rect{barX, rects.firstCard.y + kProgressRowTop, barW, kBarHeight},
-                        static_cast<size_t>(pct), 100, false);
 
-    // "继续阅读" is the card's primary action: a black filled pill (the
-    // design's button language) instead of the old bold text link that read
-    // as static copy (user feedback, 2026-10-16).
-    // Outlined capsule: an unfocused action must not read as inverted/pressed
-    // (device feedback, 2026-10-17); black fill is reserved for the focused
-    // state language used elsewhere (chips, disclosure pills).
-    const std::string resume = std::string(tr(STR_RESUME)) + " >";
-    const int resumeW = renderer.getTextWidth(UI_12_FONT_ID, resume.c_str(), EpdFontFamily::BOLD);
-    constexpr int kPillH = 52;
-    const int pillW = resumeW + 56;
-    const int pillY = rects.firstCard.y + rects.firstCard.height - 24 - kPillH;
-    renderer.fillRoundedRect(textX, pillY, pillW, kPillH, kPillH / 2, Color::White);
-    renderer.drawRoundedRect(textX, pillY, pillW, kPillH, 2, kPillH / 2, true);
-    renderer.drawText(UI_12_FONT_ID, textX + (pillW - resumeW) / 2,
-                      pillY + (kPillH - renderer.getLineHeight(UI_12_FONT_ID)) / 2, resume.c_str(), true,
+    // Card header: last-read position left, cached/progress right. The bottom
+    // pill is the only "continue reading" affordance (the old text link
+    // duplicated this label and its chevron did not sit on the text baseline).
+    renderer.drawText(SMALL_FONT_ID, rects.firstCard.x + 24, rects.firstCard.y + 18,
+                      tr(STR_LAST_READ_AT), true, EpdFontFamily::BOLD);
+    char head[72];
+    if (info.total > 0) {
+      // Progress lives once, on the action bar; the header keeps the cache fact.
+      std::snprintf(head, sizeof(head), I18N.get(StrId::STR_CACHED_CHAPTERS_FMT),
+                    static_cast<unsigned>(info.cached), static_cast<unsigned>(info.total));
+    } else {
+      head[0] = '\0';
+    }
+    const int headW = renderer.getTextWidth(SMALL_FONT_ID, head);
+    renderer.drawText(SMALL_FONT_ID, cardRight - headW, rects.firstCard.y + 18, head);
+
+    // One type scale across the card: title 24 bold, author 18 regular, chapter
+    // 20 bold. The serif title previously fell back to a smaller CJK face for
+    // titles with glyphs outside its subset, which could make it smaller than
+    // the author line.
+    const std::string title = renderer.truncatedText(
+        UI_12_FONT_ID, book.title.empty() ? book.path.c_str() : book.title.c_str(), textW,
+        EpdFontFamily::BOLD);
+    renderer.drawText(UI_12_FONT_ID, textX, rects.firstCard.y + 58, title.c_str(), true,
                       EpdFontFamily::BOLD);
-    // Carousel position dots (recent three): filled = shown book; swipe
-    // left/right on the card cycles (user request, 2026-10-16).
-    if (recentCount > 1) {
-      constexpr int kDot = 10;
-      constexpr int kDotGap = 12;
-      const int dotsW = recentCount * kDot + (recentCount - 1) * kDotGap;
-      int dotX = cardRight - dotsW;
-      const int dotY = pillY + (kPillH - kDot) / 2;
-      for (int i = 0; i < recentCount; ++i) {
-        if (i == dashRecent_) {
-          renderer.fillRoundedRect(dotX, dotY, kDot, kDot, kDot / 2, Color::Black);
-        } else {
-          renderer.drawRoundedRect(dotX, dotY, kDot, kDot, 2, kDot / 2, true);
-        }
-        dotX += kDot + kDotGap;
-      }
+
+    std::string authorText = book.author;
+    const char* source = sourceLabelForPath(book.path);
+    if (!authorText.empty()) authorText += " · ";
+    authorText += source;
+    const std::string author = renderer.truncatedText(SMALL_FONT_ID, authorText.c_str(), textW);
+    renderer.drawText(SMALL_FONT_ID, textX, rects.firstCard.y + 100, author.c_str());
+
+    if (stats != nullptr && !stats->chapterTitle.empty()) {
+      const std::string chapter = renderer.truncatedText(UI_10_FONT_ID, stats->chapterTitle.c_str(), textW);
+      renderer.drawText(UI_10_FONT_ID, textX, rects.firstCard.y + 132, chapter.c_str(), true,
+                        EpdFontFamily::BOLD);
     }
+
+    // State pills: source (always real), finished state (derived from progress),
+    // and the snapshot's new-chapter count when present.
+    int pillX = textX;
+    const int pillY = rects.firstCard.y + 170;
+    const auto drawPill = [&](const char* label) {
+      const int textWpx = renderer.getTextWidth(SMALL_FONT_ID, label);
+      const int ph = 34;
+      const int pw = textWpx + 22;
+      renderer.fillRoundedRect(pillX, pillY, pw, ph, ph / 2, Color::White);
+      renderer.drawRoundedRect(pillX, pillY, pw, ph, 2, ph / 2, true);
+      renderer.drawText(SMALL_FONT_ID, pillX + 11, pillY + (ph - renderer.getLineHeight(SMALL_FONT_ID)) / 2, label);
+      pillX += pw + 8;
+    };
+    drawPill(source);
+    if (pct >= 100) {
+      drawPill(tr(STR_BOOK_FINISHED));
+    } else {
+      drawPill(tr(STR_NOT_FINISHED));
+    }
+#ifdef BOARD_HAS_PSRAM
+    const auto updateGap = jjwxcUpdates::gapForPath(book.path.c_str());
+    if (updateGap.known && updateGap.newChapters > 0) {
+      char tail[40];
+      std::snprintf(tail, sizeof(tail), I18N.get(StrId::STR_JJWXC_HAS_NEW_FMT),
+                    static_cast<unsigned>(std::min<uint32_t>(updateGap.newChapters, 9999)));
+      drawPill(tail);
+    }
+#endif
+    (void)metrics;
+
+    // Primary action: the row directly under the 晋江/未读完 pills, in the text
+    // column. The cover now ends on this row's bottom edge (+270), so there is
+    // no blank square under the cover and no separate button-only row.
+    constexpr int kActionH = 56;
+    const int barX = textX;
+    const int barW = std::max(1, cardRight - textX);
+    const int actionY = rects.firstCard.y + 214;
+    // Primary action shape is a capsule everywhere (h/2), not a 12 px rounded bar.
+    renderer.fillRoundedRect(barX, actionY, barW, kActionH, kActionH / 2, Color::Black);
+    const int resumeY = actionY + (kActionH - renderer.getLineHeight(UI_10_FONT_ID)) / 2;
+    const char* resumeLabel = tr(STR_CONTINUE_READING);
+    renderer.drawText(UI_10_FONT_ID, barX + 24, resumeY, resumeLabel, false, EpdFontFamily::BOLD);
+    const int arrowX = barX + 24 + renderer.getTextWidth(UI_10_FONT_ID, resumeLabel, EpdFontFamily::BOLD) + 12;
+    // A glyph, not two drawLine() strokes: on the 16-level Home canvas this
+    // keeps the chevron anti-aliased like the white label (drawLine is 1-bit).
+    renderer.drawText(UI_10_FONT_ID, arrowX, resumeY, ">", false, EpdFontFamily::BOLD);
+    char pctText[8];
+    std::snprintf(pctText, sizeof(pctText), "%d%%", pct);
+    const int pctW = renderer.getTextWidth(UI_10_FONT_ID, pctText, EpdFontFamily::BOLD);
+    renderer.drawText(UI_10_FONT_ID, barX + barW - 24 - pctW, resumeY, pctText, false, EpdFontFamily::BOLD);
+
+    // Full-width wave progress at the card's foot (design frame 01).
+    drawWaveProgress(renderer,
+                     Rect{rects.firstCard.x + 2, rects.firstCard.y + rects.firstCard.height - 38,
+                          rects.firstCard.width - 4, 34},
+                     pct);
   }
 
-  // Slot 1: last-7-days chart.
-  GUI.drawCardFrame(renderer, rects.statsCard, selected == 1);
-  auto days = ReadingStatsAnalytics::buildTimelineEntries(7);  std::sort(days.begin(), days.end(),
-            [](const ReadingStatsAnalytics::TimelineDayEntry& a, const ReadingStatsAnalytics::TimelineDayEntry& b) {
-              return a.dayOrdinal < b.dayOrdinal;
-            });
-  // The design's week strip (frame 02): a fixed today-6..today window with
-  // zero days included, weekday labels and a baseline hairline. The sparse
-  // entries alone used to stretch a single day across the whole card. Without
-  // a plausible clock there is no calendar to project, so the sparse days
-  // draw as-is.
-  const time_t now = time(nullptr);
-  const bool weekWindow = now > 1700000000;
-  std::array<uint64_t, 7> weekMs{};
-  uint32_t todayOrdinal = 0;
-  int columnCount = static_cast<int>(days.size());
-  uint64_t totalMs = 0;
-  uint64_t maxMs = 1;
-  if (weekWindow) {
-    todayOrdinal = TimeUtils::getLocalDayOrdinal(static_cast<uint32_t>(now));
-    for (const auto& day : READING_STATS.getReadingDays()) {
-      if (day.dayOrdinal <= todayOrdinal && todayOrdinal - day.dayOrdinal < weekMs.size()) {
-        weekMs[todayOrdinal - day.dayOrdinal] += day.readingMs;
-      }
-    }
-    for (const uint64_t ms : weekMs) {
-      totalMs += ms;
-      maxMs = std::max(maxMs, ms);
-    }
-    columnCount = static_cast<int>(weekMs.size());
-  } else {
-    for (const auto& day : days) {
-      totalMs += day.totalReadingMs;
-      maxMs = std::max(maxMs, day.totalReadingMs);
-    }
-  }
-  // Frame 02: the section row ("近7天阅读 / 累计 X") is bare, above the card.
+  // ---- 02 readings strip: four metrics + seven bars ------------------------
+  GUI.drawCardFrame(renderer, rects.todayCard, selected == 1);
   {
-    const int lineH = renderer.getLineHeight(UI_10_FONT_ID);
-    const int rowX = rects.sectionHeader.x;
-    const int rowRight = rects.sectionHeader.x + rects.sectionHeader.width;
-    const int textY = rects.sectionHeader.y + (rects.sectionHeader.height - lineH) / 2;
-    renderer.drawText(UI_10_FONT_ID, rowX, textY, tr(STR_DASH_LAST7), true, EpdFontFamily::BOLD);
-    const std::string totalText =
-        std::string(tr(STR_DASH_TOTAL)) + " " + ReadingStatsAnalytics::formatDurationHm(totalMs);
-    const int totalW = renderer.getTextWidth(UI_10_FONT_ID, totalText.c_str());
-    renderer.drawText(UI_10_FONT_ID, rowRight - totalW, textY, totalText.c_str());
-  }
-  // Card header: "每天阅读时长 / 日均 Y" over the bars (frame 02).
-  const std::string avgValue = ReadingStatsAnalytics::formatDurationHm(totalMs / 7);
-  const std::string avgText = std::string(I18N.get(StrId::STR_DASH_AVG)) + " " + avgValue;
-  const int avgW = renderer.getTextWidth(UI_10_FONT_ID, avgText.c_str());
-  renderer.drawText(UI_10_FONT_ID, rects.statsCard.x + 24, rects.statsCard.y + 22, I18N.get(StrId::STR_DASH_DAILY), true,
-                    EpdFontFamily::BOLD);
-  renderer.drawText(UI_10_FONT_ID, rects.statsCard.x + rects.statsCard.width - 24 - avgW, rects.statsCard.y + 22,
-                    avgText.c_str());
-  const int barAreaX = rects.statsCard.x + 24;
-  const int barAreaW = rects.statsCard.width - 48;
-  const int baseline = rects.statsCard.y + 208;
-  constexpr int maxBarH = 130;
-  if (columnCount > 0) {
-    // Frame 02's week strip is slim columns with air between them, not a
-    // continuous slab: fixed 36px bars, the rest spread evenly.
-    constexpr int kBarW = 36;
-    const int barW = kBarW < barAreaW / std::max(1, columnCount) ? kBarW : std::max(8, barAreaW / columnCount / 2);
-    const int barGap =
-        columnCount > 1 ? std::max(6, (barAreaW - columnCount * barW) / (columnCount - 1)) : 0;
-    renderer.drawLine(barAreaX, baseline, barAreaX + barAreaW - 1, baseline, true);
-    int bx = barAreaX + (columnCount > 1 ? 0 : (barAreaW - barW) / 2);
-    for (int i = 0; i < columnCount; ++i) {
-      // Oldest column left, today right (the mockup's week strip); weekMs is
-      // indexed by days-ago, so the column order flips against it.
-      const size_t daysAgo = weekWindow ? weekMs.size() - 1 - static_cast<size_t>(i) : 0;
-      const uint64_t ms = weekWindow ? weekMs[daysAgo] : days[static_cast<size_t>(i)].totalReadingMs;
-      const int barH = ms == 0 ? 10 : 10 + static_cast<int>(ms * static_cast<uint64_t>(maxBarH - 10) / maxMs);
-      renderer.fillRoundedRect(bx, baseline - barH, barW, barH, 8, Color::Black);
-      std::string shown;
-      if (weekWindow) {
-        // Day-of-month numbers (the title band's language-neutral date口径):
-        // the almanac's weekday words ("星期四") do not fit a 70px column in
-        // the high-DPI UI face and truncated to "星…", which says nothing.
-        const uint32_t ordinal = todayOrdinal - static_cast<uint32_t>(daysAgo);
-        int year = 0;
-        unsigned month = 0;
-        unsigned dayOfMonth = 0;
-        if (TimeUtils::getDateFromDayOrdinal(ordinal, year, month, dayOfMonth)) {
-          char buf[8];
-          std::snprintf(buf, sizeof(buf), "%u", dayOfMonth);
-          shown = buf;
+    const uint64_t todayMs = READING_STATS.getTodayReadingMs();
+    const uint64_t weekTotalMs = READING_STATS.getRecentReadingMs(7);
+    const uint32_t streak = READING_STATS.getCurrentStreakDays();
+    const uint64_t goalMs = getDailyReadingGoalMs();
+    char values[4][24];
+    std::snprintf(values[0], sizeof(values[0]), "%llum", static_cast<unsigned long long>(todayMs / 60000));
+    // Compact form: the strip has four 100 px columns and a full "28h 37m"
+    // collides with the next value. The same duration is shown in full on the
+    // stats page.
+    const uint64_t weekMinutes = weekTotalMs / 60000;
+    if (weekMinutes >= 600) {
+      std::snprintf(values[1], sizeof(values[1]), "%lluh", static_cast<unsigned long long>(weekMinutes / 60));
+    } else if (weekMinutes >= 60) {
+      std::snprintf(values[1], sizeof(values[1]), "%lluh%02llu",
+                    static_cast<unsigned long long>(weekMinutes / 60),
+                    static_cast<unsigned long long>(weekMinutes % 60));
+    } else {
+      std::snprintf(values[1], sizeof(values[1]), "%llum", static_cast<unsigned long long>(weekMinutes));
+    }
+    std::snprintf(values[2], sizeof(values[2]), "%ud", static_cast<unsigned>(streak));
+    std::snprintf(values[3], sizeof(values[3]), "%llum", static_cast<unsigned long long>(goalMs / 60000));
+    const freeink::Icon* icons[4] = {&icon_clock_48, &icon_chart_line_48, &icon_zap_48, &icon_target_48};
+    const StrId labels[4] = {StrId::STR_DASH_TODAY, StrId::STR_DASH_WEEK, StrId::STR_STREAK_SHORT,
+                             StrId::STR_GOAL_SHORT};
+    constexpr int kColW = 100;
+    for (int i = 0; i < 4; ++i) {
+      const int cx = rects.todayCard.x + 16 + i * kColW;
+      drawMaskIcon(renderer, *icons[i], cx, rects.todayCard.y + 16, 24);
+      renderer.drawText(UI_12_FONT_ID, cx, rects.todayCard.y + 52, values[i], true, EpdFontFamily::BOLD);
+      renderer.drawText(SMALL_FONT_ID, cx, rects.todayCard.y + 90, I18N.get(labels[i]));
+    }
+
+    // Seven slim columns on the right, today in black.
+    const int barAreaX = rects.todayCard.x + rects.todayCard.width - 148;
+    const int barAreaW = 128;
+    const int baseline = rects.todayCard.y + 88;
+    constexpr int kBarW = 12;
+    constexpr int kGap = 6;
+    std::array<uint64_t, 7> weekMs{};
+    const time_t now = time(nullptr);
+    const bool weekWindow = now > 1700000000;
+    uint32_t todayOrdinal = 0;
+    uint64_t maxMs = 1;
+    if (weekWindow) {
+      todayOrdinal = TimeUtils::getLocalDayOrdinal(static_cast<uint32_t>(now));
+      for (const auto& day : READING_STATS.getReadingDays()) {
+        if (day.dayOrdinal <= todayOrdinal && todayOrdinal - day.dayOrdinal < weekMs.size()) {
+          weekMs[todayOrdinal - day.dayOrdinal] += day.readingMs;
         }
-      } else {
-        shown = ReadingStatsAnalytics::formatDayOrdinalLabel(days[static_cast<size_t>(i)].dayOrdinal);
       }
-      const std::string truncated = renderer.truncatedText(UI_10_FONT_ID, shown.c_str(), barW + 8);
-      UITheme::drawCenteredText(renderer, Rect{bx - 4, baseline + 6, barW + 8, 24}, UI_10_FONT_ID, baseline + 8,
-                                truncated.c_str());
-      bx += barW + barGap;
+      for (const uint64_t ms : weekMs) maxMs = std::max(maxMs, ms);
+    }
+    for (int i = 0; i < 7; ++i) {
+      const size_t daysAgo = weekWindow ? weekMs.size() - 1 - static_cast<size_t>(i) : 0;
+      const uint64_t ms = weekWindow ? weekMs[daysAgo] : 0;
+      const int h = ms == 0 ? 4 : 4 + static_cast<int>(ms * 46 / maxMs);
+      const int bx = barAreaX + i * (kBarW + kGap);
+      if (i == 6) {
+        renderer.fillRoundedRect(bx, baseline - h, kBarW, h, 3, Color::Black);
+      } else {
+        renderer.fillRoundedRect(bx, baseline - h, kBarW, h, 3, Color::DarkGray);
+      }
+    }
+    renderer.drawText(SMALL_FONT_ID, barAreaX, rects.todayCard.y + 90, tr(STR_DASH_LAST7));
+  }
+
+  // ---- 03 recent covers (604 x 288) ---------------------------------------
+  GUI.drawCardFrame(renderer, rects.recentCard, selected == 2 || selected == 3 || selected == 4);
+  {
+    renderer.drawText(SMALL_FONT_ID, rects.recentCard.x + 22, rects.recentCard.y + 16,
+                      tr(STR_HOME_RECENT_READING), true, EpdFontFamily::BOLD);
+    const int total = books != nullptr ? static_cast<int>(books->size()) : 0;
+    char all[48];
+    std::snprintf(all, sizeof(all), I18N.get(StrId::STR_ALL_BOOKS_FMT), static_cast<unsigned>(total));
+    const int allW = renderer.getTextWidth(SMALL_FONT_ID, all);
+    const int chevX = rects.recentCard.x + rects.recentCard.width - 20;
+    const int allX = chevX - 10 - allW;
+    renderer.drawText(SMALL_FONT_ID, allX, rects.recentCard.y + 16, all);
+    // Same reason as the continue chevron: use a font glyph so the 16-level
+    // canvas can anti-alias it instead of thresholding drawLine() pixels.
+    renderer.drawText(SMALL_FONT_ID, chevX - 2, rects.recentCard.y + 16, ">", true, EpdFontFamily::REGULAR);
+
+    bool anyExtra = false;
+    for (int i = 0; i < 3; ++i) {
+      const int bookIndex = i + 1;
+      if (books == nullptr || bookIndex >= static_cast<int>(books->size())) continue;
+      anyExtra = true;
+      const Rect item = rects.recentBooks[i];
+      const Rect cover{item.x, item.y, 132, 184};
+      if (drawCoverArt) {
+        drawBookCover(bookIndex, cover);
+      } else {
+        renderer.fillRect(cover.x, cover.y, cover.width, cover.height, false);
+      }
+      const RecentBook& recent = (*books)[bookIndex];
+      const ReadingBookStats* stats = statsAt(bookIndex);
+      const std::string title = renderer.truncatedText(
+          SMALL_FONT_ID, recent.title.empty() ? recent.path.c_str() : recent.title.c_str(), item.width,
+          EpdFontFamily::BOLD);
+      renderer.drawText(SMALL_FONT_ID, item.x, item.y + 192, title.c_str(), true, EpdFontFamily::BOLD);
+      if (!recent.author.empty()) {
+        const std::string author =
+            renderer.truncatedText(SMALL_FONT_ID, recent.author.c_str(), item.width);
+        renderer.drawText(SMALL_FONT_ID, item.x, item.y + 220, author.c_str());
+      } else {
+        // Keep the three-line rhythm when a local book has no author: the
+        // source is the one true byline we have for it.
+        const std::string source =
+            renderer.truncatedText(SMALL_FONT_ID, sourceLabelForPath(recent.path), item.width);
+        renderer.drawText(SMALL_FONT_ID, item.x, item.y + 220, source.c_str());
+      }
+      char meta[64] = {};
+      const int pct = stats != nullptr ? static_cast<int>(stats->lastProgressPercent) : 0;
+      const std::string when = stats != nullptr ? relativeDayLabel(stats->lastReadAt) : std::string{};
+      if (!when.empty()) {
+        std::snprintf(meta, sizeof(meta), "%d%% · %s", pct, when.c_str());
+      } else {
+        std::snprintf(meta, sizeof(meta), "%d%%", pct);
+      }
+      renderer.drawText(SMALL_FONT_ID, item.x, item.y + 248, meta);
+    }
+    if (!anyExtra) {
+      UITheme::drawCenteredText(renderer, Rect{rects.recentCard.x, rects.recentCard.y + 110,
+                                               rects.recentCard.width, 40},
+                                SMALL_FONT_ID, rects.recentCard.y + 118, tr(STR_NO_RECENT_BOOKS));
     }
   }
 
-  // Slots 2..5: quick tiles.
-  for (int i = 0; i < 4; ++i) {
-    const Rect& tile = rects.tiles[i];
-    GUI.drawCardFrame(renderer, tile, selected == 2 + i);
-    // 2x (64px): at the native 32px the glyphs read as specks and two of them
-    // (Wi-Fi, file) were close to invisible (device feedback, 2026-10-16).
-    InxAppIcons::draw(renderer, kDashboardTileIcons[i], tile.x + (tile.width - kDashboardTileIconSize) / 2,
-                      tile.y + 16, kDashboardTileIconScale, false);
-    const int labelH = renderer.getLineHeight(UI_10_FONT_ID);
-    const int labelY = tile.y + tile.height - 22 - labelH;
-    UITheme::drawCenteredText(renderer, Rect{tile.x, labelY, tile.width, labelH}, UI_10_FONT_ID, labelY,
-                              I18N.get(kDashboardTileLabels[i]));
+  // ---- 04 update row (604 x 96) -------------------------------------------
+  if (syncRowVisible()) {
+    const Rect& row = rects.syncRow;
+    GUI.drawCardFrame(renderer, row, selected == 6);
+    drawMaskIcon(renderer, icon_refresh_cw_48, row.x + 24, row.y + (row.height - 28) / 2, 28);
+    const int textX = row.x + 24 + 28 + 18;
+    // Secondary action: 28 px bold sits below the 32 px book title in the
+    // scale, instead of competing with it.
+    const int lineH = renderer.getLineHeight(UI_10_FONT_ID);
+    renderer.drawText(UI_10_FONT_ID, textX, row.y + (row.height - lineH) / 2,
+                      I18N.get(StrId::STR_JJWXC_CHECK_UPDATES_ACTION), true, EpdFontFamily::BOLD);
+    const std::string action = tr(STR_CHECK_SHORT);
+    const int actionW = renderer.getTextWidth(SMALL_FONT_ID, action.c_str(), EpdFontFamily::BOLD);
+    constexpr int kPillH = 48;
+    const int pillW = actionW + 48;
+    const int pillX = row.x + row.width - 24 - pillW;
+    const int pillY = row.y + (row.height - kPillH) / 2;
+    renderer.fillRoundedRect(pillX, pillY, pillW, kPillH, kPillH / 2, Color::White);
+    renderer.drawRoundedRect(pillX, pillY, pillW, kPillH, 2, kPillH / 2, true);
+    renderer.drawText(SMALL_FONT_ID, pillX + (pillW - actionW) / 2,
+                      pillY + (kPillH - renderer.getLineHeight(SMALL_FONT_ID)) / 2, action.c_str(), true,
+                      EpdFontFamily::BOLD);
   }
 }
 
@@ -744,18 +861,18 @@ void InxRecentActivity::render(RenderLock&&) {
     if (gray16) renderer.cancelGrayscale16();
     return;
   }
+  // A tap that already queued another screen makes this frame dead on arrival:
+  // paying its ~0.4 s panel scan would be pure latency on the way to the one the
+  // user asked for (rapid Home <-> Library switching).
+  if (activityManager.isSwitchPending()) {
+    if (gray16) renderer.cancelGrayscale16();
+    return;
+  }
   if (gray16) {
-    if (content.width > 0 && content.height > 0) {
-      Rect iconRects[4];
-      dashboardTileIconRects(content, iconRects);
-      for (int i = 0; i < 4; ++i) {
-        InxAppIcons::drawModernGray(renderer, kDashboardTileIcons[i], iconRects[i].x, iconRects[i].y,
-                                    kDashboardTileIconSize, false);
-      }
-    }
     renderer.commitGrayscale16(false);
   } else {
     renderer.displayBuffer();
   }
   coverProgressPushed_ = false;  // next pass gets its own single progress push
+  coverLoadingSinceMs_ = 0;      // and its own deadline
 }

@@ -56,9 +56,38 @@ constexpr uint8_t migrateLegacySoundFeedback(const bool enabled) {
 static_assert(migrateLegacySoundFeedback(false) == CrossPointSettings::SOUND_FEEDBACK_OFF);
 static_assert(migrateLegacySoundFeedback(true) == CrossPointSettings::SOUND_FEEDBACK_MEDIUM);
 
+// Map a persisted JSON value onto a 0/1 flag. These flags are booleans, not enum
+// slots, so they must not go through the enum-style `clamp` lambda inside
+// fromJson(): that one is `val < maxVal ? val : def`, i.e. maxVal is an exclusive
+// count and the valid range is 0..maxVal-1. Passing maxVal=1 therefore declared
+// a stored 1 out of range and rewrote it to def=0 on every load, which is how
+// readerGestureHintSeen ended up 0 in memory while settings.json still said 1.
+constexpr uint8_t storedBoolFlag(const uint8_t value) { return value != 0 ? 1 : 0; }
+static_assert(storedBoolFlag(0) == 0);
+static_assert(storedBoolFlag(1) == 1);
+static_assert(storedBoolFlag(2) == 1);
+static_assert(storedBoolFlag(255) == 1);
+
 // Stack buffer for "<key>_obf" key construction — avoids a std::string
 // allocation per obfuscated setting on every save and load.
 constexpr size_t OBF_KEY_BUF = 64;
+
+// Load one fixed-size tap-zone array. Unknown / out-of-range entries fall back
+// to the struct default for that slot, and a short array pads from it. Returns
+// false when the key is absent (the caller then keeps every default).
+template <size_t N>
+bool loadTapZoneArray(JsonVariantConst doc, const char* key, uint8_t (&out)[N], const uint8_t (&fallback)[N],
+                      const uint8_t count) {
+  const JsonArrayConst arr = doc[key];
+  if (arr.isNull()) return false;
+  for (size_t i = 0; i < N; ++i) out[i] = fallback[i];
+  const size_t stored = arr.size();
+  for (size_t i = 0; i < N && i < stored; ++i) {
+    const uint8_t value = arr[i] | fallback[i];
+    out[i] = value < count ? value : fallback[i];
+  }
+  return true;
+}
 
 // Null-terminated copy into a fixed-size settings field.
 void copyToField(char* dest, const char* src, const size_t maxLen) {
@@ -186,6 +215,27 @@ void CrossPointSettings::validateFrontButtonMapping(CrossPointSettings& settings
   }
 }
 
+static uint8_t deepStyleFromLegacySleepScreen(const uint8_t legacy) {
+  using CS = CrossPointSettings;
+  switch (legacy) {
+    case CS::CUSTOM:
+      return CS::DEEP_SLEEP_CUSTOM_IMAGE;
+    case CS::COVER:
+    case CS::COVER_CUSTOM:
+      return CS::DEEP_SLEEP_COVER;
+    case CS::BLANK:
+      return CS::DEEP_SLEEP_BLANK;
+    case CS::QUICK_RESUME:
+      return CS::DEEP_SLEEP_QUICK_RESUME;
+    case CS::TRANSPARENT:
+      return CS::DEEP_SLEEP_TRANSPARENT;
+    case CS::DARK:
+    case CS::LIGHT:
+    default:
+      return CS::DEEP_SLEEP_NIGHT;
+  }
+}
+
 uint8_t CrossPointSettings::sleepTimeoutEnumToMinutes(const uint8_t legacyValue) {
   switch (legacyValue) {
     case SLEEP_1_MIN:
@@ -228,7 +278,20 @@ void CrossPointSettings::toJson(JsonDocument& doc) const {
   }
 
   doc["fakeBoldVersion"] = FAKE_BOLD_VERSION;
+  // Not in SettingsList (signed fine adjustment paired with firstLineIndent).
+  if (firstLineIndentPx != 0) {
+    doc["firstLineIndentPx"] = firstLineIndentPx;
+  }
+  if (verticalText != 0) {
+    doc["verticalText"] = verticalText;
+  }
+  // Reader text panel toggle (TextSettingsActivity Layout tab), not a
+  // SettingsList entry, so it is persisted here like verticalText.
+  if (verticalBottomAlign != 0) {
+    doc["verticalBottomAlign"] = verticalBottomAlign;
+  }
   // Front button remap — managed by RemapFrontButtons sub-activity, not in SettingsList.
+  doc["readerGestureHintSeen"] = readerGestureHintSeen;
   doc["frontButtonBack"] = frontButtonBack;
   doc["frontButtonConfirm"] = frontButtonConfirm;
   doc["frontButtonLeft"] = frontButtonLeft;
@@ -246,6 +309,18 @@ void CrossPointSettings::toJson(JsonDocument& doc) const {
   doc["hiddenAppsMask"] = hiddenAppsMask;
   doc["appsCatalogVersion"] = appsCatalogVersion;
   doc["buddyClaimed"] = buddyClaimed;
+  // Reader tap zones. The arrays are not SettingsList entries (they are edited
+  // by TapZoneSettingsActivity), so persist them here. tapZoneVersion marks the
+  // layout schema; a stored LEGACY mode keeps the grid dormant.
+  doc["tapZoneVersion"] = TAP_ZONE_SETTINGS_VERSION;
+  doc["tapZoneMode"] = tapZoneMode;
+  doc["tapZonesCustomized"] = tapZonesCustomized;
+  JsonArray tapZonesArray = doc["tapZones"].to<JsonArray>();
+  for (const uint8_t zone : tapZones) tapZonesArray.add(zone);
+  JsonArray tapZonesLongArray = doc["tapZonesLong"].to<JsonArray>();
+  for (const uint8_t action : tapZonesLong) tapZonesLongArray.add(action);
+  JsonArray miniZonesArray = doc["miniZones"].to<JsonArray>();
+  for (const uint8_t action : miniZones) miniZonesArray.add(action);
   // Font family and size — both use dynamic getter/setters in SettingsList (the
   // option lists depend on the SD font registry), so the generic loop skips them.
   doc["fontFamily"] = fontFamily;
@@ -288,6 +363,11 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc) {
   CrossPointSettings& s = *this;
   bool needsResave = false;
 
+  // Fine first-line-indent adjustment (paired with firstLineIndent above).
+  firstLineIndentPx = static_cast<int8_t>(std::clamp(doc["firstLineIndentPx"] | 0, -12, 12));
+  verticalText = static_cast<uint8_t>(std::clamp(doc["verticalText"] | 0, 0, 1));
+  verticalBottomAlign = static_cast<uint8_t>(std::clamp(doc["verticalBottomAlign"] | 0, 0, 1));
+
   auto clamp = [](uint8_t val, uint8_t maxVal, uint8_t def) -> uint8_t { return val < maxVal ? val : def; };
 
 #if CROSSPOINT_CAP_SOUND_FEEDBACK
@@ -296,6 +376,81 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc) {
     needsResave = true;
   }
 #endif
+#if CROSSPOINT_CAP_BUZZER_FEEDBACK
+  // The first builds stored a theme list (0 Crisp, 1 Soft, 2 Deep, 3 Whisper
+  // 300 us, 4-8 whisper pulses). Map it onto the continuous pitch/strength
+  // pair so an existing choice survives the switch to the slider.
+  if (doc["buzzerStrength"].isNull() && !doc["buzzerFeedbackTheme"].isNull()) {
+    static constexpr uint8_t kOldPitch[9] = {2, 1, 0, 1, 1, 1, 1, 1, 1};
+    static constexpr uint8_t kOldStrength[9] = {80, 62, 70, 50, 6, 4, 3, 1, 0};
+    const uint8_t old = doc["buzzerFeedbackTheme"] | static_cast<uint8_t>(1);
+    const uint8_t idx = old < 9 ? old : 1;
+    buzzerPitch = kOldPitch[idx];
+    buzzerStrength = kOldStrength[idx];
+    needsResave = true;
+  }
+#endif
+
+  // Legacy migration: motion page turn used to be two entries (tiltPageTurn,
+  // briefly joined by shakePageTurn). Map either onto the merged setting.
+  if (doc["motionPageTurn"].isNull()) {
+    const uint8_t legacyTilt = doc["tiltPageTurn"] | static_cast<uint8_t>(MOTION_OFF);
+    const uint8_t legacyShake = doc["shakePageTurn"] | static_cast<uint8_t>(MOTION_OFF);
+    if (legacyShake == 1) {
+      motionPageTurn = MOTION_SHAKE;
+    } else if (legacyShake == 2) {
+      motionPageTurn = MOTION_SHAKE_REVERSED;
+    } else if (legacyTilt == 1) {
+      motionPageTurn = MOTION_TILT;
+    } else if (legacyTilt == 2) {
+      motionPageTurn = MOTION_TILT_REVERSED;
+    }
+    if (legacyTilt != MOTION_OFF || legacyShake != MOTION_OFF) {
+      needsResave = true;
+    }
+  }
+
+  // Legacy migration: the refresh cadence used to be a numeric page-count
+  // enum (0=1p, 1=5p, 2=10p, 3=15p, 4=30p, 5=never) under the
+  // "refreshFrequency" key. Map onto the named tiers, nearest cadence wins
+  // (5p→Clear, 10p→Standard). The renamed key keeps the old encoding from
+  // ever being misread as a tier index.
+  if (doc["refreshProfile"].isNull() && !doc["refreshFrequency"].isNull()) {
+    const uint8_t legacyRefresh = doc["refreshFrequency"] | static_cast<uint8_t>(REFRESH_STANDARD);
+    switch (legacyRefresh) {
+      case 0:
+      case 1:
+        refreshFrequency = REFRESH_CLEAR;
+        break;
+      case 2:
+      case 3:
+        refreshFrequency = REFRESH_STANDARD;
+        break;
+      case 4:
+        refreshFrequency = REFRESH_RELAXED;
+        break;
+      case 5:
+        refreshFrequency = REFRESH_NEVER;
+        break;
+      default:
+        refreshFrequency = REFRESH_STANDARD;
+        break;
+    }
+    needsResave = true;
+  }
+
+  // 2026-10-29: the cadence became a toggle plus a page count. Files written
+  // before that only carry the tier (or the legacy counter); map the tier so an
+  // existing "Never" stays off and 15/30 keep their page count.
+  if (doc["periodicFullRefresh"].isNull()) {
+    const uint8_t tier = doc["refreshProfile"] | static_cast<uint8_t>(REFRESH_STANDARD);
+    periodicFullRefresh = tier == REFRESH_NEVER ? 0 : 1;
+    readerRefreshPages = tier == REFRESH_CLEAR ? 5 : (tier == REFRESH_RELAXED ? 30 : 15);
+    needsResave = true;
+  }
+  if (readerRefreshPages < 5) readerRefreshPages = 5;
+  if (readerRefreshPages > 120) readerRefreshPages = 120;
+  readerRefreshPages = static_cast<uint8_t>(((readerRefreshPages + 2) / 5) * 5);
 
   // Legacy migration: the aggregate statusBar field predates the split fields.
   if (doc["statusBarChapterPageCount"].isNull()) {
@@ -374,6 +529,24 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc) {
     }
   }
 
+  // Sleep model migration (2026-11): the old sleepScreen enum mixed content
+  // and polarity. DARK/LIGHT both become the night scene; polarity now comes
+  // from screenInverted (dark mode). COVER_CUSTOM falls back to COVER. The old
+  // key is never written again, but it stays readable for one upgrade.
+  if (doc["deepSleepStyle"].isNull() && !doc["sleepScreen"].isNull()) {
+    const uint8_t legacy = doc["sleepScreen"] | static_cast<uint8_t>(LIGHT);
+    deepSleepStyle = deepStyleFromLegacySleepScreen(legacy);
+    needsResave = true;
+  }
+  // Existing Read Pico saves predate the standby overlay. Treat the old
+  // "Ignore" default as the new standby default; an explicit user choice of
+  // Ignore can be restored in Settings afterwards.
+  if (doc["standbyStyle"].isNull() && FREEINK_DEVICE_READPICO &&
+      shortPwrBtn == static_cast<uint8_t>(SHORT_PWRBTN::IGNORE)) {
+    shortPwrBtn = static_cast<uint8_t>(SHORT_PWRBTN::STANDBY);
+    needsResave = true;
+  }
+
   if ((doc["fakeBoldVersion"] | static_cast<uint8_t>(0)) < FAKE_BOLD_VERSION) {
     if (doc["fakeBold"].is<uint8_t>()) {
       const uint8_t legacyFakeBold = doc["fakeBold"].as<uint8_t>();
@@ -404,6 +577,34 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc) {
     }
   }
 
+  // Reader tap zones. Saves written before this feature carry none of the keys:
+  // keep LEGACY mode with the stock grid, so their reading surface is
+  // byte-for-byte the old outer-thirds behaviour. A stored grid is validated
+  // slot by slot (unknown values fall back to that slot's default). A save that
+  // explicitly asks for CUSTOM without a grid is seeded from its gestures.
+  const bool hasStoredTapZoneMode = !doc["tapZoneMode"].isNull();
+  tapZoneMode = clamp(doc["tapZoneMode"] | static_cast<uint8_t>(TAP_ZONE_MODE_LEGACY), TAP_ZONE_MODE_COUNT,
+                      static_cast<uint8_t>(TAP_ZONE_MODE_LEGACY));
+  tapZonesCustomized = storedBoolFlag(doc["tapZonesCustomized"] | static_cast<uint8_t>(0));
+  const bool hasTapZones = loadTapZoneArray(doc, "tapZones", tapZones, tapzones::kDefaultZones, tapzones::ACTION_COUNT);
+  loadTapZoneArray(doc, "tapZonesLong", tapZonesLong, tapzones::kDefaultLongZones, tapzones::LONG_ACTION_COUNT);
+  loadTapZoneArray(doc, "miniZones", miniZones, tapzones::kDefaultMiniZones, tapzones::ACTION_COUNT);
+  // Saves written before tapZoneMode existed never recorded the selected mode.
+  // A customized grid is the only evidence that the user chose CUSTOM, so
+  // restore it instead of silently reverting to the legacy thirds at boot.
+  if (!hasStoredTapZoneMode && tapZonesCustomized && hasTapZones && tapZoneMode == TAP_ZONE_MODE_LEGACY) {
+    tapZoneMode = TAP_ZONE_MODE_CUSTOM;
+    needsResave = true;
+  }
+  if (!hasTapZones && tapZoneMode == TAP_ZONE_MODE_CUSTOM) {
+    const auto allowsTap = [](const uint8_t gesture) {
+      return gesture == TAP_AND_SWIPE || gesture == TAP_ONLY || gesture == INVERTED_TAP;
+    };
+    tapzones::seedZones(tapZones, allowsTap(previousPageGesture), allowsTap(pageTurnGesture),
+                        showReaderMenu == READER_MENU_TAP);
+    needsResave = true;
+  }
+
   if (doc["sleepTimeoutMinutes"].isNull() && !doc["sleepTimeout"].isNull()) {
     const uint8_t legacyValue =
         clamp(doc["sleepTimeout"] | (uint8_t)SLEEP_10_MIN, SLEEP_TIMEOUT_COUNT, (uint8_t)SLEEP_10_MIN);
@@ -411,6 +612,10 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc) {
     needsResave = true;
   }
   // Front button remap — managed by RemapFrontButtons sub-activity, not in SettingsList.
+  // Boolean, so use storedBoolFlag() rather than the enum-style `clamp` above:
+  // `clamp(value, 1, 0)` treats 1 as out of range and is why the one-shot hint
+  // returned after every reboot.
+  readerGestureHintSeen = storedBoolFlag(doc["readerGestureHintSeen"] | static_cast<uint8_t>(0));
   frontButtonBack = clamp(doc["frontButtonBack"] | (uint8_t)FRONT_HW_BACK, FRONT_BUTTON_HARDWARE_COUNT, FRONT_HW_BACK);
   frontButtonConfirm =
       clamp(doc["frontButtonConfirm"] | (uint8_t)FRONT_HW_CONFIRM, FRONT_BUTTON_HARDWARE_COUNT, FRONT_HW_CONFIRM);
@@ -626,6 +831,7 @@ bool CrossPointSettings::loadFromBinaryFile() {
   };
 
   sleepScreen = validated(0, sleepScreen, SLEEP_SCREEN_MODE_COUNT);
+  deepSleepStyle = deepStyleFromLegacySleepScreen(sleepScreen);
   extraParagraphSpacing = value(1, extraParagraphSpacing);
   shortPwrBtn = validated(2, shortPwrBtn, SHORT_PWRBTN_COUNT);
   statusBar = validated(3, statusBar, STATUS_BAR_MODE_COUNT);
@@ -702,10 +908,18 @@ ReaderRenderSpec CrossPointSettings::readerRenderSpec(const uint16_t viewportWid
   spec.lineCompression = getReaderLineCompression();
   spec.extraParagraphSpacing = extraParagraphSpacing;
   spec.firstLineIndent = firstLineIndent;
+  spec.firstLineIndentPx = firstLineIndentPx;
+  spec.verticalText = verticalText;
   spec.paragraphIndentSpaces = paragraphIndentSpaces;
   spec.characterSpacing = getCharacterSpacing();
   spec.wordSpacingPercent = wordSpacing;
   spec.paragraphAlignment = paragraphAlignment;
+  // Vertical layout has no "bottom" to align to: the parser lays columns out in
+  // a rotated frame and PageLine::yPos is the position along the writing
+  // direction, so shifting it would slide whole columns. Ignore the toggle there
+  // (the Layout tab hides the row in vertical mode) rather than touching the
+  // vertical render path.
+  spec.verticalBottomAlign = verticalBottomAlign != 0 && verticalText == 0;
   spec.viewportWidth = viewportWidth;
   spec.viewportHeight = viewportHeight;
   spec.hyphenationEnabled = hyphenationEnabled != 0;
@@ -786,23 +1000,28 @@ uint64_t CrossPointSettings::getDailyGoalMs() const {
 }
 
 int CrossPointSettings::getRefreshFrequency() const {
-  switch (refreshFrequency) {
-    case REFRESH_1:
-      return 1;
-    case REFRESH_5:
-      return 5;
-    case REFRESH_10:
-      return 10;
-    case REFRESH_15:
-    default:
-      return 15;
-    case REFRESH_30:
-      return 30;
-    case REFRESH_NEVER:
-      // Effectively disables the periodic full refresh; the page counter
-      // counts down from here and never reaches the threshold in practice.
-      return std::numeric_limits<int>::max();
+  if (!periodicFullRefresh) {
+    // The counter counts down from here and never reaches the threshold, so no
+    // page is ever promoted by the cadence. Chapter starts still ask for a clean
+    // through the same counter; ReaderRefresh demotes those too while this is off.
+    return std::numeric_limits<int>::max();
   }
+  return readerRefreshPages > 0 ? readerRefreshPages : 15;
+}
+
+uint8_t CrossPointSettings::getUiRefreshInterval() const {
+  // The UI counter counts pushes (a settings flip and a standby face tick each
+  // count once). The UI sweep is never disabled: a local clean over the dirty
+  // union is what a sweep now costs, and skipping it entirely would let the
+  // chrome drift. Scale it from the reader interval, clamped to the historic
+  // range (Standard = 15 pages -> 6 pushes).
+  // Independent of the reader toggle: the UI sweep with local clean on is a rect
+  // clean, not a flash, and the chrome still needs a periodic reset. Standard
+  // (15 pages) keeps the historic 6 pushes.
+  const int pushes = (static_cast<int>(readerRefreshPages) * 2 + 4) / 5;
+  if (pushes < 2) return 2;
+  if (pushes > 16) return 16;
+  return static_cast<uint8_t>(pushes);
 }
 
 void CrossPointSettings::clearSdFontFamily() {
@@ -834,7 +1053,17 @@ int CrossPointSettings::getReaderFontId() const {
   // in the page render loop) so rendering is correct even before it has run.
   const uint8_t pt =
       snapToNearestPointSize(BUILTIN_READER_POINT_SIZES, std::size(BUILTIN_READER_POINT_SIZES), fontPointSize);
+#if !defined(CROSSPOINT_SYSTEM_FONT_PACK)
+  // The bitmap profile has one built-in reader size; the pack registers every
+  // size, so the size setting must keep working there.
   if (UiHighDpiProfile::enabled) return UiHighDpiProfile::reader12FontId;
+#endif
+#if defined(CROSSPOINT_SYSTEM_FONT_PACK)
+  // The pack registers one face per point size under this id, including the
+  // sizes above 18pt that the old bitmap profile never exposed. The family
+  // setting only chooses an SD face; the pack's single family is used here.
+  return CJK_READER_SIZE_FONT_ID(pt);
+#else
   const bool sans = (fontFamily == NOTOSANS);
   switch (pt) {
     case 12:
@@ -847,4 +1076,5 @@ int CrossPointSettings::getReaderFontId() const {
     default:
       return sans ? NOTOSANS_14_FONT_ID : NOTOSERIF_14_FONT_ID;
   }
+#endif
 }

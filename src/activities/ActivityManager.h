@@ -46,6 +46,12 @@ class ActivityManager {
   std::unique_ptr<Activity> currentActivity;
   MainTabFocus mainTabFocus = MainTabFocus::Tabs;
   bool mainTabEntryReleasePending = false;
+  // Per-switch latency trace: when the activity became current and whether its
+  // first frame has landed. Consumed by the render task, so the answer includes
+  // the queue delay the owner actually waits through, not just render time.
+  uint32_t activitySwitchMs_ = 0;
+  bool awaitingFirstFrame_ = false;
+  void noteActivitySwitch();
 
  private:
   enum class StandbyBackState : uint8_t { Idle, Pressed, WaitingForRelease };
@@ -59,6 +65,10 @@ class ActivityManager {
 
   // Pending activity to be launched on next loop iteration
   std::unique_ptr<Activity> pendingActivity;
+  // Push requested while another transition was still queued (pushActivity):
+  // applied right after that transition, so a push can never discard a pending
+  // navigation. Only one push waits; a newer one replaces the older.
+  std::unique_ptr<Activity> deferredPush;
   enum class PendingAction { None, Push, Pop, Replace };
   // Shared between the main task (core 0) and the render task (core 1), so it
   // must be atomic rather than a plain/volatile enum (FreeRTOS SMP data race).
@@ -96,6 +106,10 @@ class ActivityManager {
   // (CFF's cf2_interpT2CharString frame alone is ~16 KB); the periodic memory
   // log prints this so a creeping regression is visible before it canaries.
   uint32_t renderStackMinFreeBytes() const;
+  // Serial-only diagnostics: dumps every task's state plus who holds the render
+  // mutex and who is waiting for it. Used to tell "UI blocked on renderingMutex"
+  // apart from "render task stuck inside render()" without a debugger.
+  void debugDumpTaskStates();
   void cancelIdleRender() { idleRenderGeneration.fetch_add(1, std::memory_order_relaxed); }
   bool idleRenderCancelled(uint32_t generation) const {
     return generation != idleRenderGeneration.load(std::memory_order_relaxed) || isSwitchPending() ||
@@ -126,6 +140,7 @@ class ActivityManager {
   void goToJoinNetwork();  // File Transfer straight into Join Network (post heap-defrag reboot)
   void goToUsbDrive();
   void goToSettings();
+  void goToMy();
   void goToUglyAvatar();
   void goToReadingStatsMenu();
   void goToReadingStats();
@@ -140,9 +155,11 @@ class ActivityManager {
   void goToSleep(bool fromTimeout = false);
   void goToBoot();
   bool goToPostOtaBoot(bool allowAutoPreload);
-  void goToFullScreenMessage(std::string message, EpdFontFamily::Style style = EpdFontFamily::REGULAR);
+  void goToFullScreenMessage(std::string message, EpdFontFamily::Style style = EpdFontFamily::REGULAR,
+                             std::string detail = {}, bool retryable = false);
   void goToCrashReport();
   void goToApps();
+  void goToFindBooks();
   void goToSudoku();
   void goToSokoban();
   void goToGomoku();
@@ -152,7 +169,6 @@ class ActivityManager {
   void goToWoodfish();
   void goToAirPage();
   void goToBuddy();
-  void goToStandby();
   void goToGame2048();
 #ifdef ENABLE_CHINESE_VERSION
   void goToChineseChess();
@@ -169,13 +185,24 @@ class ActivityManager {
   // This will move current activity to stack instead of deleting it
   void pushActivity(std::unique_ptr<Activity>&& activity);
 
+  // Debug/serial-test accessor; does not transfer ownership.
+  Activity* currentActivityPtr() const { return currentActivity.get(); }
+
+  // True when this activity was pushed as a child. A child's Back must pop to
+  // its parent; only a replaced root may fall back to the app grid.
+  bool hasParentActivity() const { return !stackActivities.empty(); }
+
   // Remove the currentActivity, returning the last one on stack
   // Note: if popActivity() on last activity on the stack, we will goHome()
   void popActivity();
 
   bool preventAutoSleep() const;
+  // True when an activity below the current one (usually the reader/comment
+  // panel under the standby overlay) asked to stay awake.
+  bool stackPreventAutoSleep() const;
   bool requiresExclusiveStorageLoop() const;
   bool isReaderActivity() const;
+  bool isStandbyActivity() const;
   bool keepsBluetoothAlive() const;
   bool deferBluetoothStart() const;
   bool handleForcedRefresh();
@@ -187,6 +214,17 @@ class ActivityManager {
   // The render task can call this to abort a long render early and let the
   // main task proceed with the activity switch.
   bool isSwitchPending() const { return pendingAction.load() != PendingAction::None; }
+  // True only when the reader itself is the visible activity (not a menu or a
+  // sub-page that sits above it). Used for the power-key standby gesture.
+  bool isReaderForeground() const;
+  // Push the standby overlay over the current activity; power/Back pops back
+  // to the preserved caller. Reader power-key standby uses the same path.
+  void goToStandby();
+  // Kept as an alias for the reader power-key call sites; identical to
+  // goToStandby() now that every standby entry is an overlay.
+  void goToReaderStandby();
+  // Debug hook for the serial test harness: simulate the standby power press.
+  void debugWakeStandby();
 
   // If immediate is true, the update will be triggered immediately.
   // Otherwise, it will be deferred until the end of the current loop iteration.

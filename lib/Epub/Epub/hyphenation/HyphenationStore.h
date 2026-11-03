@@ -42,7 +42,7 @@
 namespace hyphenation {
 
 // Where the bundled copy sits inside the data/spiffs partition. The partition
-// (0xc90000, 3.38 MB per partitions.csv) is not mounted as a filesystem by
+// (0xe70000, 1.5 MB per partitions_readpico.csv) is not mounted as a filesystem by
 // anything in this tree, so it is used as a plain blob store with a fixed map:
 //
 //   offset 0x00000  pinyin.dat   (349,500 bytes today, see lib/Pinyin/README.md)
@@ -75,6 +75,16 @@ class HyphenationStore {
   // validation fails -- all of which mean "hyphenation unavailable", not an error
   // the user can act on, so they are logged and otherwise swallowed.
   bool patterns(const char lang2[2], SerializedHyphenationPatterns& out);
+
+  // Called once from the main task during boot, while the stack is in internal
+  // RAM.  Reads the container and all tries into PSRAM so the render task (whose
+  // stack is in PSRAM) never has to touch internal flash for hyphenation.
+  void preloadAll();
+
+  // PDF pages need the PSRAM more than optional hyphenation.  Releases every
+  // loaded trie and disables lazy loading for the rest of this boot, so a later
+  // EPUB render cannot touch internal flash from the PSRAM-stacked render task.
+  void releaseAll();
 
   // Two-letter tag of the most recently loaded language, or nullptr. Diagnostic.
   const char* loadedLanguage() const { return haveLang_ ? lang_ : nullptr; }
@@ -119,6 +129,7 @@ class HyphenationStore {
   size_t slotCount_ = 0;
   char lang_[2] = {0, 0};
   bool haveLang_ = false;
+  bool disabled_ = false;
 };
 
 }  // namespace hyphenation

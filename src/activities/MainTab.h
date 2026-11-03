@@ -21,7 +21,10 @@ struct MainTabLayout {
 
 namespace MainTabs {
 inline constexpr int controlGap = UiHighDpiProfile::enabled ? UiHighDpiProfile::controlGap : 6;
-inline constexpr int statusBarHeight = UiHighDpiProfile::enabled ? UiHighDpiProfile::statusHeight : 28;
+// Pond v5: the status row and the page title are one 80 px mast. The classic
+// status strip is retired on high-DPI builds; the mast draws the page title on
+// the left and clock/date/battery on the right. Low-DPI themes keep the strip.
+inline constexpr int statusBarHeight = UiHighDpiProfile::enabled ? 0 : 28;
 inline constexpr int bottomBarHeight = UiHighDpiProfile::enabled ? UiHighDpiProfile::navigationHeight : 56;
 inline constexpr std::array<MainTab, 4> values = {MainTab::Recent, MainTab::Library, MainTab::Apps,
                                                   MainTab::Settings};

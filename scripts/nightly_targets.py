@@ -11,6 +11,11 @@ TARGETS = {
         'environments': {'stable': 'gh_release', 'nightly': 'gh_release_rc'},
         'supportedChannels': ['stable', 'nightly'],
         'fullInstall': False,
+        'partitionsCsv': 'partitions.csv',
+        # No-PSRAM targets stream the scalable CJK face from spiffs; the full
+        # install writes it in the same pass as the app, so nobody has to copy
+        # a font by hand after flashing.
+        'dataAssets': (('system_font', 'system_font.dat', 'spiffs', 0),),
     },
     'sticky': {
         'deviceSlug': 'sticky',
@@ -91,6 +96,8 @@ TARGETS = {
         'environments': {'nightly': 'readpico_nightly'},
         'supportedChannels': ['nightly'],
         'fullInstall': True,
+        # 7.19 MiB OTA slots for MuPDF; the C3 targets keep the shared 6.25 MiB table.
+        'partitionsCsv': 'partitions_readpico.csv',
     },
 }
 

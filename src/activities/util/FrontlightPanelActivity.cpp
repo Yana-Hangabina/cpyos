@@ -452,10 +452,17 @@ void FrontlightPanelActivity::render(RenderLock&&) {
   // flip the whole frame's polarity without the FULL waveform's blackout
   // flash. Any faint residue clears with the panel's dedicated refresh tile
   // or the next scheduled clean refresh.
+  //
+  // While a finger holds the slider, every drag frame repaints; routing those
+  // pushes as TransientUi keeps them out of the periodic GC16 sweep so a
+  // black/white flash cannot land mid-drag. A clean refresh still sweeps, and
+  // the release frame goes out Normal so any residue clears right after.
+  const auto context = (draggingSlider && !cleanRefreshPending) ? DisplayRefreshContext::TransientUi
+                                                                : DisplayRefreshContext::Normal;
 #if FREEINK_DEVICE_EEGO_A4
-  renderer.displayBuffer(cleanRefreshPending ? HalDisplay::FULL_REFRESH : HalDisplay::FAST_REFRESH);
+  renderer.displayBuffer(cleanRefreshPending ? HalDisplay::FULL_REFRESH : HalDisplay::FAST_REFRESH, context);
 #else
-  renderer.displayBuffer(cleanRefreshPending ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH);
+  renderer.displayBuffer(cleanRefreshPending ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH, context);
 #endif
   cleanRefreshPending = false;
 }

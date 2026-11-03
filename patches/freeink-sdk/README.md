@@ -179,9 +179,45 @@ gray, so each needs on-panel comparison, not just a host test.
    Verification: `test/host/transactions.cpp` carries the waveform stubs and the
    async-prefill expectation now matches the shipped 96-line cushion.
 
+8. **2026-10-28: gate-phase latch root cause — one frame must start once.**
+   The smear in `docs/engineering/read-pico-refresh-stability.md` is now traced to a
+   concrete code path, not to the area geometry:
+   - A feeder underrun sets `render_context.error = EPD_DRAW_EMPTY_LINE_QUEUE`.
+   - `lcd_calculate_frame()`'s error branch runs in **both** feeder tasks and each one
+     called `epd_lcd_start_frame()`. The two starts were ~50 µs apart; the second reset
+     the 693-cycle RMT CKV loop at the start of the first (`overlap ≈ 11 038 µs`). The
+     gate ring lost a frame's worth of clocks and stayed offset: framebuffer crisp, every
+     later refresh wrong, only a reboot restored it.
+   - Fix: `RenderContext_t.frame_started` (`atomic_bool`, reset in
+     `prepare_context_for_next_frame`) plus `claim_frame_start()` in both the error and
+     the normal trigger. Only one feeder starts a physical frame; the error path still
+     starts one blank frame so the panel completes its lap.
+   - Belt-and-suspenders: `ckv_wait_previous_loop()` at the top of
+     `epd_lcd_start_frame()` waits out the previous finite CKV loop (task context,
+     before the critical section). It logs and blocks only when an invariant is already
+     violated, so no other caller can truncate a lap.
+   - Underrun trigger and flash: the 32-line prefill (512 µs) was too small for the long
+     36/37-phase 16-level scans; the first underrun was exactly at line 32. The Read Pico
+     prefill is now **96 lines (1.5 ms)**. The cold Library entry had a second source:
+     `drawPopup()` pushes a multi-phase scan and `rebuildIndex()` / the Library render ran
+     concurrently; the feeder stalled at line 233. `LibraryListActivity::onEnter` now
+     rebuilds the index **before** the popup push.
+   - Verification: deterministic `EPD_DRAW_EMPTY_LINE_QUEUE` injection gave
+     `starts=256 early=0` (before: `early=64`, overlap 11 038 µs); a mixed
+     Library/Home/Settings/reader soak with natural underruns gave
+     `starts=1280 early=0`; after the Library reorder and prefill 96 a cold Library entry
+     produced zero underruns. Host `test_transactions.py` passes.
+   - The temporary CKV counters/tags, `CMD:INJECTERR`, `CMD:RM` and the `epd_test_error`
+     hook were stripped before regenerating this patch. The atomic claim, the CKV wait,
+     and prefill 96 are the permanent parts.
+   - Consequence for item 7's wording: the area API was a **trigger** (long multi-phase
+     scans + underruns), not the root cause. Keep the conservative full-page routing on
+     Read Pico until the fixed build has a long area/partial soak; do not treat
+     "partial-area scan" as intrinsically forbidden any more.
+
 ## Upgrading an older tree
 
-This patch grew from 20 to 26 files when items 6 and 7 landed; the idempotence marker
+This patch grew from 20 to 28 files when items 6, 7 and 8 landed; the idempotence marker
 moved from `e0470_textturn_soft_settle` to `epd_draw_base_start` when item 6 landed. A working tree that still
 carries the earlier version cannot be patched in place: `apply.sh` detects that state and
 refuses. Restore the tree to `96de1be` first (re-checkout in a scratch clone, then
@@ -201,7 +237,8 @@ git fetch --depth 1 https://github.com/0x1abin/freeink-sdk.git 96de1be6ce08eb732
 # check the fetch out as sdk_pristine, copy the working tree as sdk_work, then:
 diff -ruN --exclude=.git --exclude=.DS_Store --exclude=__pycache__ \
           --exclude=cff --exclude=psaux --exclude=ft_cff.c --exclude=ft_psaux.c \
-          --exclude=ftmodule.h \
+          --exclude=ftmodule.h --exclude=MetalioEInk4Board.h \
+          --exclude=BleKeyboardHost.cpp \
           sdk_pristine sdk_work > raw.patch
 # strip the mtime that diff appends after a TAB on every --- / +++ line, and normalise
 # the header back to the plain --exclude=.git form, so regenerating produces a
@@ -214,7 +251,8 @@ mkdir sdk_verify && tar -c -C sdk_pristine . | tar -x -C sdk_verify
 patch -p1 -d sdk_verify < 96de1be-local.patch
 diff -rq --exclude=.git --exclude=.DS_Store --exclude=__pycache__ \
          --exclude=cff --exclude=psaux --exclude=ft_cff.c --exclude=ft_psaux.c \
-         --exclude=ftmodule.h \
+         --exclude=ftmodule.h --exclude=MetalioEInk4Board.h \
+         --exclude=BleKeyboardHost.cpp \
          sdk_verify sdk_work
 ```
 
@@ -229,6 +267,8 @@ to notice; the symptom is `grep -c '^--- ' 96de1be-local.patch` coming out far t
 | --- | --- |
 | `.DS_Store`, `__pycache__` | macOS and Python artifacts. `libs/assets/Icons/tools/__pycache__/gen_icons.cpython-312.pyc` differs from pristine purely because the generator was run locally; a `Binary files … differ` line for it must never enter the patch. |
 | `cff`, `psaux`, `ft_cff.c`, `ft_psaux.c`, `ftmodule.h` | ★ **Carried by a sibling patch, not by this one.** On 2026-10-16 13:44 CFF/PSaux support was added to the vendored FreeType (upstream `96de1be` ships only autofit/base/gzip/psnames/raster/sfnt/smooth/truetype), gated behind `FREEINK_FONT_ENABLE_CFF`. That work travels as **`patches/freeink-sdk-cff/cff-otf.patch`** with its own `apply.sh` and README — apply both. Excluded here so that neither patch has to be regenerated when the other changes. |
+| `MetalioEInk4Board.h` | A pre-existing local board change not owned by this patch (AGENTS.md §19). Keep it out so regenerating this patch does not absorb another task's board work. |
+| `BleKeyboardHost.cpp` | An in-flight BLE-keyboard change in the working tree when the 2026-10-28 patch was generated; unrelated to the display/SD set. **Drop this exclude once that work becomes part of the tree's intended patch scope.** |
 
 The consequence to be honest about: **this patch is not a complete description of the
 working tree.** It is a complete description of the working tree *minus* the CFF work,

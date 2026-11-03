@@ -38,6 +38,10 @@ int UiTabListActivity::ringPos() const {
 
 void UiTabListActivity::tabActionTrampoline(const fui::ActionEvent& event, void* user) {
   auto* self = static_cast<UiTabListActivity*>(user);
+  if (event.value == kTabBarExtraAction) {
+    self->onTabBarExtraAction();
+    return;
+  }
   if (event.value < 0 || event.value >= self->tabCount()) return;
   self->onTabAction(event.value);
 }
@@ -52,8 +56,22 @@ void UiTabListActivity::onRowAction(const fui::ActionEvent& event) {
 }
 
 void UiTabListActivity::moveRingTo(const int ringIndex) {
+  closeSwipeDelete();
   activeNav().requestSelection(ringIndex);
   requestUpdate();
+}
+
+void UiTabListActivity::debugMoveRing(const int delta) {
+  const int ringSize = listCount() + 1;
+  if (ringSize <= 1) return;
+  const int next = ((ringPos() + delta) % ringSize + ringSize) % ringSize;
+  moveRingTo(next);
+}
+
+void UiTabListActivity::debugConfirm() {
+  // Same action Confirm performs on a row. The tab bar (ring 0) has no generic
+  // meaning -- subclasses own that -- so it is left alone.
+  if (ringPos() > 0) activateIndex(ringPos() - 1);
 }
 
 void UiTabListActivity::navigateButtons() {

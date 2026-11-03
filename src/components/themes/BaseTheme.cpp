@@ -98,13 +98,7 @@ constexpr int bluetoothStatusIconHeight = UiHighDpiProfile::enabled ? UiHighDpiP
 // Plot only ink pixels; the white bits are transparent. No render-time buffers.
 void drawTransparentBitmap(const GfxRenderer& renderer, const freeink::Icon& icon, const int x, const int y,
                            const bool black) {
-  for (int row = 0; row < icon.h; ++row) {
-    for (int column = 0; column < icon.w; ++column) {
-      if ((icon.bits[row * ((icon.w + 7) / 8) + column / 8] & (0x80U >> (column % 8))) == 0) {
-        renderer.drawPixel(x + column, y + row, black);
-      }
-    }
-  }
+  renderer.drawMaskAA(icon.bits, icon.w, icon.h, x, y, icon.w, icon.h, true, black);
 }
 #endif
 
@@ -1060,12 +1054,18 @@ Rect BaseTheme::drawPopup(const GfxRenderer& renderer, const char* message) cons
   const int h = textHeight + marginY * 2;
   const int x = (renderer.getScreenWidth() - w) / 2;
 
+#if !FREEINK_DEVICE_READPICO
   // Snapshot the page so the popup can be pushed as a changed region instead of
   // a full-panel scan. Allocation failure falls back to the blocking push.
+  // Read Pico: displayWindow degrades to a full-page differential push (area
+  // scans latch this panel), so the snapshot + byte-wise diff would be pure dead
+  // work -- a 104 KB PSRAM alloc and a ~208 KB scan whose region is discarded.
+  // Skip straight to the single push there.
   auto before = memory::makePsramByteBufferUninitializedNoThrow(renderer.getBufferSize());
   if (before) {
     memcpy(before.get(), renderer.getFrameBuffer(), renderer.getBufferSize());
   }
+#endif
 
   const bool useRoundedPopup = metrics.popupCornerRadius > 0;
   if (useRoundedPopup) {
@@ -1080,6 +1080,7 @@ Rect BaseTheme::drawPopup(const GfxRenderer& renderer, const char* message) cons
   const int textX = x + (w - textWidth) / 2;
   const int textY = y + marginY + metrics.popupTextBaselineOffsetY;
   renderer.drawText(UI_12_FONT_ID, textX, textY, message, metrics.popupTextInverted, popupFontFamily);
+#if !FREEINK_DEVICE_READPICO
   if (before) {
     const auto region = readerutil::changedRegion(before.get(), renderer.getFrameBuffer(),
                                                   renderer.getDisplayHeight(), renderer.getDisplayWidthBytes());
@@ -1088,33 +1089,14 @@ Rect BaseTheme::drawPopup(const GfxRenderer& renderer, const char* message) cons
       return Rect{x, y, w, h};
     }
   }
+#endif
+#if FREEINK_DEVICE_READPICO
+  // Transient card over a stable page: keep it out of the UI GC16 sweep.
+  renderer.displayBuffer(HalDisplay::FAST_REFRESH, DisplayRefreshContext::TransientUi);
+#else
   renderer.displayBuffer();
+#endif
   return Rect{x, y, w, h};
-}
-
-void BaseTheme::fillPopupProgress(const GfxRenderer& renderer, const Rect& layout, const int progress) const {
-  const auto& metrics = UITheme::getInstance().getMetrics();
-  const int barHeight = metrics.popupProgressBarHeight;
-  const int barWidth =
-      std::max(0, layout.width - metrics.popupMarginX * 2);  // twice the margin in drawPopup to match text width
-  const int barX = layout.x + (layout.width - barWidth) / 2;
-  const int barY = layout.y + layout.height - metrics.popupMarginY / 2 - barHeight / 2 - 1;
-  if (barWidth <= 0 || barHeight <= 0) {
-    renderer.displayBuffer(HalDisplay::FAST_REFRESH);
-    return;
-  }
-
-  const int scaledProgress = metrics.popupProgressClampPercent ? std::clamp(progress, 0, 100) : progress;
-  const int fillWidth = barWidth * scaledProgress / 100;
-
-  if (metrics.popupProgressDrawOutline) {
-    renderer.drawRect(barX, barY, barWidth, barHeight, 1, metrics.popupProgressOutlineInverted);
-  }
-  if (fillWidth > 0) {
-    renderer.fillRect(barX, barY, fillWidth, barHeight, metrics.popupProgressFillInverted);
-  }
-
-  renderer.displayBuffer(HalDisplay::FAST_REFRESH);
 }
 
 void BaseTheme::drawStatusBar(GfxRenderer& renderer, const float bookProgress, const int currentPage,
@@ -1351,8 +1333,14 @@ void BaseTheme::drawActionButton(const GfxRenderer& renderer, const Rect rect, c
   renderer.drawText(UI_10_FONT_ID, textX, textY, label, foregroundBlack, EpdFontFamily::BOLD);
 }
 
-void BaseTheme::drawOptionPopup(const GfxRenderer& renderer, const char* title, const std::vector<std::string>& options,
+void BaseTheme::drawOptionPopup(const GfxRenderer& renderer, const char* title, const char* headline,
+                                int headlineHeight, const std::vector<std::string>& options,
                                 int selectedIndex) const {
+  // This base fallback is not reached on Read Pico: OptionPopup's dialog path runs
+  // only for the CPY theme (which overrides this and renders the headline inside the
+  // card). Kept signature-compatible; the headline band is ignored here.
+  (void)headline;
+  (void)headlineHeight;
   const auto& metrics = UITheme::getInstance().getMetrics();
   const auto pageWidth = renderer.getScreenWidth();
   const auto pageHeight = renderer.getScreenHeight();

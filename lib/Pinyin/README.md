@@ -24,7 +24,7 @@ the loader takes them in order:
 | Pinyin dictionary data (pypinyin 0.55.0) | MIT, see `scripts/pinyin/LICENSE.pypinyin` |
 
 **Flashing bundles it.** CrossMux's partition tables carry a data partition
-(`data`/`spiffs`, readpico: 3.38 MB at `0xc90000`) that nothing mounts — no
+(`data`/`spiffs`, readpico: 1.5 MB at `0xe70000`) that nothing mounts — no
 code in the tree registers a filesystem there, and a device dump shows it
 erased. The flasher writes the same `pinyin.dat` file into it as a second
 image, and the firmware, finding no card copy, reads it into PSRAM exactly like
@@ -33,7 +33,7 @@ the card file:
 ```sh
 # readpico; the offset comes from partitions.csv
 ~/.platformio/penv/bin/python -m esptool --chip esp32s3 --port "$PORT" --baud 921600 \
-  write_flash 0x10000 firmware.bin 0xc90000 build/pinyin.dat
+  write_flash 0x10000 firmware.bin 0xe70000 build/pinyin.dat
 ```
 
 The firmware only ever *reads* that partition: a board whose data partition

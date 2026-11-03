@@ -1,9 +1,17 @@
 #pragma once
 
 // Per-row leading icons for the CPY settings list (design frame 06: every row
-// carries a 40px glyph). Lucide (MIT) bitmaps from listIcons48.h; rows without
-// a sensible match return nullptr and simply render without an icon rather
-// than wearing a misleading one.
+// carries a 40px glyph). Lucide (MIT) bitmaps from listIcons48.h.
+//
+// Every row that can appear in the four Settings tabs must resolve to a glyph:
+// FreeInkUI only reserves the leading slot for rows that have one, so a nullptr
+// shifts that row's label ~58 px left of its neighbours. That covers the
+// SettingInfo entries, the ACTION rows appended in
+// SettingsActivity::rebuildSettingsLists() (Text Settings, Wi-Fi, About, ...),
+// and the dictionary row built at runtime.
+// `scripts/tests/test_settings_icons.py` audits the real sources and fails when
+// a visible row is missing here, so add a mapping (and a whitelist entry with a
+// written reason if a row is deliberately icon-less) instead of leaving a gap.
 
 #include <I18nKeys.h>
 
@@ -14,8 +22,16 @@ namespace settings_icons {
 inline const freeink::Icon* forSetting(const StrId id) {
   switch (id) {
     // Displays
-    case StrId::STR_SLEEP_SCREEN:
+    case StrId::STR_STANDBY_STYLE:
       return &icon_clock_48;
+    case StrId::STR_LIGHT_SLEEP_STYLE:
+    case StrId::STR_DEEP_SLEEP_STYLE:
+      return &icon_moon_48;
+    case StrId::STR_SLEEP_STATE_BADGE:
+      return &icon_info_48;
+    case StrId::STR_STANDBY_IMAGE:
+    case StrId::STR_LIGHT_SLEEP_IMAGE:
+    case StrId::STR_DEEP_SLEEP_IMAGE:
     case StrId::STR_SLEEP_COVER_MODE:
     case StrId::STR_SLEEP_COVER_FILTER:
     case StrId::STR_READING_BACKGROUND:
@@ -37,7 +53,10 @@ inline const freeink::Icon* forSetting(const StrId id) {
     case StrId::STR_BATTERY:
       return &icon_battery_48;
     case StrId::STR_REFRESH_FREQ:
+    case StrId::STR_PERIODIC_REFRESH:
       return &icon_refresh_cw_48;
+    case StrId::STR_REFRESH_INTERVAL:
+      return &icon_timer_48;
     case StrId::STR_UI_THEME:
       return &icon_palette_48;
     case StrId::STR_INX_RECENT_LAYOUT:
@@ -48,6 +67,7 @@ inline const freeink::Icon* forSetting(const StrId id) {
     case StrId::STR_READER_MENU_STYLE:
       return &icon_panel_bottom_48;
     case StrId::STR_UI_DENSITY:
+    case StrId::STR_UI_FONT_SCALE:
       return &icon_sliders_horizontal_48;
     case StrId::STR_SUNLIGHT_FADING_FIX:
     case StrId::STR_DBL_CLICK_PWR_LIGHT:
@@ -101,6 +121,7 @@ inline const freeink::Icon* forSetting(const StrId id) {
     case StrId::STR_PAGE_TURN_DIRECTION:
     case StrId::STR_FRONT_BTN_FOLLOW_ORIENTATION:
     case StrId::STR_TILT_PAGE_TURN:
+    case StrId::STR_MOTION_PAGE_TURN:
       return &icon_rotate_cw_48;
     case StrId::STR_IMAGE_SCALING:
       return &icon_maximize_48;
@@ -114,6 +135,24 @@ inline const freeink::Icon* forSetting(const StrId id) {
       return &icon_trophy_48;
     case StrId::STR_ACHIEVEMENT_POPUPS:
       return &icon_bell_48;
+    // Reader tab: navigation rows and the runtime dictionary row. They sit in
+    // the same list as the value rows above, so they need the same slot.
+    case StrId::STR_FAST_PAGE_TURN:
+      return &icon_zap_48;
+    case StrId::STR_DICTIONARY:
+    case StrId::STR_MANAGE_DICTIONARIES:
+      return &icon_book_48;
+    case StrId::STR_TEXT_SETTINGS:
+      return &icon_type_48;
+    case StrId::STR_MANAGE_FONTS:
+      return &icon_case_sensitive_48;
+    // Status-bar subpage row; it never takes this list's path today, but a
+    // hide/bottom/top mode belongs to the same glyph if that changes.
+    case StrId::STR_CUSTOMISE_STATUS_BAR:
+    case StrId::STR_XTC_STATUS_BAR:
+      return &icon_panel_bottom_48;
+    case StrId::STR_READING_STATS:
+      return &icon_chart_line_48;
 
     // Controls
     case StrId::STR_SIDE_BTN_LAYOUT:
@@ -122,6 +161,8 @@ inline const freeink::Icon* forSetting(const StrId id) {
     case StrId::STR_TOUCH_READER_CONTROLS:
     case StrId::STR_LONG_PRESS_BEHAVIOR:
       return &icon_hand_48;
+    case StrId::STR_TAP_ZONES:
+      return &icon_layout_grid_48;
     case StrId::STR_NEXT_PAGE_GESTURE:
       return &icon_chevron_right_48;
     case StrId::STR_PREV_PAGE_GESTURE:
@@ -134,6 +175,15 @@ inline const freeink::Icon* forSetting(const StrId id) {
     case StrId::STR_BACK_SHORT_TO_FILE_BROWSER:
     case StrId::STR_OPDS_DOWNLOAD_FOLDER:
       return &icon_folder_48;
+    // Controls tab: navigation rows. Bluetooth and the home-key remap are board
+    // dependent (BLE host / capacitive home key); mapped unconditionally so the
+    // list is aligned on every board that shows them.
+    case StrId::STR_BLUETOOTH:
+      return &icon_bluetooth_48;
+    case StrId::STR_HOME_BUTTON:
+      return &icon_house_48;
+    case StrId::STR_REMAP_FRONT_BUTTONS:
+      return &icon_sliders_horizontal_48;
 
     // System
     case StrId::STR_TIME_TO_SLEEP:
@@ -158,6 +208,46 @@ inline const freeink::Icon* forSetting(const StrId id) {
       return &icon_upload_48;
     case StrId::STR_SYNC_BEHAVIOR:
       return &icon_refresh_cw_48;
+    // Buzzer feedback (Read Pico): the source is a sound event, the pitch is a
+    // tone, and the strength is a continuous level.
+    case StrId::STR_BUZZER_FEEDBACK:
+      return &icon_volume_2_48;
+    case StrId::STR_BUZZER_PITCH:
+      return &icon_music_48;
+    case StrId::STR_BUZZER_STRENGTH:
+      return &icon_sliders_horizontal_48;
+    // System tab: navigation rows, in the order the list shows them.
+    case StrId::STR_APPS_TITLE:
+      return &icon_blocks_48;
+    case StrId::STR_APP_VISIBILITY:
+      return &icon_layout_grid_48;
+    case StrId::STR_DATE_AND_TIME:
+      return &icon_clock_48;
+    case StrId::STR_WIFI_NETWORKS:
+      return &icon_wifi_48;
+    case StrId::STR_KOREADER_SYNC:
+    case StrId::STR_OPDS_SERVERS:
+      return &icon_radio_tower_48;
+    case StrId::STR_CLEAR_READING_CACHE:
+      return &icon_eraser_48;
+    case StrId::STR_RESTORE_SYSTEM_SETTINGS:
+      return &icon_refresh_cw_48;
+    case StrId::STR_CHECK_UPDATES:
+      return &icon_download_48;
+    // A firmware file dragged onto the card, not the U-disk mode.
+    case StrId::STR_SD_FIRMWARE_UPDATE:
+      return &icon_file_48;
+    // Three full-screen refreshes; the arrow glyph reads as "restore the panel".
+    case StrId::STR_SCREEN_REPAIR:
+      return &icon_maximize_48;
+    case StrId::STR_PLUGINS:
+      return &icon_blocks_48;
+    case StrId::STR_KEYBOARD_LAYOUTS:
+      return &icon_keyboard_48;
+    case StrId::STR_ABOUT:
+      return &icon_info_48;
+    case StrId::STR_LANGUAGE:
+      return &icon_languages_48;
 
     default:
       return nullptr;

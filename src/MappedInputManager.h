@@ -72,6 +72,10 @@ class MappedInputManager {
   // the long-press opened. The SDK owns that latch and self-clears it once the
   // contact ends.
   bool wasScreenLongPress(int& x, int& y) const;
+  // Swallow the rest of the current contact (its hold and release edge) without
+  // consuming a long-press event. The reader uses this when its own, longer hold
+  // timer opens a selection: the lift must not also page-turn.
+  void suppressScreenTouch() const { gpio.suppressTouchContact(); }
   bool isScreenTouchHeld(int& x, int& y) const;
   // Raw release edge, also true when the contact ended in a swipe or drag-off
   // (which wasScreenTapped never reports). InputSnapshot builders forward it
@@ -100,6 +104,10 @@ class MappedInputManager {
   // pending swipe. Lets a screen distinguish "swipe from the sheet grabber"
   // from an ordinary list scroll.
   bool wasSwipeGeometry(int& sx, int& sy, int& ex, int& ey) const;
+  // One-shot two-finger pinch/spread. `scale` > 1 means spread (zoom in), < 1
+  // means pinch. The reader maps it onto one font-size step; there is no
+  // continuous zoom (an e-ink panel reflows, it cannot scale a page).
+  bool wasPinch(float& scale) const;
   // Back = left-to-right swipe anchored at the left edge. Public so swipe-mode
   // page turns (reader) can exclude it from a plain SwipeDir::Right.
   bool wasBackGesture() const;
@@ -172,6 +180,16 @@ class MappedInputManager {
   void rememberTouchHeldTime() const;
   void suppressNextRelease(Button button) const;
 
+ public:
+  // A press that woke the device (light sleep) must never also count as an
+  // in-app long press. Standby sets this on wake; main swallows the whole press
+  // and clears it on release.
+  void notePowerWakeFromSleep() { powerWakeReleasePending_ = true; }
+  bool powerWakeReleasePending() const { return powerWakeReleasePending_; }
+  void clearPowerWakeRelease() { powerWakeReleasePending_ = false; }
+
+ private:
+
   mutable HomeButtonInput homeButtonInput;
   mutable HomeButtonAction homeAction = HomeButtonAction::Ignore;
   mutable HomeButtonAction deferredHomeAction = HomeButtonAction::Ignore;
@@ -180,6 +198,7 @@ class MappedInputManager {
   mutable unsigned long touchHeldOverrideAt = 0;
   mutable uint16_t longPressFiredButtons = 0;
   mutable uint16_t suppressedReleaseButtons = 0;
+  bool powerWakeReleasePending_ = false;
   mutable std::array<bool, kButtonCount> blePressEdges{};
   mutable std::array<bool, kButtonCount> bleReleaseEdges{};
   mutable std::array<bool, kButtonCount> blePendingEdges{};

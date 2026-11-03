@@ -22,10 +22,18 @@ class HalPowerManager {
 
   enum LockMode { None, NormalSpeed };
   LockMode currentLockMode = None;
-  SemaphoreHandle_t modeMutex = nullptr;  // Protect lock mode, clock transitions, and isLowPower
+  SemaphoreHandle_t modeMutex = nullptr;
+ public:
+  // Serial-only diagnostics (see HalStorage::debugMutexHolderName).
+  const char* debugModeMutexHolderName() const;
+ private:  // Protect lock mode, clock transitions, and isLowPower
 
  public:
-  enum class LightSleepWakeReason : uint8_t { Timer, PowerButton, Failed };
+  enum class LightSleepWakeReason : uint8_t {
+    Timer,        // the requested sleep window elapsed
+    PowerButton,  // the PMU key produced an event
+    Failed
+  };
 
 #if BOARD_HAS_PSRAM
   static constexpr int LOW_POWER_FREQ = 80;  // MHz
@@ -53,9 +61,27 @@ class HalPowerManager {
 
   // Enter one light-sleep cycle. GPIO and timer wake sources are removed before returning.
   LightSleepWakeReason lightSleepFor(uint32_t seconds) const;
+  // Why the most recent light-sleep attempt returned Failed (0 = not a failure):
+  // 1 invalid request, 2 board not ready, 3 failed to arm GPIO wake,
+  // 4 failed to arm the timer, 5 esp_light_sleep_start() error,
+  // 6 too many non-key GPIO wakes, 7 unexpected wake cause,
+  // 8 IOE INT# still asserted after draining.
+  static uint8_t lastLightSleepFailure();
+  // Raw esp_err_t from the last light-sleep failure (0 when none).
+  static int lastLightSleepError();
 
   // Get battery percentage (range 0-100)
   uint16_t getBatteryPercentage() const;
+
+  // Raw pack telemetry for diagnostics (mV / PMU SOC / charge state). `valid`
+  // is false on boards without a PMU or when the read/CRC fails.
+  struct BatteryTelemetry {
+    bool valid = false;
+    uint16_t millivolts = 0;
+    uint16_t socPermille = 0;
+    uint8_t chargeState = 0;
+  };
+  BatteryTelemetry readBatteryTelemetry() const;
 
   // RAII helper class to manage power saving locks
   // Usage: create an instance of Lock in a scope to disable power saving, for example when running a task that needs
@@ -63,9 +89,13 @@ class HalPowerManager {
   class Lock {
     friend class HalPowerManager;
     bool valid = false;
+    bool quiet_ = false;
 
    public:
-    explicit Lock();
+    // `quiet` suppresses the "already held" error. Callers that can tolerate
+    // running without the lock (a network request competing with a render pass)
+    // use it instead of adding an error line to every collision.
+    explicit Lock(bool quiet = false);
     ~Lock();
 
     // Non-copyable and non-movable

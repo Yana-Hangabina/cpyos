@@ -14,11 +14,16 @@
 #include <string_view>
 #include <vector>
 
+#include "LineBreakRules.h"
 #include "TokenBoundary.h"
 #include "hyphenation/HyphenationCommon.h"
 #include "hyphenation/Hyphenator.h"
 
 constexpr int MAX_COST = std::numeric_limits<int>::max();
+// Ceiling for the reader-level first-line indent (book CSS indent + the fine
+// px adjustment). Well under any realistic viewport width, but enough to keep
+// a corrupted setting from starving the first line.
+constexpr int kMaxFirstLineIndentPx = 240;
 
 namespace {
 
@@ -187,35 +192,40 @@ std::vector<Hyphenator::BreakInfo> hangulLineEndBreaks(const std::string& word) 
 }
 
 std::vector<size_t> cjkCharacterBreakByteOffsets(const std::string& text) {
-  struct CodepointBoundary {
-    uint32_t cp;
-    size_t endOffset;
-  };
-
-  std::vector<CodepointBoundary> codepoints;
-  codepoints.reserve(text.size());
-  bool hasCjkBreakable = false;
-
   const auto* ptr = reinterpret_cast<const unsigned char*>(text.data());
   const auto* const start = ptr;
+  uint32_t previous = utf8NextCodepoint(&ptr);
+  if (previous == 0) return {};
+  bool hasCjkBreakable = utf8IsCjkBreakable(previous);
+  // Count first so words without accepted boundaries need no storage.
+  size_t boundaryCount = 0;
+
   while (*ptr) {
-    const uint32_t cp = utf8NextCodepoint(&ptr);
-    if (cp == 0) break;
-    if (utf8IsCjkBreakable(cp)) {
+    const uint32_t current = utf8NextCodepoint(&ptr);
+    if (current == 0) break;
+    if (utf8IsCjkBreakable(current)) {
       hasCjkBreakable = true;
     }
-    codepoints.push_back({cp, static_cast<size_t>(ptr - start)});
+    if (hasCjkBreakOpportunityBetween(previous, current)) {
+      ++boundaryCount;
+    }
+    previous = current;
   }
 
-  if (!hasCjkBreakable || codepoints.size() < 2) return {};
+  if (!hasCjkBreakable || boundaryCount == 0) return {};
 
   std::vector<size_t> allowedOffsets;
-  allowedOffsets.reserve(codepoints.size() - 1);
-  for (size_t i = 0; i + 1 < codepoints.size(); ++i) {
-    const uint32_t current = codepoints[i].cp;
-    const uint32_t next = codepoints[i + 1].cp;
-    if (!hasCjkBreakOpportunityBetween(current, next)) continue;
-    allowedOffsets.push_back(codepoints[i].endOffset);
+  allowedOffsets.reserve(boundaryCount);
+  ptr = start;
+  previous = utf8NextCodepoint(&ptr);
+  while (*ptr) {
+    const size_t offset = static_cast<size_t>(ptr - start);
+    const uint32_t current = utf8NextCodepoint(&ptr);
+    if (current == 0) break;
+    if (hasCjkBreakOpportunityBetween(previous, current)) {
+      allowedOffsets.push_back(offset);
+    }
+    previous = current;
   }
   return allowedOffsets;
 }
@@ -443,6 +453,35 @@ bool ParsedText::storeWord(const std::string_view text, WordStore::StoredWord& o
 void ParsedText::addWord(std::string word, const EpdFontFamily::Style fontStyle, const bool underline,
                          const bool attachToPrevious, const uint32_t visibleTextOffset, const uint8_t linkId) {
   if (word.empty()) return;
+
+  // The reader's indent mode overrides the book, so a paragraph that starts with
+  // hand-typed spaces (U+3000 pairs are how most Chinese web novels indent) must
+  // not get BOTH that indent and the reader's. Strip the leading run once, on the
+  // paragraph's first non-empty word. Auto mode leaves the text untouched, which
+  // is what keeps a book's own typography intact.
+  if (stripLeadingIndent && paragraphStartPending) {
+    size_t skip = 0;
+    while (skip < word.size()) {
+      const auto c = static_cast<unsigned char>(word[skip]);
+      if (c == ' ' || c == '\t') {
+        ++skip;
+        continue;
+      }
+      if (c == 0xC2 && skip + 1 < word.size() && static_cast<unsigned char>(word[skip + 1]) == 0xA0) {
+        skip += 2;  // U+00A0 no-break space
+        continue;
+      }
+      if (c == 0xE3 && skip + 2 < word.size() && static_cast<unsigned char>(word[skip + 1]) == 0x80 &&
+          static_cast<unsigned char>(word[skip + 2]) == 0x80) {
+        skip += 3;  // U+3000 ideographic space
+        continue;
+      }
+      break;
+    }
+    if (skip > 0) word.erase(0, skip);
+    if (word.empty()) return;  // the whole word was indent: keep waiting
+    paragraphStartPending = false;
+  }
 
   // The device fonts carry no combining-mark positioning, so EPUB text stored in NFD
   // (a base letter followed by separate combining accents -- common for Vietnamese,
@@ -710,7 +749,7 @@ void ParsedText::ensureRubyCapacity() {
 }
 
 int ParsedText::resolveFirstLineIndent(const bool isFirstLine, const GfxRenderer& renderer, const int fontId) const {
-  if (!isFirstLine || !firstLinePending || !isNaturalAlign) {
+  if (!isFirstLine || !firstLinePending) {
     return 0;
   }
   // The reader-level first-line-indent control has three states:
@@ -723,24 +762,34 @@ int ParsedText::resolveFirstLineIndent(const bool isFirstLine, const GfxRenderer
   // Extra paragraph spacing never affects the indent, so turning it on no
   // longer wipes out a book's built-in first-line indent.
   if (firstLineIndent == FirstLineIndent::NoIndent) {
-    return 0;
+    return std::clamp<int>(firstLineIndentPx, 0, kMaxFirstLineIndentPx);
   }
   if (firstLineIndent == FirstLineIndent::Auto) {
-    return blockStyle.textIndentDefined ? blockStyle.textIndent : 0;
+    // Auto keeps the book's own indent, but only for naturally aligned blocks: a
+    // centred heading is already positioned and must not be pushed right.
+    if (!isNaturalAlign) return 0;
+    const int base = blockStyle.textIndentDefined ? blockStyle.textIndent : 0;
+    return std::clamp(base + static_cast<int>(firstLineIndentPx), 0, kMaxFirstLineIndentPx);
   }
   const int spaceIndent =
       scaleSpace(renderer.getSpaceWidth(fontId, EpdFontFamily::REGULAR), wordSpacingPercent) * paragraphIndentSpaces;
   const bool hasCjkText = std::any_of(words.begin(), words.end(), [this](const auto& word) {
     return containsCjkBreakableCodepoint(wordStore.view(word));
   });
-  if (!hasCjkText) return spaceIndent;
-
-  const int cjkAdvance = renderer.getTextAdvanceX(fontId, "我", EpdFontFamily::REGULAR);
-  return cjkAdvance > 0 ? cjkAdvance * 2 : spaceIndent;
+  int base = spaceIndent;
+  if (hasCjkText) {
+    const int cjkAdvance = renderer.getTextAdvanceX(fontId, "我", EpdFontFamily::REGULAR);
+    if (cjkAdvance > 0) base = cjkAdvance * 2;
+  }
+  // The fine adjustment is applied last so it composes with all three modes
+  // (Auto keeps the book's own indent but can still be nudged). Clamped to a
+  // sane band: negative resolves to flush, and an absurdly large value would
+  // starve the line breaker's first line.
+  return std::clamp(base + static_cast<int>(firstLineIndentPx), 0, kMaxFirstLineIndentPx);
 }
 // Consumes data to minimize memory usage
 bool ParsedText::layoutAndExtractLines(const GfxRenderer& renderer, const int fontId, const uint16_t viewportWidth,
-                                       const std::function<bool(std::unique_ptr<TextBlock>, uint32_t)>& processLine,
+                                       const std::function<bool(std::unique_ptr<TextBlock>, uint32_t, bool)>& processLine,
                                        const bool includeLastLine, const int8_t characterSpacing,
                                        const uint8_t wordSpacingPercent) {
   if (words.empty()) {
@@ -822,7 +871,8 @@ bool ParsedText::layoutAndExtractLines(const GfxRenderer& renderer, const int fo
 
   for (size_t i = 0; i < lineCount; ++i) {
     if (!extractLine(i, breakAt(i), i > 0 ? breakAt(i - 1) : 0, lineBreakCount, pageWidth, wordWidths, wordContinues,
-                     wordNoSpaceBefore, processLine, renderer, fontId))
+                     wordNoSpaceBefore, processLine, renderer, fontId,
+                     includeLastLine && i + 1 == lineCount))
       return false;
   }
 
@@ -1102,13 +1152,27 @@ bool ParsedText::computeLineBreaks(const GfxRenderer& renderer, const int fontId
 
       currlen += wordWidths[j] + gap + (j == i ? extraStartOffset : 0);
 
-      if (currlen > effectivePageWidth) {
+      // Kinsoku hanging: a trailing sentence mark may overhang the right margin
+      // by half an em instead of being pushed to the next line. The glyph still
+      // draws at its normal position, so the overflow lands in the page margin.
+      const int hangingAllowance = LineBreakRules::hangableAllowance(lastCodepoint(wordAt(j)), wordWidths[j]);
+      if (currlen > effectivePageWidth + hangingAllowance) {
         break;
       }
 
       // A normal continuation is unbreakable. continues=true + noSpaceBefore=true is the compact
       // breakable-attachment state used after explicit hyphen characters.
       if (j + 1 < totalWordCount && !TokenBoundary::allowsBreak(continuesVec[j + 1], noSpaceBeforeVec[j + 1])) {
+        continue;
+      }
+
+      // Kinsoku prohibitions: never break before a closing mark, never break
+      // after an opening mark. `j == i` stays allowed so a paragraph that
+      // starts with such a mark still gets a line instead of falling through to
+      // the oversized-word fallback below.
+      if (j + 1 < totalWordCount && j > static_cast<size_t>(i) &&
+          (LineBreakRules::isLineStartForbidden(firstCodepoint(wordAt(j + 1))) ||
+           LineBreakRules::isLineEndForbidden(lastCodepoint(wordAt(j))))) {
         continue;
       }
 
@@ -1391,11 +1455,20 @@ bool ParsedText::hyphenateWordAtIndex(const size_t wordIndex, const int availabl
   return true;
 }
 
-bool ParsedText::extractLine(const size_t lineIndex, const size_t lineBreak, const size_t lastBreakAt,
+bool ParsedText::extractLine(const size_t lineIndex, const size_t lineBreak, size_t lastBreakAt,
                              const size_t lineCount, const int pageWidth, const std::vector<uint16_t>& wordWidths,
                              const std::vector<bool>& continuesVec, const std::vector<bool>& noSpaceBeforeVec,
-                             const std::function<bool(std::unique_ptr<TextBlock>, uint32_t)>& processLine,
-                             const GfxRenderer& renderer, const int fontId) {
+                             const std::function<bool(std::unique_ptr<TextBlock>, uint32_t, bool)>& processLine,
+                             const GfxRenderer& renderer, const int fontId, const bool paragraphFinal) {
+  // A no-break space (or any carried attached space) at the head of a wrapped line is an
+  // artifact of the break, not content: dropping it keeps the next line flush with the
+  // margin instead of indenting it by one space. Only a wrapped line is adjusted; the first
+  // line of a paragraph keeps its explicit leading spaces and its first-line indent.
+  if (lineIndex > 0) {
+    while (lastBreakAt + 1 < lineBreak && continuesVec[lastBreakAt] && wordAt(lastBreakAt) == " ") {
+      ++lastBreakAt;
+    }
+  }
   const size_t lineWordCount = lineBreak - lastBreakAt;
   const uint32_t lineVisibleOffset = visibleOffsetAt(lastBreakAt);
 
@@ -1437,8 +1510,11 @@ bool ParsedText::extractLine(const size_t lineIndex, const size_t lineBreak, con
     lineWordWidthSum += wordWidths[lastBreakAt + wordIdx];
     if (wordIdx == 0) continue;
     const size_t boundaryIdx = lastBreakAt + wordIdx;
-    const bool isSpaceToken = lineWords[wordIdx] == " ";
-    if (TokenBoundary::isJustifiableGap(continuesVec[boundaryIdx], noSpaceBeforeVec[boundaryIdx], isSpaceToken)) {
+    // A literal space token only stretches when the word after it continues the attachment;
+    // a trailing space or a no-break space that ends a run is not a justifyable gap.
+    const bool isStretchableSpace =
+        lineWords[wordIdx] == " " && wordIdx + 1 < lineWordCount && continuesVec[boundaryIdx + 1];
+    if (TokenBoundary::isJustifiableGap(continuesVec[boundaryIdx], isStretchableSpace)) {
       actualGapCount++;
     }
     if (continuesVec[boundaryIdx]) {
@@ -1543,7 +1619,8 @@ bool ParsedText::extractLine(const size_t lineIndex, const size_t lineBreak, con
                                                 reorderedStylesScratch[wordIdx - 1]),
                        wordSpacingPercent);
       } else if (wordIdx > 0 && reorderedContinuesScratch[wordIdx]) {
-        if (reorderedWordsScratch[wordIdx] == " ") {
+        if (reorderedWordsScratch[wordIdx] == " " && wordIdx + 1 < reorderedWidthsScratch.size() &&
+            reorderedContinuesScratch[wordIdx + 1]) {
           reorderedGapCount++;
         }
         reorderedNaturalGaps += renderer.getKerning(fontId, lastCodepoint(reorderedWordsScratch[wordIdx - 1]),
@@ -1761,7 +1838,8 @@ bool ParsedText::extractLine(const size_t lineIndex, const size_t lineBreak, con
       LOG_ERR("PTX", "OOM: TextBlock arena allocation failed");
       return false;
     }
-    return processLine(std::move(block), lineVisibleOffset);
+    block->setVisibleOffset(lineVisibleOffset);
+    return processLine(std::move(block), lineVisibleOffset, paragraphFinal);
   }
 
   // Each word is one TextBlock entry carrying its own boundary; all that remains is the suffix x
@@ -1784,5 +1862,6 @@ bool ParsedText::extractLine(const size_t lineIndex, const size_t lineBreak, con
     LOG_ERR("PTX", "OOM: TextBlock arena allocation failed");
     return false;
   }
-  return processLine(std::move(block), lineVisibleOffset);
+  block->setVisibleOffset(lineVisibleOffset);
+  return processLine(std::move(block), lineVisibleOffset, paragraphFinal);
 }

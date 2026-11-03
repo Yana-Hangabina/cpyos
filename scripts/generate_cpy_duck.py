@@ -146,7 +146,7 @@ VARIANTS = {
         "<rect x='19' y='11' width='9' height='9' fill='#fff' stroke='none'/>"
         "<path d='M19 16 q4 4 9 0' fill='none' stroke='#000' stroke-width='3' stroke-linecap='round'/>"
         "<path d='M46 10 h7 l-7 7 h7 M55 2 h5 l-5 5 h5' fill='none' stroke='#000' stroke-width='2.5' "
-        "stroke-linecap='round' stroke-linejoin='round'/>", ), (48, 96)), (SLEEP, (200,))),
+        "stroke-linecap='round' stroke-linejoin='round'/>", ), ()), (SLEEP, (200,))),
 }
 
 
@@ -195,9 +195,11 @@ def main():
                     data, center = generator.pack(image, size)
                     bits = f'cpy_duck_{name}_{size}_bits'
                     text.append(f'// duck {name}; {size}px')
-                    text.append(f'static const uint8_t {bits}[] = {{')
+                    # inline (not static) so the header included from several
+                    # translation units keeps exactly one copy in the image.
+                    text.append(f'inline const uint8_t {bits}[] = {{')
                     text.append('    ' + ', '.join(f'0x{byte:02X}' for byte in data) + '};')
-                    text.append(f'static const freeink::Icon cpy_duck_{name}_{size} = '
+                    text.append(f'inline const freeink::Icon cpy_duck_{name}_{size} = '
                                 f'{{{size}, {size}, {center}, {bits}}};')
                     text.append('')
 

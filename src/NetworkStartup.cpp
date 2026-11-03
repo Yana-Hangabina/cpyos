@@ -8,6 +8,7 @@
 
 #if !defined(SIMULATOR)
 #include <esp_heap_caps.h>
+#include <esp_wifi.h>
 #include <sdkconfig.h>
 #endif
 
@@ -79,6 +80,18 @@ void prepare(GfxRenderer& renderer) {
     if (auto* fontCache = renderer.getFontCacheManager()) fontCache->clearCache();
   }
   logMemory("after font reclaim");
+}
+
+void releaseRadio() {
+#if !defined(SIMULATOR)
+  if (WiFi.getMode() == WIFI_MODE_NULL) return;
+  LOG_INF("NET", "releasing radio (mode=%d)", static_cast<int>(WiFi.getMode()));
+  WiFi.disconnect(true);  // disconnect and power the station down
+  WiFi.mode(WIFI_OFF);
+  delay(30);
+  esp_wifi_deinit();
+  LOG_INF("NET", "radio released, mode=%d", static_cast<int>(WiFi.getMode()));
+#endif
 }
 
 bool setMode(GfxRenderer& renderer, const wifi_mode_t mode) {

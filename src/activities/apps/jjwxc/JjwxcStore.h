@@ -1,5 +1,8 @@
 #pragma once
 
+#include "JjwxcCacheQueue.h"
+
+#include <Epub/JjwxcCommentSidecar.h>
 #include <HalStorage.h>
 #include <JjwxcCookies.h>
 #include <JjwxcProtocol.h>
@@ -20,6 +23,7 @@
 //   /.crosspoint/jjwxc/<novelId>/novel.bin    JXN1 header + one NovelRecord
 //   /.crosspoint/jjwxc/<novelId>/toc.bin      JXT1 header + one TocRecord per chapter
 //   /.crosspoint/jjwxc/<novelId>/chapters/<chapterId>.xhtml
+//   /.crosspoint/jjwxc/<novelId>/comments/<chapterId>.bin   JJC1 paragraph comment totals
 //   /.crosspoint/jjwxc/<novelId>/cover.source.jpg
 //   /.crosspoint/jjwxc/<novelId>/cover.thumb.bmp    derived; the detail page draws this
 //   /JJWXC/<title>-<novelId>.epub             the single cumulative artefact
@@ -69,6 +73,11 @@ enum class ChapterState : uint8_t {
   Cached = 1,       // chapters/<chapterId>.xhtml is on the card
   Unpurchased = 2,  // VIP chapter this account has not bought; holds a placeholder
   Locked = 3,       // author-locked chapter; holds a placeholder
+  // Unlocked bonus (福利番外) that the WAP reader itself says it cannot display
+  // ("由于技术问题，目前无法在wap站显示，请使用App阅读"). Keeping it as its own
+  // state is what stops the app from telling a fully-paid account that it still
+  // has an unpurchased chapter.
+  AppOnly = 4,
 };
 
 // True when the record points at a chapter file that belongs in the EPUB: a real
@@ -195,7 +204,76 @@ std::string novelDirectory(const char* novelId);
 std::string tocPath(const char* novelId);
 std::string novelInfoPath(const char* novelId);
 std::string chapterPath(const char* novelId, uint32_t chapterId);
+
+// Paragraph-comment totals per chapter, a device-local sidecar the reader reads
+// while offline. Format and validation live in Epub/JjwxcCommentSidecar.h; this
+// module only owns the path, the SD write and the atomic replace.
+//
+// One file per chapter rather than one per novel: a cache run rejects chapters
+// one at a time, and rewriting a whole-novel table per chapter would be O(n^2)
+// SD traffic on a 4000-chapter book. `zero counters` are the caller's business
+// to drop -- the reader treats a missing paragraph as "no bubble", so storing
+// an entry with total == 0 buys nothing and costs six bytes.
+std::string commentCountsDir(const char* novelId);
+std::string commentCountsPath(const char* novelId, uint32_t chapterId);
+// Writes the file atomically (`.part` then rename). count > kMaxEntries is
+// rejected rather than truncated: a silently shortened table would hide
+// bubbles, and the caller can always save a smaller, page-scoped subset.
+bool saveCommentCounts(const char* novelId, uint32_t chapterId, const JjwxcCommentSidecar::Count* counts,
+                       size_t count);
+// Reads at most `maxOut` entries and always reports the file's entry count, so
+// "damaged file" (false) stays distinguishable from "more rows than asked for".
+// A missing or rejected file is false with outCount == 0.
+bool loadCommentCounts(const char* novelId, uint32_t chapterId, JjwxcCommentSidecar::Count* out, size_t maxOut,
+                       size_t& outCount);
+// Comment bodies for one paragraph (the list shown by the reader's bubble
+// panel). The first successful fetch is written here; later opens read it with
+// the radio off, and the panel's Refresh action rewrites it.
+std::string commentBodiesPath(const char* novelId, uint32_t chapterId, uint32_t paragraphId);
+bool saveCommentBodies(const char* novelId, uint32_t chapterId, uint32_t paragraphId,
+                       const JjwxcCommentSidecar::Bodies::Item* items, size_t count, uint32_t total);
+// A missing or rejected file is false with outCount == 0 (and total == 0).
+bool loadCommentBodies(const char* novelId, uint32_t chapterId, uint32_t paragraphId,
+                       JjwxcCommentSidecar::Bodies::Item* out, size_t maxOut, size_t& outCount, uint32_t& total);
+bool removeCommentBodies(const char* novelId, uint32_t chapterId, uint32_t paragraphId);
+// Cache-range preference: also fetch comment bodies while caching chapters.
+// Off by default because a chapter has 10-108 commented paragraphs, so a whole
+// book turns ~18 min into hours. Persisted as one byte at
+// /.crosspoint/jjwxc/commentbodies so it survives restarts.
+bool loadCacheCommentBodiesPref(bool& enabled);
+bool saveCacheCommentBodiesPref(bool enabled);
+// User-paused flag for the background cache queue. It is deliberately separate
+// from the queue items: a system stop (reader/standby/foreground job) must still
+// auto-resume, while an explicit tap on Pause must survive restarts.
+bool loadCachePausedPref(bool& paused);
+bool saveCachePausedPref(bool paused);
+// Persistent background comment-cache queue (JXQ1). A missing file is an empty
+// queue (true, count 0); a corrupt image is rejected (false) and must not crash.
+std::string cacheQueuePath();
+bool loadCacheQueue(JjwxcCacheQueue::Item* out, size_t maxOut, size_t& count);
+bool saveCacheQueue(const JjwxcCacheQueue::Item* items, size_t count);
 std::string coverSourcePath(const char* novelId);
+// The device-wrapped AES-128 content key for the finished EPUB at `epubPath`
+// (bookkey::write). Reuses an existing key when it was wrapped by this device,
+// otherwise generates and writes a fresh one. MUST run on the UI task: the
+// device-secret path touches NVS, which cannot be executed from a PSRAM-stack
+// job. The packager receives the raw bytes from the caller.
+bool ensureBookContentKey(const std::string& epubPath, uint8_t (&key)[16]);
+
+// Version-2 key for the on-card chapter cache. The salt lives at
+// /.crosspoint/jjwxc/cachekey; the key is HMAC-SHA256(device secret, label ||
+// eFuse MAC || salt) (JjwxcBookCrypto). The secret is preloaded on the main
+// task at boot (main.cpp), so this is safe from the PSRAM-stack cache job.
+// Failure is fail-closed: without the secret, chapters are neither sealed nor
+// decrypted.
+bool ensureCacheCrypto(uint8_t (&key)[16]);
+// Version-1 key, for reading caches written by the first release. Read path
+// only: it is derived from the public MAC and the on-card salt.
+bool ensureLegacyCacheCrypto(uint8_t (&key)[16]);
+// Encrypts a plaintext chapter buffer with the v2 key and atomically replaces
+// `path`. The intermediate file is ciphertext, so a crash cannot leave a
+// readable chapter behind. Used to migrate plaintext/v1 files on first read.
+bool sealPlainBufferToFile(const std::string& path, const uint8_t* plain, size_t len);
 // The detail page's drawable cover: cover.source.jpg run through the same
 // JPEG/PNG -> BMP converter WeRead uses for its shelf covers
 // (WeReadClient.cpp:3427-3430), at the size the page lays out. It is a derived
@@ -263,6 +341,7 @@ struct TocSummary {
   uint32_t packaged = 0;     // state != Missing, i.e. everything in the EPUB
   uint32_t unpurchased = 0;  // state == Unpurchased
   uint32_t locked = 0;       // state == Locked
+  uint32_t appOnly = 0;      // state == AppOnly
   uint32_t firstPending = 0;
   uint32_t lastPending = 0;
   bool hasPending = false;
@@ -302,6 +381,35 @@ class TocMerger {
   TocSummary summary_{};
   bool active_ = false;
 };
+
+// The EPUB spine map: one entry per spine item, in spine order. Written at
+// packaging time so a reader position (spineIndex) can be translated back into a
+// remote chapterId for cross-device progress sync -- the reader itself has no
+// idea what a JJWXC chapter is.
+//
+// Format: magic "JXS1" / uint16 version / uint16 entrySize / uint32 count,
+// followed by count x (uint32 chapterId, uint32 tocOrdinal), little-endian.
+struct SpineEntry {
+  uint32_t chapterId = 0;
+  uint32_t ordinal = 0;
+};
+
+std::string spineMapPath(const char* novelId);
+// Walks toc.bin and rewrites the map from what is actually packaged. Best effort:
+// packaging must not fail because the map could not be written.
+bool writeSpineMap(const char* novelId);
+bool readSpineEntry(const char* novelId, uint32_t spineIndex, SpineEntry& out);
+bool findSpineForOrdinal(const char* novelId, uint32_t ordinal, uint32_t& spineIndex);
+bool findOrdinalForChapter(const char* novelId, uint32_t chapterId, uint32_t& ordinal);
+// Last reader position whose chapterId/offset was pushed to the cloud. Kept as
+// the raw 10-byte progress.bin image, so "nothing changed" is a byte compare.
+std::string syncedProgressPath(const char* novelId);
+
+// Deletes one novel completely: the EPUB, the per-chapter files, toc/novel
+// metadata, the spine map and the synced-progress marker. The reader's cache
+// directory is keyed by the EPUB path and is removed by the caller (it lives in
+// BookCacheUtils, not here). A missing directory is success.
+bool removeNovel(const char* novelId);
 
 // Removes everything an interrupted run left in one novel directory: the
 // `.part`/`.bak` siblings of toc.bin, novel.bin, the EPUB and each chapter.

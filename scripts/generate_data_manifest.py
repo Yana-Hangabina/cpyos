@@ -14,6 +14,13 @@ Nothing here owns a number it could get wrong:
     manifest cannot disagree with the partition table;
   - the hyphenation offset is read out of HyphenationStore.h, so the C++ loader
     stays the single source of truth and this script cannot invent a second one;
+  - the language-pack offset is read out of lib/I18n/I18nPack.h for the same
+    reason: CROSSPOINT_I18N_PACK builds read it from there;
+  - the web asset pack offset is read out of src/network/WebPackFormat.h: Read
+    Pico's web server reads its pages from that pack, so a readpico image with
+    no pack on the partition serves recovery pages instead of the file browser.
+    That makes the pack required, not optional: the manifest fails without it
+    rather than quietly describing a partition that cannot work;
   - Pinyin owns partition offset 0 by definition (it was there first and its loader
     reads from 0 unconditionally).
 
@@ -33,11 +40,18 @@ import argparse
 import hashlib
 import os
 import re
+import subprocess
 import sys
 
-PARTITIONS_CSV = "partitions.csv"
+# Read Pico is the only target whose flash script writes the data partition, and it
+# has its own table (7.19 MiB slots, 1.5 MiB spiffs). Reading the shared
+# partitions.csv here would describe a partition this target does not have.
+PARTITIONS_CSV = "partitions_readpico.csv"
 STORE_HEADER = "lib/Epub/Epub/hyphenation/HyphenationStore.h"
 PINYIN_HEADER = "lib/Pinyin/PinyinDb.h"
+I18N_PACK_HEADER = "lib/I18n/I18nPack.h"
+WEB_PACK_HEADER = "src/network/WebPackFormat.h"
+EMOJI_PACK_HEADER = "src/EmojiPackFormat.h"
 
 # Pinyin's loader reads from partition offset 0 unconditionally (PinyinDb.cpp:96),
 # so that is not a choice this script gets to make.
@@ -98,15 +112,28 @@ def sha256(path):
     return digest.hexdigest()
 
 
-def collect(root, base, partition_size, hyphen_offset):
-    """Build the row list from whatever data blobs actually exist."""
+def collect(root, base, partition_size, hyphen_offset, i18n_offset, web_offset, emoji_offset):
+    """Build the row list from whatever data blobs actually exist.
+
+    pinyin/hyphen/i18n degrade to a note when absent. The web pack does not:
+    Read Pico holds no embedded pages, so an image flashed with an unflashed
+    partition has a file-transfer page that cannot work. Refusing to describe
+    that layout is the point of having a manifest.
+    """
     candidates = [
-        ("pinyin", PINYIN_PARTITION_OFFSET, os.path.join(root, "build", "pinyin.dat")),
-        ("hyphen", hyphen_offset, os.path.join(root, "build", "hyphen.dat")),
+        ("pinyin", PINYIN_PARTITION_OFFSET, os.path.join(root, "build", "pinyin.dat"), False),
+        ("hyphen", hyphen_offset, os.path.join(root, "build", "hyphen.dat"), False),
+        ("i18n", i18n_offset, os.path.join(root, "build", "i18n_pack.dat"), False),
+        ("web", web_offset, os.path.join(root, "build", "web_pack.dat"), True),
+        ("emoji", emoji_offset, os.path.join(root, "build", "emoji.dat"), True),
     ]
     rows = []
-    for name, offset, path in candidates:
+    for name, offset, path, required in candidates:
         if not os.path.exists(path):
+            if required:
+                fail("%s is absent (%s). Read Pico's web server reads its pages from that pack; "
+                     "run scripts/build_web_pack.py (a normal build writes it) or pass --skip-data "
+                     "to flash the firmware alone." % (name, path))
             print("note: %s is absent (%s); it will not be flashed" % (name, path))
             continue
         size = os.path.getsize(path)
@@ -181,7 +208,27 @@ def main():
     if hyphen_offset <= PINYIN_PARTITION_OFFSET:
         fail("HyphenationStore.h puts hyphenation at partition offset 0x%x, which is where Pinyin lives"
              % hyphen_offset)
-    rows = collect(args.repo, base, partition_size, hyphen_offset)
+    i18n_offset = read_cpp_constant(os.path.join(args.repo, I18N_PACK_HEADER), "I18N_PACK_PARTITION_OFFSET")
+    if i18n_offset <= hyphen_offset:
+        fail("I18nPack.h puts the language pack at partition offset 0x%x, which overlaps hyphenation (0x%x)"
+             % (i18n_offset, hyphen_offset))
+    web_offset = read_cpp_constant(os.path.join(args.repo, WEB_PACK_HEADER), "WEB_PACK_PARTITION_OFFSET")
+    # No ordering assumption between the web pack and the language pack: the web
+    # pack is a fixed ~158 KB while the language pack grows with every new i18n key,
+    # so the language pack sits last and the web pack lives in the gap before the
+    # reserved factory bytes. collect() is what proves they do not overlap.
+    if web_offset == i18n_offset:
+        fail("WebPackFormat.h and I18nPack.h both claim partition offset 0x%x" % web_offset)
+    emoji_offset = read_cpp_constant(os.path.join(args.repo, EMOJI_PACK_HEADER), "kPartitionOffset")
+    if emoji_offset <= i18n_offset:
+        fail("EmojiPackFormat.h puts emoji at 0x%x, which is not after the language pack (0x%x)"
+             % (emoji_offset, i18n_offset))
+    # The pack is generated from the committed subset every time the manifest is
+    # rebuilt, so a missing/stale pack cannot describe a partition the firmware
+    # would reject at boot.
+    subprocess.run([sys.executable, os.path.join(args.repo, "scripts", "generate_emoji_pack.py"),
+                    "--repo", args.repo], check=True)
+    rows = collect(args.repo, base, partition_size, hyphen_offset, i18n_offset, web_offset, emoji_offset)
     text = render(base, partition_size, rows)
 
     out = args.out or os.path.join(args.repo, "build", "data_manifest.txt")

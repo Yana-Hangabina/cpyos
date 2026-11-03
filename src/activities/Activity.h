@@ -27,6 +27,8 @@ class Activity {
   ActivityResult result;
 
  public:
+  // Debug/diagnostic name (CMD:REFRESHMAP); the activity's registered label.
+  const char* debugName() const { return name.c_str(); }
   explicit Activity(std::string name, GfxRenderer& renderer, MappedInputManager& mappedInput)
       : name(std::move(name)), renderer(renderer), mappedInput(mappedInput) {}
   virtual ~Activity() = default;
@@ -68,6 +70,61 @@ class Activity {
   virtual void selectMainTabContentEdge(MainTabContentEdge) {}
   bool usesMainTabBar() const;
   virtual ScreenshotInfo getScreenshotInfo() const { return {}; }
+  // Debug-only serial hook; activities that own sheets override it.
+  virtual void debugOpenPanel(int) {}
+  virtual void debugCloseOverlay() {}
+  virtual void debugTypeChar() {}
+  // Opt-in band updates (GfxRenderer::setBandUpdates): only for 1-bit screens
+  // whose repaint changes a small strip. Asked on every manager loop tick, so a
+  // pushed or popped activity sets the mode for whatever is on top.
+  virtual bool wantsBandUpdates() const { return false; }
+  // Present through the 16-level canvas instead of a 1-bit push. Only for
+  // screens whose content needs midtones (cover art); a following gray screen
+  // then needs no GC16 promotion, so Home <-> Library no longer flashes.
+  virtual bool presentsGrayscale() const { return false; }
+  // Serial-only soak hook: moves the list ring like a NavNext/NavPrevious press.
+  virtual void debugMoveRing(int) {}
+  // Serial-only soak hook: performs the Confirm action at the current ring position.
+  virtual void debugConfirm() {}
+  // Serial-only soak hook: performs one game move (0..3 = up/right/down/left).
+  virtual void debugGameMove(int) {}
+  virtual void debugSetTab(int) {}
+  virtual void debugDismissHint() {}
+  virtual void debugOpenJjwxcComment() {}
+  virtual void debugOpenFakeJjwxcComment() {}
+  // Serial-only probe for the comment panel's background prefetch: exercise the
+  // real refresh/like paths without a touch screen.
+  virtual void debugRefreshJjwxcComment() {}
+  virtual void debugLikeJjwxcComment() {}
+  virtual void debugOpenJjwxcCacheQueue() {}
+  virtual void debugEnqueueJjwxcCacheQueue() {}
+  virtual void debugEnqueueJjwxcCacheQueueRange(uint32_t from, uint32_t to) {}
+  virtual void debugPauseJjwxcCacheQueue() {}
+  virtual void debugClearJjwxcCacheQueue() {}
+  virtual void debugResumeJjwxcCacheQueue() {}
+  virtual void debugJjwxcCacheQueueStatus() {}
+  virtual void debugPageTurn(bool) {}
+  virtual void debugDumpPage() {}
+  virtual void debugOpenStressComment() {}
+  virtual void debugOpenSearch() {}
+  virtual void debugOpenSearchSample() {}
+  virtual void debugRequestSnapshot() {}
+  virtual void debugForceEmpty() {}
+  virtual void debugSetContentsFilter(int) {}
+  virtual void debugActivateContentsRow(int) {}
+  // Serial screenshot hook: show the app's waiting surface for a few seconds.
+  virtual void debugShowWaitDemo() {}
+  // Serial screenshot hook: open the activity's inline confirmation.
+  virtual void debugShowConfirmDemo() {}
+  // Serial screenshot hook: show the app's short-error surface.
+  virtual void debugShowMessageDemo() {}
+  // Serial screenshot hook: open a scrollable option picker already scrolled to
+  // its last entry, so the scrollbar's bottom end can be inspected on screen.
+  virtual void debugShowPopupDemo() {}
+  // Serial screenshot hook: run the library's manual rebuild (busy card inside
+  // the page's own grayscale pass).
+  virtual void debugRebuildLibrary() {}
+  virtual void debugAreaTest(int) {}
 
   // Start a new activity without destroying the current one
   // Note: requestUpdate() will be invoked automatically once resultHandler finishes

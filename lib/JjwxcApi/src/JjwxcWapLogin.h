@@ -105,6 +105,12 @@ size_t wapUrlEncode(const char* s, size_t len, char* out, size_t outCap);
 size_t wapBuildLoginForm(const char* loginName, const char* password, const char* checkType, const char* deviceCode,
                          char* out, size_t outCap);
 
+// Same form with the main-device approval key in the `authKey` field. The approval
+// flow submits the ordinary form with an empty checktype/code: the page itself only
+// fills `authKey` and submits.
+size_t wapBuildLoginFormWithAuth(const char* loginName, const char* password, const char* authKey, char* out,
+                                 size_t outCap);
+
 struct WapLoginResult {
   WapLoginStatus status = WapLoginStatus::Network;
   // From the needs-code page; "email" in every capture. Empty unless NeedDeviceCode.
@@ -148,6 +154,12 @@ WapLoginStatus wapLogin(WapClient& client, const char* loginName, const char* pa
 // warm-up: the cookies the first attempt collected are what make this one valid.
 WapLoginStatus wapLoginWithCode(WapClient& client, const char* loginName, const char* password, const char* checkType,
                                 const char* deviceCode, const WapLoginBuffers& bufs, WapLoginResult& out);
+
+// Submits the form with a main-device approval key. Like the code retry it does
+// not clear the jar or repeat the warm-up, so the cookies from the attempt that
+// asked for verification are kept.
+WapLoginStatus wapLoginWithAuthKey(WapClient& client, const char* loginName, const char* password, const char* authKey,
+                                   const WapLoginBuffers& bufs, WapLoginResult& out);
 
 // What a redirect away from a chapter URL means.
 //

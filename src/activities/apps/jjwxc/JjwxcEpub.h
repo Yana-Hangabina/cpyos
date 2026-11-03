@@ -1,6 +1,7 @@
 #pragma once
 
 #include <HalStorage.h>
+#include <JjwxcBookCrypto.h>
 #include <WeReadStore.h>
 
 #include <cstddef>
@@ -62,11 +63,17 @@ size_t xmlEscapeInto(char* dst, size_t dstSize, const char* src);
 // the wrong chapter file (the failure mode abort() exists for).
 class ChapterWriter {
  public:
-  // Writes to `finalPath + ".part"`; finish() atomically replaces.
+  // Writes encrypted to `finalPath + ".part"`; finish() patches the header and
+  // atomically replaces. The partial file is ciphertext from the first byte, so
+  // a crash cannot leave a readable chapter behind.
   bool begin(const std::string& finalPath, const char* title);
   // Feed decoded UTF-8 as it arrives from jjwxc::fetchChapter().
   bool feed(const char* data, size_t len);
-  // Closes the document, replaces the target and reports its size in bytes.
+  // Closes the prose and opens the author's-note section with a heading. Called at
+  // most once, from the note sink, and only when the note is non-empty: a heading
+  // with nothing under it would claim the author wrote something they did not.
+  bool beginAuthorNote(const char* heading);
+  // Closes the document, replaces the target and reports its plaintext size.
   bool finish(uint32_t& outBytes);
   // Discards the partial file. Safe to call when not active.
   void abort();
@@ -89,6 +96,12 @@ class ChapterWriter {
   size_t outLen_ = 0;
   bool paragraphOpen_ = false;
   bool active_ = false;
+  // Encryption state. The header is written with zero length/CRC at begin and
+  // patched in place at finish, after the ciphertext has been streamed.
+  jjwxc::BookCrypto::CtrStream stream_ = {};
+  uint8_t nonce_[jjwxc::BookCrypto::kNonceLen] = {};
+  uint32_t plainBytes_ = 0;
+  uint32_t crc_ = 0xFFFFFFFFu;
 };
 
 // A chapter this account cannot read gets an explicit stub instead of a body, so
@@ -97,14 +110,17 @@ class ChapterWriter {
 bool writePlaceholder(const std::string& finalPath, const char* title, const char* note);
 
 // Regenerates nav.xhtml + content.opf from toc.bin and assembles every cached
-// chapter into `finalBookPath(novel)`. Store-only, so this is an SD-to-SD copy:
-// no chapter text is ever held in RAM. `buffer` is the ZIP writer's copy buffer
-// (>= 1 KB; 4 KB matches WeRead's kIoBufferSize).
+// chapter into `finalBookPath(novel)`. Every chapter and the cover are encrypted
+// as AES-128-CBC entries (the reader's protected-EPUB path); `contentKey` must be
+// the raw 16-byte key whose device-wrapped form is already at `keyPath` (written
+// by ensureBookContentKey on the UI task). `buffer` is the ZIP writer's copy
+// buffer (>= 1 KB; 4 KB matches WeRead's kIoBufferSize).
 //
 // Chapters whose state is Missing, or whose file has gone away, are left out of
 // the manifest, the nav and the spine alike -- a gap in the middle of a novel
 // therefore produces a shorter book, never a hole pointing at a missing entry.
 Result packageBook(const JjwxcStore::NovelRecord& novel, uint8_t* buffer, size_t bufferSize,
-                   CancelCheck isCancelled, void* cancelCtx, ProgressCallback onProgress, void* progressCtx);
+                   const uint8_t (&contentKey)[16], const std::string& keyPath, CancelCheck isCancelled,
+                   void* cancelCtx, ProgressCallback onProgress, void* progressCtx);
 
 }  // namespace JjwxcEpub

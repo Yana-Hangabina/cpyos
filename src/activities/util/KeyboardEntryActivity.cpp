@@ -30,9 +30,12 @@ constexpr int BUTTON_KEYBOARD_HINT_GAP = 4;
 // text ever reach the engine (it looks at most 24 back), matching rpr's cap.
 constexpr size_t PRECEDING_MAX = 128;
 constexpr int STRIP_CELL_PADDING = 16;
-constexpr int STRIP_MIN_CELL_WIDTH = 44;
+// Was 44: at 297 ppi that is ~3.8 mm, the smallest touch target in the UI
+// (keyboard keys are 88 px). Chinese candidates are tapped far more often than
+// any single key, so give them a real target.
+constexpr int STRIP_MIN_CELL_WIDTH = 56;
 
-int stripHeight(const bool highDpi) { return highDpi ? 76 : 48; }
+int stripHeight(const bool highDpi) { return highDpi ? 84 : 48; }
 
 int keyboardGap(const ThemeMetrics& metrics, const bool compact = false) {
   return compact ? KEYBOARD_MIN_GAP : std::max(metrics.keyboardKeySpacing, KEYBOARD_MIN_GAP);
@@ -143,6 +146,11 @@ const fui::KeyboardLayout URL_SHIFT_LAYOUT{URL_SHIFT_ROWS, 5};
 const fui::KeyboardLayout URL_SNIPPET_LAYOUT{URL_SNIP_ROWS, 4};
 
 }  // namespace
+
+void KeyboardEntryActivity::setLiveResults(LiveResultsFn fn, void* ctx) {
+  liveResultsFn_ = fn;
+  liveResultsCtx_ = ctx;
+}
 
 void KeyboardEntryActivity::onEnter() {
   Activity::onEnter();
@@ -716,14 +724,11 @@ std::string KeyboardEntryActivity::displayTextForCurrentState() const {
     return displayText;
   }
 
-  size_t revealPos;
-  if (cursorMode) {
-    revealPos = text.length();  // no reveal in displayText; block draws actual char directly
-  } else {
-    revealPos = (text.length() > 0 && cursorPos > 0) ? cursorPos - 1 : std::string::npos;
-  }
+  // Keep byte offsets aligned with text, but never reveal a lone UTF-8 byte.
+  const size_t revealEnd = cursorMode ? 0 : std::min(cursorPos, text.length());
+  const size_t revealStart = utf8Prev(text, revealEnd);
   for (size_t i = 0; i < displayText.length(); i++) {
-    if (i != revealPos) {
+    if (i < revealStart || i >= revealEnd) {
       displayText[i] = '*';
     }
   }
@@ -974,6 +979,12 @@ void KeyboardEntryActivity::loop() {
 
   size_t touchedCursorPos = 0;
   bool touchedPasswordToggle = false;
+  if (mappedInput.wasScreenTapped(tx, ty) && jjwxcSearchFn_ != nullptr && jjwxcSearchRect_.width > 0 &&
+      tx >= jjwxcSearchRect_.x && tx < jjwxcSearchRect_.x + jjwxcSearchRect_.width &&
+      ty >= jjwxcSearchRect_.y && ty < jjwxcSearchRect_.y + jjwxcSearchRect_.height) {
+    jjwxcSearchFn_(jjwxcSearchCtx_, text.c_str());
+    return;
+  }
   if (mappedInput.wasScreenTapped(tx, ty)) {
     // The candidate strip sits between the field and the keys; its taps are
     // consumed here so they never fall through to cursor placement or the key
@@ -1371,6 +1382,44 @@ void KeyboardEntryActivity::render(RenderLock&&) {
   layoutStrip(strip);
   if (!strip.strip.empty()) drawStrip(strip);
 
+  // Pond v5 frame 07: a live result preview above the QWERTY keys. The preview
+  // is local-only (the JJWXC search runs in its own app); the row at the bottom
+  // says so instead of pretending to merge two result sets.
+  if (liveResultsFn_ != nullptr && !chineseMode && !text.empty()) {
+    const int previewTop = inputY + inputHeight + lineHeight + metrics.verticalSpacing + 10;
+    const int previewBottom = kbRect.y - 8;
+    if (previewBottom - previewTop >= 80) {
+      const int rowH = std::min(64, std::max(44, (previewBottom - previewTop - 32) / 5));
+      int y = previewTop;
+      renderer.drawText(SMALL_FONT_ID, effectiveMargin, y, tr(STR_LOCAL_MATCHES), true, EpdFontFamily::BOLD);
+      y += renderer.getLineHeight(SMALL_FONT_ID) + 4;
+      const auto matches = liveResultsFn_(liveResultsCtx_, text.c_str());
+      if (matches.empty()) {
+        renderer.drawText(UI_10_FONT_ID, effectiveMargin, y, tr(STR_LOCAL_NO_MATCHES));
+      } else {
+        for (size_t i = 0; i < matches.size() && y + rowH <= previewBottom - 24; ++i) {
+          renderer.drawText(UI_10_FONT_ID, effectiveMargin, y + (rowH - renderer.getLineHeight(UI_10_FONT_ID)) / 2,
+                            renderer.truncatedText(UI_10_FONT_ID, matches[i].c_str(),
+                                                   pageWidth - effectiveMargin * 2)
+                                .c_str());
+          y += rowH;
+        }
+      }
+      if (jjwxcSearchFn_ != nullptr) {
+        const int lineY = std::min(y + 6, previewBottom - renderer.getLineHeight(SMALL_FONT_ID));
+        renderer.drawText(SMALL_FONT_ID, effectiveMargin, lineY, tr(STR_JJWXC_SEARCH_IN_APP));
+        jjwxcSearchRect_ = freeink::ui::Rect{static_cast<int16_t>(effectiveMargin),
+                                             static_cast<int16_t>(lineY - 6),
+                                             static_cast<int16_t>(pageWidth - effectiveMargin * 2),
+                                             static_cast<int16_t>(renderer.getLineHeight(SMALL_FONT_ID) + 12)};
+        renderer.drawLine(pageWidth - effectiveMargin - 8, lineY + 6, pageWidth - effectiveMargin, lineY + 12, true);
+        renderer.drawLine(pageWidth - effectiveMargin, lineY + 12, pageWidth - effectiveMargin - 8, lineY + 18, true);
+      } else {
+        jjwxcSearchRect_ = freeink::ui::Rect{};
+      }
+    }
+  }
+
   const int tipsLh = renderer.getLineHeight(SMALL_FONT_ID);
   const int underlineBottom = inputY + inputHeight + lineHeight + metrics.verticalSpacing + 4;
   auto drawTip = [&](const char* tip, int y) { renderer.drawCenteredText(SMALL_FONT_ID, y, tip, true); };
@@ -1485,7 +1534,19 @@ void KeyboardEntryActivity::render(RenderLock&&) {
 
   GUI.drawSideButtonHints(renderer, ">", "<");
 
-  renderer.displayBuffer();
+  // TransientUi: a keystroke repaints the whole surface, and on Read Pico every
+  // push is a full-page differential scan that counts toward the periodic GC16
+  // sweep -- so typing flashed black/white every Nth key, mid-word. The keyboard
+  // is a short-lived modal; excluding its pushes from the sweep keeps typing
+  // clean, and the screen it closes into resumes Normal pushes (and the sweep)
+  // right after, clearing any faint residue from the text field.
+  renderer.displayBuffer(HalDisplay::FAST_REFRESH, DisplayRefreshContext::TransientUi);
+}
+
+void KeyboardEntryActivity::debugTypeChar() {
+  if (cursorMode) return;
+  insertUtf8("a");
+  requestUpdate();
 }
 
 void KeyboardEntryActivity::onComplete(std::string text) {

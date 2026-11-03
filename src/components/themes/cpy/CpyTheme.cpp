@@ -1,4 +1,5 @@
 #include "CpyTheme.h"
+#include "activities/apps/jjwxc/JjwxcCacheService.h"
 
 #include <GfxRenderer.h>
 #include <HalGPIO.h>
@@ -22,7 +23,10 @@
 #include "components/icons/inx_apps.h"
 #include "CpyClockDraw.h"
 #include "CpyDuckDraw.h"
+#include "cpy_empty_illustration.h"
+#include "cpy_sleep_scene.h"
 #ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
+#include "components/icons/search32.h"
 #include "components/icons/uiChromeIcons.h"
 #else
 #include "components/icons/inx_tabs.h"
@@ -33,7 +37,7 @@
 namespace {
 // The tab glyphs are 56x56 bitmaps (icon_tab_*_56) — the drawing stride must
 // match them exactly.
-constexpr int kIconSize = UiHighDpiProfile::enabled ? UiHighDpiProfile::navigationIconSize : 38;
+constexpr int kIconSize = UiHighDpiProfile::enabled ? 40 : 38;
 constexpr int kTabBarLabelGap = 2;
 constexpr int kIndicatorWidth = 56;
 constexpr int kIndicatorHeight = 4;
@@ -45,14 +49,9 @@ constexpr int kMaxValueWidth = 240;
 constexpr int kChipPadX = 24;
 constexpr int kChipGap = 14;
 
+#ifndef CROSSMUX_UI_PROFILE_HIGH_DPI
 void drawIconBits(const GfxRenderer& renderer, const uint8_t* icon, const int x, const int y) {
-  constexpr int rowBytes = (kIconSize + 7) / 8;
-  for (int row = 0; row < kIconSize; ++row) {
-    for (int column = 0; column < kIconSize; ++column) {
-      const uint8_t byte = icon[row * rowBytes + column / 8];
-      if (((byte >> (7 - column % 8)) & 1U) == 0) renderer.drawPixel(x + column, y + row, true);
-    }
-  }
+  renderer.drawMaskAA(icon, kIconSize, kIconSize, x, y, kIconSize, kIconSize, true, true);
 }
 
 UIIcon uiIconForTab(const MainTab tab) {
@@ -74,38 +73,48 @@ UIIcon uiIconForTab(const MainTab tab) {
 const uint8_t* iconForTab(const MainTab tab) {
   switch (tab) {
     case MainTab::Recent:
-#ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
-      return icon_tab_recent_56.bits;
-#else
       return InxRecentTabIcon;
-#endif
     case MainTab::Library:
-#ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
-      return icon_tab_library_56.bits;
-#else
       return InxLibraryTabIcon;
-#endif
     case MainTab::Settings:
-#ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
-      return icon_tab_settings_56.bits;
-#else
       return InxSettingsTabIcon;
-#endif
     case MainTab::Apps:
-#ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
-      return icon_tab_apps_56.bits;
-#else
       return InxAppsTabIcon;
-#endif
     case MainTab::None:
       return nullptr;
   }
   return nullptr;
 }
+#endif
+
+#ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
+void drawIconScaled(const GfxRenderer& renderer, const freeink::Icon& icon, const int x, const int y,
+                    const int size) {
+  renderer.drawMaskAA(icon.bits, icon.w, icon.h, x, y, size, size, true, true);
+}
+
+const freeink::Icon* highDpiTabIcon(const MainTab tab) {
+  switch (tab) {
+    case MainTab::Recent:
+      return &icon_tab_recent_56;
+    case MainTab::Library:
+      return &icon_tab_library_56;
+    case MainTab::Apps:
+      // 56px source like the other tabs; icon_search_32 was upscaled to 40 and
+      // carried its 32px staircase into the tab bar.
+      return &icon_tab_search_56;
+    case MainTab::Settings:
+      return &icon_tab_settings_56;
+    case MainTab::None:
+      return nullptr;
+  }
+  return nullptr;
+}
+#endif
 
 const char* tabLabel(const size_t index) {
-  static constexpr StrId kLabels[] = {StrId::STR_HOME_SHORTCUT, StrId::STR_LIBRARY, StrId::STR_APPS_TITLE,
-                                      StrId::STR_SETTINGS_TITLE};
+  static constexpr StrId kLabels[] = {StrId::STR_HOME_SHORTCUT, StrId::STR_LIBRARY, StrId::STR_FIND_BOOKS,
+                                      StrId::STR_MINE};
   return index < std::size(kLabels) ? I18N.get(kLabels[index]) : "";
 }
 
@@ -467,7 +476,8 @@ CpyTheme::MenuRowGeometry CpyTheme::getMenuRowGeometry(const GfxRenderer&, const
           rect.x + rect.width};
 }
 
-void CpyTheme::drawOptionPopup(const GfxRenderer& renderer, const char* title, const std::vector<std::string>& options,
+void CpyTheme::drawOptionPopup(const GfxRenderer& renderer, const char* title, const char* headline,
+                               const int headlineHeight, const std::vector<std::string>& options,
                                const int selectedIndex) const {
   if (options.empty()) return;
 
@@ -475,62 +485,115 @@ void CpyTheme::drawOptionPopup(const GfxRenderer& renderer, const char* title, c
   const int selected = std::clamp(selectedIndex, 0, optionCount - 1);
   drawModalScrim(renderer);
   const Rect screen = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
-  const auto layout =
-      InxOptionGeometry::layout(screen, optionCount, selected);
+  const auto layout = InxOptionGeometry::layout(screen, optionCount, selected, headlineHeight);
   const int visibleRows = layout.rows;
   const int start = layout.first;
   const Rect panel = layout.panel;
   const bool selectionVisible = UITheme::getInstance().showSelectionCursor();
 
-  renderer.fillRoundedRect(panel.x, panel.y, panel.width, panel.height, CpyMetrics::values.popupCornerRadius,
-                           Color::White);
-  renderer.drawRoundedRect(panel.x, panel.y, panel.width, panel.height, CpyMetrics::values.popupFrameThickness,
-                           CpyMetrics::values.popupCornerRadius, true);
+  const int panelRadius = CpyMetrics::values.popupCornerRadius;
+  renderer.fillRoundedRect(panel.x, panel.y, panel.width, panel.height, panelRadius, Color::White);
 
-  constexpr int innerPad = 28;
-  const std::string shownTitle =
-      renderer.truncatedText(UI_10_FONT_ID, title, panel.width - innerPad * 2, EpdFontFamily::BOLD);
-  const int titleY = panel.y + (InxOptionGeometry::headerHeight - renderer.getLineHeight(UI_10_FONT_ID)) / 2;
-  renderer.drawText(UI_10_FONT_ID, panel.x + innerPad, titleY, shownTitle.c_str(), true, EpdFontFamily::BOLD);
+  // Everything inside the panel goes through the rounded clip. A solid option
+  // row and the scrollbar thumb are rectangular by construction; at the last
+  // row their corners would otherwise cross the panel's rounded bottom-right
+  // outline and print on the scrim outside it. The outline is drawn after the
+  // scope so the corner restore cannot eat the frame.
+  {
+    const GfxRenderer::RoundedClipScope roundedPanel(renderer, panel.x, panel.y, panel.width, panel.height,
+                                                     panelRadius);
 
-  for (int slot = 0; slot < visibleRows; ++slot) {
-    const int optionIndex = start + slot;
-    const Rect row{panel.x + 12, panel.y + InxOptionGeometry::headerHeight + slot * InxOptionGeometry::rowHeight + 4,
-                   panel.width - 24, InxOptionGeometry::rowHeight - 8};
-    const bool isSelected = selectionVisible && optionIndex == selected;
-    if (isSelected) {
-      renderer.fillRoundedRect(row.x, row.y, row.width, row.height, CpyMetrics::values.optionPopupSelectionRadius,
-                               Color::Black);
+    constexpr int innerPad = 28;
+    const std::string shownTitle =
+        renderer.truncatedText(UI_10_FONT_ID, title, panel.width - innerPad * 2, EpdFontFamily::BOLD);
+    const int titleY = panel.y + (InxOptionGeometry::headerHeight - renderer.getLineHeight(UI_10_FONT_ID)) / 2;
+    renderer.drawText(UI_10_FONT_ID, panel.x + innerPad, titleY, shownTitle.c_str(), true, EpdFontFamily::BOLD);
+
+    // Optional wrapped body (a confirmation's subject) under the title. Its band
+    // height was measured by the caller with this exact font / width / line cap, so
+    // the lines land where the option hit rects (layout.optionRect) expect them and
+    // the body can never overlap the first option.
+    if (headline != nullptr && headline[0] != '\0' && headlineHeight > 0) {
+      const int bodyWidth = panel.width - InxOptionGeometry::headlineInnerPad * 2;
+      const int lineH = renderer.getLineHeight(UI_10_FONT_ID);
+      const auto lines =
+          renderer.wrappedText(UI_10_FONT_ID, headline, bodyWidth, InxOptionGeometry::headlineMaxLines,
+                               EpdFontFamily::REGULAR);
+      int bodyY = panel.y + InxOptionGeometry::headerHeight +
+                  std::max(0, (headlineHeight - static_cast<int>(lines.size()) * lineH) / 2);
+      for (const auto& line : lines) {
+        renderer.drawText(UI_10_FONT_ID, panel.x + InxOptionGeometry::headlineInnerPad, bodyY, line.c_str(), true,
+                          EpdFontFamily::REGULAR);
+        bodyY += lineH;
+      }
     }
-    const std::string option = renderer.truncatedText(UI_10_FONT_ID, options[optionIndex].c_str(), row.width - 40);
-    const int textX = row.x + 20;
-    const int textY = row.y + (row.height - renderer.getLineHeight(UI_10_FONT_ID)) / 2;
-    renderer.drawText(UI_10_FONT_ID, textX, textY, option.c_str(), !isSelected,
-                      isSelected ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
+
+    for (int slot = 0; slot < visibleRows; ++slot) {
+      const int optionIndex = start + slot;
+      const Rect row{panel.x + 12,
+                     panel.y + InxOptionGeometry::headerHeight + headlineHeight + slot * InxOptionGeometry::rowHeight + 4,
+                     panel.width - 24, InxOptionGeometry::rowHeight - 8};
+      const bool isCurrent = optionIndex == selected;
+      const bool isSelected = selectionVisible && isCurrent;
+      if (isSelected) {
+        renderer.fillRoundedRect(row.x, row.y, row.width, row.height, CpyMetrics::values.optionPopupSelectionRadius,
+                                 Color::Black);
+      } else if (isCurrent) {
+        // Touch boards hide the hardware cursor, but a picker still has to say
+        // which value is in force: a plain outline marks "current" without
+        // inverting the label and without pretending to be the focused row.
+        renderer.drawRoundedRect(row.x, row.y, row.width, row.height, CpyMetrics::values.popupFrameThickness,
+                                 CpyMetrics::values.optionPopupSelectionRadius, true);
+      }
+      const std::string option = renderer.truncatedText(UI_10_FONT_ID, options[optionIndex].c_str(), row.width - 40);
+      const int textX = row.x + 20;
+      const int textY = row.y + (row.height - renderer.getLineHeight(UI_10_FONT_ID)) / 2;
+      renderer.drawText(UI_10_FONT_ID, textX, textY, option.c_str(), !isSelected,
+                        isSelected ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
+    }
+
+    if (optionCount > visibleRows) {
+      // Stop the run above the bottom arc instead of at the panel's last pixel:
+      // the thumb columns sit 7..12 px from the right edge, where the rounded
+      // outline leaves the shape up to ~5 px above the bottom edge.
+      const int trackX = panel.x + panel.width - 10;
+      const int trackTop = panel.y + InxOptionGeometry::headerHeight + headlineHeight + 4;
+      const int trackBottom = panel.y + panel.height - (panelRadius / 2 + 2);
+      const int trackHeight = std::max(1, trackBottom - trackTop);
+      const int thumbHeight = std::clamp(trackHeight * visibleRows / optionCount, 8, trackHeight);
+      const int maxStart = optionCount - visibleRows;
+      const int thumbY = trackTop + (maxStart > 0 ? start * (trackHeight - thumbHeight) / maxStart : 0);
+      renderer.fillRect(trackX, trackTop, 2, trackHeight, true);
+      renderer.fillRoundedRect(trackX - 2, thumbY, 6, thumbHeight, 3, Color::Black);
+    }
   }
 
-  if (optionCount > visibleRows) {
-    const int trackX = panel.x + panel.width - 10;
-    const int trackY = panel.y + InxOptionGeometry::headerHeight;
-    const int trackHeight = visibleRows * InxOptionGeometry::rowHeight;
-    const int thumbHeight = std::max(8, trackHeight * visibleRows / optionCount);
-    const int maxStart = optionCount - visibleRows;
-    const int thumbY = trackY + (maxStart > 0 ? start * (trackHeight - thumbHeight) / maxStart : 0);
-    renderer.fillRect(trackX, trackY, 2, trackHeight, true);
-    renderer.fillRect(trackX - 2, thumbY, 6, thumbHeight, true);
-  }
+  renderer.drawRoundedRect(panel.x, panel.y, panel.width, panel.height, CpyMetrics::values.popupFrameThickness,
+                           panelRadius, true);
 }
 
 void CpyTheme::drawMainTabBar(const GfxRenderer& renderer, const Rect rect, const MainTab selected) const {
   renderer.fillRect(rect.x, rect.y, rect.width, rect.height, false);
+
+#ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
+  // Pond baseline: a shallow wave instead of a straight hairline. The active
+  // item gets three ripple arcs behind its icon and a small duck on the top
+  // edge; the bar itself stays 88 px so it stops eating the page.
+  constexpr float kTwoPi = 6.2831853f;
+  const auto waveY = [rect](const int x) {
+    return rect.y + static_cast<int>(std::lround(2.0f * std::sin(static_cast<float>(x) * kTwoPi / 28.0f)));
+  };
+  for (int x = 0; x + 1 < rect.width; ++x) {
+    renderer.drawLine(rect.x + x, waveY(x), rect.x + x + 1, waveY(x + 1), true);
+  }
+#else
   renderer.drawLine(rect.x, rect.y, rect.x + rect.width - 1, rect.y, true);
+#endif
 
   const int labelFont = SMALL_FONT_ID;
   const int labelHeight = renderer.getLineHeight(labelFont);
   const int contentHeight = kIconSize + kTabBarLabelGap + labelHeight;
-  // Keep a visible gap under the bar's top edge: with only centering the icon
-  // row sat flush against it whenever the box fit exactly (device feedback).
-  const int top = rect.y + std::max(10, (rect.height - contentHeight) / 2);
+  const int top = rect.y + std::max(8, (rect.height - contentHeight) / 2);
 
   for (size_t i = 0; i < MainTabs::values.size(); ++i) {
     const MainTab tab = MainTabs::values[i];
@@ -540,6 +603,18 @@ void CpyTheme::drawMainTabBar(const GfxRenderer& renderer, const Rect rect, cons
     const int centerX = (left + right) / 2;
     const bool active = tab == selected;
 
+#ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
+    if (active) {
+      const int centerY = top + kIconSize / 2;
+      for (const int radius : {kIconSize / 2 + 8, kIconSize / 2 + 14, kIconSize / 2 + 20}) {
+        renderer.drawArc(radius, centerX, centerY, -1, -1, 1, true);
+        renderer.drawArc(radius, centerX, centerY, 1, -1, 1, true);
+      }
+    }
+    if (const freeink::Icon* icon = highDpiTabIcon(tab)) {
+      drawIconScaled(renderer, *icon, centerX - kIconSize / 2, top, kIconSize);
+    }
+#else
     const UIIcon ui = uiIconForTab(tab);
     const bool modern = ui != UIIcon::None &&
                         InxAppIcons::drawModern(renderer, ui, centerX - kIconSize / 2, top, kIconSize, false);
@@ -548,15 +623,32 @@ void CpyTheme::drawMainTabBar(const GfxRenderer& renderer, const Rect rect, cons
         drawIconBits(renderer, icon, centerX - kIconSize / 2, top);
       }
     }
+#endif
+
     const char* label = tabLabel(i);
     const auto labelStyle = active ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR;
     const int labelWidth = renderer.getTextWidth(labelFont, label, labelStyle);
     const GfxRenderer::ClipScope clip(renderer, left, rect.y, right - left, rect.height);
     renderer.drawText(labelFont, centerX - labelWidth / 2, top + kIconSize + kTabBarLabelGap, label, true, labelStyle);
+#ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
+    (void)active;
+#else
     if (active) {
       renderer.fillRect(centerX - kIndicatorWidth / 2, rect.y + 2, kIndicatorWidth, kIndicatorHeight);
     }
+#endif
   }
+
+#ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
+  if (selected != MainTab::None) {
+    const int index = MainTabs::indexOf(selected);
+    if (index >= 0) {
+      const auto bounds = MainTabs::tabBounds(index, rect.width);
+      const int centerX = rect.x + (bounds.left + bounds.right) / 2;
+      cpy_duck::draw(renderer, cpy_duck_stand_36, centerX - 18, rect.y - 30);
+    }
+  }
+#endif
 }
 
 int CpyTheme::drawProgressBar(const GfxRenderer& renderer, const Rect rect, const size_t current, const size_t total,
@@ -598,8 +690,15 @@ int CpyTheme::drawProgressBar(const GfxRenderer& renderer, const Rect rect, cons
 
 void CpyTheme::drawCardFrame(const GfxRenderer& renderer, const Rect rect, const bool focused) const {
   constexpr int radius = 20;
+  // Design §3.1: the card frame is g2 = 25 %, not 50 %. DarkGray is the 50 %
+  // checkerboard (x+y even); at 297 ppi it reads as a hard grey line and made
+  // every card look twice as heavy as the mockup. LightGray is the 25 %
+  // lattice. The focused (selected) ring stays solid black.
+  // Same primitive for the home tiles, app tiles and settings group ring, so
+  // the four hand-rolled frames that used to surround cards (solid black r20,
+  // solid black r16, dotted r0, dithered r20) converge on one weight.
   renderer.fillRoundedRect(rect.x, rect.y, rect.width, rect.height, radius,
-                           focused ? Color::Black : Color::DarkGray);
+                           focused ? Color::Black : Color::LightGray);
   renderer.fillRoundedRect(rect.x + 2, rect.y + 2, rect.width - 4, rect.height - 4, radius - 2, Color::White);
 }
 
@@ -607,16 +706,75 @@ void CpyTheme::drawDuckStand(const GfxRenderer& renderer, const int x, const int
   cpy_duck::draw(renderer, cpy_duck_stand_36, x, y);
 }
 
+void CpyTheme::drawDuckSwim(const GfxRenderer& renderer, const int x, const int y) {
+  cpy_duck::draw(renderer, cpy_duck_swim_48, x, y);
+}
+
 void CpyTheme::drawModalScrim(const GfxRenderer& renderer) const {
-  // A light dither reads as a soft grey; modal open/close already pays a full
-  // refresh, where a black mask flickers and ghosts far worse on e-ink.
-  const Rect screen = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
-  renderer.fillRectDither(screen.x, screen.y, screen.width, screen.height, Color::LightGray);
+  // Design §2.5: the modal scrim is g1 (12.5 %), not the 25 % LightGray
+  // lattice. A black mask flickers and ghosts far worse on e-ink, and 25 %
+  // read as dirt on this panel; fillRectScrim() also writes the matching flat
+  // gray into the 16-level front, so a dialog over a grayscale page dims the
+  // page instead of erasing it.
+  // Full panel, status band included: a modal owns the whole surface, and a
+  // scrim that stopped short of the header would leave a bright strip behind.
+  renderer.fillRectScrim(0, 0, renderer.getScreenWidth(), renderer.getScreenHeight());
+}
+
+Rect CpyTheme::drawPopup(const GfxRenderer& renderer, const char* message) const {
+  // CPY card language for every transient message: white card, 25 % ring,
+  // black text, centred on the panel. The legacy implementation drew a
+  // solid-black strip whose width followed the text, which read as a system
+  // alert rather than part of this UI.
+  constexpr int kMarginX = 40;
+  constexpr int kMarginY = 28;
+  const int screenW = renderer.getScreenWidth();
+  const int screenH = renderer.getScreenHeight();
+  const int textHeight = renderer.getLineHeight(UI_12_FONT_ID);
+  const int maxTextWidth = std::max(1, screenW - 64 - kMarginX * 2);
+  const std::string shown = renderer.truncatedText(UI_12_FONT_ID, message, maxTextWidth);
+  const int textWidth = renderer.getTextWidth(UI_12_FONT_ID, shown.c_str(), EpdFontFamily::REGULAR);
+  const int w = textWidth + kMarginX * 2;
+  const int h = textHeight + kMarginY * 2;
+  const int x = (screenW - w) / 2;
+  const int y = (screenH - h) / 2;
+  drawCardFrame(renderer, Rect{x, y, w, h}, false);
+  renderer.drawText(UI_12_FONT_ID, x + kMarginX, y + kMarginY, shown.c_str(), true, EpdFontFamily::REGULAR);
+  // Transient card over a stable page: do not let a run of toasts feed the
+  // periodic UI GC16 sweep. The page's next Normal push resumes it.
+  renderer.displayBuffer(HalDisplay::FAST_REFRESH, DisplayRefreshContext::TransientUi);
+  return Rect{x, y, w, h};
 }
 
 void CpyTheme::drawEmptyState(const GfxRenderer& renderer, const Rect rect, const char* message) const {
-  // Backdrop: swim ducks on a 96px lattice (48px art + 48px gap), sparse so the
-  // wallpaper stays lighter than any content that may sit above it.
+  // Large empty bands (shelf, library) get the v5 illustration: a duck on a
+  // stack of books, rendered as a 604x420 1-bit bitmap. Small bands (home
+  // continue card, file browser) keep the old light duck lattice so the
+  // message stays legible without a 31 KB bitmap squeezed into 200 px.
+  constexpr int kMinIllustrationWidth = 500;
+  constexpr int kMinIllustrationHeight = 470;
+  if (rect.width >= kMinIllustrationWidth && rect.height >= kMinIllustrationHeight) {
+    const int drawWidth = std::min(kEmptyIllustrationWidth, rect.width - 32);
+    const int drawHeight = drawWidth * kEmptyIllustrationHeight / kEmptyIllustrationWidth;
+    const int x = rect.x + (rect.width - drawWidth) / 2;
+    const int y = rect.y + 8;
+    renderer.drawMaskAA(kEmptyIllustrationBits, kEmptyIllustrationWidth, kEmptyIllustrationHeight, x, y, drawWidth,
+                        drawHeight, true, true);
+    if (message != nullptr && *message != '\0' && rect.height >= drawHeight + 64) {
+      constexpr int fontId = UI_12_FONT_ID;
+      const auto lines = renderer.wrappedText(fontId, message, std::max(1, rect.width - 96), 2);
+      int textY = y + drawHeight + 12;
+      for (const auto& line : lines) {
+        renderer.drawText(fontId, rect.x + (rect.width - renderer.getTextWidth(fontId, line.c_str(),
+                                                                               EpdFontFamily::BOLD)) / 2,
+                          textY, line.c_str(), true, EpdFontFamily::BOLD);
+        textY += renderer.getLineHeight(fontId);
+      }
+    }
+    return;
+  }
+
+  // Fallback: original sparse duck lattice + white message strip.
   constexpr int cell = 96;
   for (int y = rect.y + 12; y + 48 <= rect.y + rect.height; y += cell) {
     for (int x = rect.x + 12; x + 48 <= rect.x + rect.width; x += cell) {
@@ -649,21 +807,56 @@ void CpyTheme::drawEmptyState(const GfxRenderer& renderer, const Rect rect, cons
 
 void CpyTheme::drawSleepScreen(const GfxRenderer& renderer, const char* status, const char* bookTitle,
                                const int readPercent) const {
+  // Pond v5 frame 12: a night scene only. No current book, no reading stats
+  // and no Wi-Fi line -- standby must not claim anything the device cannot
+  // know while asleep (ALIGNMENT-AUDIT.md).
+  (void)bookTitle;
+  (void)readPercent;
   renderer.clearScreen();
   const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer);
   const int centerX = safe.x + safe.width / 2;
 
-  // Songti extra-bold clock with the date line under it (design frame 08);
-  // nothing date-like until the clock is plausible, like the title band.
-  if (cpy_clock::clockPlausible()) {
-    struct tm local {};
-    const time_t now = time(nullptr);
-    localtime_r(&now, &local);
-    const int clockTop = safe.y + safe.height * 21 / 100;
-    const int timeHeight = cpy_clock::drawTime(renderer, centerX, clockTop, local.tm_hour, local.tm_min);
-    cpy_clock::drawDateLine(renderer, centerX, clockTop + timeHeight + 12);
+#ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
+  // v5 night scene: moon, stars, a closed book, the sleeping duck, ripples and
+  // the waterline. Date and time are stacked above the art, leaving the
+  // designed whitespace in the middle.
+  for (int row = 0; row < kSleepSceneHeight && row < renderer.getScreenHeight(); ++row) {
+    const uint8_t* sourceRow = kSleepSceneBits + row * kSleepSceneStride;
+    for (int column = 0; column < kSleepSceneWidth && column < renderer.getScreenWidth(); ++column) {
+      if (((sourceRow[column / 8] >> (7 - (column & 7))) & 1U) == 0) {
+        renderer.drawPixel(column, row, true);
+      }
+    }
   }
+  // The raster's two stray mid-page stars are removed here; the design keeps
+  // all three stars in the upper-right cluster around the moon.
+  renderer.fillRect(178, 386, 26, 26, false);
+  renderer.fillRect(458, 494, 26, 26, false);
+  const auto star = [&renderer](const int cx, const int cy, const int arm) {
+    renderer.fillRect(cx - 1, cy - arm, 3, arm * 2 + 1, true);
+    renderer.fillRect(cx - arm, cy - 1, arm * 2 + 1, 3, true);
+  };
+  star(548, 64, 7);
+  star(616, 92, 9);
+  star(636, 166, 6);
 
+  // The raster scene stops at the book; the design's three ripples and the
+  // waterline below it are stroked here (1.5-2 px arcs read as hairlines and
+  // were lost when the SVG was thresholded).
+  const auto ripple = [&renderer](const int baseY, const int x0, const int x1, const int amplitude) {
+    constexpr float kTwoPi = 6.2831853f;
+    int prevY = baseY;
+    for (int x = x0; x <= x1; ++x) {
+      const float phase = static_cast<float>(x - x0) * kTwoPi / 64.0f;
+      const int y = baseY + static_cast<int>(std::lround(static_cast<float>(amplitude) * std::sin(phase)));
+      if (x > x0) renderer.drawLine(x - 1, prevY, x, y, 1, true);
+      prevY = y;
+    }
+  };
+  ripple(958, 170, 554, 4);
+  ripple(982, 140, 556, 4);
+  ripple(1016, 96, renderer.getScreenWidth() - 1, 3);
+#else
   const int waterTop = safe.y + safe.height * 79 / 100;
   constexpr int bandHeight = 40;
   constexpr float kTwoPi = 6.2831853f;
@@ -680,33 +873,39 @@ void CpyTheme::drawSleepScreen(const GfxRenderer& renderer, const char* status, 
   const int duckX = safe.x + (safe.width - duckSize) / 2;
   const int duckY = waterTop - duckSize * 46 / 64;
   cpy_duck::draw(renderer, cpy_duck_sleep_200, duckX, duckY);
+#endif
 
-  // "正在读" strip (frame 08's hairline-bounded band, 64px off the bottom):
-  // "书名 · 已读 42%". Falls back to the plain sleep status when no book is
-  // known (fresh card, or sleeping from the reader before home ever loaded).
-  static constexpr StrId kReadPercentFmt = StrId::STR_CPY_READ_PERCENT;
-  const int lineHeight = renderer.getLineHeight(cpy_clock::kDateFont);
-  const int stripBottom = safe.y + safe.height - 64;
-  const int stripTop = stripBottom - (lineHeight + 22);
-  const int textY = stripTop + 11;
-  renderer.drawLine(safe.x + 32, stripTop, safe.x + safe.width - 32, stripTop, true);
-  renderer.drawLine(safe.x + 32, stripBottom, safe.x + safe.width - 32, stripBottom, true);
-  if (bookTitle != nullptr && *bookTitle != '\0') {
-    char percent[16];
-    std::snprintf(percent, sizeof(percent), "%d%%", readPercent);
-    char suffix[64];
-    std::snprintf(suffix, sizeof(suffix), I18N.get(kReadPercentFmt), percent);
-    constexpr char kSep[] = " \xc2\xb7 ";
-    const int suffixWidth = renderer.getTextWidth(cpy_clock::kDateFont, suffix);
-    const int sepWidth = renderer.getTextWidth(cpy_clock::kDateFont, kSep);
-    const int maxTitleWidth = std::max(1, safe.width - 96 - suffixWidth - sepWidth);
-    const std::string shownTitle = renderer.truncatedText(cpy_clock::kDateFont, bookTitle, maxTitleWidth);
-    const std::string line = shownTitle + kSep + suffix;
-    const int width = renderer.getTextWidth(cpy_clock::kDateFont, line.c_str());
-    renderer.drawText(cpy_clock::kDateFont, centerX - width / 2, textY, line.c_str());
+  // Date line on top, clock under it (design frame 12: 20 px date at y 64,
+  // 96 px clock at y 100, both flush left at 40).
+  if (cpy_clock::clockPlausible()) {
+    struct tm local {};
+    const time_t now = time(nullptr);
+    localtime_r(&now, &local);
+#ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
+    static constexpr StrId kWeekdays[7] = {
+        StrId::STR_CAL_WEEKDAY_SUN, StrId::STR_CAL_WEEKDAY_MON, StrId::STR_CAL_WEEKDAY_TUE,
+        StrId::STR_CAL_WEEKDAY_WED, StrId::STR_CAL_WEEKDAY_THU, StrId::STR_CAL_WEEKDAY_FRI,
+        StrId::STR_CAL_WEEKDAY_SAT,
+    };
+    char date[64];
+    std::snprintf(date, sizeof(date), "%d/%d \xc2\xb7 %s", local.tm_mon + 1, local.tm_mday,
+                  I18N.get(kWeekdays[local.tm_wday % 7]));
+    renderer.drawText(cpy_clock::kDateFont, safe.x + 40, safe.y + 56, date);
+    // drawTime() centres a 320 px ink block; left-align it at 40.
+    constexpr int kClockInkWidth = 320;
+    cpy_clock::drawTime(renderer, safe.x + 40 + kClockInkWidth / 2, safe.y + 96, local.tm_hour, local.tm_min);
+    // Battery capsule bottom-right, real percentage (no Wi-Fi line: standby is
+    // offline by design).
+    drawBatteryPill(renderer, safe.x + safe.width - 40, safe.y + safe.height - 24 - 20,
+                    batteryPercentageVisible());
+#else
+    cpy_clock::drawDateLine(renderer, centerX, safe.y + 24);
+    cpy_clock::drawTime(renderer, centerX, safe.y + 56, local.tm_hour, local.tm_min);
+#endif
   } else if (status != nullptr && *status != '\0') {
+    // Clock not synced yet: say so instead of drawing an implausible time.
     const int width = renderer.getTextWidth(cpy_clock::kDateFont, status);
-    renderer.drawText(cpy_clock::kDateFont, centerX - width / 2, textY, status);
+    renderer.drawText(cpy_clock::kDateFont, centerX - width / 2, safe.y + safe.height * 21 / 100, status);
   }
 }
 
@@ -753,6 +952,88 @@ void CpyTheme::drawMainTabTitle(const GfxRenderer& renderer, const Rect rect, co
   renderer.fillRect(rect.x, rect.y, rect.width, rect.height, false);
   const int hairlineY = rect.y + rect.height - 1;
   renderer.drawLine(rect.x, hairlineY, rect.x + rect.width - 1, hairlineY, true);
+
+#ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
+  {
+  // Pond v5 mast (design frame 01): one quiet row. Page label on the left,
+  // date + clock + battery capsule on the right. No large serif page title:
+  // the designed pages put their own display type in the content area.
+  (void)masthead;
+  constexpr int labelFont = UI_10_FONT_ID;
+  constexpr int duckSize = 26;
+  const int centerY = rect.y + (rect.height - 1) / 2;
+  int textX = rect.x + kRowPadding;
+  if (title != nullptr) {
+    cpy_duck::draw(renderer, cpy_duck_stand_36, textX, centerY - duckSize / 2);
+    textX += duckSize + 14;
+  }
+  const int right = rect.x + rect.width - kRowPadding;
+  const int pillLeft = right - CpyMetrics::values.batteryWidth;
+  const int pillTop = centerY - CpyMetrics::values.batteryHeight / 2;
+  drawBatteryPill(renderer, right, pillTop, batteryPercentageVisible());
+
+  // Right metadata, laid out from the pill leftwards: clock closest to the
+  // battery, then the date. Keeping both in one row is the whole point of the
+  // merged mast; the content below starts where the design's does.
+  const int metaY = centerY - renderer.getLineHeight(labelFont) / 2;
+  char clock[9] = "--:--";
+  TimeUtils::formatCurrentTime(clock, sizeof(clock), SETTINGS.clockFormat == 1);
+  const int clockW = renderer.getTextWidth(labelFont, clock);
+  const int clockX = pillLeft - 16 - clockW;
+  renderer.drawText(labelFont, clockX, metaY, clock);
+
+  const time_t now = time(nullptr);
+  int metaLeft = clockX;
+  if (now > 1700000000) {
+    struct tm local {};
+    localtime_r(&now, &local);
+    char date[32];
+    std::snprintf(date, sizeof(date), "%d/%d", local.tm_mon + 1, local.tm_mday);
+    const int dateW = renderer.getTextWidth(labelFont, date);
+    const int dateX = clockX - 18 - dateW;
+    if (dateX > textX + 8) {
+      renderer.drawText(labelFont, dateX, metaY, date);
+      metaLeft = dateX;
+    }
+  }
+
+  // Background paragraph-comment cache state, left of the date. It only exists
+  // while there is work or an unacknowledged completed item.
+  const auto cacheBadge = jjwxc_cache_service::badge();
+  int cacheLeft = metaLeft;
+  if (cacheBadge != jjwxc_cache_service::Badge::None) {
+    constexpr int size = 22;
+    const int x = metaLeft - 12 - size;
+    const int y = centerY - size / 2;
+    cacheLeft = x;
+    switch (cacheBadge) {
+      case jjwxc_cache_service::Badge::Running:
+        renderer.fillRect(x + 9, y + 2, 4, 10, true);
+        renderer.drawLine(x + 4, y + 11, x + 11, y + 18, 3, true);
+        renderer.drawLine(x + 11, y + 18, x + 18, y + 11, 3, true);
+        renderer.drawLine(x + 3, y + 21, x + 19, y + 21, 2, true);
+        break;
+      case jjwxc_cache_service::Badge::Paused:
+        renderer.fillRect(x + 6, y + 3, 4, 16, true);
+        renderer.fillRect(x + 14, y + 3, 4, 16, true);
+        break;
+      case jjwxc_cache_service::Badge::Done:
+        renderer.drawLine(x + 3, y + 12, x + 9, y + 18, 3, true);
+        renderer.drawLine(x + 9, y + 18, x + 19, y + 4, 3, true);
+        break;
+      default:
+        break;
+    }
+  }
+
+  if (title == nullptr || *title == '\0') return;
+  const int titleRight = cacheLeft - 12;
+  const std::string shown =
+      renderer.truncatedText(labelFont, title, std::max(1, titleRight - textX), EpdFontFamily::BOLD);
+  renderer.drawText(labelFont, textX, metaY, shown.c_str(), true, EpdFontFamily::BOLD);
+  return;
+  }
+#endif
 
   // The masthead strip is retired: mainTabMastheadHeight() is 0 and the
   // wordmark + date moved into the status bar row. The branch stays for the
@@ -830,5 +1111,43 @@ void CpyTheme::drawMainTabStatusBar(const GfxRenderer& renderer, const Rect rect
                     rect.y + rect.height - 1, true);
 
   const int pillTop = rect.y + (rect.height - CpyMetrics::values.batteryHeight) / 2;
+
+  // Background paragraph-comment cache state. It sits just left of the date (or
+  // the battery when the clock is not set) and only exists while there is work
+  // or an unacknowledged completed item.
+  const auto cacheBadge = jjwxc_cache_service::badge();
+  if (cacheBadge != jjwxc_cache_service::Badge::None) {
+    const int size = 22;
+    int iconRight = right - CpyMetrics::values.batteryWidth - 10;
+    if (now > 1700000000) {
+      struct tm local {};
+      localtime_r(&now, &local);
+      char date[16];
+      std::snprintf(date, sizeof(date), "%d/%d", local.tm_mon + 1, local.tm_mday);
+      iconRight -= renderer.getTextWidth(metaFontId, date) + 10;
+    }
+    const int x = iconRight - size;
+    const int y = rect.y + (rect.height - size) / 2;
+    switch (cacheBadge) {
+      case jjwxc_cache_service::Badge::Running:
+        // Down-arrow into a tray: "downloading".
+        renderer.fillRect(x + 9, y + 2, 4, 10, true);
+        renderer.drawLine(x + 4, y + 11, x + 11, y + 18, 3, true);
+        renderer.drawLine(x + 11, y + 18, x + 18, y + 11, 3, true);
+        renderer.drawLine(x + 3, y + 21, x + 19, y + 21, 2, true);
+        break;
+      case jjwxc_cache_service::Badge::Paused:
+        renderer.fillRect(x + 6, y + 3, 4, 16, true);
+        renderer.fillRect(x + 14, y + 3, 4, 16, true);
+        break;
+      case jjwxc_cache_service::Badge::Done:
+        renderer.drawLine(x + 3, y + 12, x + 9, y + 18, 3, true);
+        renderer.drawLine(x + 9, y + 18, x + 19, y + 4, 3, true);
+        break;
+      default:
+        break;
+    }
+  }
+
   drawBatteryPill(renderer, right, pillTop, batteryPercentageVisible());
 }

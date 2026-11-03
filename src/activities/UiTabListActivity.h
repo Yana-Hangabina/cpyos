@@ -67,11 +67,19 @@ class UiTabListActivity : public UiListActivity {
   // Move to a ring position: tab bar rewinds the viewport, a row pulls the
   // viewport to itself.
   void moveRingTo(int ringIndex);
+  void debugMoveRing(int delta) override;
+  // Extra control placed in the tab band by a subclass (e.g. the text-settings
+  // preview switch). ACTION_TAB with this value routes here instead of a tab.
+  // Positive on purpose: the action router drops negative values, and a single
+  // missed filter is what made the first version of the preview switch dead.
+  static constexpr int16_t kTabBarExtraAction = 1000;
+  virtual void onTabBarExtraAction() {}
+  void debugConfirm() override;
 
   // --- screen helpers --------------------------------------------------------
   // The shared tab band: theme-driven pill treatment (label-hugging Lyra vs
   // full-slot RoundedRaff), Lyra focused band wash, always-on divider.
-  void buildTabBar(UiScreen& screen, bool boldLabels = false);
+  virtual void buildTabBar(UiScreen& screen, bool boldLabels = false);
   // Ring-aware counterpart of syncListViewport: measures rows, applies the
   // one-shot follow to the remembered row, clamps, and writes
   // props.selectedIndex = ring - 1.

@@ -1,5 +1,6 @@
 #include "UiListActivity.h"
 
+#include <FreeInkUIIcon.h>
 #include <GfxRenderer.h>
 #include <I18n.h>
 #include <Logging.h>
@@ -9,6 +10,7 @@
 #include "MappedInputManager.h"
 #include "components/UITheme.h"
 #include "components/UIThemeTokens.h"
+#include "components/icons/listIcons.h"
 #include "fontIds.h"
 
 namespace fui = freeink::ui;
@@ -19,10 +21,19 @@ UiListActivity::UiListActivity(const char* name, GfxRenderer& renderer, MappedIn
       UiAppHost(renderer, upstreamStyle),
       wantsTouchLongPress(wantsTouchLongPress) {}
 
+void UiListActivity::debugMoveRing(const int delta) {
+  const int count = listCount();
+  if (count <= 0) return;
+  const int next = ((activeNav().selected.load() + delta) % count + count) % count;
+  activeNav().requestSelection(next);
+  requestUpdate();
+}
+
 void UiListActivity::onEnter() {
   Activity::onEnter();
   activeNav().reset();
   resetUi();
+  revealedIndex.store(-1);
   app.on(ACTION_ROW, &UiListActivity::rowActionTrampoline, this);
   app.setScreen(&UiListActivity::screenTrampoline, this);
   requestUpdate();
@@ -72,12 +83,97 @@ bool UiListActivity::routeListTouch() {
 }
 
 void UiListActivity::moveSelectionTo(const int index) {
+  closeSwipeDelete();
   activeNav().requestSelection(index);
   requestUpdate();
 }
 
+bool UiListActivity::handleSwipeDeleteInput() {
+  if (!mappedInput.hasTouch()) return false;
+  const int openRow = revealedIndex.load();
+  int x = 0;
+  int y = 0;
+  if (openRow >= 0) {
+    // Back/Confirm dismiss the open row first; the row must never outlive the
+    // gesture that opened it.
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back) ||
+        mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+      closeSwipeDelete();
+      return true;
+    }
+    if (mappedInput.wasScreenTapped(x, y)) {
+      fui::Interaction hit;
+      bool onDelete = false;
+      {
+        RenderLock lock(*this);
+        onDelete = routingReady() && app.hitPublished(x, y, ACTION_SWIPE_DELETE, hit) && hit.value == openRow;
+        // A tap anywhere else is "never mind": deliver the release off-target so
+        // the pressed-row state is dropped, then repaint without the button.
+        if (!onDelete && routingReady()) {
+          app.route(fui::InputSnapshot{.touchReleased = true, .touchX = -1, .touchY = -1});
+        }
+      }
+      if (!onDelete) {
+        closeSwipeDelete();
+        return true;
+      }
+      // The press frame was routed to the row (the reveal is only checked on
+      // release), so drop any pending tap flash before the confirmation opens.
+      app.clearTapFlash();
+      closeSwipeDelete();
+      swipeDelete(openRow);
+      return true;
+    }
+  }
+
+  // Swipe queries are non-consuming, so falling through keeps the vertical
+  // scroll (base loop) and the library's swipe paging intact.
+  const auto swipe = mappedInput.wasSwipe();
+  if (swipe != MappedInputManager::SwipeDir::Left) {
+    if (openRow >= 0 && swipe != MappedInputManager::SwipeDir::None) {
+      // Right (back/cancel), Up/Down (scroll): any other gesture closes the row
+      // and is then handled by its normal owner.
+      closeSwipeDelete();
+    }
+    return false;
+  }
+
+  // Left swipe: reveal on the row it started on. The start point matters — a
+  // swipe that ends on the neighbouring row must not arm that one.
+  int sx = 0;
+  int sy = 0;
+  int ex = 0;
+  int ey = 0;
+  if (!mappedInput.wasSwipeGeometry(sx, sy, ex, ey)) return false;
+  fui::Interaction hit;
+  {
+    RenderLock lock(*this);
+    if (!routingReady() || !app.hitPublished(sx, sy, ACTION_ROW, hit) || !canSwipeDelete(hit.value)) return false;
+  }
+  revealedIndex.store(hit.value);
+  requestUpdate();
+  return true;
+}
+
+void UiListActivity::closeSwipeDelete() {
+  if (revealedIndex.exchange(-1) >= 0) requestUpdate();
+}
+
+void UiListActivity::configureSwipeDelete(UiScreen& screen, fui::ListProps& props) {
+  const int row = revealedIndex.load();
+  if (row < 0 || row >= listCount() || !canSwipeDelete(row)) return;
+  swipeReveal.index = static_cast<int16_t>(row);
+  swipeReveal.action = ACTION_SWIPE_DELETE;
+  // 32 px reads better on the two-line shelf rows and stays crisp at both UI
+  // densities; the SDK scales with Contain inside the button.
+  swipeReveal.icon = fui::bitmapFromIcon(icon_trash_2_32);
+  swipeReveal.width = static_cast<int16_t>(screen.theme().rowHeight + screen.theme().spaceSm * 2);
+  props.reveal = &swipeReveal;
+}
+
 void UiListActivity::loop() {
   if (handleCustomInput()) return;
+  if (handleSwipeDeleteInput()) return;
   if (handleButtons()) return;
   if (routeListTouch()) return;
 
@@ -111,9 +207,21 @@ void UiListActivity::navigateButtons() {
 }
 
 void UiListActivity::syncListViewport(UiScreen& screen, fui::ListProps& props, const int selectionOffset) {
-  props.toggleCheckbox = true;
-  props.toggleWidth = 28;
-  props.toggleHeight = 28;
+  // Design §3.3 defines one switch: a 56x32 capsule with a 24 px knob. Sub-pages
+  // used a 28x28 square checkbox while the settings home drew the capsule, so
+  // the same on/off concept changed shape one level down. A caller that asked
+  // for a checkbox on purpose (KeyboardLayouts' single-choice list) keeps the
+  // 28x28 square; every real boolean row gets the capsule.
+  if (props.toggleCheckbox) {
+    props.toggleWidth = 28;
+    props.toggleHeight = 28;
+  } else {
+    props.toggleWidth = 56;
+    props.toggleHeight = 32;
+    props.toggleRadius = 16;
+    props.toggleKnobRadius = 12;
+    props.toggleKnobInset = 4;
+  }
   props.partialTrailingRow = true;
   auto& n = activeNav();
   const int prevTop = n.top;
@@ -153,7 +261,10 @@ void UiListActivity::drawFooter() {
 }
 
 void UiListActivity::render(RenderLock&&) {
-  renderer.clearScreen();
+  // A 16-level canvas clears itself inside beginGrayscale16(); clearing again
+  // would wipe the gray buffer's midtones with the B/W proxy.
+  const bool gray = presentsGrayscale() && renderer.beginGrayscale16();
+  if (!gray) renderer.clearScreen();
   drawChrome();
   renderUi();
   // Wrapped labels grow rows, so fewer rows can fit than the fixed-height
@@ -162,10 +273,36 @@ void UiListActivity::render(RenderLock&&) {
   // the nav advanced the viewport and asked for another build. Bounded: top
   // strictly advances toward the selection each pass.
   for (int pass = 0; activeNav().consumeRebuildNeeded() && pass < 8; ++pass) {
-    renderer.clearScreen();
+    if (!gray) renderer.clearScreen();
     drawChrome();
     renderUi();
   }
   drawFooter();
+  beforeDisplayHook();
+  paintOverlayBeforePresent();
+  // Skip a frame whose screen is already on its way out (see InxRecentActivity:
+  // the scan, not the draw, is what makes a rapid switch feel stuck).
+  if (activityManager.isSwitchPending()) {
+    if (gray) renderer.cancelGrayscale16();
+    return;
+  }
+  if (gray) {
+    // A gray commit always costs a panel scan, so an identical frame is skipped --
+    // but only within the same screen session: the first frame after a switch must
+    // always present, or a preempted paint leaves the previous screen up while the
+    // tab state already points here ("tapping Library does nothing", 2026-10-29).
+    if (renderer.frameUnchangedThisSession()) {
+      renderer.cancelGrayscale16();
+      return;
+    }
+    // GL16 commit: covers keep their tones, and because the whole frame goes out
+    // with a gray-capable waveform the previous gray page needs no promotion.
+    if (!renderer.commitGrayscale16(false)) {
+      renderer.displayBuffer();
+      return;
+    }
+    renderer.noteFramePresented();
+    return;
+  }
   renderer.displayBuffer();
 }

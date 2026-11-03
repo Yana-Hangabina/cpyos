@@ -24,9 +24,46 @@ class MappedInputManager;
 // clears the screen: the page stays visible around the chrome.
 class ReaderToolbarUi : public UiAppHost {
  public:
-  enum class Event { None = 0, Dismiss = 1, Tool = 2, PrevChapter = 3, NextChapter = 4, Scrub = 5, Row = 6 };
+  enum class Event {
+    None = 0,
+    Dismiss = 1,
+    Tool = 2,
+    PrevChapter = 3,
+    NextChapter = 4,
+    Scrub = 5,
+    Row = 6,
+    ChapterAction = 7,
+    // The fixed maintenance strip above the Contents list (JJWXC only).
+    UpdateList = 8,
+    // The fixed strip above the Bookmarks list (add/remove page bookmark).
+    BookmarkAction = 9,
+    // Bookmarks panel chips: switch the list between bookmarks and annotations.
+    BookmarkChip = 10,
+    AnnotationChip = 11,
+    // The fixed strip in the annotation view (write the export file).
+    ExportAnnotations = 12,
+    // Contents filter chips (JJWXC): 0 all, 1 cached, 2 not cached.
+    ContentsFilter = 13,
+    // The type panel's "Done" pill: close the sheet back to the page.
+    TextDone = 14,
+    // The type grid's 56x56 steppers: value = cell index.
+    TextStepMinus = 15,
+    TextStepPlus = 16
+  };
+
+  // Row-tail state/action icons used by the JJWXC Contents panel. The state
+  // badge is a square bordered glyph (FREE / VIP / VIP+yen / lock); the action
+  // is a frameless download/refresh glyph. Both are drawn at their native
+  // 1-bpp size, Mask1, so they invert cleanly on the selected row.
+  enum class TailBadge : uint8_t { None, Free, Vip, VipYen, Lock };
+  enum class TailAction : uint8_t { None, Download, Refresh, Delete };
+  struct RowTail {
+    TailBadge badge = TailBadge::None;
+    TailAction action = TailAction::None;
+  };
 
   struct Model {
+    int16_t screenWidth = 684;
     bool panel = false;  // false = toolbar, true = a Contents/Text/More panel
     // Toolbar
     const char* chapterTitle = nullptr;
@@ -38,6 +75,33 @@ class ReaderToolbarUi : public UiAppHost {
     int selectedIndex = -1;  // row the buttons' cursor sits on; -1 = none shown
     std::function<std::string(int)> rowText;
     std::function<std::string(int)> rowValue;
+    // Contents only: a row-tail chip and the persistent current-chapter bar.
+    // Both indexes are TOC row indexes; the update command is chrome above the
+    // list and no longer consumes a row.
+    std::function<RowTail(int)> rowTail;
+    // Index (in this panel's own list) that gets the persistent left bar:
+    // the current chapter in Contents, the bookmark on the open page in
+    // Bookmarks.
+    int currentChapterIndex = -1;
+    // JJWXC Contents: draw the fixed "update chapter list" strip above the
+    // list. It is chrome, not a selectable row: it never scrolls away and the
+    // capacitor-key cursor never lands on it.
+    bool contentsUpdateAction = false;
+    // JJWXC Contents: show the 全部 / 已缓存 / 未缓存 chips above the list.
+    bool contentsFilters = false;
+    int contentsFilterIndex = 0;
+    // Bookmarks: the same fixed strip, for "add/remove page bookmark".
+    bool bookmarkAction = false;
+    bool bookmarkActionRemove = false;
+    // Bookmarks panel: two chips above the list switch between the bookmark
+    // list and the annotation list; the counts ride on the chips.
+    bool bookmarkChips = false;
+    bool annotationsChip = false;
+    int bookmarkCount = 0;
+    int annotationCount = 0;
+    // Annotation view: the fixed strip is "export annotations", not "add
+    // bookmark" — adding one is a long press on the page.
+    bool annotationExportAction = false;
     void (*rowCheckbox)(void* ctx, int index, freeink::ui::ListItem& item) = nullptr;
     void* rowCheckboxContext = nullptr;
     // Tile row: the tool in focus (toolbar) / the open panel (panel). 0..2.
@@ -54,9 +118,6 @@ class ReaderToolbarUi : public UiAppHost {
     bool routed = false;  // the gate was open and a touch frame was routed
     int x = 0;            // touch position of the routed frame (logical px)
     int y = 0;
-    // Grid steppers synthesize x so the reader's row-edge stepping fires; keep
-    // route() from overwriting it with the real touch coordinate.
-    bool syntheticX = false;
   };
 
   explicit ReaderToolbarUi(GfxRenderer& renderer);
@@ -108,8 +169,5 @@ class ReaderToolbarUi : public UiAppHost {
   // them off the stack (AGENTS.md: locals stay under 256 bytes).
   freeink::ui::ButtonProps stepProps_;
   freeink::ui::ListProps listProps_;
-  // Captured in screenFn: the synthetic step taps replay an x inside the
-  // left/right third, avoiding the reader's right-edge page strip.
-  int16_t screenWidth_ = 0;
   int16_t sheetTop_ = 0;
 };

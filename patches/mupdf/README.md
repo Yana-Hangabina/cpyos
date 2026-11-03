@@ -158,7 +158,7 @@ probe; the real reader is `src/pdf/PdfDocument.{h,cpp}` +
 `fz_new_context` + `fz_register_document_handlers` + open/load/render, so the
 PDF interpreter is in the image.
 
-Result (with the PDF reader, `partitions_pdf.csv`, external CJK fonts, external
+Result (with the PDF reader, `partitions_readpico.csv`, external CJK fonts, external
 CMaps):
 
 | | bytes | % of app0 |

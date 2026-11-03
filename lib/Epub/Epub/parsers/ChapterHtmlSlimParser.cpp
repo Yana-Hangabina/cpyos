@@ -19,6 +19,7 @@
 #include "../../../../src/fontIds.h"
 #include "Epub.h"
 #include "Epub/Page.h"
+#include "Epub/PageBottomAlign.h"
 #include "Epub/VisibleTextUtils.h"
 #include "Epub/converters/ImageDecoderFactory.h"
 #include "Epub/converters/ImageDimsProbe.h"
@@ -297,7 +298,9 @@ void ChapterHtmlSlimParser::flushPendingAnchor() {
   // block is flushed so the chapter starts on a fresh page.
   if (txtChapterBoundaries || std::find(tocAnchors.begin(), tocAnchors.end(), pendingAnchorId) != tocAnchors.end()) {
     if (currentPage && !currentPage->elements.empty()) {
-      completePageFn(std::move(currentPage), xpathParagraphIndex, xpathListItemIndex, currentPageVisibleOffset);
+      // A page closed at a chapter boundary stays top-aligned: the next chapter
+      // starts a fresh page, so distributing this one would be a visible jump.
+      completeCurrentPage(false);
       if (hasFailed()) return;
       completedPageCount++;
       if (!allocatePage()) return;
@@ -320,6 +323,9 @@ bool ChapterHtmlSlimParser::allocatePage() {
   }
   currentPage = std::move(page);
   currentPageNextY = 0;
+  currentPageContentBottom = 0;
+  currentLineHeight = 0;
+  currentPageHasGridTable = false;
   currentPageVisibleOffsetSet = false;
   return true;
 }
@@ -411,6 +417,7 @@ void ChapterHtmlSlimParser::startNewTextBlock(const BlockStyle& blockStyle) {
       }
 
       currentTextBlock->setBlockStyle(style.getCombinedBlockStyle(incoming, BlockStyle::CombineAxis::Vertical));
+      currentBlockParagraphIndex = activeParagraphIndex;
 
       flushPendingAnchor();
       return;
@@ -423,6 +430,7 @@ void ChapterHtmlSlimParser::startNewTextBlock(const BlockStyle& blockStyle) {
       const auto style = currentTextBlock->getBlockStyle();
       currentTextBlock->setBlockStyle(style.getCombinedBlockStyle(blockStyle, BlockStyle::CombineAxis::Vertical));
       listItemBulletOnly = false;
+      currentBlockParagraphIndex = activeParagraphIndex;
       flushPendingAnchor();
       return;
     }
@@ -436,7 +444,7 @@ void ChapterHtmlSlimParser::startNewTextBlock(const BlockStyle& blockStyle) {
   if (hasFailed()) return;
   currentTextBlock =
       makeUniqueNoThrow<ParsedText>(extraParagraphSpacing, firstLineIndent, hyphenationEnabled, focusReadingEnabled,
-                                    blockStyle, collectTouchLinks, paragraphIndentSpaces);
+                                    blockStyle, collectTouchLinks, paragraphIndentSpaces, firstLineIndentPx);
   if (!currentTextBlock) {
     LOG_ERR("EHP", "OOM: ParsedText (%u bytes)", static_cast<unsigned>(sizeof(ParsedText)));
     failAllocation("page layout");
@@ -444,6 +452,7 @@ void ChapterHtmlSlimParser::startNewTextBlock(const BlockStyle& blockStyle) {
   }
   wordsExtractedInBlock = 0;
   listItemBulletOnly = false;
+  currentBlockParagraphIndex = activeParagraphIndex;
 }
 
 void ChapterHtmlSlimParser::emitHorizontalRule(const BlockStyle& blockStyle) {
@@ -480,7 +489,7 @@ void ChapterHtmlSlimParser::emitHorizontalRule(const BlockStyle& blockStyle) {
 
   if (!currentPage->elements.empty() && currentPageNextY + totalHeight > viewportHeight) {
     setCurrentPageVisibleOffset(visibleTextOffset);
-    completePageFn(std::move(currentPage), xpathParagraphIndex, xpathListItemIndex, currentPageVisibleOffset);
+    completeCurrentPage(true);
     if (hasFailed()) return;
     completedPageCount++;
     if (!allocatePage()) return;
@@ -635,7 +644,9 @@ void ChapterHtmlSlimParser::finishTableRow() {
     }
     if (!tableRowCells[column]->layoutAndExtractLines(
             renderer, fontId, textWidth,
-            [this, &lines](std::unique_ptr<TextBlock> line, const uint32_t offset) {
+            [this, &lines](std::unique_ptr<TextBlock> line, const uint32_t offset, const bool paragraphFinal) {
+              line->setParagraphIndex(currentBlockParagraphIndex);
+              line->setParagraphFinal(paragraphFinal);
               const size_t lineIndex = lines.size();
               lines.push_back(std::move(line));
               if (tableLineVisibleOffsets.size() <= lineIndex) {
@@ -680,7 +691,7 @@ void ChapterHtmlSlimParser::finishTableRow() {
     if (!currentPage || pageFull) {
       if (pageFull) {
         setCurrentPageVisibleOffset(lineVisibleOffset);
-        completePageFn(std::move(currentPage), xpathParagraphIndex, xpathListItemIndex, currentPageVisibleOffset);
+        completeCurrentPage(true);
         if (hasFailed()) return;
         completedPageCount++;
       }
@@ -694,6 +705,9 @@ void ChapterHtmlSlimParser::finishTableRow() {
     }
 
     const int16_t rowY = currentPageNextY;
+    // Mark before any cell line is pushed: rows reset the cursor per column, so
+    // this page's cursor no longer describes a single text column.
+    currentPageHasGridTable = true;
     const size_t requiredCapacity = currentPage->elements.size() + columnCount;
     if (currentPage->elements.capacity() < requiredCapacity) {
       const size_t linesThatFit =
@@ -747,6 +761,7 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
 
   if (strcmp(name, "p") == 0) {
     self->xpathParagraphIndex++;
+    self->activeParagraphIndex = self->xpathParagraphIndex;
   }
   if (strcmp(name, "li") == 0) {
     self->xpathListItemIndex++;
@@ -832,6 +847,29 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
   if (!cssStyle.hasDirection() && self->effectiveDirectionDefined) {
     cssStyle.direction = self->effectiveDirection;
     cssStyle.defined.direction = 1;
+  }
+
+  // Resolve explicit `font-weight: inherit` / `font-style: inherit` after the cascade and
+  // before this element (or its table-cell path below) changes the active style. The parent's
+  // emphasis is whatever is already in effect here: the block style, the inline stack, or a
+  // still-open <b>/<i>/<strong>/<em> tracked by the depth watermarks.
+  switch (cssStyle.fontWeight) {
+    case CssFontWeight::Normal:
+    case CssFontWeight::Bold:
+      break;
+    case CssFontWeight::Inherit:
+      cssStyle.fontWeight =
+          (self->effectiveBold || self->boldUntilDepth < self->depth) ? CssFontWeight::Bold : CssFontWeight::Normal;
+      break;
+  }
+  switch (cssStyle.fontStyle) {
+    case CssFontStyle::Normal:
+    case CssFontStyle::Italic:
+      break;
+    case CssFontStyle::Inherit:
+      cssStyle.fontStyle =
+          (self->effectiveItalic || self->italicUntilDepth < self->depth) ? CssFontStyle::Italic : CssFontStyle::Normal;
+      break;
   }
 
   // Skip elements with display:none before all fast paths (tables, links, etc.).
@@ -938,7 +976,7 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
 
     self->currentTextBlock = makeUniqueNoThrow<ParsedText>(
         self->extraParagraphSpacing, self->firstLineIndent, self->hyphenationEnabled, self->focusReadingEnabled,
-        tableCellBlockStyle, self->collectTouchLinks, self->paragraphIndentSpaces);
+        tableCellBlockStyle, self->collectTouchLinks, self->paragraphIndentSpaces, self->firstLineIndentPx);
     if (!self->currentTextBlock) {
       LOG_ERR("EHP", "OOM: table cell");
       self->failAllocation("table cell");
@@ -1036,7 +1074,7 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
           const bool recognised = sniffedExtension != nullptr || ImageDecoderFactory::isFormatSupported(resolvedPath);
 
           if (!recognised) {
-            LOG_ERR("EHP", "Unsupported image entry (neither JPEG/PNG content nor a known extension): %s",
+            LOG_ERR("EHP", "Unsupported image entry (neither JPEG/PNG/GIF content nor a known extension): %s",
                     resolvedPath.c_str());
           } else {
             // Create a unique filename for the cached image. Prefer the sniffed
@@ -1204,8 +1242,7 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                 if (self->currentPage && !self->currentPage->elements.empty() &&
                     (self->currentPageNextY + imageMarginTop + displayHeight + imageMarginBottom >
                      self->viewportHeight)) {
-                  self->completePageFn(std::move(self->currentPage), self->xpathParagraphIndex,
-                                       self->xpathListItemIndex, self->currentPageVisibleOffset);
+                  self->completeCurrentPage(true);
                   if (self->hasFailed()) return;
                   self->completedPageCount++;
                   if (!self->allocatePage()) return;
@@ -1417,6 +1454,12 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
   }
 
   if (matches(name, HEADER_TAGS, std::size(HEADER_TAGS))) {
+    // Text running straight into a block ("text<h3>...") is still in the part-word
+    // buffer; flush it into the block it belongs to before that block is replaced.
+    if (self->partWordBufferIndex > 0) {
+      self->flushPartWordBuffer();
+      if (self->hasFailed()) return;
+    }
     self->currentCssStyle = cssStyle;
     auto headerBlockStyle = BlockStyle::fromCssStyle(cssStyle, emSize, CssTextAlign::Center, self->viewportWidth);
     headerBlockStyle.textAlignDefined = true;
@@ -1457,6 +1500,12 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
       self->startNewTextBlock(brStyle);
       if (self->hasFailed()) return;
     } else {
+      // Flush pending text before the new block, as the header and <br/> branches do;
+      // otherwise inline text immediately before <p>/<div> is attached to the new block.
+      if (self->partWordBufferIndex > 0) {
+        self->flushPartWordBuffer();
+        if (self->hasFailed()) return;
+      }
       self->currentCssStyle = cssStyle;
       const auto accumulated = self->blockStyleStack.back().getCombinedBlockStyle(userAlignmentBlockStyle,
                                                                                   BlockStyle::CombineAxis::Horizontal);
@@ -1660,7 +1709,7 @@ void XMLCALL ChapterHtmlSlimParser::characterData(void* userData, const XML_Char
         self->blockStyleStack.empty() ? BlockStyle() : self->blockStyleStack.back().withoutBottom();
     self->currentTextBlock = makeUniqueNoThrow<ParsedText>(
         self->extraParagraphSpacing, self->firstLineIndent, self->hyphenationEnabled, self->focusReadingEnabled,
-        flowStyle, self->collectTouchLinks, self->paragraphIndentSpaces);
+        flowStyle, self->collectTouchLinks, self->paragraphIndentSpaces, self->firstLineIndentPx);
     if (!self->currentTextBlock) {
       LOG_ERR("EHP", "OOM: text block for character data");
       self->failAllocation("text block for character data");
@@ -1858,7 +1907,9 @@ void ChapterHtmlSlimParser::softFlushTextBlock() {
   const uint16_t width = inset < viewportWidth ? static_cast<uint16_t>(viewportWidth - inset) : viewportWidth;
   if (!currentTextBlock->layoutAndExtractLines(
           renderer, fontId, width,
-          [this](std::unique_ptr<TextBlock> line, const uint32_t offset) {
+          [this](std::unique_ptr<TextBlock> line, const uint32_t offset, const bool paragraphFinal) {
+            line->setParagraphIndex(currentBlockParagraphIndex);
+            line->setParagraphFinal(paragraphFinal);
             return addLineToPage(std::move(line), offset);
           },
           false, characterSpacing, wordSpacingPercent)) {
@@ -1886,6 +1937,7 @@ void XMLCALL ChapterHtmlSlimParser::defaultHandlerExpand(void* userData, const X
 void XMLCALL ChapterHtmlSlimParser::endElement(void* userData, const XML_Char* name) {
   auto* self = static_cast<ChapterHtmlSlimParser*>(userData);
   if (!self->checkMemory()) return;
+  if (strcmp(name, "p") == 0) self->activeParagraphIndex = 0xFFFF;
   if (self->nonVisibleTextDepth > 0) {
     self->nonVisibleTextDepth--;
   }
@@ -2045,7 +2097,7 @@ void XMLCALL ChapterHtmlSlimParser::endElement(void* userData, const XML_Char* n
         self->blockStyleStack.empty() ? BlockStyle() : self->blockStyleStack.back().withoutBottom();
     self->currentTextBlock = makeUniqueNoThrow<ParsedText>(
         self->extraParagraphSpacing, self->firstLineIndent, self->hyphenationEnabled, self->focusReadingEnabled,
-        flowStyle, self->collectTouchLinks, self->paragraphIndentSpaces);
+        flowStyle, self->collectTouchLinks, self->paragraphIndentSpaces, self->firstLineIndentPx);
     if (!self->currentTextBlock) {
       LOG_ERR("EHP", "OOM: text block after table");
       self->failAllocation("text block after table");
@@ -2311,7 +2363,7 @@ bool ChapterHtmlSlimParser::finishParse() {
       pendingAnchorId.clear();
     }
     setCurrentPageVisibleOffset(visibleTextOffset);
-    completePageFn(std::move(currentPage), xpathParagraphIndex, xpathListItemIndex, currentPageVisibleOffset);
+    completeCurrentPage(false);  // the chapter's final page stays top-aligned
     if (hasFailed()) return false;
     completedPageCount++;
     currentPage.reset();
@@ -2349,7 +2401,7 @@ bool ChapterHtmlSlimParser::addLineToPage(std::unique_ptr<TextBlock> line, const
 
   if (currentPageNextY + lineHeight > viewportHeight) {
     setCurrentPageVisibleOffset(visibleOffset);
-    completePageFn(std::move(currentPage), xpathParagraphIndex, xpathListItemIndex, currentPageVisibleOffset);
+    completeCurrentPage(true);  // a filled page is never the chapter's final page
     if (hasFailed()) return false;
     completedPageCount++;
     if (!allocatePage()) return false;
@@ -2370,10 +2422,15 @@ bool ChapterHtmlSlimParser::addLineToPage(std::unique_ptr<TextBlock> line, const
   const int rubyShift = line->getRubyShift(renderer.getFontAscenderSize(fontId));
   const int baseLineHeight = renderer.getLineHeight(fontId, lineCompression);
   for (const auto& link : line->takeLinkSpans()) {
+    const size_t linkIndex = currentPage->links.size();
     if (!currentPage->addLink(link.href, static_cast<int16_t>(xOffset + link.x),
                               static_cast<int16_t>(currentPageNextY + rubyShift - link.topLift), link.width,
                               static_cast<int16_t>(baseLineHeight + link.topLift))) {
       LOG_DBG("EHP", "Dropped page link: %.48s", link.href);
+    } else if (verticalBottomAlign && linkIndex < currentPageLinkLines.size()) {
+      // Remember which element (this line) the link belongs to so bottom-align
+      // can move it by the same delta. Only tracked when the feature is on.
+      currentPageLinkLines[linkIndex] = static_cast<uint16_t>(currentPage->elements.size());
     }
   }
   auto pageLine = makeUniqueNoThrow<PageLine>(std::move(line), xOffset, currentPageNextY);
@@ -2383,8 +2440,45 @@ bool ChapterHtmlSlimParser::addLineToPage(std::unique_ptr<TextBlock> line, const
     return false;
   }
   currentPage->elements.push_back(std::move(pageLine));
+  currentLineHeight = static_cast<int16_t>(lineHeight);
   currentPageNextY += lineHeight;
+  currentPageContentBottom = currentPageNextY;
   return true;
+}
+
+void ChapterHtmlSlimParser::completeCurrentPage(const bool doBottomAlign) {
+  if (doBottomAlign) applyVerticalBottomAlign(currentPage.get());
+  completePageFn(std::move(currentPage), xpathParagraphIndex, xpathListItemIndex, currentPageVisibleOffset);
+}
+
+void ChapterHtmlSlimParser::applyVerticalBottomAlign(Page* page) {
+  if (!verticalBottomAlign || !page || currentPageHasGridTable || page->elements.empty()) return;
+  // Only pages made entirely of text lines are redistributed; a page carrying
+  // an image or a horizontal rule keeps its fixed layout.
+  int lineCount = 0;
+  for (const auto& el : page->elements) {
+    if (el->getTag() != TAG_PageLine) return;
+    ++lineCount;
+  }
+  // currentPageContentBottom is the exact cursor after the last line push, so a
+  // trailing paragraph gap is not mistaken for space already consumed.
+  const auto plan = pageBottomAlign::plan(viewportHeight, currentPageContentBottom, lineCount, currentLineHeight);
+  if (!plan.distribute) return;
+
+  // Line i shifts down by i*gap (+1 px for the first `remainder` lines), and its
+  // links move with it. Link indices follow line insertion order, including
+  // raised and ruby links.
+  int lineIndex = 0;
+  size_t linkIndex = 0;
+  for (auto& el : page->elements) {
+    const int shift = pageBottomAlign::shiftFor(plan, lineIndex);
+    if (shift != 0) el->yPos = static_cast<int16_t>(el->yPos + shift);
+    while (linkIndex < page->links.size() && currentPageLinkLines[linkIndex] == lineIndex) {
+      if (shift != 0) page->links[linkIndex].y = static_cast<int16_t>(page->links[linkIndex].y + shift);
+      ++linkIndex;
+    }
+    ++lineIndex;
+  }
 }
 
 void ChapterHtmlSlimParser::makePages() {
@@ -2423,7 +2517,9 @@ void ChapterHtmlSlimParser::makePages() {
 
   if (!currentTextBlock->layoutAndExtractLines(
           renderer, fontId, effectiveWidth,
-          [this](std::unique_ptr<TextBlock> textBlock, const uint32_t offset) {
+          [this](std::unique_ptr<TextBlock> textBlock, const uint32_t offset, const bool paragraphFinal) {
+            textBlock->setParagraphIndex(currentBlockParagraphIndex);
+            textBlock->setParagraphFinal(paragraphFinal);
             return addLineToPage(std::move(textBlock), offset);
           },
           true, characterSpacing, wordSpacingPercent)) {

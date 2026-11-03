@@ -148,19 +148,19 @@ partition, or that touches the reserved gap below.
 python3 scripts/generate_hyphenation_db.py       # -> build/hyphen.dat
 python3 scripts/generate_data_manifest.py        # -> build/data_manifest.txt
 esptool ... write_flash 0x10000 firmware.bin \
-                        0xc90000 build/pinyin.dat \
+                        0xe70000 build/pinyin.dat \
                         0xd20000 build/hyphen.dat     # both addresses from the manifest
 ```
 
 | Partition offset | Flash address | Contents |
 | --- | --- | --- |
-| `0x00000` | `0xc90000` | `pinyin.dat` (349,500 bytes) |
-| `0x80000` | `0xd10000` | **unused on purpose** -- see below |
-| `0x90000` | `0xd20000` | `hyphen.dat` (about 352 KB) |
+| `0x00000` | `0xe70000` | `pinyin.dat` (349,500 bytes) |
+| `0x80000` | `0xef0000` | **unused on purpose** -- see below |
+| `0x90000` | `0xf00000` | `hyphen.dat` (about 352 KB) |
 
 `0x80000` holds twelve bytes that are not `0xFF` in the factory image
 (`01 00 00 00` at +0, `02 00 00 00 9a 98 43 47` at +0x18). They are the only
-non-erased bytes in the whole 3.38 MB partition, they predate this project, and
+non-erased bytes in the whole 1.5 MB partition, they predate this project, and
 nothing here reads them. The container is placed past them rather than over them:
 routing around an unexplained factory artifact costs one line in a flash command,
 and overwriting one is not reversible. The manifest generator treats that gap as a

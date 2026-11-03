@@ -78,7 +78,13 @@ void EpubReaderMenuActivity::buildMenuItems(std::vector<MenuItem>& items, bool h
   items.push_back({MenuAction::SCREENSHOT, StrId::STR_SCREENSHOT_BUTTON});
   items.push_back({MenuAction::DISPLAY_QR, StrId::STR_DISPLAY_QR});
   items.push_back({MenuAction::GO_HOME, StrId::STR_GO_HOME_BUTTON});
-  items.push_back({MenuAction::SYNC, StrId::STR_SYNC_PROGRESS});
+  // A JJWXC book's cloud is 晋江's own progress, not KOReader's. Pointing the
+  // row at KOReader there opened a service the book has no account on.
+  if (isJjwxc) {
+    items.push_back({MenuAction::JJWXC_CLOUD_PROGRESS, StrId::STR_JJWXC_CLOUD_PROGRESS});
+  } else {
+    items.push_back({MenuAction::SYNC, StrId::STR_SYNC_PROGRESS});
+  }
   // JJWXC maintenance lives in the toolbar Contents panel (a fixed strip above
   // the chapter list), but THIS activity is the classic list menu -- the
   // toolbar style never opens it. Keep the two update rows here so switching

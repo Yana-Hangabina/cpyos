@@ -1,4 +1,5 @@
 #include "GfxRenderer.h"
+#include "RoundedClip.h"
 
 #include <BidiUtils.h>
 #include <BoardConfig.h>
@@ -8,16 +9,32 @@
 #include <Logging.h>
 #include <MemoryManager.h>
 #include <MissingGlyph.h>
+#include <ResidentGlyphBitmap.h>
 #include <SdCardFont.h>
 #include <TtfEpdFont.h>
 #include <Utf8.h>
 
 #include <algorithm>
+#include <cstring>
 #include <string_view>
+
+#if FREEINK_DEVICE_READPICO
+// Scan watchdog owned by main.cpp: the windowed push has no bounded wait inside
+// epdiy, so every area push arms a deadline first.
+extern void armScanWatchdog(uint32_t timeoutMs);
+extern void disarmScanWatchdog();
+#endif
+
+#if FREEINK_DEVICE_READPICO
+#include <rom/cache.h>
+#endif
 
 #include "../Memory/Memory.h"
 #include "FontCacheManager.h"
+#include "BandPolicy.h"
+#include "ChangedBand.h"
 #include "GlyphBitmap.h"
+#include "GrayCoverage.h"
 #include "Memory.h"
 
 namespace {
@@ -166,7 +183,11 @@ const uint8_t* GfxRenderer::getGlyphBitmap(const EpdFontData* fontData, const Ep
       return sdFont->getOverflowBitmap(glyph);  // may be nullptr for zero-width glyphs
     }
   }
-  return &fontData->bitmap[glyph->dataOffset];
+  // The resident-bitmap fallback (with its null-base guard) lives in ResidentGlyphBitmap.h
+  // so a host test can exercise the exact code the renderer runs: an SD face in stub mode
+  // has bitmap == nullptr, and a missed overflow-ring lookup must report "no glyph" rather
+  // than compute &nullptr[dataOffset].
+  return residentGlyphBitmap(fontData, glyph);
 }
 
 void GfxRenderer::ensureSdCardFontReady(int fontId, const char* utf8Text, uint8_t styleMask) const {
@@ -405,7 +426,10 @@ bool GfxRenderer::canRenderText(const int fontId, const char* text, const EpdFon
   uint32_t cp;
   while ((cp = utf8NextCodepoint(reinterpret_cast<const uint8_t**>(&cursor)))) {
     bool usedReplacement = false;
-    if (family->second.getGlyph(cp, style, &usedReplacement) == nullptr || usedReplacement) return false;
+    if (family->second.getGlyph(cp, style, &usedReplacement) == nullptr || usedReplacement) {
+      if (hasEmojiGlyph(cp)) continue;  // drawText() will switch to the emoji face for this code point
+      return false;
+    }
   }
   return true;
 }
@@ -569,6 +593,16 @@ static_assert(dilate2BitCoverage(0, 3, 3, 3, 0) == 0);  // Off preserves the ori
 
 static void draw2BitGlyphPixel(const GfxRenderer& renderer, const GfxRenderer::RenderMode renderMode, const int x,
                                const int y, const bool pixelState, const uint8_t coverage) {
+  // BW has no midtones: threshold at 50% like the reference firmware. The old
+  // map treated any nonzero coverage as ink (25%), which fattened thin CJK
+  // horizontals and left stair-stepped edges on every 1-bit page.
+  if (renderMode == GfxRenderer::BW && coverage < GfxRenderer::bwGlyphThreshold()) return;
+  if (renderMode != GfxRenderer::BW && GfxRenderer::grayscaleTextBinary()) {
+    // Same 1-bit emulation for 2-bit (.cpfont) faces: 50% coverage is ink.
+    if (coverage < 2) return;
+    renderer.drawPixel(x, y, pixelState);
+    return;
+  }
   const auto pixel = GfxRenderer::mapTwoBitGlyphCoverage(renderMode, coverage);
   if (!pixel.draw) return;
   renderer.drawPixel(x, y, renderMode == GfxRenderer::BW ? pixelState : pixel.state);
@@ -596,9 +630,19 @@ static uint8_t get2BitCoverage(const uint8_t* bitmap, const int pixelPosition, c
 // inversion. Coverage 0 must be SKIPPED rather than painted white: those pixels are not
 // part of the glyph, and the 16-level buffer is pushed as a whole frame, unlike the
 // LSB/MSB planes, where a zero bit only means "not this plane".
-static void draw4BitGlyphPixel(const GfxRenderer& renderer, const int x, const int y, const uint8_t coverage) {
+static void draw4BitGlyphPixel(const GfxRenderer& renderer, const int x, const int y, const uint8_t coverage,
+                               const bool inverted) {
+  // coverage 0 is background. For inverted text the button/card has already
+  // painted that background black, so skipping is correct here too.
   if (coverage == 0) return;
-  const uint8_t gray = static_cast<uint8_t>((15u - coverage) * 17u);
+  if (GfxRenderer::grayscaleTextBinary()) {
+    // 1-bit emulation for the settings preview: ink or nothing, the same call the
+    // reader's fast mode makes at the 1-bit buffer.
+    if (coverage < GfxRenderer::grayscaleTextBinaryThreshold4()) return;
+    renderer.drawGrayscale16Pixel(x, y, inverted ? 255 : 0);
+    return;
+  }
+  const uint8_t gray = static_cast<uint8_t>((inverted ? coverage : 15u - coverage) * 17u);
   renderer.drawGrayscale16Pixel(x, y, gray);
 }
 
@@ -759,8 +803,11 @@ static void renderCharImpl(const GfxRenderer& renderer, GfxRenderer::RenderMode 
       innerBase = cursorX + left;  // screenX = innerBase + glyphX
     }
 
-    if (is4Bit && renderer.isGrayscale16Active() && pixelState && syntheticBoldPixels == 0) {
-      // Native coverage is used only for unmodified black glyphs.
+    if (is4Bit && renderer.isGrayscale16Active() && syntheticBoldPixels == 0) {
+      // Native coverage works for inverted (white-on-black) text too. Leaving
+      // it out was why the Home "continue reading" button's white glyphs fell
+      // back to the 1-bit threshold path and showed diagonal stair-steps.
+      const bool inverted = !pixelState;
       for (int glyphY = 0; glyphY < height; glyphY++) {
         const int outerCoord = outerBase + glyphY;
         for (int glyphX = 0; glyphX < width; glyphX++) {
@@ -772,7 +819,7 @@ static void renderCharImpl(const GfxRenderer& renderer, GfxRenderer::RenderMode 
             screenX = innerBase + glyphX;
             screenY = outerCoord;
           }
-          draw4BitGlyphPixel(renderer, screenX, screenY, get4BitCoverage(bitmap, glyphY * width + glyphX));
+          draw4BitGlyphPixel(renderer, screenX, screenY, get4BitCoverage(bitmap, glyphY * width + glyphX), inverted);
         }
       }
     } else if (is2Bit || is4Bit) {
@@ -788,8 +835,18 @@ static void renderCharImpl(const GfxRenderer& renderer, GfxRenderer::RenderMode 
               screenX = innerBase + glyphX;
               screenY = outerCoord;
             }
-            draw2BitGlyphPixel(renderer, renderMode, screenX, screenY, pixelState,
-                               get2BitCoverage(bitmap, glyphY * width + glyphX, is4Bit));
+            const int pos = glyphY * width + glyphX;
+            if (is4Bit && renderMode == GfxRenderer::BW) {
+              // The 4-bit face carries 16 coverage nibbles. Threshold the raw
+              // nibble so fast-turn readers can keep the old 25% weight while
+              // UI pages stay at ~50%; reducing to 2 bits first would throw
+              // away the intermediate level this tuning needs.
+              if (get4BitCoverage(bitmap, pos) < GfxRenderer::bwGlyphThreshold4()) continue;
+              renderer.drawPixel(screenX, screenY, pixelState);
+            } else {
+              draw2BitGlyphPixel(renderer, renderMode, screenX, screenY, pixelState,
+                                 get2BitCoverage(bitmap, pos, is4Bit));
+            }
           }
           continue;
         }
@@ -944,7 +1001,185 @@ void GfxRenderer::drawPixel(const int x, const int y, const bool state) const {
   }
 }
 
+uint8_t GfxRenderer::readRawBit(const int x, const int y) const {
+  int px = 0;
+  int py = 0;
+  rotateCoordinates(orientation, x, y, &px, &py, panelWidth, panelHeight);
+  if (px < 0 || py < 0 || px >= panelWidth || py >= panelHeight) return 0;
+  const uint8_t byte = frameBuffer[static_cast<size_t>(py) * panelWidthBytes + (px >> 3)];
+  return static_cast<uint8_t>((byte >> (7 - (px & 7))) & 1);
+}
+
+void GfxRenderer::writeRawBit(const int x, const int y, const uint8_t bit) const {
+  int px = 0;
+  int py = 0;
+  rotateCoordinates(orientation, x, y, &px, &py, panelWidth, panelHeight);
+  if (px < 0 || py < 0 || px >= panelWidth || py >= panelHeight) return;
+  uint8_t* byte = &frameBuffer[static_cast<size_t>(py) * panelWidthBytes + (px >> 3)];
+  const uint8_t mask = static_cast<uint8_t>(1u << (7 - (px & 7)));
+  *byte = static_cast<uint8_t>((*byte & ~mask) | (bit != 0 ? mask : 0));
+}
+
+uint8_t GfxRenderer::readRawGray(const int x, const int y) const {
+  if (grayscale16Buffer == nullptr) return 0xFF;
+  int px = 0;
+  int py = 0;
+  rotateCoordinates(orientation, x, y, &px, &py, panelWidth, panelHeight);
+  if (px < 0 || py < 0 || px >= panelWidth || py >= panelHeight) return 0xFF;
+  const uint8_t byte = grayscale16Buffer[static_cast<size_t>(py) * (panelWidth / 2) + (px / 2)];
+  return static_cast<uint8_t>((byte >> ((px & 1) * 4)) & 0x0F);
+}
+
+void GfxRenderer::writeRawGray(const int x, const int y, const uint8_t level) const {
+  if (grayscale16Buffer == nullptr) return;
+  int px = 0;
+  int py = 0;
+  rotateCoordinates(orientation, x, y, &px, &py, panelWidth, panelHeight);
+  if (px < 0 || py < 0 || px >= panelWidth || py >= panelHeight) return;
+  uint8_t* byte = &grayscale16Buffer[static_cast<size_t>(py) * (panelWidth / 2) + (px / 2)];
+  const unsigned shift = (px & 1) * 4;
+  *byte = static_cast<uint8_t>((*byte & ~(0x0Fu << shift)) | ((level & 0x0F) << shift));
+}
+
+namespace {
+
+
+bool isEmojiBaseCp(const uint32_t cp) {
+  return (cp >= 0x1F000 && cp <= 0x1FAFF) || (cp >= 0x2600 && cp <= 0x27BF) ||
+         (cp >= 0x2B00 && cp <= 0x2BFF) || cp == 0x00A9 || cp == 0x00AE || cp == 0x203C || cp == 0x2049 ||
+         cp == 0x2122 || cp == 0x2139 || cp == 0x3030 || cp == 0x303D || cp == 0x3297 || cp == 0x3299;
+}
+
+bool isEmojiExtendCp(const uint32_t cp) {
+  return cp == 0xFE0E || cp == 0xFE0F || cp == 0x200D || cp == 0x20E3 ||
+         (cp >= 0x1F3FB && cp <= 0x1F3FF) || (cp >= 0xE0020 && cp <= 0xE007F);
+}
+
+// Length of a UTF-8 prefix that fits in a 255-byte stack buffer without
+// splitting a code point.
+size_t utf8Chunk(const char* text, const size_t len, const size_t off) {
+  const auto* cursor = reinterpret_cast<const uint8_t*>(text + off);
+  size_t used = 0;
+  while (off + used < len) {
+    const uint8_t* before = cursor;
+    const uint32_t cp = utf8NextCodepoint(&cursor);
+    if (cp == 0) break;
+    const size_t step = static_cast<size_t>(cursor - before);
+    if (used + step > 255) break;
+    used += step;
+  }
+  return used == 0 ? (len - off < 255 ? len - off : 255) : used;
+}
+
+}  // namespace
+
+bool GfxRenderer::hasEmojiGlyph(const uint32_t cp) const {
+  if (emojiFontId_ == 0) return false;
+  const auto it = fontMap.find(emojiFontId_);
+  if (it == fontMap.end()) return false;
+  bool usedReplacement = false;
+  return it->second.getGlyph(cp, EpdFontFamily::REGULAR, &usedReplacement) != nullptr && !usedReplacement;
+}
+
+size_t GfxRenderer::nextEmojiRun(const char* text, const size_t len, const size_t pos, bool& emoji) const {
+  const auto at = [&](const size_t p, uint32_t& cp) -> size_t {
+    if (p >= len) {
+      cp = 0;
+      return 0;
+    }
+    const auto* cursor = reinterpret_cast<const uint8_t*>(text + p);
+    cp = utf8NextCodepoint(&cursor);
+    return static_cast<size_t>(cursor - reinterpret_cast<const uint8_t*>(text + p));
+  };
+
+  size_t p = pos;
+  uint32_t cp = 0;
+  const size_t first = at(p, cp);
+  if (first == 0) {
+    emoji = false;
+    return 0;
+  }
+  if (isEmojiBaseCp(cp) && hasEmojiGlyph(cp)) {
+    emoji = true;
+    p += first;
+    while (p < len) {
+      uint32_t next = 0;
+      const size_t n = at(p, next);
+      if (n == 0) break;
+      if (isEmojiBaseCp(next) && hasEmojiGlyph(next)) {
+        p += n;
+        continue;
+      }
+      if (isEmojiExtendCp(next)) {
+        if (next == 0x200D) {
+          // A joiner belongs to the run only when an emoji base follows it.
+          size_t q = p + n;
+          uint32_t after = 0;
+          const size_t an = at(q, after);
+          if (an != 0 && isEmojiBaseCp(after) && hasEmojiGlyph(after)) {
+            q += an;
+            p = q;
+            continue;
+          }
+        } else {
+          p += n;
+          continue;
+        }
+      }
+      break;
+    }
+    return p - pos;
+  }
+
+  emoji = false;
+  p += first;
+  while (p < len) {
+    uint32_t next = 0;
+    const size_t n = at(p, next);
+    if (n == 0) break;
+    if (isEmojiBaseCp(next) && hasEmojiGlyph(next)) break;
+    p += n;
+  }
+  return p - pos;
+}
+
 int GfxRenderer::getTextWidth(const int fontId, const char* text, const EpdFontFamily::Style style,
+                              const BidiUtils::BidiBaseDir baseDir) const {
+  if (text == nullptr || *text == '\0') return 0;
+  if (emojiFontId_ == 0) return getTextWidthRun(fontId, text, style, baseDir);
+  const size_t len = strlen(text);
+  bool any = false;
+  for (size_t i = 0; i < len;) {
+    bool emoji = false;
+    const size_t n = nextEmojiRun(text, len, i, emoji);
+    if (n == 0) break;
+    any |= emoji;
+    i += n;
+  }
+  if (!any) return getTextWidthRun(fontId, text, style, baseDir);
+
+  int total = 0;
+  for (size_t i = 0; i < len;) {
+    bool emoji = false;
+    const size_t n = nextEmojiRun(text, len, i, emoji);
+    if (n == 0) break;
+    const int runFont = emoji ? emojiFontId_ : fontId;
+    size_t off = 0;
+    while (off < n) {
+      const size_t chunk = utf8Chunk(text + i, n, off);
+      if (chunk == 0) break;
+      char buf[256];
+      memcpy(buf, text + i + off, chunk);
+      buf[chunk] = '\0';
+      total += getTextWidthRun(runFont, buf, style, baseDir);
+      off += chunk;
+    }
+    i += n;
+  }
+  return total;
+}
+
+int GfxRenderer::getTextWidthRun(const int fontId, const char* text, const EpdFontFamily::Style style,
                               const BidiUtils::BidiBaseDir baseDir) const {
   if (text == nullptr || *text == '\0') {
     return 0;
@@ -983,15 +1218,96 @@ void GfxRenderer::drawCenteredText(const int fontId, const int y, const char* te
 void GfxRenderer::drawText(const int fontId, const int x, const int y, const char* text, const bool black,
                            const EpdFontFamily::Style style, const BidiUtils::BidiBaseDir baseDir,
                            const int8_t tracking) const {
+  if (text == nullptr || *text == '\0') return;
+  if (emojiFontId_ == 0) {
+    drawTextRun(fontId, x, y, text, black, style, baseDir, tracking);
+    return;
+  }
+  const size_t len = strlen(text);
+  bool any = false;
+  for (size_t i = 0; i < len;) {
+    bool emoji = false;
+    const size_t n = nextEmojiRun(text, len, i, emoji);
+    if (n == 0) break;
+    any |= emoji;
+    i += n;
+  }
+  if (!any) {
+    drawTextRun(fontId, x, y, text, black, style, baseDir, tracking);
+    return;
+  }
+
+  const int normalAsc = getFontAscenderSize(fontId);
+  int cursor = x;
+  for (size_t i = 0; i < len;) {
+    bool emoji = false;
+    const size_t n = nextEmojiRun(text, len, i, emoji);
+    if (n == 0) break;
+    const int runFont = emoji ? emojiFontId_ : fontId;
+    const int runY = emoji ? y + normalAsc - getFontAscenderSize(runFont) : y;
+    size_t off = 0;
+    while (off < n) {
+      const size_t chunk = utf8Chunk(text + i, n, off);
+      if (chunk == 0) break;
+      char buf[256];
+      memcpy(buf, text + i + off, chunk);
+      buf[chunk] = '\0';
+      drawTextRun(runFont, cursor, runY, buf, black, style, baseDir, tracking);
+      cursor += getTextWidthRun(runFont, buf, style, baseDir);
+      off += chunk;
+    }
+    i += n;
+  }
+}
+
+void GfxRenderer::drawTextRun(const int fontId, const int x, const int y, const char* text, const bool black,
+                           const EpdFontFamily::Style style, const BidiUtils::BidiBaseDir baseDir,
+                           const int8_t tracking) const {
   // cannot draw a NULL / empty string
   if (text == nullptr || *text == '\0') {
     return;
   }
 
-  const uint8_t activeSyntheticBoldPixels =
-      syntheticBoldPixels != 0 && (style & EpdFontFamily::BOLD) != 0 ? syntheticBoldPixels : 0;
+  // Weight rules, one place for all of them:
+  //   * fake bold (SETTINGS.fakeBold) makes EVERY glyph heavier -- it is a user
+  //     "make the text heavier" switch, so it is not gated on BOLD style;
+  //   * a run the book marks BOLD must stay one step heavier than the body, so:
+  //       - with fake bold off and a real bold design (vector families synthesize
+  //         one via wght/embolden; built-in families ship one) the design is used;
+  //       - with fake bold off and NO bold design (.cpfont families, single style)
+  //         the run gets a 1 px faux bold. Before this, focus reading silently did
+  //         nothing on those families while vector fonts showed bold word prefixes;
+  //       - with fake bold on, the body gets N px and bold runs N+1 (capped at 3),
+  //         so turning fake bold on does not flatten the emphasis;
+  //   * when a dilation applies the regular design is drawn instead, so a bold
+  //     run is never doubled (design bold + dilation).
+  const bool boldRequested = (style & EpdFontFamily::BOLD) != 0;
+  bool familyHasBoldDesign = true;
+  {
+    const auto probe = fontMap.find(fontId);
+    if (probe != fontMap.end()) {
+      familyHasBoldDesign = probe->second.getData(EpdFontFamily::BOLD) != probe->second.getData(EpdFontFamily::REGULAR);
+    }
+  }
+  uint8_t boldPixels = syntheticBoldPixels;
+  bool stripBoldStyle = boldPixels != 0;
+  if (boldRequested) {
+    if (!familyHasBoldDesign) {
+      // No bold design to fall back on: a 1 px faux bold keeps focus-reading word
+      // prefixes (and CSS bold) visible on .cpfont families too, one step heavier
+      // than the body when fake bold is on.
+      if (boldPixels < 3) ++boldPixels;
+      stripBoldStyle = true;  // never request a face that does not exist
+    } else {
+      // A real/synthesized bold design: keep it and let fake bold dilate on top, so
+      // "fake bold + focus reading" keeps the emphasis instead of flattening both
+      // to the same dilation.
+      stripBoldStyle = false;
+    }
+  }
+  const uint8_t activeSyntheticBoldPixels = boldPixels;
   const auto renderStyle =
-      activeSyntheticBoldPixels != 0
+      stripBoldStyle
           ? static_cast<EpdFontFamily::Style>(static_cast<uint8_t>(style) & ~static_cast<uint8_t>(EpdFontFamily::BOLD))
           : style;
 
@@ -1127,6 +1443,174 @@ const char* resolveVisualText(const char* text, std::string& visualBuffer, const
 }
 }  // namespace
 
+uint8_t GfxRenderer::grayLevelForColor(const Color color) {
+  switch (color) {
+    case Color::Black:
+      return 0;
+    case Color::White:
+      return 15;
+    case Color::LightGray:
+      return 10;  // 170, the same tone fillRectImpl writes
+    case Color::DarkGray:
+      return 5;  // 85
+    case Color::Clear:
+    default:
+      return 15;
+  }
+}
+
+// Composite one pixel of AA geometry over whatever the 16-level canvas already
+// holds. Compositing (rather than replacing) is what lets black ink sit on a
+// black card and white ink on a black capsule without a fringe.
+void GfxRenderer::plotCoverage(const int x, const int y, const float coverage, const uint8_t inkLevel) const {
+  if (grayscale16Buffer == nullptr || coverage <= 0.0f) return;
+  if (x < clipLeft_ || y < clipTop_ || x >= clipRight_ || y >= clipBottom_) return;
+  if (_stripActive) return;  // native gray and strip targets are exclusive
+  int phyX = 0;
+  int phyY = 0;
+  rotateCoordinates(orientation, x, y, &phyX, &phyY, panelWidth, panelHeight);
+  if (phyX < 0 || phyX >= panelWidth || phyY < 0 || phyY >= panelHeight) return;
+  const size_t index = static_cast<size_t>(phyY) * (panelWidth / 2) + (phyX / 2);
+  const unsigned shift = (phyX & 1) * 4;
+  const uint8_t oldLevel = static_cast<uint8_t>((grayscale16Buffer[index] >> shift) & 0x0F);
+  const uint8_t level = gray_aa::blendLevel(oldLevel, coverage, inkLevel);
+  // Interior pixels of a filled shape already hold the ink level. Skipping them
+  // avoids the write path; the 1-bit proxy is consistent because every previous
+  // write of this level went through the same threshold.
+  if (level == oldLevel) return;
+  ++s_aaStats_[0];
+  // Write both planes here rather than calling drawGrayscale16Pixel(): that
+  // would rotate/clip a second time and then call drawPixel() for a third pass.
+  grayscale16Buffer[index] = static_cast<uint8_t>((grayscale16Buffer[index] & ~(0x0Fu << shift)) | (level << shift));
+  const uint8_t bit = static_cast<uint8_t>(1u << (7 - (phyX & 7)));
+  uint8_t* const row = frameBuffer + static_cast<size_t>(phyY) * panelWidthBytes;
+  if (framebufferState(renderMode, level < 8)) {
+    row[phyX >> 3] &= static_cast<uint8_t>(~bit);
+  } else {
+    row[phyX >> 3] |= bit;
+  }
+}
+
+void GfxRenderer::drawLineAA(const int x1, const int y1, const int x2, const int y2, const float halfWidth,
+                             const bool state) const {
+  const uint8_t ink = state ? 0 : 15;
+  const float pad = halfWidth + 1.0f;
+  const int minX = static_cast<int>(std::floor(std::min(x1, x2) - pad));
+  const int maxX = static_cast<int>(std::ceil(std::max(x1, x2) + pad));
+  const int minY = static_cast<int>(std::floor(std::min(y1, y2) - pad));
+  const int maxY = static_cast<int>(std::ceil(std::max(y1, y2) + pad));
+  s_aaStats_[2] += static_cast<uint32_t>(maxX - minX + 1) * static_cast<uint32_t>(maxY - minY + 1);
+  for (int y = minY; y <= maxY; ++y) {
+    for (int x = minX; x <= maxX; ++x) {
+      const float cov = gray_aa::lineCoverage(static_cast<float>(x), static_cast<float>(y), static_cast<float>(x1),
+                                              static_cast<float>(y1), static_cast<float>(x2), static_cast<float>(y2),
+                                              halfWidth);
+      if (cov > 0.0f) plotCoverage(x, y, cov, ink);
+    }
+  }
+}
+
+namespace {
+// Largest integer dx whose pixel centre at row dy is within `radius` of the
+// arc centre. -1 when the row is outside the circle.
+int arcRowExtent(const float radius, const int dy) {
+  const float t = radius * radius - static_cast<float>(dy) * static_cast<float>(dy);
+  if (t <= 0.0f) return -1;
+  return static_cast<int>(std::sqrt(t));
+}
+
+// Smallest integer dx at row dy whose centre is at or beyond `radius`.
+int arcRowInner(const float radius, const int dy) {
+  const float t = radius * radius - static_cast<float>(dy) * static_cast<float>(dy);
+  if (t <= 0.0f) return 0;
+  const float root = std::sqrt(t);
+  const int whole = static_cast<int>(root);
+  return static_cast<float>(whole) < root ? whole + 1 : whole;
+}
+}  // namespace
+
+// The interior of a rounded corner is fully covered, so it is written as a
+// row span; only the one or two pixels on the circle's edge need coverage. On
+// the Home dashboard the corner squares were most of the AA pixel budget.
+void GfxRenderer::drawArcAA(const int maxRadius, const int cx, const int cy, const int xDir, const int yDir,
+                            const int lineWidth, const bool state) const {
+  if (maxRadius <= 0) return;
+  const int stroke = std::min(lineWidth, maxRadius);
+  const uint8_t ink = state ? 0 : 15;
+  const float rOuter = static_cast<float>(maxRadius);
+  const float rInner = static_cast<float>(maxRadius - stroke);
+  const float outerEdge = rOuter + 0.5f;
+  const float outerFull = rOuter - 0.5f;
+  const float innerEdge = rInner + 0.5f;
+  const float innerFull = rInner - 0.5f;
+
+  for (int dy = 0; dy <= maxRadius; ++dy) {
+    const int py = cy + yDir * dy;
+    const int xOutEdge = arcRowExtent(outerEdge, dy);
+    if (xOutEdge < 0) continue;
+    const int xOutFull = arcRowExtent(outerFull, dy);
+    const int xInFull = innerEdge > 0.0f ? arcRowInner(innerEdge, dy) : 0;
+    const int xInLow = innerFull > 0.0f ? arcRowExtent(innerFull, dy) : -1;
+    s_aaStats_[3] += static_cast<uint32_t>(xOutEdge + 1);
+
+    // Fully covered band -> opaque span.
+    if (xOutFull >= xInFull) {
+      const int start = xDir > 0 ? cx + xInFull : cx - xOutFull;
+      fillRect(start, py, xOutFull - xInFull + 1, 1, state);
+    }
+    // Fractional edges.
+    const int innerFirst = std::max(0, xInLow + 1);
+    const int innerLast = xInFull - 1;
+    for (int dx = innerFirst; dx <= innerLast && dx <= xOutEdge; ++dx) {
+      const int px = cx + xDir * dx;
+      const float cov = gray_aa::bandCoverage(static_cast<float>(px), static_cast<float>(py),
+                                              static_cast<float>(cx), static_cast<float>(cy), rOuter, rInner);
+      if (cov > 0.0f) plotCoverage(px, py, cov, ink);
+    }
+    for (int dx = std::max(0, xOutFull + 1); dx <= xOutEdge; ++dx) {
+      const int px = cx + xDir * dx;
+      const float cov = gray_aa::bandCoverage(static_cast<float>(px), static_cast<float>(py),
+                                              static_cast<float>(cx), static_cast<float>(cy), rOuter, rInner);
+      if (cov > 0.0f) plotCoverage(px, py, cov, ink);
+    }
+  }
+}
+
+void GfxRenderer::fillArcAA(const int maxRadius, const int cx, const int cy, const int xDir, const int yDir,
+                            const uint8_t inkLevel) const {
+  if (maxRadius <= 0) return;
+  const Color color = inkLevel == 0     ? Color::Black
+                      : inkLevel == 15  ? Color::White
+                      : inkLevel == 10  ? Color::LightGray
+                                        : Color::DarkGray;
+  const float outerEdge = static_cast<float>(maxRadius) + 0.5f;
+  const float outerFull = static_cast<float>(maxRadius) - 0.5f;
+  for (int dy = 0; dy <= maxRadius; ++dy) {
+    const int py = cy + yDir * dy;
+    const int xEdge = arcRowExtent(outerEdge, dy);
+    if (xEdge < 0) continue;
+    const int xFull = arcRowExtent(outerFull, dy);
+    s_aaStats_[3] += static_cast<uint32_t>(xEdge + 1);
+    if (xFull >= 0) {
+      const int start = xDir > 0 ? cx : cx - xFull;
+      if (color == Color::Black) {
+        fillRect(start, py, xFull + 1, 1, true);
+      } else if (color == Color::White) {
+        fillRect(start, py, xFull + 1, 1, false);
+      } else {
+        fillRectDither(start, py, xFull + 1, 1, color);
+      }
+    }
+    for (int dx = std::max(0, xFull + 1); dx <= xEdge; ++dx) {
+      const int px = cx + xDir * dx;
+      const float cov =
+          gray_aa::diskCoverage(static_cast<float>(px), static_cast<float>(py), static_cast<float>(cx),
+                                static_cast<float>(cy), static_cast<float>(maxRadius));
+      if (cov > 0.0f) plotCoverage(px, py, cov, inkLevel);
+    }
+  }
+}
+
 void GfxRenderer::drawLine(int x1, int y1, int x2, int y2, const bool state) const {
   if (fontCacheManager_ && fontCacheManager_->isScanning()) return;
   if (x1 == x2) {
@@ -1144,6 +1628,13 @@ void GfxRenderer::drawLine(int x1, int y1, int x2, int y2, const bool state) con
       drawPixel(x, y1, state);
     }
   } else {
+    // Diagonal lines are the only ones that stair-step: an axis-aligned 1 px
+    // line lands exactly on the pixel grid. On the 16-level canvas give the
+    // diagonal a fractional edge; the 1-bit path keeps Bresenham byte for byte.
+    if (grayscale16Buffer != nullptr && s_grayAA_) {
+      drawLineAA(x1, y1, x2, y2, 0.5f, state);
+      return;
+    }
     // Bresenham's line algorithm — integer arithmetic only
     int dx = x2 - x1;
     int dy = y2 - y1;
@@ -1192,6 +1683,10 @@ void GfxRenderer::drawRect(const int x, const int y, const int width, const int 
 
 void GfxRenderer::drawArc(const int maxRadius, const int cx, const int cy, const int xDir, const int yDir,
                           const int lineWidth, const bool state) const {
+  if (grayscale16Buffer != nullptr && s_grayAA_) {
+    drawArcAA(maxRadius, cx, cy, xDir, yDir, lineWidth, state);
+    return;
+  }
   const int stroke = std::min(lineWidth, maxRadius);
   const int innerRadius = std::max(maxRadius - stroke, 0);
   const int outerRadius = maxRadius;
@@ -1340,6 +1835,88 @@ void GfxRenderer::fillRectDither(const int x, const int y, const int width, cons
     case Color::DarkGray:
       fillRectImpl<Color::DarkGray>(x, y, width, height);
       break;
+  }
+}
+
+void GfxRenderer::fillRectScrim(const int x, const int y, const int width, const int height) const {
+  if (width <= 0 || height <= 0) return;
+  if (fontCacheManager_ && fontCacheManager_->isScanning()) return;
+
+  const int screenW = getScreenWidth();
+  const int screenH = getScreenHeight();
+  const int lx0 = std::max({0, x, clipLeft_});
+  const int ly0 = std::max({0, y, clipTop_});
+  const int lx1 = std::min({screenW, x + width, clipRight_});
+  const int ly1 = std::min({screenH, y + height, clipBottom_});
+  if (lx0 >= lx1 || ly0 >= ly1) return;
+
+  int paX, paY, pbX, pbY;
+  rotateCoordinates(orientation, lx0, ly0, &paX, &paY, panelWidth, panelHeight);
+  rotateCoordinates(orientation, lx1 - 1, ly1 - 1, &pbX, &pbY, panelWidth, panelHeight);
+  const int phyX0 = std::min(paX, pbX);
+  const int phyX1 = std::max(paX, pbX);
+  int phyY0 = std::min(paY, pbY);
+  int phyY1 = std::max(paY, pbY);
+
+  uint8_t* target = getWriteTarget();
+  const int originY = getWriteOriginY();
+  const int writeRows = getWriteRows();
+  phyY0 = std::max(phyY0, originY);
+  phyY1 = std::min(phyY1, originY + writeRows - 1);
+  if (phyY0 > phyY1) return;
+
+  const int byteStart = phyX0 >> 3;
+  const int byteEnd = phyX1 >> 3;
+  const uint8_t headMask = static_cast<uint8_t>(0xFFu >> (phyX0 & 7));
+  const uint8_t tailMask = static_cast<uint8_t>(0xFFu << (7 - (phyX1 & 7)));
+  const int32_t stride = static_cast<int32_t>(panelWidthBytes);
+
+  // 12.5 % in PHYSICAL space: ONE black pixel per 8-px run on every row, with
+  // the dot shifted half a run on odd rows, so the result is a single-pixel
+  // diagonal lattice rather than dashed horizontal lines. Density does not
+  // depend on rotation.
+  uint8_t whiteMasks[2] = {static_cast<uint8_t>(0xFFu & ~(1u << 7)), static_cast<uint8_t>(0xFFu & ~(1u << 3))};
+
+  const bool gray = grayscale16Buffer != nullptr;
+  const int grayStride = panelWidth / 2;
+  constexpr uint8_t kGrayLevel = 13;  // 13/15 ≈ 87 % white ≈ 12.5 % black
+
+  for (int py = phyY0; py <= phyY1; ++py) {
+    const uint8_t pattern = whiteMasks[py & 1];
+    // Darken, never replace: framebuffer bit 1 is white, so ANDing with the
+    // pattern adds the lattice's black dots and keeps every black pixel the
+    // page already had. (Filling the pattern's white bits would erase 7/8 of
+    // the page -- the "scrim" must dim what is there, not paint over it.)
+    uint8_t* row = target + static_cast<int32_t>(py - originY) * stride;
+    if (byteStart == byteEnd) {
+      const uint8_t keepMask = static_cast<uint8_t>(pattern | ~(headMask & tailMask));
+      row[byteStart] &= keepMask;
+    } else {
+      row[byteStart] &= static_cast<uint8_t>(pattern | ~headMask);
+      if (byteEnd > byteStart + 1) {
+        for (int i = byteStart + 1; i < byteEnd; ++i) row[i] &= pattern;
+      }
+      row[byteEnd] &= static_cast<uint8_t>(pattern | ~tailMask);
+    }
+    if (gray) {
+      uint8_t* grow = grayscale16Buffer + static_cast<size_t>(py) * grayStride;
+      // 16-level front: keep the darker of the two levels, so the page's
+      // mid-tones survive under the scrim instead of being flattened to 221.
+      const auto darken = [](uint8_t& packed, const bool high) {
+        const unsigned shift = high ? 4 : 0;
+        const uint8_t current = static_cast<uint8_t>((packed >> shift) & 0x0F);
+        if (current > kGrayLevel) {
+          packed = static_cast<uint8_t>((packed & ~(0x0Fu << shift)) | (kGrayLevel << shift));
+        }
+      };
+      const int firstByte = phyX0 >> 1;
+      const int lastByte = phyX1 >> 1;
+      for (int i = firstByte; i <= lastByte; ++i) {
+        const int x0 = i * 2;
+        if (x0 >= phyX0 && x0 <= phyX1) darken(grow[i], false);
+        if (x0 + 1 >= phyX0 && x0 + 1 <= phyX1) darken(grow[i], true);
+      }
+    }
   }
 }
 
@@ -1656,6 +2233,79 @@ void GfxRenderer::maskRoundedRectOutsideCorners(const int x, const int y, const 
   }
 }
 
+GfxRenderer::RoundedClipScope::RoundedClipScope(const GfxRenderer& r, const int x, const int y, const int width,
+                                                const int height, const int radius)
+    : renderer_(r), previous_(r.getClipRect()), x_(x), y_(y), width_(width), height_(height), radius_(radius) {
+  const int x0 = std::max(x, previous_[0]);
+  const int y0 = std::max(y, previous_[1]);
+  const int x1 = std::min(x + width, previous_[0] + previous_[2]);
+  const int y1 = std::min(y + height, previous_[1] + previous_[3]);
+
+  // Degenerate shapes and radii beyond the wedge budget still get the plain
+  // rectangular clip: content is bounded, it just is not corner-masked.
+  if (radius < 1 || width < radius * 2 || height < radius * 2 || radius > kMaxRadius || r._stripActive) {
+    renderer_.setClipRect(x0, y0, std::max(0, x1 - x0), std::max(0, y1 - y0));
+    return;
+  }
+
+  renderer_.setClipRect(x0, y0, std::max(0, x1 - x0), std::max(0, y1 - y0));
+
+  const int screenW = renderer_.getScreenWidth();
+  const int screenH = renderer_.getScreenHeight();
+  int n = 0;
+  bool overflow = false;
+  for (int corner = 0; corner < 4; ++corner) {
+    for (int dy = 0; dy < radius; ++dy) {
+      for (int dx = 0; dx < radius; ++dx) {
+        if (!rounded_clip::wedgePixel(dx, dy, radius)) continue;
+        int px = 0;
+        int py = 0;
+        rounded_clip::cornerPixel(corner, dx, dy, x, y, width, height, &px, &py);
+        if (px < 0 || py < 0 || px >= screenW || py >= screenH) continue;
+        if (n >= kMaxWedge) {
+          overflow = true;
+          break;
+        }
+        ink_[n] = renderer_.readRawBit(px, py);
+        gray_[n] = renderer_.readRawGray(px, py);
+        ++n;
+      }
+      if (overflow) break;
+    }
+    if (overflow) break;
+  }
+  count_ = n;
+  // A short buffer would restore only part of the corners, which looks worse
+  // than the plain rectangular clip. Keep the clip, skip the restore.
+  active_ = !overflow;
+}
+
+GfxRenderer::RoundedClipScope::~RoundedClipScope() {
+  if (active_ && count_ > 0) {
+    // Restore through a full-screen clip: the saved pixels may sit outside the
+    // intersection this scope installed, and they must land exactly as saved.
+    renderer_.setClipRect(0, 0, 32767, 32767);
+    const int screenW = renderer_.getScreenWidth();
+    const int screenH = renderer_.getScreenHeight();
+    int n = 0;
+    for (int corner = 0; corner < 4 && n < count_; ++corner) {
+      for (int dy = 0; dy < radius_ && n < count_; ++dy) {
+        for (int dx = 0; dx < radius_ && n < count_; ++dx) {
+          if (!rounded_clip::wedgePixel(dx, dy, radius_)) continue;
+          int px = 0;
+          int py = 0;
+          rounded_clip::cornerPixel(corner, dx, dy, x_, y_, width_, height_, &px, &py);
+          if (px < 0 || py < 0 || px >= screenW || py >= screenH) continue;
+          renderer_.writeRawBit(px, py, ink_[n]);
+          if (gray_[n] != 0xFF) renderer_.writeRawGray(px, py, gray_[n]);
+          ++n;
+        }
+      }
+    }
+  }
+  renderer_.setClipRect(previous_[0], previous_[1], previous_[2], previous_[3]);
+}
+
 template <Color color>
 void GfxRenderer::fillArc(const int maxRadius, const int cx, const int cy, const int xDir, const int yDir) const {
   if (maxRadius <= 0) return;
@@ -1733,6 +2383,13 @@ void GfxRenderer::fillRoundedRect(const int x, const int y, const int width, con
   }
 
   auto fillArcTemplated = [this](int maxRadius, int cx, int cy, int xDir, int yDir, Color color) {
+    // The straight bands above are pixel-exact; only the rounded corner can
+    // stair-step. On the 16-level canvas rasterise it with coverage and the
+    // same tone the band fill used.
+    if (grayscale16Buffer != nullptr && s_grayAA_ && color != Color::Clear) {
+      fillArcAA(maxRadius, cx, cy, xDir, yDir, grayLevelForColor(color));
+      return;
+    }
     switch (color) {
       case Color::Clear:
         break;
@@ -1791,37 +2448,88 @@ void GfxRenderer::drawImage(const uint8_t bitmap[], const int x, const int y, co
   display.drawImage(bitmap, rotatedX, rotatedY, width, height);
 }
 
-void GfxRenderer::drawIcon(const uint8_t bitmap[], const int x, const int y, const int size) const {
-  // Plot the icon pixel-by-pixel through drawPixel (which applies the orientation
-  // transform) instead of the byte-aligned framebuffer blit. The blit snaps the
-  // icon's position to 8px (one byte) along the rotated axis, which prevents it
-  // from aligning with adjacent text; per-pixel plotting is pixel-precise.
-  // Icons are square and 1bpp (MSB-first, bit==0 = ink). The (size-1-row, col)
-  // mapping reproduces the Portrait orientation the blit produced; drawIcon is
-  // only called by the UI themes, which all render in forced Portrait.
-  const int rowBytes = (size + 7) / 8;
-  for (int row = 0; row < size; row++) {
-    for (int col = 0; col < size; col++) {
-      const uint8_t byte = bitmap[row * rowBytes + (col >> 3)];
-      const bool ink = ((byte >> (7 - (col & 7))) & 1) == 0;
-      if (ink) {
-        drawPixel(x + (size - 1 - row), y + col, true);
+void GfxRenderer::drawMaskAA(const uint8_t* bits, const int srcW, const int srcH, const int dx, const int dy,
+                             const int dstW, const int dstH, const bool maskInverted, const bool inkBlack,
+                             const bool rotate90, const bool mirrorX) const {
+  if (bits == nullptr || srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0) return;
+  const bool aa = grayscale16Buffer != nullptr && s_grayAA_;
+  const int rowBytes = (srcW + 7) / 8;
+  const uint8_t inkLevel = inkBlack ? 0 : 15;
+  const bool native = (dstW == srcW && dstH == srcH);
+  if (aa) s_aaStats_[1] += static_cast<uint32_t>(dstW) * static_cast<uint32_t>(dstH);
+
+  if (!aa) {
+    // Historical nearest-neighbour plot. Kept byte-identical so every 1-bit
+    // page (and every non-ReadPico panel) is unaffected.
+    if (rotate90) {
+      for (int row = 0; row < srcH; ++row) {
+        for (int col = 0; col < srcW; ++col) {
+          const uint8_t byte = bits[row * rowBytes + (col >> 3)];
+          const bool ink = maskInverted ? ((byte >> (7 - (col & 7))) & 1u) == 0
+                                        : ((byte >> (7 - (col & 7))) & 1u) != 0;
+          if (ink) drawPixel(dx + (srcH - 1 - row), dy + col, inkBlack);
+        }
       }
+      return;
+    }
+    for (int oy = 0; oy < dstH; ++oy) {
+      const int sy = oy * srcH / dstH;
+      for (int ox = 0; ox < dstW; ++ox) {
+        int sx = ox * srcW / dstW;
+        if (mirrorX) sx = srcW - 1 - sx;
+        const uint8_t byte = bits[sy * rowBytes + (sx >> 3)];
+        const bool ink = maskInverted ? ((byte >> (7 - (sx & 7))) & 1u) == 0
+                                      : ((byte >> (7 - (sx & 7))) & 1u) != 0;
+        if (ink) drawPixel(dx + ox, dy + oy, inkBlack);
+      }
+    }
+    return;
+  }
+
+  if (rotate90) {
+    // 90-degree mapping used by drawIcon(): source row -> logical x, source
+    // column -> logical y. Coverage is computed in source space, so the
+    // rotation cannot change the anti-aliasing.
+    for (int sy = 0; sy < srcH; ++sy) {
+      for (int sx = 0; sx < srcW; ++sx) {
+        const float cov = gray_aa::maskNeighbourhoodUniform(bits, rowBytes, srcW, srcH, sx, sy, maskInverted)
+                              ? gray_aa::maskTexel(bits, rowBytes, srcW, srcH, sx, sy, maskInverted)
+                              : gray_aa::maskCoverage(bits, rowBytes, srcW, srcH, static_cast<float>(sx),
+                                                      static_cast<float>(sy), 1.0f, 1.0f, maskInverted);
+        if (cov > 0.0f) plotCoverage(dx + (srcH - 1 - sy), dy + sx, cov, inkLevel);
+      }
+    }
+    return;
+  }
+
+  const float su = static_cast<float>(srcW) / static_cast<float>(dstW);
+  const float sv = static_cast<float>(srcH) / static_cast<float>(dstH);
+  for (int oy = 0; oy < dstH; ++oy) {
+    for (int ox = 0; ox < dstW; ++ox) {
+      float cov;
+      if (native && !mirrorX &&
+          gray_aa::maskNeighbourhoodUniform(bits, rowBytes, srcW, srcH, ox, oy, maskInverted)) {
+        cov = gray_aa::maskTexel(bits, rowBytes, srcW, srcH, ox, oy, maskInverted);
+      } else {
+        float u0 = static_cast<float>(ox) * su;
+        const float v0 = static_cast<float>(oy) * sv;
+        if (mirrorX) u0 = static_cast<float>(srcW) - u0 - su;
+        cov = gray_aa::maskCoverage(bits, rowBytes, srcW, srcH, u0, v0, su, sv, maskInverted);
+      }
+      if (cov > 0.0f) plotCoverage(dx + ox, dy + oy, cov, inkLevel);
     }
   }
 }
 
+void GfxRenderer::drawIcon(const uint8_t bitmap[], const int x, const int y, const int size) const {
+  // Icons are square and 1bpp (MSB-first, bit==0 = ink). drawMaskAA keeps the
+  // legacy (size-1-row, col) mapping so callers do not change, and adds
+  // coverage on the 16-level canvas.
+  drawMaskAA(bitmap, size, size, x, y, size, size, true, true, true);
+}
+
 void GfxRenderer::drawIconInverted(const uint8_t bitmap[], const int x, const int y, const int size) const {
-  const int rowBytes = (size + 7) / 8;
-  for (int row = 0; row < size; row++) {
-    for (int col = 0; col < size; col++) {
-      const uint8_t byte = bitmap[row * rowBytes + (col >> 3)];
-      const bool ink = ((byte >> (7 - (col & 7))) & 1) == 0;
-      if (ink) {
-        drawPixel(x + (size - 1 - row), y + col, false);
-      }
-    }
-  }
+  drawMaskAA(bitmap, size, size, x, y, size, size, true, false, true);
 }
 
 bool GfxRenderer::drawBitmapCropToFill(const Bitmap& bitmap, const int x, const int y, const int targetWidth,
@@ -1988,11 +2696,19 @@ bool GfxRenderer::commitGrayscale16Areas(const GrayAreaRect* areas, const int co
 void GfxRenderer::requestFullRefreshNext() const {
   nextRefreshOverridePending = true;
   nextRefreshOverride = HalDisplay::FULL_REFRESH;
+  nextRefreshOverrideFromGray = false;
   uiFastRefreshCount = 0;
 }
 
 bool GfxRenderer::commitGrayscale16(bool clean) const {
   if (!grayscale16Buffer) return false;
+  // This frame is about to rewrite every line with a gray-capable waveform, so a
+  // promotion left by the previous gray frame is already satisfied (Home ->
+  // Library, Home -> detail page). Explicit promotions (screen repair, control
+  // center) are not touched: their flag is false.
+  if (nextRefreshOverridePending && nextRefreshOverrideFromGray) {
+    nextRefreshOverridePending = false;
+  }
   const bool committed = commitNativeGray(display, clean);
   if (!committed) cancelNativeGray(display);
   grayscale16Buffer = nullptr;
@@ -2004,8 +2720,20 @@ bool GfxRenderer::commitGrayscale16(bool clean) const {
     // consumed by displayBuffer()/displayBufferAsync().
     nextRefreshOverridePending = true;
     nextRefreshOverride = HalDisplay::FULL_REFRESH;
+    nextRefreshOverrideFromGray = true;
   }
   return committed;
+}
+
+void GfxRenderer::presentOverlay() const {
+  // A 16-level pass is still open: the page and the overlay are both in the
+  // 4bpp front, so one gray commit presents them together. No GC16, no flash,
+  // and the page keeps its anti-aliasing while the dialog is up.
+  if (grayscale16Buffer != nullptr) {
+    commitGrayscale16(false);
+    return;
+  }
+  displayBuffer(HalDisplay::FAST_REFRESH, DisplayRefreshContext::TransientUi);
 }
 
 void GfxRenderer::cancelGrayscale16() const {
@@ -2031,6 +2759,9 @@ void GfxRenderer::drawGrayscale16Pixel(const int x, const int y, const uint8_t g
 
 bool GfxRenderer::drawBitmapGrayscale16(const Bitmap& bitmap, const int x, const int y, const int maxWidth,
                                         const int maxHeight, const float cropX, const float cropY) const {
+  // Match drawBitmap(): never drive the long per-row source read while the font cache is
+  // mid-scan, so a cover draw cannot interleave with (or starve) a prewarm pass.
+  if (fontCacheManager_ && fontCacheManager_->isScanning()) return false;
   if (!grayscale16Buffer || !std::isfinite(cropX) || !std::isfinite(cropY) || cropX < 0 || cropX >= 1 || cropY < 0 ||
       cropY >= 1 || bitmap.getWidth() <= 0 || bitmap.getHeight() <= 0)
     return false;
@@ -2049,13 +2780,73 @@ bool GfxRenderer::drawBitmapGrayscale16(const Bitmap& bitmap, const int x, const
   const int targetHeight = std::floor((sourceHeight - 1) * scale) + 1;
   uint8_t* row = bitmap.drawScratch.get();
   uint8_t* source = row + width;
+  // Area-average downscale for shrinking draws (a 132x184 cover from a larger
+  // thumbnail). Upscaling keeps the nearest/replication path: accumulating a box
+  // while stretching leaves destination rows with no source row at all, which
+  // reads as smeared/striped covers.
+  const bool downscale = scale < 1.0f;
+  if (downscale) {
+    static memory::ByteBuffer boxScratch;
+    const size_t boxBytes = static_cast<size_t>(panelWidth) * (2 + 2 + 4 + 4);
+    if (!boxScratch) boxScratch = memory::makePsramByteBufferNoThrow(boxBytes);
+    if (boxScratch) {
+      uint16_t* boxX0 = reinterpret_cast<uint16_t*>(boxScratch.get());
+      uint16_t* boxX1 = boxX0 + panelWidth;
+      uint32_t* boxSum = reinterpret_cast<uint32_t*>(boxX1 + panelWidth);
+      uint32_t* boxCnt = boxSum + panelWidth;
+      const int accumWidth = std::min(targetWidth, static_cast<int>(panelWidth));
+      for (int dx = 0; dx < accumWidth; ++dx) {
+        boxX0[dx] = static_cast<uint16_t>(cropPixX + dx * sourceWidth / targetWidth);
+        int x1 = cropPixX + (dx + 1) * sourceWidth / targetWidth;
+        if (x1 <= boxX0[dx]) x1 = boxX0[dx] + 1;
+        if (x1 > width) x1 = width;
+        boxX1[dx] = static_cast<uint16_t>(x1);
+      }
+      int pendingDestY = -1;
+      const auto flushBoxRow = [&](const int destY) {
+        if (destY < 0) return;
+        for (int destX = 0; destX < accumWidth; ++destX) {
+          // Per-column count: at a fractional scale neighbouring columns map to
+          // one or two source pixels; dividing both by the same number produced
+          // alternating light/dark columns (vertical stripes on the cover).
+          if (boxCnt[destX] == 0) continue;
+          const int level = static_cast<int>((boxSum[destX] + boxCnt[destX] / 2) / boxCnt[destX]);
+          drawGrayscale16Pixel(x + destX, y + destY, static_cast<uint8_t>(level));
+        }
+      };
+      for (int fileY = 0; fileY < height; ++fileY) {
+        if (bitmap.readNextRow(row, source, nullptr, Bitmap::RowOutput::Gray8) != BmpReaderError::Ok) return false;
+        const int sourceY = bitmap.isTopDown() ? fileY : height - 1 - fileY;
+        if (sourceY < cropPixY || sourceY >= height - cropPixY) continue;
+        const int relativeY = sourceY - cropPixY;
+        const int destY = (relativeY * targetHeight + sourceHeight - 1) / sourceHeight;
+        if (destY >= targetHeight) continue;
+        if (destY != pendingDestY) {
+          flushBoxRow(pendingDestY);
+          std::memset(boxSum, 0, sizeof(uint32_t) * static_cast<size_t>(accumWidth));
+          std::memset(boxCnt, 0, sizeof(uint32_t) * static_cast<size_t>(accumWidth));
+          pendingDestY = destY;
+        }
+        for (int destX = 0; destX < accumWidth; ++destX) {
+          const int sx0 = boxX0[destX];
+          const int sx1 = boxX1[destX];
+          unsigned sum = 0;
+          for (int sx = sx0; sx < sx1; ++sx) sum += row[sx];
+          boxSum[destX] += sum;
+          boxCnt[destX] += static_cast<uint32_t>(sx1 - sx0);
+        }
+      }
+      flushBoxRow(pendingDestY);
+      return true;
+    }
+  }
+  // Nearest/replication path: one source row per destination row.
   for (int fileY = 0; fileY < height; ++fileY) {
     if (bitmap.readNextRow(row, source, nullptr, Bitmap::RowOutput::Gray8) != BmpReaderError::Ok) return false;
     const int sourceY = bitmap.isTopDown() ? fileY : height - 1 - fileY;
     if (sourceY < cropPixY || sourceY >= height - cropPixY) continue;
     const int relativeY = sourceY - cropPixY;
     const int destY = (relativeY * targetHeight + sourceHeight - 1) / sourceHeight;
-    // Select one source row per destination row, independent of BMP row order.
     if (destY >= targetHeight || destY * sourceHeight / targetHeight != relativeY) continue;
     for (int destX = 0; destX < targetWidth; ++destX) {
       const int sourceX = cropPixX + destX * sourceWidth / targetWidth;
@@ -2286,15 +3077,54 @@ void GfxRenderer::fillPolygon(const int* xPoints, const int* yPoints, int numPoi
   if (numPoints < 3) return;
 
   // Find bounding box
+  int minX = xPoints[0], maxX = xPoints[0];
   int minY = yPoints[0], maxY = yPoints[0];
   for (int i = 1; i < numPoints; i++) {
+    if (xPoints[i] < minX) minX = xPoints[i];
+    if (xPoints[i] > maxX) maxX = xPoints[i];
     if (yPoints[i] < minY) minY = yPoints[i];
     if (yPoints[i] > maxY) maxY = yPoints[i];
   }
 
   // Clip to screen
+  if (minX < 0) minX = 0;
+  if (maxX >= getScreenWidth()) maxX = getScreenWidth() - 1;
   if (minY < 0) minY = 0;
   if (maxY >= getScreenHeight()) maxY = getScreenHeight() - 1;
+
+  if (grayscale16Buffer != nullptr && s_grayAA_) {
+    // 4x4 point-in-polygon coverage. The 1-bit scanline below is exact for a
+    // 1bpp panel; on the 16-level canvas the integer steps of a small triangle
+    // (the shelf sort arrow) read as jaggies. Vertices keep the pixel-centre
+    // convention the scanline path uses, so the shape does not move.
+    const uint8_t ink = state ? 0 : 15;
+    constexpr int kSamples = 4;
+    for (int y = minY; y <= maxY; ++y) {
+      for (int x = minX; x <= maxX; ++x) {
+        int inside = 0;
+        for (int sy = 0; sy < kSamples; ++sy) {
+          const float py = static_cast<float>(y) - 0.5f + (static_cast<float>(sy) + 0.5f) / kSamples;
+          for (int sx = 0; sx < kSamples; ++sx) {
+            const float px = static_cast<float>(x) - 0.5f + (static_cast<float>(sx) + 0.5f) / kSamples;
+            bool in = false;
+            for (int i = 0, j = numPoints - 1; i < numPoints; j = i++) {
+              const float yi = static_cast<float>(yPoints[i]);
+              const float yj = static_cast<float>(yPoints[j]);
+              if ((yi > py) != (yj > py)) {
+                const float xCross =
+                    static_cast<float>(xPoints[i]) +
+                    (py - yi) * static_cast<float>(xPoints[j] - xPoints[i]) / (yj - yi);
+                if (px < xCross) in = !in;
+              }
+            }
+            if (in) ++inside;
+          }
+        }
+        if (inside > 0) plotCoverage(x, y, static_cast<float>(inside) / (kSamples * kSamples), ink);
+      }
+    }
+    return;
+  }
 
   // Allocate node buffer for scanline algorithm
   auto nodeX = makeUniqueNoThrow<int[]>(numPoints);
@@ -2392,21 +3222,143 @@ void GfxRenderer::invertScreen() const {
   }
 }
 
+namespace {
+// Band updates are on. The 2026-10-28 crash that had them quarantined was
+// Cache_WriteBack_All() running on a PSRAM-stack task (see
+// docs/engineering/read-pico-refresh-stability.md); the call is gone. The kill
+// switches below stay for future bisecting.
+bool s_bandSuspended = false;
+bool s_bandPushFullPage = false;
+}  // namespace
+
+void GfxRenderer::setBandPushFullPage(const bool fullPage) { s_bandPushFullPage = fullPage; }
+
+bool GfxRenderer::s_areaPushAllowed_ = true;
+bool GfxRenderer::s_grayAA_ = true;
+uint32_t GfxRenderer::s_aaStats_[4] = {0, 0, 0, 0};
+bool GfxRenderer::bandUpdatesSuspended() { return s_bandSuspended; }
+
+// On by default: the 2026-10-29 photo gate compared PHOTODEMO 0 (two whole-screen
+// GC16) against PHOTODEMO 1 (two dilated rect cleans) and the residue was
+// indistinguishable, so a sweep can clean what changed instead of flashing the
+// whole panel. CMD:CLEAN 0 and `localCleanFits` (union > 60%) keep the old path.
+bool GfxRenderer::s_localClean_ = true;
+uint8_t GfxRenderer::s_bwGlyphThreshold = 2;
+bool GfxRenderer::s_grayscaleTextBinary = false;
+uint8_t GfxRenderer::s_grayscaleTextBinaryThreshold4 = 7;
+uint8_t GfxRenderer::s_bwGlyphThreshold4 = 10;
+int GfxRenderer::s_localCleanMaxPercent = static_cast<int>(band_policy::kMaxLocalCleanPercent);
+
+void GfxRenderer::setLocalCleanMaxPercent(const int percent) {
+  s_localCleanMaxPercent = percent < 5 ? 5 : (percent > 100 ? 100 : percent);
+}
+int GfxRenderer::localCleanMaxPercent() { return s_localCleanMaxPercent; }
+
+void GfxRenderer::setLocalCleanEnabled(const bool enabled) { s_localClean_ = enabled; }
+bool GfxRenderer::localCleanEnabled() { return s_localClean_; }
+void GfxRenderer::setBwGlyphThreshold(const uint8_t coverage) {
+  s_bwGlyphThreshold = coverage > 3 ? 3 : coverage;
+}
+uint8_t GfxRenderer::bwGlyphThreshold() { return s_bwGlyphThreshold; }
+void GfxRenderer::setGrayscaleTextBinary(const bool enabled, const uint8_t threshold4) {
+  s_grayscaleTextBinary = enabled;
+  s_grayscaleTextBinaryThreshold4 = threshold4 > 15 ? 15 : threshold4;
+}
+bool GfxRenderer::grayscaleTextBinary() { return s_grayscaleTextBinary; }
+uint8_t GfxRenderer::grayscaleTextBinaryThreshold4() { return s_grayscaleTextBinaryThreshold4; }
+void GfxRenderer::setBwGlyphThreshold4(const uint8_t nibble) {
+  s_bwGlyphThreshold4 = nibble > 15 ? 15 : nibble;
+}
+uint8_t GfxRenderer::bwGlyphThreshold4() { return s_bwGlyphThreshold4; }
+
+namespace {
+GfxRenderer::RenderStats s_renderStats;
+}  // namespace
+
+GfxRenderer::RenderStats GfxRenderer::takeRenderStats() {
+  const RenderStats out = s_renderStats;
+  s_renderStats = RenderStats{};
+  return out;
+}
+void GfxRenderer::setAreaPushAllowed(const bool allowed) { s_areaPushAllowed_ = allowed; }
+bool GfxRenderer::areaPushAllowed() { return s_areaPushAllowed_; }
+
+void GfxRenderer::setBandUpdatesSuspended(const bool suspended) { s_bandSuspended = suspended; }
+
+void GfxRenderer::setBandUpdates(const bool on) {
+#if FREEINK_DEVICE_READPICO
+  if (on == bandUpdates_) return;
+  if (!on) {
+    // The snapshot is deliberately NOT freed here. Mode changes are decided by
+    // the loop task while the render task may still be inside a push that holds
+    // this pointer; freeing it there is a use-after-free (suspected source of the
+    // 2026-10-28 ActivityManager crashes). 104 KB of PSRAM stays allocated for
+    // the life of the renderer instead -- the destructor releases it.
+    bandUpdates_ = false;
+    return;
+  }
+  if (bandSnapshot_ == nullptr) {
+    auto buffer = memory::makePsramByteBufferNoThrow(getBufferSize());
+    bandSnapshot_ = buffer.release();
+  }
+  // No snapshot means no way to prove what the panel already shows: stay off
+  // rather than guess, and let the caller fall back to full-page pushes.
+  bandUpdates_ = bandSnapshot_ != nullptr;
+  if (!bandUpdates_) LOG_ERR("GFX", "band updates refused: no PSRAM snapshot");
+#else
+  (void)on;
+#endif
+}
+
+bool GfxRenderer::frameChangedSinceSnapshot() const {
+  if (bandSnapshot_ == nullptr) return true;
+  int x = 0;
+  int y = 0;
+  int w = 0;
+  int h = 0;
+  return computeChangedBand(&x, &y, &w, &h);
+}
+
+bool GfxRenderer::computeChangedBand(int* x, int* y, int* w, int* h) const {
+  return changedBandBoundingBox(frameBuffer, bandSnapshot_, panelWidthBytes, panelHeight, x, y, w, h);
+}
+
 void GfxRenderer::displayBuffer(HalDisplay::RefreshMode refreshMode, DisplayRefreshContext context) const {
   auto elapsed = millis() - start_ms;
   LOG_DBG("GFX", "Time = %lu ms from clearScreen to displayBuffer", elapsed);
   HalDisplay::RefreshMode effectiveRefreshMode = refreshMode;
+  // Source of a GC16, for CMD:PUSHSTATS (see RenderStats).
+  enum : uint8_t { kFullCaller, kFullOverride, kFullCadence, kFullLocalFallback } fullSource = kFullCaller;
+  if (refreshMode != HalDisplay::FULL_REFRESH) fullSource = kFullCadence;
+  // An overlay push (dialog / wait / toast) covers a page that is still on the
+  // glass. Promoting it to the GC16 the previous 16-level commit left behind
+  // would flash the whole page black underneath the dialog; that page's own
+  // next Normal push still performs the sweep. A caller-requested sweep
+  // (screen repair) is not fromGray and is honoured as before.
+  if (context == DisplayRefreshContext::TransientUi && nextRefreshOverridePending && nextRefreshOverrideFromGray) {
+    nextRefreshOverridePending = false;
+  }
   if (nextRefreshOverridePending) {
     effectiveRefreshMode = nextRefreshOverride;
     nextRefreshOverridePending = false;
+    fullSource = kFullOverride;
   }
 #if FREEINK_DEVICE_READPICO
   // This panel latches its source/gate driver state on the DU profile. FAST is
-  // therefore never a safe presentation mode here, for UI or reader pages.
-  if (effectiveRefreshMode == HalDisplay::FAST_REFRESH) {
+  // therefore never a safe presentation mode here, for UI or reader pages -- with
+  // one experiment (CMD:DU): reader page turns may keep DU, which is ~40x less
+  // panel time (1-2 phases vs 37). UI contexts are never exempted.
+  if (effectiveRefreshMode == HalDisplay::FAST_REFRESH &&
+      !(s_readerDuExperiment_ && context == DisplayRefreshContext::ContinuousReading)) {
     effectiveRefreshMode = HalDisplay::HALF_REFRESH;
   }
 #endif
+  // The periodic GC16 sweep is charged per DRIVEN PIXELS, not per call: a narrow
+  // band push barely adds ghosting, so only a full-page HALF push (or a band
+  // covering >= BAND_DEBT_PERCENT of the panel) advances the counter. Deciding
+  // "due" before the band attempt keeps the one pass that must clean from being
+  // downgraded to a band.
+  bool sweepDue = false;
   if (context == DisplayRefreshContext::Normal) {
     // System UI pages must not use DU. The fast profile leaves a low-contrast
     // horizontal smear that no later GC16 reliably removes, which is exactly
@@ -2417,35 +3369,191 @@ void GfxRenderer::displayBuffer(HalDisplay::RefreshMode refreshMode, DisplayRefr
       effectiveRefreshMode = HalDisplay::HALF_REFRESH;
     }
     if (effectiveRefreshMode == HalDisplay::HALF_REFRESH) {
-      if (uiFastRefreshCount < kUiFastRefreshInterval) ++uiFastRefreshCount;
-      if (uiFastRefreshCount >= kUiFastRefreshInterval) {
+      sweepDue = band_policy::sweepDue(uiFastRefreshCount, uiFullRefreshInterval);
+      if (sweepDue && !s_localClean_) {
+        fullSource = kFullCadence;
+        // Classic sweep: this pass itself becomes the whole-screen GC16. With
+        // local clean the decision moves into the band path, which knows what
+        // actually changed since the last clean.
         effectiveRefreshMode = HalDisplay::FULL_REFRESH;
         uiFastRefreshCount = 0;
       }
     } else if (effectiveRefreshMode == HalDisplay::FULL_REFRESH) {
       uiFastRefreshCount = 0;
+      // A full GC16 rewrote the whole panel; the union has nothing left to clean.
+      dirtyX_ = 0;
+      dirtyY_ = 0;
+      dirtyW_ = 0;
+      dirtyH_ = 0;
     }
     LOG_DBG("GFX", "UI push mode=%u fastCount=%u", static_cast<unsigned>(effectiveRefreshMode),
             static_cast<unsigned>(uiFastRefreshCount));
   }
+#if FREEINK_DEVICE_READPICO
+  // Band path: the caller opt-in'd (keyboard, list focus), the framebuffer is
+  // complete, and only a strip changed -- push the strip instead of re-driving
+  // the page. A FULL push keeps the full path so the sweep still resets the panel.
+  if (bandUpdates_ && bandSnapshot_ != nullptr && !s_bandSuspended &&
+      effectiveRefreshMode != HalDisplay::FULL_REFRESH && !fadingFix) {
+    int bx = 0;
+    int by = 0;
+    int bw = 0;
+    int bh = 0;
+    const long screenArea = static_cast<long>(panelWidth) * static_cast<long>(panelHeight);
+    const auto clearDirtyUnion = [this]() {
+      dirtyX_ = 0;
+      dirtyY_ = 0;
+      dirtyW_ = 0;
+      dirtyH_ = 0;
+    };
+    const auto unionDirty = [this](const int x, const int y, const int w, const int h) {
+      if (w <= 0 || h <= 0) return;
+      if (dirtyW_ <= 0) {
+        dirtyX_ = x;
+        dirtyY_ = y;
+        dirtyW_ = w;
+        dirtyH_ = h;
+        return;
+      }
+      const int x1 = std::max(dirtyX_ + dirtyW_, x + w);
+      const int y1 = std::max(dirtyY_ + dirtyH_, y + h);
+      dirtyX_ = std::min(dirtyX_, x);
+      dirtyY_ = std::min(dirtyY_, y);
+      dirtyW_ = x1 - dirtyX_;
+      dirtyH_ = y1 - dirtyY_;
+    };
+    // One GC16 over exactly what changed since the last clean, taken from the
+    // current framebuffer. False = the union is too large to be worth a rect and
+    // the caller should schedule a whole-screen GC16 instead.
+    const auto localClean = [&]() {
+      if (dirtyW_ <= 0) return true;
+      const long area = static_cast<long>(dirtyW_) * static_cast<long>(dirtyH_);
+      if (!band_policy::localCleanFits(area, screenArea, s_localCleanMaxPercent)) return false;
+      // Dilate: a rect edge can sit on the last driven pixel, where charge sharing
+      // with an untouched neighbour may leave a faint line. Growing the clean into
+      // already-clean pixels costs a few columns and removes that risk.
+      const band_policy::Rect grown = band_policy::dilateRect(
+          band_policy::Rect{dirtyX_, dirtyY_, dirtyW_, dirtyH_}, panelWidth, panelHeight);
+      if (grown.w <= 0) return true;
+      LOG_DBG("GFX", "local clean %d,%d %dx%d (union %d,%d %dx%d)", grown.x, grown.y, grown.w, grown.h, dirtyX_,
+              dirtyY_, dirtyW_, dirtyH_);
+      armScanWatchdog(3000);
+      display.cleanWindow(static_cast<uint16_t>(grown.x), static_cast<uint16_t>(grown.y),
+                          static_cast<uint16_t>(grown.w), static_cast<uint16_t>(grown.h));
+      disarmScanWatchdog();
+      ++s_renderStats.cleanPushes;
+      s_renderStats.bandAreaPixels += static_cast<uint64_t>(area);
+      clearDirtyUnion();
+      uiFastRefreshCount = 0;
+      std::memcpy(bandSnapshot_, frameBuffer, getBufferSize());
+      return true;
+    };
+    const bool haveChange = computeChangedBand(&bx, &by, &bw, &bh);
+    if (!haveChange) {
+      ++s_renderStats.skippedPushes;
+      if (sweepDue && s_localClean_ && dirtyW_ > 0) {
+        // The frame matches the glass, but a clean is due: this is the quiet
+        // moment to run it.
+        if (localClean()) return;
+        effectiveRefreshMode = HalDisplay::FULL_REFRESH;
+        uiFastRefreshCount = 0;
+        clearDirtyUnion();
+      } else {
+        LOG_DBG("GFX", "band: no change, push skipped");
+        return;
+      }
+    } else {
+      const long bandArea = static_cast<long>(bw) * static_cast<long>(bh);
+      if (!band_policy::bandFitsWindow(bandArea, screenArea)) {
+        // This frame changes a lot; the full push below rewrites everything, so
+        // the dirty union resets with it.
+        clearDirtyUnion();
+      } else {
+        unionDirty(bx, by, bw, bh);
+        if (sweepDue && s_localClean_) {
+          if (localClean()) return;
+          effectiveRefreshMode = HalDisplay::FULL_REFRESH;
+          fullSource = kFullLocalFallback;
+          uiFastRefreshCount = 0;
+          clearDirtyUnion();
+        } else {
+          LOG_DBG("GFX", "band: %d,%d %dx%d of %dx%d", bx, by, bw, bh, panelWidth, panelHeight);
+          ++s_renderStats.bandPushes;
+          s_renderStats.bandAreaPixels += static_cast<uint64_t>(bandArea);
+          // Debt follows driven pixels (see the sweep block above).
+          if (context == DisplayRefreshContext::Normal && band_policy::bandChargesDebt(bandArea, screenArea) &&
+              uiFastRefreshCount < uiFullRefreshInterval) {
+            ++uiFastRefreshCount;
+          }
+          // The column mask groups four pixels per byte, so a rect whose x/w are not
+      // multiples of 4 would rely on the mask's sub-group bit order matching the
+      // LUT's packing -- an order the host tests cannot see. Every rect this
+      // renderer produces comes from a byte-aligned diff (multiples of 8), so the
+      // invariant holds; log loudly if a future caller breaks it.
+      if ((bx & 3) != 0 || (bw & 3) != 0) {
+        ESP_LOGE("GFX", "unaligned band %d,%d %dx%d (needs multiples of 4)", bx, by, bw, bh);
+      }
+      if (s_bandPushFullPage || !s_areaPushAllowed_) {
+            display.displayBuffer(effectiveRefreshMode, fadingFix, context);
+          } else {
+            armScanWatchdog(3000);
+            display.displayWindow(static_cast<uint16_t>(bx), static_cast<uint16_t>(by), static_cast<uint16_t>(bw),
+                                  static_cast<uint16_t>(bh));
+            disarmScanWatchdog();
+          }
+          std::memcpy(bandSnapshot_, frameBuffer, getBufferSize());
+          return;
+        }
+      }
+    }
+  }
+#endif
 #ifdef SIMULATOR
   (void)context;
   display.displayBuffer(effectiveRefreshMode, fadingFix);
 #else
   display.displayBuffer(effectiveRefreshMode, fadingFix, context);
 #endif
+  // A full-page HALF push is the unit of ghost debt; FULL just reset the counter.
+  if (context == DisplayRefreshContext::Normal && effectiveRefreshMode == HalDisplay::HALF_REFRESH && !sweepDue) {
+    if (uiFastRefreshCount < uiFullRefreshInterval) ++uiFastRefreshCount;
+  }
+#if FREEINK_DEVICE_READPICO
+  // Keep the snapshot warm even while band updates are off for this screen: an
+  // overlay opens during a tick whose mode was decided before it existed, and a
+  // stale baseline would make its first row move a full-page diff.
+  if (bandSnapshot_ != nullptr && !s_bandSuspended) {
+    std::memcpy(bandSnapshot_, frameBuffer, getBufferSize());
+  }
+#endif
+  ++s_renderStats.pagePushes;
+  s_renderStats.pageAreaPixels += static_cast<uint64_t>(panelWidth) * panelHeight;
+  if (effectiveRefreshMode == HalDisplay::FULL_REFRESH) {
+    ++s_renderStats.sweepPushes;
+    switch (fullSource) {
+      case kFullOverride: ++s_renderStats.fullFromOverride; break;
+      case kFullCadence: ++s_renderStats.fullFromCadence; break;
+      case kFullLocalFallback: ++s_renderStats.fullFromLocalFallback; break;
+      case kFullCaller:
+      default: ++s_renderStats.fullFromCaller; break;
+    }
+  }
 }
 
 void GfxRenderer::displayBufferAsync(const HalDisplay::RefreshMode refreshMode, DisplayRefreshContext context) const {
   HalDisplay::RefreshMode effectiveRefreshMode = refreshMode;
+  // Same rule as displayBuffer(): an overlay push never inherits a 16-level
+  // page's GC16 promotion (it would flash the page under the dialog).
+  if (context == DisplayRefreshContext::TransientUi && nextRefreshOverridePending && nextRefreshOverrideFromGray) {
+    nextRefreshOverridePending = false;
+  }
   if (nextRefreshOverridePending) {
     effectiveRefreshMode = nextRefreshOverride;
     nextRefreshOverridePending = false;
   }
 #if FREEINK_DEVICE_READPICO
-  // This panel latches its source/gate driver state on the DU profile. FAST is
-  // therefore never a safe presentation mode here, for UI or reader pages.
-  if (effectiveRefreshMode == HalDisplay::FAST_REFRESH) {
+  if (effectiveRefreshMode == HalDisplay::FAST_REFRESH &&
+      !(s_readerDuExperiment_ && context == DisplayRefreshContext::ContinuousReading)) {
     effectiveRefreshMode = HalDisplay::HALF_REFRESH;
   }
 #endif
@@ -2454,8 +3562,8 @@ void GfxRenderer::displayBufferAsync(const HalDisplay::RefreshMode refreshMode, 
       effectiveRefreshMode = HalDisplay::HALF_REFRESH;
     }
     if (effectiveRefreshMode == HalDisplay::HALF_REFRESH) {
-      if (uiFastRefreshCount < kUiFastRefreshInterval) ++uiFastRefreshCount;
-      if (uiFastRefreshCount >= kUiFastRefreshInterval) {
+      if (uiFastRefreshCount < uiFullRefreshInterval) ++uiFastRefreshCount;
+      if (uiFastRefreshCount >= uiFullRefreshInterval) {
         effectiveRefreshMode = HalDisplay::FULL_REFRESH;
         uiFastRefreshCount = 0;
       }
@@ -3095,18 +4203,35 @@ bool GfxRenderer::displayGrayscaleBase(HalDisplay::GrayscaleMode mode, HalDispla
 
 void GfxRenderer::preconditionGrayscale() const { display.preconditionGrayscale(); }
 
-void GfxRenderer::displayWindow(int x, int y, int w, int h) const {
+void GfxRenderer::displayWindow(int x, int y, int w, int h, DisplayRefreshContext context) const {
   if (w <= 0 || h <= 0) return;
 #if FREEINK_DEVICE_READPICO
-  // Partial-area scans latch this panel's source/gate driver state. Push the
-  // whole page through the normal differential GL16 path instead; the clock
-  // tick and popups still update, but no windowed scan ever reaches the glass.
+  // Partial-area scans are not safe on this panel yet: a 2026-10-28 soak of the
+  // reader clock through the exact area path (epdiyLcdUpdateArea) left the unit
+  // unresponsive after about a dozen forced ticks. Every caller stays on the
+  // full-page differential push until that path has a bounded-timeout design and
+  // a host test. The caller's context is preserved so an excluded cadence (the
+  // reader's ContinuousReading clock) does not feed the periodic UI GC16 sweep.
   (void)x;
   (void)y;
   (void)w;
   (void)h;
-  displayBuffer(HalDisplay::HALF_REFRESH);
+  displayBuffer(HalDisplay::HALF_REFRESH, context);
   return;
+#else
+  displayPanelWindow(x, y, w, h, context);
+#endif
+}
+
+void GfxRenderer::displayPanelWindow(int x, int y, int w, int h, DisplayRefreshContext context) const {
+  if (w <= 0 || h <= 0) return;
+#if FREEINK_DEVICE_READPICO
+  // Quarantined windowed scan (see setAreaPushAllowed): keep the caller's
+  // contract by pushing the whole page, which is always correct.
+  if (!s_areaPushAllowed_) {
+    displayBuffer(HalDisplay::HALF_REFRESH, context);
+    return;
+  }
 #endif
   // x/y/w/h are PHYSICAL panel-memory coordinates (framebuffer row bytes), not
   // logical screen coordinates: callers that scan the raw framebuffer (the
@@ -3220,15 +4345,29 @@ void GfxRenderer::freeBwBufferChunks() {
  * Returns true if buffer was stored successfully, false if allocation failed.
  */
 bool GfxRenderer::storeBwBuffer() {
+  // A nested snapshot must never free the page snapshot an outer overlay still
+  // owns: restoring the freed/overwritten frame later is what produced mixed
+  // pages and a differential baseline that no refresh could repair. Keep the
+  // first snapshot; every legitimate save/restore pair frees it before the
+  // next store.
+  bool allStored = !bwBufferChunks.empty();
+  for (const uint8_t* chunk : bwBufferChunks) {
+    if (chunk == nullptr) {
+      allStored = false;
+      break;
+    }
+  }
+  if (allStored) {
+    // A nested save/restore is legitimate (the page snapshot is still owned by
+    // the outer overlay). Reuse it silently; the previous ERR here read like a
+    // failure on every boot that resumed a reader page.
+    LOG_DBG("GFX", "BW buffer already stored; reusing the existing snapshot");
+    return true;
+  }
+  freeBwBufferChunks();
+
   // Allocate and copy each chunk
   for (size_t i = 0; i < bwBufferChunks.size(); i++) {
-    // Check if any chunks are already allocated
-    if (bwBufferChunks[i]) {
-      LOG_ERR("GFX", "!! BW buffer chunk %zu already stored - this is likely a bug, freeing chunk", i);
-      free(bwBufferChunks[i]);
-      bwBufferChunks[i] = nullptr;
-    }
-
     const size_t offset = i * BW_BUFFER_CHUNK_SIZE;
     const size_t chunkSize = std::min(BW_BUFFER_CHUNK_SIZE, static_cast<size_t>(frameBufferSize - offset));
     bwBufferChunks[i] = static_cast<uint8_t*>(malloc(chunkSize));

@@ -56,8 +56,15 @@ struct WapIo {
   // broken network rather than a short buffer. PSRAM has megabytes spare; the risk does
   // not pay for 1 KB.
   static constexpr size_t kCookieCap = 2048;
-  static constexpr size_t kUrlCap = 320;      // a /vip/N/C URL plus a query string
-  static constexpr size_t kLocationCap = 256;  // a Location is a URL, same budget
+  // 1024 was enough for the read endpoints (base64(sid) + ids + paging). A new
+  // paragraph comment is submitted as a GET with the body encoded twice, so the
+  // site's 300-character allowance expands to roughly 4.5 KB of URL for pure
+  // CJK (each byte becomes "%25XX"), and the request would otherwise fail with
+  // kTransportTooLarge before leaving the device. 12 KiB leaves a wide margin
+  // for the author/device fields and the prefix. WapIo lives in PSRAM in both
+  // activities that own one; the extra 11 KB is free there.
+  static constexpr size_t kUrlCap = 12 * 1024;
+  static constexpr size_t kLocationCap = 512;  // a redirect target is also a URL
 
   char cookie[kCookieCap] = {};
   // Holds the URL of the request in flight, which on a redirect is not the URL the
@@ -76,8 +83,14 @@ struct WapResponse {
   // redirect that never happened, and a caller keying "session expired" off it would
   // send the user to log in for no reason.
   char location[WapIo::kLocationCap] = {};
-  // The URL that produced `status`. Equals the request URL when nothing redirected.
-  char finalUrl[WapIo::kUrlCap] = {};
+  // The URL that produced `status`. Equals the request URL when nothing
+  // redirects. Deliberately NOT sized by WapIo::kUrlCap: the write-comment URL
+  // is ~4.5 KB and WapResponse is a stack local in every caller, including the
+  // 24 KB PSRAM worker. Tying this to the request buffer put a 12 KB array on
+  // that stack (and another in the chained refresh), which overflowed it.
+  // 1 KB is enough to spot "/my/login"; a long request URL may be truncated.
+  static constexpr size_t kFinalUrlCap = 1024;
+  char finalUrl[kFinalUrlCap] = {};
   uint8_t redirectsFollowed = 0;
   uint8_t cookiesStored = 0;
   // Set when a 3xx was seen at any point in the chain, whether or not it was followed.

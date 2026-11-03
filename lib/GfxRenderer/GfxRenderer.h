@@ -18,6 +18,7 @@ class TtfEpdFont;
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstring>
 #include <map>
 #include <string>
@@ -86,9 +87,37 @@ class GfxRenderer {
   RenderMode renderMode;
   mutable bool absoluteGrayPlanes = false;
   Orientation orientation;
-  bool fadingFix;
+  // The loop updates this flag while the render task reads refresh policy.
+  std::atomic<bool> fadingFix;
   mutable uint8_t syntheticBoldPixels = 0;
   uint8_t* frameBuffer = nullptr;
+  // Band-update snapshot: the framebuffer as last pushed to the panel.
+  bool bandUpdates_ = false;
+  uint8_t* bandSnapshot_ = nullptr;
+  // Quarantined windowed scan (see setAreaPushAllowed).
+  static bool s_areaPushAllowed_;
+  static bool s_localClean_;
+  static int s_localCleanMaxPercent;
+  // Anti-aliasing for non-glyph art on the 16-level canvas (diagonal lines,
+  // arcs, icon masks). The 1-bit path is untouched. CMD:AA flips this so the
+  // same screen can be compared on device.
+  static bool s_grayAA_;
+  // CMD:AASTATS: plotted pixels and destination pixels per primitive, used to
+  // keep the AA paths inside the frame budget. Cheap integer increments only.
+  static uint32_t s_aaStats_[4];
+  // B/W text coverage thresholds. The 2-bit value is 0..3 (2 = 50%); the
+  // 4-bit value is a raw nibble 0..15 (10 ~= 50%, 7 ~= the old 25% weight).
+  // Reader fast-turn uses the 4-bit face, so it needs the nibble threshold.
+  static uint8_t s_bwGlyphThreshold;
+  static bool s_grayscaleTextBinary;
+  static uint8_t s_grayscaleTextBinaryThreshold4;
+  static uint8_t s_bwGlyphThreshold4;
+  // Union (physical coords) of the rects driven since the last clean.
+  mutable int dirtyX_ = 0;
+  mutable int dirtyY_ = 0;
+  mutable int dirtyW_ = 0;
+  mutable int dirtyH_ = 0;
+
   uint16_t panelWidth = HalDisplay::DISPLAY_WIDTH;
   uint16_t panelHeight = HalDisplay::DISPLAY_HEIGHT;
   uint16_t panelWidthBytes = HalDisplay::DISPLAY_WIDTH_BYTES;
@@ -97,11 +126,21 @@ class GfxRenderer {
   // Lets an activity force e.g. a HALF_REFRESH for a single frame (used by the
   // reading-stats screens) without threading the mode through every render path.
   mutable bool nextRefreshOverridePending = false;
+  // True when the pending override came from a 16-level commit. A following gray
+  // commit rewrites every line with a gray-capable waveform, so it may drop this
+  // override instead of promoting an unrelated later 1-bit page to GC16.
+  mutable bool nextRefreshOverrideFromGray = false;
+  static inline bool s_readerDuExperiment_ = false;
+  mutable uint32_t contentEpoch_ = 0;
+  mutable uint32_t presentedEpoch_ = 0xFFFFFFFFu;
   mutable HalDisplay::RefreshMode nextRefreshOverride = HalDisplay::FAST_REFRESH;
   // UI pages run differential GL16, never DU. Even GL16 leaves a little
   // residue over a long chain, so promote every Nth UI push to a FULL GC16
   // sweep. ContinuousReading is excluded: the reader owns its cadence.
+  // N defaults to the historical constant; src injects the user's refresh
+  // frequency setting via setUiFullRefreshInterval (bounded, never disabled).
   static constexpr uint8_t kUiFastRefreshInterval = 6;
+  mutable uint8_t uiFullRefreshInterval = kUiFastRefreshInterval;
   mutable uint8_t uiFastRefreshCount = 0;
   std::vector<uint8_t*> bwBufferChunks;
   std::map<int, EpdFontFamily> fontMap;
@@ -148,6 +187,13 @@ class GfxRenderer {
 
   // Resolve a missing-glyph fallback; the high-density profile checks whole-run coverage.
   int resolveTextFontId(int fontId, const char* text, EpdFontFamily::Style style) const;
+  int getTextWidthRun(int fontId, const char* text, EpdFontFamily::Style style,
+                      BidiUtils::BidiBaseDir baseDir) const;
+  void drawTextRun(int fontId, int x, int y, const char* text, bool black, EpdFontFamily::Style style,
+                   BidiUtils::BidiBaseDir baseDir, int8_t tracking) const;
+  bool hasEmojiGlyph(uint32_t cp) const;
+  size_t nextEmojiRun(const char* text, size_t len, size_t pos, bool& emoji) const;
+  int emojiFontId_ = 0;
   void ensureSdGlyphsResident(int fontId, const char* text, EpdFontFamily::Style style, bool metadataOnly) const;
 
   void renderChar(const EpdFontFamily& fontFamily, uint32_t cp, int* x, int* y, bool pixelState,
@@ -157,12 +203,27 @@ class GfxRenderer {
   void drawPixelDither(int x, int y) const;
   template <Color color>
   void fillArc(int maxRadius, int cx, int cy, int xDir, int yDir) const;
+  // 16-level coverage helpers (see GrayCoverage.h). No-ops unless the native
+  // gray buffer is active; the 1-bit primitives below stay byte-identical.
+  void plotCoverage(int x, int y, float coverage, uint8_t inkLevel) const;
+  void drawLineAA(int x1, int y1, int x2, int y2, float halfWidth, bool state) const;
+  void drawArcAA(int maxRadius, int cx, int cy, int xDir, int yDir, int lineWidth, bool state) const;
+  void fillArcAA(int maxRadius, int cx, int cy, int xDir, int yDir, uint8_t inkLevel) const;
+  static uint8_t grayLevelForColor(Color color);
   // Byte-aligned, orientation-specialized rectangle fill. Rotates the rect's
   // two opposing corners into physical-framebuffer space once, then walks each
   // physical row with head-mask / middle memset / tail-mask byte writes — no
   // per-pixel rotation, no per-pixel RMW.
   template <Color color>
   void fillRectImpl(int x, int y, int width, int height) const;
+  // Raw plane access for RoundedClipScope's save/restore. Ground truth is the
+  // stored bit / nibble, so no render-mode or orientation mapping is re-derived
+  // (both come back exactly as they went in). Clip and strip are bypassed; the
+  // scope only calls these with on-screen pixels and a non-strip target.
+  uint8_t readRawBit(int x, int y) const;
+  void writeRawBit(int x, int y, uint8_t bit) const;
+  uint8_t readRawGray(int x, int y) const;  // 0xFF when no 16-level buffer
+  void writeRawGray(int x, int y, uint8_t level) const;
 
  public:
   explicit GfxRenderer(HalDisplay& halDisplay)
@@ -170,6 +231,12 @@ class GfxRenderer {
   ~GfxRenderer() {
     cancelGrayscale16();
     freeBwBufferChunks();
+    // Release the band snapshot here, never at a mode change: the render task can
+    // be inside a push that still holds it (see setBandUpdates).
+    if (bandSnapshot_ != nullptr) {
+      std::free(bandSnapshot_);
+      bandSnapshot_ = nullptr;
+    }
   }
   GfxRenderer(const GfxRenderer&) = delete;
   GfxRenderer& operator=(const GfxRenderer&) = delete;
@@ -263,6 +330,9 @@ class GfxRenderer {
 
   // Fading fix control
   void setFadingFix(const bool enabled) { fadingFix = enabled; }
+  // Interval is clamped: a FULL on every push would make system UI unusable,
+  // and the periodic sweep must never be turned off entirely on GL16 panels.
+  void setUiFullRefreshInterval(const uint8_t interval) { uiFullRefreshInterval = interval < 2 ? 2 : interval; }
 
   // Screen ops
   int getScreenWidth() const;
@@ -274,8 +344,12 @@ class GfxRenderer {
   void requestNextRefresh(const HalDisplay::RefreshMode mode) const {
     nextRefreshOverride = mode;
     nextRefreshOverridePending = true;
+    nextRefreshOverrideFromGray = false;
   }
-  void clearNextRefreshOverride() const { nextRefreshOverridePending = false; }
+  void clearNextRefreshOverride() const {
+    nextRefreshOverridePending = false;
+    nextRefreshOverrideFromGray = false;
+  }
   void requestNextFullRefresh() const { requestNextRefresh(HalDisplay::FULL_REFRESH); }
   // One-shot: the next displayBuffer()/displayBufferAsync() call uses `mode`
   // instead of what its caller asked for, then the override clears itself.
@@ -291,6 +365,37 @@ class GfxRenderer {
   void displayBufferAsync(HalDisplay::RefreshMode refreshMode = HalDisplay::FAST_REFRESH,
                           DisplayRefreshContext context = DisplayRefreshContext::Normal) const;
   void waitRefreshComplete() const;
+  // Bounding box of the differences against the band snapshot, in physical
+  // panel coords. Returns false when the framebuffer matches the snapshot.
+  bool computeChangedBand(int* x, int* y, int* w, int* h) const;
+  // True when the framebuffer differs from the last presented frame (or no
+  // snapshot exists yet). The 16-level path uses it to skip a commit when a
+  // render produced an identical frame -- a gray commit always costs a full
+  // panel scan, unlike the 1-bit band path.
+  bool frameChangedSinceSnapshot() const;
+  // Experiment (CMD:DU): let ContinuousReading FAST pushes reach the panel as DU
+  // instead of being promoted to GL16. Off by default; UI pages are never DU.
+  static void setExperimentalReaderDu(bool on) { s_readerDuExperiment_ = on; }
+  static bool experimentalReaderDu() { return s_readerDuExperiment_; }
+
+  // Idle rail release; the main loop calls it once per pass under a try-lock.
+  // True when the panel's HV rails were dropped (image stays; next push re-raises).
+  bool idlePowerTick(uint32_t nowMs) const { return display.idlePowerTick(nowMs); }
+  void takePanelPushStats(uint32_t* frames, uint64_t* us) const { display.takePanelPushStats(frames, us); }
+  // Presentation epoch: bumped when the activity (screen) changes. A gray commit
+  // may only be skipped when the frame did not change AND we already presented a
+  // frame for this screen -- otherwise a preempted paint leaves a stale snapshot
+  // and the screen never comes up ("tapping Library does nothing").
+  void noteContentSwitch() const { ++contentEpoch_; }
+  bool frameUnchangedThisSession() const {
+    return presentedEpoch_ == contentEpoch_ && bandSnapshot_ != nullptr && !frameChangedSinceSnapshot();
+  }
+  // Record the current framebuffer as presented, for the gray-commit path that
+  // bypasses displayBuffer().
+  void noteFramePresented() const {
+    if (bandSnapshot_ != nullptr) std::memcpy(bandSnapshot_, frameBuffer, getBufferSize());
+    presentedEpoch_ = contentEpoch_;
+  }
   // True when displayBufferAsync() genuinely overlaps: panel defers and
   // fadingFix isn't forcing the blocking path. Callers can skip overlap
   // scaffolding (e.g. whole-plane grayscale buffers) when false.
@@ -360,6 +465,37 @@ class GfxRenderer {
     ClipScope& operator=(const ClipScope&) = delete;
   };
 
+  // Rounded clip for cards and dialogs. Sets the clip to the rectangle and, on
+  // exit, puts back whatever was underneath in the four corner wedges (the
+  // pixels outside the corner circles). A rectangular clip cannot express a
+  // rounded outline, so square content inside a rounded shell -- a solid
+  // selection row, a scrollbar thumb -- otherwise pokes through the corners.
+  // Only wedge pixels are saved (a few dozen per corner), and the restore runs
+  // after the content, so the shell's own ring/background survives underneath.
+  // Create it AFTER the card/dialog background has been painted: those pixels
+  // are what the corners return to.
+  struct RoundedClipScope {
+    static constexpr int kMaxRadius = 24;
+    static constexpr int kMaxWedge = 4 * 128;
+    RoundedClipScope(const GfxRenderer& r, int x, int y, int width, int height, int radius);
+    ~RoundedClipScope();
+    RoundedClipScope(const RoundedClipScope&) = delete;
+    RoundedClipScope& operator=(const RoundedClipScope&) = delete;
+
+   private:
+    const GfxRenderer& renderer_;
+    std::array<int, 4> previous_;
+    int x_ = 0;
+    int y_ = 0;
+    int width_ = 0;
+    int height_ = 0;
+    int radius_ = 0;
+    int count_ = 0;
+    bool active_ = false;
+    std::array<uint8_t, kMaxWedge> ink_{};
+    std::array<uint8_t, kMaxWedge> gray_{};
+  };
+
   // Drawing
   // UI drawing clip in logical coordinates; independent of panel orientation.
   std::array<int, 4> getClipRect() const {
@@ -386,12 +522,33 @@ class GfxRenderer {
   void maskRoundedRectOutsideCorners(int x, int y, int width, int height, int radius, Color color = Color::White) const;
   void fillRect(int x, int y, int width, int height, bool state = true) const;
   void fillRectDither(int x, int y, int width, int height, Color color) const;
+  // 12.5 % modal scrim (design §2.5). Lighter than LightGray (25 %): on the
+  // native-gray plane it fills flat level 13/15, on 1-bit it writes one black
+  // pixel per 8-px run with the phase shifted on odd rows. The phase is fixed,
+  // so a full-screen scrim needs no per-pixel rotation.
+  void fillRectScrim(int x, int y, int width, int height) const;
   void fillRoundedRect(int x, int y, int width, int height, int cornerRadius, Color color) const;
   void fillRoundedRect(int x, int y, int width, int height, int cornerRadius, bool roundTopLeft, bool roundTopRight,
                        bool roundBottomLeft, bool roundBottomRight, Color color) const;
   void drawImage(const uint8_t bitmap[], int x, int y, int width, int height) const;
   void drawIcon(const uint8_t bitmap[], int x, int y, int size) const;
   void drawIconInverted(const uint8_t bitmap[], int x, int y, int size) const;
+  // Draw a 1-bit mask (row-major, MSB-first) into a destination box with
+  // box-filtered coverage. maskInverted selects the freeink::Icon convention
+  // (bit 0 = ink); rotate90 is the legacy drawIcon() mapping; mirrorX flips
+  // the source horizontally (the swimming duck). On a 1-bit canvas this is the
+  // historical nearest-neighbour plot, so callers can use it unconditionally.
+  void drawMaskAA(const uint8_t* bits, int srcW, int srcH, int dx, int dy, int dstW, int dstH, bool maskInverted,
+                  bool inkBlack, bool rotate90 = false, bool mirrorX = false) const;
+  // 16-level anti-aliasing kill switch (CMD:AA). Default on.
+  static void setGrayAAEnabled(bool on) { s_grayAA_ = on; }
+  static bool grayAAEnabled() { return s_grayAA_; }
+  // CMD:AASTATS counters: plotted coverage pixels, icon-mask destination
+  // pixels, line/stroke destination pixels, arc destination pixels.
+  static uint32_t aaStat(int index) { return index >= 0 && index < 4 ? s_aaStats_[index] : 0; }
+  static void clearAAStats() {
+    for (auto& value : s_aaStats_) value = 0;
+  }
   bool drawBitmap(const Bitmap& bitmap, int x, int y, int maxWidth, int maxHeight, float cropX = 0, float cropY = 0,
                   bool preserveTransparency = false) const;
   bool drawBitmapCropToFill(const Bitmap& bitmap, int x, int y, int width, int height) const;
@@ -430,11 +587,25 @@ class GfxRenderer {
   enum class TextMeasureMode { Layout, Rendered };
   int getTextWidth(int fontId, const char* text, EpdFontFamily::Style style = EpdFontFamily::REGULAR,
                    BidiUtils::BidiBaseDir baseDir = BidiUtils::BidiBaseDir::AUTO) const;
+  // Optional monochrome emoji face. When set, getTextWidth()/drawText() split a
+  // text run at emoji boundaries and use this face only for the emoji segments.
+  // The face's own point size is whatever EmojiFont loaded; the wrapper aligns
+  // its baseline to the surrounding text. Zero (the default) keeps the old
+  // one-font-per-run behaviour byte for byte.
+  void setEmojiFont(int fontId) { emojiFontId_ = fontId; }
+  int emojiFontId() const { return emojiFontId_; }
   /// True when every codepoint in `text` gets a real glyph from the face
   /// drawText would pick (the same fallback chain, including SD fonts) rather
   /// than the missing-glyph outline. Callers use it to avoid offering text
   /// that would draw as tofu.
   bool canRenderText(int fontId, const char* text, EpdFontFamily::Style style = EpdFontFamily::REGULAR) const;
+  /// Pick the one face drawText would use for a whole string. Callers that draw
+  /// several lines of one logical text (a comment body, a wrapped caption) use
+  /// this once and pass the result to every line, so the fallback chain cannot
+  /// choose a different size per line.
+  int chooseFontForText(int fontId, const char* text, EpdFontFamily::Style style = EpdFontFamily::REGULAR) const {
+    return resolveTextFontId(fontId, text, style);
+  }
   void drawCenteredText(int fontId, int y, const char* text, bool black = true,
                         EpdFontFamily::Style style = EpdFontFamily::REGULAR,
                         BidiUtils::BidiBaseDir baseDir = BidiUtils::BidiBaseDir::AUTO) const;
@@ -481,8 +652,96 @@ class GfxRenderer {
   // logical rect rotate it in first. Panels without a windowed push fall back to
   // a full-frame Fast refresh, so callers may use it unconditionally. Used for
   // the reader's per-minute clock tick, where only the status strip changed and
-  // the body must not re-drive.
-  void displayWindow(int x, int y, int w, int h) const;
+  // the body must not re-drive. On Read Pico the area scan is unsafe, so this
+  // degrades to a full-page differential push; `context` still governs whether
+  // that push joins the periodic GC16 sweep (the clock passes ContinuousReading
+  // so an idle read never flashes mid-page).
+  void displayWindow(int x, int y, int w, int h,
+                     DisplayRefreshContext context = DisplayRefreshContext::Normal) const;
+  // Opt-in band updates for 1-bit screens that repaint the whole surface but
+  // change only a strip (keyboard text line / candidates, list focus). While on,
+  // displayBuffer() diffs the framebuffer against the last pushed frame and, when
+  // the change fits in a small rect, pushes only that rect through the windowed
+  // path instead of re-driving the page. The snapshot lives in PSRAM; turning it
+  // off frees it. Never used for FULL pushes or grayscale bases.
+  void setBandUpdates(bool on);
+  bool bandUpdatesEnabled() const { return bandUpdates_; }
+  // Global kill switch for the band path (serial CMD:BANDS 0), so a suspected
+  // windowed-push problem can be A/B'd on one build. Off = every push is a full
+  // page, exactly the pre-band behaviour.
+  static void setBandUpdatesSuspended(bool suspended);
+  // Bisect switch: still compute the band (and keep the snapshot), but send the
+  // pass as a full-page push. Separates "diff/snapshot" problems from "windowed
+  // scan" problems.
+  static void setBandPushFullPage(bool fullPage);
+  // Replace the periodic full-screen GC16 with a GC16 over the rect that has
+  // actually changed since the last clean (CMD:CLEAN 1). Off by default: the
+  // thresholds and the optics need on-glass comparison first.
+  static void setLocalCleanEnabled(bool enabled);
+  static bool localCleanEnabled();
+  // Largest dirty union (percent of the panel) still cleaned with a rect GC16.
+  // Runtime knob for the photo A/B; clamped to 5..100, default 60.
+  static void setLocalCleanMaxPercent(int percent);
+  static int localCleanMaxPercent();
+  // Minimum 2-bit coverage (0..3) that prints ink in BW mode. Default 2 (50%).
+  static void setBwGlyphThreshold(uint8_t coverage);
+  // Preview-only: threshold glyph coverage to pure ink/blank while drawing on the
+  // 16-level canvas. The text-settings sheet uses it to show the reader's 1-bit
+  // (fast page turn) result next to the normal 16-level one; nothing else sets it.
+  static void setGrayscaleTextBinary(bool enabled, uint8_t threshold4 = 7);
+  static bool grayscaleTextBinary();
+  static uint8_t grayscaleTextBinaryThreshold4();
+  static uint8_t bwGlyphThreshold();
+  // Minimum 4-bit nibble (0..15) for a 4-bit face in BW mode. Default 10
+  // (~50%); the reader's fast turn uses 7 to keep the old 25% weight.
+  static void setBwGlyphThreshold4(uint8_t nibble);
+  static uint8_t bwGlyphThreshold4();
+  // State dump for CMD:REFRESHMAP: why a pass would be banded, cleaned or full.
+  static bool bandUpdatesSuspended();
+  uint8_t refreshCounter() const { return uiFastRefreshCount; }
+  uint8_t refreshInterval() const { return uiFullRefreshInterval; }
+  bool bandModeActive() const { return bandUpdates_; }
+  void dirtyUnionRect(int* x, int* y, int* w, int* h) const {
+    *x = dirtyX_;
+    *y = dirtyY_;
+    *w = dirtyW_;
+    *h = dirtyH_;
+  }
+  // The windowed scan (epdiyLcdUpdateArea) is QUARANTINED: repeated area pushes
+  // with varying rects crashed the unit (Guru Meditation / double exception,
+  // reproduced 2/3 runs; the same workload with full-page pushes is clean). Off
+  // by default, so displayPanelWindow() degrades to a full-page push. Only the
+  // serial AREATEST harness and an explicit CMD:AREAPUSH 1 re-enable it.
+  static void setAreaPushAllowed(bool allowed);
+  static bool areaPushAllowed();
+
+  // Refresh accounting for the partial-refresh work (CMD:PUSHSTATS). Counts what
+  // actually reached the glass: a full page, a band rect, or nothing because the
+  // frame matched the last push. take() returns and clears the counters.
+  struct RenderStats {
+    uint32_t pagePushes = 0;   // every full-page push (HALF or FULL)
+    uint32_t sweepPushes = 0;  // the subset that was a GC16 clean
+    uint32_t bandPushes = 0;
+    uint32_t cleanPushes = 0;  // local GC16 cleans that replaced a full sweep
+    uint32_t skippedPushes = 0;
+    uint64_t bandAreaPixels = 0;
+    uint64_t pageAreaPixels = 0;
+    // Why a pass became GC16: the caller asked for it, nextRefreshOverride
+    // promoted it, the periodic UI cadence fired, or a local clean was declined
+    // because the dirty union was too large.
+    uint32_t fullFromCaller = 0;
+    uint32_t fullFromOverride = 0;
+    uint32_t fullFromCadence = 0;
+    uint32_t fullFromLocalFallback = 0;
+  };
+  static RenderStats takeRenderStats();
+  // Exact windowed push in PHYSICAL coords; never degrades to a full page.
+  // Callers must arm the scan watchdog (armScanWatchdog) around it: the area path
+  // has no bounded wait inside epdiy, and a scan that never returns would hang
+  // the caller on a board with no reset button. Today the reader's minute clock
+  // is the only caller; the body must sit outside the rect.
+  void displayPanelWindow(int x, int y, int w, int h,
+                          DisplayRefreshContext context = DisplayRefreshContext::Normal) const;
   // Display the framebuffer as the base frame for a grayscale overlay that
   // follows (X3: OEM differential base waveform; others: plain display with
   // `fallback`).
@@ -585,6 +844,12 @@ class GfxRenderer {
   void requestFullRefreshNext() const;
   void cancelGrayscale16() const;
   bool isGrayscale16Active() const { return grayscale16Buffer != nullptr; }
+  // Present a transient overlay (dialog / wait / toast) painted over the
+  // current frame. Commits the native-gray front when a 16-level pass is still
+  // open, so a dialog over a grayscale page keeps its anti-aliasing and no
+  // GC16 black-flash lands on the page underneath; otherwise a FAST push that
+  // is never promoted to GC16 (see displayBuffer's TransientUi rule).
+  void presentOverlay() const;
   void drawGrayscale16Pixel(int x, int y, uint8_t gray) const;
   bool drawBitmapGrayscale16(const Bitmap& bitmap, int x, int y, int maxWidth, int maxHeight, float cropX = 0,
                              float cropY = 0) const;

@@ -1,4 +1,5 @@
 #include "SettingsActivity.h"
+#include "components/StatusCards.h"
 
 #include <BoardConfig.h>
 #include <GfxRenderer.h>
@@ -11,6 +12,7 @@
 #include <HalGPIO.h>
 #endif
 #include <Memory.h>
+#include <PngToBmpConverter.h>
 #include <WiFi.h>
 
 #include <algorithm>
@@ -22,6 +24,9 @@
 #include "AppVisibilitySettingsActivity.h"
 #include "BluetoothSettingsActivity.h"
 #include "ButtonRemapActivity.h"
+#if CROSSPOINT_CAP_BUZZER_FEEDBACK
+#include "BuzzerFeedback.h"
+#endif
 #include "ClearCacheActivity.h"
 #include "ClockSettingsActivity.h"
 #include "CrossPointSettings.h"
@@ -40,11 +45,15 @@
 #include "OtaUpdateActivity.h"
 #include "ReadingStatsSettingsActivity.h"
 #include "SdCardFontSystem.h"
+#include "ScreenRepairActivity.h"
+#include "UiCjkFallbacks.h"
 #include "SdFirmwareUpdateActivity.h"
 #include "SettingsList.h"
 #include "SilentRestart.h"
 #include "StatusBarSettingsActivity.h"
+#include "TapZoneSettingsActivity.h"
 #include "TextSettingsActivity.h"
+#include "Typography.h"
 #include "activities/home/FileBrowserActivity.h"
 #include "activities/network/WifiSelectionActivity.h"
 #include "activities/plugins/PluginCatalogActivity.h"
@@ -118,10 +127,12 @@ SettingsGroup groupForSetting(const SettingInfo& setting) {
     case SettingAction::Language:
       return {StrId::STR_SET_GROUP_TIME_LANGUAGE, 4};
     case SettingAction::AppVisibility:
+    case SettingAction::Apps:
     case SettingAction::ClearCache:
     case SettingAction::RestoreSystemSettings:
     case SettingAction::CheckForUpdates:
     case SettingAction::SdFirmwareUpdate:
+    case SettingAction::ScreenRepair:
     case SettingAction::Plugins:
     case SettingAction::KeyboardLayouts:
       return {StrId::STR_SET_GROUP_APPS_MAINTENANCE, 3};
@@ -129,13 +140,20 @@ SettingsGroup groupForSetting(const SettingInfo& setting) {
       return {StrId::STR_ABOUT, 5};
     case SettingAction::Bluetooth:
       return {StrId::STR_SET_GROUP_OTHER, 2};
+    case SettingAction::TapZones:
+      return {StrId::STR_SET_GROUP_TOUCH_GESTURES, 1};
+    case SettingAction::StandbyImage:
+    case SettingAction::LightSleepImage:
+    case SettingAction::DeepSleepImage:
+      return {StrId::STR_SET_GROUP_SLEEP_STANDBY, 0};
     case SettingAction::None:
       break;
   }
 
   // Display
-  if (ptr == &CS::sleepScreen || ptr == &CS::sleepScreenCoverMode || ptr == &CS::sleepScreenCoverFilter ||
-      ptr == &CS::quickResumeSleepScreen || ptr == &CS::standbyShortcutEnabled) {
+  if (ptr == &CS::standbyStyle || ptr == &CS::lightSleepStyle || ptr == &CS::deepSleepStyle ||
+      ptr == &CS::sleepStateBadge || ptr == &CS::sleepScreenCoverMode || ptr == &CS::sleepScreenCoverFilter ||
+      ptr == &CS::standbyShortcutEnabled) {
     return {StrId::STR_SET_GROUP_SLEEP_STANDBY, 0};
   }
   if (ptr == &CS::hideBatteryPercentage || ptr == &CS::refreshFrequency || ptr == &CS::fadingFix ||
@@ -143,7 +161,11 @@ SettingsGroup groupForSetting(const SettingInfo& setting) {
     return {StrId::STR_SET_GROUP_SCREEN_REFRESH, 1};
   }
   if (ptr == &CS::inxLibraryLayout || ptr == &CS::inxAppsLayout || ptr == &CS::inxTabPosition ||
-      ptr == &CS::uiDensity) {
+      ptr == &CS::uiDensity
+#if defined(CROSSPOINT_SYSTEM_FONT_PACK)
+      || ptr == &CS::uiFontScale
+#endif
+  ) {
     return {StrId::STR_SET_GROUP_LAYOUT, 2};
   }
 
@@ -200,7 +222,6 @@ SettingsGroup groupForSetting(const SettingInfo& setting) {
 
   return {StrId::STR_SET_GROUP_OTHER, 9};
 }
-
 
 class InxAboutActivity final : public Activity {
  public:
@@ -391,8 +412,11 @@ class InxAboutActivity final : public Activity {
 };
 }  // namespace
 
-SettingsActivity::SettingsActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
-    : UiTabListActivity("Settings", renderer, mappedInput) {}
+SettingsActivity::SettingsActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, const int initialCategory,
+                                   const bool subpage)
+    : UiTabListActivity("Settings", renderer, mappedInput),
+      initialCategory_(std::clamp(initialCategory, 0, categoryCount - 1)),
+      subpage_(subpage) {}
 
 void SettingsActivity::selectMainTabContentEdge(const MainTabContentEdge edge) {
   moveRingTo(edge == MainTabContentEdge::First ? firstSelectableRing() : lastSelectableRing());
@@ -465,10 +489,14 @@ void SettingsActivity::rebuildSettingsLists() {
   if (!BoardConfig::hasTouch()) {
     controlsSettings.insert(controlsSettings.begin(),
                             SettingInfo::Action(StrId::STR_REMAP_FRONT_BUTTONS, SettingAction::RemapFrontButtons));
+  } else {
+    // Touch boards get the tap-zone editor next to the gesture rows it refines.
+    controlsSettings.push_back(SettingInfo::Action(StrId::STR_TAP_ZONES, SettingAction::TapZones));
   }
 #if FREEINK_CAP_BLE_HID_HOST
   controlsSettings.push_back(SettingInfo::Action(StrId::STR_BLUETOOTH, SettingAction::Bluetooth));
 #endif
+  systemSettings.push_back(SettingInfo::Action(StrId::STR_APPS_TITLE, SettingAction::Apps));
   systemSettings.push_back(SettingInfo::Action(StrId::STR_APP_VISIBILITY, SettingAction::AppVisibility));
   systemSettings.push_back(SettingInfo::Action(StrId::STR_DATE_AND_TIME, SettingAction::ClockSettings));
   if (BoardConfig::hasHomeKey()) {
@@ -501,6 +529,7 @@ void SettingsActivity::rebuildSettingsLists() {
   // UI but are intentionally absent from release assets in this sync.
   systemSettings.push_back(SettingInfo::Action(StrId::STR_CHECK_UPDATES, SettingAction::CheckForUpdates));
   systemSettings.push_back(SettingInfo::Action(StrId::STR_SD_FIRMWARE_UPDATE, SettingAction::SdFirmwareUpdate));
+  systemSettings.push_back(SettingInfo::Action(StrId::STR_SCREEN_REPAIR, SettingAction::ScreenRepair));
   systemSettings.push_back(SettingInfo::Action(StrId::STR_PLUGINS, SettingAction::Plugins));
   systemSettings.push_back(SettingInfo::Action(StrId::STR_KEYBOARD_LAYOUTS, SettingAction::KeyboardLayouts));
   systemSettings.push_back(SettingInfo::Action(StrId::STR_ABOUT, SettingAction::About));
@@ -545,6 +574,12 @@ void SettingsActivity::onEnter() {
   syncQuickResumeTimeoutForSleepScreen(/*sleepScreenChanged=*/true, /*quickResumeTimeoutChanged=*/false);
 
   rebuildSettingsLists();
+  // The My dashboard opens a specific category; consume it once so a later
+  // re-entry does not keep jumping back to it.
+  if (initialCategory_ != 0) {
+    selectCategory(initialCategory_);
+    initialCategory_ = 0;
+  }
 }
 
 void SettingsActivity::selectCategory(const int categoryIndex) {
@@ -606,7 +641,11 @@ void SettingsActivity::rebuildRowItems() {
 
     fui::ListItem item;
     item.label = I18N.get(setting.nameId);
-    item.actionValue = static_cast<int16_t>(index);
+    // actionValue is this row's index in rowItems_ (FreeInkUI reports it on a
+    // tap; UiTabListActivity turns it into ring = row + 1), NOT the setting
+    // index: group headers inserted above make the two diverge.
+    const auto row = static_cast<int16_t>(rowItems_.size());
+    item.actionValue = row;
     // Design frame 06: every row carries a leading glyph; rows without a
     // sensible match stay icon-less rather than wear a misleading one. Gated
     // to the high-density profile so C3 does not pay the icon table's flash.
@@ -692,7 +731,30 @@ void SettingsActivity::onExit() {
 }
 
 
+void SettingsActivity::debugShowPopupDemo() {
+  static constexpr const char* kOptions[] = {
+      "Option 1",  "Option 2",  "Option 3",  "Option 4",  "Option 5",  "Option 6",
+      "Option 7",  "Option 8",  "Option 9",  "Option 10", "Option 11", "Option 12",
+  };
+  constexpr int kLast = static_cast<int>(std::size(kOptions)) - 1;
+  optionPopup.show("Long picker", kOptions, kLast + 1, kLast, [](int) {});
+  requestUpdate();
+}
+
+bool SettingsActivity::paintOverlayBeforePresent() {
+  if (confirm_.active()) {
+    confirm_.paint(renderer);
+    return true;
+  }
+  if (optionPopup.isActive()) {
+    optionPopup.render(renderer);
+    return true;
+  }
+  return false;
+}
+
 bool SettingsActivity::handleCustomInput() {
+  if (confirm_.handleInput(mappedInput, [this] { requestUpdate(); })) return true;
   return optionPopup.handleInput(mappedInput, [this] { requestUpdate(); });
 }
 
@@ -746,7 +808,12 @@ bool SettingsActivity::handleButtons() {
   }
 
   if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-    if (ringPos() > 0) {
+    if (subpage_) {
+      // A child page always leaves in one press (header arrow, Back key or
+      // edge gesture): it returns to My/Search, not Home.
+      SETTINGS.saveToFile();
+      finish();
+    } else if (ringPos() > 0) {
       activeNav().selected = 0;
       requestUpdate();
     } else {
@@ -780,6 +847,14 @@ void SettingsActivity::toggleCurrentSetting() {
     openSleepTimeoutPicker();
     return;
   }
+#if CROSSPOINT_CAP_BUZZER_FEEDBACK
+  // A plain VALUE row only steps upward on confirm; open the shared slider
+  // (drag, -/+ buttons, held keys) so strength can also go down and be heard.
+  if (setting.valuePtr == &CrossPointSettings::buzzerStrength) {
+    openBuzzerStrengthPicker();
+    return;
+  }
+#endif
 
   if (setting.valuePtr == &CrossPointSettings::readingBackgroundEnabled) {
     openReadingBackgroundMenu();
@@ -799,6 +874,27 @@ void SettingsActivity::toggleCurrentSetting() {
           setting.nameId, enumLabels.data(), static_cast<int>(enumLabels.size()), currentValue,
           [this, valuePtr, sleepScreenChanged, quickResumeTimeoutChanged](int idx) {
             SETTINGS.*valuePtr = idx;
+            // Kept for the case uiDensity grows past two values; the two-value
+            // path above is what runs today.
+#if !defined(CROSSPOINT_SYSTEM_FONT_PACK)
+            if (valuePtr == &CrossPointSettings::uiDensity) applyUiCjkFallbacks(renderer, idx != 0);
+#endif
+            if (valuePtr == &CrossPointSettings::uiFontScale) {
+              RenderLock lock;
+              typography::apply(renderer, idx);
+            }
+#if CROSSPOINT_CAP_BUZZER_FEEDBACK
+            // Preview the sound the user just picked. The tap on the option row
+            // already emitted a cue with the old values, so preview() restarts
+            // instead of being swallowed by the minimum-gap window.
+            if (valuePtr == &CrossPointSettings::buzzerPitch) {
+              BuzzerFeedback::preview(static_cast<BuzzerFeedback::Pitch>(idx), SETTINGS.buzzerStrength);
+            } else if (valuePtr == &CrossPointSettings::buzzerFeedbackSource &&
+                       idx != CrossPointSettings::BUZZER_FEEDBACK_OFF) {
+              BuzzerFeedback::preview(static_cast<BuzzerFeedback::Pitch>(SETTINGS.buzzerPitch),
+                                      SETTINGS.buzzerStrength);
+            }
+#endif
 #if FREEINK_CAP_HAPTIC && !defined(SIMULATOR)
             if (valuePtr == &CrossPointSettings::hapticFeedbackLevel && idx == CrossPointSettings::HAPTIC_FEEDBACK_OFF)
               gpio.stopHapticFeedback();
@@ -811,6 +907,12 @@ void SettingsActivity::toggleCurrentSetting() {
       return;
     }
     SETTINGS.*(setting.valuePtr) = (currentValue + 1) % static_cast<uint8_t>(enumLabels.size());
+    // UI density also picks the Chinese glyph size: comfortable keeps the
+    // size-matched 14/16pt faces, compact uses the wide 12pt face. Re-wire the
+    // renderer fallbacks before the next frame is built.
+    if (setting.valuePtr == &CrossPointSettings::uiDensity) {
+      applyUiCjkFallbacks(renderer, SETTINGS.uiDensity != 0);
+    }
   } else if (setting.type == SettingType::ENUM && setting.valueGetter && setting.valueSetter) {
     const uint8_t totalValues = setting.enumStringValues.empty()
                                     ? static_cast<uint8_t>(setting.enumLabels().size())
@@ -884,6 +986,9 @@ void SettingsActivity::toggleCurrentSetting() {
       case SettingAction::ReadingStatsSettings:
         startActivityForResultWith<ReadingStatsSettingsActivity>(resultHandler);
         break;
+      case SettingAction::Apps:
+        activityManager.goToApps();
+        break;
       case SettingAction::AppVisibility:
         startActivityForResultWith<AppVisibilitySettingsActivity>(resultHandler);
         break;
@@ -901,7 +1006,7 @@ void SettingsActivity::toggleCurrentSetting() {
         startActivityForResultWith<OpdsServerListActivity>(resultHandler);
         break;
       case SettingAction::Network: {
-        auto activity = makeUniqueNoThrow<WifiSelectionActivity>(renderer, mappedInput, false);
+        auto activity = makeUniqueNoThrow<WifiSelectionActivity>(renderer, mappedInput, false, false);
         if (!activity) {
           LOG_ERR("SETTINGS", "OOM: WifiSelectionActivity");
           return;
@@ -934,6 +1039,9 @@ void SettingsActivity::toggleCurrentSetting() {
         break;
       case SettingAction::SdFirmwareUpdate:
         startActivityForResultWith<SdFirmwareUpdateActivity>(resultHandler);
+        break;
+      case SettingAction::ScreenRepair:
+        startActivityForResultWith<ScreenRepairActivity>(resultHandler);
         break;
       case SettingAction::DownloadFonts:
         releaseListsForMemoryHungryChild();
@@ -984,6 +1092,22 @@ void SettingsActivity::toggleCurrentSetting() {
           LOG_ERR("SETTINGS", "OOM: KeyboardLayoutsActivity");
         }
         break;
+      case SettingAction::TapZones:
+        // The editor saves on every change and on exit; just repaint on return.
+        startActivityForResultWith<TapZoneSettingsActivity>([this](const ActivityResult&) { requestUpdate(); });
+        break;
+      case SettingAction::StandbyImage:
+        openSleepImagePicker("/.crosspoint/standby.bmp", &CrossPointSettings::standbyStyle,
+                             CrossPointSettings::STANDBY_CUSTOM_IMAGE);
+        break;
+      case SettingAction::LightSleepImage:
+        openSleepImagePicker("/.crosspoint/lightsleep.bmp", &CrossPointSettings::lightSleepStyle,
+                             CrossPointSettings::LIGHT_SLEEP_CUSTOM_IMAGE);
+        break;
+      case SettingAction::DeepSleepImage:
+        openSleepImagePicker("/sleep.bmp", &CrossPointSettings::deepSleepStyle,
+                             CrossPointSettings::DEEP_SLEEP_CUSTOM_IMAGE);
+        break;
       case SettingAction::None:
         // Do nothing
         break;
@@ -996,33 +1120,27 @@ void SettingsActivity::toggleCurrentSetting() {
   syncQuickResumeTimeoutForSleepScreen(sleepScreenChanged, quickResumeTimeoutChanged);
   SETTINGS.saveToFile();
   rebuildSettingsLists();
-  activeNav().selected = std::min(ringPos(), settingsCount);
+  // Ring positions include the group headers; settingsCount does not. Clamping
+  // to settingsCount snapped a row below a header back to an earlier setting.
+  activeNav().selected = std::min(ringPos(), listCount());
 }
 
 void SettingsActivity::confirmRestoreSystemSettings() {
-  const bool started = startActivityForResultWith<ConfirmationActivity>(
-      [this](const ActivityResult& firstResult) {
-        if (firstResult.isCancelled) return;
-
-        const bool finalStarted = startActivityForResultWith<ConfirmationActivity>(
-            [this](const ActivityResult& finalResult) {
-              if (finalResult.isCancelled) return;
-              if (systemSettingsReset::clearPersistedSettings()) {
-                silentRestart();
-                return;
-              }
-              optionPopup.show(StrId::STR_RESTORE_SYSTEM_SETTINGS_FAILED, OK_OPTION,
-                               static_cast<int>(std::size(OK_OPTION)), 0, [](int) {});
-              requestUpdate();
-            },
-            tr(STR_RESTORE_SYSTEM_SETTINGS), tr(STR_RESTORE_SYSTEM_SETTINGS_FINAL_WARNING));
-        if (finalStarted) return;
-        optionPopup.show(StrId::STR_MEMORY_ERROR, OK_OPTION, static_cast<int>(std::size(OK_OPTION)), 0, [](int) {});
-        requestUpdate();
-      },
-      tr(STR_RESTORE_SYSTEM_SETTINGS), tr(STR_RESTORE_SYSTEM_SETTINGS_WARNING));
-  if (started) return;
-  optionPopup.show(StrId::STR_MEMORY_ERROR, OK_OPTION, static_cast<int>(std::size(OK_OPTION)), 0, [](int) {});
+  // Dangerous action: two inline asks, not a full-page prompt. The first warning
+  // states the consequence, the second is the last chance.
+  confirm_.ask(tr(STR_RESTORE_SYSTEM_SETTINGS), tr(STR_RESTORE_SYSTEM_SETTINGS_WARNING), tr(STR_CONFIRM), [this] {
+    confirm_.ask(tr(STR_RESTORE_SYSTEM_SETTINGS), tr(STR_RESTORE_SYSTEM_SETTINGS_FINAL_WARNING), tr(STR_CONFIRM),
+                 [this] {
+                   if (systemSettingsReset::clearPersistedSettings()) {
+                     silentRestart();
+                     return;
+                   }
+                   optionPopup.show(StrId::STR_RESTORE_SYSTEM_SETTINGS_FAILED, OK_OPTION,
+                                    static_cast<int>(std::size(OK_OPTION)), 0, [](int) {});
+                   requestUpdate();
+                 });
+    requestUpdate();
+  });
   requestUpdate();
 }
 
@@ -1091,6 +1209,33 @@ void SettingsActivity::openSleepTimeoutPicker() {
       StrId::STR_SLEEP_TIMER_VALUE_FORMAT, false, StrId::STR_SLEEP_NEVER);
 }
 
+#if CROSSPOINT_CAP_BUZZER_FEEDBACK
+void SettingsActivity::openBuzzerStrengthPicker() {
+  lastBuzzerPreviewMs_ = 0;
+  startActivityForResultWith<IntervalSelectionActivity>(
+      [this](const ActivityResult& result) {
+        if (!result.isCancelled) {
+          const int value = std::get<IntervalResult>(result.data).value;
+          SETTINGS.buzzerStrength = static_cast<uint8_t>(std::clamp(value, 0, 100));
+          SETTINGS.saveToFile();
+          BuzzerFeedback::preview(static_cast<BuzzerFeedback::Pitch>(SETTINGS.buzzerPitch),
+                                  SETTINGS.buzzerStrength);
+        }
+        requestUpdate();
+      },
+      "BuzzerStrength", StrId::STR_BUZZER_STRENGTH, SETTINGS.buzzerStrength, 0, 100, 1, 5, StrId::STR_NONE_OPT,
+      false, StrId::STR_NONE_OPT, [this](const int value) {
+        // A held key or a fast drag changes the value every few tens of ms;
+        // preview at most every 120 ms so the coil does not chatter.
+        const unsigned long now = millis();
+        if (now - lastBuzzerPreviewMs_ < 120) return;
+        lastBuzzerPreviewMs_ = now;
+        BuzzerFeedback::preview(static_cast<BuzzerFeedback::Pitch>(SETTINGS.buzzerPitch),
+                                static_cast<uint8_t>(std::clamp(value, 0, 100)));
+      });
+}
+#endif
+
 void SettingsActivity::openReadingBackgroundMenu() {
   static constexpr StrId OPTIONS[] = {StrId::STR_STATE_OFF, StrId::STR_CUSTOM_IMAGE};
   optionPopup.show(StrId::STR_READING_BACKGROUND, OPTIONS, static_cast<int>(std::size(OPTIONS)),
@@ -1116,13 +1261,46 @@ void SettingsActivity::openReadingBackgroundPicker() {
           return;
         }
 
-        GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
+        status_card::showWait(renderer, tr(STR_LOADING_POPUP), nullptr, nullptr, -1, false, millis());
         if (readingBackground::createCacheFromPng(renderer, selected->path.c_str())) {
           SETTINGS.readingBackgroundEnabled = 1;
           SETTINGS.saveToFile();
           requestUpdate();
         } else {
           optionPopup.show(StrId::STR_FAILED_LOWER, OK_OPTION, static_cast<int>(std::size(OK_OPTION)), 0, [](int) {});
+        }
+      },
+      "/", FileBrowserActivity::Mode::PickPng);
+  if (!started) {
+    optionPopup.show(StrId::STR_MEMORY_ERROR, OK_OPTION, static_cast<int>(std::size(OK_OPTION)), 0, [](int) {});
+    requestUpdate();
+  }
+}
+
+void SettingsActivity::openSleepImagePicker(const char* destPath, uint8_t CrossPointSettings::* stylePtr,
+                                            const uint8_t customValue) {
+  const bool started = startActivityForResultWith<FileBrowserActivity>(
+      [this, destPath, stylePtr, customValue](const ActivityResult& result) {
+        if (result.isCancelled) return;
+        const auto* selected = std::get_if<FilePathResult>(&result.data);
+        if (!selected) {
+          LOG_ERR("SET", "sleep image picker returned no path");
+          return;
+        }
+
+        status_card::showWait(renderer, tr(STR_LOADING_POPUP), nullptr, nullptr, -1, false, millis());
+        Storage.ensureDirectoryExists("/.crosspoint");
+        // Store a 1-bit BMP next to the reader's other derived images. The
+        // renderer's Bitmap path streams it row by row; no full-frame buffer.
+        if (PngToBmpConverter::pngFileToBmpFile(selected->path.c_str(), destPath, /*crop=*/false)) {
+          SETTINGS.*stylePtr = customValue;
+          SETTINGS.saveToFile();
+          rebuildSettingsLists();
+          requestUpdate();
+        } else {
+          optionPopup.show(StrId::STR_FAILED_LOWER, OK_OPTION, static_cast<int>(std::size(OK_OPTION)), 0,
+                           [](int) {});
+          requestUpdate();
         }
       },
       "/", FileBrowserActivity::Mode::PickPng);
@@ -1172,6 +1350,35 @@ std::string SettingsActivity::settingValueText(const SettingInfo& setting) {
     return std::to_string(SETTINGS.*(setting.valuePtr));
   }
   return "";
+}
+
+void SettingsActivity::buildTabBar(UiScreen& screen, const bool) {
+  // Same tab language as the My dashboard: plain text, 4 px underline on the
+  // active category, no black pill. The old capsule tabs made a subgroup look
+  // like a different app from the page that opened it.
+  const auto& tokens = screen.theme();
+  const fui::Rect band = screen.takeTop(72, 8).inset(fui::Insets{0, 40, 0, 40});
+  fui::Paint ink = fui::Paint::solid(fui::Color::Black);
+  int x = band.x;
+  const char* labels[4] = {I18N.get(StrId::STR_CAT_DISPLAY), I18N.get(StrId::STR_CAT_READER),
+                           I18N.get(StrId::STR_CAT_CONTROLS), I18N.get(StrId::STR_CAT_SYSTEM)};
+  for (int i = 0; i < 4; ++i) {
+    fui::TextStyle style = tokens.bodyText;
+    const bool active = i == selectedCategoryIndex;
+    style.bold = active;
+    const int16_t textW = screen.target().measureText(style.font, labels[i], style).width;
+    screen.target().text(fui::Rect{static_cast<int16_t>(x), band.y, textW, band.height}, labels[i], style);
+    if (active) {
+      const int16_t lineH = screen.target().lineHeight(style.font);
+      const int16_t underlineY = static_cast<int16_t>(band.y + (band.height + lineH) / 2 + 4);
+      screen.target().fill(fui::Rect{static_cast<int16_t>(x), underlineY, textW, 4}, ink, 2);
+    }
+    screen.frame().hit(fui::Rect{static_cast<int16_t>(x - 8), band.y, static_cast<int16_t>(textW + 16), band.height},
+                       ACTION_TAB, static_cast<int16_t>(i), fui::InputTouch);
+    x += textW + 36;
+  }
+  const int16_t ruleY = static_cast<int16_t>(band.bottom() - 1);
+  screen.target().fill(fui::Rect{40, ruleY, static_cast<int16_t>(renderer.getScreenWidth() - 80), 1}, ink);
 }
 
 void SettingsActivity::buildScreen(UiScreen& screen) {
@@ -1224,7 +1431,7 @@ void SettingsActivity::buildScreen(UiScreen& screen) {
     // asserts exactly that). U+203A is the thin mark the mockup uses.
     if (cpyRows && !rowItems_[r].toggle) {
       std::string& value = rowValues_[static_cast<size_t>(settingIndex)];
-      value += value.empty() ? ">" : " >";
+      value += value.empty() ? "\xE2\x80\xBA" : " \xE2\x80\xBA";
     }
     const std::string& value = rowValues_[static_cast<size_t>(settingIndex)];
     rowItems_[r].value = rowItems_[r].toggle || value.empty() ? nullptr : value.c_str();
@@ -1247,6 +1454,7 @@ void SettingsActivity::buildScreen(UiScreen& screen) {
   // list geometry exactly; the design's rows are single-line.
   props.rowHeight = mappedInput.hasTouch() ? screen.theme().rowHeight
                                            : static_cast<int16_t>(UITheme::getInstance().getMetrics().listRowHeight);
+  if (UITheme::getInstance().usesCpyLayout()) props.rowHeight = 80;
   props.rowGap = 0;
   // Section headers inside the card (design frame 06 .grp): a bold label with
   // its own underline, airier than a row.
@@ -1273,7 +1481,7 @@ void SettingsActivity::buildScreen(UiScreen& screen) {
     props.partialTrailingRow = true;
     props.partialTrailingMinHeight = 24;
     // Design frame 06: rows inside a group carry no dividers; the group card
-    // ring is drawn under them by drawFooter.
+    // ring is drawn under them by drawChrome.
     props.separator = fui::SeparatorStyle::None;
     // Pill switch (design frame 06 .sw): 56x32 track, fully rounded, with a
     // 24px round knob and a 2px ink outline. The SDK default is a square
@@ -1302,8 +1510,14 @@ void SettingsActivity::drawChrome() {
   // indicator; the rest of the screen renders through the app.
   // Version rides in the header's trailing label slot: the footer position
   // conflicts with button hints on non-touch devices.
-  drawPageHeader(Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, tr(STR_SETTINGS_TITLE),
-                 CROSSPOINT_VERSION);
+  if (subpage_) {
+    // Child of My/Search: the theme draws the back circle; the category strip
+    // right below already names the active group, so the header stays quiet.
+    drawPageHeader(Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, tr(STR_SETTINGS_TITLE));
+  } else {
+    drawPageHeader(Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, tr(STR_SETTINGS_TITLE),
+                   CROSSPOINT_VERSION);
+  }
 
   // The category name lives in the capsule above; the old second copy of it
   // (a group label + double rule between the capsules and the card) is gone.
@@ -1384,7 +1598,8 @@ void SettingsActivity::drawFooter() {
                          ? tr(STR_SELECT)
                          : tr(STR_TOGGLE));
 
-  const auto labels = mappedInput.mapLabels(tr(STR_BACK), confirmLabel, tr(STR_DIR_UP), tr(STR_DIR_DOWN));
+  const auto labels = mappedInput.mapLabels(subpage_ ? tr(STR_BACK) : tr(STR_HOME), confirmLabel, tr(STR_DIR_UP),
+                                            tr(STR_DIR_DOWN));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
 }
 

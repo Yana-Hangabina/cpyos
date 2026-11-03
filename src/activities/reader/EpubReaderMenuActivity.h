@@ -33,6 +33,10 @@ class EpubReaderMenuActivity final : public UiListActivity {
     JJWXC_UPDATE_CURRENT,
     JJWXC_UPDATE_LIST,
     JJWXC_BOOK_DETAIL,
+    // The cloud that exists for a JJWXC book is the site's own reading progress,
+    // which the app reads and writes when its detail page opens. The generic
+    // SYNC row (KOReader) is meaningless there: it is a different service.
+    JJWXC_CLOUD_PROGRESS,
     // PDF-only: a note anchored to the current page (PDF bitmaps have no text
     // selection, so the note covers the page rather than a range).
     PDF_PAGE_NOTE,

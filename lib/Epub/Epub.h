@@ -18,8 +18,12 @@ class Epub {
   std::string tocNcxItem;
   // the nav file (EPUB 3)
   std::string tocNavItem;
-  // where is the EPUBfile?
+  // where is the EPUB file?
   std::string filepath;
+  // Logical source path used for progress, bookmarks, recents and stats. For a
+  // converted FB2 this is the .fb2 on the card; filepath is its generated EPUB.
+  // Equal to filepath for every other book.
+  std::string sourcePath;
   // the base path for items in the EPUB file
   std::string contentBasePath;
   // Uniq cache key based on filepath
@@ -51,6 +55,7 @@ class Epub {
 
  public:
   explicit Epub(std::string filepath, const std::string& cacheDir);
+  Epub(std::string filepath, std::string sourcePath, const std::string& cacheDir);
   ~Epub() = default;
   std::string& getBasePath() { return contentBasePath; }
   bool load(bool buildIfMissing = true, bool skipLoadingCss = false);
@@ -59,8 +64,13 @@ class Epub {
   void setupCacheDir() const;
   const std::string& getCachePath() const;
   const std::string& getPath() const;
+  const std::string& getSourcePath() const { return sourcePath; }
   // Empty unless the encrypted-entry accessor failed to open.
   const std::string& getProtectionError() const { return protectionError; }
+  // True when this package carries encrypted entries and the per-book key was
+  // opened (openProtection()). Used to decide whether the reader's plaintext
+  // section/html caches may be left on the card after a session.
+  bool isProtected() const { return decryptor != nullptr; }
   const std::string& getTitle() const;
   const std::string& getAuthor() const;
   const std::string& getLanguage() const;

@@ -60,7 +60,9 @@ constexpr ThemeMetrics makeValues() {
   // main bar's height comes from mainTabBarHeight() above.
   metrics.tabBarHeight = UiHighDpiProfile::enabled ? 96 : 60;
   metrics.tabSpacing = 8;
-  metrics.mainTabTitleHeight = UiHighDpiProfile::enabled ? 88 : 64;
+  // Pond v5 mast: page label left, date/clock/battery right. 80 px replaces the
+  // old 88 title + 48 status pair, giving the content the design's top edge.
+  metrics.mainTabTitleHeight = UiHighDpiProfile::enabled ? 72 : 64;
 
   metrics.scrollBarWidth = 6;
   metrics.scrollBarRightOffset = 4;
@@ -91,12 +93,6 @@ constexpr ThemeMetrics makeValues() {
   metrics.popupTextBold = false;
   metrics.popupTextInverted = false;
   metrics.popupTextBaselineOffsetY = -2;
-  metrics.popupProgressBarHeight = 8;
-  metrics.popupProgressDrawOutline = true;
-  metrics.popupProgressClampPercent = false;
-  metrics.popupProgressFillInverted = false;
-  metrics.popupProgressOutlineInverted = false;
-
   metrics.optionPopupItemSpacing = 0;
   metrics.optionPopupInnerPadding = 28;
   metrics.optionPopupSelectionHPadding = 20;
@@ -152,8 +148,8 @@ class CpyTheme final : public UpstreamStyleTheme {
                       const std::function<UIIcon(int index)>& rowIcon, int rowSpacing = -1) const override;
   MenuRowGeometry getMenuRowGeometry(const GfxRenderer& renderer, const Rect& rect, int selectedIndex,
                                      int rowCount) const override;
-  void drawOptionPopup(const GfxRenderer& renderer, const char* title, const std::vector<std::string>& options,
-                       int selectedIndex) const override;
+  void drawOptionPopup(const GfxRenderer& renderer, const char* title, const char* headline, int headlineHeight,
+                       const std::vector<std::string>& options, int selectedIndex) const override;
   void drawMainTabBar(const GfxRenderer& renderer, Rect rect, MainTab selected) const override;
   void drawMainTabStatusBar(const GfxRenderer& renderer, Rect rect) const override;
   void drawMainTabTitle(const GfxRenderer& renderer, Rect rect, const char* title, bool masthead = false) const override;
@@ -165,16 +161,25 @@ class CpyTheme final : public UpstreamStyleTheme {
   // pixel and the labels ran into the panel's bottom edge (three device
   // reports). The icons keep their 56px bitmaps; the extra height is clearance
   // above and below the icon+label stack.
-  int mainTabBarHeight() const override { return UiHighDpiProfile::enabled ? 126 : 60; }
+  int mainTabBarHeight() const override { return UiHighDpiProfile::enabled ? 88 : 60; }
   // Empty state: the duck pattern tiles the backdrop and the message sits on
   // a white strip so it stays readable over the pattern.
   void drawEmptyState(const GfxRenderer& renderer, Rect rect, const char* message) const override;
   void drawModalScrim(const GfxRenderer& renderer) const override;
   void drawCardFrame(const GfxRenderer& renderer, Rect rect, bool focused) const override;
+  // Transient messages (loading / saved / failed) used to be a solid-black
+  // strip with white text -- the only remaining piece of the pre-CPY visual
+  // language, repeated at 30+ call sites. One card with the 25 % ring and
+  // black text gives every one of them the dialog/tile language. No mascot:
+  // the frozen duck list does not include transient messages.
+  Rect drawPopup(const GfxRenderer& renderer, const char* message) const override;
   // The mascot's upright pose, for pages that show it inline (the JJWXC account
   // card). Same 36px bits the title band uses; lives here so consumers do not
   // pull a second copy of the asset table into their own translation unit.
   static void drawDuckStand(const GfxRenderer& renderer, int x, int y);
+  // The 48px swimming pose, for waiting/job cards that should carry the same
+  // mascot language as the title band and the progress bar.
+  static void drawDuckSwim(const GfxRenderer& renderer, int x, int y);
   // Boot / sleep splash: the big swimming duck on a dithered water band with
   // the CPY wordmark and version.
   void drawSplash(const GfxRenderer& renderer, const char* status, const char* version = nullptr) const override;

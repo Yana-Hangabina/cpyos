@@ -1,14 +1,20 @@
 #include "JjwxcStore.h"
 
+#include <BookKey.h>
+#include <DeviceSecret.h>
+#include <HalSystem.h>
+#include <JjwxcBookCrypto.h>
 #include <Logging.h>
 #include <Memory.h>
 #include <ObfuscationUtils.h>
 #include <Txt.h>
 #include <WeReadStore.h>
+#include <esp_random.h>
 
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <vector>
 
 #include "util/StringUtils.h"
@@ -92,6 +98,39 @@ bool removeIfExists(const char* path) {
   if (Storage.remove(path)) return true;
   LOG_ERR(kTag, "removal failed: %s", path);
   return false;
+}
+
+// Removes every file directly inside `dir` and then the directory itself. The
+// comment cache is a flat directory, so one level is all the walk needs; adding
+// recursion here would only add a code path nothing uses.
+bool removeFlatDirectory(const std::string& dir) {
+  if (!Storage.exists(dir.c_str())) return true;
+  bool ok = true;
+  HalFile handle = Storage.open(dir.c_str());
+  if (!handle.isOpen()) {
+    LOG_ERR(kTag, "cannot open directory %s", dir.c_str());
+    return false;
+  }
+  char name[96] = {};
+  while (true) {
+    HalFile entry = handle.openNextFile();
+    if (!entry.isOpen()) break;
+    name[0] = '\0';
+    entry.getName(name, sizeof(name));
+    entry.close();
+    if (name[0] == '\0') continue;
+    const std::string path = dir + "/" + name;
+    if (!Storage.remove(path.c_str())) {
+      LOG_ERR(kTag, "cannot remove %s", path.c_str());
+      ok = false;
+    }
+  }
+  handle.close();
+  if (!Storage.removeDir(dir.c_str())) {
+    LOG_ERR(kTag, "cannot remove %s", dir.c_str());
+    ok = false;
+  }
+  return ok;
 }
 
 // Drops a file plus the `txt_<hash(path)>` reader cache built for it. Txt owns
@@ -394,10 +433,420 @@ std::string chapterPath(const char* novelId, const uint32_t chapterId) {
   return novelDirectory(novelId) + name;
 }
 
+std::string commentCountsDir(const char* novelId) { return novelDirectory(novelId) + "/comments"; }
+
+// One byte, root level: it is a global caching preference, not per novel.
+std::string commentBodiesPrefPath() { return std::string(kRoot) + "/commentbodies"; }
+std::string cachePausedPath() { return std::string(kRoot) + "/cache_paused"; }
+
+std::string cacheQueuePath() { return std::string(kRoot) + "/cache_queue.bin"; }
+
+bool loadCacheQueue(JjwxcCacheQueue::Item* out, size_t maxOut, size_t& count) {
+  count = 0;
+  const std::string path = cacheQueuePath();
+  if (!Storage.exists(path.c_str())) return true;
+  HalFile file;
+  if (!Storage.openFileForRead(kTag, path, file)) return false;
+  const uint64_t size = file.fileSize64();
+  if (size == 0 || size > JjwxcCacheQueue::kMaxImageSize) {
+    LOG_ERR(kTag, "cache queue rejected: %llu bytes", static_cast<unsigned long long>(size));
+    return false;
+  }
+  uint8_t image[JjwxcCacheQueue::kMaxImageSize] = {};
+  const int got = file.read(image, static_cast<size_t>(size));
+  if (got != static_cast<int>(size)) return false;
+  if (!JjwxcCacheQueue::decode(image, static_cast<size_t>(size), out, maxOut, count)) {
+    LOG_ERR(kTag, "cache queue rejected: bad image");
+    count = 0;
+    return false;
+  }
+  return true;
+}
+
+bool saveCacheQueue(const JjwxcCacheQueue::Item* items, size_t count) {
+  if (items == nullptr && count != 0) return false;
+  uint8_t image[JjwxcCacheQueue::kMaxImageSize] = {};
+  const size_t bytes = JjwxcCacheQueue::encode(items, count, image, sizeof(image));
+  if (bytes == 0) return false;
+  if (!Storage.ensureDirectoryExists("/.crosspoint") || !Storage.ensureDirectoryExists(kRoot)) return false;
+  const std::string finalPath = cacheQueuePath();
+  const std::string partPath = finalPath + ".part";
+  {
+    HalFile file;
+    if (!Storage.openFileForWrite(kTag, partPath.c_str(), file)) return false;
+    const size_t written = file.write(image, bytes);
+    file.flush();
+    if (written != bytes) {
+      LOG_ERR(kTag, "short cache queue write %u/%u", static_cast<unsigned>(written), static_cast<unsigned>(bytes));
+      return false;
+    }
+  }
+  // FAT rename does not replace an existing file, so remove the old image first
+  // (same rule as saveCommentCounts). A power loss between the two leaves no
+  // queue, which is recoverable; a torn queue is not.
+  Storage.remove(finalPath.c_str());
+  if (!Storage.rename(partPath.c_str(), finalPath.c_str())) {
+    LOG_ERR(kTag, "cache queue rename failed");
+    return false;
+  }
+  return true;
+}
+
+std::string commentCountsPath(const char* novelId, const uint32_t chapterId) {
+  char name[40];
+  snprintf(name, sizeof(name), "/comments/%lu.bin", static_cast<unsigned long>(chapterId));
+  return novelDirectory(novelId) + name;
+}
+
+bool saveCommentCounts(const char* novelId, const uint32_t chapterId,
+                       const JjwxcCommentSidecar::Count* counts, const size_t count) {
+  if (novelId == nullptr || novelId[0] == '\0' || chapterId == 0) return false;
+  if ((counts == nullptr && count != 0) || count > JjwxcCommentSidecar::kMaxEntries) {
+    LOG_ERR(kTag, "comment sidecar rejected: %u entries", (unsigned)count);
+    return false;
+  }
+  if (!ensureNovelRoot(novelId)) return false;
+  const std::string dir = commentCountsDir(novelId);
+  if (!Storage.ensureDirectoryExists(dir.c_str())) {
+    LOG_ERR(kTag, "cannot create %s", dir.c_str());
+    return false;
+  }
+
+  const size_t bytes = JjwxcCommentSidecar::kHeaderSize + count * JjwxcCommentSidecar::kEntrySize;
+  // Heap, not stack: save is called from the download job as well as the UI,
+  // and neither task has 3 KB of stack to spare for a rare, tiny write.
+  auto image = makeUniqueNoThrow<uint8_t[]>(bytes);
+  if (!image) {
+    LOG_ERR(kTag, "OOM: comment sidecar image (%u bytes)", (unsigned)bytes);
+    return false;
+  }
+  if (JjwxcCommentSidecar::encode(counts, count, image.get(), bytes) != bytes) {
+    LOG_ERR(kTag, "comment sidecar encode failed");
+    return false;
+  }
+
+  const std::string finalPath = commentCountsPath(novelId, chapterId);
+  const std::string partPath = finalPath + ".part";
+  {
+    HalFile file;
+    if (!Storage.openFileForWrite(kTag, partPath.c_str(), file)) return false;
+    const size_t written = file.write(image.get(), bytes);
+    file.flush();
+    // No explicit close: the scope destructor closes it (rule #5), before the
+    // rename below can touch the path.
+    if (written != bytes) {
+      LOG_ERR(kTag, "short write %s: %u/%u", partPath.c_str(), (unsigned)written, (unsigned)bytes);
+      Storage.remove(partPath.c_str());
+      return false;
+    }
+  }
+  if (!WeReadStore::atomicReplace(partPath, finalPath)) {
+    Storage.remove(partPath.c_str());
+    LOG_ERR(kTag, "atomicReplace failed: %s", finalPath.c_str());
+    return false;
+  }
+  LOG_DBG(kTag, "comment sidecar: chapter=%lu %u entries", (unsigned long)chapterId, (unsigned)count);
+  return true;
+}
+
+bool loadCommentCounts(const char* novelId, const uint32_t chapterId, JjwxcCommentSidecar::Count* out,
+                       const size_t maxOut, size_t& outCount) {
+  outCount = 0;
+  if (novelId == nullptr || novelId[0] == '\0' || chapterId == 0) return false;
+  if (out == nullptr && maxOut != 0) return false;
+
+  const std::string path = commentCountsPath(novelId, chapterId);
+  // Ask first: until the app writes these files, every chapter would otherwise
+  // go through a failed open and (depending on the SD layer) an error line.
+  if (!Storage.exists(path.c_str())) return false;
+
+  HalFile file;
+  if (!Storage.openFileForRead(kTag, path, file)) return false;
+  const uint64_t size = file.fileSize64();
+  const uint64_t cap =
+      JjwxcCommentSidecar::kHeaderSize + JjwxcCommentSidecar::kMaxEntries * JjwxcCommentSidecar::kEntrySize;
+  if (size < JjwxcCommentSidecar::kHeaderSize || size > cap) {
+    LOG_ERR(kTag, "comment sidecar size out of range: %lu", (unsigned long)size);
+    return false;
+  }
+  auto image = makeUniqueNoThrow<uint8_t[]>(static_cast<size_t>(size));
+  if (!image) {
+    LOG_ERR(kTag, "OOM: comment sidecar read (%u bytes)", (unsigned)size);
+    return false;
+  }
+  if (file.read(image.get(), static_cast<size_t>(size)) != static_cast<int>(size)) {
+    LOG_ERR(kTag, "comment sidecar read failed");
+    return false;
+  }
+  size_t count = 0;
+  if (!JjwxcCommentSidecar::decode(image.get(), static_cast<size_t>(size), out, maxOut, count)) {
+    // A rejected table means no bubbles, never wrong ones; say so once instead
+    // of leaving the reader silently bubble-less.
+    LOG_ERR(kTag, "comment sidecar rejected: chapter=%lu", (unsigned long)chapterId);
+    return false;
+  }
+  outCount = count;
+  return true;
+}
+
+std::string commentBodiesPath(const char* novelId, const uint32_t chapterId, const uint32_t paragraphId) {
+  char name[64];
+  snprintf(name, sizeof(name), "/comments/%lu-%lu.bin", static_cast<unsigned long>(chapterId),
+           static_cast<unsigned long>(paragraphId));
+  return novelDirectory(novelId) + name;
+}
+
+bool saveCommentBodies(const char* novelId, const uint32_t chapterId, const uint32_t paragraphId,
+                       const JjwxcCommentSidecar::Bodies::Item* items, const size_t count, const uint32_t total) {
+  if (novelId == nullptr || novelId[0] == '\0' || chapterId == 0 || paragraphId == 0) return false;
+  const size_t bytes = JjwxcCommentSidecar::Bodies::encodedSize(items, count);
+  if (bytes == 0) {
+    LOG_ERR(kTag, "comment body cache rejected: %u entries", (unsigned)count);
+    return false;
+  }
+  if (!ensureNovelRoot(novelId)) return false;
+  const std::string dir = commentCountsDir(novelId);
+  if (!Storage.ensureDirectoryExists(dir.c_str())) {
+    LOG_ERR(kTag, "cannot create %s", dir.c_str());
+    return false;
+  }
+
+  // The image can reach ~123 KB; this runs on the PSRAM-stacked job/worker, so
+  // do not ask the internal heap for it.
+  auto image = memory::makePsramByteBufferNoThrow(bytes);
+  if (!image) {
+    LOG_ERR(kTag, "OOM: comment body cache (%u bytes)", (unsigned)bytes);
+    return false;
+  }
+  if (JjwxcCommentSidecar::Bodies::encode(items, count, total, image.get(), bytes) != bytes) {
+    LOG_ERR(kTag, "comment body cache encode failed");
+    return false;
+  }
+
+  const std::string finalPath = commentBodiesPath(novelId, chapterId, paragraphId);
+  const std::string partPath = finalPath + ".part";
+  {
+    HalFile file;
+    if (!Storage.openFileForWrite(kTag, partPath.c_str(), file)) return false;
+    const size_t written = file.write(image.get(), bytes);
+    file.flush();
+    if (written != bytes) {
+      LOG_ERR(kTag, "short write %s: %u/%u", partPath.c_str(), (unsigned)written, (unsigned)bytes);
+      Storage.remove(partPath.c_str());
+      return false;
+    }
+  }
+  if (!WeReadStore::atomicReplace(partPath, finalPath)) {
+    Storage.remove(partPath.c_str());
+    LOG_ERR(kTag, "atomicReplace failed: %s", finalPath.c_str());
+    return false;
+  }
+  LOG_DBG(kTag, "comment body cache: chapter=%lu paragraph=%lu %u entries", (unsigned long)chapterId,
+          (unsigned long)paragraphId, (unsigned)count);
+  return true;
+}
+
+bool loadCommentBodies(const char* novelId, const uint32_t chapterId, const uint32_t paragraphId,
+                       JjwxcCommentSidecar::Bodies::Item* out, const size_t maxOut, size_t& outCount,
+                       uint32_t& total) {
+  outCount = 0;
+  total = 0;
+  if (novelId == nullptr || novelId[0] == '\0' || chapterId == 0 || paragraphId == 0) return false;
+  if (out == nullptr && maxOut != 0) return false;
+
+  const std::string path = commentBodiesPath(novelId, chapterId, paragraphId);
+  if (!Storage.exists(path.c_str())) return false;
+
+  HalFile file;
+  if (!Storage.openFileForRead(kTag, path, file)) return false;
+  const uint64_t size = file.fileSize64();
+  const uint64_t cap = JjwxcCommentSidecar::Bodies::kMaxEncodedBytes;
+  if (size < JjwxcCommentSidecar::Bodies::kHeaderSize || size > cap) {
+    LOG_ERR(kTag, "comment body cache size out of range: %lu", (unsigned long)size);
+    return false;
+  }
+  auto image = memory::makePsramByteBufferNoThrow(static_cast<size_t>(size));
+  if (!image) {
+    LOG_ERR(kTag, "OOM: comment body cache read (%u bytes)", static_cast<unsigned>(size));
+    return false;
+  }
+  if (file.read(image.get(), static_cast<size_t>(size)) != static_cast<int>(size)) {
+    LOG_ERR(kTag, "comment body cache read failed");
+    return false;
+  }
+  size_t count = 0;
+  if (!JjwxcCommentSidecar::Bodies::decode(image.get(), static_cast<size_t>(size), out, maxOut, count, total)) {
+    LOG_ERR(kTag, "comment body cache rejected: chapter=%lu paragraph=%lu", (unsigned long)chapterId,
+            (unsigned long)paragraphId);
+    return false;
+  }
+  outCount = count;
+  return true;
+}
+
+bool removeCommentBodies(const char* novelId, const uint32_t chapterId, const uint32_t paragraphId) {
+  if (novelId == nullptr || novelId[0] == '\0' || chapterId == 0 || paragraphId == 0) return false;
+  const std::string path = commentBodiesPath(novelId, chapterId, paragraphId);
+  return removeIfExists(path.c_str());
+}
+
 std::string finalBookPath(const NovelRecord& rec) {
   const std::string title = StringUtils::sanitizeFilename(rec.title, 80);
   const std::string id = StringUtils::sanitizeFilename(rec.novelId, 15);
   return std::string(kOutputDir) + "/" + title + "-" + id + ".epub";
+}
+
+bool loadCacheCommentBodiesPref(bool& enabled) {
+  enabled = false;  // opt-in: the whole-book cost is hours, not minutes
+  std::string stored;
+  const std::string path = commentBodiesPrefPath();
+  if (!readSmallFile(path.c_str(), stored, 8)) return false;
+  enabled = !stored.empty() && stored[0] == '1';
+  return true;
+}
+
+bool saveCacheCommentBodiesPref(const bool enabled) {
+  if (!Storage.ensureDirectoryExists("/.crosspoint") || !Storage.ensureDirectoryExists(kRoot)) return false;
+  const std::string path = commentBodiesPrefPath();
+  return writeSmallFile(path.c_str(), enabled ? "1\n" : "0\n");
+}
+
+bool loadCachePausedPref(bool& paused) {
+  paused = false;
+  std::string stored;
+  if (!readSmallFile(cachePausedPath().c_str(), stored, 8)) return false;
+  paused = !stored.empty() && stored[0] == '1';
+  return true;
+}
+
+bool saveCachePausedPref(const bool paused) {
+  if (!Storage.ensureDirectoryExists("/.crosspoint") || !Storage.ensureDirectoryExists(kRoot)) return false;
+  return writeSmallFile(cachePausedPath().c_str(), paused ? "1\n" : "0\n");
+}
+
+bool ensureBookContentKey(const std::string& epubPath, uint8_t (&key)[16]) {
+  int64_t expiresAt = 0;
+  if (bookkey::read(epubPath, key, &expiresAt)) {
+    // A key wrapped by another device decrypts to garbage; bookkey::read already
+    // rejects it (GCM tag), so reaching here means this device owns the key.
+    return true;
+  }
+  esp_fill_random(key, sizeof(key));
+  if (!bookkey::write(epubPath, key, /*expiresAt=*/0)) {
+    LOG_ERR(kTag, "cannot wrap content key for %s", epubPath.c_str());
+    return false;
+  }
+  LOG_INF(kTag, "new content key for %s", epubPath.c_str());
+  return true;
+}
+
+bool readCacheSalt(uint8_t (&salt)[jjwxc::BookCrypto::kSaltLen]) {
+  const std::string saltPath = std::string(kRoot) + "/cachekey";
+  HalFile file;
+  if (!Storage.openFileForRead(kTag, saltPath, file)) return false;
+  return file.read(salt, sizeof(salt)) == static_cast<int>(sizeof(salt));
+}
+
+bool loadOrCreateCacheSalt(uint8_t (&salt)[jjwxc::BookCrypto::kSaltLen]) {
+  if (readCacheSalt(salt)) return true;
+  esp_fill_random(salt, sizeof(salt));
+  const std::string saltPath = std::string(kRoot) + "/cachekey";
+  const std::string tmp = saltPath + ".part";
+  {
+    HalFile file;
+    if (!Storage.openFileForWrite(kTag, tmp, file)) return false;
+    const size_t written = file.write(salt, sizeof(salt));
+    file.flush();
+    if (written != sizeof(salt)) {
+      Storage.remove(tmp.c_str());
+      return false;
+    }
+  }
+  if (!WeReadStore::atomicReplace(tmp, saltPath)) {
+    Storage.remove(tmp.c_str());
+    LOG_ERR(kTag, "cannot persist cache salt");
+    return false;
+  }
+  return true;
+}
+
+bool ensureCacheCrypto(uint8_t (&key)[jjwxc::BookCrypto::kKeyLen]) {
+  // Derived once per session: the salt is on SD and the KDF is an HMAC, so
+  // re-deriving per chapter would add a file open to every read for no gain.
+  static std::mutex lock;
+  static bool loaded = false;
+  static uint8_t cached[jjwxc::BookCrypto::kKeyLen] = {};
+  std::lock_guard<std::mutex> guard(lock);
+  if (loaded) {
+    memcpy(key, cached, sizeof(cached));
+    return true;
+  }
+  if (!ensureRoot()) return false;
+  uint8_t salt[jjwxc::BookCrypto::kSaltLen] = {};
+  if (!loadOrCreateCacheSalt(salt)) return false;
+  HalSystem::DeviceId mac{};
+  if (!HalSystem::getDeviceId(mac)) return false;
+  uint8_t macBytes[jjwxc::BookCrypto::kMacLen] = {};
+  memcpy(macBytes, mac.data(), sizeof(macBytes));
+  uint8_t secret[jjwxc::BookCrypto::kSecretLen] = {};
+  if (!deviceSecret(secret)) {
+    // Fail closed. Falling back to the v1 MAC+salt key here would silently
+    // re-open the copy-the-card path this version exists to close.
+    LOG_ERR(kTag, "cache key unavailable: device secret missing");
+    return false;
+  }
+  if (!jjwxc::BookCrypto::deriveBookKey(secret, macBytes, salt, cached)) return false;
+  loaded = true;
+  memcpy(key, cached, sizeof(cached));
+  return true;
+}
+
+bool ensureLegacyCacheCrypto(uint8_t (&key)[jjwxc::BookCrypto::kKeyLen]) {
+  if (!ensureRoot()) return false;
+  uint8_t salt[jjwxc::BookCrypto::kSaltLen] = {};
+  // Do not create a salt here: a v1 blob encrypted under a different salt is
+  // already unrecoverable, and creating a fresh one would silently invalidate
+  // every other legacy chapter.
+  if (!readCacheSalt(salt)) return false;
+  HalSystem::DeviceId mac{};
+  if (!HalSystem::getDeviceId(mac)) return false;
+  uint8_t macBytes[jjwxc::BookCrypto::kMacLen] = {};
+  memcpy(macBytes, mac.data(), sizeof(macBytes));
+  return jjwxc::BookCrypto::deriveLegacyBookKey(macBytes, salt, key);
+}
+
+bool sealPlainBufferToFile(const std::string& path, const uint8_t* plain, size_t len) {
+  if (plain == nullptr && len != 0) return false;
+  if (len > 8u * 1024u * 1024u) return false;
+  uint8_t key[jjwxc::BookCrypto::kKeyLen] = {};
+  if (!ensureCacheCrypto(key)) return false;
+  uint8_t nonce[jjwxc::BookCrypto::kNonceLen] = {};
+  esp_fill_random(nonce, sizeof(nonce));
+
+  const size_t cap = len + jjwxc::BookCrypto::kHeaderLen;
+  auto blob = memory::makePsramByteBufferNoThrow(cap);
+  if (!blob) return false;
+  size_t blobLen = 0;
+  if (!jjwxc::BookCrypto::encryptBookBlob(key, nonce, plain, len, blob.get(), cap, blobLen)) {
+    LOG_ERR(kTag, "cache encryption failed for %s", path.c_str());
+    return false;
+  }
+  const std::string tmp = path + ".enc.part";
+  {
+    HalFile file;
+    if (!Storage.openFileForWrite(kTag, tmp, file)) return false;
+    const size_t written = file.write(blob.get(), blobLen);
+    file.flush();
+    if (written != blobLen) {
+      Storage.remove(tmp.c_str());
+      return false;
+    }
+  }
+  if (!WeReadStore::atomicReplace(tmp, path)) {
+    Storage.remove(tmp.c_str());
+    return false;
+  }
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -580,6 +1029,8 @@ bool readTocSummary(const char* novelId, TocSummary& out, uint32_t& outHighestPa
         ++out.unpurchased;
       } else if (rec.state == static_cast<uint8_t>(ChapterState::Locked)) {
         ++out.locked;
+      } else if (rec.state == static_cast<uint8_t>(ChapterState::AppOnly)) {
+        ++out.appOnly;
       }
     }
     ++out.count;
@@ -646,6 +1097,7 @@ bool TocMerger::add(const jjwxc::ChapterEntry& entry, TocRecord& out) {
         }
         break;
       case ChapterState::Locked:
+      case ChapterState::AppOnly:
         out.state = previousRecord_.state;
         out.localBytes = previousRecord_.localBytes;
         out.savedAt = previousRecord_.savedAt;
@@ -669,6 +1121,8 @@ bool TocMerger::add(const jjwxc::ChapterEntry& entry, TocRecord& out) {
       ++summary_.unpurchased;
     } else if (out.state == static_cast<uint8_t>(ChapterState::Locked)) {
       ++summary_.locked;
+    } else if (out.state == static_cast<uint8_t>(ChapterState::AppOnly)) {
+      ++summary_.appOnly;
     }
   }
   ++summary_.count;
@@ -734,6 +1188,38 @@ bool listNovels(const NovelSink sink, void* ctx, const size_t maxEntries) {
     ++emitted;
   }
   dir.close();
+  return true;
+}
+
+bool removeNovel(const char* novelId) {
+  if (novelId == nullptr || novelId[0] == '\0') return false;
+  NovelRecord rec;
+  if (loadNovel(novelId, rec)) {
+    const std::string book = finalBookPath(rec);
+    if (!book.empty()) Storage.remove(book.c_str());
+  }
+  const std::string dir = novelDirectory(novelId);
+  if (!Storage.exists(dir.c_str())) return true;
+
+  const char* rootFiles[] = {"toc.bin", "novel.bin", "spine.bin", "synced_progress", "cover.source.jpg",
+                             "cover.thumb.bmp", "toc.bin.part", "toc.bin.bak", "novel.bin.part", "novel.bin.bak",
+                             "content.part", "nav.part", "central.part", "book.epub.part", "book.epub.bak",
+                             "cover.source.jpg.part"};
+  for (const char* name : rootFiles) {
+    const std::string path = dir + "/" + name;
+    if (Storage.exists(path.c_str()) && !Storage.remove(path.c_str())) {
+      LOG_ERR(kTag, "cannot remove %s", path.c_str());
+    }
+  }
+  const std::string chapters = dir + "/chapters";
+  removeFlatDirectory(chapters);
+  // Counts and bodies share this directory; leaving it behind made removeDir()
+  // fail, and a later re-download inherited stale paragraph bubbles.
+  removeFlatDirectory(commentCountsDir(novelId));
+  if (!Storage.removeDir(dir.c_str())) {
+    LOG_ERR(kTag, "cannot remove %s", dir.c_str());
+    return false;
+  }
   return true;
 }
 
@@ -812,6 +1298,167 @@ bool cleanupLegacyBooks() {
     return false;
   }
   return true;
+}
+
+namespace {
+constexpr uint32_t kSpineMagic = 0x3153584A;  // "JXS1"
+constexpr uint16_t kSpineVersion = 1;
+constexpr uint16_t kSpineEntrySize = 8;
+
+void putU16(uint8_t* p, uint16_t v) {
+  p[0] = static_cast<uint8_t>(v & 0xFF);
+  p[1] = static_cast<uint8_t>(v >> 8);
+}
+void putU32(uint8_t* p, uint32_t v) {
+  p[0] = static_cast<uint8_t>(v & 0xFF);
+  p[1] = static_cast<uint8_t>((v >> 8) & 0xFF);
+  p[2] = static_cast<uint8_t>((v >> 16) & 0xFF);
+  p[3] = static_cast<uint8_t>((v >> 24) & 0xFF);
+}
+uint16_t getU16(const uint8_t* p) { return static_cast<uint16_t>(p[0] | (p[1] << 8)); }
+uint32_t getU32(const uint8_t* p) {
+  return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+         (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
+}
+
+}  // namespace
+
+std::string spineMapPath(const char* novelId) {
+  return std::string(kRoot) + "/" + novelId + "/spine.bin";
+}
+
+std::string syncedProgressPath(const char* novelId) {
+  return std::string(kRoot) + "/" + novelId + "/synced_progress";
+}
+
+bool writeSpineMap(const char* novelId) {
+  if (novelId == nullptr || novelId[0] == '\0') return false;
+  TocReader toc;
+  if (!toc.open(novelId)) return false;
+
+  // Every toc record is a spine item now: the EPUB includes a placeholder page
+  // for uncached/unpurchased/locked chapters, so spine N is toc ordinal N. A map
+  // that listed only packaged chapters shifted every index after the first gap and
+  // made reader progress and "read this chapter" land on the wrong chapter.
+  uint32_t count = toc.count();
+  if (count == 0) {
+    toc.close();
+    return false;
+  }
+
+  HalFile file;
+  const std::string path = spineMapPath(novelId);
+  if (!Storage.openFileForWrite(kTag, path, file)) {
+    toc.close();
+    return false;
+  }
+  uint8_t header[12];
+  putU32(header, kSpineMagic);
+  putU16(header + 4, kSpineVersion);
+  putU16(header + 6, kSpineEntrySize);
+  putU32(header + 8, count);
+  bool ok = file.write(header, sizeof(header)) == sizeof(header);
+
+  uint32_t written = 0;
+  for (uint32_t i = 0; ok && i < toc.count(); ++i) {
+    TocRecord rec;
+    if (!toc.read(i, rec)) {
+      ok = false;
+      break;
+    }
+    uint8_t entry[8];
+    putU32(entry, rec.chapterId);
+    putU32(entry + 4, i);
+    if (file.write(entry, sizeof(entry)) != sizeof(entry)) {
+      ok = false;
+      break;
+    }
+    ++written;
+  }
+  file.flush();
+  file.close();
+  toc.close();
+  if (!ok || written != count) {
+    Storage.remove(path.c_str());
+    return false;
+  }
+  LOG_INF(kTag, "spine map: %u entries for %s", (unsigned)count, novelId);
+  return true;
+}
+
+namespace {
+// Opens the map and validates the header. The caller then reads entries
+// sequentially; the map is at most a few thousand 8-byte records.
+bool openSpineMap(const char* novelId, HalFile& file, uint32_t& count) {
+  if (!Storage.openFileForRead(kTag, spineMapPath(novelId), file)) return false;
+  uint8_t header[12];
+  if (file.read(header, sizeof(header)) != sizeof(header)) {
+    file.close();
+    return false;
+  }
+  if (getU32(header) != kSpineMagic || getU16(header + 4) != kSpineVersion ||
+      getU16(header + 6) != kSpineEntrySize) {
+    file.close();
+    return false;
+  }
+  count = getU32(header + 8);
+  return true;
+}
+}  // namespace
+
+bool readSpineEntry(const char* novelId, uint32_t spineIndex, SpineEntry& out) {
+  HalFile file;
+  uint32_t count = 0;
+  if (!openSpineMap(novelId, file, count)) return false;
+  if (spineIndex >= count) {
+    file.close();
+    return false;
+  }
+  uint8_t entry[8];
+  for (uint32_t i = 0; i <= spineIndex; ++i) {
+    if (file.read(entry, sizeof(entry)) != sizeof(entry)) {
+      file.close();
+      return false;
+    }
+  }
+  file.close();
+  out.chapterId = getU32(entry);
+  out.ordinal = getU32(entry + 4);
+  return true;
+}
+
+bool findSpineForOrdinal(const char* novelId, uint32_t ordinal, uint32_t& spineIndex) {
+  HalFile file;
+  uint32_t count = 0;
+  if (!openSpineMap(novelId, file, count)) return false;
+  uint8_t entry[8];
+  for (uint32_t i = 0; i < count; ++i) {
+    if (file.read(entry, sizeof(entry)) != sizeof(entry)) break;
+    if (getU32(entry + 4) == ordinal) {
+      spineIndex = i;
+      file.close();
+      return true;
+    }
+  }
+  file.close();
+  return false;
+}
+
+bool findOrdinalForChapter(const char* novelId, uint32_t chapterId, uint32_t& ordinal) {
+  HalFile file;
+  uint32_t count = 0;
+  if (!openSpineMap(novelId, file, count)) return false;
+  uint8_t entry[8];
+  for (uint32_t i = 0; i < count; ++i) {
+    if (file.read(entry, sizeof(entry)) != sizeof(entry)) break;
+    if (getU32(entry) == chapterId) {
+      ordinal = getU32(entry + 4);
+      file.close();
+      return true;
+    }
+  }
+  file.close();
+  return false;
 }
 
 }  // namespace JjwxcStore

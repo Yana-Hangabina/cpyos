@@ -37,6 +37,7 @@ struct SettingInfo {
 };
 std::vector<SettingInfo> entries(5);
 auto* currentSettings=&entries;
+std::vector<int16_t> rowSettingIndex_;
 std::string rowValues_[5];
 fui::ListItem rowItems_[5];
 std::string settingValueText(const SettingInfo&){return "historical value";}
@@ -114,10 +115,12 @@ int main(){
   if(path==1){activity.nav.selected=selected?1:0;activity.syncTabListViewport(screen,props);}
   if(path==3){@KEYBOARD@ activity.syncListViewport(screen,props);}
   if(path==4){props.toggleCheckbox=true;props.toggleWidth=32;props.toggleHeight=30;activity.syncListViewport(screen,props);}
-  // The list viewport draws every CPY row's control as an outlined checkbox.
-  assert(props.toggleCheckbox);
-  assert(props.toggleWidth==28);
-  assert(props.toggleHeight==28);
+  // Booleans are 56x32 capsules; a caller that asked for a checkbox
+  // (KeyboardLayouts' single-choice list) keeps the 28x28 square.
+  const bool wantsCheckbox = path==3 || path==4;
+  assert(props.toggleCheckbox==wantsCheckbox);
+  assert(props.toggleWidth==(wantsCheckbox?28:56));
+  assert(props.toggleHeight==(wantsCheckbox?28:32));
   screen.list(props);
   assert(hits.count()==1);
   const auto& hit=hits.data()[0];
@@ -140,14 +143,14 @@ for scene in scenes:
     name, drawing = scene.split('\n', 1)
     theme, checked, selected, touch, landscape, path = map(int, name.split())
     commands = [line.split() for line in drawing.splitlines()]
-    checkbox = True
+    checkbox = path in (3, 4)
     size = 22
-    width, height = (size, size) if checkbox else (38, 18)
+    width, height = (size, size) if checkbox else (56, 32)
     outlines = [list(map(int, c[1:])) for c in commands
                 if c[0] == 'stroke' and tuple(map(int, c[3:5])) == (width, height)]
     assert len(outlines) == 1, name
     x, y, _, _, _, ink, border, radius, _ = outlines[0]
-    assert (border, radius) == ((2, 2) if checkbox else (1, 0)), name
+    assert (border, radius) == ((2, 2) if checkbox else (1, 16)), name
     paper = 4 if selected else 1  # SDK Color::Black=4, Color::White=1
     assert ink == (1 if selected else 4), name
     fills = [list(map(int, c[1:])) for c in commands if c[0] == 'fill']

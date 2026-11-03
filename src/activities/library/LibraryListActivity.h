@@ -1,6 +1,7 @@
 #pragma once
 
 #include <LibraryIndexFile.h>
+#include "components/InlineConfirm.h"
 
 #include <cstdint>
 #include <memory>
@@ -35,6 +36,19 @@ class LibraryListActivity final : public UiTabListActivity {
 
   void onEnter() override;
   void onExit() override;
+  // The grid presents through the 16-level canvas (real cover tones, and no
+  // GC16 promotion when the previous screen was Home). Band updates are 1-bit
+  // only; the list layout keeps them.
+  bool presentsGrayscale() const override { return usesCoverGrid(); }
+  bool wantsBandUpdates() const override { return !usesCoverGrid(); }
+  void debugOpenSearch() override { openSearch(); }
+  void debugOpenSearchSample() override { query = "\xE6\x88\x91"; openSearch(); }
+
+  // Debug-only: snapshot the exact pre-display framebuffer of this UI screen.
+  void debugRequestSnapshot();
+  void debugForceEmpty() override { debugEmpty_ = true; requestUpdate(); }
+  static const uint8_t* debugSnapshotData(size_t& size);
+  static void debugClearSnapshot();
   // The unified shelf is the Library tab's screen (it replaced FileBrowser in
   // the tab role; the file browser stays reachable from the home dashboard).
   MainTab mainTab() const override { return MainTab::Library; }
@@ -45,6 +59,11 @@ class LibraryListActivity final : public UiTabListActivity {
   void buildScreen(UiScreen& screen) override;
   void activateIndex(int index) override;
   void onRowLongPress(int index) override;
+  // Swipe-to-delete on the plain shelf list (upstream ba39565c). Grouped-by-
+  // letter rows are headings, and the cover grid is a picture, not a row, so
+  // both stay untouched; grid cells keep tap-to-open only.
+  bool canSwipeDelete(int index) const override;
+  void swipeDelete(int index) override;
   int tabCount() const override;
   int activeTab() const override;
   const char* tabLabel(int index) const override;
@@ -57,12 +76,18 @@ class LibraryListActivity final : public UiTabListActivity {
   // The FreeInkUI header owns both the title and search touch target; CPY
   // overrides this to paint the main-tab band below.
   void drawChrome() override;
+  void beforeDisplayHook() override;
+  void captureSnapshot();
   void drawFooter() override;
   // OptionPopup is a self-contained modal: it owns rendering (and the button
   // hints) whenever it is up.
   void render(RenderLock&& lock) override;
+  bool paintOverlayBeforePresent() override;
+  void debugShowConfirmDemo() override;
+  void debugRebuildLibrary() override;
 
  private:
+  bool debugEmpty_ = false;
   // The screen's own actions, after the base's ACTION_ROW / ACTION_TAB.
   static constexpr freeink::ui::ActionId ACTION_SEARCH = ACTION_TAB_USER;
   static constexpr freeink::ui::ActionId ACTION_REBUILD = ACTION_SEARCH + 1;
@@ -92,9 +117,19 @@ class LibraryListActivity final : public UiTabListActivity {
   // Input
   void openSelectedBook();
   void openSearch();
+  static std::vector<std::string> liveResultsTrampoline(void* ctx, const char* query);
+  std::vector<std::string> liveResults(const char* query);
+  static void jjwxcSearchTrampoline(void* ctx, const char* query);
+  void openJjwxcSearch(const char* query);
   // Shared tail of row activation and the options menu's Open entry.
   void openBookByPath(const std::string& path);
   void promptRebuildIndex();
+  // The header refresh button's action: rescan the card AND, when a JJWXC
+  // session exists, walk the online shelf for new chapters. The network part is
+  // run by the app as a child activity (see JjwxcActivity::RefreshUpdates):
+  // the shelf itself never brings up Wi-Fi, because a failed handshake on the
+  // UI task is the 60-second freeze this project already paid for once.
+  void syncShelfAndUpdates();
   void resetAfterRebuild();
   // Recent-row long-press menu: open / remove from recents / delete / rebuild.
   void showRecentBookOptions(int entry);
@@ -131,12 +166,14 @@ class LibraryListActivity final : public UiTabListActivity {
   int bookRowCount() const;
   int rowFor(int entry) const;
 
-  // --- CPY cover grid (design frame 03), the default shelf style ------------
+  // --- CPY cover grid (Pond v5 frame 02), the default shelf style -----------
   // Reads SETTINGS.inxLibraryLayout (the settings menu's 书架显示 selector):
   // Icons -> cover grid, List -> the text rows. Covers are prewarmed one per
   // frame: EPUB parsing is far too slow to do several in one pass.
+  // Four columns at the mockup's 188:250 cover ratio; the slot table is sized
+  // for the tallest page this geometry can show (5 rows) plus one.
   static constexpr int kGridCols = 3;
-  static constexpr int kGridCoverSlots = 9;
+  static constexpr int kGridCoverSlots = 20;
   enum class GridCover : uint8_t { Unchecked, Ready, Missing, Unavailable };
   GridCover gridCovers[kGridCoverSlots] = {};
   std::string gridCoverPaths[kGridCoverSlots];
@@ -154,6 +191,9 @@ class LibraryListActivity final : public UiTabListActivity {
   bool slotBookPath(int entry, std::string& path);
   uint16_t gridSlotEpoch[kGridCoverSlots] = {};
   int gridTopRow = 0;
+  // Measured page height in grid ROWS (written while rendering). The swipe handler
+  // steps the window by this many rows, so one turn equals one page rather than one row.
+  int gridPageRows_ = 0;
   bool usesCoverGrid() const;
   void buildCoverGrid(UiScreen& screen);
   bool prepareNextGridCover();
@@ -162,11 +202,66 @@ class LibraryListActivity final : public UiTabListActivity {
   bool rowTextFor(int entry, std::string& title, std::string& author, std::string* fileName = nullptr);
   // Appends " · <source>" to the author line for books that came from a store
   // app (today: JJWXC exports under /JJWXC/, which the card-wide index picks
-  // up like any other book — the shelf already mixes sources).
+  // up like any other book — the shelf already mixes sources), plus the
+  // "· N new" tail when the update snapshot says the card is behind.
   void appendSourceSuffix(int entry, std::string& author);
+  // The chip-filtered empty shelf is an invitation, not a dead end: these
+  // return the source app's title and open it. nullptr when the empty shelf is
+  // not source-specific (no filter, or a search with no hits).
+  const char* emptySourceTitle() const;
+  void openEmptySource();
+  // Painted by render() and hit by handleCustomInput(); both read this one
+  // rect, which is the rule for any control drawn outside the fui list.
+  Rect emptySourceRect_{};
+  // Per-cell source badge, "N new" count and reading progress, cached exactly
+  // like the cover slot it belongs to: entry+epoch changes reset it, a plain
+  // repaint reuses it. Progress 0xFF = the stats store has no record for the
+  // path, which draws NOTHING — "0 %" would be a claim we cannot make.
+  uint8_t gridSlotSource[kGridCoverSlots] = {};  // 0 unknown, 1 local, 2 WeRead, 3 JJWXC
+  uint16_t gridSlotNew[kGridCoverSlots] = {};    // new chapters (0 = unknown/none)
+  uint8_t gridSlotProgress[kGridCoverSlots] = {};  // 0xFF = unknown
+  void drawGridBadges(int slot, const Rect& cover) const;
+  // Paints the invitation pill inside `band` and records emptySourceRect_.
+  void drawEmptySourceAction(const Rect& band);
+
+  // --- Pond v5 frame 02 shelf chrome -----------------------------------------
+  // Headline row (serif page title, shelf count, quiet search/sync actions)
+  // and the source tab strip with real counts under it. Both are drawn and
+  // hit-tested here because the fui header no longer owns the CPY action row.
+  void drawHeadline(UiScreen& screen);
+  void drawSourceTabs(UiScreen& screen);
+  // One pass over the index per index generation; the counts are facts about
+  // the card, so an unread index draws no numbers rather than zeros.
+  struct ShelfCounts {
+    uint32_t stamp = 0;
+    uint16_t total = 0;
+    uint16_t local = 0;
+    uint16_t weread = 0;
+    uint16_t jjwxc = 0;
+    bool valid = false;
+  };
+  ShelfCounts shelfCounts_;
+  uint32_t indexStamp = 1;
+  void ensureShelfCounts();
+
+  // --- Pond v5 frame 15 empty shelf ------------------------------------------
+  // Three concrete ways to put a first book on the card, each a real
+  // destination. Drawn after the frame (like the invitation pill), so the hit
+  // rects live here and are tested in handleCustomInput().
+  static constexpr int kEmptyPathKinds = 3;
+  Rect emptyPathRects_[kEmptyPathKinds] = {};
+  uint8_t emptyPathKind_[kEmptyPathKinds] = {};
+  int emptyPathCount_ = 0;
+  bool showEmptyPaths() const;
+  int emptyPathRowCount() const;
+  void drawEmptyPaths(const Rect& band);
+  void openEmptyPath(int index);
   // Message for the empty placeholder (query/search/unavailable), shared by
-  // buildScreen and the render-time backdrop painter.
+  // buildScreen and the render-time backdrop painter. The source-specific text
+  // is formatted into this buffer, which is why the method is logically const
+  // but mutates only that buffer.
   const char* emptyStateMessage() const;
+  mutable std::string emptySourceMessage_;
   uint32_t titleInitialFor(int entry);
   bool buildGroupStarts();
   int groupForBook(int bookEntry) const;
@@ -174,9 +269,6 @@ class LibraryListActivity final : public UiTabListActivity {
 
   // Screen building
   void buildHeader(UiScreen& screen);
-  // CPY only: paints the source chips at the left of the header action row
-  // (design frame 03) and registers their touch targets.
-  void drawSourceChips(UiScreen& screen, int rowY);
   // Materializes ListItems and their strings for the visible window only.
   void buildRows(UiScreen& screen);
   static void formatInitialHeading(uint32_t initial, std::string& out);
@@ -253,4 +345,9 @@ class LibraryListActivity final : public UiTabListActivity {
   // Row options modal (Recent long-press menu); owned here so it outlives the
   // touch event that opened it.
   OptionPopup optionPopup;
+  InlineConfirm confirm_;
+  // The manual rebuild presents a busy card inside the page's own grayscale
+  // pass (see promptRebuildIndex); a separate 1-bit card dropped the grid's
+  // covers back to 1-bit for the whole walk.
+  bool rebuildCard_ = false;
 };

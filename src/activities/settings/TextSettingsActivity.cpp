@@ -21,6 +21,9 @@
 #include "NetworkStartup.h"
 #include "ReaderFontSizes.h"
 #include "SdCardFontSystem.h"
+#if defined(CROSSPOINT_SYSTEM_FONT_PACK)
+#include "Typography.h"
+#endif
 #include "TextSettingsPreview.h"
 #ifdef ENABLE_CHINESE_VERSION
 #include "activities/settings/FontDownloadActivity.h"
@@ -38,8 +41,11 @@ constexpr StrId TAB_NAME_IDS[] = {StrId::STR_FONT, StrId::STR_SIZE, StrId::STR_L
 
 constexpr StrId LAYOUT_ROW_NAME_IDS[] = {StrId::STR_LINE_SPACING,      StrId::STR_WORD_SPACING,
                                          StrId::STR_CHARACTER_SPACING, StrId::STR_EXTRA_SPACING,
-                                         StrId::STR_FIRST_LINE_INDENT, StrId::STR_PARAGRAPH_INDENTATION,
-                                         StrId::STR_ALIGNMENT,         StrId::STR_SCREEN_MARGIN};
+                                         StrId::STR_FIRST_LINE_INDENT, StrId::STR_FIRST_LINE_INDENT,
+                                         StrId::STR_PARAGRAPH_INDENTATION,
+                                         StrId::STR_ALIGNMENT,         StrId::STR_SCREEN_MARGIN,
+                                         StrId::STR_VERTICAL_TEXT,     StrId::STR_VERTICAL_BOTTOM_ALIGN};
+constexpr StrId VERTICAL_TEXT_IDS[] = {StrId::STR_VERTICAL_OFF, StrId::STR_VERTICAL_ON};
 constexpr StrId STYLE_ROW_NAME_IDS[] = {StrId::STR_FOCUS_READING,
                                         StrId::STR_READING_GUIDE_LINE,
                                         StrId::STR_READING_GUIDE_LINE_STYLE,
@@ -109,6 +115,11 @@ void TextSettingsActivity::onEnter() {
   UiTabListActivity::onEnter();
 
   if (sdFontSystem.adoptCompleteChineseNotoSans()) initialFontState_ = InitialFontState::Changed;
+  // This sheet only ever draws a sample line plus UI strings, so let a vector
+  // reader face load with a 128 KB glyph cache instead of 1 MB; onExit() puts the
+  // full budget back. Must happen before ensureLoaded() below, which is what
+  // actually builds the face. See SdCardFontSystem::setPreviewBudget().
+  sdFontSystem.setPreviewBudget(true);
   {
     RenderLock lock(*this);
     sdFontSystem.ensureLoaded(renderer, false);
@@ -182,10 +193,24 @@ void TextSettingsActivity::onEnter() {
 }
 
 void TextSettingsActivity::onExit() {
+  // ★ No RenderLock here: ActivityManager::exitActivity() already holds it while it
+  // calls onExit() (the same contract WeReadBrowseActivity documents). Taking it
+  // again on the same task blocks forever on the non-recursive mutex -- the UI froze
+  // with renderHolder=loopTask and no "Exiting activity: TextSettings" line, because
+  // the deadlock happened before Activity::onExit() logged.
+  // Back to the reading budget before anything repaints: the reader (or the
+  // settings page behind this one) calls ensureLoaded() again and must get the
+  // 1 MB reader cache, not the 128 KB preview one.
+  sdFontSystem.setPreviewBudget(false);
   // Release .cpfont preview faces; the vector-font cache has a separate lifetime.
   if (renderer.hasFrameBuffer()) {
     sdFontSystem.releaseLoadedFont(renderer);
   }
+#if defined(CROSSPOINT_SYSTEM_FONT_PACK)
+  // The reader behind this sheet was laid out for the previous size; load the
+  // selected one before it repaints.
+  typography::apply(renderer, SETTINGS.uiFontScale);
+#endif
   Activity::onExit();
 }
 
@@ -207,7 +232,7 @@ void TextSettingsActivity::rebuildRowItems() {
         item.label = sizes_[i].name.c_str();
         break;
       case Tab::Layout:
-        item.label = I18N.get(LAYOUT_ROW_NAME_IDS[i]);
+        item.label = I18N.get(LAYOUT_ROW_NAME_IDS[static_cast<int>(layoutRowAt(i))]);
         break;
       case Tab::Style:
         item.label = I18N.get(STYLE_ROW_NAME_IDS[static_cast<int>(styleRowAt(i))]);
@@ -247,6 +272,7 @@ void TextSettingsActivity::rebuildSizeList() {
 
 void TextSettingsActivity::onTabAction(const int index) {
   if (optionPopup_.isActive()) return;
+  if (index < 0) return;
   if (tab_ != static_cast<Tab>(index)) {
     tab_ = static_cast<Tab>(index);
     rebuildRowItems();
@@ -258,6 +284,21 @@ void TextSettingsActivity::onTabAction(const int index) {
   // The switched-to tab repaints as the selected pill; a flash overlay on top
   // of it just repaints the pill in the focused style.
   app.clearTapFlash();
+}
+
+void TextSettingsActivity::onTabBarExtraAction() {
+  if (optionPopup_.isActive()) return;
+  // Tab-bar preview switch: the real reader setting, so the sample above and the
+  // next page turn agree.
+  const bool toSixteen = SETTINGS.fastPageTurn != 0;
+  SETTINGS.fastPageTurn = toSixteen ? 0 : 1;
+  if (toSixteen && SETTINGS.textAntiAliasing == 0) {
+    // 16-level text needs anti-aliasing; without it the reader is 1-bit too and the
+    // "16-bit" preview would be a lie. Turn it on so the sample shows the real thing.
+    SETTINGS.textAntiAliasing = 1;
+  }
+  SETTINGS.saveToFile();
+  requestUpdate();
 }
 
 void TextSettingsActivity::activateIndex(const int index) {
@@ -302,6 +343,16 @@ bool TextSettingsActivity::handleCustomInput() {
   return handled;
 }
 
+void TextSettingsActivity::debugConfirm() {
+  // Mirrors handleButtons()'s Confirm arm exactly, so a serial soak exercises the
+  // same path a finger does.
+  if (ringPos() == 0) {
+    switchTab();
+  } else {
+    activateRow(ringPos() - 1);
+  }
+}
+
 bool TextSettingsActivity::handleButtons() {
   if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
     exitAfterFinalFont(ExitDestination::Previous);
@@ -318,6 +369,85 @@ bool TextSettingsActivity::handleButtons() {
   }
 
   return false;
+}
+
+void TextSettingsActivity::buildTabBar(UiScreen& screen, const bool boldLabels) {
+  if (!UITheme::getInstance().usesCpyLayout()) {
+    UiTabListActivity::buildTabBar(screen, boldLabels);
+    return;
+  }
+  // Same tab language as My -> Settings (plain text + 4 px underline + a
+  // full-width rule). The SDK's default capsule strip made this subgroup look
+  // like a different app from the page that opened it.
+  const auto& tokens = screen.theme();
+  const fui::Rect band = screen.takeTop(72, 8).inset(fui::Insets{0, 40, 0, 40});
+  fui::Paint ink = fui::Paint::solid(fui::Color::Black);
+  int x = band.x;
+  for (int i = 0; i < tabCount(); ++i) {
+    fui::TextStyle style = tokens.bodyText;
+    const bool active = i == activeTab();
+    style.bold = active;
+    const char* label = tabLabel(i);
+    const int16_t textW = screen.target().measureText(style.font, label, style).width;
+    screen.target().text(fui::Rect{static_cast<int16_t>(x), band.y, textW, band.height}, label, style);
+    if (active) {
+      const int16_t lineH = screen.target().lineHeight(style.font);
+      const int16_t underlineY = static_cast<int16_t>(band.y + (band.height + lineH) / 2 + 4);
+      screen.target().fill(fui::Rect{static_cast<int16_t>(x), underlineY, textW, 4}, ink, 2);
+    }
+    screen.frame().hit(fui::Rect{static_cast<int16_t>(x - 8), band.y, static_cast<int16_t>(textW + 16), band.height},
+                       ACTION_TAB, static_cast<int16_t>(i), fui::InputTouch);
+    x += textW + 36;
+  }
+  // Right-aligned preview switch: toggles the reader's fast (1-bit) page-turn mode
+  // so the sample above shows the two rendering paths. Label is the existing
+  // STR_FAST_PAGE_TURN, cut before its parenthesis when the full name does not fit
+  // beside four tabs (the state itself is shown by the capsule).
+  {
+    char labelBuf[64];
+    const char* full = tr(STR_FAST_PAGE_TURN);
+    size_t n = 0;
+    while (full[n] != '\0' && full[n] != '\xEF' && n + 1 < sizeof(labelBuf)) {  // '\xEF' starts "（"
+      labelBuf[n] = full[n];
+      ++n;
+    }
+    while (n > 0 && (labelBuf[n - 1] == ' ' || labelBuf[n - 1] == '\t')) --n;
+    labelBuf[n] = '\0';
+    const char* label = n > 0 ? labelBuf : full;
+
+    fui::TextStyle style = tokens.smallText;
+    const int16_t labelW = screen.target().measureText(style.font, label, style).width;
+    constexpr int16_t kToggleW = 48;
+    constexpr int16_t kToggleH = 28;
+    constexpr int16_t kGap = 8;
+    const int16_t total = static_cast<int16_t>(labelW + kGap + kToggleW);
+    const int16_t right = static_cast<int16_t>(band.right());
+    const int16_t startX = static_cast<int16_t>(right - total);
+    // `x` still holds the end of the last tab plus one gap; drop that gap before
+    // deciding whether the switch fits on this row.
+    const int16_t tabsEnd = static_cast<int16_t>(x - 36);
+    const bool fitsInBand = startX > tabsEnd + 8;
+    const int16_t rowY = fitsInBand ? band.y : static_cast<int16_t>(afterHeader + previewHeight - 40);
+    // Same rect/height the tabs use, so the target centres this label exactly like
+    // them instead of drifting a few pixels down.
+    screen.target().text(fui::Rect{startX, rowY, labelW, band.height}, label, style);
+
+    const bool on = SETTINGS.fastPageTurn != 0;
+    const int16_t kr = 10;
+    const int16_t kInset = 3;
+    const fui::Rect capsule{static_cast<int16_t>(startX + labelW + kGap),
+                            static_cast<int16_t>(rowY + (band.height - kToggleH) / 2), kToggleW, kToggleH};
+    screen.target().fill(capsule, on ? ink : fui::Paint::solid(fui::Color::White), static_cast<uint8_t>(kToggleH / 2));
+    screen.target().stroke(capsule, ink, 2, static_cast<uint8_t>(kToggleH / 2));
+    const fui::Rect knob{static_cast<int16_t>(capsule.x + (on ? kToggleW - kInset - kr * 2 : kInset)),
+                         static_cast<int16_t>(capsule.y + kInset), static_cast<int16_t>(kr * 2),
+                         static_cast<int16_t>(kr * 2)};
+    screen.target().fill(knob, fui::Paint::solid(on ? fui::Color::White : fui::Color::Black), static_cast<uint8_t>(kr));
+    screen.frame().hit(fui::Rect{static_cast<int16_t>(startX - 8), rowY, static_cast<int16_t>(total + 16), band.height},
+                       ACTION_TAB, kTabBarExtraAction, fui::InputTouch);
+  }
+  const int16_t ruleY = static_cast<int16_t>(band.bottom() - 1);
+  screen.target().fill(fui::Rect{40, ruleY, static_cast<int16_t>(renderer.getScreenWidth() - 80), 1}, ink);
 }
 
 void TextSettingsActivity::buildScreen(UiScreen& screen) {
@@ -346,11 +476,24 @@ void TextSettingsActivity::buildScreen(UiScreen& screen) {
       case Tab::Layout:
         rowValues_[i] = layoutValueText(i);
         break;
+      case Tab::Style:
+        // Boolean rows are overwritten by setCheckboxRow() below (it clears value
+        // and draws the capsule); the picker rows are the ones that need the text.
+        rowValues_[i] = styleValueText(i);
+        break;
       default:
         break;
     }
     rowItems_[i].value = rowValues_[i].empty() ? nullptr : rowValues_[i].c_str();
     rowItems_[i].toggle = false;
+    if (tab_ == Tab::Layout) {
+      // Boolean layout rows draw as the same capsule/checkbox the Style tab
+      // uses. layoutRowAt() keeps this in step with the row list (the
+      // bottom-align row is absent in vertical layout).
+      if (layoutRowAt(i) == LayoutRow::VerticalBottomAlign) {
+        GUI.setCheckboxRow(rowItems_[i], SETTINGS.verticalBottomAlign);
+      }
+    }
     if (tab_ == Tab::Style) {
       switch (styleRowAt(i)) {
         case StyleRow::FocusReading:
@@ -383,6 +526,35 @@ void TextSettingsActivity::buildScreen(UiScreen& screen) {
   // Keep titles and values at the same list font size; long labels may wrap.
   props.labelText = UITheme::getInstance().hasMainTabs() ? screen.theme().bodyText : screen.theme().smallText;
   props.labelText.maxLines = 2;
+  // CPY: the same row rhythm and group card as My -> Settings. Without this
+  // the text-settings subgroup fell back to the legacy full-width list, which
+  // is what made it look like a different app from the page that opened it.
+  if (UITheme::getInstance().usesCpyLayout()) {
+    props.rowHeight = 80;
+    props.rowGap = 0;
+    props.labelText = screen.theme().smallText;
+    props.labelText.maxLines = 1;
+    props.sidePadding = 24;
+    props.valueInset = 0;
+    props.iconSize = 40;
+    props.textGap = 18;
+    props.rowInset = 34;
+    props.scrollIndicatorInset = 6;
+    props.partialTrailingRow = true;
+    props.partialTrailingMinHeight = 24;
+    props.separator = fui::SeparatorStyle::None;
+    props.toggleCheckbox = false;
+    props.toggleWidth = 56;
+    props.toggleHeight = 32;
+    props.toggleRadius = 16;
+    props.toggleKnobRadius = 12;
+    props.toggleKnobInset = 3;
+    props.toggleBorderWidth = 2;
+  }
+  const fui::Rect listBody = screen.body();
+  listTop_ = static_cast<int16_t>(listBody.y);
+  listBottom_ = static_cast<int16_t>(listBody.bottom());
+  listRowH_ = props.rowHeight;
   syncTabListViewport(screen, props);
   screen.list(props);
 }
@@ -409,6 +581,13 @@ const char* TextSettingsActivity::confirmLabelText() const {
   }
 }
 
+bool TextSettingsActivity::previewUsesGrayscale() const {
+  // Mirrors the reader: 16-level text exists only when anti-aliasing is on and the
+  // fast (1-bit) page-turn mode is off. The tab-bar switch drives both, so what the
+  // sample shows is what the next page turn will look like.
+  return SETTINGS.fastPageTurn == 0 && SETTINGS.textAntiAliasing != 0;
+}
+
 void TextSettingsActivity::drawChrome() {
   const auto pageWidth = renderer.getScreenWidth();
 
@@ -425,6 +604,31 @@ void TextSettingsActivity::drawChrome() {
 }
 
 void TextSettingsActivity::drawFooter() {
+  // The group card ring, drawn after the list pass so the rows cannot cover
+  // its side strokes (same ordering as SettingsActivity::drawFooter). An open
+  // end past the viewport keeps a long list from looking like a closed box.
+  if (UITheme::getInstance().usesCpyLayout() && listRowH_ > 0 && listBottom_ > listTop_ && listCount() > 0) {
+    const Rect content = pageContentRect();
+    constexpr int kCardMargin = 32;
+    const int rx = content.x + kCardMargin;
+    const int rw = content.width - kCardMargin * 2;
+    const int bandH = listBottom_ - listTop_;
+    const int used = listCount() * listRowH_;
+    // Close the card once the list is scrolled to its end; until then leave the
+    // bottom open so a long list does not look like a finished box. `top` is the
+    // first row the list actually drew (ListNav, updated by screen.list()).
+    const auto& nav = activeNav();
+    const bool atEnd = nav.top + nav.visibleRows >= listCount();
+    const int scrolledPast = nav.top * listRowH_;
+    const int remaining = used - scrolledPast;
+    // -3 keeps the closing stroke inside the clip below: the ring is clipped to the
+    // list band, so a border drawn exactly on the boundary loses its bottom pixels
+    // and the card looks open-ended even at the last row.
+    const int drawH = atEnd ? std::min(remaining, bandH - 3) : bandH + 24;
+    const GfxRenderer::ClipScope clip(renderer, content.x, listTop_, content.width, bandH);
+    renderer.drawRoundedRect(rx, listTop_, rw, drawH, 2, 20, true);
+  }
+
   if (focusedRowHasNoPreview()) {
     const int captionHeight = renderer.getTextHeight(UI_10_FONT_ID) + metrics_.verticalSpacing;
     const int capY = afterHeader + usableHeight - captionHeight + metrics_.verticalSpacing;
@@ -537,16 +741,37 @@ void TextSettingsActivity::applySize(int listIndex) {
   SETTINGS.fontPointSize = sizes_[listIndex].pointSize;
   if (SETTINGS.sdFontFamilyName[0] != '\0') SETTINGS.sdFontFlashPreload = 0;
   sdFontSystem.ensureLoaded(renderer);
+#if defined(CROSSPOINT_SYSTEM_FONT_PACK)
+  typography::apply(renderer, SETTINGS.uiFontScale);
+#endif
 }
 
 void TextSettingsActivity::confirmLayoutRow(int row) {
-  switch (static_cast<LayoutRow>(row)) {
+  switch (layoutRowAt(row)) {
     case LayoutRow::ParaSpacing:
       optionPopup_.show(StrId::STR_EXTRA_SPACING, EXTRA_SPACING_IDS, static_cast<int>(std::size(EXTRA_SPACING_IDS)),
                         SETTINGS.extraParagraphSpacing, [](int idx) {
                           SETTINGS.extraParagraphSpacing = static_cast<uint8_t>(idx);
                           SETTINGS.saveToFile();
                         });
+      requestUpdate();
+      break;
+    case LayoutRow::VerticalText:
+      optionPopup_.show(StrId::STR_VERTICAL_TEXT, VERTICAL_TEXT_IDS,
+                        static_cast<int>(std::size(VERTICAL_TEXT_IDS)), SETTINGS.verticalText ? 1 : 0, [](int idx) {
+                          SETTINGS.verticalText = static_cast<uint8_t>(idx);
+                          SETTINGS.saveToFile();
+                        });
+      // The bottom-align row disappears in vertical layout, so rebuild the row
+      // list and keep the ring inside it (same pattern as the guide rows).
+      rebuildRowItems();
+      activeNav().selected = std::min<int>(activeNav().selected, listCount());
+      requestUpdate();
+      break;
+    case LayoutRow::VerticalBottomAlign:
+      // Plain on/off toggle, like the Style tab's boolean rows.
+      SETTINGS.verticalBottomAlign = SETTINGS.verticalBottomAlign ? 0 : 1;
+      SETTINGS.saveToFile();
       requestUpdate();
       break;
     case LayoutRow::FirstLineIndent:
@@ -557,6 +782,28 @@ void TextSettingsActivity::confirmLayoutRow(int row) {
                         });
       requestUpdate();
       break;
+    case LayoutRow::IndentAdjust: {
+      // Reuses the first-line-indent label (no new i18n key) and shows the
+      // signed pixel value as the row's value text.
+      static constexpr int8_t kSteps[] = {-12, -10, -8, -6, -4, -2, 0, 2, 4, 6, 8, 10, 12};
+      std::vector<std::string> options;
+      options.reserve(std::size(kSteps));
+      for (const int8_t px : kSteps) options.push_back(std::to_string(px) + " px");
+      const int current = static_cast<int>(SETTINGS.firstLineIndentPx);
+      int selected = 0;
+      for (size_t i = 0; i < std::size(kSteps); ++i) {
+        if (kSteps[i] == current) selected = static_cast<int>(i);
+      }
+      optionPopup_.show(StrId::STR_FIRST_LINE_INDENT, options, selected, [](int idx) {
+        static constexpr int8_t kStepsInner[] = {-12, -10, -8, -6, -4, -2, 0, 2, 4, 6, 8, 10, 12};
+        if (idx >= 0 && idx < static_cast<int>(std::size(kStepsInner))) {
+          SETTINGS.firstLineIndentPx = kStepsInner[idx];
+          SETTINGS.saveToFile();
+        }
+      });
+      requestUpdate();
+      break;
+    }
     case LayoutRow::ParaIndentation: {
       std::vector<std::string> options;
       options.reserve(6);
@@ -622,7 +869,7 @@ void TextSettingsActivity::confirmLayoutRow(int row) {
 }
 
 std::string TextSettingsActivity::layoutValueText(int row) const {
-  switch (static_cast<LayoutRow>(row)) {
+  switch (layoutRowAt(row)) {
     case LayoutRow::LineSpacing: {
       const uint8_t v = SETTINGS.lineSpacing;
       return v < std::size(LINE_SPACING_IDS) ? I18N.get(LINE_SPACING_IDS[v]) : I18N.get(StrId::STR_NORMAL);
@@ -631,6 +878,10 @@ std::string TextSettingsActivity::layoutValueText(int row) const {
       const uint8_t v = SETTINGS.extraParagraphSpacing;
       return v < std::size(EXTRA_SPACING_IDS) ? I18N.get(EXTRA_SPACING_IDS[v]) : I18N.get(StrId::STR_EXTRA_SPACING_OFF);
     }
+    case LayoutRow::IndentAdjust: {
+      const int px = SETTINGS.firstLineIndentPx;
+      return (px > 0 ? std::string("+") : std::string()) + std::to_string(px) + " px";
+    }
     case LayoutRow::ParaIndentation:
       return std::to_string(SETTINGS.paragraphIndentSpaces);
     case LayoutRow::FirstLineIndent: {
@@ -638,6 +889,8 @@ std::string TextSettingsActivity::layoutValueText(int row) const {
       return v < std::size(FIRST_LINE_INDENT_IDS) ? I18N.get(FIRST_LINE_INDENT_IDS[v])
                                                   : I18N.get(StrId::STR_FIRST_LINE_INDENT_AUTO);
     }
+    case LayoutRow::VerticalText:
+      return I18N.get(SETTINGS.verticalText ? StrId::STR_VERTICAL_ON : StrId::STR_VERTICAL_OFF);
     case LayoutRow::Alignment: {
       const uint8_t v = SETTINGS.paragraphAlignment;
       return v < std::size(ALIGNMENT_IDS) ? I18N.get(ALIGNMENT_IDS[v]) : I18N.get(StrId::STR_JUSTIFY);
@@ -651,6 +904,9 @@ std::string TextSettingsActivity::layoutValueText(int row) const {
     }
     case LayoutRow::ScreenMargin:
       return std::to_string(SETTINGS.screenMargin);
+    case LayoutRow::VerticalBottomAlign:
+      // Drawn as a checkbox row; no trailing value text.
+      return "";
 
     default:
       return "";
@@ -770,14 +1026,27 @@ int TextSettingsActivity::listCount() const {
       return static_cast<int>(fonts_.size());
     case Tab::Size:
       return static_cast<int>(sizes_.size());
-    case Tab::Layout:
-      return static_cast<int>(LayoutRow::Count);
+    case Tab::Layout: {
+      static_assert(std::size(LAYOUT_ROW_NAME_IDS) == static_cast<size_t>(LayoutRow::Count),
+                    "LAYOUT_ROW_NAME_IDS must list every LayoutRow in order");
+      // The bottom-align row is hidden in vertical layout; it is the last row,
+      // so dropping it cannot shift any other row's index.
+      return static_cast<int>(LayoutRow::Count) - (SETTINGS.verticalText != 0 ? 1 : 0);
+    }
     case Tab::Style:
       return styleRowCount();
 
     default:
       return 0;
   }
+}
+
+TextSettingsActivity::LayoutRow TextSettingsActivity::layoutRowAt(const int visibleIndex) const {
+  const int row = (SETTINGS.verticalText != 0 && visibleIndex >= static_cast<int>(LayoutRow::VerticalBottomAlign))
+                      ? visibleIndex + 1
+                      : visibleIndex;
+  if (row < 0 || row >= static_cast<int>(LayoutRow::Count)) return LayoutRow::LineSpacing;
+  return static_cast<LayoutRow>(row);
 }
 
 const SdCardFontFileInfo* TextSettingsActivity::fontFileForFamily(const int listIndex, const uint8_t pointSize) const {

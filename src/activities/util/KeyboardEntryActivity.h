@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstdint>
 #include <string>
+#include <vector>
 #include <utility>
 
 #include "activities/Activity.h"
@@ -41,7 +42,22 @@ class KeyboardEntryActivity : public Activity {
   void onExit() override;
   void loop() override;
   void render(RenderLock&&) override;
+  // Serial-only soak hook: inserts one character through the same path a touch
+  // key press takes, so band-update behaviour can be exercised without a finger.
+  void debugTypeChar() override;
+  bool wantsBandUpdates() const override { return true; }
   bool preventAutoSleep() override { return true; }
+
+  // Optional live preview above the keyboard (library search). The callback
+  // returns the first few matching titles for the current query; it is called
+  // from render, so it must be cheap and must not touch SD.
+  using LiveResultsFn = std::vector<std::string> (*)(void* ctx, const char* query);
+  using JjwxcSearchFn = void (*)(void* ctx, const char* query);
+  void setLiveResults(LiveResultsFn fn, void* ctx);
+  void setJjwxcSearch(JjwxcSearchFn fn, void* ctx) {
+    jjwxcSearchFn_ = fn;
+    jjwxcSearchCtx_ = ctx;
+  }
 
  private:
   std::string title;
@@ -103,6 +119,12 @@ class KeyboardEntryActivity : public Activity {
   bool handleStripTap(int x, int y);
   void setChineseMode(bool enabled);
 
+
+  LiveResultsFn liveResultsFn_ = nullptr;
+  void* liveResultsCtx_ = nullptr;
+  JjwxcSearchFn jjwxcSearchFn_ = nullptr;
+  void* jjwxcSearchCtx_ = nullptr;
+  freeink::ui::Rect jjwxcSearchRect_{};
   ButtonNavigator buttonNavigator;
 
   // Keyboard layers. The letter/symbol layers come from the SDK's builtin

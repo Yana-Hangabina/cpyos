@@ -6,11 +6,14 @@
 #include <HalDisplay.h>
 #include <HalGPIO.h>
 #include <HalPowerManager.h>
+#include <HalStorage.h>
 #include <Memory.h>
 #include <VectorFontSupport.h>
 
 #include <algorithm>
+#include <cstring>
 
+#include "BootTimings.h"
 #include "CrossPointSettings.h"
 #include "OpdsServerStore.h"
 #include "apps/2048/Game2048Activity.h"
@@ -44,6 +47,8 @@
 #include "components/HeaderBackTapTarget.h"
 #include "home/CrashActivity.h"
 #include "home/FileBrowserActivity.h"
+#include "home/FindBooksActivity.h"
+#include "home/MyActivity.h"
 #include "home/HomeActivity.h"
 #include "home/InxRecentActivity.h"
 #include "home/RecentBooksActivity.h"
@@ -103,7 +108,10 @@ void ActivityManager::begin() {
   // NOTE: xTaskCreatePinnedToCoreWithCaps's usStackDepth is in WORDS on this
   // core despite the header saying bytes (measured on the JJWXC task: 12*1024
   // words -> 48 KB); divide by sizeof(StackType_t) so 32 KB stays 32 KB.
-  constexpr uint32_t renderTaskStackBytes = 32 * 1024;
+  // PDF's MuPDF image/zlib path is deeper than the EPUB CFF path; 32 KB was
+  // enough for CFF but crashed in fz_new_pixmap_from_page.  64 KB costs 32 KB of
+  // PSRAM and covers both.
+  constexpr uint32_t renderTaskStackBytes = 64 * 1024;
   const BaseType_t created = xTaskCreatePinnedToCoreWithCaps(
       &renderTaskTrampoline, "ActivityManagerRender", renderTaskStackBytes / sizeof(StackType_t), this, 1,
       &renderTaskHandle, renderTaskCore, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -138,6 +146,12 @@ void ActivityManager::renderTaskTrampoline(void* param) {
   self->renderTaskLoop();
 }
 
+void ActivityManager::noteActivitySwitch() {
+  activitySwitchMs_ = millis();
+  awaitingFirstFrame_ = true;
+  renderer.noteContentSwitch();
+}
+
 void ActivityManager::renderTaskLoop() {
   auto waitTicks = portMAX_DELAY;
   uint32_t idleGeneration = 0;
@@ -155,7 +169,18 @@ void ActivityManager::renderTaskLoop() {
         const auto delayMs = currentActivity->idleRenderDelayMs();
         idleGeneration = idleRenderGeneration.load(std::memory_order_relaxed);
         display.setInverted(SETTINGS.screenInverted != 0);
+        const uint32_t renderStart = millis();
         currentActivity->render(std::move(lock));
+        if (awaitingFirstFrame_) {
+          awaitingFirstFrame_ = false;
+          LOG_INF("PERF", "%s first frame: render=%ums since switch=%ums",
+                  currentActivity ? currentActivity->debugName() : "(none)",
+                  static_cast<unsigned>(millis() - renderStart),
+                  static_cast<unsigned>(millis() - activitySwitchMs_));
+        }
+        // Freezes the boot-stage record the first time a frame lands on the panel
+        // (docs/07 D2). Every later frame costs one flag test.
+        boottimings::markFirstPaint();
         if (delayMs != 0) waitTicks = pdMS_TO_TICKS(delayMs);
       } else if (!idleRenderCancelled(idleGeneration)) {
         currentActivity->renderIdle(idleGeneration);
@@ -176,6 +201,11 @@ void ActivityManager::renderTaskLoop() {
 }
 
 void ActivityManager::loop() {
+  // One source of truth for the band-update mode: whatever activity is on top
+  // decides. pushActivity/popActivity only queue the switch, so this runs before
+  // any pending transition too -- the new activity's first render then already
+  // has the right mode (the reader, for example, must not inherit the library's).
+  renderer.setBandUpdates(currentActivity && currentActivity->wantsBandUpdates());
   if (mappedInput.consumeSuppressedRelease()) {
     resetHomeStandbyInput();
     return;
@@ -236,7 +266,14 @@ void ActivityManager::loop() {
     if (!handleHomeStandbyInput()) currentActivity->loop();
   }
 
-  while (pendingAction.load() != PendingAction::None) {
+  while (pendingAction.load() != PendingAction::None || deferredPush) {
+    if (pendingAction.load() == PendingAction::None) {
+      // deferredPush is the only reason this iteration exists: a push requested
+      // while another transition was queued. Apply it now, in order.
+      if (RenderLock::peek()) break;
+      pendingActivity = std::move(deferredPush);
+      pendingAction.store(PendingAction::Push);
+    }
     if (pendingAction.load() == PendingAction::Pop) {
       if (RenderLock::peek()) break;
       RenderLock lock;
@@ -260,9 +297,26 @@ void ActivityManager::loop() {
         goHome();
         continue;  // Will launch goHome immediately
 
+      } else if (!stackActivities.back() || stackActivities.back()->name == "Boot") {
+        // BootActivity's splash paints nothing outside the Post-Ota mode
+        // (render() returns immediately) and it has no loop(), so resuming it
+        // would leave the panel on whatever frame was last presented and swallow
+        // every key press. It has no business being a parent; anything that pops
+        // back to it is a bug, so recover to Home instead of stranding the UI.
+        // A null entry is the same kind of invalid parent.
+        LOG_ERR("ACT", "Popped to an invalid parent; going home instead");
+        while (!stackActivities.empty()) {
+          if (stackActivities.back()) stackActivities.back()->onExit();
+          stackActivities.pop_back();
+        }
+        lock.unlock();  // goHome may acquire its own lock
+        goHome();
+        continue;
+
       } else {
         currentActivity = std::move(stackActivities.back());
         stackActivities.pop_back();
+        noteActivitySwitch();
         resetHomeStandbyInput();
         LOG_DBG("ACT", "Popped from activity stack, new size = %zu", stackActivities.size());
         // Handle result if necessary
@@ -287,7 +341,17 @@ void ActivityManager::loop() {
 
     } else if (pendingActivity) {
       // Current activity has requested a new activity to be launched
-      if (RenderLock::peek()) break;
+      if (RenderLock::peek()) {
+        // Deferred until the render task releases the lock; log the wait so a
+        // "the tab did nothing" report can be tied to it (rate-limited).
+        static uint32_t lastDeferLog = 0;
+        const uint32_t now = millis();
+        if (now - lastDeferLog > 800) {
+          LOG_INF("ACT", "switch deferred: render busy");
+          lastDeferLog = now;
+        }
+        break;
+      }
       RenderLock lock;
 
       if (pendingAction.load() == PendingAction::Replace) {
@@ -295,19 +359,24 @@ void ActivityManager::loop() {
         exitActivity(lock);
         // Clear the stack
         while (!stackActivities.empty()) {
-          stackActivities.back()->onExit();
+          if (stackActivities.back()) stackActivities.back()->onExit();
           stackActivities.pop_back();
         }
       } else if (pendingAction.load() == PendingAction::Push) {
-        // Move current activity to stack
-        stackActivities.push_back(std::move(currentActivity));
+        // Move current activity to stack. A null current means the push was
+        // requested before any activity existed (failed boot routing); never
+        // store a null parent, because popping it would dereference it.
+        if (currentActivity) {
+          stackActivities.push_back(std::move(currentActivity));
+          LOG_DBG("ACT", "Pushed to activity stack, new size = %zu", stackActivities.size());
+        }
         // The parent's header back rect must not route taps on the pushed
         // screen (which may draw no header of its own).
         HeaderBackTapTarget::clear();
-        LOG_DBG("ACT", "Pushed to activity stack, new size = %zu", stackActivities.size());
       }
       pendingAction.store(PendingAction::None);
       currentActivity = std::move(pendingActivity);
+      noteActivitySwitch();
       resetHomeStandbyInput();
 
       // Drop any one-shot tap/release edge events the outgoing activity already
@@ -399,10 +468,21 @@ bool ActivityManager::handleMainTabInput() {
       const MainTab target = MainTabs::fromX(x - tabBar.x, tabBar.width);
       if (target != MainTab::None) {
         mainTabFocus = MainTabFocus::Content;
-        if (target != currentTab)
+        LOG_INF("ACT", "tab tap x=%d target=%d current=%d", x, static_cast<int>(target),
+                static_cast<int>(currentTab));
+        if (target != currentTab) {
           goToMainTab(target);
-        else
-          requestUpdate();
+        } else {
+          // Self-healing for a stale glass, but rate-limited: an unthrottled
+          // repaint makes repeated taps on the current tab queue a full render
+          // each (this panel pays ~0.5 s per push).
+          static uint32_t lastSameTabRepaint = 0;
+          const uint32_t nowMs = millis();
+          if (nowMs - lastSameTabRepaint > 2000) {
+            lastSameTabRepaint = nowMs;
+            requestUpdate();
+          }
+        }
       }
       return true;
     }
@@ -498,6 +578,12 @@ void ActivityManager::replaceActivity(std::unique_ptr<Activity>&& newActivity) {
   cancelIdleRender();
   mappedInput.resetHomeButtonInput();
   standbyBackState = StandbyBackState::Idle;
+  if (deferredPush) {
+    // A root replacement is the newer intent; do not let an older queued push
+    // reappear on top of the screen the user just navigated to.
+    LOG_DBG("ACT", "Replace drops a deferred push");
+    deferredPush.reset();
+  }
   // Note: no lock here, this is usually called by loop() and we may run into deadlock
   if (currentActivity) {
     // Defer launch if we're currently in an activity, to avoid deleting the current activity
@@ -507,6 +593,7 @@ void ActivityManager::replaceActivity(std::unique_ptr<Activity>&& newActivity) {
   } else {
     // No current activity, safe to launch immediately
     currentActivity = std::move(newActivity);
+    noteActivitySwitch();
     resetHomeStandbyInput();
     currentActivity->onEnter();
   }
@@ -532,6 +619,8 @@ void ActivityManager::goToUsbDrive() {
   LOG_ERR("ACT", "USB Drive requested in a build without USB Drive capability");
 #endif
 }
+
+void ActivityManager::goToMy() { replaceActivityWith<MyActivity>(); }
 
 void ActivityManager::goToSettings() { replaceActivityWith<SettingsActivity>(); }
 
@@ -560,10 +649,10 @@ void ActivityManager::goToMainTab(const MainTab tab) {
       }
       return;
     case MainTab::Settings:
-      goToSettings();
+      goToMy();
       return;
     case MainTab::Apps:
-      goToApps();
+      goToFindBooks();
       return;
     case MainTab::None:
       return;
@@ -588,6 +677,14 @@ void ActivityManager::goToBrowser() {
     replaceActivityWith<OpdsServerListActivity>(true);
   }
 }
+
+bool ActivityManager::isReaderForeground() const {
+  return currentActivity && currentActivity->isReaderActivity();
+}
+
+void ActivityManager::goToReaderStandby() { goToStandby(); }
+
+void ActivityManager::debugWakeStandby() { StandbyActivity::debugWakeNow(); }
 
 void ActivityManager::goToPlugins(bool showOpds) {
   replaceActivityWith<PluginCatalogActivity>(showOpds, /*rootMode=*/true);
@@ -618,8 +715,10 @@ bool ActivityManager::goToPostOtaBoot(bool allowAutoPreload) {
   return replaceActivityWith<BootActivity>(BootActivity::Mode::PostOta, allowAutoPreload);
 }
 
-void ActivityManager::goToFullScreenMessage(std::string message, EpdFontFamily::Style style) {
-  replaceActivityWith<FullScreenMessageActivity>(std::move(message), style);
+void ActivityManager::goToFullScreenMessage(std::string message, EpdFontFamily::Style style, std::string detail,
+                                            const bool retryable) {
+  replaceActivityWith<FullScreenMessageActivity>(std::move(message), style, HalDisplay::FAST_REFRESH,
+                                                 std::move(detail), retryable);
 }
 
 void ActivityManager::goHome(HomeMenuItem initialMenuItem) {
@@ -652,6 +751,8 @@ void ActivityManager::goToCrashReport() { replaceActivityWith<CrashActivity>(); 
 
 void ActivityManager::goToApps() { replaceActivityWith<AppsMenuActivity>(); }
 
+void ActivityManager::goToFindBooks() { replaceActivityWith<FindBooksActivity>(); }
+
 void ActivityManager::goToReadingStatsMenu() { replaceActivityWith<ReadingStatsMenuActivity>(); }
 
 void ActivityManager::goToReadingStats() { replaceActivityWith<ReadingStatsActivity>(); }
@@ -676,7 +777,23 @@ void ActivityManager::goToAirPage() { replaceActivityWith<AirPageActivity>(); }
 
 void ActivityManager::goToBuddy() { replaceActivityWith<BuddyActivity>(); }
 
-void ActivityManager::goToStandby() { replaceActivityWith<StandbyActivity>(); }
+void ActivityManager::goToStandby() {
+  // Standby is an overlay, never a replacement: the activity below keeps its
+  // state (reader position, comment cache worker) and Back/power pops to it.
+  if (isStandbyActivity()) return;
+  // Do not queue a second standby behind a first one: two overlays stack, so
+  // the next wake pops to an identical clock face and looks like a dead key.
+  if ((pendingActivity && pendingActivity->name == "Standby") ||
+      (deferredPush && deferredPush->name == "Standby")) {
+    return;
+  }
+  auto activity = makeUniqueNoThrow<StandbyActivity>(renderer, mappedInput);
+  if (!activity) {
+    LOG_ERR("ACT", "OOM: standby");
+    return;
+  }
+  pushActivity(std::move(activity));
+}
 
 #ifdef ENABLE_CHINESE_VERSION
 void ActivityManager::goToChineseChess() { replaceActivityWith<ChineseChessMenuActivity>(); }
@@ -693,10 +810,19 @@ void ActivityManager::pushActivity(std::unique_ptr<Activity>&& activity) {
   cancelIdleRender();
   mappedInput.resetHomeButtonInput();
   standbyBackState = StandbyBackState::Idle;
-  if (pendingActivity) {
-    // Should never happen in practice
-    LOG_ERR("ACT", "pendingActivity while pushActivity is not expected");
-    pendingActivity.reset();
+  if (pendingAction.load() != PendingAction::None || pendingActivity) {
+    // A transition is already queued -- most often the boot routing's Replace
+    // (goToBoot then goHome) or a tab switch. Overwriting it would drop that
+    // navigation, and the queued Push would capture whatever is still current:
+    // at boot that is the splash, whose render() paints nothing and which has no
+    // input loop, so the pushed screen's pop would land on a dead activity with
+    // a stale frame. Queue the push behind the pending transition instead.
+    if (deferredPush) {
+      LOG_ERR("ACT", "pushActivity while another push is deferred; keeping the newest");
+    }
+    deferredPush = std::move(activity);
+    LOG_DBG("ACT", "Push deferred behind a pending activity change");
+    return;
   }
   pendingActivity = std::move(activity);
   pendingAction = PendingAction::Push;
@@ -706,15 +832,23 @@ void ActivityManager::popActivity() {
   cancelIdleRender();
   mappedInput.resetHomeButtonInput();
   standbyBackState = StandbyBackState::Idle;
-  if (pendingActivity) {
-    // Should never happen in practice
-    LOG_ERR("ACT", "pendingActivity while popActivity is not expected");
-    pendingActivity.reset();
+  if (pendingAction.load() != PendingAction::None || pendingActivity) {
+    // The activity that asked to pop is already being replaced or popped;
+    // honouring this stale request would overwrite the queued transition.
+    LOG_DBG("ACT", "Pop ignored: another activity change is already queued");
+    return;
   }
   pendingAction = PendingAction::Pop;
 }
 
 bool ActivityManager::preventAutoSleep() const { return currentActivity && currentActivity->preventAutoSleep(); }
+
+bool ActivityManager::stackPreventAutoSleep() const {
+  return std::any_of(stackActivities.begin(), stackActivities.end(),
+                     [](const auto& activity) { return activity->preventAutoSleep(); });
+}
+
+bool ActivityManager::isStandbyActivity() const { return currentActivity && currentActivity->name == "Standby"; }
 
 bool ActivityManager::requiresExclusiveStorageLoop() const {
   return currentActivity && currentActivity->requiresExclusiveStorageLoop();
@@ -800,9 +934,38 @@ void ActivityManager::requestUpdateAndWait() {
   ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
 }
 
+void ActivityManager::debugDumpTaskStates() {
+  static const char* kStateNames[] = {"run", "ready", "block", "susp", "del", "invalid"};
+  TaskStatus_t tasks[24];
+  const UBaseType_t count = uxTaskGetSystemState(tasks, 24, nullptr);
+  TaskHandle_t holder = xSemaphoreGetMutexHolder(renderingMutex);
+  logSerial.printf("TASKS count=%u renderHolder=%s waiter=%s storageHolder=%s powerHolder=%s\n", (unsigned)count,
+                   holder ? pcTaskGetName(holder) : "(none)",
+                   waitingTaskHandle ? pcTaskGetName(waitingTaskHandle) : "(none)",
+                   HalStorage::getInstance().debugMutexHolderName(), powerManager.debugModeMutexHolderName());
+  for (UBaseType_t i = 0; i < count; i++) {
+    const char* state = tasks[i].eCurrentState < 6 ? kStateNames[tasks[i].eCurrentState] : "?";
+    logSerial.printf("TASK %-20s st=%s prio=%u stackFree=%u\n", tasks[i].pcTaskName, state,
+                     (unsigned)tasks[i].uxCurrentPriority, (unsigned)tasks[i].usStackHighWaterMark);
+  }
+}
+
 // RenderLock
 
 RenderLock::RenderLock(Mode mode) {
+  // ★ Recursive acquisition by the same task is always a bug -- the mutex is not
+  // recursive, so the take would block forever and freeze the whole UI (no assert
+  // can fire: the take never returns). This happened for real: TextSettingsActivity
+  // took the lock in onExit(), which ActivityManager calls while already holding it.
+  // The task already has exclusive access, so a nested lock is a no-op that logs;
+  // the outer lock still releases on its own scope exit.
+  if (mode == Mode::Blocking &&
+      xSemaphoreGetMutexHolder(activityManager.renderingMutex) == xTaskGetCurrentTaskHandle()) {
+    LOG_ERR("RLCK", "recursive RenderLock on '%s' ignored (the task already holds it)",
+            pcTaskGetName(xTaskGetCurrentTaskHandle()));
+    isLocked = false;
+    return;
+  }
   isLocked = xSemaphoreTake(activityManager.renderingMutex, mode == Mode::Try ? 0 : portMAX_DELAY) == pdTRUE;
   assert((mode == Mode::Try || isLocked) && "Blocking render lock acquisition failed");
 }

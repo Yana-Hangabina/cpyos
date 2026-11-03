@@ -1,5 +1,6 @@
 #include "JjwxcHttpTransport.h"
 
+#include <HalPowerManager.h>
 #include <Logging.h>
 
 #include <cstring>
@@ -9,7 +10,6 @@
 namespace {
 
 constexpr const char* kTag = "JJWXC";
-constexpr int kTimeoutMs = 45000;
 // Eight: the three fixed API headers, or the WAP set (User-Agent, Accept,
 // Accept-Language, Cookie, Referer, Content-Type). Sized above what either path
 // sends today, because the loop below drops what does not fit -- and a silently
@@ -25,11 +25,65 @@ struct HeaderBridge {
 
 bool JjwxcHttpTransport::networkReady() { return WeReadHttpClient::networkReady(); }
 
+void JjwxcHttpTransport::resetSession() {
+  for (auto& slot : slots_) {
+    slot.session.reset();
+    slot.host[0] = '\0';
+  }
+}
+
+uint32_t JjwxcHttpTransport::reusedRequests() const {
+  uint32_t total = 0;
+  for (const auto& slot : slots_) total += slot.session.reusedRequests();
+  return total;
+}
+
+WeReadHttpClient::Session& JjwxcHttpTransport::selectSession(const char* url) {
+  char host[128] = {};
+  if (!WeReadHttpClient::extractHttpsHost(url, host, sizeof(host))) host[0] = '\0';
+
+  for (auto& slot : slots_) {
+    if (slot.host[0] != '\0' && strcmp(slot.host, host) == 0) {
+      slot.lastUse = ++useCounter_;
+      return slot.session;
+    }
+  }
+  for (auto& slot : slots_) {
+    if (slot.host[0] == '\0') {
+      snprintf(slot.host, sizeof(slot.host), "%s", host);
+      slot.lastUse = ++useCounter_;
+      return slot.session;
+    }
+  }
+  // Every slot is bound to some other host. This is the three-host VIP rotation
+  // (m -> static -> www -> m ...), where no slot can ever be reused: the next
+  // request is another host change. Drop all of them before the handshake so
+  // only the new TLS context is resident -- that peak is what pushed the heap to
+  // its floor and starved the handshake. A two-host batch never reaches here.
+  for (auto& slot : slots_) {
+    slot.session.reset();
+    slot.host[0] = '\0';
+  }
+  SessionSlot& chosen = slots_[0];
+  snprintf(chosen.host, sizeof(chosen.host), "%s", host);
+  chosen.lastUse = ++useCounter_;
+  return chosen.session;
+}
+
 int JjwxcHttpTransport::request(const char* method, const char* url, const jjwxc::RequestHeader* headers,
                                 size_t headerCount, const char* body, size_t bodyLen, jjwxc::BodySink onBody,
                                 void* bodyCtx, jjwxc::HeaderSink onHeader, void* headerCtx) {
   if (!url || !url[0]) return jjwxc::kTransportNetwork;
   if (!WeReadHttpClient::networkReady()) return jjwxc::kTransportNoNetwork;
+
+  // Keep the CPU at full speed for the exchange. The TLS handshake's ECDHE
+  // scalar multiplication is CPU-bound and does not yield; at the 80 MHz idle
+  // clock it can hold core 0 past the 5 s task-watchdog window, which is how a
+  // retry run aborted (jjwxcJob running, IDLE0 starved). The lock ends with the
+  // request, so the idle downclock still applies between chapters. It is
+  // opportunistic (quiet): the render task also takes this single global lock,
+  // and losing the race must not print an error for every progress frame.
+  HalPowerManager::Lock powerLock(/*quiet=*/true);
 
   // After the early returns: an invalid URL is no reason to touch the radio.
   //
@@ -74,7 +128,7 @@ int JjwxcHttpTransport::request(const char* method, const char* url, const jjwxc
   options.bodySize = body ? bodyLen : 0;
   options.headers = mapped;
   options.headerCount = mappedCount;
-  options.timeoutMs = kTimeoutMs;
+  options.timeoutMs = requestTimeoutMs_;
   options.readBuffer = ioBuffer_;
   options.readBufferSize = sizeof(ioBuffer_);
 
@@ -137,16 +191,17 @@ int JjwxcHttpTransport::request(const char* method, const char* url, const jjwxc
   // opposite case: the peer closed a connection `connected()` still reported as open, and
   // reconnecting genuinely does fix it -- which is the failure this retry was written for.
   const bool retryable = method != nullptr && strcmp(method, "GET") == 0;
-  const uint32_t reusedBefore = session_.reusedRequests();
+  WeReadHttpClient::Session& session = selectSession(url);
+  const uint32_t reusedBefore = session.reusedRequests();
   int status = 0;
-  auto result = WeReadHttpClient::request(session_, url, options, onData, onHdr, status);
+  auto result = WeReadHttpClient::request(session, url, options, onData, onHdr, status);
 
-  if (retryable && result == WeReadHttpClient::Result::NetworkError && delivered == 0 &&
-      session_.reusedRequests() != reusedBefore) {
+  if (retryable && allowReconnect_ && result == WeReadHttpClient::Result::NetworkError && delivered == 0 &&
+      session.reusedRequests() != reusedBefore) {
     LOG_INF(kTag, "stale keep-alive session; reconnecting once for %.70s", url);
-    session_.reset();
+    session.reset();
     status = 0;
-    result = WeReadHttpClient::request(session_, url, options, onData, onHdr, status);
+    result = WeReadHttpClient::request(session, url, options, onData, onHdr, status);
   }
 
   switch (result) {

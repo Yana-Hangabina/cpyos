@@ -15,6 +15,8 @@
 #include <cstring>
 
 #if !defined(SIMULATOR)
+#include <esp_cpu.h>
+#include <esp_heap_caps.h>
 #include <esp_partition.h>
 #endif
 
@@ -28,6 +30,16 @@ constexpr size_t kChunkBytes = 16 * 1024;
 // working while a trie loads. Same reserve PinyinDb uses.
 constexpr size_t kContiguousReserve = 64 * 1024;
 
+#if !defined(SIMULATOR)
+// esp_partition_read disables the flash cache.  A render task whose stack lives
+// in PSRAM must never enter that path: the IDF cache guard asserts and reboots
+// the device.  preloadAll() runs on the main task; this check is the safety net
+// for languages it did not get to (or a missing preload call).
+bool stackIsInPsram() { return esp_ptr_external_ram(esp_cpu_get_sp()); }
+#else
+bool stackIsInPsram() { return false; }
+#endif
+
 }  // namespace
 
 HyphenationStore& HyphenationStore::shared() {
@@ -36,6 +48,7 @@ HyphenationStore& HyphenationStore::shared() {
 }
 
 bool HyphenationStore::patterns(const char lang2[2], SerializedHyphenationPatterns& out) {
+  if (disabled_) return false;
   if (lang2 == nullptr || lang2[0] == '\0' || lang2[1] == '\0') return false;
 
   // The cache holds successes and failures alike. A failure has to be remembered:
@@ -95,6 +108,57 @@ bool HyphenationStore::patterns(const char lang2[2], SerializedHyphenationPatter
   return true;
 }
 
+// Boot-time warm-up: the render task's stack lives in PSRAM, and every
+// esp_partition_read there trips the IDF cache guard.  Loading here, on the main
+// task, turns later patterns() calls into pure PSRAM cache hits.
+void HyphenationStore::releaseAll() {
+  for (size_t i = 0; i < HYPN_MAX_ENTRIES; ++i) {
+    slots_[i].buffer.reset();
+    slots_[i].patterns = {};
+    slots_[i].used = false;
+  }
+  slotCount_ = 0;
+  entryCount_ = 0;
+  source_ = Source::None;
+  haveLang_ = false;
+  disabled_ = true;
+  LOG_INF(kTag, "released all tries and disabled hyphenation for this boot");
+}
+
+void HyphenationStore::preloadAll() {
+  disabled_ = false;
+  if (!ensureIndex()) return;
+
+  for (uint32_t i = 0; i < entryCount_; ++i) {
+    HyphEntry entry{};
+    std::memcpy(&entry, prefix_ + HYPN_INDEX_OFFSET + i * HYPN_ENTRY_SIZE, sizeof(entry));
+
+    bool already = false;
+    for (size_t s = 0; s < slotCount_; ++s) {
+      if (slots_[s].used && slots_[s].lang[0] == entry.lang[0] && slots_[s].lang[1] == entry.lang[1]) {
+        already = true;
+        break;
+      }
+    }
+    if (already) continue;
+    if (slotCount_ >= HYPN_MAX_ENTRIES) break;
+
+    Slot& slot = slots_[slotCount_];
+    bool outOfMemory = false;
+    if (!loadBlob(entry, slot, outOfMemory)) {
+      if (!outOfMemory) rememberFailure(entry.lang);
+      continue;
+    }
+    slot.lang[0] = entry.lang[0];
+    slot.lang[1] = entry.lang[1];
+    slot.used = true;
+    slot.patterns = SerializedHyphenationPatterns{entry.rootOffset, slot.buffer.get(), entry.blobSize};
+    ++slotCount_;
+  }
+
+  LOG_INF(kTag, "preloaded %u/%u language(s) into PSRAM", (unsigned)slotCount_, (unsigned)entryCount_);
+}
+
 // Records "this language has no usable trie" so the answer is not recomputed per
 // section. The slot is permanent: nothing frees a loaded blob, so there is no state
 // where a latched failure could become stale within a session.
@@ -133,6 +197,12 @@ bool HyphenationStore::ensureIndex() {
 
   if (readIndexFromCard()) return true;
 #if !defined(SIMULATOR)
+  // Internal flash reads disable the cache.  A render task with a PSRAM stack
+  // must not enter this path; preloadAll() runs on the main task instead.
+  if (stackIsInPsram()) {
+    LOG_ERR(kTag, "partition index read refused: PSRAM stack");
+    return false;
+  }
   if (!partitionProbed_) {
     partitionProbed_ = true;
     if (readIndexFromPartition()) return true;
@@ -225,6 +295,7 @@ bool HyphenationStore::readIndexFromCard() {
 #if !defined(SIMULATOR)
 
 bool HyphenationStore::readIndexFromPartition() {
+  if (stackIsInPsram()) return false;
   const esp_partition_t* partition =
       esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, nullptr);
   if (partition == nullptr) return false;
@@ -270,6 +341,10 @@ bool HyphenationStore::readIndexFromPartition() {
 
 bool HyphenationStore::loadBlob(const HyphEntry& entry, Slot& slot, bool& outOfMemory) {
   outOfMemory = false;
+  if (source_ == Source::Partition && stackIsInPsram()) {
+    LOG_ERR(kTag, "partition blob read refused: PSRAM stack");
+    return false;
+  }
   if (!memory::psramHasHeadroom(entry.blobSize, entry.blobSize, kContiguousReserve)) {
     LOG_ERR(kTag, "no PSRAM headroom for a %u byte trie", (unsigned)entry.blobSize);
     outOfMemory = true;

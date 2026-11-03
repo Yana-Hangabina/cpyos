@@ -1,4 +1,7 @@
 #include "JjwxcActivity.h"
+#include "components/StatusCards.h"
+
+#include "JjwxcCommentActivity.h"
 
 #include <HalStorage.h>
 #include <I18n.h>
@@ -14,12 +17,15 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <netdb.h>
 #include <new>
 #include <strings.h>
 #include <type_traits>
 
+#include "BackgroundWork.h"
 #include "CrossPointState.h"
 #include "NetworkStartup.h"
 #include "SilentRestart.h"
@@ -28,13 +34,25 @@
 #include "activities/util/ConfirmationActivity.h"
 #include "activities/util/KeyboardEntryActivity.h"
 #include "components/UITheme.h"
+#include "components/icons/listIcons48.h"
 #include "components/themes/cpy/CpyTheme.h"
 #include "fontIds.h"
+#include "InxItemLayout.h"
 #include "util/BookCacheUtils.h"
 
+#include "JjwxcCommentFetcher.h"
 #include "JjwxcEpub.h"
+#include "JjwxcUpdates.h"
+#include "JjwxcPayKey.h"
+#include "JjwxcPurchaseConfirmActivity.h"
 
+#include <JjwxcComments.h>
+#include <JjwxcCrypto.h>
+#include <JjwxcDeviceAuth.h>
+#include <JjwxcFavorites.h>
 #include <JjwxcFontMap.h>
+#include <JjwxcProgress.h>
+#include <JjwxcPurchase.h>
 #include <JjwxcWap.h>
 #include <JjwxcWapLogin.h>
 
@@ -50,14 +68,29 @@ namespace {
 
 constexpr const char* kTag = "JJWXC";
 
-constexpr int kBodyFont = NOTOSANS_16_FONT_ID;
-constexpr int kSmallFont = UI_10_FONT_ID;
-constexpr int kListFont = NOTOSANS_14_FONT_ID;
+// JJWXC is an application screen, not a reading surface: use the same UI face
+// ladder as Settings/Home. The legacy NOTOSANS_* reader ids all resolve to the
+// single embedded 12 pt CJK fallback, so using them here mixed 12 pt titles with
+// 14/16 pt labels and ignored the SD UI font entirely.
+// Content pages share the system body size (14 pt) instead of one step
+// larger (UI_12 = 16 pt), so moving between Settings and the app no longer
+// changes the reading size of a heading.
+constexpr int kBodyFont = UI_10_FONT_ID;
+constexpr int kSmallFont = SMALL_FONT_ID;
+constexpr int kListFont = UI_10_FONT_ID;
 
 // Gap between the header-adjacent info block and the first list row. Rule #14
 // wants at least 6 px of visible space between interactive controls; the block
 // itself is inert text, and 12 px keeps it clear of the selection background.
 constexpr int kInfoBlockGap = 12;
+// Detail data band (design frame 11): three big numbers above the fact lines.
+constexpr int kDetailBandH = 112;
+constexpr int kDetailBandGap = 10;
+
+void drawDetailIcon(const GfxRenderer& renderer, const freeink::Icon& icon, const int x, const int y,
+                    const int size) {
+  renderer.drawMaskAA(icon.bits, icon.w, icon.h, x, y, size, size, true, true);
+}
 // CPY frame 12: the double rule between the pill band and the blurb, with its
 // gaps (5px rule block + air on both sides).
 constexpr int kCpyBlurbRuleBlock = 17;
@@ -168,6 +201,85 @@ void appendEllipsis(const GfxRenderer& renderer, const int fontId, char* buf, co
   if (used + markLen < bufSize) memcpy(buf + used, kEllipsis, markLen + 1);
 }
 
+// Keeps both ends of a title that does not fit, because a tail-only cut makes two
+// books whose names share a long prefix ("重生之…（一）" / "（二）") render as the
+// same string. The split is half for the head and half for the tail; the mark in
+// the middle is what says a cut happened.
+void copyMiddleEllipsis(const GfxRenderer& renderer, const int fontId, const char* src, char* out,
+                        const size_t outSize, const int maxWidth,
+                        const EpdFontFamily::Style style = EpdFontFamily::REGULAR) {
+  if (out == nullptr || outSize == 0) return;
+  out[0] = '\0';
+  if (src == nullptr || src[0] == '\0' || maxWidth <= 0) return;
+  const size_t total = strlen(src);
+  if (renderer.getTextWidth(fontId, src, style) <= maxWidth) {
+    const size_t n = std::min(total, outSize - 1);
+    memcpy(out, src, n);
+    out[n] = '\0';
+    return;
+  }
+  const int markWidth = renderer.getTextWidth(fontId, kEllipsis);
+  if (markWidth <= 0 || maxWidth <= markWidth) {
+    // Too narrow for a mark: keep the head, which is still better than nothing.
+    snprintf(out, outSize, "%s", src);
+    truncateToWidth(renderer, fontId, out, maxWidth);
+    return;
+  }
+  const int usable = maxWidth - markWidth;
+  const int tailBudget = usable / 2;
+  const int headBudget = usable - tailBudget;
+
+  // Walk backwards over whole code points until the tail budget is used up.
+  size_t tailStart = total;
+  int tailWidth = 0;
+  while (tailStart > 0) {
+    size_t cpStart = tailStart - 1;
+    while (cpStart > 0 && (static_cast<unsigned char>(src[cpStart]) & 0xC0) == 0x80) --cpStart;
+    const size_t len = tailStart - cpStart;
+    if (len >= 8) break;
+    char glyph[8] = {};
+    memcpy(glyph, src + cpStart, len);
+    const int advance = renderer.getTextAdvanceX(fontId, glyph, style);
+    if (tailWidth + advance > tailBudget) break;
+    tailWidth += advance;
+    tailStart = cpStart;
+  }
+
+  size_t headLen = 0;
+  int headWidth = 0;
+  while (headLen < tailStart) {
+    const auto lead = static_cast<unsigned char>(src[headLen]);
+    size_t len = 1;
+    if (lead >= 0xF0) len = 4;
+    else if (lead >= 0xE0) len = 3;
+    else if (lead >= 0xC0) len = 2;
+    if (headLen + len > tailStart) break;
+    if (len >= 8) break;
+    char glyph[8] = {};
+    memcpy(glyph, src + headLen, len);
+    const int advance = renderer.getTextAdvanceX(fontId, glyph, style);
+    if (headWidth + advance > headBudget) break;
+    headWidth += advance;
+    headLen += len;
+  }
+  if (headLen == 0 || tailStart >= total) {
+    // A single glyph is wider than half the line: keep the head and mark it.
+    snprintf(out, outSize, "%s", src);
+    appendEllipsis(renderer, fontId, out, outSize, maxWidth);
+    return;
+  }
+  size_t used = std::min(headLen, outSize - 1);
+  memcpy(out, src, used);
+  const size_t markLen = strlen(kEllipsis);
+  if (used + markLen + (total - tailStart) < outSize) {
+    memcpy(out + used, kEllipsis, markLen);
+    used += markLen;
+    memcpy(out + used, src + tailStart, total - tailStart);
+    used += total - tailStart;
+  }
+  out[used] = '\0';
+}
+
 // The catalogue sink needs both the activity (for the in-memory list) and the
 // merger that is streaming toc.bin, so it gets one context carrying both. The
 // merger lives on the worker task's stack for the duration of the fetch.
@@ -180,6 +292,10 @@ struct ChapterListCtx {
 struct ChapterSinkCtx {
   JjwxcEpub::ChapterWriter* writer;
   bool failed = false;
+  // Localised "作者有话说" heading, resolved once at the call site (tr() strings live
+  // for the life of the translation table, so the pointer can be held).
+  const char* noteHeading = nullptr;
+  bool sayStarted = false;
 };
 
 struct CoverSinkCtx {
@@ -193,6 +309,158 @@ struct CoverHeaderCtx {
   // gets the same budget.
   char location[256] = {};
 };
+
+// --- discovery sources -------------------------------------------------------
+//
+// Every path was fetched from the device's own session on 2026-10-17 and
+// answered 200 with a book list. Paths (not full URLs) so the host constant is
+// the one place the scheme lives; the WAP client is HTTPS-only.
+struct DiscoverSource {
+  const char* path;
+  StrId label;
+};
+
+constexpr DiscoverSource kDiscoverSources[] = {
+    {"/channel/index/gy", StrId::STR_JJWXC_CH_GY},
+    {"/channel/index/xy", StrId::STR_JJWXC_CH_XY},
+    {"/channel/index/dm", StrId::STR_JJWXC_CH_DM},
+    {"/channel/index/tr", StrId::STR_JJWXC_CH_TR},
+    {"/channel/index/nocp_plus", StrId::STR_JJWXC_CH_NOCP},
+    {"/channel/channel/bhxs", StrId::STR_JJWXC_CH_BH},
+    {"/endnovel", StrId::STR_JJWXC_ENDED},
+    {"/pindao/vip", StrId::STR_JJWXC_ALL_BOOKS},
+    {"/endnovel/index/half", StrId::STR_JJWXC_MONTHLY},
+    {"/pindao/vip?type=dp", StrId::STR_JJWXC_SHORT_STORY},
+    {"/free", StrId::STR_JJWXC_FREE},
+    {"/rank", StrId::STR_JJWXC_RANKING},
+    {"/ranks/vipgold/yq", StrId::STR_JJWXC_GOLD_RANK},
+    {"/ranks/recommend/yq", StrId::STR_JJWXC_RECOMMEND_RANK},
+};
+
+constexpr size_t kDiscoverSourceCount = sizeof(kDiscoverSources) / sizeof(kDiscoverSources[0]);
+
+// /assort's sortType values, in the order the site renders them. The label is
+// what the form row shows; `value` is what goes into the URL.
+struct AdvSortOption {
+  int value;
+  StrId label;
+};
+
+constexpr AdvSortOption kAdvSorts[] = {
+    {2, StrId::STR_JJWXC_SORT_POINTS},   {1, StrId::STR_JJWXC_SORT_UPDATED},      {3, StrId::STR_JJWXC_SORT_NEWEST},
+    {5, StrId::STR_JJWXC_SORT_WORDS},    {4, StrId::STR_JJWXC_SORT_FAVORITES},    {10, StrId::STR_JJWXC_SORT_FINISHED_SCORE},
+    {9, StrId::STR_JJWXC_SORT_RANDOM},
+};
+
+constexpr size_t kAdvSortCount = sizeof(kAdvSorts) / sizeof(kAdvSorts[0]);
+
+// tr() is a macro over an identifier (`StrId::id`); a label stored in a table is
+// already a StrId value, so it needs the lookup directly.
+const char* trId(const StrId id) { return I18n::getInstance().get(id); }
+
+// Resolves the tag NAMES the user typed into the numeric ids /assort's form
+// actually posts. Done while streaming the dictionary, so no tag table has to be
+// kept: the page carries 279 tags and storing them would be ~12 KB of stack for
+// a lookup that runs once per search.
+constexpr size_t kMaxAdvTags = 4;  // the site itself refuses more than four with AND
+
+struct TagResolveCtx {
+  const char* include = nullptr;
+  const char* exclude = nullptr;
+  uint8_t includeFound = 0;  // bit per token
+  uint8_t excludeFound = 0;
+  uint8_t includeCount = 0;
+  uint8_t excludeCount = 0;
+  char includeIds[64] = {};
+  char excludeIds[64] = {};
+  char missing[32] = {};
+};
+
+// Iterates comma-separated tokens, trimming ASCII spaces. Returns false at end.
+bool nextToken(const char*& p, char* out, size_t cap) {
+  if (p == nullptr || *p == '\0') return false;
+  while (*p == ' ') ++p;
+  const char* start = p;
+  while (*p != '\0' && *p != ',') ++p;
+  const char* end = p;
+  while (end > start && end[-1] == ' ') --end;
+  if (*p == ',') ++p;
+  const size_t n = static_cast<size_t>(end - start);
+  if (n == 0 || n + 1 > cap) {
+    out[0] = '\0';
+    return *p != '\0' || n > 0;
+  }
+  memcpy(out, start, n);
+  out[n] = '\0';
+  return true;
+}
+
+uint8_t countTokens(const char* list) {
+  if (list == nullptr || list[0] == '\0') return 0;
+  const char* p = list;
+  char token[32];
+  uint8_t n = 0;
+  while (nextToken(p, token, sizeof(token))) {
+    if (token[0] != '\0') ++n;
+    if (n >= kMaxAdvTags) break;
+  }
+  return n;
+}
+
+bool tokenIndexForName(const char* list, const char* name, uint8_t* indexOut, uint8_t* countOut) {
+  if (list == nullptr || list[0] == '\0') return false;
+  const char* p = list;
+  char token[32];
+  uint8_t i = 0;
+  while (nextToken(p, token, sizeof(token))) {
+    if (i >= kMaxAdvTags) break;
+    if (token[0] != '\0' && strcmp(token, name) == 0) {
+      *indexOut = i;
+      if (countOut != nullptr) *countOut = static_cast<uint8_t>(i + 1);
+      return true;
+    }
+    ++i;
+  }
+  return false;
+}
+
+void appendId(char* out, size_t cap, const char* id) {
+  const size_t used = strlen(out);
+  if (used > 0 && used + 1 < cap) {
+    out[used] = ',';
+    out[used + 1] = '\0';
+  }
+  snprintf(out + strlen(out), cap - strlen(out), "%s", id);
+}
+
+bool resolveTagSink(void* ctx, const jjwxc::AssortTag& tag, size_t) {
+  auto* c = static_cast<TagResolveCtx*>(ctx);
+  uint8_t idx = 0;
+  if (tokenIndexForName(c->include, tag.name, &idx, &c->includeCount)) {
+    c->includeFound |= static_cast<uint8_t>(1u << idx);
+    appendId(c->includeIds, sizeof(c->includeIds), tag.id);
+  }
+  if (tokenIndexForName(c->exclude, tag.name, &idx, &c->excludeCount)) {
+    c->excludeFound |= static_cast<uint8_t>(1u << idx);
+    appendId(c->excludeIds, sizeof(c->excludeIds), tag.id);
+  }
+  return true;
+}
+
+// Copies the first unresolved token into `missing`.
+void firstMissing(const char* list, const uint8_t found, const uint8_t count, char* missing, size_t cap) {
+  if (list == nullptr || list[0] == '\0') return;
+  const char* p = list;
+  char token[32];
+  uint8_t i = 0;
+  while (nextToken(p, token, sizeof(token)) && i < count) {
+    if (token[0] != '\0' && (found & (1u << i)) == 0) {
+      snprintf(missing, cap, "%s", token);
+      return;
+    }
+    ++i;
+  }
+}
 
 }  // namespace
 
@@ -237,12 +505,88 @@ bool collectBuffer(void* ctx, const uint8_t* data, size_t len) {
 // unreachable anyway.
 void jobTrampoline(void* param) {
   auto* self = static_cast<JjwxcActivity*>(param);
-  self->runJobBody();
+  // Whole-book downloads and the comment queue both run here. The standby
+  // overlay must not suspend or power off while this guard is alive. Scope it
+  // to the body: the final vTaskSuspend(nullptr) never returns until the job is
+  // reaped, and an armed guard left around it would block light sleep forever.
+  {
+    background_work::Guard backgroundGuard;
+    self->runJobBody();
+  }
   self->signalJobDone();
   vTaskSuspend(nullptr);
 }
 
 }  // namespace
+
+// ---------------------------------------------------------------------------
+// Reader deep link
+// ---------------------------------------------------------------------------
+
+JjwxcActivity::DeepLinkAction JjwxcActivity::pendingDeepLinkAction_ = JjwxcActivity::DeepLinkAction::None;
+JjwxcActivity::MenuShortcut JjwxcActivity::pendingMenuShortcut_ = JjwxcActivity::MenuShortcut::None;
+char JjwxcActivity::pendingDeepLinkNovelId_[16] = {};
+char JjwxcActivity::pendingDeepLinkQuery_[32] = {};
+uint32_t JjwxcActivity::pendingDeepLinkChapterId_ = 0;
+bool JjwxcActivity::pendingDeepLinkOpenChapter_ = false;
+
+void JjwxcActivity::requestDeepLink(const char* novelId, const DeepLinkAction action, const uint32_t chapterId,
+                                    const bool openChapter) {
+  pendingDeepLinkAction_ = DeepLinkAction::None;
+  pendingDeepLinkNovelId_[0] = '\0';
+  pendingDeepLinkChapterId_ = 0;
+  pendingDeepLinkOpenChapter_ = false;
+  pendingDeepLinkQuery_[0] = '\0';
+  const bool needsBook = action != DeepLinkAction::RefreshUpdates && action != DeepLinkAction::Search &&
+                         action != DeepLinkAction::OpenCacheQueue;
+  if (action == DeepLinkAction::None) return;
+  if (needsBook && (novelId == nullptr || novelId[0] == '\0')) return;
+  pendingDeepLinkAction_ = action;
+  snprintf(pendingDeepLinkNovelId_, sizeof(pendingDeepLinkNovelId_), "%s", novelId ? novelId : "");
+  pendingDeepLinkChapterId_ = chapterId;
+  pendingDeepLinkOpenChapter_ = openChapter;
+}
+
+void JjwxcActivity::requestSearchDeepLink(const char* query) {
+  pendingDeepLinkAction_ = DeepLinkAction::None;
+  pendingDeepLinkNovelId_[0] = '\0';
+  pendingDeepLinkChapterId_ = 0;
+  pendingDeepLinkOpenChapter_ = false;
+  pendingDeepLinkQuery_[0] = '\0';
+  if (query == nullptr || query[0] == '\0') return;
+  pendingDeepLinkAction_ = DeepLinkAction::Search;
+  snprintf(pendingDeepLinkQuery_, sizeof(pendingDeepLinkQuery_), "%s", query);
+}
+
+void JjwxcActivity::requestMenuShortcut(const MenuShortcut shortcut) {
+  pendingMenuShortcut_ = shortcut;
+}
+
+void JjwxcActivity::finishDeepLink(const DeepLinkAction action, const bool completed, const bool readable) {
+  JjwxcReaderResult::Action readerAction = JjwxcReaderResult::Action::None;
+  switch (action) {
+    case DeepLinkAction::UpdateChapterList:
+      readerAction = JjwxcReaderResult::Action::ChapterList;
+      break;
+    case DeepLinkAction::UpdateCurrentChapter:
+      readerAction = JjwxcReaderResult::Action::CurrentChapter;
+      break;
+    case DeepLinkAction::CacheChapter:
+      readerAction = JjwxcReaderResult::Action::ChapterCached;
+      break;
+    case DeepLinkAction::PurchaseChapter:
+      readerAction = JjwxcReaderResult::Action::ChapterPurchased;
+      break;
+    case DeepLinkAction::OpenBookDetail:
+    case DeepLinkAction::RefreshUpdates:  // the Library reads `completed`, not an action
+    case DeepLinkAction::None:
+      break;
+  }
+  ActivityResult result;
+  result.data = JjwxcReaderResult{readerAction, completed, deepLinkChapterId_, readable, deepLinkOpenChapter_};
+  setResult(std::move(result));
+  finish();
+}
 
 // ---------------------------------------------------------------------------
 // WAP session
@@ -322,6 +666,9 @@ bool JjwxcActivity::haveSession() const {
 
 void JjwxcActivity::onEnter() {
   Activity::onEnter();
+  // A long-press sleep may have set the foreground-job stop flag; a fresh entry
+  // means no foreground job owns the radio.
+  jjwxc_cache_service::setForegroundJob(false);
   renderer.setOrientation(GfxRenderer::Orientation::Portrait);
   // Reclaims the SD font and the renderer font cache when PSRAM/internal
   // headroom is low, before the Wi-Fi driver starts allocating. This board needs
@@ -350,6 +697,7 @@ void JjwxcActivity::onEnter() {
     }
   }
   JjwxcStore::ensureRoot();
+  JjwxcStore::loadCacheCommentBodiesPref(cacheCommentBodies_);
   // One-shot migration off the pre-EPUB TXT products. Nothing reads them any more
   // and the reader progress they anchored is discarded by design, so this only
   // reclaims card space. It is idempotent (a missing directory is success) and a
@@ -392,6 +740,7 @@ void JjwxcActivity::onEnter() {
   deviceCodeSent_ = false;
 
   vipChainProven_ = false;
+  vipNoteProven_ = false;
   busyScreen_ = false;
   sleepHoldoffUntil_ = 0;
   lastProgressBucket_ = 0;
@@ -402,6 +751,7 @@ void JjwxcActivity::onEnter() {
   refreshPending_ = false;
   appendOnlyRun_ = true;
   jobPackageFailed_ = false;
+  jobPurchased_ = false;
   jobStoppedAtPurchase_ = false;
   jobStoppedOrdinal_ = 0;
   jobTargetSpine_ = -1;
@@ -409,6 +759,14 @@ void JjwxcActivity::onEnter() {
   tokenProbed_ = false;
   tokenLiveness_ = jjwxc::TokenLiveness::Alive;
   probeStatus_ = jjwxc::Status::Ok;
+  deepLinkAction_ = DeepLinkAction::None;
+  deepLinkReturnAction_ = DeepLinkAction::None;
+  deepLinkChapterId_ = 0;
+  deepLinkOpenChapter_ = false;
+  deepLinkOpenBookDetail_ = false;
+  pendingDeepLinkOrdinal_ = -1;
+  memset(contentKey_, 0, sizeof(contentKey_));
+  contentKeyPath_.clear();
   dlPath_.clear();
   novel_ = JjwxcStore::NovelRecord{};
   intro_.clear();
@@ -418,6 +776,115 @@ void JjwxcActivity::onEnter() {
   optionPopupClosing_ = false;
 
   enter(JjwxcStore::isDisclaimerAccepted() ? State::Menu : State::Disclaimer);
+
+  // A request from the reader's menu goes straight to the book and then runs one
+  // action; it never bypasses the disclaimer.
+  const DeepLinkAction requested = pendingDeepLinkAction_;
+  char requestedNovel[sizeof(pendingDeepLinkNovelId_)] = {};
+  if (requested != DeepLinkAction::None) {
+    snprintf(requestedNovel, sizeof(requestedNovel), "%s", pendingDeepLinkNovelId_);
+  }
+  const uint32_t requestedChapterId = pendingDeepLinkChapterId_;
+  const bool requestedOpenChapter = pendingDeepLinkOpenChapter_;
+  char requestedQuery[sizeof(pendingDeepLinkQuery_)] = {};
+  snprintf(requestedQuery, sizeof(requestedQuery), "%s", pendingDeepLinkQuery_);
+  pendingDeepLinkAction_ = DeepLinkAction::None;
+  pendingDeepLinkNovelId_[0] = '\0';
+  pendingDeepLinkChapterId_ = 0;
+  pendingDeepLinkOpenChapter_ = false;
+  pendingDeepLinkQuery_[0] = '\0';
+  if (requested == DeepLinkAction::Search) {
+    if (!JjwxcStore::isDisclaimerAccepted() || requestedQuery[0] == '\0') {
+      enter(State::Menu);
+      return;
+    }
+    keyword_ = requestedQuery;
+    searchType_ = 1;
+    deepLinkAction_ = DeepLinkAction::None;
+    deepLinkReturnAction_ = DeepLinkAction::None;
+    runSearch();
+    return;
+  }
+  if (requested == DeepLinkAction::RefreshUpdates) {
+    // A sync request must never leave the user staring at the app's menu: with
+    // no accepted disclaimer (or no session, checked inside runUpdateCheck) the
+    // honest answer is "could not check", returned to the caller at once.
+    if (!JjwxcStore::isDisclaimerAccepted()) {
+      LOG_INF(kTag, "update check skipped: disclaimer not accepted");
+      finishDeepLink(DeepLinkAction::RefreshUpdates, false);
+      return;
+    }
+    deepLinkAction_ = DeepLinkAction::RefreshUpdates;
+    deepLinkReturnAction_ = DeepLinkAction::RefreshUpdates;
+    runUpdateCheck();
+    return;
+  }
+  if (requested == DeepLinkAction::OpenCacheQueue) {
+    if (!JjwxcStore::isDisclaimerAccepted()) {
+      enter(State::Menu);
+      return;
+    }
+    enterCacheQueue();
+    return;
+  }
+  if (requested == DeepLinkAction::EnqueueComments) {
+    if (!JjwxcStore::isDisclaimerAccepted() || requestedNovel[0] == '\0') {
+      enter(State::Menu);
+      return;
+    }
+    JjwxcStore::TocSummary summary;
+    uint32_t highest = 0;
+    if (!JjwxcStore::readTocSummary(requestedNovel, summary, highest) || summary.count == 0) {
+      showMessage(tr(STR_JJWXC_NO_CATALOGUE), State::Menu);
+      return;
+    }
+    JjwxcStore::NovelRecord rec;
+    const char* bookTitle = requestedNovel;
+    if (JjwxcStore::loadNovel(requestedNovel, rec)) {
+      if (rec.title[0]) bookTitle = rec.title;
+    }
+    novelId_ = requestedNovel;
+    enqueueCommentQueue(requestedNovel, bookTitle, 0, summary.count - 1);
+    enterCacheQueue();
+    return;
+  }
+  if (requested != DeepLinkAction::None && requestedNovel[0] != '\0' && JjwxcStore::isDisclaimerAccepted()) {
+    deepLinkAction_ = requested;
+    // The detail page is a destination, not a maintenance job: it stays open
+    // until Back, so it must not auto-finish after openBook().
+    deepLinkReturnAction_ = requested == DeepLinkAction::OpenBookDetail ? DeepLinkAction::None : requested;
+    deepLinkChapterId_ = requestedChapterId;
+    deepLinkOpenChapter_ = requestedOpenChapter;
+    deepLinkOpenBookDetail_ = requested == DeepLinkAction::OpenBookDetail;
+    openBook(requestedNovel);
+  }
+
+  // Find-page shortcuts (书架 / 发现 / 搜索 / 账号) land on the app's own
+  // surface. A shortcut never overrides a reader deep link, and it is dropped
+  // while the disclaimer is still pending so the notice cannot be skipped.
+  const MenuShortcut shortcut = pendingMenuShortcut_;
+  pendingMenuShortcut_ = MenuShortcut::None;
+  if (requested == DeepLinkAction::None && shortcut != MenuShortcut::None &&
+      JjwxcStore::isDisclaimerAccepted()) {
+    switch (shortcut) {
+      case MenuShortcut::Shelf:
+        shelfClassId_.clear();
+        shelfTitle_.clear();
+        loadShelf();
+        break;
+      case MenuShortcut::Discover:
+        enter(State::Discover);
+        break;
+      case MenuShortcut::Search:
+        enter(State::AdvancedSearch);
+        break;
+      case MenuShortcut::Account:
+        enter(State::Account);
+        break;
+      default:
+        break;
+    }
+  }
 }
 
 void JjwxcActivity::onExit() {
@@ -425,6 +892,7 @@ void JjwxcActivity::onExit() {
   // the popup must not outlive the screen that owns it.
   optionPopup_.dismiss();
   stopJob();
+  jjwxc_cache_service::setForegroundJob(false);
   // Rule #5, and the bitmap points at this file: both go before the activity does.
   releaseCover();
   transport_.resetSession();
@@ -457,6 +925,14 @@ void JjwxcActivity::onExit() {
 bool JjwxcActivity::preventAutoSleep() {
   if (jobRunning_) return true;
   return sleepHoldoffUntil_ != 0 && static_cast<int32_t>(millis() - sleepHoldoffUntil_) < 0;
+}
+
+void JjwxcActivity::prepareForSleep() {
+  // Explicit deep sleep (long press): let the background cache persist at its
+  // next checkpoint instead of being cut off mid-write. The flag is in RAM only,
+  // so a reboot starts with a clean slate.
+  jjwxc_cache_service::setForegroundJob(true);
+  if (jobRunning_) jobCancel_.store(true);
 }
 
 void JjwxcActivity::enter(State next) {
@@ -508,12 +984,43 @@ void JjwxcActivity::armInputBarrier() {
   // snapshot, so the frame is dropped whole; then wait out any physical button
   // that is genuinely still held. One gesture must produce one action.
   entryFrame_ = true;
-  fullRefreshPending_ = true;
+  // Deliberately NOT arming a full GC16 here: a state change repaints the whole
+  // frame, and the differential GL16 push drives every changed pixel cleanly.
+  // Forcing FULL on all ~38 transitions made the app flash black/white on every
+  // step (shelf -> detail -> chapters -> range ...), far past the panel's
+  // 1-in-N sweep cadence that every other activity relies on. The genuinely
+  // full-frame rewrites that benefit from a clean sweep (entering the download
+  // screen, a chip flipping filled<->outlined, a blurb expanding a screenful of
+  // prose) still arm fullRefreshPending_ at their own call sites.
   waitForConfirmRelease_ = mappedInput.isPressed(MappedInputManager::Button::Confirm);
   waitForBackRelease_ = mappedInput.isPressed(MappedInputManager::Button::Back);
 }
 
+void JjwxcActivity::showToast(const char* text, const uint32_t durationMs) {
+  toast_.show(text, millis(), durationMs);
+  requestUpdate();
+}
+
 void JjwxcActivity::showMessage(std::string text, State returnTo, std::string heading) {
+  // Short failures stay on the page they happened on: a dialog over the list or
+  // the detail card keeps the level the user was on, which is the whole point of
+  // the "no full-page status" rule. A report that needs more than the dialog's
+  // three-line body band still gets its own page -- that is the only case where
+  // the text would otherwise be cut.
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, true);
+  const int bodyWidth = InxOptionGeometry::panelWidth(safe) - InxOptionGeometry::headlineInnerPad * 2;
+  const auto lines = renderer.wrappedText(kBodyFont, text.c_str(), bodyWidth,
+                                          InxOptionGeometry::headlineMaxLines + 1, EpdFontFamily::REGULAR);
+  if (static_cast<int>(lines.size()) <= InxOptionGeometry::headlineMaxLines) {
+    enter(returnTo);  // paints the page behind and drops any stale dialog
+    const char* ok[1] = {tr(STR_OK_BUTTON)};
+    // The popup owns its own press/release barriers; the host's are not armed so
+    // the OK tap cannot be swallowed after the dialog closes.
+    optionPopup_.showMessage(heading.c_str(), text.c_str(), ok, 1, 0, [](int) {});
+    requestUpdate();
+    return;
+  }
+
   message_ = std::move(text);
   messageHeading_ = std::move(heading);
   returnState_ = returnTo;
@@ -618,6 +1125,8 @@ const char* JjwxcActivity::stateLabel(const uint8_t rawState) {
       return tr(STR_JJWXC_CHAPTER_UNPURCHASED);
     case JjwxcStore::ChapterState::Locked:
       return tr(STR_JJWXC_STATE_LOCKED);
+    case JjwxcStore::ChapterState::AppOnly:
+      return tr(STR_JJWXC_STATE_APP_ONLY);
     case JjwxcStore::ChapterState::Missing:
       break;
   }
@@ -629,6 +1138,7 @@ const char* JjwxcActivity::stateLabel(const uint8_t rawState) {
 // ---------------------------------------------------------------------------
 
 void JjwxcActivity::rebuildRows() {
+  loadCacheQueue();
   rows_.clear();
   rowIds_.clear();
   // The detail block reserves room for the action rows, so a change in how many
@@ -642,12 +1152,28 @@ void JjwxcActivity::rebuildRows() {
     case State::Menu:
       rows_.push_back({tr(STR_JJWXC_SHELF), haveSession() ? tr(STR_JJWXC_SHELF_HINT) : tr(STR_JJWXC_NEED_LOGIN)});
       rowIds_.push_back("shelf");
-      // Says plainly that search is not wired up, rather than offering it and then
-      // reporting a login problem the user cannot fix by logging in.
+      // Discovery and both search modes are anonymous, so none of them is gated
+      // on the session. The subtitle says waht the row does, not what it needs.
+      rows_.push_back({tr(STR_JJWXC_DISCOVER), tr(STR_JJWXC_DISCOVER_HINT)});
+      rowIds_.push_back("discover");
+      // One entry: the page itself switches between title, author and advanced.
       rows_.push_back({tr(STR_JJWXC_SEARCH), tr(STR_JJWXC_SEARCH_HINT)});
       rowIds_.push_back("search");
+      // Favourites are the one browsing surface that needs the session; the
+      // other lists above are anonymous.
+      if (haveSession()) {
+        rows_.push_back({tr(STR_JJWXC_FAVORITES), tr(STR_JJWXC_FAVORITES_HINT)});
+        rowIds_.push_back("favorites");
+      }
       rows_.push_back({tr(STR_JJWXC_LIBRARY), tr(STR_JJWXC_LIBRARY_HINT)});
       rowIds_.push_back("library");
+      {
+        char countLine[48];
+        snprintf(countLine, sizeof(countLine), tr(STR_JJWXC_CACHE_COUNT_FMT),
+                 static_cast<unsigned>(cacheQueueCount_));
+        rows_.push_back({tr(STR_JJWXC_CACHE_QUEUE), countLine});
+        rowIds_.push_back("cachequeue");
+      }
       // WAP hands back no nickName in a JSON field; there is a `nickname` cookie, but
       // it is percent-encoded UTF-8 and decoding it is not worth a branch here. The
       // generic label is honest about what we know.
@@ -656,6 +1182,81 @@ void JjwxcActivity::rebuildRows() {
                                      : tr(STR_JJWXC_NOT_LOGGED_IN)});
       rowIds_.push_back("account");
       break;
+    case State::CacheQueue: {
+      if (cacheQueueCount_ == 0) {
+        // Nothing to start, pause or clear: an "already done" toggle row would
+        // only offer a tap that does nothing.
+        rows_.push_back({tr(STR_JJWXC_CACHE_EMPTY), ""});
+        rowIds_.push_back("");
+        break;
+      }
+      bool anyWork = false;
+      bool anyDone = false;
+      for (size_t i = 0; i < cacheQueueCount_; ++i) {
+        if (static_cast<JjwxcCacheQueue::State>(cacheQueue_[i].state) == JjwxcCacheQueue::State::Done) {
+          anyDone = true;
+        } else {
+          anyWork = true;
+        }
+      }
+      const char* top = queueStatus_.workerActive ? tr(STR_JJWXC_CACHE_PAUSE)
+                        : anyWork                  ? tr(STR_JJWXC_CACHE_RESUME)
+                                                   : tr(STR_JJWXC_CACHE_DONE);
+      char countLine[48];
+      snprintf(countLine, sizeof(countLine), tr(STR_JJWXC_CACHE_COUNT_FMT),
+               static_cast<unsigned>(cacheQueueCount_));
+      rows_.push_back({top, countLine});
+      rowIds_.push_back("__toggle");
+      const auto stateText = [](const uint8_t raw) -> const char* {
+        switch (static_cast<JjwxcCacheQueue::State>(raw)) {
+          case JjwxcCacheQueue::State::Running: return tr(STR_JJWXC_CACHE_RUNNING);
+          case JjwxcCacheQueue::State::Paused: return tr(STR_JJWXC_CACHE_PAUSED);
+          case JjwxcCacheQueue::State::NeedsWifi: return tr(STR_JJWXC_CACHE_NEEDS_WIFI);
+          case JjwxcCacheQueue::State::NeedsLogin: return tr(STR_JJWXC_CACHE_NEEDS_LOGIN);
+          case JjwxcCacheQueue::State::Done: return tr(STR_JJWXC_CACHE_DONE);
+          case JjwxcCacheQueue::State::Error: return tr(STR_JJWXC_ERR_SERVER);
+          default: return tr(STR_JJWXC_CACHE_WAITING);
+        }
+      };
+      for (size_t i = 0; i < cacheQueueCount_; ++i) {
+        const JjwxcCacheQueue::Item& item = cacheQueue_[i];
+        uint32_t dc = item.doneChapters;
+        uint32_t tc = item.totalChapters;
+        uint32_t dp = item.doneParagraphs;
+        uint32_t tp = item.totalParagraphs;
+        uint8_t state = item.state;
+        if (queueStatus_.workerActive && i == queueStatus_.itemIndex) {
+          dc = queueStatus_.doneChapters;
+          tc = queueStatus_.totalChapters;
+          dp = queueStatus_.doneParagraphs;
+          tp = queueStatus_.totalParagraphs;
+          state = static_cast<uint8_t>(JjwxcCacheQueue::State::Running);
+        } else if (queueStatus_.userPaused && state != static_cast<uint8_t>(JjwxcCacheQueue::State::Done)) {
+          state = static_cast<uint8_t>(JjwxcCacheQueue::State::Paused);
+        }
+        char progress[96];
+        if (tp > 0) {
+          snprintf(progress, sizeof(progress), tr(STR_JJWXC_CACHE_PROGRESS_FMT), static_cast<unsigned long>(dp),
+                   static_cast<unsigned long>(tp), static_cast<unsigned long>(dc),
+                   static_cast<unsigned long>(tc));
+        } else {
+          snprintf(progress, sizeof(progress), tr(STR_JJWXC_CACHE_PROGRESS_UNKNOWN_FMT),
+                   static_cast<unsigned long>(dc), static_cast<unsigned long>(tc),
+                   static_cast<unsigned long>(dp));
+        }
+        char sub2[192];
+        snprintf(sub2, sizeof(sub2), "%s · %s", progress, stateText(state));
+        rows_.push_back({item.title[0] ? item.title : item.novelId, sub2});
+        char rowId[16];
+        snprintf(rowId, sizeof(rowId), "item:%u", static_cast<unsigned>(i));
+        rowIds_.push_back(rowId);
+      }
+      if (anyDone) {
+        rows_.push_back({tr(STR_JJWXC_CACHE_CLEAR_DONE), ""});
+        rowIds_.push_back("__clear");
+      }
+      break;
+    }
     case State::Account: {
       // Two distinct entry points rather than one "Login" that silently reuses the
       // saved name: the user has to be able to tell whether confirming will log in
@@ -676,6 +1277,12 @@ void JjwxcActivity::rebuildRows() {
       rows_.push_back({loginLabel, tr(STR_JJWXC_LOGIN_HINT)});
       rowIds_.push_back("login");
       if (haveSession()) {
+        // Already signed in: approval is for the next login, not this one.
+      } else if (hasLoginPassword()) {
+        rows_.push_back({tr(STR_JJWXC_AUTH_APPROVE), tr(STR_JJWXC_AUTH_APPROVE_HINT)});
+        rowIds_.push_back("authapprove");
+      }
+      if (haveSession()) {
         rows_.push_back({tr(STR_JJWXC_LOGOUT), tr(STR_JJWXC_LOGOUT_HINT)});
         rowIds_.push_back("logout");
       }
@@ -684,6 +1291,10 @@ void JjwxcActivity::rebuildRows() {
       if (savedAccount_.valid()) {
         rows_.push_back({tr(STR_JJWXC_CLEAR_ACCOUNT), tr(STR_JJWXC_CLEAR_ACCOUNT_HINT)});
         rowIds_.push_back("clearaccount");
+      }
+      if (jjwxcpay::available()) {
+        rows_.push_back({tr(STR_JJWXC_CLEAR_PAY_PASSWORD), tr(STR_JJWXC_CLEAR_PAY_PASSWORD_HINT)});
+        rowIds_.push_back("clearpay");
       }
       break;
     }
@@ -703,6 +1314,104 @@ void JjwxcActivity::rebuildRows() {
         }
         rows_.push_back({b.novelName, sub});
         rowIds_.push_back(b.novelId);
+      }
+      break;
+    case State::Discover:
+      for (const auto& source : kDiscoverSources) {
+        rows_.push_back({trId(source.label), ""});
+        rowIds_.push_back(source.path);
+      }
+      break;
+    case State::DiscoverList:
+      for (const auto& b : discover_) {
+        rows_.push_back({b.novelName, b.authorName});
+        rowIds_.push_back(b.novelId);
+      }
+      if (!discoverNextUrl_.empty() && rows_.size() < kMaxRows) {
+        rows_.push_back({tr(STR_JJWXC_NEXT_PAGE), ""});
+        rowIds_.push_back("__next");
+      }
+      break;
+    case State::AdvancedSearch: {
+      // The mode is chosen with the three chips drawn above this list
+      // (renderSearchChips()). It is deliberately NOT a row any more: the old
+      // "search mode" row repeated the same three labels a second time, two
+      // controls for one setting, and the chips are the one a touch user aims at.
+      const char* any = tr(STR_JJWXC_ADV_ANY);
+      rows_.push_back({tr(STR_JJWXC_ADV_KEYWORD), advKeyword_.empty() ? any : advKeyword_.c_str()});
+      rowIds_.push_back("advkeyword");
+      if (searchMode_ == 2) {
+        rows_.push_back({tr(STR_JJWXC_ADV_INCLUDE), advInclude_.empty() ? any : advInclude_.c_str()});
+        rowIds_.push_back("advinclude");
+        rows_.push_back({tr(STR_JJWXC_ADV_EXCLUDE), advExclude_.empty() ? any : advExclude_.c_str()});
+        rowIds_.push_back("advexclude");
+        const char* finish = advFinish_ == 1 ? tr(STR_JJWXC_ADV_SERIAL)
+                             : advFinish_ == 2 ? tr(STR_JJWXC_ADV_FINISHED)
+                                               : any;
+        rows_.push_back({tr(STR_JJWXC_ADV_STATUS), finish});
+        rowIds_.push_back("advfinish");
+        rows_.push_back({tr(STR_JJWXC_ADV_SORT), trId(kAdvSorts[advSort_].label)});
+        rowIds_.push_back("advsort");
+      }
+      // Always last: renderSearchRows() paints this row's band as the search
+      // button, and onListConfirm() is what both the tap and the keyboard reach.
+      rows_.push_back({tr(STR_JJWXC_ADV_RUN), ""});
+      rowIds_.push_back("advrun");
+      break;
+    }
+    case State::Favorites: {
+      rows_.push_back({tr(STR_JJWXC_FAV_ALL), ""});
+      rowIds_.push_back("__all");
+      for (const auto& c : favClasses_) {
+        // The site's negative ids are pseudo views (weekly activity, recent
+        // reading, temp shelf, local import), not folders a book can be filed in.
+        if (c.id[0] == '-') continue;
+        rows_.push_back({c.name, ""});
+        rowIds_.push_back(c.id);
+      }
+      rows_.push_back({tr(STR_JJWXC_FAV_CREATE), ""});
+      rowIds_.push_back("__create");
+      for (const auto& c : favClasses_) {
+        if (c.id[0] != '-' && strcmp(c.id, "0") != 0) {
+          rows_.push_back({tr(STR_JJWXC_FAV_MANAGE), ""});
+          rowIds_.push_back("__manage");
+          break;
+        }
+      }
+      break;
+    }
+    case State::FavoritePicker:
+      for (const auto& c : favClasses_) {
+        if (c.id[0] == '-') continue;
+        rows_.push_back({c.name, ""});
+        rowIds_.push_back(c.id);
+      }
+      break;
+    case State::FavoriteManage:
+      for (const auto& c : favClasses_) {
+        if (c.id[0] == '-' || strcmp(c.id, "0") == 0) continue;
+        rows_.push_back({c.name, ""});
+        rowIds_.push_back(c.id);
+      }
+      break;
+    case State::ParagraphComments:
+      for (const auto& p : paragraphs_) {
+        char label[64];
+        snprintf(label, sizeof(label), tr(STR_JJWXC_COMMENTS_PARAGRAPH_FMT),
+                 static_cast<unsigned long>(strtoul(p.paragraphId, nullptr, 10)),
+                 static_cast<unsigned long>(p.total));
+        rows_.push_back({label, ""});
+        rowIds_.push_back(p.paragraphId);
+      }
+      break;
+    case State::CommentList:
+      for (const auto& c : comments_) {
+        rows_.push_back({c.body, c.author});
+        rowIds_.push_back("comment");
+      }
+      if (comments_.size() < commentTotal_) {
+        rows_.push_back({tr(STR_JJWXC_COMMENTS_MORE), ""});
+        rowIds_.push_back("__more");
       }
       break;
     case State::SearchResults:
@@ -730,6 +1439,46 @@ void JjwxcActivity::rebuildRows() {
       rowIds_.push_back("cache");
       rows_.push_back({tr(STR_JJWXC_CHAPTERS), ""});
       rowIds_.push_back("chapters");
+      if (haveSession()) {
+        // The site's add endpoint rejects a book that is already favourited (1059),
+        // so the label and the action depend on the state fetched with the book.
+        // The destructive row appears ONLY when we know the book is favourited;
+        // before this the cancel button was always shown and always "succeeded".
+        const bool knownFav = favoriteKnown_ && isFavorite_;
+        rows_.push_back({knownFav ? tr(STR_JJWXC_FAV_CHANGE) : tr(STR_JJWXC_FAV_ADD),
+                         knownFav && !favoriteClassName_.empty() ? favoriteClassName_.c_str() : ""});
+        rowIds_.push_back("favadd");
+        if (knownFav) {
+          rows_.push_back({tr(STR_JJWXC_FAV_REMOVE), ""});
+          rowIds_.push_back("favdel");
+        }
+      }
+      // Downloaded-book maintenance. These used to be unreachable: the
+      // "Downloaded" list opened the reader directly, so there was no way to see
+      // or refresh a book's chapters without going through search again.
+      rows_.push_back({tr(STR_JJWXC_UPDATE_LIST), ""});
+      rowIds_.push_back("synclist");
+      rows_.push_back({tr(STR_JJWXC_UPDATE_CURRENT), ""});
+      rowIds_.push_back("updatecurrent");
+      if (haveSession() && novel_.cachedChapterCount > 0) {
+        // Explicit because a long novel's bodies are thousands of requests. The
+        // pass is resumable, so the row stays useful across several runs.
+        rows_.push_back({tr(STR_JJWXC_COMMENT_PREFETCH), ""});
+        rowIds_.push_back("commentbodies");
+      }
+      if (novel_.packagedChapterCount > 0 || Storage.exists(JjwxcStore::finalBookPath(novel_).c_str())) {
+        rows_.push_back({tr(STR_JJWXC_DELETE_CACHE), ""});
+        rowIds_.push_back("deletecache");
+      }
+      if (cloudHasProgress_ && cloudOrdinalValid_) {
+        // The cloud position is offered only when this card can actually reach
+        // that chapter; otherwise the row would promise a jump it cannot make.
+        char cloud[96];
+        snprintf(cloud, sizeof(cloud), tr(STR_JJWXC_CLOUD_PROGRESS_FMT),
+                 static_cast<unsigned long>(cloudOrdinal_ + 1));
+        rows_.push_back({cloud, ""});
+        rowIds_.push_back("cloudjump");
+      }
       // Gated on a chapter that can actually be read, not on the artefact merely
       // existing: a book whose every entry is a purchase stub used to offer itself
       // here and then page through nothing but refusals.
@@ -775,7 +1524,20 @@ void JjwxcActivity::rebuildRows() {
       // Presets instead of the old "walk the endpoints one key press at a time"
       // picker: the common cases are one confirm, and the custom case is two
       // keyboard entries rather than N direction-key presses.
-      snprintf(sub, sizeof(sub), "%lu", static_cast<unsigned long>(tocSummary_.count));
+      // Every run now carries a time estimate: a whole book is ~18 min for 195
+      // chapters (~6 s each, VIP chapters cost a second request for the font).
+      // Starting one without knowing that was the single most common way to be
+      // surprised by a job that cannot be cancelled mid-request.
+      char estimate[48];
+      const auto estimateText = [&](const unsigned long chapters) -> const char* {
+        const unsigned long minutes = (chapters * 6 + 59) / 60;
+        char unit[8];
+        snprintf(unit, sizeof(unit), "%lu", minutes);
+        snprintf(estimate, sizeof(estimate), tr(STR_JJWXC_ESTIMATE_MIN), unit);
+        return estimate;
+      };
+      snprintf(sub, sizeof(sub), "%lu · %s", static_cast<unsigned long>(tocSummary_.count),
+               estimateText(tocSummary_.count));
       rows_.push_back({tr(STR_JJWXC_RANGE_WHOLE), sub});
       rowIds_.push_back("whole");
 
@@ -784,27 +1546,21 @@ void JjwxcActivity::rebuildRows() {
       rowIds_.push_back("firstn");
 
       // "Not cached yet" spans every chapter without a real body, refused ones
-      // included. The old Missing-only range is what made a book whose tail was 72
-      // purchase stubs offer nothing to do and report itself fully cached.
+      // included. It re-asks the chapters a previous run recorded as Unpurchased
+      // (the old separate "retry" preset folded into this one), because a chapter
+      // bought later on the phone only reaches the card through that request.
+      // Author-locked chapters are still not re-asked: nothing on the account can
+      // unlock them.
       if (tocSummary_.hasPending) {
-        snprintf(sub, sizeof(sub), "%lu - %lu", static_cast<unsigned long>(tocSummary_.firstPending + 1),
-                 static_cast<unsigned long>(tocSummary_.lastPending + 1));
+        const unsigned long pending =
+            static_cast<unsigned long>(tocSummary_.lastPending - tocSummary_.firstPending + 1);
+        snprintf(sub, sizeof(sub), "%lu - %lu · %s", static_cast<unsigned long>(tocSummary_.firstPending + 1),
+                 static_cast<unsigned long>(tocSummary_.lastPending + 1), estimateText(pending));
       } else {
         snprintf(sub, sizeof(sub), "%s", tr(STR_JJWXC_ALL_CACHED));
       }
       rows_.push_back({tr(STR_JJWXC_RANGE_UNCACHED), sub});
       rowIds_.push_back("uncached");
-
-      if (tocSummary_.unpurchased > 0) {
-        // Re-requesting a recorded refusal is the only way a chapter bought later,
-        // on the phone, ever reaches the card -- so it is its own row and says how
-        // many. It is also the only preset that re-sends a request the service may
-        // answer with a purchase attempt (cacheChapterRange's refusal branch), which
-        // is why it is not folded into "uncached".
-        snprintf(sub, sizeof(sub), "%lu", static_cast<unsigned long>(tocSummary_.unpurchased));
-        rows_.push_back({tr(STR_JJWXC_RETRY_UNPURCHASED), sub});
-        rowIds_.push_back("retry");
-      }
 
       if (rangeFrom_ >= 0 && rangeTo_ >= 0) {
         snprintf(sub, sizeof(sub), "%d - %d", rangeFrom_ + 1, rangeTo_ + 1);
@@ -813,19 +1569,51 @@ void JjwxcActivity::rebuildRows() {
       }
       rows_.push_back({tr(STR_JJWXC_RANGE_CUSTOM), sub});
       rowIds_.push_back("custom");
+
+      // Off by default: the bubble counts are always cached, but the bodies cost
+      // one request per commented paragraph (10-108 per chapter), so turning this
+      // on can turn an 18-minute whole-book run into hours. It is a persistent
+      // preference because a user who wants offline comments wants them for every
+      // run, not just this one.
+      snprintf(sub, sizeof(sub), "%s", cacheCommentBodies_ ? tr(STR_ON) : tr(STR_OFF));
+      rows_.push_back({tr(STR_JJWXC_RANGE_COMMENT_BODIES), sub});
+      rowIds_.push_back("commentbodies");
       break;
     }
-    case State::ChapterList:
-      // Capped by kMaxRows. The cache state comes from chapterStates_, filled by the
-      // same sink that filled chapters_, so a row never costs a Storage.exists() per
-      // frame.
-      for (size_t i = 0; i < chapters_.size() && rows_.size() < kMaxRows; ++i) {
-        const auto& c = chapters_[i];
-        const uint8_t rawState = i < chapterStates_.size() ? chapterStates_[i] : 0;
+    case State::ChapterList: {
+      // Windowed rather than truncated. A 1500-chapter novel used to stop at row
+      // 300 with no route to the rest. A long book's layout is
+      // [previous?][jump][chapters][next?], which is why three rows are reserved.
+      const size_t total = chapters_.size();
+      const bool longBook = total > kMaxRows;
+      const int span = longBook ? static_cast<int>(kMaxRows - 3) : static_cast<int>(kMaxRows);
+      chapterPageSpan_ = span;
+      // Pages advance by a full span and the last one may be short. Clamping the
+      // window to total - span instead would make "next page" leap backwards on
+      // a book only slightly longer than kMaxRows (301 chapters would page from
+      // 1-297 to 5-301).
+      const int lastStart = total == 0 ? 0 : static_cast<int>(total) - 1;
+      chapterWindow_ = std::clamp(chapterWindow_, 0, lastStart);
+      const int first = chapterWindow_;
+      const int end = longBook ? std::min(static_cast<int>(total), first + span) : static_cast<int>(total);
+      if (longBook) {
+        if (first > 0) {
+          rows_.push_back({tr(STR_JJWXC_PREV_PAGE), ""});
+          rowIds_.push_back("__prevpage");
+        }
+        char range[48];
+        snprintf(range, sizeof(range), "%d-%d / %lu", first + 1, end, static_cast<unsigned long>(total));
+        rows_.push_back({tr(STR_JJWXC_JUMP_CHAPTER), range});
+        rowIds_.push_back("__jump");
+      }
+      chapterRowStart_ = static_cast<int>(rows_.size());
+      for (int i = first; i < end && rows_.size() < kMaxRows; ++i) {
+        const auto& c = chapters_[static_cast<size_t>(i)];
+        const size_t chapterIndex = static_cast<size_t>(i);
+        const uint8_t rawState = chapterIndex < chapterStates_.size() ? chapterStates_[chapterIndex] : 0;
         const bool haveRange = rangeFrom_ >= 0 && rangeTo_ >= 0;
         const bool inRange =
-            haveRange && static_cast<int>(i) >= std::min(rangeFrom_, rangeTo_) &&
-            static_cast<int>(i) <= std::max(rangeFrom_, rangeTo_);
+            haveRange && i >= std::min(rangeFrom_, rangeTo_) && i <= std::max(rangeFrom_, rangeTo_);
         snprintf(sub, sizeof(sub), "%s%lu · %s%s · %lu字", inRange ? "● " : "", static_cast<unsigned long>(i + 1),
                  stateLabel(rawState), c.isVip ? " · VIP" : "", static_cast<unsigned long>(c.size));
         rows_.push_back({c.name, sub});
@@ -835,11 +1623,12 @@ void JjwxcActivity::rebuildRows() {
         snprintf(idBuf, sizeof(idBuf), "%lu", static_cast<unsigned long>(c.chapterId));
         rowIds_.push_back(idBuf);
       }
-      if (chapters_.size() > kMaxRows) {
-        LOG_ERR(kTag, "chapter list truncated: %u chapters, %u rows shown", (unsigned)chapters_.size(),
-                (unsigned)kMaxRows);
+      if (longBook && end < static_cast<int>(total)) {
+        rows_.push_back({tr(STR_JJWXC_NEXT_PAGE), ""});
+        rowIds_.push_back("__nextpage");
       }
       break;
+    }
     case State::Library:
       for (const auto& b : books_) {
         // readable/remote. A record written before the split has the two equal (see
@@ -874,6 +1663,12 @@ void JjwxcActivity::rebuildRows() {
   clampDetailScroll();
 }
 
+int JjwxcActivity::chapterIndexForRow(const int row) const {
+  if (state_ != State::ChapterList || row < chapterRowStart_) return -1;
+  const int index = chapterWindow_ + (row - chapterRowStart_);
+  return index >= 0 && static_cast<size_t>(index) < chapters_.size() ? index : -1;
+}
+
 void JjwxcActivity::moveSelection(int delta) {
   if (rows_.empty()) return;
   selected_ = (selected_ + delta + static_cast<int>(rows_.size())) % static_cast<int>(rows_.size());
@@ -890,7 +1685,20 @@ void JjwxcActivity::moveSelection(int delta) {
 // connectThen(): the autoConnect flag is what makes WifiSelectionActivity reuse
 // the credentials already saved in WifiCredentialStore instead of presenting a
 // network picker, so a configured device connects without user interaction.
-void JjwxcActivity::withNetwork(std::function<void()> job, const State onCancel) {
+void JjwxcActivity::withNetwork(std::function<void()> job, const State onCancel, const bool returnDeepLinkOnCancel) {
+  const auto abort = [this, onCancel, returnDeepLinkOnCancel] {
+    (void)onCancel;
+    if (returnDeepLinkOnCancel && deepLinkReturnAction_ != DeepLinkAction::None) {
+      const DeepLinkAction action = deepLinkReturnAction_;
+      deepLinkReturnAction_ = DeepLinkAction::None;
+      finishDeepLink(action, /*completed=*/false, /*readable=*/false);
+      return;
+    }
+    // Cancelling the Wi-Fi sheet is a deliberate user action: stay on the page
+    // they were on and say why nothing happened. A full-screen message page
+    // made them dismiss a second screen just to get back.
+    showToast(tr(STR_JJWXC_NO_WIFI));
+  };
   if (transport_.networkReady()) {
     job();
     return;
@@ -898,13 +1706,12 @@ void JjwxcActivity::withNetwork(std::function<void()> job, const State onCancel)
   auto wifi = makeUniqueNoThrow<WifiSelectionActivity>(renderer, mappedInput, true);
   if (!wifi) {
     LOG_ERR(kTag, "OOM: Wi-Fi activity");
-    showMessage(tr(STR_JJWXC_NO_WIFI), onCancel);
+    abort();
     return;
   }
   wifiSessionActive_ = true;
-  startActivityForResult(std::move(wifi), [this, job, onCancel](const ActivityResult& result) {
-    // The child can close on a key edge; arm the release barrier so that same
-    // edge cannot also drive this activity.
+  startActivityForResult(std::move(wifi), [this, job, abort](const ActivityResult& result) {
+      // edge cannot also drive this activity.
     waitForBackRelease_ = mappedInput.isPressed(MappedInputManager::Button::Back);
     waitForConfirmRelease_ = mappedInput.isPressed(MappedInputManager::Button::Confirm);
     if (!result.isCancelled && transport_.networkReady()) {
@@ -913,12 +1720,15 @@ void JjwxcActivity::withNetwork(std::function<void()> job, const State onCancel)
     }
     // Back to where the user was, not to the main menu: they backed out of the
     // Wi-Fi page, they did not ask to leave the book.
-    showMessage(tr(STR_JJWXC_NO_WIFI), onCancel);
+    abort();
   });
 }
 
 bool JjwxcActivity::startJob(std::function<void()> body, const char* busyText, const bool openAfter) {
   if (jobRunning_) return false;
+  // A foreground JJWXC job gets the radio/heap first; the queued background
+  // comment cache yields at its next checkpoint and resumes when the job ends.
+  jjwxc_cache_service::setForegroundJob(true);
   jobBody_ = std::move(body);
   jobDone_.store(false);
   jobStatus_ = jjwxc::Status::Ok;
@@ -929,12 +1739,16 @@ bool JjwxcActivity::startJob(std::function<void()> body, const char* busyText, c
   jobReplacedTarget_ = false;
   jobPackageFailed_ = false;
   jobRangeUnreadable_ = false;
+  jobPurchased_ = false;
   jobDetailCode_ = 0;
   jobServerMessage_[0] = '\0';
   jobAccountPersisted_.store(false);
   openAfterJob_ = openAfter;
   jobRunning_ = true;
   busyText_ = busyText ? busyText : "";
+  busyStartedMs_ = millis();
+  lastBusyTickMs_ = busyStartedMs_;
+  busyCancelRect_ = Rect{};
   // Drop the TLS session BEFORE creating the task: it holds internal-RAM buffers that the
   // handshake inside the job is about to need, and the job then reuses its own session for
   // every request it makes. Cost is one extra handshake (~0.7 s measured) per job.
@@ -977,7 +1791,14 @@ bool JjwxcActivity::startJob(std::function<void()> body, const char* busyText, c
   // lib/JjwxcApi/.
   BaseType_t ok = pdFAIL;
 #ifdef JJWXC_ALLOCATOR_HAS_HEAP_CAPS
-  ok = xTaskCreatePinnedToCoreWithCaps(jobTrampoline, "jjwxcJob", kJobStackBytes, this, 1, &jobTask_, 0,
+  // Priority 0 (the IDLE priority) on purpose. This task is pinned to core 0 and
+  // spends up to several seconds inside a CPU-bound wolfSSL handshake with no
+  // yield; at a higher priority it starves IDLE0 and the task watchdog aborts the
+  // chip (measured twice while retrying VIP chapters). At priority 0 the tick
+  // time-slices it with IDLE0, so the watchdog is fed even if one ECC operation
+  // runs long. Higher-priority WiFi/render work still preempts it normally.
+  ok = xTaskCreatePinnedToCoreWithCaps(jobTrampoline, "jjwxcJob", kJobStackPsramDepth, this, tskIDLE_PRIORITY,
+                                       &jobTask_, 0,
                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   jobStackInPsram_ = ok == pdPASS;
   if (ok != pdPASS) LOG_ERR(kTag, "PSRAM job stack refused (%d); falling back to internal RAM", (int)ok);
@@ -987,10 +1808,10 @@ bool JjwxcActivity::startJob(std::function<void()> body, const char* busyText, c
   // reporting "stack in INTERNAL RAM" with no explanation anywhere.
   LOG_ERR(kTag, "no PSRAM stack in this build; job stack must come from internal RAM");
 #endif
-  // Pinned to core 0 so the UI core keeps yielding and feeding the watchdog.
+  // Pinned to core 0, away from the UI core; the same IDLE priority applies.
   if (ok != pdPASS) {
     jobStackInPsram_ = false;
-    ok = xTaskCreatePinnedToCore(jobTrampoline, "jjwxcJob", kJobStackBytes, this, 1, &jobTask_, 0);
+    ok = xTaskCreatePinnedToCore(jobTrampoline, "jjwxcJob", kJobStackBytes, this, tskIDLE_PRIORITY, &jobTask_, 0);
   }
   if (ok == pdPASS) {
     // Printed so the next log settles where the stack landed and what it cost. Before this
@@ -1009,8 +1830,9 @@ bool JjwxcActivity::startJob(std::function<void()> body, const char* busyText, c
     // against a 12,288 requirement: short by twelve bytes, killed by fragmentation rather
     // than exhaustion. Logging only the stack size says "out of memory" and sends the next
     // reader hunting for a leak that is not there.
-    LOG_ERR(kTag, "job task creation failed (PSRAM then internal): need %u, free=%u largest=%u",
-            (unsigned)kJobStackBytes, (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
+    LOG_ERR(kTag, "job task creation failed (PSRAM then internal): need %u/%u, free=%u largest=%u",
+            (unsigned)(kJobStackPsramDepth * sizeof(StackType_t)), (unsigned)kJobStackBytes,
+            (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
     return false;
   }
   // The busy page replaces whatever was on screen, so the job owns the display
@@ -1054,6 +1876,7 @@ void JjwxcActivity::reapJob() {
   }
   jobRunning_ = false;
   busyScreen_ = false;
+  inlineJob_ = false;
   jobDone_.store(false);
   // Whatever the job cost, give the user a bounded window to see the result
   // before the inactivity timer can sleep the device.
@@ -1082,6 +1905,17 @@ void JjwxcActivity::stopJob() {
 void JjwxcActivity::pollJob() {
   if (!jobRunning_ || !jobDone_.load()) return;
   reapJob();
+  jjwxc_cache_service::setForegroundJob(false);
+  if (updateCheckOnly_) {
+    updateCheckOnly_ = false;
+    const bool wasCancelled = jobCancel_.exchange(false);
+    const bool ok = !wasCancelled && jobStatus_ == jjwxc::Status::Ok;
+    LOG_INF(kTag, "update check %s: %u books on the shelf", ok ? "ok" : jjwxc::statusText(jobStatus_),
+            (unsigned)shelf_.size());
+    if (!ok && jobDetailCode_ != 0) LOG_ERR(kTag, "update check detail code %ld", jobDetailCode_);
+    finishDeepLink(DeepLinkAction::RefreshUpdates, ok);
+    return;
+  }
   // Published by the login job; ordered after jobDone_, which is what makes the
   // flag safe to read here.
   applyPersistedAccount();
@@ -1102,10 +1936,16 @@ void JjwxcActivity::pollJob() {
     // states were updated in place, so the list itself is the report of what got
     // cached, and the busy page already said "cancelled" the moment Back was
     // pressed.
-    const size_t streamed = after == State::Shelf           ? shelf_.size()
-                            : after == State::SearchResults ? search_.size()
-                            : after == State::ChapterList   ? chapters_.size()
-                                                            : 0;
+    const size_t streamed = after == State::Shelf            ? shelf_.size()
+                            : after == State::SearchResults  ? search_.size()
+                            : after == State::DiscoverList   ? discover_.size()
+                            : after == State::Favorites      ? favClasses_.size()
+                            : after == State::FavoritePicker ? favClasses_.size()
+                            : after == State::FavoriteManage ? favClasses_.size()
+                            : after == State::ParagraphComments ? paragraphs_.size()
+                            : after == State::CommentList    ? comments_.size()
+                            : after == State::ChapterList    ? chapters_.size()
+                                                             : 0;
     if (streamed > 0) {
       enter(after);
       return;
@@ -1195,6 +2035,35 @@ void JjwxcActivity::pollJob() {
     return;
   }
   if (jobStatus_ != jjwxc::Status::Ok) {
+    if (purchaseAttemptInFlight_) {
+      // A stored password the server rejected must not be replayed forever; the
+      // next purchase will ask again. A network failure leaves it in place.
+      if (purchaseUsedSavedPassword_ && jobPurchaseWrongPassword_) {
+        jjwxcpay::clear();
+        LOG_INF(kTag, "saved payment password rejected; cleared it");
+      }
+      purchaseAttemptInFlight_ = false;
+      purchaseUsedSavedPassword_ = false;
+      jobPurchaseWrongPassword_ = false;
+      pendingPaySave_ = false;
+      memset(lastPurchasePassword_, 0, sizeof(lastPurchasePassword_));
+    }
+    // The deep-linked action can never run without the book's details; drop it
+    // here so a later ordinary visit does not surprise the user with an update.
+    deepLinkAction_ = DeepLinkAction::None;
+    deepLinkReturnAction_ = DeepLinkAction::None;
+    jobNotice_.clear();
+    jobReloadFavorites_ = false;
+    jobFavoriteAfter_ = -1;
+    jobFavoriteClassName_.clear();
+    jobDeletedNovel_ = false;
+    // A tag name /assort's dictionary does not carry is a user-input problem, not
+    // a protocol failure; naming the tag is the only way to fix it.
+    if (!jobTagMissing_.empty()) {
+      showMessage(std::string(tr(STR_JJWXC_TAG_NOT_FOUND)) + ": " + jobTagMissing_, returnState_, jobWhat_);
+      jobTagMissing_.clear();
+      return;
+    }
     fail(jobStatus_);
     return;
   }
@@ -1221,9 +2090,150 @@ void JjwxcActivity::pollJob() {
   }
   jobRangeUnreadable_ = false;
   jobTargetSpine_ = -1;
+  jobReloadFavorites_ = false;
   jobNextState_ = State::Menu;
+  if (jobDeletedNovel_) {
+    jobDeletedNovel_ = false;
+    novel_ = JjwxcStore::NovelRecord{};
+    tocSummary_ = JjwxcStore::TocSummary{};
+    chapters_.clear();
+    chapterStates_.clear();
+    cloudHasProgress_ = false;
+    cloudOrdinalValid_ = false;
+    // The list is the result; a full-screen "deleted" page between the overlay
+    // and it was one more flash for no new information.
+    showToast(tr(STR_JJWXC_CACHE_DELETED));
+  }
+  if (jobFavoriteAfter_ >= 0) {
+    isFavorite_ = jobFavoriteAfter_ != 0;
+    favoriteKnown_ = true;
+    if (isFavorite_ && !jobFavoriteClassName_.empty()) favoriteClassName_ = jobFavoriteClassName_;
+    if (!isFavorite_) {
+      favoriteClassId_.clear();
+      favoriteClassName_.clear();
+    }
+    jobFavoriteClassName_.clear();
+    jobFavoriteAfter_ = -1;
+  }
+  if (jobPurchaseConfirmPending_) {
+    jobPurchaseConfirmPending_ = false;
+    promptPurchaseConfirm();
+    return;
+  }
+  // The worker cannot touch NVS/SD (it runs on a PSRAM stack); the successful
+  // manually-typed password is handed over here and wrapped on the UI task.
+  if (pendingPaySave_) {
+    if (lastPurchasePassword_[0] != '\0' && !jjwxcpay::save(lastPurchasePassword_)) {
+      LOG_ERR(kTag, "purchase succeeded but the payment password could not be remembered");
+    }
+    memset(lastPurchasePassword_, 0, sizeof(lastPurchasePassword_));
+    pendingPaySave_ = false;
+  }
+  const auto purchaseAttemptDone = [this] {
+    purchaseAttemptInFlight_ = false;
+    purchaseUsedSavedPassword_ = false;
+    jobPurchaseWrongPassword_ = false;
+    memset(lastPurchasePassword_, 0, sizeof(lastPurchasePassword_));
+  };
+  if (jobPurchaseAlready_) {
+    jobPurchaseAlready_ = false;
+    purchaseAttemptDone();
+    if (deepLinkReturnAction_ == DeepLinkAction::PurchaseChapter && pendingPurchaseOrdinal_ >= 0) {
+      // Already owned: the reader's "acquire" chip must still fetch the body.
+      jobNotice_.clear();
+      cacheSingleChapter(static_cast<uint32_t>(pendingPurchaseOrdinal_), /*openAfter=*/false);
+      return;
+    }
+    showMessage(tr(STR_JJWXC_ALREADY_BOUGHT), State::ChapterList);
+    return;
+  }
+  if (jobPurchased_ && deepLinkReturnAction_ == DeepLinkAction::PurchaseChapter && pendingPurchaseOrdinal_ >= 0) {
+    // Purchase done: chain the body fetch, then the cache completion below
+    // closes the child activity and returns to the reader's Contents panel.
+    jobPurchased_ = false;
+    purchaseAttemptDone();
+    jobNotice_.clear();
+    cacheSingleChapter(static_cast<uint32_t>(pendingPurchaseOrdinal_), /*openAfter=*/false);
+    return;
+  }
+  if (jobPurchased_) purchaseAttemptDone();
+  jobPurchased_ = false;
+  // The reader asked for one maintenance action and expects to be returned to
+  // the book as soon as it finishes, rather than landing on a list screen.
+  if (deepLinkReturnAction_ != DeepLinkAction::None) {
+    const bool currentDone = deepLinkReturnAction_ == DeepLinkAction::UpdateCurrentChapter && wasCache;
+    // A failed fetch leaves the app on its message screen: silently returning
+    // would make a network error look like a successful catalogue update.
+    const bool listDone = deepLinkReturnAction_ == DeepLinkAction::UpdateChapterList &&
+                          after == State::ChapterList && !wasCache && jobStatus_ == jjwxc::Status::Ok;
+    const bool chapterDone =
+        (deepLinkReturnAction_ == DeepLinkAction::CacheChapter ||
+         deepLinkReturnAction_ == DeepLinkAction::PurchaseChapter) &&
+        wasCache;
+    if (currentDone || listDone || chapterDone) {
+      const DeepLinkAction action = deepLinkReturnAction_;
+      deepLinkReturnAction_ = DeepLinkAction::None;
+      const bool readable =
+          pendingDeepLinkOrdinal_ >= 0 && static_cast<size_t>(pendingDeepLinkOrdinal_) < chapterStates_.size() &&
+          chapterStates_[static_cast<size_t>(pendingDeepLinkOrdinal_)] ==
+              static_cast<uint8_t>(JjwxcStore::ChapterState::Cached);
+      finishDeepLink(action, /*completed=*/true, readable);
+      return;
+    }
+  }
+  if (!jobNotice_.empty()) {
+    std::string notice = std::move(jobNotice_);
+    jobNotice_.clear();
+    showMessage(std::move(notice), after, jobWhat_);
+    return;
+  }
   if (wasCache) {
     showMessage(cacheSummary(), after, jobWhat_);
+    return;
+  }
+  if (after == State::BookDetail && deepLinkAction_ != DeepLinkAction::None) {
+    const DeepLinkAction action = deepLinkAction_;
+    deepLinkAction_ = DeepLinkAction::None;
+    enter(after);
+    if (action == DeepLinkAction::UpdateCurrentChapter) {
+      refreshCurrentChapter();
+    } else if (action == DeepLinkAction::UpdateChapterList) {
+      // Repackage placeholders after the list refresh: new chapters then appear
+      // in the reader's Contents panel as "not cached" without downloading them.
+      loadChapters(State::ChapterList, /*repackageAfter=*/true);
+    } else if (action == DeepLinkAction::OpenBookDetail) {
+      // The detail page is the destination; Back (handled in loop()) closes the
+      // child and returns to the reader.
+    } else {
+      int ordinal = -1;
+      for (size_t i = 0; i < chapters_.size(); ++i) {
+        if (chapters_[i].chapterId == deepLinkChapterId_) {
+          ordinal = static_cast<int>(i);
+          break;
+        }
+      }
+      uint32_t found = 0;
+      if (ordinal < 0 && JjwxcStore::findOrdinalForChapter(novelId_.c_str(), deepLinkChapterId_, found)) {
+        ordinal = static_cast<int>(found);
+      }
+      if (ordinal < 0 || static_cast<size_t>(ordinal) >= chapters_.size()) {
+        LOG_ERR(kTag, "deep link chapter %lu not in the local catalogue",
+                static_cast<unsigned long>(deepLinkChapterId_));
+        showMessage(tr(STR_JJWXC_ERR_PROTOCOL), State::BookDetail);
+        deepLinkReturnAction_ = DeepLinkAction::None;
+        return;
+      }
+      pendingDeepLinkOrdinal_ = ordinal;
+      if (action == DeepLinkAction::CacheChapter) {
+        cacheSingleChapter(static_cast<uint32_t>(ordinal), /*openAfter=*/false);
+      } else {
+        promptPurchase(static_cast<uint32_t>(ordinal));
+      }
+    }
+    // A missing progress record (or a missing offline catalogue) leaves the app
+    // on a Message page. There is nothing to return to as a success; let the
+    // user read the message and Back out manually.
+    if (state_ == State::Message) deepLinkReturnAction_ = DeepLinkAction::None;
     return;
   }
   enter(after);
@@ -1278,8 +2288,13 @@ jjwxc::Status JjwxcActivity::fetchWapShelf() {
   for (int hop = 0; hop < kMaxShelfPages; ++hop) {
     if (jobCancel_.load()) return jjwxc::Status::Cancelled;
 
-    char url[128];
-    const int n = snprintf(url, sizeof(url), "%s/my/fav?p=%u", jjwxc::kWapHost, (unsigned)requested);
+    // `fav_filter_action=1` is what makes this the live filtered view. Without
+    // it, `?c=<id>` returns a stale copy that keeps showing deleted books.
+    char url[160];
+    const int n = shelfClassId_.empty()
+                      ? snprintf(url, sizeof(url), "%s/my/fav?p=%u", jjwxc::kWapHost, (unsigned)requested)
+                      : snprintf(url, sizeof(url), "%s/my/fav?fav_filter_action=1&c=%s&p=%u", jjwxc::kWapHost,
+                                 shelfClassId_.c_str(), (unsigned)requested);
     if (n <= 0 || static_cast<size_t>(n) >= sizeof(url)) return jjwxc::Status::Protocol;
 
     BufferCollector col{page, kWapPageRawCap, 0, false};
@@ -1394,6 +2409,32 @@ const uint8_t* findBytes(const uint8_t* hay, size_t hayLen, const char* needle) 
   return nullptr;
 }
 
+// Percent-encodes a user-typed query in the encoding the WAP pages are served in.
+//
+// The pages are GB18030 and the site echoes the keyword back verbatim: into <title>,
+// and split across a highlight <span> inside every result title. A UTF-8 keyword
+// therefore lands as raw UTF-8 bytes inside a GBK document, and three things go wrong
+// at once:
+//   * the page is then valid as neither encoding, so detect() falls back to UTF-8 and
+//     the GBK author names are shown as U+FFFD diamonds / tofu;
+//   * the highlight span cuts the echoed UTF-8 sequence in half, so the closing
+//     `</span>` ends up inside the parsed title (JjwxcWapShelf::copyText carries the
+//     split bytes through, it does not invent the tag);
+//   * author search (t=2) matches nothing at all because the site compares GBK bytes.
+// Sending the keyword in GBK keeps the whole page in one encoding. Characters with no
+// GBK form fall back to the previous UTF-8 encoding instead of failing the search.
+size_t encodeWapQuery(const std::string& utf8, char* out, const size_t outCap) {
+  char gbk[128];
+  size_t gbkLen = 0;
+  if (utf8.size() <= sizeof(gbk) &&
+      txt_encoding::encodeGbkFromUtf8(utf8.c_str(), utf8.size(), reinterpret_cast<uint8_t*>(gbk), sizeof(gbk),
+                                      gbkLen)) {
+    return jjwxc::wapUrlEncode(gbk, gbkLen, out, outCap);
+  }
+  LOG_INF(kTag, "query has no GBK form (%u bytes); sending it as UTF-8", (unsigned)utf8.size());
+  return jjwxc::wapUrlEncode(utf8.c_str(), utf8.size(), out, outCap);
+}
+
 // Backs jjwxc::PuaLookup with the map the font parser built. Returning 0 for an
 // unmapped code point is deliberate and load-bearing: wapPageToText counts those and
 // reports them, so a font whose glyph set is not in the shipped table fails loudly
@@ -1410,8 +2451,10 @@ size_t puaLookupFromMap(void* ctx, uint32_t codePoint, char out[4]) {
 }  // namespace
 
 jjwxc::Status JjwxcActivity::fetchWapVipChapter(const char* novelId, const uint32_t chapterId,
-                                                jjwxc::ChapterMeta& meta, jjwxc::TextSink onText, void* textCtx) {
+                                                jjwxc::ChapterMeta& meta, jjwxc::TextSink onText, void* textCtx,
+                                                jjwxc::TextSink onSay, void* sayCtx) {
   meta = jjwxc::ChapterMeta{};
+  wapAppOnly_ = false;
   if (novelId == nullptr || novelId[0] == '\0' || chapterId == 0 || onText == nullptr) return jjwxc::Status::Protocol;
   if (!ensureWapSession()) {
     jobFailKind_ = FailKind::OutOfMemory;
@@ -1530,6 +2573,17 @@ jjwxc::Status JjwxcActivity::fetchWapVipChapter(const char* novelId, const uint3
               (unsigned)col.len);
       return jjwxc::Status::NeedLogin;
     }
+    // The site's own notice for an unlocked bonus chapter (福利番外): "由于技术
+    // 问题，目前无法在wap站显示，请使用App阅读". It is not a purchase problem --
+    // the /buy page lists the chapter as 已解锁 -- so recording it as Unpurchased
+    // tells a fully-paid account it still owes money. Give it its own state.
+    if (findBytes(pageSlice, pageLen, "无法在wap站显示") != nullptr ||
+        findBytes(pageSlice, pageLen, "请使用App阅读") != nullptr) {
+      wapAppOnly_ = true;
+      LOG_INF(kTag, "VIP chapter %lu is an unlocked bonus chapter the WAP site cannot display; marking App-only",
+              (unsigned long)chapterId);
+      return jjwxc::Status::PurchaseRequired;
+    }
     // NOT probed against a live unpurchased chapter: requesting one through the App API
     // was measured to trigger the account's own server-side auto-purchase (code 1013,
     // "余额不足"), and whether WAP does the same is unknown. Spending the user's money
@@ -1556,6 +2610,7 @@ jjwxc::Status JjwxcActivity::fetchWapVipChapter(const char* novelId, const uint3
   jjwxc::WapOptions fontOpt;
   jjwxc::WapResponse fontRes;
   const uint32_t tFont = millis();
+  dlStage_ = 1;  // fetching the per-chapter watermark font
   const int fontHttp = wap_->get(fontUrl, fontOpt, &collectBuffer, &fontCol, fontRes);
   if (fontHttp < 0 || fontHttp != 200 || fontCol.len == 0 || fontCol.overflow) {
     // This is a SECOND host (static.jjwxc.net), so it costs a fresh TLS handshake and a
@@ -1567,6 +2622,7 @@ jjwxc::Status JjwxcActivity::fetchWapVipChapter(const char* novelId, const uint3
     return fontHttp < 0 ? jjwxc::Status::Network : jjwxc::Status::Protocol;
   }
 
+  dlStage_ = 2;  // resolving the glyph map / decoding the body
   new (mapSlice) jjwxc::PuaMap();
   jjwxc::FontMapResult fm;
   if (!jjwxc::buildPuaMap(fontSlice, fontCol.len, *mapSlice, fm)) {
@@ -1621,6 +2677,22 @@ jjwxc::Status JjwxcActivity::fetchWapVipChapter(const char* novelId, const uint3
   if (!onText(textCtx, reinterpret_cast<const char*>(textSlice), wr.textLen)) {
     return jjwxc::Status::Cancelled;
   }
+  // The note is plaintext on the same page and outside contentvars, so it is
+  // available exactly when the body was -- an unpurchased chapter never reaches here
+  // (the 302 above) and no second request is made. `bodySlice` is free again now that
+  // the prose has been copied to `textSlice`.
+  if (onSay != nullptr) {
+    size_t noteLen = 0;
+    if (jjwxc::wapAuthorNoteToText(reinterpret_cast<const char*>(pageSlice), pageLen, &puaLookupFromMap, mapSlice,
+                                   reinterpret_cast<char*>(bodySlice), kWapBodySlice, noteLen) &&
+        noteLen != 0) {
+      if (!vipNoteProven_) {
+        vipNoteProven_ = true;
+        LOG_INF(kTag, "VIP chain note: ch %lu note=%uB", (unsigned long)chapterId, (unsigned)noteLen);
+      }
+      if (!onSay(sayCtx, reinterpret_cast<const char*>(bodySlice), noteLen)) return jjwxc::Status::Cancelled;
+    }
+  }
   meta.textBytes = wr.textLen;
   meta.isVip = true;
   // One line per chapter is too chatty for a 200-chapter download, but the FIRST
@@ -1660,9 +2732,70 @@ void JjwxcActivity::loadShelf() {
     launchJob(
         [this] {
           jobStatus_ = fetchWapShelf();
+          // Only the account's whole shelf is a valid snapshot: a favourites
+          // filter would make "3 new" mean "3 of the ones in this folder", and
+          // the next reader would trust it for every book.
+          if (jobStatus_ == jjwxc::Status::Ok && shelfClassId_.empty()) saveShelfSnapshot();
         },
         tr(STR_JJWXC_LOADING));
   });
+}
+
+bool JjwxcActivity::saveShelfSnapshot() {
+  // A filtered favourites view is not the account's shelf: writing it would make
+  // "N new chapters" mean "N of the ones in this folder" for every later reader.
+  if (!shelfClassId_.empty()) return false;
+  if (shelf_.empty()) return false;
+
+  const size_t count = std::min<size_t>(shelf_.size(), jjwxcUpdates::kMaxEntries);
+  auto buf = memory::makePsramByteBufferUninitializedNoThrow(count * sizeof(jjwxcUpdates::Entry));
+  if (!buf) {
+    LOG_ERR(kTag, "no PSRAM for %u update rows", (unsigned)count);
+    return false;
+  }
+  auto* rows = reinterpret_cast<jjwxcUpdates::Entry*>(buf.get());
+  const uint32_t now = static_cast<uint32_t>(time(nullptr));
+  for (size_t i = 0; i < count; ++i) {
+    const jjwxc::ShelfEntry& src = shelf_[i];
+    rows[i] = jjwxcUpdates::Entry{};
+    snprintf(rows[i].novelId, sizeof(rows[i].novelId), "%s", src.novelId);
+    rows[i].lastChapterId = src.lastChapterId;
+    rows[i].chapterCount = src.chapterCount;
+    rows[i].fetchedAt = now;
+    rows[i].renewStatus = src.renewStatus;
+  }
+  return jjwxcUpdates::saveSnapshot(rows, count);
+}
+
+void JjwxcActivity::runUpdateCheck() {
+  if (!haveSession()) {
+    // The shelf could not answer anyway; returning at once is what lets the
+    // Library say "sign in from the JJWXC app" instead of opening a login page.
+    LOG_INF(kTag, "update check skipped: no WAP session");
+    finishDeepLink(DeepLinkAction::RefreshUpdates, false);
+    return;
+  }
+  withNetwork(
+      [this] {
+        jobWhat_ = tr(STR_JJWXC_CHECK_UPDATES);
+        jobNextState_ = State::Menu;
+        returnState_ = State::Menu;
+        updateCheckOnly_ = true;
+        const bool started = launchJob(
+            [this] {
+              // Clear the favourites filter: this run must describe the whole
+              // account shelf, which is what the snapshot is keyed on.
+              shelfClassId_.clear();
+              jobStatus_ = fetchWapShelf();
+              if (jobStatus_ == jjwxc::Status::Ok) saveShelfSnapshot();
+            },
+            tr(STR_JJWXC_CHECK_UPDATES));
+        if (!started) {
+          updateCheckOnly_ = false;
+          finishDeepLink(DeepLinkAction::RefreshUpdates, false);
+        }
+      },
+      State::Menu, /*returnDeepLinkOnCancel=*/true);
 }
 
 bool JjwxcActivity::onShelfEntry(void* ctx, const jjwxc::ShelfEntry& e, size_t) {
@@ -1680,11 +2813,11 @@ bool JjwxcActivity::onShelfEntry(void* ctx, const jjwxc::ShelfEntry& e, size_t) 
   return true;
 }
 
-void JjwxcActivity::promptSearchKeyword() {
+void JjwxcActivity::promptSearchKeyword(const uint8_t type) {
   // Anonymous: /search needs no sid and no token, so unlike the shelf this must NOT be
   // gated on haveSession(). Gating it would send a signed-out user to a login page for a
   // request that never carried a credential in the first place.
-  const auto handler = [this](const ActivityResult& result) {
+  const auto handler = [this, type](const ActivityResult& result) {
     waitForBackRelease_ = mappedInput.isPressed(MappedInputManager::Button::Back);
     waitForConfirmRelease_ = mappedInput.isPressed(MappedInputManager::Button::Confirm);
     if (result.isCancelled) {
@@ -1693,28 +2826,33 @@ void JjwxcActivity::promptSearchKeyword() {
     }
     const auto& kb = std::get<KeyboardResult>(result.data);
     keyword_ = kb.text;
+    searchType_ = type;
     if (keyword_.empty()) {
       enter(State::Menu);
       return;
     }
     runSearch();
   };
-  startActivityForResultWith<KeyboardEntryActivity>(handler, tr(STR_JJWXC_SEARCH_HINT), keyword_, 24,
-                                                      InputType::Text);
+  startActivityForResultWith<KeyboardEntryActivity>(
+      handler, type == 2 ? tr(STR_JJWXC_SEARCH_AUTHOR_HINT) : tr(STR_JJWXC_SEARCH_HINT), keyword_, 24,
+      InputType::Text);
 }
 
 void JjwxcActivity::runSearch() {
-  withNetwork([this] {
-    jobWhat_ = tr(STR_JJWXC_SEARCH);
-    jobNextState_ = State::SearchResults;
-    // Same rule as the shelf: a failed search must not discard the previous results.
-    returnState_ = search_.empty() ? State::Menu : State::SearchResults;
-    launchJob(
-        [this] {
-          jobStatus_ = fetchWapSearch();
-        },
-        tr(STR_JJWXC_LOADING));
-  });
+  withNetwork(
+      [this] {
+        jobWhat_ = tr(STR_JJWXC_SEARCH);
+        jobNextState_ = State::SearchResults;
+        // Same rule as the shelf: a failed search must not discard the previous
+        // results, and either way Back returns to the unified search page.
+        returnState_ = search_.empty() ? State::AdvancedSearch : State::SearchResults;
+        launchJob(
+            [this] {
+              jobStatus_ = fetchWapSearch();
+            },
+            tr(STR_JJWXC_LOADING));
+      },
+      State::AdvancedSearch);
 }
 
 // parseWapSearch emits WapShelfEntry because the search row is a subset of the shelf row;
@@ -1742,7 +2880,7 @@ jjwxc::Status JjwxcActivity::fetchWapSearch() {
   wap_->setNowUnix(cookieClock());
 
   char encoded[96];
-  if (jjwxc::wapUrlEncode(keyword_.c_str(), keyword_.size(), encoded, sizeof(encoded)) == 0) {
+  if (encodeWapQuery(keyword_, encoded, sizeof(encoded)) == 0) {
     LOG_ERR(kTag, "search keyword would not fit the encoded cap (%u bytes)", (unsigned)keyword_.size());
     return jjwxc::Status::Protocol;
   }
@@ -1755,10 +2893,14 @@ jjwxc::Status JjwxcActivity::fetchWapSearch() {
     if (jobCancel_.load()) return jjwxc::Status::Cancelled;
 
     char url[160];
+    // t=1 searches titles, t=2 searches author names. The site's own pager
+    // preserves the parameter, but this loop builds its page URL itself, so the
+    // selector has to be carried here too.
     const int n = (requested == 1)
-                      ? snprintf(url, sizeof(url), "%s/search?kw=%s", jjwxc::kWapHost, encoded)
-                      : snprintf(url, sizeof(url), "%s/search/index/page/%u?kw=%s", jjwxc::kWapHost,
-                                 (unsigned)requested, encoded);
+                      ? snprintf(url, sizeof(url), "%s/search?kw=%s&t=%u", jjwxc::kWapHost, encoded,
+                                 (unsigned)searchType_)
+                      : snprintf(url, sizeof(url), "%s/search/index/page/%u?kw=%s&t=%u", jjwxc::kWapHost,
+                                 (unsigned)requested, encoded, (unsigned)searchType_);
     if (n <= 0 || static_cast<size_t>(n) >= sizeof(url)) return jjwxc::Status::Protocol;
 
     BufferCollector col{page, kWapPageRawCap, 0, false};
@@ -1816,6 +2958,1718 @@ jjwxc::Status JjwxcActivity::fetchWapSearch() {
   return jjwxc::Status::Ok;
 }
 
+// ---- discovery -------------------------------------------------------------
+
+void JjwxcActivity::loadDiscoverSource(const size_t index) {
+  if (index >= kDiscoverSourceCount) return;
+  char url[256];
+  const int n = snprintf(url, sizeof(url), "%s%s", jjwxc::kWapHost, kDiscoverSources[index].path);
+  if (n <= 0 || static_cast<size_t>(n) >= sizeof(url)) return;
+  discoverTitle_ = trId(kDiscoverSources[index].label);
+  discoverListOrigin_ = State::Discover;
+  discoverRequestUrl_.assign(url);
+  withNetwork(
+      [this] {
+        jobWhat_ = discoverTitle_;
+        jobNextState_ = State::DiscoverList;
+        returnState_ = State::Discover;
+        jobAppendTarget_ = false;
+        jobReplacedTarget_ = false;
+        discoverNextUrl_.clear();
+        launchJob(
+            [this] {
+              jobStatus_ = fetchDiscoverPage(discoverRequestUrl_, /*append=*/false, 1);
+            },
+            tr(STR_JJWXC_LOADING));
+      },
+      State::Discover);
+}
+
+void JjwxcActivity::loadDiscoverPage(const std::string& url, const bool append) {
+  if (url.empty()) return;
+  if (append && discover_.size() >= kMaxRows) return;
+  discoverRequestUrl_ = url;
+  const uint32_t requested = append ? discoverPage_ + 1 : 1;
+  withNetwork(
+      [this, append, requested] {
+        jobWhat_ = discoverTitle_;
+        jobNextState_ = State::DiscoverList;
+        returnState_ = discoverListOrigin_;
+        // The sink clears only when the job is a replacement; an appended page
+        // must keep what the first page already delivered.
+        jobAppendTarget_ = append;
+        jobReplacedTarget_ = append;
+        launchJob(
+            [this, append, requested] {
+              jobStatus_ = fetchDiscoverPage(discoverRequestUrl_, append, requested);
+            },
+            tr(STR_JJWXC_LOADING));
+      },
+      discoverListOrigin_);
+}
+
+jjwxc::Status JjwxcActivity::fetchDiscoverPage(const std::string& url, const bool append,
+                                               const uint32_t requestedPage) {
+  if (!ensureWapSession()) {
+    jobFailKind_ = FailKind::OutOfMemory;
+    return jjwxc::Status::TooLarge;
+  }
+  if (scratch_ == nullptr || scratchCap_ < kDiscoverPageRawCap + 64 * 1024) {
+    LOG_ERR(kTag, "scratch too small for a discovery page (%u bytes)", (unsigned)scratchCap_);
+    jobFailKind_ = FailKind::OutOfMemory;
+    return jjwxc::Status::TooLarge;
+  }
+  wap_->setNowUnix(cookieClock());
+
+  char absolute[320];
+  if (url.compare(0, 4, "http") == 0) {
+    snprintf(absolute, sizeof(absolute), "%s", url.c_str());
+  } else if (!url.empty() && url[0] == '/') {
+    snprintf(absolute, sizeof(absolute), "%s%s", jjwxc::kWapHost, url.c_str());
+  } else {
+    LOG_ERR(kTag, "discovery URL is neither absolute nor rooted: %.60s", url.c_str());
+    return jjwxc::Status::Protocol;
+  }
+
+  auto* page = reinterpret_cast<char*>(scratch_);
+  BufferCollector col{page, kDiscoverPageRawCap, 0, false};
+  jjwxc::WapOptions opt;
+  jjwxc::WapResponse res;
+  const int http = wap_->get(absolute, opt, &collectBuffer, &col, res);
+  if (http < 0) {
+    jobDetailCode_ = http;
+    LOG_ERR(kTag, "discovery request failed (%d) url=%.80s", http, absolute);
+    return jjwxc::Status::Network;
+  }
+  if (res.sawRedirect) {
+    // These are anonymous pages; a redirect is a shape this client has not seen,
+    // not a dead session. Say so instead of claiming the shelf is empty.
+    LOG_ERR(kTag, "discovery redirected to %.80s", res.location);
+    return jjwxc::Status::Protocol;
+  }
+  if (http != 200) {
+    jobDetailCode_ = http;
+    LOG_ERR(kTag, "discovery page returned %d url=%.80s", http, absolute);
+    return jjwxc::Status::Server;
+  }
+  if (col.overflow) {
+    LOG_ERR(kTag, "discovery page exceeded %u bytes", (unsigned)kDiscoverPageRawCap);
+    return jjwxc::Status::TooLarge;
+  }
+  if (col.len == 0) return jjwxc::Status::EmptyResult;
+  page[col.len] = '\0';
+
+  size_t textLen = col.len;
+  const auto enc = txt_encoding::detect(reinterpret_cast<const uint8_t*>(page), col.len, true);
+  if (enc == txt_encoding::Encoding::Gbk) {
+    const auto conv = txt_encoding::transcodeGbkInPlace(reinterpret_cast<uint8_t*>(page), col.len, scratchCap_, true);
+    if (conv.rawLength == 0 || conv.utf8Length == 0) {
+      LOG_ERR(kTag, "discovery page would not transcode (%u raw bytes)", (unsigned)col.len);
+      return jjwxc::Status::Protocol;
+    }
+    textLen = conv.utf8Length;
+    page[textLen] = '\0';
+  }
+
+  const size_t before = discover_.size();
+  jjwxc::DiscoverPage pager;
+  const size_t got = jjwxc::parseDiscoverList(page, textLen, &onDiscoverEntry, this, &pager, requestedPage);
+  discoverPage_ = pager.current;
+  discoverMax_ = pager.max;
+  discoverNextUrl_.assign(pager.nextUrl);
+  LOG_INF(kTag, "discovery %s page %u: %u rows (%u new), pager max=%u next=%.60s (%u bytes, gbk=%d)", discoverTitle_.c_str(),
+          (unsigned)pager.current, (unsigned)got, (unsigned)(discover_.size() - before), (unsigned)pager.max,
+          pager.nextUrl, (unsigned)col.len, (int)(enc == txt_encoding::Encoding::Gbk));
+
+  if (got == 0) {
+    discoverNextUrl_.clear();
+    if (!append) return jjwxc::Status::EmptyResult;
+  }
+  if (discover_.size() >= kMaxRows) discoverNextUrl_.clear();
+  return jjwxc::Status::Ok;
+}
+
+bool JjwxcActivity::onDiscoverEntry(void* ctx, const jjwxc::DiscoverEntry& entry, size_t) {
+  auto* self = static_cast<JjwxcActivity*>(ctx);
+  if (self->jobCancel_.load()) return false;
+  if (!self->jobReplacedTarget_) {
+    self->discover_.clear();
+    self->jobReplacedTarget_ = true;
+  }
+  for (const auto& existing : self->discover_) {
+    if (strcmp(existing.novelId, entry.novelId) == 0) return true;
+  }
+  if (self->discover_.size() < kMaxRows) self->discover_.push_back(entry);
+  return true;
+}
+
+// ---- advanced search -------------------------------------------------------
+
+void JjwxcActivity::promptAdvKeyword() {
+  const auto handler = [this](const ActivityResult& result) {
+    waitForBackRelease_ = mappedInput.isPressed(MappedInputManager::Button::Back);
+    waitForConfirmRelease_ = mappedInput.isPressed(MappedInputManager::Button::Confirm);
+    // Write the field BEFORE enter(): enter() calls rebuildRows(), and the row's
+    // subtitle is composed from this field. The old order entered first and wrote
+    // the value second, so the page kept showing the previous keyword until some
+    // unrelated redraw happened -- the reported "typing does not update the row".
+    if (!result.isCancelled) advKeyword_ = std::get<KeyboardResult>(result.data).text;
+    enter(State::AdvancedSearch);
+    // The mode row is gone; the keyword row is now index 0.
+    selected_ = 0;
+    ensureVisible();
+    requestUpdate();
+  };
+  startActivityForResultWith<KeyboardEntryActivity>(handler, tr(STR_JJWXC_ADV_KEYWORD), advKeyword_, 24,
+                                                      InputType::Text);
+}
+
+void JjwxcActivity::promptAdvInclude() {
+  const auto handler = [this](const ActivityResult& result) {
+    waitForBackRelease_ = mappedInput.isPressed(MappedInputManager::Button::Back);
+    waitForConfirmRelease_ = mappedInput.isPressed(MappedInputManager::Button::Confirm);
+    // See promptAdvKeyword(): assign before enter() so the rebuilt row shows it.
+    if (!result.isCancelled) advInclude_ = std::get<KeyboardResult>(result.data).text;
+    enter(State::AdvancedSearch);
+    selected_ = 1;
+    ensureVisible();
+    requestUpdate();
+  };
+  startActivityForResultWith<KeyboardEntryActivity>(handler, tr(STR_JJWXC_ADV_INCLUDE), advInclude_, 40,
+                                                      InputType::Text);
+}
+
+void JjwxcActivity::promptAdvExclude() {
+  const auto handler = [this](const ActivityResult& result) {
+    waitForBackRelease_ = mappedInput.isPressed(MappedInputManager::Button::Back);
+    waitForConfirmRelease_ = mappedInput.isPressed(MappedInputManager::Button::Confirm);
+    // See promptAdvKeyword(): assign before enter() so the rebuilt row shows it.
+    if (!result.isCancelled) advExclude_ = std::get<KeyboardResult>(result.data).text;
+    enter(State::AdvancedSearch);
+    selected_ = 2;
+    ensureVisible();
+    requestUpdate();
+  };
+  startActivityForResultWith<KeyboardEntryActivity>(handler, tr(STR_JJWXC_ADV_EXCLUDE), advExclude_, 40,
+                                                      InputType::Text);
+}
+
+void JjwxcActivity::cycleAdvFinish() {
+  advFinish_ = (advFinish_ + 1) % 3;
+  rebuildRows();
+  // Row order (advanced mode): keyword 0, include 1, exclude 2, status 3, sort 4,
+  // run 5. The mode row that used to shift all of these is gone.
+  selected_ = 3;
+  ensureVisible();
+  requestUpdate();
+}
+
+void JjwxcActivity::cycleAdvSort() {
+  advSort_ = (advSort_ + 1) % static_cast<int>(kAdvSortCount);
+  rebuildRows();
+  // See cycleAdvFinish() for the row order.
+  selected_ = 4;
+  ensureVisible();
+  requestUpdate();
+}
+
+void JjwxcActivity::startAdvancedSearch() {
+  if (searchMode_ != 2) {
+    keyword_ = advKeyword_;
+    searchType_ = searchMode_ == 1 ? 2 : 1;
+    if (keyword_.empty()) {
+      showMessage(tr(STR_JJWXC_ADV_KEYWORD), State::AdvancedSearch);
+      return;
+    }
+    runSearch();
+    return;
+  }
+  discoverTitle_ = tr(STR_JJWXC_ADV_SEARCH);
+  discoverListOrigin_ = State::AdvancedSearch;
+  jobTagMissing_.clear();
+  withNetwork(
+      [this] {
+        jobWhat_ = tr(STR_JJWXC_ADV_SEARCH);
+        jobNextState_ = State::DiscoverList;
+        returnState_ = State::AdvancedSearch;
+        jobAppendTarget_ = false;
+        jobReplacedTarget_ = false;
+        discoverNextUrl_.clear();
+        launchJob(
+            [this] {
+              jobStatus_ = runAdvancedSearch();
+            },
+            tr(STR_JJWXC_LOADING));
+      },
+      State::AdvancedSearch);
+}
+
+jjwxc::Status JjwxcActivity::runAdvancedSearch() {
+  if (!ensureWapSession()) {
+    jobFailKind_ = FailKind::OutOfMemory;
+    return jjwxc::Status::TooLarge;
+  }
+  if (scratch_ == nullptr || scratchCap_ < kDiscoverPageRawCap + 64 * 1024) {
+    jobFailKind_ = FailKind::OutOfMemory;
+    return jjwxc::Status::TooLarge;
+  }
+
+  TagResolveCtx tags;
+  tags.include = advInclude_.c_str();
+  tags.exclude = advExclude_.c_str();
+  const uint8_t includeTokens = static_cast<uint8_t>(countTokens(advInclude_.c_str()));
+  const uint8_t excludeTokens = static_cast<uint8_t>(countTokens(advExclude_.c_str()));
+
+  if (includeTokens > 0 || excludeTokens > 0) {
+    auto* page = reinterpret_cast<char*>(scratch_);
+    BufferCollector col{page, kDiscoverPageRawCap, 0, false};
+    jjwxc::WapOptions opt;
+    jjwxc::WapResponse res;
+    const int http = wap_->get("https://m.jjwxc.net/assort", opt, &collectBuffer, &col, res);
+    if (http < 0) {
+      jobDetailCode_ = http;
+      LOG_ERR(kTag, "tag dictionary transport error %d", http);
+      return jjwxc::Status::Network;
+    }
+    if (http != 200) {
+      jobDetailCode_ = http;
+      LOG_ERR(kTag, "tag dictionary returned %d", http);
+      return jjwxc::Status::Server;
+    }
+    if (col.overflow || col.len == 0) return col.overflow ? jjwxc::Status::TooLarge : jjwxc::Status::EmptyResult;
+    page[col.len] = '\0';
+    size_t textLen = col.len;
+    const auto enc = txt_encoding::detect(reinterpret_cast<const uint8_t*>(page), col.len, true);
+    if (enc == txt_encoding::Encoding::Gbk) {
+      const auto conv = txt_encoding::transcodeGbkInPlace(reinterpret_cast<uint8_t*>(page), col.len, scratchCap_, true);
+      if (conv.rawLength == 0 || conv.utf8Length == 0) return jjwxc::Status::Protocol;
+      textLen = conv.utf8Length;
+      page[textLen] = '\0';
+    }
+    const size_t tagCount = jjwxc::parseAssortTags(page, textLen, resolveTagSink, &tags);
+    LOG_INF(kTag, "assort tag dictionary: %u tags, include=%u/%u exclude=%u/%u", (unsigned)tagCount,
+            (unsigned)__builtin_popcount(tags.includeFound), (unsigned)includeTokens,
+            (unsigned)__builtin_popcount(tags.excludeFound), (unsigned)excludeTokens);
+    if (includeTokens > 0) {
+      const uint8_t want = static_cast<uint8_t>((1u << includeTokens) - 1u);
+      if ((tags.includeFound & want) != want) {
+        firstMissing(advInclude_.c_str(), tags.includeFound, includeTokens, tags.missing, sizeof(tags.missing));
+        jobTagMissing_.assign(tags.missing);
+        return jjwxc::Status::Protocol;
+      }
+    }
+    if (excludeTokens > 0) {
+      const uint8_t want = static_cast<uint8_t>((1u << excludeTokens) - 1u);
+      if ((tags.excludeFound & want) != want) {
+        firstMissing(advExclude_.c_str(), tags.excludeFound, excludeTokens, tags.missing, sizeof(tags.missing));
+        jobTagMissing_.assign(tags.missing);
+        return jjwxc::Status::Protocol;
+      }
+    }
+  }
+
+  char keyword[128];
+  keyword[0] = '\0';
+  if (!advKeyword_.empty() && encodeWapQuery(advKeyword_, keyword, sizeof(keyword)) == 0) {
+    LOG_ERR(kTag, "advanced keyword would not fit the encoded cap");
+    return jjwxc::Status::Protocol;
+  }
+
+  char url[320];
+  const int n = snprintf(url, sizeof(url),
+                         "%s/assort?searchkeywords=%s&bq=%s&removebq=%s&collectiontypes=ands&isfinish=%d"
+                         "&sortType=%d&page=1",
+                         jjwxc::kWapHost, keyword, tags.includeIds, tags.excludeIds, advFinish_,
+                         kAdvSorts[advSort_].value);
+  if (n <= 0 || static_cast<size_t>(n) >= sizeof(url)) return jjwxc::Status::TooLarge;
+  discoverRequestUrl_.assign(url);
+  return fetchDiscoverPage(discoverRequestUrl_, /*append=*/false, 1);
+}
+
+// ---- favourites ------------------------------------------------------------
+
+void JjwxcActivity::loadFavoriteClasses(const State after) {
+  if (!haveSession()) {
+    showMessage(tr(STR_JJWXC_NEED_LOGIN), State::Menu);
+    return;
+  }
+  const State cancelTo = after == State::FavoritePicker ? State::BookDetail : State::Menu;
+  withNetwork(
+      [this, after, cancelTo] {
+        jobWhat_ = tr(STR_JJWXC_FAVORITES);
+        jobNextState_ = after;
+        returnState_ = cancelTo;
+        jobReplacedTarget_ = false;
+        launchJob(
+            [this] {
+              jobStatus_ = fetchFavoriteClasses();
+            },
+            tr(STR_JJWXC_LOADING));
+      },
+      cancelTo);
+}
+
+jjwxc::Status JjwxcActivity::fetchFavoriteClasses() {
+  if (!ensureWapSession()) {
+    jobFailKind_ = FailKind::OutOfMemory;
+    return jjwxc::Status::TooLarge;
+  }
+  if (scratch_ == nullptr || scratchCap_ < kWapPageRawCap + 32 * 1024) {
+    jobFailKind_ = FailKind::OutOfMemory;
+    return jjwxc::Status::TooLarge;
+  }
+  wap_->setNowUnix(cookieClock());
+
+  auto* page = reinterpret_cast<char*>(scratch_);
+  char url[128];
+  snprintf(url, sizeof(url), "%s/my/favlist", jjwxc::kWapHost);
+  BufferCollector col{page, kWapPageRawCap, 0, false};
+  jjwxc::WapOptions opt;
+  jjwxc::WapResponse res;
+  const int http = wap_->get(url, opt, &collectBuffer, &col, res);
+  if (http < 0) {
+    jobDetailCode_ = http;
+    LOG_ERR(kTag, "favourite classes request failed (%d)", http);
+    return jjwxc::Status::Network;
+  }
+  if (res.sawRedirect) {
+    LOG_ERR(kTag, "favourite classes redirected to %.80s -- the session is dead", res.location);
+    return jjwxc::Status::NeedLogin;
+  }
+  if (http != 200) {
+    jobDetailCode_ = http;
+    LOG_ERR(kTag, "favourite classes returned %d", http);
+    return jjwxc::Status::Server;
+  }
+  if (col.overflow || col.len == 0) {
+    return col.overflow ? jjwxc::Status::TooLarge : jjwxc::Status::EmptyResult;
+  }
+  page[col.len] = '\0';
+  size_t textLen = col.len;
+  const auto enc = txt_encoding::detect(reinterpret_cast<const uint8_t*>(page), col.len, true);
+  if (enc == txt_encoding::Encoding::Gbk) {
+    const auto conv = txt_encoding::transcodeGbkInPlace(reinterpret_cast<uint8_t*>(page), col.len, scratchCap_, true);
+    if (conv.rawLength == 0 || conv.utf8Length == 0) return jjwxc::Status::Protocol;
+    textLen = conv.utf8Length;
+    page[textLen] = '\0';
+  }
+  const size_t count = jjwxc::parseFavoriteClasses(page, textLen, &onFavoriteClass, this);
+  LOG_INF(kTag, "favourite classes: %u folders (%u bytes, gbk=%d)", (unsigned)count, (unsigned)col.len,
+          (int)(enc == txt_encoding::Encoding::Gbk));
+  return count == 0 ? jjwxc::Status::EmptyResult : jjwxc::Status::Ok;
+}
+
+bool JjwxcActivity::onFavoriteClass(void* ctx, const jjwxc::FavoriteClass& item, size_t) {
+  auto* self = static_cast<JjwxcActivity*>(ctx);
+  if (self->jobCancel_.load()) return false;
+  if (!self->jobReplacedTarget_) {
+    self->favClasses_.clear();
+    self->jobReplacedTarget_ = true;
+  }
+  for (const auto& existing : self->favClasses_) {
+    if (strcmp(existing.id, item.id) == 0) return true;
+  }
+  if (self->favClasses_.size() < 64) self->favClasses_.push_back(item);
+  return true;
+}
+
+void JjwxcActivity::openFavoriteFolder(const std::string& classId) {
+  if (classId == "__all") {
+    shelfClassId_.clear();
+    shelfTitle_.clear();
+    loadShelf();
+    return;
+  }
+  for (const auto& c : favClasses_) {
+    if (classId == c.id) {
+      shelfClassId_ = c.id;
+      shelfTitle_ = c.name;
+      loadShelf();
+      return;
+    }
+  }
+}
+
+void JjwxcActivity::promptFavoritePick() {
+  if (!haveSession()) {
+    showMessage(tr(STR_JJWXC_NEED_LOGIN), State::BookDetail);
+    return;
+  }
+  if (favClasses_.empty()) {
+    loadFavoriteClasses(State::FavoritePicker);
+    return;
+  }
+  enter(State::FavoritePicker);
+}
+
+void JjwxcActivity::addToFavoriteClass(const std::string& classId, const std::string& className) {
+  const bool preferMove = favoriteKnown_ && isFavorite_;
+  jobFavoriteClassName_ = className;
+  char notice[128];
+  snprintf(notice, sizeof(notice), tr(STR_JJWXC_FAV_ADDED_FMT), className.c_str());
+  withNetwork(
+      [this, classId, preferMove, notice = std::string(notice)] {
+        jobWhat_ = tr(STR_JJWXC_FAVORITES);
+        jobNextState_ = State::BookDetail;
+        returnState_ = State::BookDetail;
+        jobNotice_ = notice;
+        jobFavoriteAfter_ = 1;
+        launchJob(
+            [this, classId, preferMove] {
+              jobStatus_ = runFavoriteSetClass(classId, preferMove);
+            },
+            tr(STR_JJWXC_LOADING));
+      },
+      State::BookDetail);
+}
+
+void JjwxcActivity::promptRemoveFavorite() {
+  if (!favoriteKnown_ || !isFavorite_) return;
+  const char* options[2] = {tr(STR_CANCEL), tr(STR_CONFIRM)};
+  optionPopup_.showMessage(tr(STR_JJWXC_FAV_REMOVE_CONFIRM), novel_.title[0] ? novel_.title : novelId_.c_str(), options, 2, 0, [this](const int index) {
+    if (index != 1) return;
+    char body[128];
+    if (jjwxc::buildFavoriteDeleteBody(novel_.novelId, body, sizeof(body)) == 0) {
+      showMessage(tr(STR_JJWXC_ERR_PROTOCOL), State::BookDetail);
+      return;
+    }
+    jobFavoriteAfter_ = 0;
+    jobFavoriteClassName_.clear();
+    launchFavoriteMutation("/app.jjwxc/Pc/Favorite/deleteNovelFavorite", body, tr(STR_JJWXC_FAV_REMOVED),
+                           State::BookDetail, /*reloadClasses=*/false);
+  });
+  requestUpdate();
+}
+
+void JjwxcActivity::showFavoriteClassActions() {
+  if (selected_ < 0 || static_cast<size_t>(selected_) >= rowIds_.size()) return;
+  const std::string id(rowIds_[static_cast<size_t>(selected_)].c_str());
+  std::string name;
+  for (const auto& c : favClasses_) {
+    if (id == c.id) name = c.name;
+  }
+  if (name.empty()) return;
+  const char* options[] = {tr(STR_JJWXC_FAV_RENAME), tr(STR_JJWXC_FAV_DELETE)};
+  optionPopup_.show(tr(STR_JJWXC_FAV_MANAGE), name.c_str(), options, 2, 0, [this, id, name](const int index) {
+    if (index == 0) promptRenameFavoriteClass(id, name);
+    else if (index == 1) promptDeleteFavoriteClass(id, name);
+  });
+  requestUpdate();
+}
+
+void JjwxcActivity::promptNewFavoriteClass() {
+  const auto handler = [this](const ActivityResult& result) {
+    waitForBackRelease_ = mappedInput.isPressed(MappedInputManager::Button::Back);
+    waitForConfirmRelease_ = mappedInput.isPressed(MappedInputManager::Button::Confirm);
+    if (result.isCancelled) {
+      enter(State::Favorites);
+      return;
+    }
+    const std::string name = std::get<KeyboardResult>(result.data).text;
+    if (name.empty()) {
+      enter(State::Favorites);
+      return;
+    }
+    char body[256];
+    if (jjwxc::buildFavoriteClassCreateBody(name.c_str(), body, sizeof(body)) == 0) {
+      showMessage(tr(STR_JJWXC_ERR_PROTOCOL), State::Favorites);
+      return;
+    }
+    char notice[128];
+    snprintf(notice, sizeof(notice), tr(STR_JJWXC_FAV_CREATED_FMT), name.c_str());
+    launchFavoriteMutation("/app.jjwxc/Wap/FavoriteClass/addFavoriteClassname", body, notice, State::Favorites,
+                           /*reloadClasses=*/true);
+  };
+  startActivityForResultWith<KeyboardEntryActivity>(handler, tr(STR_JJWXC_FAV_NAME), "", 16, InputType::Text);
+}
+
+void JjwxcActivity::promptRenameFavoriteClass(const std::string& classId, const std::string& name) {
+  const auto handler = [this, classId](const ActivityResult& result) {
+    waitForBackRelease_ = mappedInput.isPressed(MappedInputManager::Button::Back);
+    waitForConfirmRelease_ = mappedInput.isPressed(MappedInputManager::Button::Confirm);
+    if (result.isCancelled) {
+      enter(State::FavoriteManage);
+      return;
+    }
+    const std::string newName = std::get<KeyboardResult>(result.data).text;
+    if (newName.empty()) {
+      enter(State::FavoriteManage);
+      return;
+    }
+    char body[256];
+    if (jjwxc::buildFavoriteClassRenameBody(classId.c_str(), newName.c_str(), body, sizeof(body)) == 0) {
+      showMessage(tr(STR_JJWXC_ERR_PROTOCOL), State::FavoriteManage);
+      return;
+    }
+    launchFavoriteMutation("/app.jjwxc/Wap/FavoriteClass/editFavoriteClassname", body, tr(STR_JJWXC_FAV_RENAMED),
+                           State::FavoriteManage, /*reloadClasses=*/true);
+  };
+  startActivityForResultWith<KeyboardEntryActivity>(handler, tr(STR_JJWXC_FAV_NAME), name, 16, InputType::Text);
+}
+
+void JjwxcActivity::promptDeleteFavoriteClass(const std::string& classId, const std::string& name) {
+  const char* options[2] = {tr(STR_CANCEL), tr(STR_CONFIRM)};
+  optionPopup_.showMessage(tr(STR_JJWXC_FAV_DELETE_CONFIRM), name.c_str(), options, 2, 0,
+                           [this, classId](const int index) {
+    if (index != 1) return;
+    char body[128];
+    if (jjwxc::buildFavoriteClassDeleteBody(classId.c_str(), body, sizeof(body)) == 0) {
+      showMessage(tr(STR_JJWXC_ERR_PROTOCOL), State::FavoriteManage);
+      return;
+    }
+    launchFavoriteMutation("/app.jjwxc/Wap/FavoriteClass/delByClassid", body, tr(STR_JJWXC_FAV_DELETED),
+                           State::FavoriteManage, /*reloadClasses=*/true);
+  });
+  requestUpdate();
+}
+
+jjwxc::Status JjwxcActivity::fetchFavoriteStatus() {
+  if (!ensureWapSession() || scratch_ == nullptr || scratchCap_ < 32 * 1024) return jjwxc::Status::Ok;
+  wap_->setNowUnix(cookieClock());
+  char body[64];
+  if (jjwxc::buildFavoriteStatusBody(novelId_.c_str(), body, sizeof(body)) == 0) return jjwxc::Status::Ok;
+  char url[160];
+  snprintf(url, sizeof(url), "%s/app.jjwxc/Wap/Favorite/favoriteStatus", jjwxc::kWapHost);
+  auto* page = reinterpret_cast<char*>(scratch_);
+  BufferCollector col{page, 32 * 1024, 0, false};
+  jjwxc::WapOptions opt;
+  opt.contentType = jjwxc::kWapFormContentType;
+  opt.referer = "https://m.jjwxc.net/book2/";
+  jjwxc::WapResponse res;
+  const int http = wap_->post(url, body, strlen(body), opt, &collectBuffer, &col, res);
+  if (http < 0 || res.sawRedirect || http != 200 || col.overflow || col.len == 0) {
+    LOG_INF(kTag, "favourite status unknown (http=%d redirect=%d)", http, (int)res.sawRedirect);
+    return jjwxc::Status::Ok;
+  }
+  page[col.len] = '\0';
+  jjwxc::FavoriteStatusInfo info;
+  if (jjwxc::parseFavoriteStatusResponse(page, col.len, info) && info.known) {
+    favoriteKnown_ = true;
+    isFavorite_ = info.isFavorite;
+    favoriteClassId_ = info.classId;
+    favoriteClassName_ = info.className;
+    LOG_INF(kTag, "favourite status: %s class=%s", info.isFavorite ? "favourited" : "not favourited",
+            info.classId);
+  } else {
+    LOG_INF(kTag, "favourite status response not recognised (%u bytes)", (unsigned)col.len);
+  }
+  return jjwxc::Status::Ok;
+}
+
+jjwxc::Status JjwxcActivity::runFavoriteSetClass(const std::string& classId, const bool preferMove) {
+  char body[256];
+  const bool firstMove =
+      preferMove && jjwxc::buildFavoriteMoveBody(novelId_.c_str(), classId.c_str(), body, sizeof(body)) > 0;
+  if (!firstMove && jjwxc::buildFavoriteAddBody(novelId_.c_str(), classId.c_str(), body, sizeof(body)) == 0) {
+    return jjwxc::Status::Protocol;
+  }
+  jjwxc::Status st = postFavorite(firstMove ? "/app.jjwxc/Wap/Favorite/editNovelFavoriteClass"
+                                            : "/app.jjwxc/Wap/Favorite/addNovelFavorite",
+                                  body);
+  if (!firstMove && st != jjwxc::Status::Ok && jobDetailCode_ == 1059) {
+    // Already favourited: the site's add endpoint refuses it with 1059. Re-file it
+    // with the class editor instead of surfacing a bogus "article does not exist".
+    char moveBody[256];
+    if (jjwxc::buildFavoriteMoveBody(novelId_.c_str(), classId.c_str(), moveBody, sizeof(moveBody)) == 0) {
+      return jjwxc::Status::Protocol;
+    }
+    LOG_INF(kTag, "add returned 1059; retrying as a class change");
+    jobDetailCode_ = 0;
+    jobServerMessage_[0] = '\0';
+    st = postFavorite("/app.jjwxc/Wap/Favorite/editNovelFavoriteClass", moveBody);
+  }
+  return st;
+}
+
+jjwxc::Status JjwxcActivity::postFavorite(const char* path, const std::string& body) {
+  if (!haveSession()) return jjwxc::Status::NeedLogin;
+  if (!ensureWapSession() || scratch_ == nullptr || scratchCap_ < 32 * 1024) {
+    jobFailKind_ = FailKind::OutOfMemory;
+    return jjwxc::Status::TooLarge;
+  }
+  if (body.empty()) return jjwxc::Status::Protocol;
+  wap_->setNowUnix(cookieClock());
+  char url[192];
+  snprintf(url, sizeof(url), "%s%s", jjwxc::kWapHost, path);
+  auto* page = reinterpret_cast<char*>(scratch_);
+  BufferCollector col{page, 32 * 1024, 0, false};
+  jjwxc::WapOptions opt;
+  opt.contentType = jjwxc::kWapFormContentType;
+  opt.referer = "https://m.jjwxc.net/my/favlist";
+  jjwxc::WapResponse res;
+  const int http = wap_->post(url, body.data(), body.size(), opt, &collectBuffer, &col, res);
+  if (http < 0) {
+    jobDetailCode_ = http;
+    LOG_ERR(kTag, "favourite mutation transport error %d", http);
+    return jjwxc::Status::Network;
+  }
+  if (res.sawRedirect) {
+    LOG_ERR(kTag, "favourite mutation redirected -- the session is dead");
+    return jjwxc::Status::NeedLogin;
+  }
+  if (http != 200) {
+    jobDetailCode_ = http;
+    LOG_ERR(kTag, "favourite mutation returned %d", http);
+    return jjwxc::Status::Server;
+  }
+  if (col.overflow || col.len == 0) {
+    return col.overflow ? jjwxc::Status::TooLarge : jjwxc::Status::Protocol;
+  }
+  page[col.len] = '\0';
+  jjwxc::FavoriteResult parsed;
+  if (!jjwxc::parseFavoriteResult(page, col.len, parsed)) {
+    LOG_ERR(kTag, "favourite mutation answer did not parse (%u bytes)", (unsigned)col.len);
+    return jjwxc::Status::Protocol;
+  }
+  if (!parsed.ok) {
+    // The endpoint always answers HTTP 200; the verdict is in the JSON.
+    jobDetailCode_ = parsed.code;
+    snprintf(jobServerMessage_, sizeof(jobServerMessage_), "%s", parsed.message);
+    LOG_ERR(kTag, "favourite mutation refused (code=%d, message='%s')", parsed.code, parsed.message);
+    return jjwxc::Status::Server;
+  }
+  return jjwxc::Status::Ok;
+}
+
+void JjwxcActivity::launchFavoriteMutation(const char* path, const std::string& body, const std::string& notice,
+                                           const State after, const bool reloadClasses) {
+  if (!haveSession()) {
+    showMessage(tr(STR_JJWXC_NEED_LOGIN), after);
+    return;
+  }
+  withNetwork(
+      [this, path = std::string(path), body, notice, after, reloadClasses] {
+        jobWhat_ = tr(STR_JJWXC_FAVORITES);
+        jobNextState_ = after;
+        returnState_ = after;
+        jobNotice_ = notice;
+        jobReloadFavorites_ = reloadClasses;
+        jobReplacedTarget_ = false;
+        launchJob(
+            [this, path, body, reloadClasses] {
+              jobStatus_ = postFavorite(path.c_str(), body);
+              if (jobStatus_ == jjwxc::Status::Ok && reloadClasses) {
+                jobStatus_ = fetchFavoriteClasses();
+              }
+            },
+            tr(STR_JJWXC_LOADING));
+      },
+      after);
+}
+
+// ---- paragraph comment totals (reader sidecar) ------------------------------
+
+namespace {
+// Small local copy of the business-code probe used by the comment queue; the
+// app-side JSON helpers live in JjwxcCommentActivity.cpp's anonymous namespace.
+int responseBusinessCode(const char* body) {
+  if (body == nullptr) return -1;
+  const char* p = strstr(body, "\"code\"");
+  if (p == nullptr) return -1;
+  p = strchr(p, ':');
+  if (p == nullptr) return -1;
+  ++p;
+  while (*p == ' ' || *p == '\t' || *p == '"') ++p;
+  bool neg = false;
+  if (*p == '-') {
+    neg = true;
+    ++p;
+  }
+  int v = 0;
+  bool any = false;
+  while (*p >= '0' && *p <= '9') {
+    v = v * 10 + (*p - '0');
+    any = true;
+    ++p;
+  }
+  return any ? (neg ? -v : v) : -1;
+}
+
+}  // namespace
+
+// Both helpers live behind JjwxcCommentFetcher so the activity's chapter job and
+// the background cache service run exactly the same token/encoding/refusal path.
+JjwxcActivity::CommentFetchResult JjwxcActivity::fetchAndStoreCommentCounts(
+    const uint32_t chapterId, const bool includeBodies, const uint32_t prefetchMs, const size_t prefetchRequests) {
+  if (!ensureWapSession() || scratch_ == nullptr || scratchCap_ < 64 * 1024) return CommentFetchResult::Error;
+  JjwxcCommentFetcher fetcher(*jar_, *wap_, scratch_, scratchCap_);
+  fetcher.setNovelId(novelId_.c_str());
+  fetcher.setNowUnix(cookieClock());
+  fetcher.setCancelFlags(&jobCancel_, nullptr);
+  return fetcher.fetchCounts(chapterId, includeBodies, prefetchMs, prefetchRequests);
+}
+
+JjwxcActivity::CommentPrefetchResult JjwxcActivity::prefetchCommentBodies(
+    const uint32_t chapterId, const JjwxcCommentSidecar::Count* counts, const size_t count, const uint32_t deadlineMs,
+    const size_t requestBudget, const size_t beginIndex) {
+  CommentPrefetchResult empty;
+  if (!ensureWapSession() || scratch_ == nullptr || scratchCap_ < 128 * 1024) return empty;
+  JjwxcCommentFetcher fetcher(*jar_, *wap_, scratch_, scratchCap_);
+  fetcher.setNovelId(novelId_.c_str());
+  fetcher.setNowUnix(cookieClock());
+  fetcher.setCancelFlags(&jobCancel_, nullptr);
+  return fetcher.prefetchBodies(chapterId, counts, count, deadlineMs, requestBudget, beginIndex);
+}
+
+void JjwxcActivity::debugOpenJjwxcCacheQueue() { enterCacheQueue(); }
+
+void JjwxcActivity::debugEnqueueJjwxcCacheQueue() {
+  if (novelId_.empty()) {
+    showToast(tr(STR_JJWXC_CACHE_EMPTY));
+    return;
+  }
+  JjwxcStore::TocSummary summary;
+  uint32_t highest = 0;
+  if (!JjwxcStore::readTocSummary(novelId_.c_str(), summary, highest) || summary.count == 0) {
+    showToast(tr(STR_JJWXC_NO_CATALOGUE));
+    return;
+  }
+  const char* bookTitle = novel_.title[0] ? novel_.title : novelId_.c_str();
+  enqueueCommentQueue(novelId_.c_str(), bookTitle, 0, summary.count - 1);
+  enterCacheQueue();
+}
+
+void JjwxcActivity::debugEnqueueJjwxcCacheQueueRange(const uint32_t from, const uint32_t to) {
+  if (novelId_.empty()) {
+    showToast(tr(STR_JJWXC_CACHE_EMPTY));
+    return;
+  }
+  JjwxcStore::TocSummary summary;
+  uint32_t highest = 0;
+  if (!JjwxcStore::readTocSummary(novelId_.c_str(), summary, highest) || summary.count == 0) {
+    showToast(tr(STR_JJWXC_NO_CATALOGUE));
+    return;
+  }
+  const char* bookTitle = novel_.title[0] ? novel_.title : novelId_.c_str();
+  enqueueCommentQueue(novelId_.c_str(), bookTitle, from, to);
+  enterCacheQueue();
+}
+
+void JjwxcActivity::debugClearJjwxcCacheQueue() {
+  jjwxc_cache_service::clearAll();
+  loadCacheQueue();
+  refreshQueueRows();
+  showToast(tr(STR_JJWXC_CACHE_EMPTY));
+}
+
+void JjwxcActivity::debugPauseJjwxcCacheQueue() {
+  jjwxc_cache_service::pauseByUser();
+  LOG_INF(kTag, "debug: cache queue pause requested");
+}
+
+void JjwxcActivity::debugResumeJjwxcCacheQueue() {
+  jjwxc_cache_service::resumeByUser();
+  loadCacheQueue();
+  LOG_INF(kTag, "debug: cache queue resume requested");
+}
+
+void JjwxcActivity::debugJjwxcCacheQueueStatus() {
+  loadCacheQueue();
+  LOG_INF(kTag, "cache queue status: items=%u active=%d paused=%d q=%u/%u p=%u/%u",
+          static_cast<unsigned>(cacheQueueCount_), queueStatus_.workerActive ? 1 : 0,
+          queueStatus_.userPaused ? 1 : 0, static_cast<unsigned>(queueStatus_.doneChapters),
+          static_cast<unsigned>(queueStatus_.totalChapters), static_cast<unsigned>(queueStatus_.doneParagraphs),
+          static_cast<unsigned>(queueStatus_.totalParagraphs));
+  for (size_t i = 0; i < cacheQueueCount_; ++i) {
+    LOG_INF(kTag, "  queue[%u] %s state=%u %lu/%lu ch %lu/%lu p", static_cast<unsigned>(i), cacheQueue_[i].novelId,
+            static_cast<unsigned>(cacheQueue_[i].state), static_cast<unsigned long>(cacheQueue_[i].doneChapters),
+            static_cast<unsigned long>(cacheQueue_[i].totalChapters),
+            static_cast<unsigned long>(cacheQueue_[i].doneParagraphs),
+            static_cast<unsigned long>(cacheQueue_[i].totalParagraphs));
+  }
+}
+
+// ---- background comment cache queue ----------------------------------------
+
+void JjwxcActivity::loadCacheQueue() {
+  // The background service owns the queue. This page only reads a snapshot; it
+  // must never write the array or run a second worker.
+  jjwxc_cache_service::snapshot(cacheQueue_, JjwxcCacheQueue::kMaxItems, cacheQueueCount_, queueStatus_);
+  queueSnapshotRevision_ = queueStatus_.revision;
+}
+
+void JjwxcActivity::enqueueCommentQueue(const char* novelId, const char* title, uint32_t fromOrdinal,
+                                        uint32_t toOrdinal) {
+  const auto r = jjwxc_cache_service::enqueue(novelId, title, fromOrdinal, toOrdinal);
+  switch (r) {
+    case jjwxc_cache_service::EnqueueResult::Ok:
+      showToast(tr(STR_JJWXC_CACHE_ENQUEUED));
+      break;
+    case jjwxc_cache_service::EnqueueResult::NoCatalogue:
+      showToast(tr(STR_JJWXC_NO_CATALOGUE));
+      break;
+    case jjwxc_cache_service::EnqueueResult::Full:
+      showToast(tr(STR_JJWXC_CACHE_FULL));
+      break;
+    case jjwxc_cache_service::EnqueueResult::Invalid:
+    default:
+      showToast(tr(STR_JJWXC_CACHE_EMPTY));
+      break;
+  }
+  loadCacheQueue();
+  if (state_ == State::CacheQueue) rebuildRows();
+}
+
+bool JjwxcActivity::queueHasWork() const {
+  for (size_t i = 0; i < cacheQueueCount_; ++i) {
+    const auto st = static_cast<JjwxcCacheQueue::State>(cacheQueue_[i].state);
+    if (st == JjwxcCacheQueue::State::Queued || st == JjwxcCacheQueue::State::NeedsWifi) return true;
+  }
+  return false;
+}
+
+void JjwxcActivity::enterCacheQueue() {
+  loadCacheQueue();
+  enter(State::CacheQueue);
+  refreshQueueRows();
+}
+
+void JjwxcActivity::refreshQueueRows() {
+  if (state_ != State::CacheQueue) return;
+  rebuildRows();
+  requestUpdate();
+}
+
+void JjwxcActivity::onCacheQueueConfirm() {
+  if (selected_ < 0 || static_cast<size_t>(selected_) >= rowIds_.size()) return;
+  const std::string id(rowIds_[static_cast<size_t>(selected_)].c_str());
+  if (id == "__toggle") {
+    // The service owns the run. Pause/Resume are the only controls here; the
+    // Wi-Fi connect is silent and never opens a picker.
+    if (queueStatus_.workerActive) {
+      jjwxc_cache_service::pauseByUser();
+      showToast(tr(STR_JJWXC_CACHE_PAUSED));
+    } else {
+      jjwxc_cache_service::resumeByUser();
+      showToast(tr(STR_JJWXC_CACHE_RUNNING));
+    }
+    refreshQueueRows();
+    return;
+  }
+  if (id == "__clear") {
+    jjwxc_cache_service::clearDone();
+    refreshQueueRows();
+    return;
+  }
+}
+
+// Whole-book pass. This is deliberately an explicit action rather than part of
+// "cache whole book": a long novel has thousands of commented paragraphs, and
+// making that many requests silently would turn an 18-minute cache into hours.
+// The pass is resumable because every saved JJD1 is skipped.
+void JjwxcActivity::prefetchAllCommentBodies() {
+  if (!ensureWapSession() || scratch_ == nullptr || scratchCap_ < 128 * 1024) {
+    jobStatus_ = jjwxc::Status::NeedLogin;
+    return;
+  }
+  constexpr uint32_t kRunBudgetMs = 15 * 60 * 1000;
+  constexpr size_t kMaxRunRequests = 600;
+  const uint32_t deadline = millis() + kRunBudgetMs;
+  JjwxcStore::TocReader toc;
+  if (!toc.open(novelId_.c_str())) {
+    jobNotice_ = tr(STR_JJWXC_NO_CATALOGUE);
+    return;
+  }
+
+  // The reader stores up to kMaxEntries and loadCommentCounts reports the file's
+  // full count even when maxOut is smaller, so this buffer must be able to hold
+  // every entry it is told about.
+  constexpr size_t kMaxChapterCounts = JjwxcCommentSidecar::kMaxEntries;
+  JjwxcCommentSidecar::Count counts[kMaxChapterCounts];
+  size_t chapters = 0;
+  size_t bodiesFetched = 0;
+  size_t bodiesSkipped = 0;
+  size_t failures = 0;
+  size_t requests = 0;
+  bool budgetReached = false;
+  for (uint32_t i = 0; i < toc.count(); ++i) {
+    if (jobCancel_.load()) break;
+    JjwxcStore::TocRecord rec;
+    if (!toc.read(i, rec)) break;
+    if (!JjwxcStore::isReadable(rec.state)) continue;
+    ++chapters;
+
+    size_t count = 0;
+    if (!JjwxcStore::loadCommentCounts(novelId_.c_str(), rec.chapterId, counts, kMaxChapterCounts, count)) {
+      if (static_cast<int32_t>(millis() - deadline) >= 0 || requests >= kMaxRunRequests) {
+        budgetReached = true;
+        break;
+      }
+      fetchAndStoreCommentCounts(rec.chapterId, /*includeBodies=*/false);
+      ++requests;
+      // A chapter with no comments now has an empty JJC1 file, so it is not
+      // re-requested next time. A failed request leaves no file and is retried.
+      if (!JjwxcStore::loadCommentCounts(novelId_.c_str(), rec.chapterId, counts, kMaxChapterCounts, count)) {
+        ++failures;
+        continue;
+      }
+    }
+    if (count == 0) continue;
+    const CommentPrefetchResult r =
+        prefetchCommentBodies(rec.chapterId, counts, count, deadline, kMaxRunRequests - requests);
+    requests += r.requests;
+    bodiesFetched += r.fetched;
+    bodiesSkipped += r.skipped;
+    failures += r.failed;
+    if (r.budgetReached) {
+      budgetReached = true;
+      break;
+    }
+  }
+  toc.close();
+
+  char notice[192];
+  snprintf(notice, sizeof(notice), tr(STR_JJWXC_COMMENT_PREFETCH_DONE_FMT), static_cast<unsigned long>(bodiesFetched),
+           static_cast<unsigned long>(bodiesSkipped), static_cast<unsigned long>(failures),
+           static_cast<unsigned long>(requests));
+  jobNotice_ = notice;
+  if (budgetReached) {
+    jobNotice_ += ' ';
+    jobNotice_ += tr(STR_JJWXC_COMMENT_PREFETCH_AGAIN);
+  }
+  LOG_INF(kTag, "comment prefetch whole: chapters=%u bodies=%u skipped=%u failed=%u requests=%u budget=%d",
+          static_cast<unsigned>(chapters), static_cast<unsigned>(bodiesFetched),
+          static_cast<unsigned>(bodiesSkipped), static_cast<unsigned>(failures), static_cast<unsigned>(requests),
+          budgetReached ? 1 : 0);
+}
+
+// ---- paragraph comments ----------------------------------------------------
+
+bool JjwxcActivity::commentRequestAllowed(const State returnTo) {
+  const uint32_t now = millis();
+  if (lastCommentRequestMs_ != 0 && static_cast<uint32_t>(now - lastCommentRequestMs_) < 1500) {
+    showMessage(tr(STR_JJWXC_COMMENTS_WAIT), returnTo);
+    return false;
+  }
+  lastCommentRequestMs_ = now;
+  return true;
+}
+
+void JjwxcActivity::promptComments(const uint32_t ordinal) {
+  if (ordinal >= chapters_.size()) return;
+  if (!commentRequestAllowed(State::ChapterList)) return;
+  commentsOrdinal_ = ordinal;
+  commentsParagraphId_ = 0;
+  withNetwork(
+      [this, ordinal] {
+        jobWhat_ = tr(STR_JJWXC_COMMENTS);
+        jobNextState_ = State::ParagraphComments;
+        returnState_ = State::ChapterList;
+        jobReplacedTarget_ = false;
+        launchJob(
+            [this, ordinal] {
+              jobStatus_ = fetchParagraphComments(ordinal);
+            },
+            tr(STR_JJWXC_LOADING));
+      },
+      State::ChapterList);
+}
+
+jjwxc::Status JjwxcActivity::fetchParagraphComments(const uint32_t ordinal) {
+  if (ordinal >= chapters_.size()) return jjwxc::Status::Protocol;
+  if (!ensureWapSession() || scratch_ == nullptr || scratchCap_ < 64 * 1024) {
+    jobFailKind_ = FailKind::OutOfMemory;
+    return jjwxc::Status::TooLarge;
+  }
+  char sid[256];
+  char token[400];
+  token[0] = '\0';
+  if (haveSession() && jar_->get("sid", sid, sizeof(sid), cookieClock()) != 0) {
+    char b64[400];
+    if (jjwxc::Base64::encode(reinterpret_cast<const uint8_t*>(sid), strlen(sid), b64, sizeof(b64)) > 0 &&
+        jjwxc::wapUrlEncode(b64, strlen(b64), token, sizeof(token)) == 0) {
+      token[0] = '\0';
+    }
+  }
+  char url[768];
+  const int n = snprintf(url, sizeof(url),
+                         "https://m.jjwxc.net/app.jjwxc/Pc/comment/getNovelParagraphCommentNum"
+                         "?versionCode=489&novelid=%s&chapterid=%lu%s%s",
+                         novelId_.c_str(), static_cast<unsigned long>(chapters_[ordinal].chapterId),
+                         token[0] ? "&token=" : "", token);
+  if (n <= 0 || static_cast<size_t>(n) >= sizeof(url)) return jjwxc::Status::TooLarge;
+  auto* page = reinterpret_cast<char*>(scratch_);
+  BufferCollector col{page, 64 * 1024, 0, false};
+  jjwxc::WapOptions opt;
+  opt.referer = "https://m.jjwxc.net/book2/";
+  jjwxc::WapResponse res;
+  const int http = wap_->get(url, opt, &collectBuffer, &col, res);
+  if (http < 0) {
+    jobDetailCode_ = http;
+    return jjwxc::Status::Network;
+  }
+  if (http != 200) {
+    jobDetailCode_ = http;
+    return jjwxc::Status::Server;
+  }
+  if (col.overflow || col.len == 0) return col.overflow ? jjwxc::Status::TooLarge : jjwxc::Status::EmptyResult;
+  page[col.len] = '\0';
+  size_t textLen = col.len;
+  const auto enc = txt_encoding::detect(reinterpret_cast<const uint8_t*>(page), col.len, true);
+  if (enc == txt_encoding::Encoding::Gbk) {
+    const auto conv = txt_encoding::transcodeGbkInPlace(reinterpret_cast<uint8_t*>(page), col.len, scratchCap_, true);
+    if (conv.rawLength == 0 || conv.utf8Length == 0) return jjwxc::Status::Protocol;
+    textLen = conv.utf8Length;
+    page[textLen] = '\0';
+  }
+  const size_t count = jjwxc::parseParagraphComments(page, textLen, &onParagraphComment, this);
+  LOG_INF(kTag, "paragraph comments: chapter=%lu %u paragraphs", (unsigned long)chapters_[ordinal].chapterId,
+          (unsigned)count);
+  return count == 0 ? jjwxc::Status::EmptyResult : jjwxc::Status::Ok;
+}
+
+bool JjwxcActivity::onParagraphComment(void* ctx, const jjwxc::ParagraphComment& item, size_t) {
+  auto* self = static_cast<JjwxcActivity*>(ctx);
+  if (self->jobCancel_.load()) return false;
+  if (!self->jobReplacedTarget_) {
+    self->paragraphs_.clear();
+    self->jobReplacedTarget_ = true;
+  }
+  if (self->paragraphs_.size() < kMaxRows) self->paragraphs_.push_back(item);
+  return true;
+}
+
+void JjwxcActivity::loadMoreComments() {
+  if (!commentRequestAllowed(State::CommentList)) return;
+  withNetwork(
+      [this] {
+        jobWhat_ = tr(STR_JJWXC_COMMENTS);
+        jobNextState_ = State::CommentList;
+        returnState_ = State::CommentList;
+        launchJob(
+            [this] {
+              jobStatus_ = fetchCommentList(commentsOrdinal_, commentsParagraphId_,
+                                            static_cast<uint32_t>(comments_.size()), /*append=*/true);
+            },
+            tr(STR_JJWXC_LOADING));
+      },
+      State::CommentList);
+}
+
+void JjwxcActivity::openCommentList(const uint32_t paragraphId) {
+  if (commentsOrdinal_ >= chapters_.size()) return;
+  if (!commentRequestAllowed(State::ParagraphComments)) return;
+  commentsParagraphId_ = paragraphId;
+  commentOffset_ = 0;
+  // The reader and the app now share one panel: it owns the reply view, the
+  // like/reply chips and the composer, and the app keeps this paragraph list
+  // underneath it. That replaced the old app-side CommentList job, which had no
+  // way to act on a comment and would have been a second UI to keep in sync.
+  const bool started = startActivityForResultWith<JjwxcCommentActivity>(
+      [this](const ActivityResult&) {
+        waitForBackRelease_ = mappedInput.isPressed(MappedInputManager::Button::Back);
+        waitForConfirmRelease_ = mappedInput.isPressed(MappedInputManager::Button::Confirm);
+        requestUpdate();
+      },
+      novelId_, chapters_[commentsOrdinal_].chapterId, paragraphId,
+      static_cast<uint16_t>(paragraphId > 0xFFFF ? 0xFFFF : paragraphId));
+  if (!started) {
+    LOG_ERR(kTag, "OOM: comment activity");
+    showMessage(tr(STR_JJWXC_ERR_MEMORY), State::ParagraphComments);
+  }
+}
+
+jjwxc::Status JjwxcActivity::fetchCommentList(const uint32_t ordinal, const uint32_t paragraphId,
+                                              const uint32_t offset, const bool append) {
+  if (ordinal >= chapters_.size()) return jjwxc::Status::Protocol;
+  if (!ensureWapSession() || scratch_ == nullptr || scratchCap_ < 64 * 1024) {
+    jobFailKind_ = FailKind::OutOfMemory;
+    return jjwxc::Status::TooLarge;
+  }
+  char sid[256];
+  char token[400];
+  token[0] = '\0';
+  if (haveSession() && jar_->get("sid", sid, sizeof(sid), cookieClock()) != 0) {
+    char b64[400];
+    if (jjwxc::Base64::encode(reinterpret_cast<const uint8_t*>(sid), strlen(sid), b64, sizeof(b64)) > 0 &&
+        jjwxc::wapUrlEncode(b64, strlen(b64), token, sizeof(token)) == 0) {
+      token[0] = '\0';
+    }
+  }
+  char url[768];
+  const int n = snprintf(url, sizeof(url),
+                         "https://m.jjwxc.net/app.jjwxc/Pc/comment/getCommentList"
+                         "?versionCode=489&novelId=%s&chapterId=%lu&paragraph_id=%lu&offset=%lu&limit=20%s%s",
+                         novelId_.c_str(), static_cast<unsigned long>(chapters_[ordinal].chapterId),
+                         static_cast<unsigned long>(paragraphId), static_cast<unsigned long>(offset),
+                         token[0] ? "&token=" : "", token);
+  if (n <= 0 || static_cast<size_t>(n) >= sizeof(url)) return jjwxc::Status::TooLarge;
+  auto* page = reinterpret_cast<char*>(scratch_);
+  BufferCollector col{page, 64 * 1024, 0, false};
+  jjwxc::WapOptions opt;
+  opt.referer = "https://m.jjwxc.net/book2/";
+  jjwxc::WapResponse res;
+  const int http = wap_->get(url, opt, &collectBuffer, &col, res);
+  if (http < 0) {
+    jobDetailCode_ = http;
+    return jjwxc::Status::Network;
+  }
+  if (http != 200) {
+    jobDetailCode_ = http;
+    return jjwxc::Status::Server;
+  }
+  if (col.overflow || col.len == 0) return col.overflow ? jjwxc::Status::TooLarge : jjwxc::Status::EmptyResult;
+  page[col.len] = '\0';
+  size_t textLen = col.len;
+  const auto enc = txt_encoding::detect(reinterpret_cast<const uint8_t*>(page), col.len, true);
+  if (enc == txt_encoding::Encoding::Gbk) {
+    const auto conv = txt_encoding::transcodeGbkInPlace(reinterpret_cast<uint8_t*>(page), col.len, scratchCap_, true);
+    if (conv.rawLength == 0 || conv.utf8Length == 0) return jjwxc::Status::Protocol;
+    textLen = conv.utf8Length;
+    page[textLen] = '\0';
+  }
+  if (!append) {
+    comments_.clear();
+  }
+  const size_t count = jjwxc::parseCommentList(page, textLen, &onCommentItem, this);
+  commentTotal_ = static_cast<uint32_t>(comments_.size());
+  {
+    // commentTotal lives outside the array; read it with the same tolerant
+    // scanner by asking the module's parser through a one-item probe.
+    const char* totalKey = strstr(page, "\"commentTotal\"");
+    if (totalKey != nullptr) {
+      const char* p = strchr(totalKey, ':');
+      if (p != nullptr) {
+        ++p;
+        while (*p == ' ' || *p == '"') ++p;
+        uint32_t total = 0;
+        while (*p >= '0' && *p <= '9') total = total * 10 + static_cast<uint32_t>(*p++ - '0');
+        if (total > 0) commentTotal_ = total;
+      }
+    }
+  }
+  if (count == 0 && !append) return jjwxc::Status::EmptyResult;
+  LOG_INF(kTag, "comment list: paragraph=%lu %u shown / %u total", (unsigned long)paragraphId, (unsigned)comments_.size(),
+          (unsigned)commentTotal_);
+  return jjwxc::Status::Ok;
+}
+
+bool JjwxcActivity::onCommentItem(void* ctx, const jjwxc::CommentItem& item, size_t) {
+  auto* self = static_cast<JjwxcActivity*>(ctx);
+  if (self->jobCancel_.load()) return false;
+  if (self->comments_.size() < kMaxRows) self->comments_.push_back(item);
+  return true;
+}
+
+// ---- purchase --------------------------------------------------------------
+
+void JjwxcActivity::promptPurchase(const uint32_t ordinal) {
+  if (!haveSession()) {
+    showMessage(tr(STR_JJWXC_NEED_LOGIN), State::ChapterList);
+    return;
+  }
+  if (ordinal >= chapters_.size()) return;
+  pendingPurchaseOrdinal_ = static_cast<int>(ordinal);
+  pendingPrice_ = 0;
+  withNetwork(
+      [this] {
+        jobWhat_ = tr(STR_JJWXC_BUY_CHAPTER);
+        jobNextState_ = State::ChapterList;
+        returnState_ = State::ChapterList;
+        jobPurchaseConfirmPending_ = false;
+        jobPurchaseAlready_ = false;
+        launchJob(
+            [this] {
+              jobStatus_ = fetchChapterPrice(static_cast<uint32_t>(pendingPurchaseOrdinal_));
+              if (jobStatus_ == jjwxc::Status::Ok && !jobPurchaseAlready_) jobPurchaseConfirmPending_ = true;
+            },
+            tr(STR_JJWXC_LOADING));
+      },
+      State::ChapterList);
+}
+
+jjwxc::Status JjwxcActivity::fetchChapterPrice(const uint32_t ordinal) {
+  if (ordinal >= chapters_.size()) return jjwxc::Status::Protocol;
+  if (!ensureWapSession() || scratch_ == nullptr || scratchCap_ < kWapPageRawCap + 32 * 1024) {
+    jobFailKind_ = FailKind::OutOfMemory;
+    return jjwxc::Status::TooLarge;
+  }
+  wap_->setNowUnix(cookieClock());
+  char url[128];
+  snprintf(url, sizeof(url), "%s/buy/%s/%lu", jjwxc::kWapHost, novelId_.c_str(),
+           static_cast<unsigned long>(chapters_[ordinal].chapterId));
+  auto* page = reinterpret_cast<char*>(scratch_);
+  BufferCollector col{page, kWapPageRawCap, 0, false};
+  jjwxc::WapOptions opt;
+  jjwxc::WapResponse res;
+  const int http = wap_->get(url, opt, &collectBuffer, &col, res);
+  if (http < 0) {
+    jobDetailCode_ = http;
+    return jjwxc::Status::Network;
+  }
+  if (res.sawRedirect) return jjwxc::Status::NeedLogin;
+  if (http != 200) {
+    jobDetailCode_ = http;
+    return jjwxc::Status::Server;
+  }
+  if (col.overflow || col.len == 0) return col.overflow ? jjwxc::Status::TooLarge : jjwxc::Status::EmptyResult;
+  page[col.len] = '\0';
+  size_t textLen = col.len;
+  const auto enc = txt_encoding::detect(reinterpret_cast<const uint8_t*>(page), col.len, true);
+  if (enc == txt_encoding::Encoding::Gbk) {
+    const auto conv = txt_encoding::transcodeGbkInPlace(reinterpret_cast<uint8_t*>(page), col.len, scratchCap_, true);
+    if (conv.rawLength == 0 || conv.utf8Length == 0) return jjwxc::Status::Protocol;
+    textLen = conv.utf8Length;
+    page[textLen] = '\0';
+  }
+  char chapterId[16];
+  snprintf(chapterId, sizeof(chapterId), "%lu", static_cast<unsigned long>(chapters_[ordinal].chapterId));
+  jjwxc::ChapterPrice price;
+  if (!jjwxc::parseChapterPrice(page, textLen, chapterId, price)) {
+    // Not in either list: the catalogue may be stale, or the chapter is free.
+    return jjwxc::Status::EmptyResult;
+  }
+  if (!price.found && price.purchased) {
+    jobPurchaseAlready_ = true;
+    return jjwxc::Status::Ok;
+  }
+  if (!price.found || price.points == 0) return jjwxc::Status::EmptyResult;
+  // The price page is the authority on ownership. Record a known-unpurchased
+  // chapter so the reader's row can show VIP¥ even if the user cancels the
+  // confirmation; a later successful purchase overwrites this with Missing and
+  // then Cached.
+  {
+    JjwxcStore::TocReader toc;
+    if (toc.openForUpdate(novelId_.c_str())) {
+      JjwxcStore::TocRecord rec;
+      if (toc.read(static_cast<uint32_t>(ordinal), rec)) {
+        rec.state = static_cast<uint8_t>(JjwxcStore::ChapterState::Unpurchased);
+        toc.update(static_cast<uint32_t>(ordinal), rec);
+        if (static_cast<size_t>(ordinal) < chapterStates_.size()) {
+          chapterStates_[static_cast<size_t>(ordinal)] = rec.state;
+        }
+      }
+      toc.close();
+    }
+  }
+  pendingPrice_ = price.points;
+  LOG_INF(kTag, "purchase quote: chapter=%s points=%u", chapterId, (unsigned)price.points);
+  return jjwxc::Status::Ok;
+}
+
+void JjwxcActivity::promptPurchaseConfirm() {
+  if (pendingPurchaseOrdinal_ < 0 || static_cast<size_t>(pendingPurchaseOrdinal_) >= chapters_.size()) return;
+  // Frame 13: a real bill instead of the generic two-line confirmation.
+  const std::string work = info_.novelName[0] ? std::string(info_.novelName) : std::string(novel_.title);
+  char chapterLabel[160];
+  const auto& chapter = chapters_[static_cast<size_t>(pendingPurchaseOrdinal_)];
+  std::snprintf(chapterLabel, sizeof(chapterLabel), "%s %lu · %s", tr(STR_CHAPTER),
+                static_cast<unsigned long>(pendingPurchaseOrdinal_ + 1), chapter.name);
+  auto confirmation = makeUniqueNoThrow<JjwxcPurchaseConfirmActivity>(
+      renderer, mappedInput, work, std::string(chapterLabel), pendingPrice_);
+  if (!confirmation) {
+    LOG_ERR(kTag, "OOM: purchase confirmation");
+    return;
+  }
+  startActivityForResult(std::move(confirmation), [this](const ActivityResult& result) {
+    waitForBackRelease_ = mappedInput.isPressed(MappedInputManager::Button::Back);
+    waitForConfirmRelease_ = mappedInput.isPressed(MappedInputManager::Button::Confirm);
+    if (result.isCancelled) {
+      if (deepLinkReturnAction_ == DeepLinkAction::PurchaseChapter) {
+        deepLinkReturnAction_ = DeepLinkAction::None;
+        finishDeepLink(DeepLinkAction::PurchaseChapter, /*completed=*/false);
+        return;
+      }
+      enter(State::ChapterList);
+      return;
+    }
+    // The drawer collects the six digits itself (it rises for the keypad), so
+    // the common path never pushes a full-page keyboard.
+    if (const auto* typed = std::get_if<KeyboardResult>(&result.data);
+        typed != nullptr && typed->text.size() == static_cast<size_t>(JjwxcPurchaseConfirmActivity::kPasswordLength)) {
+      payPassword_ = typed->text;
+      purchaseUsedSavedPassword_ = false;
+      startPurchase();
+      return;
+    }
+    // A remembered password skips the keypad; the bill above is still shown
+    // every time so a touch cannot spend points silently.
+    char saved[7];
+    if (jjwxcpay::load(saved)) {
+      payPassword_.assign(saved, 6);
+      memset(saved, 0, sizeof(saved));
+      purchaseUsedSavedPassword_ = true;
+      startPurchase();
+      return;
+    }
+    purchaseUsedSavedPassword_ = false;
+    promptPayPassword();
+  });
+}
+
+void JjwxcActivity::promptPayPassword() {
+  const auto handler = [this](const ActivityResult& result) {
+    waitForBackRelease_ = mappedInput.isPressed(MappedInputManager::Button::Back);
+    waitForConfirmRelease_ = mappedInput.isPressed(MappedInputManager::Button::Confirm);
+    if (result.isCancelled) {
+      if (deepLinkReturnAction_ == DeepLinkAction::PurchaseChapter) {
+        deepLinkReturnAction_ = DeepLinkAction::None;
+        finishDeepLink(DeepLinkAction::PurchaseChapter, /*completed=*/false);
+        return;
+      }
+      enter(State::ChapterList);
+      return;
+    }
+    const std::string code = std::get<KeyboardResult>(result.data).text;
+    bool valid = code.size() == 6;
+    for (const char c : code) {
+      if (c < '0' || c > '9') valid = false;
+    }
+    if (!valid) {
+      showMessage(tr(STR_JJWXC_PAY_PASSWORD_INVALID), State::ChapterList);
+      return;
+    }
+    payPassword_ = code;
+    startPurchase();
+  };
+  startActivityForResultWith<KeyboardEntryActivity>(handler, tr(STR_JJWXC_PAY_PASSWORD), "", 6, InputType::Password);
+}
+
+void JjwxcActivity::startPurchase() {
+  if (payPassword_.empty() || pendingPurchaseOrdinal_ < 0) return;
+  // The password leaves this object here: the worker gets a copy, and the member
+  // is wiped before any input can reach it again.
+  const std::string password = payPassword_;
+  payPassword_.clear();
+  purchaseAttemptInFlight_ = true;
+  pendingPaySave_ = false;
+  jobPurchaseWrongPassword_ = false;
+  memset(lastPurchasePassword_, 0, sizeof(lastPurchasePassword_));
+  const int ordinal = pendingPurchaseOrdinal_;
+  withNetwork(
+      [this, password, ordinal] {
+        jobWhat_ = tr(STR_JJWXC_BUY_CHAPTER);
+        jobNextState_ = State::ChapterList;
+        returnState_ = State::ChapterList;
+        launchJob(
+            [this, password] {
+              jobStatus_ = runPurchase(password);
+            },
+            tr(STR_JJWXC_LOADING));
+      },
+      State::ChapterList);
+}
+
+jjwxc::Status JjwxcActivity::runPurchase(const std::string& password) {
+  const int ordinal = pendingPurchaseOrdinal_;
+  if (ordinal < 0 || static_cast<size_t>(ordinal) >= chapters_.size()) return jjwxc::Status::Protocol;
+  if (!haveSession()) return jjwxc::Status::NeedLogin;
+  if (!ensureWapSession() || scratch_ == nullptr || scratchCap_ < 64 * 1024) {
+    jobFailKind_ = FailKind::OutOfMemory;
+    return jjwxc::Status::TooLarge;
+  }
+  char chapterId[16];
+  snprintf(chapterId, sizeof(chapterId), "%lu", static_cast<unsigned long>(chapters_[ordinal].chapterId));
+  char body[512];
+  const size_t bodyLen = jjwxc::buildBuyBody(novelId_.c_str(), chapterId, password.c_str(), body, sizeof(body));
+  if (bodyLen == 0) return jjwxc::Status::Protocol;
+  wap_->setNowUnix(cookieClock());
+  auto* page = reinterpret_cast<char*>(scratch_);
+  BufferCollector col{page, 32 * 1024, 0, false};
+  jjwxc::WapOptions opt;
+  opt.contentType = jjwxc::kWapFormContentType;
+  opt.referer = "https://m.jjwxc.net/buyvip";
+  jjwxc::WapResponse res;
+  const int http = wap_->post("https://m.jjwxc.net/buy/buy_vip", body, bodyLen, opt, &collectBuffer, &col, res);
+  if (http < 0) {
+    jobDetailCode_ = http;
+    return jjwxc::Status::Network;
+  }
+  if (res.sawRedirect) return jjwxc::Status::NeedLogin;
+  if (http != 200) {
+    jobDetailCode_ = http;
+    return jjwxc::Status::Server;
+  }
+  if (col.overflow || col.len == 0) return col.overflow ? jjwxc::Status::TooLarge : jjwxc::Status::Protocol;
+  page[col.len] = '\0';
+  size_t textLen = col.len;
+  const auto enc = txt_encoding::detect(reinterpret_cast<const uint8_t*>(page), col.len, true);
+  if (enc == txt_encoding::Encoding::Gbk) {
+    const auto conv = txt_encoding::transcodeGbkInPlace(reinterpret_cast<uint8_t*>(page), col.len, scratchCap_, true);
+    if (conv.rawLength == 0 || conv.utf8Length == 0) return jjwxc::Status::Protocol;
+    textLen = conv.utf8Length;
+    page[textLen] = '\0';
+  }
+  const jjwxc::PurchaseResult result = jjwxc::parsePurchaseResult(page, textLen);
+  if (result.outcome != jjwxc::PurchaseOutcome::Success) {
+    jobPurchaseWrongPassword_ = (result.outcome == jjwxc::PurchaseOutcome::WrongPassword);
+    snprintf(jobServerMessage_, sizeof(jobServerMessage_), "%s", result.message);
+    LOG_ERR(kTag, "purchase refused: outcome=%d (chapter=%s)", (int)result.outcome, chapterId);
+    return jjwxc::Status::Server;
+  }
+  // Bought: the chapter is no longer refused. Mark it Missing so the next
+  // cache/read fetches the real body instead of serving the placeholder.
+  JjwxcStore::TocReader toc;
+  if (toc.openForUpdate(novelId_.c_str())) {
+    JjwxcStore::TocRecord rec;
+    if (toc.read(static_cast<uint32_t>(ordinal), rec)) {
+      rec.state = static_cast<uint8_t>(JjwxcStore::ChapterState::Missing);
+      rec.remoteSize = 0;
+      toc.update(static_cast<uint32_t>(ordinal), rec);
+      if (static_cast<size_t>(ordinal) < chapterStates_.size()) {
+        chapterStates_[static_cast<size_t>(ordinal)] = rec.state;
+      }
+    }
+    toc.close();
+  }
+  if (!purchaseUsedSavedPassword_) {
+    // Handed to the UI task by pollJob(); saving here would read NVS from the
+    // PSRAM-stack worker, which is exactly the cache-disabled panic this app
+    // already hit elsewhere.
+    snprintf(lastPurchasePassword_, sizeof(lastPurchasePassword_), "%s", password.c_str());
+    pendingPaySave_ = true;
+  }
+  jobPurchased_ = true;
+  char notice[96];
+  snprintf(notice, sizeof(notice), tr(STR_JJWXC_BOUGHT_FMT), static_cast<unsigned long>(result.points));
+  jobNotice_ = notice;
+  return jjwxc::Status::Ok;
+}
+
+// ---- downloaded-book maintenance -------------------------------------------
+
+void JjwxcActivity::refreshCurrentChapter() {
+  const std::string path = JjwxcStore::finalBookPath(novel_);
+  const std::string cacheDir = bookCachePath(path);
+  uint8_t bytes[10] = {};
+  int len = 0;
+  if (!cacheDir.empty()) {
+    HalFile file;
+    if (Storage.openFileForRead(kTag, cacheDir + "/progress.bin", file)) {
+      len = static_cast<int>(file.read(bytes, sizeof(bytes)));
+      file.close();
+    }
+  }
+  if (len != 4 && len != 6 && len != 10) {
+    showMessage(tr(STR_JJWXC_NO_PROGRESS), State::BookDetail);
+    return;
+  }
+  const uint32_t spine = static_cast<uint32_t>(bytes[0] | (bytes[1] << 8));
+  JjwxcStore::SpineEntry entry;
+  uint32_t ordinal = 0;
+  if (!JjwxcStore::readSpineEntry(novelId_.c_str(), spine, entry) ||
+      !JjwxcStore::findOrdinalForChapter(novelId_.c_str(), entry.chapterId, ordinal)) {
+    showMessage(tr(STR_JJWXC_NO_PROGRESS), State::BookDetail);
+    return;
+  }
+  // Refresh, not Incremental: the point is to replace the body on the card.
+  startCaching(ordinal, ordinal, /*openAfter=*/false, CacheMode::Refresh);
+}
+
+void JjwxcActivity::promptDeleteNovelCache() {
+  // In-page dialog instead of ConfirmationActivity. Deleting from the detail
+  // screen used to cost four full-screen transitions (confirm, busy, success,
+  // library) for an operation that only unlinks files; the dialog is drawn over
+  // the retained page and the job below gets an overlay on the same page.
+  // Cancel is the default so a stray Confirm key cannot delete anything.
+  const char* options[2] = {tr(STR_CANCEL), tr(STR_DELETE)};
+  const char* headline = novel_.title[0] ? novel_.title : novelId_.c_str();
+  optionPopup_.show(tr(STR_JJWXC_DELETE_CACHE_CONFIRM), headline, options, 2, 0, [this](const int index) {
+    if (index != 1) {
+      requestUpdate();
+      return;
+    }
+    // Deleting a local cache is pure SD I/O. Wrapping it in withNetwork() made
+    // the app ask for Wi-Fi (and bring it up) before deleting files that are
+    // already on the card -- pointless, slow, and misleading when offline.
+    jobWhat_ = tr(STR_JJWXC_DELETE_CACHE);
+    jobNextState_ = State::Library;
+    returnState_ = State::Library;
+    jobDeletedNovel_ = true;
+    inlineJob_ = true;
+    if (!launchJob(
+            [this] {
+              jobStatus_ = runDeleteNovel();
+            },
+            tr(STR_JJWXC_DELETE_CACHE))) {
+      jobDeletedNovel_ = false;
+      inlineJob_ = false;
+    }
+  });
+}
+
+jjwxc::Status JjwxcActivity::runDeleteNovel() {
+  const std::string path = JjwxcStore::finalBookPath(novel_);
+  if (!path.empty()) {
+    clearBookCache(path);
+    Storage.remove(path.c_str());
+  }
+  if (!JjwxcStore::removeNovel(novelId_.c_str())) {
+    jobFailKind_ = FailKind::StorageWrite;
+    return jjwxc::Status::Protocol;
+  }
+  LOG_INF(kTag, "local cache deleted: %s", novelId_.c_str());
+  return jjwxc::Status::Ok;
+}
+
+void JjwxcActivity::promptPrefetchCommentBodies() {
+  const char* options[2] = {tr(STR_CANCEL), tr(STR_CONFIRM)};
+  optionPopup_.showMessage(tr(STR_JJWXC_COMMENT_PREFETCH), tr(STR_JJWXC_COMMENT_PREFETCH_HINT), options, 2, 0, [this](const int index) {
+    if (index != 1) return;
+    const uint32_t count = tocSummary_.count;
+    if (count == 0) {
+      showMessage(tr(STR_JJWXC_NO_CATALOGUE), State::BookDetail);
+      return;
+    }
+    const char* bookTitle = novel_.title[0] ? novel_.title : (info_.novelName[0] ? info_.novelName : novelId_.c_str());
+    enqueueCommentQueue(novelId_.c_str(), bookTitle, 0, count - 1);
+    enterCacheQueue();
+  });
+  requestUpdate();
+}
+
+// ---- reading progress ------------------------------------------------------
+
+bool JjwxcActivity::syncReadingProgress() {
+  if (!haveSession() || !ensureWapSession() || scratch_ == nullptr || scratchCap_ < 64 * 1024) return false;
+  wap_->setNowUnix(cookieClock());
+
+  char sid[256];
+  if (jar_->get("sid", sid, sizeof(sid), cookieClock()) == 0) return false;
+  char readerId[16];
+  if (!jjwxc::readerIdFromSid(sid, readerId, sizeof(readerId))) return false;
+
+  // The reader writes [spineIndex16, page16, totalPages16, visibleOffset32] into
+  // the EPUB cache's progress.bin; the spine map turns the index into a chapter.
+  const std::string bookPath = JjwxcStore::finalBookPath(novel_);
+  const std::string cacheDir = bookCachePath(bookPath);
+  uint8_t progressBytes[10] = {};
+  int progressLen = 0;
+  uint32_t spineIndex = 0;
+  uint32_t offset = 0;
+  if (!cacheDir.empty()) {
+    HalFile file;
+    if (Storage.openFileForRead(kTag, cacheDir + "/progress.bin", file)) {
+      progressLen = static_cast<int>(file.read(progressBytes, sizeof(progressBytes)));
+      file.close();
+      if (progressLen == 4 || progressLen == 6 || progressLen == 10) {
+        spineIndex = static_cast<uint32_t>(progressBytes[0] | (progressBytes[1] << 8));
+        if (progressLen == 10) {
+          offset = static_cast<uint32_t>(progressBytes[6]) | (static_cast<uint32_t>(progressBytes[7]) << 8) |
+                   (static_cast<uint32_t>(progressBytes[8]) << 16) |
+                   (static_cast<uint32_t>(progressBytes[9]) << 24);
+        }
+      } else {
+        progressLen = 0;
+      }
+    }
+  }
+  JjwxcStore::SpineEntry spineEntry;
+  const bool haveLocalChapter =
+      progressLen != 0 && JjwxcStore::readSpineEntry(novelId_.c_str(), spineIndex, spineEntry);
+  char localChapter[16] = "0";
+  if (haveLocalChapter) snprintf(localChapter, sizeof(localChapter), "%lu", (unsigned long)spineEntry.chapterId);
+
+  auto* page = reinterpret_cast<char*>(scratch_);
+  const auto post = [&](const char* url, const char* body, const size_t bodyLen, const size_t cap) -> int {
+    BufferCollector col{page, cap, 0, false};
+    jjwxc::WapOptions opt;
+    opt.contentType = jjwxc::kWapFormContentType;
+    jjwxc::WapResponse res;
+    const int http = wap_->post(url, body, bodyLen, opt, &collectBuffer, &col, res);
+    if (http < 0 || res.sawRedirect || http != 200 || col.overflow) return -1;
+    page[col.len] = '\0';
+    return static_cast<int>(col.len);
+  };
+
+  // 1) Cloud -> local: a record written by another device is offered as a jump.
+  char body[512];
+  size_t bodyLen = jjwxc::buildProgressReadBody(novelId_.c_str(), localChapter, sid, body, sizeof(body));
+  if (bodyLen > 0 && !jobCancel_.load()) {
+    const int len = post("https://m.jjwxc.net/app.jjwxc/Wap/ReadingProgress/getReadingProgress", body, bodyLen,
+                         8192);
+    if (len > 0) {
+      jjwxc::ReadingProgress parsed;
+      if (jjwxc::parseReadingProgress(page, static_cast<size_t>(len), parsed) && parsed.valid) {
+        cloudProgress_ = parsed;
+        cloudHasProgress_ = !haveLocalChapter || strcmp(parsed.chapterId, localChapter) != 0;
+        uint32_t ordinal = 0;
+        const unsigned long remoteChapter = strtoul(parsed.chapterId, nullptr, 10);
+        cloudOrdinalValid_ = cloudHasProgress_ &&
+                             JjwxcStore::findOrdinalForChapter(novelId_.c_str(), static_cast<uint32_t>(remoteChapter),
+                                                               ordinal);
+        if (cloudOrdinalValid_) cloudOrdinal_ = ordinal;
+        LOG_INF(kTag, "cloud progress: chapter=%s position=%lu source=%s jump=%d", parsed.chapterId,
+                (unsigned long)parsed.position, parsed.source, cloudOrdinalValid_ ? 1 : 0);
+      }
+    }
+  }
+
+  // 2) Local -> cloud, but only when it changed since the last push. Without
+  // this guard every book open would rewrite the same position, and an old
+  // device position would keep overwriting newer phone reading.
+  if (progressLen != 0 && haveLocalChapter && !jobCancel_.load()) {
+    uint8_t synced[10] = {};
+    int syncedLen = 0;
+    HalFile syncedFile;
+    if (Storage.openFileForRead(kTag, JjwxcStore::syncedProgressPath(novelId_.c_str()), syncedFile)) {
+      syncedLen = static_cast<int>(syncedFile.read(synced, sizeof(synced)));
+      syncedFile.close();
+    }
+    if (syncedLen != progressLen || memcmp(synced, progressBytes, static_cast<size_t>(progressLen)) != 0) {
+      char chapterStr[16];
+      snprintf(chapterStr, sizeof(chapterStr), "%lu", (unsigned long)spineEntry.chapterId);
+      char writeBody[1024];
+      const size_t writeLen =
+          jjwxc::buildProgressWriteBody(novelId_.c_str(), readerId, chapterStr, offset, "", static_cast<uint32_t>(cookieClock()),
+                                        sid, writeBody, sizeof(writeBody));
+      if (writeLen > 0) {
+        const int len = post("https://android.jjwxc.net/readingProgressAndroid/readingProgress", writeBody, writeLen,
+                             4096);
+        if (len > 0 && jjwxc::readingProgressResponseOk(page, static_cast<size_t>(len))) {
+          HalFile out;
+          if (Storage.openFileForWrite(kTag, JjwxcStore::syncedProgressPath(novelId_.c_str()), out)) {
+            out.write(progressBytes, static_cast<size_t>(progressLen));
+            out.flush();
+          }
+          LOG_INF(kTag, "reading progress pushed: chapter=%s position=%lu", chapterStr, (unsigned long)offset);
+        } else {
+          LOG_INF(kTag, "reading progress push was not acknowledged");
+        }
+      }
+    }
+  }
+  return true;
+}
+
+void JjwxcActivity::jumpToCloudProgress() {
+  if (!cloudHasProgress_ || !cloudOrdinalValid_) return;
+  const uint32_t ordinal = cloudOrdinal_;
+  const std::string path = JjwxcStore::finalBookPath(novel_);
+
+  JjwxcStore::TocRecord rec;
+  bool haveRec = false;
+  {
+    JjwxcStore::TocReader toc;
+    if (toc.open(novelId_.c_str())) {
+      haveRec = toc.read(ordinal, rec);
+      toc.close();
+    }
+  }
+  if (!haveRec) {
+    showMessage(tr(STR_JJWXC_CLOUD_JUMP_FAILED), State::BookDetail);
+    return;
+  }
+  if (rec.state == static_cast<uint8_t>(JjwxcStore::ChapterState::AppOnly)) {
+    showMessage(tr(STR_JJWXC_CHAPTER_APP_ONLY), State::BookDetail);
+    return;
+  }
+  if (rec.state == static_cast<uint8_t>(JjwxcStore::ChapterState::Unpurchased) ||
+      rec.state == static_cast<uint8_t>(JjwxcStore::ChapterState::Locked)) {
+    showMessage(tr(STR_JJWXC_ERR_PURCHASE), State::BookDetail);
+    return;
+  }
+  uint32_t spine = 0;
+  if (JjwxcStore::findSpineForOrdinal(novelId_.c_str(), ordinal, spine) && Storage.exists(path.c_str())) {
+    writeReaderSpineTarget(path, spine);
+    handOffToReader(path);
+    return;
+  }
+  // Not packaged yet (or the EPUB is gone): cache exactly that chapter and open
+  // it, which repackages the book and targets the same spine.
+  cacheSingleChapter(ordinal, /*openAfter=*/true);
+}
+
 // Nothing calls this since the App API search was removed: WAP login yields a cookie
 // jar, not a token, and fetchSearch() refuses without one. It is kept as the receiving
 // end for the WAP search parser (see promptSearchKeyword for the page shape), together
@@ -1837,9 +4691,29 @@ void JjwxcActivity::openBook(const std::string& novelId) {
   // rowIds_, which a rebuild can invalidate while the Wi-Fi activity is up.
   novelId_ = novelId;
   // Where Back and a failed fetch return to. Captured before any state change so
-  // it names the list the user actually tapped, whether that was the online shelf
-  // or the search results.
-  bookDetailOrigin_ = (state_ == State::SearchResults) ? State::SearchResults : State::Shelf;
+  // it names the list the user actually tapped: shelf, search results, or a
+  // channel/ranking list. Everything else (a deep link, in practice) falls back
+  // to the shelf, which is what the old ternary did for every non-search state.
+  bookDetailOrigin_ = (state_ == State::SearchResults)  ? State::SearchResults
+                      : (state_ == State::DiscoverList) ? State::DiscoverList
+                      : (state_ == State::Library)      ? State::Library
+                                                        : State::Shelf;
+  cloudHasProgress_ = false;
+  cloudOrdinalValid_ = false;
+  cloudOrdinal_ = 0;
+  favoriteKnown_ = false;
+  isFavorite_ = false;
+  favoriteClassId_.clear();
+  favoriteClassName_.clear();
+  if (bookDetailOrigin_ == State::Shelf) {
+    for (const auto& entry : shelf_) {
+      if (novelId == entry.novelId) {
+        favoriteKnown_ = true;
+        isFavorite_ = true;
+        break;
+      }
+    }
+  }
   info_ = jjwxc::NovelInfo{};
   // Cleared with info_, not after the fetch: a book whose metadata request fails must
   // show no blurb rather than the previous book's.
@@ -1854,6 +4728,8 @@ void JjwxcActivity::openBook(const std::string& novelId) {
   tocSummary_ = JjwxcStore::TocSummary{};
   chapters_.clear();
   chapterStates_.clear();
+  chapterWindow_ = 0;
+  chapterRowStart_ = 0;
   rangeFrom_ = -1;
   rangeTo_ = -1;
   infoLineCount_ = -1;
@@ -1913,6 +4789,11 @@ void JjwxcActivity::openBook(const std::string& novelId) {
                   if (!ensureCoverThumb()) LOG_INF(kTag, "no cover thumbnail for %s", novelId_.c_str());
                 }
               }
+              // Cross-device progress is best effort and must never change the
+              // outcome of opening the book: a stale session or an offline card
+              // simply means no cloud row appears.
+              if (haveSession() && !jobCancel_.load()) syncReadingProgress();
+              if (haveSession() && !favoriteKnown_ && !jobCancel_.load()) fetchFavoriteStatus();
               // A card that already holds this novel stays usable without a network:
               // the detail page loses the fields only novelbasicinfo provides, but the
               // catalogue, the chapter states and the cached chapters are all local, so
@@ -1922,10 +4803,18 @@ void JjwxcActivity::openBook(const std::string& novelId) {
                 LOG_INF(kTag, "novelbasicinfo unavailable; using the cached catalogue");
                 jobStatus_ = jjwxc::Status::Ok;
               }
+              // A chapter-targeted deep link resolves its chapterId against the
+              // in-memory catalogue, so load it in this worker before pollJob()
+              // starts the cache/purchase.
+              if (jobStatus_ == jjwxc::Status::Ok && chapters_.empty() &&
+                  (deepLinkAction_ == DeepLinkAction::CacheChapter ||
+                   deepLinkAction_ == DeepLinkAction::PurchaseChapter)) {
+                if (!loadTocIntoMemory()) jobStatus_ = jjwxc::Status::EmptyResult;
+              }
             },
             tr(STR_JJWXC_LOADING));
       },
-      bookDetailOrigin_);
+      bookDetailOrigin_, /*returnDeepLinkOnCancel=*/deepLinkReturnAction_ != DeepLinkAction::None);
 }
 
 bool JjwxcActivity::loadTocIntoMemory() {
@@ -1956,14 +4845,32 @@ bool JjwxcActivity::loadTocIntoMemory() {
 // Fetches the catalogue and rewrites toc.bin in the same pass, merging the cache
 // state of the previous index in. `after` is the screen the user asked for: the
 // range presets or the annotated chapter list.
-void JjwxcActivity::loadChapters(const State after) {
+void JjwxcActivity::loadChapters(const State after, const bool repackageAfter) {
+  // A newly loaded catalogue starts at chapter 1. Keeping the old window would
+  // land the user in the middle of a list they have not seen yet.
+  chapterWindow_ = 0;
+  chapterRowStart_ = 0;
   jobWhat_ = tr(STR_JJWXC_CHAPTERS);
   jobNextState_ = after;
   returnState_ = State::BookDetail;
-  // Offline with a catalogue already on the card: browse it and repackage from the
-  // cached chapters instead of demanding a network the user does not have. Runs as
-  // a job because walking toc.bin must not happen inside an input handler.
-  if (!transport_.networkReady() && Storage.exists(JjwxcStore::tocPath(novelId_.c_str()).c_str())) {
+  if (repackageAfter) {
+    const JjwxcStore::NovelRecord keyRec = buildNovelRecord(tocSummary_, tocSummary_.count);
+    const std::string keyPath = JjwxcStore::finalBookPath(keyRec);
+    if (keyPath.empty() || !JjwxcStore::ensureBookContentKey(keyPath, contentKey_)) {
+      LOG_ERR(kTag, "no content key for chapter-list repackage");
+      showMessage(tr(STR_JJWXC_ERR_STORAGE), State::BookDetail);
+      deepLinkReturnAction_ = DeepLinkAction::None;
+      return;
+    }
+    contentKeyPath_ = keyPath + ".key";
+  }
+  // Offline with a catalogue already on the card: browse it instead of
+  // demanding a network from an ordinary in-app chapter-list tap. The explicit
+  // reader "update chapter list" is different: it must reach the server (and
+  // asks for Wi-Fi); silently reading the cached toc made the command look
+  // like it worked while the nav kept its old suffixes.
+  if (!repackageAfter && !transport_.networkReady() &&
+      Storage.exists(JjwxcStore::tocPath(novelId_.c_str()).c_str())) {
     launchJob(
         [this] {
           if (!loadTocIntoMemory()) jobStatus_ = jjwxc::Status::EmptyResult;
@@ -1971,7 +4878,7 @@ void JjwxcActivity::loadChapters(const State after) {
         tr(STR_JJWXC_LOADING));
     return;
   }
-  withNetwork([this, after] {
+  withNetwork([this, after, repackageAfter] {
     chapters_.clear();
     chapterStates_.clear();
     chapters_.reserve(std::min<size_t>(kMaxChapters, info_.chapterCount ? info_.chapterCount : 64));
@@ -1979,7 +4886,7 @@ void JjwxcActivity::loadChapters(const State after) {
     chapterTotal_ = 0;
     chapterVipStart_ = 0;
     launchJob(
-        [this, after] {
+        [this, after, repackageAfter] {
           jjwxc::Scratch scratch{scratch_, scratchCap_};
           JjwxcStore::TocMerger merger;
           if (!merger.begin(novelId_.c_str())) {
@@ -2020,6 +4927,31 @@ void JjwxcActivity::loadChapters(const State after) {
           if (!JjwxcStore::saveNovel(novel_)) {
             LOG_ERR(kTag, "saveNovel failed for %s", novelId_.c_str());
           }
+          if (repackageAfter) {
+            // Always repackage on the explicit reader "update chapter list"
+            // action, even when the count is unchanged: this is what removes
+            // legacy nav suffixes and fixes an old partial nav. Placeholders
+            // make new chapters visible without downloading a single body. The
+            // scratch buffer held the catalogue response; the fetch is over, so
+            // packaging can reuse it (the same rule as cacheChapterRange).
+            const std::string path = JjwxcStore::finalBookPath(novel_);
+            const JjwxcEpub::Result packaged =
+                JjwxcEpub::packageBook(novel_, scratch_, kZipBufferBytes, contentKey_, contentKeyPath_,
+                                       &onPackageCancelled, this, nullptr, nullptr);
+            if (packaged == JjwxcEpub::Result::Cancelled) {
+              jobStatus_ = jjwxc::Status::Cancelled;
+              return;
+            }
+            if (packaged != JjwxcEpub::Result::Ok) {
+              jobStatus_ = jjwxc::Status::Protocol;
+              jobFailKind_ = FailKind::StorageWrite;
+              return;
+            }
+            invalidateReaderCache(path);
+            if (!library::markLibraryIndexDirty()) LOG_ERR(kTag, "cannot mark the library index dirty");
+            LOG_INF(kTag, "repackaged chapter list placeholders: %lu chapters into %s",
+                    static_cast<unsigned long>(summary.count), path.c_str());
+          }
           if (rangeFrom_ < 0 || rangeTo_ < 0) {
             // Default the custom range to the next 20 chapters, which is what a
             // reader usually wants; the presets do not use it.
@@ -2029,13 +4961,18 @@ void JjwxcActivity::loadChapters(const State after) {
         },
         tr(STR_JJWXC_LOADING));
   },
-      State::BookDetail);
+      State::BookDetail, /*returnDeepLinkOnCancel=*/repackageAfter);
 }
 
 bool JjwxcActivity::onChapterEntry(void* ctx, const jjwxc::ChapterEntry& e, size_t) {
   auto* c = static_cast<ChapterListCtx*>(ctx);
   JjwxcActivity* self = c->self;
   if (self->jobCancel_.load()) return false;
+  // Not a chapter: the site's chapterList also carries chaptertype=1 sentinels
+  // ("HELLO WORLD", "OPEN WORLD"...) that reuse the next real chapter id with
+  // size 0. Keeping them put four extra rows in the Contents list and shifted
+  // every ordinal after each one by +1 against the site's own 187-chapter count.
+  if (e.chapterType != 0) return true;
 
   JjwxcStore::TocRecord record;
   if (!c->merger->add(e, record)) return false;
@@ -2051,6 +4988,26 @@ bool JjwxcActivity::onChapterEntry(void* ctx, const jjwxc::ChapterEntry& e, size
 
 bool JjwxcActivity::onChapterText(void* ctx, const char* utf8, size_t len) {
   auto* c = static_cast<ChapterSinkCtx*>(ctx);
+  if (!c->writer->feed(utf8, len)) {
+    c->failed = true;
+    return false;
+  }
+  return true;
+}
+
+// The author's note follows the prose in the same chapter file, under its own
+// heading. The heading is only emitted for a note that has content: chapters with
+// no note are common, and an empty "作者有话说" section would read as a rendering bug.
+bool JjwxcActivity::onChapterSay(void* ctx, const char* utf8, size_t len) {
+  auto* c = static_cast<ChapterSinkCtx*>(ctx);
+  if (len == 0) return true;
+  if (!c->sayStarted) {
+    c->sayStarted = true;
+    if (!c->writer->beginAuthorNote(c->noteHeading ? c->noteHeading : "")) {
+      c->failed = true;
+      return false;
+    }
+  }
   if (!c->writer->feed(utf8, len)) {
     c->failed = true;
     return false;
@@ -2129,14 +5086,16 @@ JjwxcStore::NovelRecord JjwxcActivity::buildNovelRecord(const JjwxcStore::TocSum
   return rec;
 }
 
-bool JjwxcActivity::writeChapterStub(const std::string& path, const JjwxcStore::TocRecord& rec, const bool locked) {
+bool JjwxcActivity::writeChapterStub(const std::string& path, const JjwxcStore::TocRecord& rec, const bool locked,
+                                     const bool appOnly) {
   // The stub is composed from THIS record's own title plus a fixed localised
   // note. There is no code path that copies a fetched body into it, which is the
   // structural guarantee against one chapter's text appearing in another: the
   // writer that received the rejected response was aborted and its part file
   // removed before this is called.
-  return JjwxcEpub::writePlaceholder(path, rec.title,
-                                     locked ? tr(STR_JJWXC_CHAPTER_LOCKED) : tr(STR_JJWXC_CHAPTER_UNPURCHASED));
+  const char* note = appOnly ? tr(STR_JJWXC_CHAPTER_APP_ONLY)
+                             : (locked ? tr(STR_JJWXC_CHAPTER_LOCKED) : tr(STR_JJWXC_CHAPTER_UNPURCHASED));
+  return JjwxcEpub::writePlaceholder(path, rec.title, note);
 }
 
 // Downloads NovelInfo::coverUrl into cover.source.jpg. Best effort: a book
@@ -2587,6 +5546,10 @@ void JjwxcActivity::cacheChapterRange(uint32_t fromOrdinal, uint32_t toOrdinal) 
       jobStatus_ = jjwxc::Status::Cancelled;
       break;
     }
+    // Every chapter starts at "requesting the body"; the VIP path advances this
+    // to font/decode and the loop advances it to write below.
+    dlStage_ = 0;
+    wapAppOnly_ = false;
     JjwxcStore::TocRecord rec;
     if (!toc.read(i, rec)) {
       toc.close();
@@ -2598,36 +5561,45 @@ void JjwxcActivity::cacheChapterRange(uint32_t fromOrdinal, uint32_t toOrdinal) 
     const auto state = static_cast<JjwxcStore::ChapterState>(rec.state);
     const bool wantsTarget = (i == fromOrdinal) && jobTargetOrdinal_ >= 0 && i == static_cast<uint32_t>(jobTargetOrdinal_);
 
-    // Incremental: a chapter whose file is on the card and whose remote size has
-    // not changed is never refetched. This is the whole point of the chapter-level
-    // cache, and the reason there is no "the artefact exists, so pull everything
-    // again" path.
-    if (cacheMode_ != CacheMode::Refresh && state == JjwxcStore::ChapterState::Cached && haveFile) {
-      ++readableInRange;
-      unknownRefusalStreak = 0;
-      if (wantsTarget) targetSpine = static_cast<int>(packagedBefore);
-      ++packagedBefore;
-      dlDone_ = i - fromOrdinal + 1;
-      continue;
-    }
-    if (cacheMode_ == CacheMode::RetryBlocked && state != JjwxcStore::ChapterState::Unpurchased &&
-        state != JjwxcStore::ChapterState::Locked) {
-      // "Retry the chapters that were refused" must not re-download the ones that
-      // were not, and must not touch a chapter that has never been attempted: that
-      // is what the other two modes are for.
+    // RefreshCached: the user asked to refresh what is already readable. Leave
+    // missing/unpurchased/locked chapters exactly as they are -- they were not
+    // cached, and re-requesting them is what the other refresh modes are for.
+    if (cacheMode_ == CacheMode::RefreshCached &&
+        (state != JjwxcStore::ChapterState::Cached || !haveFile)) {
       ++skipped;
       if (JjwxcStore::isPackaged(rec.state)) ++packagedBefore;
       dlSkipped_ = skipped;
       dlDone_ = i - fromOrdinal + 1;
       continue;
     }
-    if (state == JjwxcStore::ChapterState::Unpurchased || state == JjwxcStore::ChapterState::Locked) {
+    // Incremental: a chapter whose file is on the card and whose remote size has
+    // not changed is never refetched. This is the whole point of the chapter-level
+    // cache, and the reason there is no "the artefact exists, so pull everything
+    // again" path.
+    if (cacheMode_ != CacheMode::Refresh && cacheMode_ != CacheMode::RefreshCached &&
+        state == JjwxcStore::ChapterState::Cached && haveFile) {
+      ++readableInRange;
+      unknownRefusalStreak = 0;
+      // The EPUB contains every toc chapter (packaged body or placeholder), so a
+      // spine index is simply the toc ordinal. Counting only packaged chapters
+      // here made "read this chapter" land on the first chapter.
+      if (wantsTarget) targetSpine = static_cast<int>(i);
+      ++packagedBefore;
+      dlDone_ = i - fromOrdinal + 1;
+      continue;
+    }
+    if (state == JjwxcStore::ChapterState::Unpurchased || state == JjwxcStore::ChapterState::Locked ||
+        state == JjwxcStore::ChapterState::AppOnly) {
       // Already known to be unreadable: keep the stub, do not ask the server
-      // again. Only a refresh or an explicit retry re-requests these.
-      if (cacheMode_ == CacheMode::Incremental) {
+      // again. Only a refresh, or RetryPending for a purchase refusal, re-asks.
+      // Locked stays skipped even in RetryPending: an author-locked chapter
+      // cannot be unlocked by asking again. AppOnly is a WAP-site limitation,
+      // not a purchase state, so it is never retried either.
+      const bool retryThis = state == JjwxcStore::ChapterState::Unpurchased && cacheMode_ == CacheMode::RetryPending;
+      if (!retryThis && cacheMode_ != CacheMode::Refresh && cacheMode_ != CacheMode::RefreshCached) {
         if (!haveFile) {
           const bool locked = state == JjwxcStore::ChapterState::Locked;
-          if (!writeChapterStub(path, rec, locked)) {
+          if (!writeChapterStub(path, rec, locked, state == JjwxcStore::ChapterState::AppOnly)) {
             toc.close();
             storageFail();
             return;
@@ -2649,12 +5621,7 @@ void JjwxcActivity::cacheChapterRange(uint32_t fromOrdinal, uint32_t toOrdinal) 
     // writer discards all of them and the stub below is composed from this
     // record alone. Nothing is ever rolled back into a shared file.
     JjwxcEpub::ChapterWriter writer;
-    if (!writer.begin(path, rec.title)) {
-      toc.close();
-      storageFail();
-      return;
-    }
-    ChapterSinkCtx sink{&writer, false};
+    ChapterSinkCtx sink{&writer, false, tr(STR_JJWXC_AUTHOR_NOTE)};
     jjwxc::ChapterMeta meta;
     // Two sources, chosen by the catalogue's own isVip flag. Free chapters stay on
     // app-cdn's chapterContent, which serves them anonymously as plaintext JSON with no
@@ -2666,11 +5633,43 @@ void JjwxcActivity::cacheChapterRange(uint32_t fromOrdinal, uint32_t toOrdinal) 
     // This flag is also the refusal branch's answer to "could that request have spent
     // money", so it is named for the path it selects rather than for the chapter.
     const bool servedFromWap = rec.isVip != 0;
-    const jjwxc::Status s = servedFromWap
-                                ? fetchWapVipChapter(novelId_.c_str(), rec.chapterId, meta,
-                                                     &JjwxcActivity::onChapterText, &sink)
-                                : jjwxc::fetchChapter(transport_, cred_, novelId_.c_str(), rec.chapterId, scratch, meta,
-                                                      &JjwxcActivity::onChapterText, &sink, nullptr, nullptr);
+    jjwxc::Status s = jjwxc::Status::Network;
+    // One retry for a transport-level read failure. Measured on the device: a
+    // 200 response whose body read aborted (`SecureClient read failed: -397`,
+    // `response incomplete`) killed a whole-book run at chapter 60; the same
+    // chapter succeeded on the next manual run. Retrying the chapter once with
+    // a fresh session keeps a one-off keep-alive/server hiccup from throwing
+    // away the sixty chapters already cached. A dead radio still fails both
+    // attempts, so this cannot turn a persistent outage into a long loop.
+    for (int attempt = 0; attempt < 2; ++attempt) {
+      if (attempt > 0) {
+        writer.abort();
+        transport_.resetSession();
+        LOG_INF(kTag, "chapter %lu network error; reconnecting and retrying once",
+                static_cast<unsigned long>(rec.chapterId));
+        vTaskDelay(pdMS_TO_TICKS(1200));
+        if (jobCancel_.load()) {
+          s = jjwxc::Status::Cancelled;
+          break;
+        }
+      }
+      if (!writer.begin(path, rec.title)) {
+        toc.close();
+        storageFail();
+        return;
+      }
+      // The note heading is resolved here, once, so the writer stays free of i18n.
+      sink = ChapterSinkCtx{&writer, false, tr(STR_JJWXC_AUTHOR_NOTE)};
+      meta = jjwxc::ChapterMeta{};
+      // Both paths carry the author's note: WAP as plaintext `note_str` on the page,
+      // app-cdn as the `sayBody`/`sayBodyV2` field (identical; the parser emits one).
+      s = servedFromWap
+              ? fetchWapVipChapter(novelId_.c_str(), rec.chapterId, meta, &JjwxcActivity::onChapterText, &sink,
+                                   &JjwxcActivity::onChapterSay, &sink)
+              : jjwxc::fetchChapter(transport_, cred_, novelId_.c_str(), rec.chapterId, scratch, meta,
+                                    &JjwxcActivity::onChapterText, &sink, &JjwxcActivity::onChapterSay, &sink);
+      if (s != jjwxc::Status::Network || jobCancel_.load()) break;
+    }
     if (s == jjwxc::Status::Ok && !sink.failed && meta.chapterId != 0 && meta.chapterId != rec.chapterId) {
       // The reply says it served a different chapter than the one asked for. Discard the
       // body rather than write it: this is the check that would have caught the
@@ -2699,6 +5698,7 @@ void JjwxcActivity::cacheChapterRange(uint32_t fromOrdinal, uint32_t toOrdinal) 
                 static_cast<unsigned long>(rec.chapterId), rec.title, meta.name);
       }
       uint32_t bytes = 0;
+      dlStage_ = 3;
       if (!writer.finish(bytes)) {
         toc.close();
         storageFail();
@@ -2714,10 +5714,29 @@ void JjwxcActivity::cacheChapterRange(uint32_t fromOrdinal, uint32_t toOrdinal) 
         return;
       }
       if (i < chapterStates_.size()) chapterStates_[i] = rec.state;
+      // One extra request per cached chapter feeds the reader's offline bubbles.
+      // It is deliberately outside the status/error path: a comment failure must
+      // never turn a successfully cached chapter into a failed one.
+      // A single-chapter run also fetches the first page of every commented
+      // paragraph so the reader's comment panel is offline on first open. A
+      // range/whole-book run only fetches the counts unless the range page's
+      // "also cache comment bodies" toggle is on; then each chapter gets a small
+      // per-chapter budget instead of the unbounded single-chapter pass, because
+      // 10-108 requests per chapter would otherwise dominate the run.
+      if (haveSession() && !jobCancel_.load()) {
+        const bool singleChapter = fromOrdinal == toOrdinal;
+        // Range/whole runs enqueue a background comment item instead of turning
+        // an 18-minute cache into hours. Only an explicit single chapter still
+        // prefetches inline, for the "cache and read this chapter" gesture.
+        const bool wantBodies = singleChapter;
+        const uint32_t bodyMs = singleChapter ? 75000 : 30000;
+        const size_t bodyRequests = singleChapter ? static_cast<size_t>(-1) : 30;
+        fetchAndStoreCommentCounts(rec.chapterId, wantBodies, bodyMs, bodyRequests);
+      }
       ++written;
       ++readableInRange;
       unknownRefusalStreak = 0;
-      if (wantsTarget) targetSpine = static_cast<int>(packagedBefore);
+      if (wantsTarget) targetSpine = static_cast<int>(i);
       ++packagedBefore;
       dlBytes_ = dlBytes_.load() + bytes;
       // Polite pacing. JJWXC publishes no rate limit, but sustained machine-speed
@@ -2775,13 +5794,15 @@ void JjwxcActivity::cacheChapterRange(uint32_t fromOrdinal, uint32_t toOrdinal) 
         // only a refresh re-asks the server about one, and the answer must not
         // silently reclassify it as a purchase problem.
         const bool locked = (state == JjwxcStore::ChapterState::Locked);
-        if (!writeChapterStub(path, rec, locked)) {
+        const bool appOnly = wapAppOnly_;
+        if (!writeChapterStub(path, rec, locked, appOnly)) {
           toc.close();
           storageFail();
           return;
         }
-        rec.state = static_cast<uint8_t>(locked ? JjwxcStore::ChapterState::Locked
-                                                : JjwxcStore::ChapterState::Unpurchased);
+        rec.state = static_cast<uint8_t>(appOnly ? JjwxcStore::ChapterState::AppOnly
+                                                : locked ? JjwxcStore::ChapterState::Locked
+                                                         : JjwxcStore::ChapterState::Unpurchased);
         rec.savedAt = now;
         rec.localBytes = 0;
         if (!toc.update(i, rec)) {
@@ -2796,8 +5817,9 @@ void JjwxcActivity::cacheChapterRange(uint32_t fromOrdinal, uint32_t toOrdinal) 
         ++skipped;
         ++packagedBefore;
         dlSkipped_ = skipped;
-        LOG_INF(kTag, "chapter %lu refused (code=%ld, %s); placeholder written, continuing",
-                static_cast<unsigned long>(rec.chapterId), meta.businessCode, jjwxc::statusText(s));
+        LOG_INF(kTag, "chapter %lu refused (code=%ld, %s); %s placeholder written, continuing",
+                static_cast<unsigned long>(rec.chapterId), meta.businessCode, jjwxc::statusText(s),
+                appOnly ? "App-only" : "refusal");
         // Whether this refusal ends the run is a property of the PATH the chapter was
         // requested from, not of any user preference:
         //
@@ -2837,6 +5859,10 @@ void JjwxcActivity::cacheChapterRange(uint32_t fromOrdinal, uint32_t toOrdinal) 
                   meta.businessCode, static_cast<unsigned long>(i));
           break;
         }
+        // RetryPending turns a recorded refusal back into a real request, so it
+        // needs the same polite pacing as a successful fetch. Without this, a run
+        // over a long block of unpurchased chapters would fire them back-to-back.
+        if (i != toOrdinal) vTaskDelay(pdMS_TO_TICKS(kChapterDelayMs));
       } else {
         // A dead session, an inconclusive probe, a client-level code, or a
         // transport/decrypt failure: not a property of this chapter. Stop here, keep
@@ -2925,8 +5951,8 @@ void JjwxcActivity::cacheChapterRange(uint32_t fromOrdinal, uint32_t toOrdinal) 
   // The 4 KB copy buffer is a slice of the PSRAM scratch that held the last
   // response: packaging runs after the final fetchChapter, so the two never
   // overlap and no second buffer is allocated.
-  const JjwxcEpub::Result packaged = JjwxcEpub::packageBook(rec, scratch_, kZipBufferBytes, &onPackageCancelled, this,
-                                                            &onPackageProgress, this);
+  const JjwxcEpub::Result packaged = JjwxcEpub::packageBook(rec, scratch_, kZipBufferBytes, contentKey_, contentKeyPath_,
+                                                            &onPackageCancelled, this, &onPackageProgress, this);
   switch (packaged) {
     case JjwxcEpub::Result::Ok:
       break;
@@ -2983,6 +6009,10 @@ void JjwxcActivity::startCaching(uint32_t fromOrdinal, uint32_t toOrdinal, const
   // unconfirmed full re-download, re-requesting every chapter the account had been
   // refused.
   refreshPending_ = false;
+  if (cacheCommentBodies_ && fromOrdinal != toOrdinal) {
+    const char* bookTitle = novel_.title[0] ? novel_.title : (info_.novelName[0] ? info_.novelName : novelId_.c_str());
+    enqueueCommentQueue(novelId_.c_str(), bookTitle, fromOrdinal, toOrdinal);
+  }
   // No token check here on purpose: scanning the range for a VIP chapter would
   // mean up to N SD reads inside an input handler. The job decides per chapter
   // instead -- an unpurchased VIP chapter becomes a placeholder and the run
@@ -2998,14 +6028,27 @@ void JjwxcActivity::startCaching(uint32_t fromOrdinal, uint32_t toOrdinal, const
 
 void JjwxcActivity::launchCacheJob(const uint32_t fromOrdinal, const uint32_t toOrdinal, const bool openAfter,
                                    const CacheMode mode, const State origin) {
+  // The EPUB is about to become device-encrypted. Prepare the raw key here, on
+  // the UI task: bookkey::write goes through deviceSecret (NVS), and NVS from the
+  // PSRAM-stack job would repeat the font-flash panic.
+  const JjwxcStore::NovelRecord keyRec = buildNovelRecord(tocSummary_, tocSummary_.count);
+  const std::string keyPath = JjwxcStore::finalBookPath(keyRec);
+  if (!JjwxcStore::ensureBookContentKey(keyPath, contentKey_)) {
+    showMessage(tr(STR_JJWXC_EPUB_FAILED), origin);
+    return;
+  }
+  contentKeyPath_ = keyPath + ".key";
+
   dlTotal_ = toOrdinal - fromOrdinal + 1;
   dlDone_ = 0;
   dlBytes_ = 0;
   dlSkipped_ = 0;
   jobNewlyCached_ = 0;
   dlPhase_ = 0;
+  dlStage_ = 0;
   lastProgressBucket_ = 0;
   lastProgressPhase_ = 0;
+  lastProgressStage_ = 0;
   dlTitle_ = novel_.title[0] ? novel_.title : (info_.novelName[0] ? info_.novelName : novelId_);
   jobWhat_ = tr(STR_JJWXC_DOWNLOAD);
   jobNextState_ = origin;
@@ -3030,7 +6073,11 @@ void JjwxcActivity::launchCacheJob(const uint32_t fromOrdinal, const uint32_t to
 }
 
 void JjwxcActivity::cacheSingleChapter(const uint32_t ordinal, const bool openAfter) {
-  startCaching(ordinal, ordinal, openAfter, CacheMode::Incremental);
+  // A single-chapter action is an explicit "fetch this chapter now": using
+  // Incremental here made "缓存并阅读本章" a no-op on an already-cached chapter,
+  // so edits made on the site never reached the card. Range/whole-book runs stay
+  // incremental; only this explicit one-chapter entry refreshes.
+  startCaching(ordinal, ordinal, openAfter, CacheMode::Refresh);
 }
 
 // ---------------------------------------------------------------------------
@@ -3047,6 +6094,13 @@ int JjwxcActivity::infoBlockHeight() const {
   // BookDetail's block is not a stack of equal lines any more -- it has a picture in
   // it -- so its height comes from the same cached layout the drawing uses.
   if (state_ == State::BookDetail) return detailLayout().height;
+  if (state_ == State::AdvancedSearch) {
+    // The unified search page's info band is the three mode chips, not text
+    // lines. Its height comes from the same layout function that draws them and
+    // that loop() hit-tests, so rowTop() (and therefore the row touch bands)
+    // can never disagree with what is on screen.
+    return searchChipLayout(nullptr, 0) + kInfoBlockGap;
+  }
   if (state_ == State::Account && UITheme::getInstance().usesCpyLayout()) {
     // Frame 13's header half: the status card (2px ring + 24px padding + a
     // 56px mascot slot), the 账号 group label, and the double rule. This is
@@ -3057,6 +6111,31 @@ int JjwxcActivity::infoBlockHeight() const {
   const int lines = infoLineCount();
   if (lines <= 0) return 0;
   return lines * renderer.getLineHeight(kSmallFont) + kInfoBlockGap;
+}
+
+int JjwxcActivity::searchChipLayout(Rect* out, const int maxOut) const {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, true);
+  // CPY's design draws 64 px pills; everywhere else the chip grows with the UI
+  // font but never drops below a 44 px touch target.
+  int chipH = UITheme::getInstance().usesCpyLayout()
+                  ? 64
+                  : std::max(44, renderer.getLineHeight(kBodyFont) + 20);
+  chipH = std::max(chipH, 24);
+  const int left = safe.x + metrics.contentSidePadding;
+  const int width = std::max(0, safe.width - 2 * metrics.contentSidePadding);
+  // Rule #14: at least 6 px of visible space between adjacent controls.
+  constexpr int kGap = 10;
+  const int slot = width > 2 * kGap ? (width - 2 * kGap) / 3 : 0;
+  const int y = listTop();
+  for (int i = 0; i < 3; ++i) {
+    const int x = left + i * (slot + kGap);
+    // The last chip absorbs integer-division remainder, so the row of three ends
+    // exactly on the content's right edge instead of leaving a stray gap.
+    const int w = (i == 2) ? std::max(0, left + width - x) : slot;
+    if (out != nullptr && i < maxOut) out[i] = Rect{x, y, w, chipH};
+  }
+  return chipH;
 }
 
 int JjwxcActivity::infoLineCount() const {
@@ -3209,33 +6288,20 @@ bool JjwxcActivity::composeDetailFact(const int index, char* buf, const size_t b
     return true;
   };
 
-  compose(StrId::STR_JJWXC_DETAIL_AUTHOR, info_.authorName[0] ? info_.authorName : novel_.author);
-  if (emit()) return true;
+  // The CPY hero already shows the author above the band; repeating it as a
+  // prose fact is the old text wall.
+  if (!UITheme::getInstance().usesCpyLayout()) {
+    compose(StrId::STR_JJWXC_DETAIL_AUTHOR, info_.authorName[0] ? info_.authorName : novel_.author);
+    if (emit()) return true;
+  }
   // A category path ("原创-纯爱-近代现代-爱情") clipped to one line loses its tail, so it
   // breaks at its dashes instead. See JjwxcTextWrap.h for the rule and the host test
   // that pins it.
   compose(StrId::STR_JJWXC_DETAIL_CLASS, info_.novelClass, jjwxc::WrapField::Category);
   if (emit()) return true;
 
-  value[0] = '\0';
-  if (info_.chapterCount != 0) {
-    snprintf(value, sizeof(value), "%lu", static_cast<unsigned long>(info_.chapterCount));
-  }
-  compose(StrId::STR_JJWXC_DETAIL_CHAPTERS, value);
-  if (emit()) return true;
-
-  snprintf(value, sizeof(value), "%lu/%lu", static_cast<unsigned long>(novel_.cachedChapterCount),
-           static_cast<unsigned long>(novel_.remoteChapterCount));
-  compose(StrId::STR_JJWXC_DETAIL_CACHED, value);
-  if (emit()) return true;
-
-  if (novel_.packagedChapterCount > novel_.cachedChapterCount) {
-    snprintf(value, sizeof(value), "%lu",
-             static_cast<unsigned long>(novel_.packagedChapterCount - novel_.cachedChapterCount));
-    compose(StrId::STR_JJWXC_DETAIL_BLOCKED, value);
-    if (emit()) return true;
-  }
-
+  // Chapters / cached / blocked live in the data band above these lines, so
+  // repeating them as prose would say the same three numbers twice.
   compose(StrId::STR_JJWXC_DETAIL_SIZE, info_.sizeText);
   if (emit()) return true;
 
@@ -3380,6 +6446,9 @@ const JjwxcActivity::DetailLayout& JjwxcActivity::detailLayout() const {
       coverBitmap_ != nullptr || info_.coverUrl[0] != '\0' || novel_.coverUrl[0] != '\0';
   if (wantCover && contentWidth > 0) {
     int coverW = std::min(kCoverThumbWidth, contentWidth * 40 / 100);
+    // Pond v5 frame 03: a 150 px cover leaves room for the title block on the
+    // right. The 200 px thumbnail is drawn scaled down into this slot.
+    if (UITheme::getInstance().usesCpyLayout()) coverW = std::min(coverW, 150);
     int coverH = coverW * 7 / 5;  // the service's own 300x420 aspect
     // Never taller than what is left above the rows once the blurb's heading and its gap
     // are paid for.
@@ -3395,6 +6464,12 @@ const JjwxcActivity::DetailLayout& JjwxcActivity::detailLayout() const {
   }
   L.factX = L.coverW > 0 ? L.coverW + kCoverGap : 0;
   L.factWidth = std::max(0, contentWidth - L.factX);
+  L.heroH = UITheme::getInstance().usesCpyLayout() && L.factWidth > 0 ? 112 : 0;
+  // Design frame 11: three at-a-glance numbers sit above the fact lines. They are
+  // always derivable from the toc (total / cached / blocked), so the band exists
+  // even for an offline book whose novelbasicinfo never arrived.
+  L.bandH = L.factWidth > 0 ? kDetailBandH : 0;
+  const int factBudget = std::max(0, budget - L.heroH - (L.bandH > 0 ? L.bandH + kDetailBandGap : 0));
 
   // The facts, wrapped at the column width. Built before the height is settled because
   // the height IS the wrapped line count; nothing above depends on that count, so there
@@ -3407,15 +6482,15 @@ const JjwxcActivity::DetailLayout& JjwxcActivity::detailLayout() const {
   // rows still have to be on the first screen. Collapsed, the column is therefore cut
   // back to the budget and factCut says so; the expand row is what brings the rest back,
   // so nothing is lost, only deferred.
-  if (!blurbExpanded_ && factLineH > 0 && factTotal * factLineH > budget) {
-    factLines = std::max(0, budget / factLineH);
+  if (!blurbExpanded_ && factLineH > 0 && factTotal * factLineH > factBudget) {
+    factLines = std::max(0, factBudget / factLineH);
     L.factCut = factLines < factTotal;
   }
   L.factLines = factLines;
 
   // The top band is whichever of the picture and the fact column is taller; the two
   // sit side by side, so the shorter one simply ends early.
-  int y = std::max(L.coverH, factLines * factLineH);
+  int y = std::max(L.coverH, L.heroH + (L.bandH > 0 ? L.bandH + kDetailBandGap : 0) + factLines * factLineH);
 
   L.blurbX = 0;
   L.blurbWidth = contentWidth;
@@ -3473,17 +6548,19 @@ int JjwxcActivity::rowTop() const { return blockTop() + infoBlockHeight(); }
 
 int JjwxcActivity::rowHeight() const {
   // CPY's list pages are all the design's one-line rows (frame 14's .lrow,
-  // frame 13's .row: both 96px) -- every state that draws rows through
-  // renderCpyPlainRows()/renderCpyChapterRows() must report that height here,
-  // or the rows silently fall back to the old two-line rhythm. BookDetail's
-  // "rows" are frame 12's pill band, whose height comes from the pill layout
-  // itself. The smaller kMaxRows-era cap is unaffected -- this only changes
-  // how tall each of the same rows is drawn and hit.
+  // frame 13's .row: both 96px) -- every state that draws its rows at that
+  // rhythm must report the height here, or the rows silently fall back to the
+  // old two-line rhythm. AdvancedSearch keeps the rhythm through its own
+  // renderSearchRows(). BookDetail's "rows" are frame 12's pill band, whose
+  // height comes from the pill layout itself. The smaller kMaxRows-era cap is
+  // unaffected -- this only changes how tall each of the same rows is drawn and
+  // hit.
   if (UITheme::getInstance().usesCpyLayout()) {
     if (state_ == State::BookDetail) return cpyDetailPillLayout(0, nullptr, 0);
     if (state_ == State::ChapterList || state_ == State::Account || state_ == State::Menu ||
         state_ == State::Shelf || state_ == State::Library || state_ == State::SearchResults ||
-        state_ == State::DownloadRange) {
+        state_ == State::DiscoverList || state_ == State::CommentList || state_ == State::DownloadRange ||
+        state_ == State::AdvancedSearch) {
       return 96;
     }
   }
@@ -3608,6 +6685,13 @@ void JjwxcActivity::renderRows() const {
     renderer.drawCenteredText(kBodyFont, rowTop() + rowHeight(), tr(STR_JJWXC_EMPTY));
     return;
   }
+  // The unified search page has its own row language (label/value rows plus the
+  // solid "start search" pill) and must not fall through to the generic/CPY
+  // renderers, which would paint the pill row as plain text.
+  if (state_ == State::AdvancedSearch) {
+    renderSearchRows();
+    return;
+  }
   if (UITheme::getInstance().usesCpyLayout() && state_ == State::ChapterList) {
     renderCpyChapterRows();
     return;
@@ -3623,7 +6707,8 @@ void JjwxcActivity::renderRows() const {
   if (UITheme::getInstance().usesCpyLayout()) {
     // The remaining app lists -- menu, shelf, library, search, range presets
     // -- take the same row language; short action menus ride in the card.
-    renderCpyPlainRows(state_ == State::Menu || state_ == State::DownloadRange);
+    renderCpyPlainRows(state_ == State::Menu || state_ == State::DownloadRange ||
+                       state_ == State::CacheQueue);
     return;
   }
   const int vis = visibleRows();
@@ -3683,6 +6768,95 @@ void JjwxcActivity::renderRows() const {
     int hintY = rowTop() + (last - scroll_) * h + 2;
     if (hintY > maxY) hintY = maxY;
     if (hintY < rowTop()) hintY = rowTop();
+    renderer.drawText(kSmallFont, x, hintY, hint, true);
+  }
+}
+
+// The unified search page's rows. Every row but the last is the app's usual
+// label-left / value-right line with the theme's selection band; the last row
+// ("开始搜索") is painted as a solid rounded pill across its band, so the action
+// reads as a button rather than as one more form field.
+//
+// It is still an ordinary row in rows_/rowIds_: rowHeight() gives the pill band
+// its height, rowTouch() resolves a tap anywhere in that band to `advrun`, the
+// keyboard can select it, and onListConfirm() runs the search. Only the drawing
+// differs -- there is no second hit-test to drift from the button (rule #14).
+void JjwxcActivity::renderSearchRows() const {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, true);
+  const int x = safe.x + metrics.contentSidePadding;
+  const int right = safe.x + safe.width - metrics.contentSidePadding;
+  const int top = rowTop();
+  const int bottom = detailViewportBottom();
+  const int h = rowHeight();
+  const int n = static_cast<int>(rows_.size());
+  if (n <= 0 || h <= 0 || top >= bottom) return;
+
+  const int titleLine = renderer.getLineHeight(kListFont);
+  const int smallLine = renderer.getLineHeight(kSmallFont);
+  const GfxRenderer::ClipScope clip(renderer, safe.x, top, safe.width, bottom - top);
+  const int last = std::min(scroll_ + visibleRows(), n);
+  const int contentW = std::max(0, safe.width - 2 * metrics.contentSidePadding);
+
+  for (int i = scroll_; i < last; ++i) {
+    const int y = top + (i - scroll_) * h;
+    const bool isRun = static_cast<size_t>(i) < rowIds_.size() && rowIds_[i] == "advrun";
+    if (isRun) {
+      // Solid primary button, centred in the row band. Width is a share of the
+      // content column (capped so it does not become a full-width bar on a wide
+      // panel); height is the design's 64 px pill on CPY and a font-derived pill
+      // elsewhere, always inside the band with air above and below.
+      int pillH = std::min(h - 14, UITheme::getInstance().usesCpyLayout()
+                                      ? 64
+                                      : std::max(44, renderer.getLineHeight(kBodyFont) + 20));
+      if (pillH < 24) pillH = std::max(0, h - 2);
+      const int pillW = std::min(420, contentW * 2 / 3);
+      const int pillX = safe.x + (safe.width - pillW) / 2;
+      const int pillY = y + (h - pillH) / 2;
+      if (i == selected_) {
+        // The pill is black whether focused or not, so focus needs its own
+        // signal: a 2 px outline with a 4 px white gap. Drawn only; the touch
+        // band stays the whole row, which is what rowTouch() already reports.
+        renderer.drawRoundedRect(pillX - 5, pillY - 5, pillW + 10, pillH + 10, 2, (pillH + 10) / 2, true);
+      }
+      renderer.fillRoundedRect(pillX, pillY, pillW, pillH, pillH / 2, Color::Black);
+      const char* label = tr(STR_JJWXC_ADV_RUN);
+      const int textW = renderer.getTextWidth(kBodyFont, label, EpdFontFamily::BOLD);
+      const int lineH = renderer.getLineHeight(kBodyFont);
+      renderer.drawText(kBodyFont, pillX + (pillW - textW) / 2, pillY + (pillH - lineH) / 2, label, false,
+                        EpdFontFamily::BOLD);
+      continue;
+    }
+
+    const bool cursor = i == selected_;
+    bool foregroundBlack = true;
+    if (cursor) foregroundBlack = GUI.drawSelectionBackground(renderer, Rect{safe.x, y, safe.width, h});
+    renderer.drawText(kListFont, x, y + (h - titleLine) / 2, rows_[i].title.c_str(), foregroundBlack,
+                      cursor ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
+    if (!rows_[i].subtitle.empty()) {
+      // Same cap as the CPY row language: half of the free width, so a long tag
+      // list never reaches the title. The value is truncated on a code-point
+      // boundary and drawn right-aligned.
+      char val[128];
+      snprintf(val, sizeof(val), "%s", rows_[i].subtitle.c_str());
+      truncateToWidth(renderer, kSmallFont, val, std::max(24, (right - x) / 2));
+      const int valW = renderer.getTextWidth(kSmallFont, val);
+      renderer.drawText(kSmallFont, right - valW, y + (h - smallLine) / 2, val, foregroundBlack);
+    }
+    // Hairline under each form row; the pill draws its own shape and needs none.
+    renderer.drawLine(x, y + h - 1, right, y + h - 1, true);
+  }
+
+  // Same fallback hint as the generic renderer, for a viewport too short to show
+  // all rows (not expected on either panel, but the page must remain navigable).
+  if (last < n) {
+    char hint[48];
+    snprintf(hint, sizeof(hint), "▼ %d/%d", selected_ + 1, n);
+    const int lineH = renderer.getLineHeight(kSmallFont);
+    int hintY = top + (last - scroll_) * h + 2;
+    const int maxY = bottom - lineH;
+    if (hintY > maxY) hintY = maxY;
+    if (hintY < top) hintY = top;
     renderer.drawText(kSmallFont, x, hintY, hint, true);
   }
 }
@@ -3787,17 +6961,16 @@ void JjwxcActivity::renderCpyAccountHeader() const {
   constexpr int kSidePad = 32;
   constexpr int kCardH = 108;  // ring included
   constexpr int kPad = 24;
-  constexpr int kDuckSlot = 56;
-  constexpr int kDuck = 36;
   const int x = safe.x + kSidePad;
   const int w = safe.width - kSidePad * 2;
   const int y = listTop() + 6;
 
   GUI.drawCardFrame(renderer, Rect{x, y, w, kCardH}, false);
-  // The design's 56px mascot slot, the 36px stand asset centred in it.
-  CpyTheme::drawDuckStand(renderer, x + kPad + (kDuckSlot - kDuck) / 2, y + kPad + (kDuckSlot - kDuck) / 2);
-
-  const int textX = x + kPad + kDuckSlot + 18;
+  // No mascot here: the frozen duck list (design decision 9) allows the duck
+  // only on the four main tabs, the progress bars, empty states, the sleep
+  // screen, the splash and the standby face. The account card was a later
+  // addition that broke that list, so the status text gets the full width.
+  const int textX = x + kPad;
   const int titleLine = renderer.getLineHeight(kListFont);
   const int smallLine = renderer.getLineHeight(kSmallFont);
   const bool loggedIn = haveSession();
@@ -3815,7 +6988,7 @@ void JjwxcActivity::renderCpyAccountHeader() const {
   }
   const char* status = loggedIn ? tr(STR_JJWXC_LOGGED_IN) : tr(STR_JJWXC_NEED_LOGIN);
   const int blockH = titleLine + (detail[0] ? 4 + smallLine : 0);
-  const int ty = y + kPad + (kDuckSlot - blockH) / 2;
+  const int ty = y + kPad + ((kCardH - kPad * 2) - blockH) / 2;
   renderer.drawText(kListFont, textX, ty, status, true, EpdFontFamily::BOLD);
   if (detail[0]) renderer.drawText(kSmallFont, textX, ty + titleLine + 4, detail, true);
 
@@ -3857,30 +7030,93 @@ void JjwxcActivity::renderCpyPlainRows(const bool withCard) const {
   }
   const int titleLine = renderer.getLineHeight(kListFont);
   const int smallLine = renderer.getLineHeight(kSmallFont);
+  // Book lists carry two facts per entry (title, then author/progress). Putting
+  // them on separate lines is what keeps a long title from running under the
+  // right-hand value: the old single-line row drew the title at full width and
+  // the subtitle right-aligned on the same baseline, so the two necessarily
+  // overlapped once the title was wider than the leftover column.
+  const bool bookRows = !withCard && (state_ == State::Shelf || state_ == State::Library ||
+                                      state_ == State::SearchResults || state_ == State::DiscoverList ||
+                                      state_ == State::CommentList);
+  const int textMax = std::max(24, rightX - 24 - textX);
+  const int blockH = titleLine + 4 + smallLine;
   const GfxRenderer::ClipScope clip(renderer, safe.x, top, safe.width, std::max(0, bottom - top));
+
+  // The cursor fill is a full-width rectangle. Inside a card it squares off the
+  // card's rounded ring at the first and last row (device report 2026-11-03),
+  // so the rows are confined to the card's inner rounded outline; the ring
+  // itself was painted before this scope and is restored underneath.
+  const GfxRenderer::RoundedClipScope cardClip(renderer, withCard ? cardX + 2 : safe.x, withCard ? top - 2 : top,
+                                               withCard ? cardW - 4 : safe.width,
+                                               withCard ? n * h + 4 : std::max(0, bottom - top), withCard ? 18 : 0);
 
   const int last = std::min(scroll_ + visibleRows(), n);
   for (int i = scroll_; i < last; ++i) {
     const int y = top + (i - scroll_) * h;
-    const bool cursor = i == selected_;
+    // The empty-state label is information, not a row: no cursor fill and no
+    // chevron, otherwise it looks like a control that does nothing.
+    const bool infoOnly = rows_[i].subtitle.empty() && i < static_cast<int>(rowIds_.size()) && rowIds_[i].empty();
+    const bool cursor = i == selected_ && !infoOnly;
     if (cursor) {
       renderer.fillRect(withCard ? cardX + 2 : safe.x, y, withCard ? cardW - 4 : safe.width, h, true);
     }
     if (i > 0) renderer.drawLine(textX, y, rightX, y, true);
-    renderer.drawText(kListFont, textX, y + (h - titleLine) / 2, rows_[i].title.c_str(), !cursor,
-                      cursor ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
-    if (!rows_[i].subtitle.empty()) {
-      // The stored login name can be long; clip it so it never reaches the
-      // chevron. Half the free width is the cap, so the title keeps its half.
-      char val[64];
+    // Queue items carry a long, several-part progress line ("comments x/y ·
+    // chapters a/b · state"). The single-line right-hand value clipped the last
+    // digit on a 187-chapter book, so these rows use the book layout: title on
+    // the first line, progress across the full width underneath.
+    const bool queueItemRow = state_ == State::CacheQueue && i > 0 && !rows_[i].subtitle.empty();
+    if (queueItemRow) {
+      const int blockH = titleLine + 4 + smallLine;
+      const int ty = y + (h - blockH) / 2;
+      char title[256];
+      copyMiddleEllipsis(renderer, kListFont, rows_[i].title.c_str(), title, sizeof(title), textMax,
+                         cursor ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
+      renderer.drawText(kListFont, textX, ty, title, !cursor,
+                        cursor ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
+      char val[256];
       snprintf(val, sizeof(val), "%s", rows_[i].subtitle.c_str());
-      truncateToWidth(renderer, kSmallFont, val, std::max(24, (rightX - textX) / 2));
-      const int valW = renderer.getTextWidth(kSmallFont, val);
-      renderer.drawText(kSmallFont, rightX - 24 - valW, y + (h - smallLine) / 2, val, !cursor);
+      renderer.drawText(kSmallFont, textX, ty + titleLine + 4, val, !cursor);
+    } else if (bookRows) {
+      const bool hasSub = !rows_[i].subtitle.empty();
+      const int ty = hasSub ? y + (h - blockH) / 2 : y + (h - titleLine) / 2;
+      char title[256];
+      const auto titleStyle = cursor ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR;
+      copyMiddleEllipsis(renderer, kListFont, rows_[i].title.c_str(), title, sizeof(title), textMax, titleStyle);
+      renderer.drawText(kListFont, textX, ty, title, !cursor, titleStyle);
+      if (hasSub) {
+        char val[256];
+        snprintf(val, sizeof(val), "%s", rows_[i].subtitle.c_str());
+        if (renderer.getTextWidth(kSmallFont, val) > textMax) {
+          truncateToWidth(renderer, kSmallFont, val, textMax);
+          appendEllipsis(renderer, kSmallFont, val, sizeof(val), textMax);
+        }
+        renderer.drawText(kSmallFont, textX, ty + titleLine + 4, val, !cursor);
+      }
+    } else {
+      renderer.drawText(kListFont, textX, y + (h - titleLine) / 2, rows_[i].title.c_str(), !cursor,
+                        cursor ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
+      if (!rows_[i].subtitle.empty()) {
+        // Action menus keep the design's right-hand value; their labels are short
+        // by construction, and the cap keeps a stored login name off the chevron.
+        char val[64];
+        snprintf(val, sizeof(val), "%s", rows_[i].subtitle.c_str());
+        truncateToWidth(renderer, kSmallFont, val, std::max(24, (rightX - textX) / 2));
+        const int valW = renderer.getTextWidth(kSmallFont, val);
+        renderer.drawText(kSmallFont, rightX - 24 - valW, y + (h - smallLine) / 2, val, !cursor);
+      }
     }
-    const int cy = y + h / 2;
-    renderer.drawLine(rightX - 6, cy - 7, rightX, cy, 2, !cursor);
-    renderer.drawLine(rightX, cy, rightX - 6, cy + 7, 2, !cursor);
+    // Informational queue rows are not tappable; a disclosure chevron would
+    // promise an action that does not exist.
+    if (!queueItemRow && !infoOnly) {
+      const int cy = y + h / 2;
+      renderer.drawLine(rightX - 6, cy - 7, rightX, cy, 2, !cursor);
+      renderer.drawLine(rightX, cy, rightX - 6, cy + 7, 2, !cursor);
+    }
+  }
+  if (state_ == State::CacheQueue && cacheQueueCount_ > 0) {
+    const int hy = top + n * h + 16;
+    if (hy + smallLine <= bottom) renderer.drawText(kSmallFont, textX, hy, tr(STR_JJWXC_CACHE_HINT), true);
   }
 }
 
@@ -3891,28 +7127,55 @@ void JjwxcActivity::renderCpyPlainRows(const bool withCard) const {
 // the drawing and the tap test share.
 int JjwxcActivity::cpyDetailPillLayout(const int top, Rect* out, const int maxOut) const {
   const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, true);
-  constexpr int kSidePad = 32;  // the design's pill-row padding: 24px 32px
-  constexpr int kPadX = 30;     // .pill padding: 0 30px
-  constexpr int kGap = 14;      // .chips gap
-  constexpr int kPillH = 64;    // .pill height
-  constexpr int kBandPad = 8;
+  constexpr int kSidePad = 32;
+  constexpr int kGap = 10;
+  constexpr int kPrimaryH = 96;
+  constexpr int kSecondaryH = 80;
+  constexpr int kSmallH = 58;
+  constexpr int kSmallStride = 64;
   const int left = safe.x + kSidePad;
   const int right = safe.x + safe.width - kSidePad;
+  const int width = std::max(1, right - left);
   const int n = static_cast<int>(rows_.size());
-  int x = left;
-  int y = top + kBandPad;
-  int lines = 1;
+  if (n <= 0) return 0;
+
+  int primary = 0;
   for (int i = 0; i < n; ++i) {
-    const int w = renderer.getTextWidth(UI_10_FONT_ID, rows_[i].title.c_str()) + kPadX * 2;
-    if (x > left && x + w > right) {
-      x = left;
-      y += kPillH + kGap;
-      ++lines;
+    if (rowIds_[i] == "open") {
+      primary = i;
+      break;
     }
-    if (out != nullptr && i < maxOut) out[i] = Rect{x, y, w, kPillH};
-    x += w + kGap;
   }
-  return lines * kPillH + (lines - 1) * kGap + kBandPad * 2;
+
+  int y = top + 8;
+  if (out != nullptr && primary < maxOut) out[primary] = Rect{left, y, width, kPrimaryH};
+  y += kPrimaryH + kGap;
+
+  // The next three actions are the design's secondary band; the rest become
+  // quiet two-column text rows. Every row still gets a rect and a hit target.
+  const int secondaryW = (width - 2 * kGap) / 3;
+  const int smallW = (width - kGap) / 2;
+  int secondary = 0;
+  int small = 0;
+  for (int i = 0; i < n; ++i) {
+    if (i == primary) continue;
+    if (secondary < 3) {
+      if (out != nullptr && i < maxOut) {
+        out[i] = Rect{left + secondary * (secondaryW + kGap), y, secondaryW, kSecondaryH};
+      }
+      ++secondary;
+    } else {
+      if (out != nullptr && i < maxOut) {
+        out[i] = Rect{left + (small % 2) * (smallW + kGap), y + kSecondaryH + kGap +
+                                                               (small / 2) * kSmallStride,
+                      smallW, kSmallH};
+      }
+      ++small;
+    }
+  }
+  y += kSecondaryH + kGap;
+  if (small > 0) y += ((small + 1) / 2) * kSmallStride;
+  return y - top + 8;
 }
 
 void JjwxcActivity::renderCpyDetailPills() const {
@@ -3920,7 +7183,12 @@ void JjwxcActivity::renderCpyDetailPills() const {
   if (n <= 0) return;
   const int top = rowTop();
   if (top >= detailViewportBottom()) return;
-  constexpr int kMaxPills = 8;
+  // BookDetail can carry up to twelve actions (open, cache, chapters, refresh,
+  // cloud jump, favourite, purchase, comments, ...). The old cap of eight
+  // silently dropped the tail -- including "open local book" on a fully set-up
+  // book -- while the band still reserved their height, leaving blank rows that
+  // could not be tapped. The layout already wraps, so the array is the only cap.
+  constexpr int kMaxPills = 12;
   Rect rects[kMaxPills];
   cpyDetailPillLayout(top, rects, kMaxPills);
   const int count = std::min(n, kMaxPills);
@@ -3938,7 +7206,7 @@ void JjwxcActivity::renderCpyDetailPills() const {
 
   const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, true);
   const int textLine = renderer.getLineHeight(UI_10_FONT_ID);
-  constexpr int kRadius = 32;  // a 64px pill is a full capsule
+  constexpr int kRadius = 32;  // primary/secondary capsules
   // The band scrolls with the block, so its clip starts at whichever of the band
   // and the content viewport is lower -- a scrolled-up pill must not paint over
   // the header, the same rule the block's own clip follows.
@@ -3949,18 +7217,25 @@ void JjwxcActivity::renderCpyDetailPills() const {
     const Rect& r = rects[i];
     const char* label = rows_[i].title.c_str();
     const bool isPrimary = i == primary;
+    const bool smallRow = r.height <= 60;
+    const int radius = smallRow ? 10 : (r.height < 90 ? 24 : kRadius);
     if (isPrimary) {
-      renderer.fillRoundedRect(r.x, r.y, r.width, r.height, kRadius, Color::Black);
+      renderer.fillRoundedRect(r.x, r.y, r.width, r.height, radius, Color::Black);
+    } else if (smallRow) {
+      renderer.drawLine(r.x, r.y, r.x + r.width, r.y, true);
+      renderer.drawLine(r.x, r.y + r.height - 1, r.x + r.width, r.y + r.height - 1, true);
     } else {
-      renderer.drawRoundedRect(r.x, r.y, r.width, r.height, 1, kRadius, true);
+      renderer.drawRoundedRect(r.x, r.y, r.width, r.height, 1, radius, true);
     }
     // The cursor is a ring -- the same "selected" language as the cover grid --
     // so it stays readable through both pill styles.
     if (i == selected_) {
-      renderer.drawRoundedRect(r.x - 3, r.y - 3, r.width + 6, r.height + 6, 2, kRadius + 3, true);
+      renderer.drawRoundedRect(r.x - 3, r.y - 3, r.width + 6, r.height + 6, 2, radius + 3, true);
     }
-    const int textW = renderer.getTextWidth(UI_10_FONT_ID, label);
-    renderer.drawText(UI_10_FONT_ID, r.x + (r.width - textW) / 2, r.y + (r.height - textLine) / 2, label, !isPrimary);
+    const std::string shown = renderer.truncatedText(UI_10_FONT_ID, label, std::max(16, r.width - 16));
+    const int textW = renderer.getTextWidth(UI_10_FONT_ID, shown.c_str());
+    renderer.drawText(UI_10_FONT_ID, r.x + (r.width - textW) / 2, r.y + (r.height - textLine) / 2,
+                      shown.c_str(), !isPrimary);
   }
 
   // Design frame 12's page order: card, actions, the double rule, then the
@@ -4049,7 +7324,42 @@ void JjwxcActivity::renderDisclaimer() const {
   }
 }
 
+void JjwxcActivity::renderSearchChips() const {
+  Rect chips[3];
+  searchChipLayout(chips, 3);
+  const char* labels[3] = {tr(STR_JJWXC_SEARCH_MODE_TITLE), tr(STR_JJWXC_SEARCH_MODE_AUTHOR),
+                           tr(STR_JJWXC_SEARCH_MODE_ADV)};
+  const int lineH = renderer.getLineHeight(kBodyFont);
+  for (int i = 0; i < 3; ++i) {
+    if (chips[i].width <= 0 || chips[i].height <= 0) continue;
+    const bool active = searchMode_ == static_cast<uint8_t>(i);
+    // Selected: solid pill with inverted text. Unselected: the same pill outline
+    // with normal text. Both are drawn from the rects searchChipLayout() also
+    // hands to loop()'s tap test, so the chip a finger hits is the chip it sees.
+    if (active) {
+      renderer.fillRoundedRect(chips[i].x, chips[i].y, chips[i].width, chips[i].height, chips[i].height / 2,
+                               Color::Black);
+    } else {
+      renderer.drawRoundedRect(chips[i].x, chips[i].y, chips[i].width, chips[i].height, 2, chips[i].height / 2,
+                               true);
+    }
+    char label[64];
+    snprintf(label, sizeof(label), "%s", labels[i]);
+    truncateToWidth(renderer, kBodyFont, label, std::max(0, chips[i].width - 16));
+    const int styleWidth = renderer.getTextWidth(kBodyFont, label, active ? EpdFontFamily::BOLD
+                                                                        : EpdFontFamily::REGULAR);
+    renderer.drawText(kBodyFont, chips[i].x + (chips[i].width - styleWidth) / 2,
+                      chips[i].y + (chips[i].height - lineH) / 2, label, !active,
+                      active ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
+  }
+}
+
 void JjwxcActivity::renderInfoBlock() const {
+  // The unified search page's info band is the three mode chips, not text lines.
+  if (state_ == State::AdvancedSearch) {
+    renderSearchChips();
+    return;
+  }
   // BookDetail is not a stack of equal lines: it has a picture in it and a wrapped
   // paragraph under it. Its own renderer, driven by the same cached layout that
   // infoBlockHeight() -- and therefore rowTop(), visibleRows() and the row hit-test --
@@ -4110,7 +7420,9 @@ void JjwxcActivity::renderBookDetail() const {
   // heading would otherwise print on the ring.
   if (UITheme::getInstance().usesCpyLayout()) {
     const int contentW = L.factX + L.factWidth;
-    const int contentH = std::max(L.coverH, L.factLines * renderer.getLineHeight(kSmallFont));
+    const int contentH = std::max(
+        L.coverH, L.heroH + (L.bandH > 0 ? L.bandH + kDetailBandGap : 0) +
+                      L.factLines * renderer.getLineHeight(kSmallFont));
     if (contentW > 0 && contentH > 0) {
       constexpr int kPad = 24;  // .card>.in padding
       constexpr int kRing = 2;
@@ -4131,8 +7443,27 @@ void JjwxcActivity::renderBookDetail() const {
   // narrower one it shrinks once rather than twice.
   if (L.coverW > 0 && L.coverH > 0 && top + L.coverH > listTop() && top < viewportBottom) {
     const Rect slot{x0, top, L.coverW, L.coverH};
-    if (coverBitmap_) {
-      renderer.drawBitmap(*coverBitmap_, slot.x, slot.y, slot.width, slot.height);
+    if (coverBitmap_ && coverBitmap_->rewindToData() == BmpReaderError::Ok) {
+      // coverBitmap_ is parsed once in loadCoverThumb() and retained across renders,
+      // but Bitmap::readNextRow() is purely sequential and never auto-rewinds. After
+      // the first full read the file sits at EOF, so the next pass returns ShortReadRow
+      // and drawBitmap*/drawBitmapGrayscale16 fail silently (a blank where the cover
+      // belongs). Home avoids this by rebuilding a fresh memory Bitmap and calling
+      // parseHeaders() every render; we keep the file open instead, so we must rewind
+      // to the data offset before each draw -- the same pattern ReadingBackground,
+      // ImageViewer and SleepActivity use. On a rewind failure we fall through to the
+      // placeholder rather than present a blank slot.
+      // In a 16-level pass the cover must go through drawBitmapGrayscale16: plain
+      // drawBitmap paints only the B/W proxy framebuffer, never the gray buffer, so
+      // commitGrayscale16 would present a blank where the cover belongs. This is the
+      // same explicit call the sleep cover (SleepActivity) and AirPage image use;
+      // home reaches it via drawBitmapCropToFill, which routes internally. Both scale
+      // fit-inside (never up), and the thumbnail shares the slot's 5:7 aspect, so the
+      // 16-level and B/W paths frame the cover identically.
+      if (renderer.isGrayscale16Active())
+        renderer.drawBitmapGrayscale16(*coverBitmap_, slot.x, slot.y, slot.width, slot.height);
+      else
+        renderer.drawBitmap(*coverBitmap_, slot.x, slot.y, slot.width, slot.height);
     } else {
       // The theme's own "no cover art" box. Only reached when a cover URL is known
       // but the thumbnail is not on the card -- offline, or the download failed -- so
@@ -4141,11 +7472,59 @@ void JjwxcActivity::renderBookDetail() const {
     }
   }
 
+  // Design frame 11: three big numbers above the prose facts. They are derived
+  // from the local toc, so the band stays meaningful offline.
+  const int bandTop = top + L.heroH;
+  if (L.heroH > 0 && top + L.heroH > listTop() && top < viewportBottom) {
+    const int heroX = x0 + L.factX;
+    const int heroW = L.factWidth;
+    const char* workTitle = info_.novelName[0] ? info_.novelName : novel_.title;
+    const char* author = info_.authorName[0] ? info_.authorName : novel_.author;
+    std::string meta = tr(STR_SOURCE_JJWXC);
+    if (info_.sizeText[0]) meta += std::string(" · ") + info_.sizeText;
+    if (info_.vipChapterId > 0) meta += std::string(" · ") + tr(STR_JJWXC_DETAIL_VIP_FROM);
+    const std::string metaShown = renderer.truncatedText(UI_10_FONT_ID, meta.c_str(), heroW);
+    renderer.drawText(UI_10_FONT_ID, heroX, top + 2, metaShown.c_str());
+    const std::string titleShown = renderer.truncatedText(NOTOSERIF_18_FONT_ID, workTitle, heroW,
+                                                          EpdFontFamily::BOLD);
+    renderer.drawText(NOTOSERIF_18_FONT_ID, heroX, top + 26, titleShown.c_str(), true, EpdFontFamily::BOLD);
+    const std::string authorShown = renderer.truncatedText(UI_10_FONT_ID, author, heroW);
+    renderer.drawText(UI_10_FONT_ID, heroX, top + 68, authorShown.c_str());
+    if (info_.introShort[0]) {
+      const std::string tagline = renderer.truncatedText(UI_10_FONT_ID, info_.introShort, heroW);
+      renderer.drawText(UI_10_FONT_ID, heroX, top + 92, tagline.c_str());
+    }
+  }
+  if (L.bandH > 0 && bandTop + L.bandH > listTop() && bandTop < viewportBottom) {
+    const uint32_t total = novel_.remoteChapterCount != 0 ? novel_.remoteChapterCount : info_.chapterCount;
+    const uint32_t cached = novel_.cachedChapterCount;
+    const uint32_t blocked =
+        novel_.packagedChapterCount > cached ? novel_.packagedChapterCount - cached : 0;
+    char numbers[3][24];
+    std::snprintf(numbers[0], sizeof(numbers[0]), "%lu", static_cast<unsigned long>(total));
+    std::snprintf(numbers[1], sizeof(numbers[1]), "%lu", static_cast<unsigned long>(cached));
+    std::snprintf(numbers[2], sizeof(numbers[2]), "%lu", static_cast<unsigned long>(blocked));
+    const freeink::Icon* icons[3] = {&icon_book_48, &icon_download_48, &icon_hand_48};
+    const StrId labels[3] = {StrId::STR_JJWXC_DETAIL_CHAPTERS, StrId::STR_JJWXC_DETAIL_CACHED,
+                             StrId::STR_JJWXC_DETAIL_BLOCKED_SHORT};
+    const int cellW = std::max(1, L.factWidth / 3);
+    const int bandX = x0 + L.factX;
+    const int iconSize = 24;
+    for (int i = 0; i < 3; ++i) {
+      const int cx = bandX + i * cellW;
+      drawDetailIcon(renderer, *icons[i], cx, bandTop + 4, iconSize);
+      renderer.drawText(UI_12_FONT_ID, cx, bandTop + 36, numbers[i], true, EpdFontFamily::BOLD);
+      renderer.drawText(UI_10_FONT_ID, cx, bandTop + 70, I18N.get(labels[i]));
+    }
+    renderer.drawLine(bandX, bandTop + L.bandH - 1, bandX + L.factWidth, bandTop + L.bandH - 1, true);
+  }
+
+  const int factTop = top + L.heroH + (L.bandH > 0 ? L.bandH + kDetailBandGap : 0);
   if (L.factLines > 0 && L.factWidth > 0) {
     char buf[kInfoLineBytes];
     const int lineH = renderer.getLineHeight(kSmallFont);
     for (int i = 0; i < L.factLines; ++i) {
-      const int y = top + i * lineH;
+      const int y = factTop + i * lineH;
       if (y + lineH <= listTop()) continue;  // scrolled above the viewport
       if (y >= viewportBottom) break;        // and so is everything after it
       if (!detailFactLine(i, buf, sizeof(buf))) break;
@@ -4248,80 +7627,125 @@ void JjwxcActivity::renderMessage() const {
 // with a bar; every other network or SD job shares this one, so a request that
 // takes seconds can never look like a hang.
 void JjwxcActivity::renderBusy() const {
-  const auto& metrics = UITheme::getInstance().getMetrics();
-  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, true);
-  const int maxWidth = safe.width - 2 * metrics.contentSidePadding;
-  int y = safe.y + safe.height / 3;
+  char title[kInfoLineBytes];
+  snprintf(title, sizeof(title), "%s", busyText_.empty() ? tr(STR_JJWXC_LOADING) : busyText_.c_str());
+  char elapsed[48];
+  snprintf(elapsed, sizeof(elapsed), "%lu s", static_cast<unsigned long>((millis() - busyStartedMs_) / 1000));
+  // The action the user asked for rides under the status line when it differs
+  // from the status itself.
+  const char* detail = (!jobWhat_.empty() && strcmp(jobWhat_.c_str(), title) != 0) ? jobWhat_.c_str() : nullptr;
+  drawWaitCard(title, detail, elapsed, -1, true);
+}
 
-  char line[kInfoLineBytes];
-  snprintf(line, sizeof(line), "%s", busyText_.empty() ? tr(STR_JJWXC_LOADING) : busyText_.c_str());
-  truncateToWidth(renderer, kBodyFont, line, maxWidth);
-  renderer.drawCenteredText(kBodyFont, y, line, true, EpdFontFamily::BOLD);
-  y += renderer.getLineHeight(kBodyFont) + 12;
+void JjwxcActivity::drawWaitCard(const char* title, const char* detail, const char* detail2, const int permille,
+                                 const bool withCancel) const {
+  // One wait surface for the whole system (components/StatusCards.h): the same
+  // scrim, card, duck/wave bar and Cancel pill every other busy state uses.
+  const status_card::Layout layout = status_card::paintWait(renderer, title, detail, detail2, permille, withCancel,
+                                                            static_cast<uint32_t>(millis() - busyStartedMs_));
+  busyCancelRect_ = layout.cancel;
+}
 
-  renderer.drawCenteredText(kSmallFont, y, tr(STR_JJWXC_BUSY_HINT), true);
-  y += renderer.getLineHeight(kSmallFont) + 24;
-  renderer.drawCenteredText(kSmallFont, y, tr(STR_JJWXC_CANCEL_HINT), true);
+void JjwxcActivity::renderInlineJobOverlay() const {
+  char title[kInfoLineBytes];
+  snprintf(title, sizeof(title), "%s\u2026", busyText_.empty() ? tr(STR_JJWXC_LOADING) : busyText_.c_str());
+  // Same card as the full wait, but no cancel: a short SD job finishes before a
+  // Back press could be serviced, and offering a dead control is worse than
+  // offering none.
+  drawWaitCard(title, tr(STR_JJWXC_BUSY_HINT), nullptr, -1, false);
+}
+
+void JjwxcActivity::renderToast() const {
+  // Shared capsule: one look for every acknowledgement in the app, and it sits
+  // clear of the bottom hints instead of on top of them.
+  toast_.paint(renderer, kSmallFont, 32);
 }
 
 void JjwxcActivity::renderProgress() const {
-  const auto& metrics = UITheme::getInstance().getMetrics();
-  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, true);
-  const int x = safe.x + metrics.contentSidePadding;
-  int y = safe.y + safe.height / 3;
-
   // The packaging half of the job has its own label: it is SD-bound, usually
   // short, and showing "Downloading" while nothing is on the network would be a
   // lie about what the device is doing.
   const bool packaging = dlPhase_.load() == static_cast<uint8_t>(JobPhase::Packaging);
   const char* headline = packaging ? tr(STR_JJWXC_PACKAGING) : busyText_.c_str();
-  renderer.drawCenteredText(kBodyFont, y, headline, true, EpdFontFamily::BOLD);
-  y += renderer.getLineHeight(kBodyFont) + 14;
+  if (headline == nullptr || headline[0] == '\0') headline = tr(STR_JJWXC_LOADING);
 
-  char line[160];
   const size_t done = dlDone_.load();
   const size_t total = dlTotal_.load();
+  const uint8_t stage = dlStage_.load();
+
+  // One combined 0..1000 scale for both halves; the stage weights make the bar
+  // move while the first chapter is still being fetched.
+  int permille = 0;
   if (total > 0) {
     if (packaging) {
-      snprintf(line, sizeof(line), "%zu / %zu", done, total);
+      const size_t clamped = std::min(done, total);
+      permille = 850 + static_cast<int>(clamped * 150 / total);
     } else {
-      // The skipped count is part of the line rather than a footnote: without it a
-      // run that is sailing through purchase stubs reads as a successful download,
-      // and the bar reaches 100% either way.
+      static constexpr uint16_t kStageWeight[4] = {0, 150, 400, 750};
+      const uint16_t weight = kStageWeight[std::min<int>(stage, 3)];
+      const uint64_t numerator = static_cast<uint64_t>(std::min(done, total)) * 1000 + weight;
+      permille = static_cast<int>(numerator * 850 / (static_cast<uint64_t>(total) * 1000));
+      permille = std::min(permille, 850);
+    }
+  }
+  const int percent = permille / 10;
+
+  char stageLine[96] = {};
+  if (!packaging && total > 0) {
+    StrId stageId = StrId::STR_JJWXC_STAGE_BODY;
+    switch (stage) {
+      case 1: stageId = StrId::STR_JJWXC_STAGE_FONT; break;
+      case 2: stageId = StrId::STR_JJWXC_STAGE_DECODE; break;
+      case 3: stageId = StrId::STR_JJWXC_STAGE_WRITE; break;
+      default: break;
+    }
+    snprintf(stageLine, sizeof(stageLine), "%s", I18N.get(stageId));
+  }
+
+  char line[192] = {};
+  if (total > 0) {
+    if (packaging) {
+      snprintf(line, sizeof(line), "%d%% \u00b7 %zu / %zu", percent, std::min(done, total), total);
+    } else {
       const size_t skipped = dlSkipped_.load();
       if (skipped > 0) {
-        snprintf(line, sizeof(line), "%zu / %zu · %zu KB · %s %zu", done, total, dlBytes_.load() / 1024,
-                 tr(STR_JJWXC_SUM_SKIPPED), skipped);
+        snprintf(line, sizeof(line), "%d%% \u00b7 %zu / %zu \u00b7 %zu KB \u00b7 %s %zu", percent,
+                 std::min(done, total), total, dlBytes_.load() / 1024, tr(STR_JJWXC_SUM_SKIPPED), skipped);
       } else {
-        snprintf(line, sizeof(line), "%zu / %zu · %zu KB", done, total, dlBytes_.load() / 1024);
+        snprintf(line, sizeof(line), "%d%% \u00b7 %zu / %zu \u00b7 %zu KB", percent, std::min(done, total), total,
+                 dlBytes_.load() / 1024);
       }
     }
-    renderer.drawCenteredText(kListFont, y, line, true);
-    y += renderer.getLineHeight(kListFont) + 12;
-    // The theme's progress bar (CPY draws the water wave with the duck riding
-    // the fill edge; INX keeps the plain outlined bar). The extra headroom
-    // above the track gives the duck room without crowding the count line.
-    const int barW = safe.width - 2 * metrics.contentSidePadding;
-    y += 16;
-    GUI.drawProgressBar(renderer, Rect{x, y, barW, 10}, std::min(done, total), total, false);
-    y += 26;
-  } else {
-    renderer.drawCenteredText(kListFont, y, tr(STR_JJWXC_BUSY_HINT), true);
-    y += renderer.getLineHeight(kListFont) + 12;
   }
-  if (!dlTitle_.empty()) renderer.drawCenteredText(kSmallFont, y, dlTitle_.c_str(), true);
-  y += renderer.getLineHeight(kSmallFont) + 16;
-  renderer.drawCenteredText(kSmallFont, y, tr(STR_JJWXC_CANCEL_HINT));
+  drawWaitCard(headline, stageLine, line, permille, true);
 }
 
 void JjwxcActivity::render(RenderLock&&) {
-  // The option dialog paints over the retained framebuffer, so it has to be
-  // offered before anything clears the screen (WeReadActivity::render() uses the
-  // same order).
-  if (optionPopup_.processRender(renderer, mappedInput)) return;
-
   renderer.setOrientation(GfxRenderer::Orientation::Portrait);
-  renderer.clearScreen();
+
+  // BookDetail carries a photographic cover. Render that one page in a single full-page
+  // 16-level pass -- exactly the home dashboard's cover path (InxRecentActivity::render) --
+  // so the cover keeps its continuous tones instead of being thresholded to 1-bit by the
+  // ordinary B/W push. Every other state is pure B/W chrome and stays on the cheap
+  // differential push. beginGrayscale16() clears the screen itself (it retains a B/W proxy
+  // for the fallback), so the explicit clear is the non-gray path only.
+  //
+  // This once rebooted the device on a later open of a book. Chain: the gray16 cover draw's
+  // internal-heap row scratch tipped free heap under the SD face's 40 KB retain floor, so
+  // SdCardFontSystem's rebind of UI_10_FONT_ID to the SD card font dropped into stub mode
+  // (stubData.bitmap == nullptr); a Chinese blurb glyph whose overflow-ring slot had been
+  // cleared on another task then fell through GfxRenderer::getGlyphBitmap()'s
+  // `&fontData->bitmap[dataOffset]` and produced a wild, unmapped pointer (Cache error /
+  // MMU entry fault). The null base is now guarded in getGlyphBitmap (it returns nullptr and
+  // renderCharImpl skips the glyph), so gray16 is safe here again. Keep it that way: any new
+  // large internal-heap allocation on this page can re-trigger stub mode, though it can no
+  // longer fault.
+  // A wait is a layer over the page the user is on, so its frame keeps the
+  // previous page in the framebuffer instead of clearing to white: clearing
+  // would make the card float on an empty page and lose all context.
+  const bool waitOverlay = state_ == State::Downloading || (busyScreen_ && !inlineJob_);
+  const bool gray16 = state_ == State::BookDetail && !busyScreen_ && renderer.beginGrayscale16();
+  if (!gray16 && !waitOverlay) renderer.clearScreen();
 
   switch (state_) {
     case State::Disclaimer:
@@ -4334,26 +7758,40 @@ void JjwxcActivity::render(RenderLock&&) {
       renderMessage();
       break;
     default: {
-      if (busyScreen_) {
+      if (busyScreen_ && !inlineJob_) {
         renderBusy();
         break;
       }
       const char* title = tr(STR_JJWXC_TITLE);
       switch (state_) {
-        case State::Shelf: title = tr(STR_JJWXC_SHELF); break;
-        case State::SearchResults: title = tr(STR_JJWXC_SEARCH); break;
+        case State::Shelf:
+          title = shelfTitle_.empty() ? tr(STR_JJWXC_SHELF) : shelfTitle_.c_str();
+          break;
+        case State::Favorites: title = tr(STR_JJWXC_FAVORITES); break;
+        case State::FavoritePicker: title = tr(STR_JJWXC_FAV_PICK); break;
+        case State::FavoriteManage: title = tr(STR_JJWXC_FAV_MANAGE); break;
+        case State::ParagraphComments: title = tr(STR_JJWXC_COMMENTS); break;
+        case State::CommentList: title = tr(STR_JJWXC_COMMENTS); break;
+        case State::Discover: title = tr(STR_JJWXC_DISCOVER); break;
+        case State::DiscoverList:
+          title = discoverTitle_.empty() ? tr(STR_JJWXC_DISCOVER) : discoverTitle_.c_str();
+          break;
+        case State::AdvancedSearch: title = tr(STR_JJWXC_SEARCH); break;
+        case State::SearchResults:
+          title = searchType_ == 2 ? tr(STR_JJWXC_SEARCH_AUTHOR) : tr(STR_JJWXC_SEARCH);
+          break;
         case State::Library: title = tr(STR_JJWXC_LIBRARY); break;
         case State::Account: title = tr(STR_JJWXC_ACCOUNT); break;
         case State::BookDetail:
-          // The live response wins over the persisted record so a rename shows up
-          // at once; the persisted one keeps the header correct offline.
-          if (info_.novelName[0]) title = info_.novelName;
-          else if (novel_.title[0]) title = novel_.title;
+          // Pond v5 frame 03: the header names the page; the work's own title,
+          // author and tagline live in the hero block below it.
+          title = tr(STR_JJWXC_BOOK_DETAIL);
           break;
         case State::DownloadRange:
           title = refreshPending_ ? tr(STR_JJWXC_REFRESH_CACHE) : tr(STR_JJWXC_PICK_RANGE);
           break;
         case State::ChapterList: title = tr(STR_JJWXC_CHAPTERS); break;
+        case State::CacheQueue: title = tr(STR_JJWXC_CACHE_QUEUE); break;
         default: break;
       }
       char cpyTitle[96] = {};
@@ -4376,6 +7814,8 @@ void JjwxcActivity::render(RenderLock&&) {
         }
       } else if (state_ == State::SearchResults && searchTotal_ > 0) {
         snprintf(subtitle, sizeof(subtitle), "%s  %lu", tr(STR_JJWXC_SEARCH), static_cast<unsigned long>(searchTotal_));
+      } else if (state_ == State::DiscoverList && !discover_.empty()) {
+        snprintf(subtitle, sizeof(subtitle), tr(STR_JJWXC_PAGE_FMT), static_cast<unsigned long>(discoverPage_));
       }
       renderHeader(title, subtitle[0] ? subtitle : nullptr);
       renderInfoBlock();
@@ -4384,20 +7824,86 @@ void JjwxcActivity::render(RenderLock&&) {
     }
   }
 
+  // The page is already painted: a short SD job (delete) only adds its card, so
+  // the user does not lose the context they acted from.
+  if (busyScreen_ && inlineJob_) renderInlineJobOverlay();
+  renderToast();
+  // The dialog paints into the SAME frame as the page, before presentation: on
+  // BookDetail (a 16-level page) that means one gray commit with the dialog and
+  // no 1-bit flattening while it is open. Input is routed in loop().
+  if (optionPopup_.isActive()) optionPopup_.render(renderer);
+
+  if (gray16) {
+    // The 16-level commit IS the presentation. It also arms a one-shot FULL GC16 for the
+    // next B/W page (a 16-level frame leaves midtones on the glass that only a GC16 sweep
+    // erases) and resets the sweep counter, so a stale fullRefreshPending_ must not force a
+    // second FULL on top of it.
+    fullRefreshPending_ = false;
+    if (renderer.commitGrayscale16(false)) return;
+    // Native-gray commit failed this frame: the B/W proxy the pass retained is a complete
+    // page, so fall through and present that rather than leave the previous frame stuck on
+    // the glass.
+  }
+
+  // A generic wait repaints the whole page every 2 s to advance its elapsed
+  // line; route those pushes as TransientUi so a GC16 cannot land mid-wait (the
+  // screen that follows the job sweeps right after). The download progress page
+  // deliberately stays Normal: its 5%-bucketed repaints want the periodic GC16
+  // to keep the continuously-moving bar clean over a multi-minute run.
+  const bool genericBusy = busyScreen_ && !inlineJob_ && state_ != State::Downloading;
+  const auto pushContext =
+      genericBusy ? DisplayRefreshContext::TransientUi : DisplayRefreshContext::Normal;
+
   // Every Activity flushes its own framebuffer; ActivityManager does not. Without
   // this the panel keeps showing whatever came before, so the app looks like a
   // blank, unresponsive white screen.
   const bool full = fullRefreshPending_;
   fullRefreshPending_ = false;
-  renderer.displayBuffer(full ? HalDisplay::FULL_REFRESH : HalDisplay::FAST_REFRESH);
+  renderer.displayBuffer(full ? HalDisplay::FULL_REFRESH : HalDisplay::FAST_REFRESH, pushContext);
 }
 
 // ---------------------------------------------------------------------------
 // Input
 // ---------------------------------------------------------------------------
 
+void JjwxcActivity::debugShowWaitDemo() {
+  busyText_ = tr(STR_JJWXC_LOADING);
+  jobWhat_ = tr(STR_JJWXC_SHELF);
+  busyStartedMs_ = millis();
+  waitDemoUntilMs_ = millis() + 6000;
+  busyScreen_ = true;
+  requestUpdate();
+}
+
+void JjwxcActivity::debugShowMessageDemo() {
+  showMessage(tr(STR_JJWXC_ERR_NETWORK), state_ == State::Account ? State::Account : State::Menu,
+              tr(STR_JJWXC_TITLE));
+}
+
 void JjwxcActivity::loop() {
+  if (waitDemoUntilMs_ != 0 && static_cast<int32_t>(millis() - waitDemoUntilMs_) >= 0) {
+    waitDemoUntilMs_ = 0;
+    busyScreen_ = false;
+    requestUpdate();
+  }
   pollJob();
+  // The service may be running while this page is visible; refresh its snapshot
+  // once a second so the panel is not repainted per paragraph.
+  if (state_ == State::CacheQueue) {
+    static uint32_t lastQueueRefreshMs = 0;
+    if (millis() - lastQueueRefreshMs >= 1000) {
+      lastQueueRefreshMs = millis();
+      const uint32_t before = queueStatus_.revision;
+      loadCacheQueue();
+      if (queueStatus_.revision != before) {
+        rebuildRows();
+        requestUpdate();
+      }
+    }
+  }
+  if (toast_.tick(millis())) {
+    requestUpdate();
+  }
 
   if (entryFrame_) {
     entryFrame_ = false;
@@ -4446,7 +7952,11 @@ void JjwxcActivity::loop() {
   // While a job owns the screen the only accepted input is cancel. Without this
   // gate a tap would still hit-test the stale rows underneath the busy page.
   if (busyScreen_ || state_ == State::Downloading) {
-    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+    // A cache removal is a sequence of unlinks; stopping it halfway leaves the
+    // card in a state no UI path can explain. The operation is short enough to
+    // wait out, so only network jobs and downloads expose cancel.
+    const bool cancellable = !inlineJob_;
+    const auto cancel = [this] {
       jobCancel_.store(true);
       // A streaming fetch stops at its next chunk, but a single-request job
       // (novelbasicinfo, login, sendDeviceCode) has no sink to poll and only ends
@@ -4454,6 +7964,17 @@ void JjwxcActivity::loop() {
       // than leaving it looking frozen for up to 45 s.
       busyText_ = tr(STR_JJWXC_CANCELLED);
       requestUpdate();
+    };
+    if (cancellable && mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+      cancel();
+      return;
+    }
+    int tapX = 0;
+    int tapY = 0;
+    if (cancellable && busyCancelRect_.width > 0 && mappedInput.wasScreenTapped(tapX, tapY) &&
+        tapX >= busyCancelRect_.x && tapX < busyCancelRect_.x + busyCancelRect_.width &&
+        tapY >= busyCancelRect_.y && tapY < busyCancelRect_.y + busyCancelRect_.height) {
+      cancel();
       return;
     }
     if (state_ == State::Downloading) {
@@ -4461,14 +7982,23 @@ void JjwxcActivity::loop() {
       // second: WeReadActivity.cpp:885 buckets the same way, and a 300-chapter
       // download would otherwise ask the panel for a refresh per chapter. The
       // phase change is a bucket of its own, so switching to packaging repaints
-      // immediately.
+      // immediately. The chapter sub-stage is included so a one-chapter run
+      // still moves (see dlStage_).
       const uint8_t bucket = progressBucket(dlDone_.load(), dlTotal_.load(), kProgressBuckets);
       const uint8_t phase = dlPhase_.load();
-      if (bucket != lastProgressBucket_ || phase != lastProgressPhase_) {
+      const uint8_t stage = dlStage_.load();
+      if (bucket != lastProgressBucket_ || phase != lastProgressPhase_ || stage != lastProgressStage_) {
         lastProgressBucket_ = bucket;
         lastProgressPhase_ = phase;
+        lastProgressStage_ = stage;
         requestUpdate();
       }
+    } else if (!inlineJob_ && static_cast<uint32_t>(millis() - lastBusyTickMs_) >= 2000) {
+      // The generic page has no percentage to show; its elapsed line is what
+      // distinguishes a slow request from a dead one, so it gets a cheap 0.5 Hz
+      // repaint instead of the per-second one a text clock would need.
+      lastBusyTickMs_ = millis();
+      requestUpdate();
     }
     return;
   }
@@ -4476,10 +8006,14 @@ void JjwxcActivity::loop() {
   if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
     switch (state_) {
       case State::Disclaimer:
-        activityManager.goToApps();
-        return;
       case State::Menu:
-        activityManager.goToApps();
+        // A pushed child (Reader, Find, shelf) returns to where it came from;
+        // only the legacy replaced-root entry falls back to the app grid.
+        if (activityManager.hasParentActivity()) {
+          finish();
+        } else {
+          activityManager.goToApps();
+        }
         return;
       case State::Message:
         enter(returnState_);
@@ -4490,14 +8024,47 @@ void JjwxcActivity::loop() {
         return;
       case State::Shelf:
       case State::SearchResults:
+      case State::Discover:
+      case State::AdvancedSearch:
+      case State::Favorites:
         enter(State::Menu);
         return;
+      case State::DiscoverList:
+        enter(discoverListOrigin_);
+        return;
+      case State::FavoriteManage:
+        enter(State::Favorites);
+        return;
+      case State::FavoritePicker:
+        enter(State::BookDetail);
+        return;
+      case State::ParagraphComments:
+        enter(State::ChapterList);
+        return;
+      case State::CommentList:
+        enter(State::ParagraphComments);
+        return;
       case State::BookDetail:
+        if (deepLinkOpenBookDetail_) {
+          // Opened from the reader's More panel: Back leaves the app instead of
+          // walking into the app's own shelf/menu.
+          finish();
+          return;
+        }
         enter(bookDetailOrigin_);
         return;
       case State::DownloadRange:
       case State::ChapterList:
         enter(State::BookDetail);
+        return;
+      case State::CacheQueue:
+        if (jobRunning_) {
+          jobCancel_.store(true);
+          showToast(tr(STR_JJWXC_CACHE_PAUSED));
+          requestUpdate();
+          return;
+        }
+        enter(State::Menu);
         return;
       default:
         enter(State::Menu);
@@ -4546,13 +8113,48 @@ void JjwxcActivity::loop() {
     return;
   }
 
+  // Unified search: the three mode chips are above rowTop(), so the row touch
+  // test below cannot see them; they get their own hit-test against the very
+  // rects renderSearchChips() draws (rule #14). A tap that lands on a chip is
+  // consumed even when it is the already-selected one, so it can never fall
+  // through to the row underneath.
+  if (state_ == State::AdvancedSearch) {
+    Rect chips[3];
+    searchChipLayout(chips, 3);
+    for (int i = 0; i < 3; ++i) {
+      if (chips[i].width <= 0 ||
+          !mappedInput.wasTapInRect(chips[i].x, chips[i].y, chips[i].width, chips[i].height)) {
+        continue;
+      }
+      if (searchMode_ != static_cast<uint8_t>(i)) {
+        // Hold the render lock while rows_/rowIds_ are replaced: the render task
+        // reads them, and the row language differs by mode (advanced shows four
+        // extra rows), so a half-rebuilt vector must never reach a frame.
+        RenderLock lock(*this);
+        searchMode_ = static_cast<uint8_t>(i);
+        rebuildRows();
+        selected_ = 0;
+        scroll_ = 0;
+        // A chip flips between a filled and an outlined pill; a FAST partial
+        // update would leave the old fill ghosting on e-ink, so ask for a full
+        // sweep on the next frame.
+        fullRefreshPending_ = true;
+        lock.unlock();
+        requestUpdate();
+      }
+      return;
+    }
+  }
+
   // CPY: BookDetail's "rows" are frame 12's pills, so the band hit-test is
   // per-pill rects (from the same layout the drawing uses), not the y-slot
   // rowTouch computes. A tap between pills hits nothing -- there is no other
   // touch target below the block on this page.
   const bool cpyDetail = UITheme::getInstance().usesCpyLayout() && state_ == State::BookDetail;
   if (cpyDetail) {
-    constexpr int kMaxPills = 8;
+    // Must match renderCpyDetailPills(): a smaller array here would leave the
+    // tail pills drawn but untappable.
+    constexpr int kMaxPills = 12;
     Rect rects[kMaxPills];
     cpyDetailPillLayout(rowTop(), rects, kMaxPills);
     const int count = std::min(static_cast<int>(rows_.size()), kMaxPills);
@@ -4660,13 +8262,82 @@ void JjwxcActivity::moveSelectionByPage(const int pages) {
 void JjwxcActivity::onListConfirm() {
   switch (state_) {
     case State::Menu: onMenuConfirm(); return;
+    case State::CacheQueue: onCacheQueueConfirm(); return;
     case State::Account: onAccountConfirm(); return;
     case State::Shelf:
     case State::SearchResults:
-      if (selected_ >= 0 && static_cast<size_t>(selected_) < rowIds_.size()) openBook(rowIds_[selected_].c_str());
+    case State::DiscoverList:
+      if (selected_ >= 0 && static_cast<size_t>(selected_) < rowIds_.size()) {
+        const std::string id(rowIds_[static_cast<size_t>(selected_)].c_str());
+        if (state_ == State::DiscoverList && id == "__next") {
+          if (!discoverNextUrl_.empty() && discover_.size() < kMaxRows) {
+            loadDiscoverPage(discoverNextUrl_, /*append=*/true);
+          }
+          return;
+        }
+        openBook(id);
+      }
       return;
+    case State::Discover:
+      if (selected_ >= 0) loadDiscoverSource(static_cast<size_t>(selected_));
+      return;
+    case State::Favorites:
+      if (selected_ < 0 || static_cast<size_t>(selected_) >= rowIds_.size()) return;
+      {
+        const std::string id(rowIds_[static_cast<size_t>(selected_)].c_str());
+        if (id == "__create") {
+          promptNewFavoriteClass();
+        } else if (id == "__manage") {
+          enter(State::FavoriteManage);
+        } else {
+          openFavoriteFolder(id);
+        }
+      }
+      return;
+    case State::FavoritePicker:
+      if (selected_ < 0 || static_cast<size_t>(selected_) >= rowIds_.size()) return;
+      {
+        const std::string id(rowIds_[static_cast<size_t>(selected_)].c_str());
+        for (const auto& c : favClasses_) {
+          if (id == c.id) {
+            addToFavoriteClass(c.id, c.name);
+            return;
+          }
+        }
+      }
+      return;
+    case State::FavoriteManage:
+      showFavoriteClassActions();
+      return;
+    case State::ParagraphComments:
+      if (selected_ >= 0 && static_cast<size_t>(selected_) < paragraphs_.size()) {
+        openCommentList(static_cast<uint32_t>(strtoul(paragraphs_[selected_].paragraphId, nullptr, 10)));
+      }
+      return;
+    case State::CommentList:
+      if (selected_ >= 0 && static_cast<size_t>(selected_) < rowIds_.size()) {
+        const std::string id(rowIds_[static_cast<size_t>(selected_)].c_str());
+        if (id == "__more") {
+          loadMoreComments();
+        }
+      }
+      return;
+    case State::AdvancedSearch: {
+      if (selected_ < 0 || static_cast<size_t>(selected_) >= rowIds_.size()) return;
+      const std::string id(rowIds_[static_cast<size_t>(selected_)].c_str());
+      if (id == "advkeyword") promptAdvKeyword();
+      else if (id == "advinclude") promptAdvInclude();
+      else if (id == "advexclude") promptAdvExclude();
+      else if (id == "advfinish") cycleAdvFinish();
+      else if (id == "advsort") cycleAdvSort();
+      else if (id == "advrun") startAdvancedSearch();
+      return;
+    }
     case State::Library:
-      if (selected_ >= 0 && static_cast<size_t>(selected_) < rowIds_.size()) openLocalBook(rowIds_[selected_].c_str());
+      // The downloaded list is an entry point, not a shortcut into the reader:
+      // open the detail page so chapters can be refreshed/deleted or the local
+      // copy opened deliberately.
+      if (selected_ >= 0 && static_cast<size_t>(selected_) < rowIds_.size()) openBook(rowIds_[selected_].c_str());
       return;
     case State::BookDetail: showBookActions(); return;
     case State::DownloadRange: {
@@ -4686,21 +8357,50 @@ void JjwxcActivity::onListConfirm() {
           showMessage(tr(STR_JJWXC_ALL_CACHED), State::DownloadRange);
           return;
         }
-        startCaching(tocSummary_.firstPending, tocSummary_.lastPending, /*openAfter=*/false, mode);
-      } else if (id == "retry") {
-        // Explicitly asked for, so the range is the refused chapters only and the
-        // mode is what makes the run touch nothing else. This is the only path that
-        // re-requests a recorded refusal, which over WAP costs nothing (an
-        // unpurchased chapter is declined with 302 -> /buy) but is how a chapter
-        // bought later, on the phone, ever reaches the card -- which is why it is
-        // its own row rather than part of "uncached".
-        startCaching(tocSummary_.firstPending, tocSummary_.lastPending, /*openAfter=*/false, CacheMode::RetryBlocked);
+        // Incremental for the cached chapters, but re-ask the purchase refusals:
+        // a chapter bought on the phone should arrive through this preset, not a
+        // second menu row. Refresh, when armed, still means "everything".
+        const CacheMode uncachedMode = refreshPending_ ? CacheMode::Refresh : CacheMode::RetryPending;
+        startCaching(tocSummary_.firstPending, tocSummary_.lastPending, /*openAfter=*/false, uncachedMode);
       } else if (id == "custom") {
         promptRangeStart();
+      } else if (id == "commentbodies") {
+        cacheCommentBodies_ = !cacheCommentBodies_;
+        if (!JjwxcStore::saveCacheCommentBodiesPref(cacheCommentBodies_)) {
+          LOG_ERR(kTag, "cannot persist comment body cache preference");
+        }
+        rebuildRows();
+        requestUpdate();
       }
       return;
     }
-    case State::ChapterList: showChapterActions(); return;
+    case State::ChapterList: {
+      if (selected_ < 0 || static_cast<size_t>(selected_) >= rowIds_.size()) return;
+      const std::string id(rowIds_[static_cast<size_t>(selected_)].c_str());
+      if (id == "__prevpage") {
+        chapterWindow_ -= chapterPageSpan_;
+        if (chapterWindow_ < 0) chapterWindow_ = 0;
+        rebuildRows();
+        selected_ = chapterRowStart_;
+        scroll_ = 0;
+        requestUpdate();
+        return;
+      }
+      if (id == "__nextpage") {
+        chapterWindow_ += chapterPageSpan_;
+        rebuildRows();
+        selected_ = chapterRowStart_;
+        scroll_ = 0;
+        requestUpdate();
+        return;
+      }
+      if (id == "__jump") {
+        promptChapterJump();
+        return;
+      }
+      showChapterActions();
+      return;
+    }
     default: return;
   }
 }
@@ -4708,9 +8408,17 @@ void JjwxcActivity::onListConfirm() {
 void JjwxcActivity::onMenuConfirm() {
   if (selected_ < 0 || static_cast<size_t>(selected_) >= rowIds_.size()) return;
   const std::string id(rowIds_[selected_].c_str());
-  if (id == "shelf") loadShelf();
-  else if (id == "search") promptSearchKeyword();
+  if (id == "shelf") {
+    // The menu's shelf is always the unfiltered favourites view; a folder view is
+    // entered from the favourites page instead.
+    shelfClassId_.clear();
+    shelfTitle_.clear();
+    loadShelf();
+  } else if (id == "favorites") loadFavoriteClasses(State::Favorites);
+  else if (id == "discover") enter(State::Discover);
+  else if (id == "search") enter(State::AdvancedSearch);
   else if (id == "library") enter(State::Library);
+  else if (id == "cachequeue") enterCacheQueue();
   else if (id == "account") enter(State::Account);
 }
 
@@ -4726,7 +8434,9 @@ void JjwxcActivity::onAccountConfirm() {
     promptAccountName();
   }
   else if (id == "logout") promptLogout();
+  else if (id == "authapprove") startMainDeviceApproval();
   else if (id == "clearaccount") promptClearAccount();
+  else if (id == "clearpay") promptClearPayPassword();
 }
 
 void JjwxcActivity::loadLibrary() {
@@ -4777,6 +8487,10 @@ void JjwxcActivity::openLocalBook(const std::string& novelId) {
     showMessage(tr(STR_JJWXC_NOT_DOWNLOADED), State::Library);
     return;
   }
+  // The map is derived from toc.bin, so an EPUB packaged before the all-chapters
+  // spine change still gets a correct mapping. Best effort: a write failure only
+  // disables comment bubbles/progress jumps, never reading.
+  JjwxcStore::writeSpineMap(novelId.c_str());
   // Reading is offline and the reader wants the heap: no network step, no job.
   handOffToReader(path);
 }
@@ -4785,25 +8499,12 @@ void JjwxcActivity::openLocalBook(const std::string& novelId) {
 // performLogout() (WeReadActivity.cpp:1507): a token that could not be deleted is
 // retryable and must not be reported as "signed out".
 void JjwxcActivity::promptLogout() {
-  // ActivityManager owns the child across frames, so this has to be a fallible
-  // heap allocation rather than a stack object (AGENTS.md rule #2).
-  auto confirmation = makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, tr(STR_JJWXC_LOGOUT_CONFIRM),
-                                                              tr(STR_JJWXC_LOGOUT_KEEP_DOWNLOADS));
-  if (!confirmation) {
-    LOG_ERR(kTag, "OOM: logout confirmation (%u bytes)", (unsigned)sizeof(ConfirmationActivity));
-    return;
-  }
-  startActivityForResult(std::move(confirmation), [this](const ActivityResult& result) {
-    // The child can close on a key edge; arm the release barrier so that same
-    // edge cannot also drive this activity (rule #13).
-    waitForBackRelease_ = mappedInput.isPressed(MappedInputManager::Button::Back);
-    waitForConfirmRelease_ = mappedInput.isPressed(MappedInputManager::Button::Confirm);
-    if (result.isCancelled) {
-      requestUpdate();
-      return;
-    }
+  const char* options[2] = {tr(STR_CANCEL), tr(STR_CONFIRM)};
+  optionPopup_.showMessage(tr(STR_JJWXC_LOGOUT_CONFIRM), tr(STR_JJWXC_LOGOUT_KEEP_DOWNLOADS), options, 2, 0, [this](const int index) {
+        if (index != 1) return;
     performLogout();
   });
+  requestUpdate();
 }
 
 void JjwxcActivity::performLogout() {
@@ -4844,6 +8545,14 @@ void JjwxcActivity::performLogout() {
   // jar is rebuilt per request -- but dropping the connection costs one handshake and
   // removes any doubt about which session a following request belongs to.
   transport_.resetSession();
+  // The remembered payment password belongs to the account that just left;
+  // leaving it would let the next account spend points with a stale secret.
+  jjwxcpay::clear();
+  purchaseAttemptInFlight_ = false;
+  purchaseUsedSavedPassword_ = false;
+  pendingPaySave_ = false;
+  jobPurchaseWrongPassword_ = false;
+  memset(lastPurchasePassword_, 0, sizeof(lastPurchasePassword_));
   // The previous account's lists must not survive the sign-out. The chapter cache,
   // the generated EPUBs and the disclaimer acceptance record are deliberately kept,
   // and so is savedAccount_ -- it is the login shortcut, and "清除已保存的账号" is
@@ -4863,19 +8572,9 @@ void JjwxcActivity::promptClearAccount() {
     enter(State::Account);
     return;
   }
-  auto confirmation = makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, tr(STR_JJWXC_CLEAR_ACCOUNT_CONFIRM),
-                                                              savedAccount_.loginName.c_str());
-  if (!confirmation) {
-    LOG_ERR(kTag, "OOM: clear-account confirmation (%u bytes)", (unsigned)sizeof(ConfirmationActivity));
-    return;
-  }
-  startActivityForResult(std::move(confirmation), [this](const ActivityResult& result) {
-    waitForBackRelease_ = mappedInput.isPressed(MappedInputManager::Button::Back);
-    waitForConfirmRelease_ = mappedInput.isPressed(MappedInputManager::Button::Confirm);
-    if (result.isCancelled) {
-      requestUpdate();
-      return;
-    }
+  const char* options[2] = {tr(STR_CANCEL), tr(STR_CONFIRM)};
+  optionPopup_.showMessage(tr(STR_JJWXC_CLEAR_ACCOUNT_CONFIRM), savedAccount_.loginName.c_str(), options, 2, 0, [this](const int index) {
+    if (index != 1) return;
     // The file is a few dozen bytes and this is a one-off action, so the SD write
     // stays on the UI thread instead of costing a worker task.
     if (!JjwxcStore::clearAccount()) {
@@ -4885,8 +8584,27 @@ void JjwxcActivity::promptClearAccount() {
     savedAccount_ = JjwxcStore::SavedAccount{};
     password_.clear();
     saveScope_ = JjwxcStore::SaveScope::AccountOnly;
+    jjwxcpay::clear();
     showMessage(tr(STR_JJWXC_CLEAR_ACCOUNT_DONE), State::Account);
   });
+  requestUpdate();
+}
+
+void JjwxcActivity::promptClearPayPassword() {
+  if (!jjwxcpay::available()) {
+    enter(State::Account);
+    return;
+  }
+  const char* options[2] = {tr(STR_CANCEL), tr(STR_CONFIRM)};
+  optionPopup_.showMessage(tr(STR_JJWXC_CLEAR_PAY_PASSWORD), tr(STR_JJWXC_CLEAR_PAY_PASSWORD_HINT), options, 2, 0, [this](const int index) {
+    if (index != 1) return;
+    if (!jjwxcpay::clear()) {
+      showMessage(tr(STR_JJWXC_PAY_PASSWORD_CLEAR_FAILED), State::Account);
+      return;
+    }
+    showMessage(tr(STR_JJWXC_PAY_PASSWORD_CLEARED), State::Account);
+  });
+  requestUpdate();
 }
 
 // ---------------------------------------------------------------------------
@@ -4906,6 +8624,20 @@ void JjwxcActivity::showBookActions() {
     openLocalBook(novelId_);
   } else if (id == "refresh") {
     promptRefresh();
+  } else if (id == "favadd") {
+    promptFavoritePick();
+  } else if (id == "favdel") {
+    promptRemoveFavorite();
+  } else if (id == "cloudjump") {
+    jumpToCloudProgress();
+  } else if (id == "synclist") {
+    loadChapters(State::ChapterList);
+  } else if (id == "updatecurrent") {
+    refreshCurrentChapter();
+  } else if (id == "commentbodies") {
+    promptPrefetchCommentBodies();
+  } else if (id == "deletecache") {
+    promptDeleteNovelCache();
   }
 }
 
@@ -4950,24 +8682,28 @@ void JjwxcActivity::toggleBlurb() {
 // existing. It refetches every chapter in range, including the ones recorded as
 // unpurchased or locked, and updates savedAt/remoteSize per chapter.
 void JjwxcActivity::promptRefresh() {
-  auto confirmation = makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, tr(STR_JJWXC_REFRESH_CONFIRM),
-                                                              tr(STR_JJWXC_REFRESH_BODY));
-  if (!confirmation) {
-    LOG_ERR(kTag, "OOM: refresh confirmation (%u bytes)", (unsigned)sizeof(ConfirmationActivity));
+  const char* options[2] = {tr(STR_CANCEL), tr(STR_CONFIRM)};
+  optionPopup_.showMessage(tr(STR_JJWXC_REFRESH_CONFIRM), tr(STR_JJWXC_REFRESH_BODY), options, 2, 0, [this](const int index) {
+    if (index != 1) return;
+    // Refresh means "re-download the chapters I already have", not "pick a range".
+    // The range picker is gone from this path: it used to make the user choose a
+    // range after already confirming the refresh.
+    startCachedRefresh();
+  });
+  requestUpdate();
+}
+
+void JjwxcActivity::startCachedRefresh() {
+  if (tocSummary_.count == 0) {
+    showMessage(tr(STR_JJWXC_NO_CATALOGUE), State::BookDetail);
     return;
   }
-  startActivityForResult(std::move(confirmation), [this](const ActivityResult& result) {
-    waitForBackRelease_ = mappedInput.isPressed(MappedInputManager::Button::Back);
-    waitForConfirmRelease_ = mappedInput.isPressed(MappedInputManager::Button::Confirm);
-    if (result.isCancelled) {
-      requestUpdate();
-      return;
-    }
-    // The catalogue is refetched first so remoteSize changes are merged in before
-    // anything is re-downloaded.
-    refreshPending_ = true;
-    loadChapters(State::DownloadRange);
-  });
+  withNetwork(
+      [this] {
+        launchCacheJob(0, tocSummary_.count - 1, /*openAfter=*/false, CacheMode::RefreshCached,
+                       State::BookDetail);
+      },
+      State::BookDetail);
 }
 
 void JjwxcActivity::promptFirstN() {
@@ -5050,37 +8786,87 @@ void JjwxcActivity::promptRangeEnd() {
   startActivityForResultWith<KeyboardEntryActivity>(handler, tr(STR_JJWXC_RANGE_END), initial, 6, InputType::Ascii);
 }
 
+void JjwxcActivity::promptChapterJump() {
+  if (chapters_.empty()) return;
+  const int maximum = static_cast<int>(chapters_.size());
+  auto handler = [this, maximum](const ActivityResult& result) {
+    waitForBackRelease_ = mappedInput.isPressed(MappedInputManager::Button::Back);
+    waitForConfirmRelease_ = mappedInput.isPressed(MappedInputManager::Button::Confirm);
+    if (result.isCancelled) {
+      enter(State::ChapterList);
+      return;
+    }
+    const auto& kb = std::get<KeyboardResult>(result.data);
+    const int n = parseOrdinal(kb.text, maximum);
+    if (n < 0) {
+      showMessage(tr(STR_JJWXC_RANGE_INVALID), State::ChapterList);
+      return;
+    }
+    // Target at the bottom of the window when it is near the end, so the last
+    // chapter does not open as the only row on a mostly empty page.
+    const int span = chapterPageSpan_ > 0 ? chapterPageSpan_ : static_cast<int>(kMaxRows);
+    const int lastStart = maximum > span ? maximum - span : 0;
+    chapterWindow_ = std::clamp(n - 1, 0, lastStart);
+    enter(State::ChapterList);
+    selected_ = chapterRowStart_ + (n - 1 - chapterWindow_);
+    ensureVisible();
+    requestUpdate();
+  };
+  char initial[12];
+  snprintf(initial, sizeof(initial), "%d", chapterWindow_ + 1);
+  startActivityForResultWith<KeyboardEntryActivity>(handler, tr(STR_JJWXC_JUMP_PROMPT), initial, 7, InputType::Ascii);
+}
+
 // Chapter actions. ReadPico maps its three strip keys to BTN_UP / BTN_BACK /
 // BTN_DOWN only (freeink-sdk BoardReadPico.cpp:447-449), so there is no physical
 // Confirm on that board and a tap is the only way in -- which is why the popup,
 // not a key sequence, owns every chapter action.
 void JjwxcActivity::showChapterActions() {
-  if (selected_ < 0 || static_cast<size_t>(selected_) >= chapters_.size()) return;
+  const int chapterIndex = chapterIndexForRow(selected_);
+  if (chapterIndex < 0) return;
+  const int rowIndex = selected_;
   // OptionPopup copies every label into its own std::string during show(), so
   // these tr() pointers only have to stay alive for the call.
-  const char* options[] = {tr(STR_JJWXC_CHAPTER_READ), tr(STR_JJWXC_CHAPTER_CACHE), tr(STR_JJWXC_CHAPTER_FROM),
-                           tr(STR_JJWXC_CHAPTER_TO),   tr(STR_JJWXC_CHAPTER_DOWNLOAD_RANGE)};
-  const uint32_t row = static_cast<uint32_t>(selected_);
+  const char* options[7];
+  int optionCount = 0;
+  options[optionCount++] = tr(STR_JJWXC_CHAPTER_READ);
+  options[optionCount++] = tr(STR_JJWXC_CHAPTER_CACHE);
+  options[optionCount++] = tr(STR_JJWXC_CHAPTER_FROM);
+  options[optionCount++] = tr(STR_JJWXC_CHAPTER_TO);
+  options[optionCount++] = tr(STR_JJWXC_CHAPTER_DOWNLOAD_RANGE);
+  const uint32_t ordinal = static_cast<uint32_t>(chapterIndex);
+  const uint8_t rawState = static_cast<size_t>(chapterIndex) < chapterStates_.size()
+                               ? chapterStates_[static_cast<size_t>(chapterIndex)]
+                               : 0;
+  const bool canBuy = haveSession() && chapters_[static_cast<size_t>(chapterIndex)].isVip &&
+                      rawState != static_cast<uint8_t>(JjwxcStore::ChapterState::Cached) &&
+                      rawState != static_cast<uint8_t>(JjwxcStore::ChapterState::Locked) &&
+                      rawState != static_cast<uint8_t>(JjwxcStore::ChapterState::AppOnly);
+  int purchaseIndex = -1;
+  if (canBuy) {
+    purchaseIndex = optionCount;
+    options[optionCount++] = tr(STR_JJWXC_BUY_CHAPTER);
+  }
   // The chapter name is the dialog's subject line, so the user can see which
   // chapter the actions apply to.
-  optionPopup_.show(tr(STR_JJWXC_CHAPTER_ACTION), chapters_[static_cast<size_t>(row)].name, options,
-                    static_cast<int>(sizeof(options) / sizeof(options[0])), 0, [this, row](const int index) {
+  optionPopup_.show(tr(STR_JJWXC_CHAPTER_ACTION), chapters_[static_cast<size_t>(chapterIndex)].name, options,
+                    optionCount, 0, [this, ordinal, rowIndex, purchaseIndex](const int index) {
                       switch (index) {
                         case 0:
                           // Caches this one chapter and then opens the same single
                           // EPUB a whole-book cache produces: one artefact per
                           // novel, whatever the entry point.
-                          cacheSingleChapter(row, /*openAfter=*/true);
+                          cacheSingleChapter(ordinal, /*openAfter=*/true);
                           return;
                         case 1:
-                          cacheSingleChapter(row, /*openAfter=*/false);
+                          cacheSingleChapter(ordinal, /*openAfter=*/false);
                           return;
                         case 2:
-                          rangeFrom_ = static_cast<int>(row);
+                          rangeFrom_ = static_cast<int>(ordinal);
                           if (rangeTo_ < rangeFrom_) rangeTo_ = rangeFrom_;
                           break;
                         case 3:
-                          rangeTo_ = static_cast<int>(row);
+                          rangeTo_ = static_cast<int>(ordinal);
                           if (rangeFrom_ < 0 || rangeFrom_ > rangeTo_) rangeFrom_ = rangeTo_;
                           break;
                         case 4:
@@ -5092,11 +8878,14 @@ void JjwxcActivity::showChapterActions() {
                                        /*openAfter=*/false, CacheMode::Incremental);
                           return;
                         default:
+                          // The purchase row only exists for an unpurchased VIP
+                          // chapter, so its index shifts.
+                          if (index == purchaseIndex) promptPurchase(ordinal);
                           return;
                       }
                       // The "●" range markers are row subtitles, so the rows have
                       // to be rebuilt for the new endpoints to show.
-                      selected_ = static_cast<int>(row);
+                      selected_ = rowIndex;
                       infoLineCount_ = -1;
                       rebuildRows();
                       ensureVisible();
@@ -5264,42 +9053,10 @@ void JjwxcActivity::startLogin(bool withDeviceCode) {
                   (int)res.cookieHeaderTruncated);
 
           switch (st) {
-            case jjwxc::WapLoginStatus::Ok: {
+            case jjwxc::WapLoginStatus::Ok:
               jobStatus_ = jjwxc::Status::Ok;
-              // The jar IS the session, so this is the write that makes the login
-              // survive a reboot. Without it every power cycle costs another attempt
-              // against a risk-controlled account.
-              if (!JjwxcStore::saveCookies(*jar_)) {
-                LOG_ERR(kTag, "saveCookies failed; this session will not survive a reboot");
-              }
-              // NAMES only, never values -- a log line must stay shareable. This exists
-              // to answer one question the previous run could not: every WAP login so
-              // far has demanded a fresh emailed code, and if the site hands back a
-              // device-recognition cookie (certification / wap_reader_openid are the
-              // candidates) then preserving it across a logout might stop that. Without
-              // the names it is guesswork, and guessing costs a real login attempt.
-              {
-                const uint64_t now = cookieClock();
-                LOG_INF(kTag, "session cookies: sid=%d JJSESS=%d certification=%d nickname=%d openid=%d JJEVER=%d "
-                              "closecomment=%d",
-                        (int)jar_->has("sid", now), (int)jar_->has("JJSESS", now), (int)jar_->has("certification", now),
-                        (int)jar_->has("nickname", now), (int)jar_->has("wap_reader_openid", now),
-                        (int)jar_->has("JJEVER", now), (int)jar_->has("userclosecomment", now));
-              }
-              // readerId rides along in the device file, which nothing clears. The
-              // fingerprint field is left as it was: WAP does not use it, and blanking
-              // a value a previous App-API login stored would be a pointless loss.
-              JjwxcStore::DeviceIdentity device;
-              if (!JjwxcStore::loadDevice(device)) device = JjwxcStore::DeviceIdentity{};
-              if (res.readerId != 0) snprintf(device.readerId, sizeof(device.readerId), "%lu",
-                                             (unsigned long)res.readerId);
-              if (!JjwxcStore::saveDevice(device)) LOG_ERR(kTag, "saveDevice failed after login");
-              // Only a login the server accepted may write the shortcut: saving a
-              // mistyped password would make the next "last account" login fail too,
-              // and the user would have no idea why.
-              persistSavedAccount();
+              applyLoginSuccessWorker(res);
               break;
-            }
             case jjwxc::WapLoginStatus::NeedDeviceCode:
               // Reported as a successful job: pollJob() turns needDeviceCode_ into the
               // code prompt, and a failure path would skip it.
@@ -5327,6 +9084,154 @@ void JjwxcActivity::startLogin(bool withDeviceCode) {
         tr(STR_JJWXC_LOGINING));
   },
               State::Account);
+}
+
+bool JjwxcActivity::hasLoginPassword() const {
+  return !password_.empty() || savedAccount_.hasPassword();
+}
+
+void JjwxcActivity::applyLoginSuccessWorker(const jjwxc::WapLoginResult& res) {
+  // The jar IS the session, so this is the write that makes the login survive a
+  // reboot. Without it every power cycle costs another attempt against a
+  // risk-controlled account.
+  if (!JjwxcStore::saveCookies(*jar_)) {
+    LOG_ERR(kTag, "saveCookies failed; this session will not survive a reboot");
+  }
+  // NAMES only, never values -- a log line must stay shareable. See startLogin()
+  // for why this exists.
+  {
+    const uint64_t now = cookieClock();
+    LOG_INF(kTag, "session cookies: sid=%d JJSESS=%d certification=%d nickname=%d openid=%d JJEVER=%d closecomment=%d",
+            (int)jar_->has("sid", now), (int)jar_->has("JJSESS", now), (int)jar_->has("certification", now),
+            (int)jar_->has("nickname", now), (int)jar_->has("wap_reader_openid", now), (int)jar_->has("JJEVER", now),
+            (int)jar_->has("userclosecomment", now));
+  }
+  JjwxcStore::DeviceIdentity device;
+  if (!JjwxcStore::loadDevice(device)) device = JjwxcStore::DeviceIdentity{};
+  if (res.readerId != 0) snprintf(device.readerId, sizeof(device.readerId), "%lu", (unsigned long)res.readerId);
+  if (!JjwxcStore::saveDevice(device)) LOG_ERR(kTag, "saveDevice failed after login");
+  // Only a login the server accepted may write the shortcut.
+  persistSavedAccount();
+}
+
+void JjwxcActivity::startMainDeviceApproval() {
+  const std::string loginName = !accountName_.empty() ? accountName_ : savedAccount_.loginName;
+  const std::string password = !password_.empty() ? password_ : savedAccount_.password;
+  if (loginName.empty() || password.empty()) {
+    showMessage(tr(STR_JJWXC_AUTH_NO_PASSWORD), State::Account);
+    return;
+  }
+  accountName_ = loginName;
+  password_ = password;
+  withNetwork(
+      [this, loginName, password] {
+        jobWhat_ = tr(STR_JJWXC_AUTH_APPROVE);
+        jobNextState_ = State::Account;
+        returnState_ = State::Account;
+        busyText_ = tr(STR_JJWXC_AUTH_WAIT);
+        launchJob(
+            [this, loginName, password] {
+              jobStatus_ = runMainDeviceApproval(loginName, password);
+              if (jobStatus_ == jjwxc::Status::Ok) jobNotice_ = tr(STR_JJWXC_AUTH_APPROVED);
+            },
+            tr(STR_JJWXC_AUTH_WAIT));
+      },
+      State::Account);
+}
+
+jjwxc::Status JjwxcActivity::runMainDeviceApproval(const std::string& loginName, const std::string& password) {
+  if (!ensureWapSession()) {
+    jobFailKind_ = FailKind::OutOfMemory;
+    return jjwxc::Status::TooLarge;
+  }
+  jjwxc::WapLoginBuffers bufs;
+  bufs.form = reinterpret_cast<char*>(scratch_);
+  bufs.formCap = kWapFormBytes;
+  bufs.page = reinterpret_cast<char*>(scratch_ + kWapFormBytes);
+  bufs.pageCap = (scratchCap_ > kWapFormBytes) ? (scratchCap_ - kWapFormBytes) : 0;
+  if (bufs.pageCap > kWapPageBytes) bufs.pageCap = kWapPageBytes;
+  if (scratch_ == nullptr || bufs.formCap == 0 || bufs.pageCap < 48 * 1024) {
+    jobFailKind_ = FailKind::OutOfMemory;
+    return jjwxc::Status::TooLarge;
+  }
+  wap_->setNowUnix(cookieClock());
+
+  char body[512];
+  const size_t notifyLen = jjwxc::buildNotifyBody(loginName.c_str(), body, sizeof(body));
+  if (notifyLen == 0) return jjwxc::Status::Protocol;
+  auto* page = reinterpret_cast<char*>(scratch_ + kWapFormBytes);
+  auto postCollect = [&](const char* url, const char* data, const size_t dataLen, const size_t cap) -> int {
+    BufferCollector col{page, cap, 0, false};
+    jjwxc::WapOptions opt;
+    opt.contentType = jjwxc::kWapFormContentType;
+    opt.referer = "https://m.jjwxc.net/my/login?login_mode=jjwxc";
+    jjwxc::WapResponse res;
+    const int http = wap_->post(url, data, dataLen, opt, &collectBuffer, &col, res);
+    if (http < 0 || res.sawRedirect || http != 200 || col.overflow) return -1;
+    page[col.len] = '\0';
+    return static_cast<int>(col.len);
+  };
+
+  int len = postCollect("https://m.jjwxc.net/app.jjwxc/Wap/Login/sendVerifyNotifyToMainDevice", body, notifyLen,
+                        4096);
+  if (len <= 0) {
+    jobDetailCode_ = len;
+    return jjwxc::Status::Network;
+  }
+  char authKey[128];
+  if (!jjwxc::parseAuthKey(page, static_cast<size_t>(len), authKey, sizeof(authKey))) {
+    LOG_ERR(kTag, "main-device notify was refused (%d bytes)", len);
+    return jjwxc::Status::Server;
+  }
+  LOG_INF(kTag, "main-device approval requested (%u-byte key)", (unsigned)strlen(authKey));
+
+  bool approved = false;
+  for (int attempt = 0; attempt < 60 && !approved; ++attempt) {
+    if (jobCancel_.load()) return jjwxc::Status::Cancelled;
+    const size_t askLen = jjwxc::buildAskBody(authKey, body, sizeof(body));
+    if (askLen == 0) return jjwxc::Status::Protocol;
+    len = postCollect("https://m.jjwxc.net/app.jjwxc/Wap/Login/askLoginRes", body, askLen, 2048);
+    if (len > 0 && jjwxc::parseApproval(page, static_cast<size_t>(len))) {
+      approved = true;
+      break;
+    }
+    if (len < 0) {
+      jobDetailCode_ = len;
+      return jjwxc::Status::Network;
+    }
+    delay(1000);
+  }
+  if (!approved) {
+    LOG_ERR(kTag, "main-device approval not granted after 60 polls");
+    snprintf(jobServerMessage_, sizeof(jobServerMessage_), "%s", tr(STR_JJWXC_AUTH_FAILED));
+    return jjwxc::Status::Server;
+  }
+
+  jjwxc::WapLoginResult res;
+  const jjwxc::WapLoginStatus st = jjwxc::wapLoginWithAuthKey(*wap_, loginName.c_str(), password.c_str(), authKey,
+                                                              bufs, res);
+  LOG_INF(kTag, "WAP login (approved) -> %s http=%d redirects=%u readerId=%lu cookies=%u", jjwxc::wapLoginStatusText(st),
+          res.httpStatus, (unsigned)res.redirects, (unsigned long)res.readerId, (unsigned)jar_->count(cookieClock()));
+  switch (st) {
+    case jjwxc::WapLoginStatus::Ok:
+      applyLoginSuccessWorker(res);
+      return jjwxc::Status::Ok;
+    case jjwxc::WapLoginStatus::NeedDeviceCode:
+      // The approval was accepted but the server still wants a code: report it as
+      // such, since silently retrying would spend another approval.
+      pendingCheckType_ = res.checkType[0] != '\0' ? res.checkType : "email";
+      jobServerMessage_[0] = '\0';
+      return jjwxc::Status::NeedDeviceCode;
+    case jjwxc::WapLoginStatus::Refused:
+      jobFailKind_ = FailKind::LoginReturned;
+      return jjwxc::Status::BadCredentials;
+    case jjwxc::WapLoginStatus::Network:
+      jobDetailCode_ = res.httpStatus;
+      return jjwxc::Status::Network;
+    default:
+      jobDetailCode_ = res.httpStatus;
+      return jjwxc::Status::Protocol;
+  }
 }
 
 // Worker task. Reads accountName_/password_/saveScope_, which the UI thread filled

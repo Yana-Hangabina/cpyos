@@ -136,6 +136,12 @@ struct ChapterEntry {
   char date[24] = {};
   uint32_t size = 0;
   uint8_t isVip = 0;  // 0 = free, 2 = VIP
+  // chaptertype is 0 for a real chapter. The service also emits entries with
+  // chaptertype=1 ("HELLO WORLD", "OPEN WORLD", ...) that duplicate a real
+  // chapter id with size 0; they are not chapters and must not enter toc.bin,
+  // or the book grows by four entries and every ordinal after them is +1
+  // against the site's own numbering.
+  uint8_t chapterType = 0;
   uint32_t price = 0;      // `point`, discounted price in JJWXC coins
   uint32_t listPrice = 0;  // `originalPrice`
   bool isLock = false;

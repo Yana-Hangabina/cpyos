@@ -805,6 +805,28 @@ update this section.
   readable) but matches what the older firmware displayed; the next `saveNovel()` —
   which every cache run and every catalogue refresh does — replaces both with the
   real split. The record size and magic are unchanged, so no version bump was needed.
+- `updates.bin` is `JXU1` (`0x3155584A`), the same 12-byte header plus one 32-byte
+  record per book on the **account's online shelf**, written by the app after a
+  successful, unfiltered walk of `GET /my/fav` and never written by anything else:
+
+  | Offset | Size | Field |
+  |---|---|---|
+  | 0 | 16 | `char novelId[16]`, NUL-terminated |
+  | 16 | 4 | `uint32 lastChapterId` — the remote catalogue's last chapter |
+  | 20 | 4 | `uint32 chapterCount` — the remote catalogue's chapter total |
+  | 24 | 4 | `uint32 fetchedAt` — unix seconds of the walk that produced the row |
+  | 28 | 1 | `uint8 renewStatus`, the shelf page's own "has updates" flag |
+  | 29 | 3 | `uint8 reserved[3]`, zero |
+
+  It exists so that the three surfaces that ask "is this book behind?" — the
+  library shelf, the home continue card and the reader's end-of-book pill — can
+  answer with the radio off. Those readers open `<novelId>/toc.bin` for the local
+  side and compare `recordCount`/last `chapterId` against this row; the snapshot
+  itself carries no local state, so it survives a book being re-cached. A row
+  that is missing (never synced, or added to the account on another device) means
+  **unknown**, never "up to date", and no surface may render the two the same way.
+  The file is capped at 300 rows; a filtered favourites view is never written
+  here, because then "3 new" would mean "3 of the ones in this folder".
 - `<novelId>/chapters/<chapterId>.xhtml` is the chapter-level cache. The App API
   returns clean prose, so the document is only an XML declaration, a `<title>` and
   an `<h1>` carrying the chapter name, then one `<p>` per newline-delimited

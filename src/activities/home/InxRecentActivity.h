@@ -46,8 +46,6 @@ class InxRecentActivity final : public Activity {
   size_t cachedCoverBytes = 0;
 #endif
   int selected = 0;
-  // Continue-card carousel position (most recent three; swipe left/right).
-  int dashRecent_ = 0;
   int thumbnailHeight = 0;
 
   Rect contentRect() const;
@@ -66,26 +64,43 @@ class InxRecentActivity final : public Activity {
   // One progress push while covers are generated, then a single final push:
   // the old code pushed a full refresh per missing cover (N covers = N scans).
   bool coverProgressPushed_ = false;
+  // When the current cover-loading pass started (0 = not started). Bounds how long
+  // the previous screen may stay up before one progress push is allowed, so a slow
+  // generator cannot leave a stale page on the panel indefinitely.
+  uint32_t coverLoadingSinceMs_ = 0;
 
 
-  // CPY home dashboard: continue-reading card, last-7-days chart, quick tiles.
-  // Six ring slots: 0 = the first card, 1 = the chart, 2..5 = the tiles.
+  // Pond v5 home (design frame 01): one large continue card, a 140 px reading
+  // strip with the week bars, the three most recent covers, and the update row.
+  // Ring slots: 0 continue, 1 today, 2..4 recent books, 5 sync.
   struct DashLayout {
     Rect firstCard;
-    Rect sectionHeader;  // bare "近7天阅读 / 累计" row above the chart card
-    Rect statsCard;
-    Rect tiles[4];
+    Rect todayCard;
+    Rect recentCard;
+    Rect recentBooks[3];
+    Rect recentAll;
+    Rect syncRow;
   };
-  static constexpr int kDashSlots = 6;
+  static constexpr int kDashSlots = 7;
+
+  // Chapter counts read once on entry for the continue card and the three
+  // recent covers. Local EPUBs keep total == 0 (unknown) so the UI omits the
+  // count instead of inventing one.
+  struct CachedChapterInfo {
+    uint32_t cached = 0;
+    uint32_t total = 0;
+  };
+  std::array<CachedChapterInfo, 4> chapterInfo_{};
+  CachedChapterInfo readChapterInfo(const RecentBook& book) const;
+  bool syncRowVisible() const;
   DashLayout dashboardLayout(const Rect& content) const;
   int dashboardIndexFromPoint(int x, int y) const;
   void loopDashboard();
   void dashboardActivate(int index);
   void drawDashboard(const Rect& content, bool drawCoverArt);
   Rect dashboardCoverRect(const Rect& content) const;
-  void dashboardTileIconRects(const Rect& content, Rect out[4]) const;
-  void cycleDashRecent(int delta);
-  int dashRecentMax() const;
+  void checkJjwxcUpdates();
+  bool syncInFlight_ = false;
 
  public:
   explicit InxRecentActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)

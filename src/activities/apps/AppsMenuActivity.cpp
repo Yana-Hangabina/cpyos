@@ -22,6 +22,39 @@ namespace {
 using appVisibility::appBit;
 using appVisibility::AppId;
 
+
+namespace AppsGrid {
+inline constexpr int columns = 4;
+inline constexpr int rows = 3;
+inline constexpr int itemsPerPage = columns * rows;
+
+constexpr int pageStart(const int selected, const int itemCount) {
+  if (selected < 0 || itemCount <= 0) return 0;
+  const int clamped = selected < itemCount ? selected : itemCount - 1;
+  return clamped / itemsPerPage * itemsPerPage;
+}
+
+constexpr Rect cellBounds(const int slot, const int width, const int height) {
+  constexpr int inset = UiHighDpiProfile::enabled ? 6 : 4;
+  const int column = slot % columns;
+  const int row = slot / columns;
+  const int left = column * width / columns;
+  const int top = row * height / rows;
+  return Rect{left + inset, top + inset, (column + 1) * width / columns - left - inset * 2,
+              (row + 1) * height / rows - top - inset * 2};
+}
+
+constexpr int indexFromPoint(const int x, const int y, const int width, const int height, const int start,
+                             const int itemCount) {
+  if (x < 0 || y < 0 || x >= width || y >= height || width <= 0 || height <= 0) return -1;
+  for (int slot = 0; slot < itemsPerPage && start + slot < itemCount; ++slot) {
+    const Rect cell = cellBounds(slot, width, height);
+    if (x >= cell.x && x < cell.x + cell.width && y >= cell.y && y < cell.y + cell.height) return start + slot;
+  }
+  return -1;
+}
+}  // namespace AppsGrid
+
 struct AppEntry {
   AppId id;
   StrId titleId;
@@ -180,8 +213,8 @@ Rect AppsMenuActivity::appContentRect() const {
 
 int AppsMenuActivity::iconIndexFromPoint(const int x, const int y) const {
   const Rect content = appContentRect();
-  return InxGridGeometry::indexFromPoint(x - content.x, y - content.y, content.width, content.height,
-                                         InxGridGeometry::pageStart(nav.selected, getVisibleAppCount()),
+  return AppsGrid::indexFromPoint(x - content.x, y - content.y, content.width, content.height,
+                                         AppsGrid::pageStart(nav.selected, getVisibleAppCount()),
                                          getVisibleAppCount());
 }
 
@@ -220,12 +253,12 @@ bool AppsMenuActivity::handleCustomInput() {
   }
   const auto swipe = mappedInput.wasSwipe();
   if (swipe == MappedInputManager::SwipeDir::Up) {
-    nav.selected = ButtonNavigator::nextPageIndex(nav.selected, visibleCount, InxGridGeometry::itemsPerPage);
+    nav.selected = ButtonNavigator::nextPageIndex(nav.selected, visibleCount, AppsGrid::itemsPerPage);
     requestUpdate();
     return true;
   }
   if (swipe == MappedInputManager::SwipeDir::Down) {
-    nav.selected = ButtonNavigator::previousPageIndex(nav.selected, visibleCount, InxGridGeometry::itemsPerPage);
+    nav.selected = ButtonNavigator::previousPageIndex(nav.selected, visibleCount, AppsGrid::itemsPerPage);
     requestUpdate();
     return true;
   }
@@ -233,14 +266,14 @@ bool AppsMenuActivity::handleCustomInput() {
 }
 
 void AppsMenuActivity::drawIconGrid(const Rect& rect, const int visibleCount, const bool showSelection) const {
-  const int start = InxGridGeometry::pageStart(nav.selected, visibleCount);
+  const int start = AppsGrid::pageStart(nav.selected, visibleCount);
   const int lineHeight = renderer.getLineHeight(UI_10_FONT_ID);
 
-  for (int slot = 0; slot < InxGridGeometry::itemsPerPage && start + slot < visibleCount; ++slot) {
+  for (int slot = 0; slot < AppsGrid::itemsPerPage && start + slot < visibleCount; ++slot) {
     const int visibleIndex = start + slot;
     const int appIndex = getAppIndexForVisibleIndex(visibleIndex);
     if (appIndex < 0) continue;
-    const auto bounds = InxGridGeometry::cellBounds(slot, rect.width, rect.height);
+    const auto bounds = AppsGrid::cellBounds(slot, rect.width, rect.height);
     // Frame 05 draws the app cards with 20px between them; the shared grid
     // geometry insets 6 per side, so the CPY card look adds 4 more per side
     // (the touch target keeps the full cell; only the painted card shrinks).
@@ -272,7 +305,7 @@ void AppsMenuActivity::drawIconGrid(const Rect& rect, const int visibleCount, co
     renderer.drawText(UI_10_FONT_ID, labelX, iconY + iconSize + 14, label.c_str(), cpyTiles || !isSelected);
   }
 
-  GUI.drawSideScrollBar(renderer, rect, visibleCount, start, InxGridGeometry::itemsPerPage);
+  GUI.drawSideScrollBar(renderer, rect, visibleCount, start, AppsGrid::itemsPerPage);
 }
 
 void AppsMenuActivity::buildScreen(UiScreen& screen) {

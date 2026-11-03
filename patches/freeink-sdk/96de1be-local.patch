@@ -38,7 +38,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/include/EpdiyLcd.h s
  void epdiyLcdCancelGrayscale16();
  
  /// 推一帧。`fb` 是 1bpp、MSB 在前、每行 width/8 字节、height 行；位约定由
-@@ -98,6 +119,45 @@
+@@ -98,6 +119,60 @@
  /// the bit convention is the one handed to epdiyLcdBegin.
  bool epdiyLcdDraw(const uint8_t* fb, EpdiyLcdRefresh mode, bool turnOff);
  
@@ -65,6 +65,21 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/include/EpdiyLcd.h s
 +/// 等待在飞的异步扫描收尾（没有在飞时立即返回）。
 +/// / Join the deferred scan; returns immediately when none is in flight.
 +void epdiyLcdWaitScan();
++
++/// Idle rail release. Every completed push re-arms an 8 s deadline; a tick past
++/// it drops the HV rails (the image is bistable, so the glass keeps its frame).
++/// The next push powers them up again (20 ms settle + PGOOD). Saves the rails'
++/// idle drain while the device sits on a static screen.
++/// / 空闲断电：每次推帧都重置 8 s 截止时间；超时后掉高压轨（图像双稳，画面保留）。
++/// 下一次推帧重新升轨。省掉静止画面时高压轨的静态耗电。
++void epdiyLcdRailsKeepalive(uint32_t nowMs);
++
++/// Panel work counters: frames pushed and the wall time spent inside pushFrame
++/// (power-on, scan and drive release). Read-and-clear, so a caller can attribute
++/// panel cost to one user action (a page turn, a tick). Energy is proportional to
++/// driven lines x phases, which the frame count and time approximate well.
++void epdiyLcdTakePushStats(uint32_t* frames, uint64_t* us);
++bool epdiyLcdIdleTick(uint32_t nowMs);
 +bool epdiyLcdScanPending();
 +
 +/// 只更新矩形区域 [x, x+w) x [y, y+h)：把 `fb` 展开成 epdiy 的帧缓冲后，只对这个
@@ -84,11 +99,10 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/include/EpdiyLcd.h s
  /// 只把这一页留作底图，不推屏。给「底图与灰阶合并成一次波形」的宿主用：宿主随后调用
  /// epdiyLcdDrawGray()，由它用这张底图合成整页并只推一次。
  /// / Stash this page as the base WITHOUT presenting it. For hosts that combine the
-@@ -119,6 +179,17 @@
- /// complement of the page), so pushing it yields a negative. LgfxEpdDriver.cpp:187-201
+@@ -120,6 +195,41 @@
  /// documents the same trap; this keeps a base image for the same reason.
  bool epdiyLcdDrawGray(const uint8_t* lsb, const uint8_t* msb, EpdiyLcdRefresh mode, bool turnOff);
-+
+ 
 +/// 水波纹翻页：请求把下一次推帧用错相条带揭页动画呈现（引擎在
 +/// src/e0470_page_turn/，移植自 read-pico-reader）。>0 向前、<0 向后、0 关闭。
 +/// 请求只消费一次；Full（清屏）帧与基准未知的帧忽略它，动画失败自动落回普通推送。
@@ -99,9 +113,45 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/include/EpdiyLcd.h s
 +/// Full (clean) frames and an unknown baseline ignore it, and a failed animation
 +/// falls back to the ordinary push.
 +void epdiyLcdSetWaterTurn(int direction);
- 
++
++/// 抗锯齿文字页灰阶推送的波形 A/B 开关（默认 false = TextTurn 全保持对角线）。
++/// true 时改用真实对角线的 GL16（E0470_WAVEFORM）：未变化像素也会被重新驱动，
++/// 中间调/黑色的真实光学态因此每页回到目标，代价是原地像素会先擦白再推回。
++/// 这只是测量开关，默认值保持现有观感；是否切换要由真机照片对照决定。
++/// / A/B switch for the anti-aliased text gray push (default false = the text-turn
++/// table with its all-hold diagonal). When true it uses the real-diagonal GL16
++/// table: unchanged pixels are driven again, so mid-tones return to their target
++/// every page instead of drifting, at the cost of a local erase-then-redraw flash.
++/// Measurement switch only; the default keeps the shipping look.
++void epdiyLcdSetAaRealDiagonal(bool on);
++
++/// 局部清残影：对 rect 做一次**强制全行**的 GC16（忽略差分），把这块像素重新驱动到
++/// 帧缓冲里的目标态。用于把"周期性整屏 GC16"换成"只清真正变化过的区域"。
++/// 基准未知时拒绝（返回 false），由调用方回退整屏。
++/// / Local ghost clean: one forced-full GC16 over the rect, ignoring the diff, so every
++/// pixel in it is driven to the framebuffer's target. This is how a periodic whole-screen
++/// GC16 becomes "clean only what changed". Refused (false) while the baseline is unknown;
++/// the caller then falls back to a full frame.
++bool epdiyLcdCleanArea(const uint8_t* fb, uint16_t x, uint16_t y, uint16_t w, uint16_t h);
++
++/// 当前 A/B 选择（驱动层据此选波形）。
++/// / Current A/B choice, read by the driver when picking the gray profile.
++bool epdiyLcdAaRealDiagonal();
++
  /// 进入低功耗：掉轨并释放 LCD_CAM/GDMA/RMT。
  /// / Enter low power: drop the rails and release LCD_CAM/GDMA/RMT.
+ void epdiyLcdDeepSleep();
+@@ -127,5 +237,10 @@
+ /// 上一帧是否真的推到了面板（调试/对账用）。
+ /// / Whether the last frame actually reached the panel (diagnostics).
+ bool epdiyLcdReady();
++
++/// 是否有一帧扫描仍在进行（present barrier 用：重 SD/NVS 工作前等它结束）。
++/// / Whether a scan is still in flight (present barrier: heavy SD/NVS work waits).
++bool epdiyLcdScanInProgress();
++
+ 
+ }  // namespace freeink
 diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk_work/libs/display/EpdiyLcd/src/EpdiyLcd.cpp
 --- sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp
 +++ sdk_work/libs/display/EpdiyLcd/src/EpdiyLcd.cpp
@@ -279,7 +329,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk
    return true;
  }
  
-@@ -147,6 +282,16 @@
+@@ -147,6 +282,18 @@
    g_powerReady = false;
  }
  
@@ -290,13 +340,54 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk
 +// EpdiyLcdPowerHooks::releaseDrive). Optional hook; a no-op when absent (old
 +// behaviour). false only means one I2C write failed — unrelated to the image.
 +bool boardReleaseDrive() {
++  // Every push ends here (full, gray, area): re-arm the idle deadline.
++  epdiyLcdRailsKeepalive(millis());
 +  return g_cfg != nullptr && g_cfg->power.releaseDrive != nullptr && g_cfg->power.releaseDrive();
 +}
 +
  void boardMeasureVcom(epd_ctrl_state_t* state) { (void)state; }
  
  // 硬规则：面板 VCOM 是出厂写进 PMU 的，与这块玻璃配对，写错会永久损坏面板。
-@@ -182,6 +327,10 @@
+@@ -172,8 +319,38 @@
+     /* gpio_write         */ nullptr,
+ };
+ 
++// Rails idle timeout: the HV rails stay up between pushes (the next push needs
++// them), but an idle frame should not keep them powered forever.
++static constexpr uint32_t kRailsIdleTimeoutMs = 8000;
++static uint32_t g_railsIdleDeadlineMs = 0;
++
++// Panel-work counters (see epdiyLcdTakePushStats).
++static uint32_t g_pushFrames = 0;
++static uint64_t g_pushUs = 0;
++
+ }  // namespace
++// Idle rail release (public API, defined outside the anonymous namespace).
++void epdiyLcdRailsKeepalive(const uint32_t nowMs) { g_railsIdleDeadlineMs = nowMs + kRailsIdleTimeoutMs; }
+ 
++void epdiyLcdTakePushStats(uint32_t* frames, uint64_t* us) {
++  if (frames != nullptr) *frames = g_pushFrames;
++  if (us != nullptr) *us = g_pushUs;
++  g_pushFrames = 0;
++  g_pushUs = 0;
++}
++
++bool epdiyLcdIdleTick(const uint32_t nowMs) {
++  if (!g_powerReady || g_railsIdleDeadlineMs == 0) return false;
++  if (static_cast<int32_t>(nowMs - g_railsIdleDeadlineMs) < 0) return false;
++  waitScan();
++  epd_poweroff();
++  g_powerReady = false;
++  g_railsIdleDeadlineMs = 0;
++  // ERROR level so it reaches the serial console (the default log level is ERROR).
++  ESP_LOGE("EpdiyLcd", "Rails idle off");
++  return true;
++}
++
+ bool epdiyLcdBegin(const EpdiyLcdConfig& cfg, uint16_t width, uint16_t height, bool blackIsOne) {
+   if (g_started) return g_fb4 != nullptr;
+   g_cfg = &cfg;
+@@ -182,6 +359,10 @@
    // 波形必须在 epd_hl_init 之前建好：E0470_WAVEFORM 的相位数据由它填。
    // / The waveform must be built before epd_hl_init(): it fills E0470_WAVEFORM.
    e0470_waveform_init();
@@ -307,7 +398,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk
  
    epd_set_board(&kBoard);
    if (!epd_init(&kBoard, &E0470_DISPLAY, EPD_OPTIONS_DEFAULT)) {
-@@ -248,8 +397,14 @@
+@@ -248,8 +429,14 @@
  
  void epdiyLcdEnd() {
    if (!g_initialized) return;
@@ -322,7 +413,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk
    heap_caps_free(g_base);
    g_base = nullptr;
    g_fb4 = nullptr;
-@@ -257,6 +412,7 @@
+@@ -257,6 +444,7 @@
    g_nativeGrayActive = false;
    g_initialized = false;
    g_baselineKnown = false;
@@ -330,7 +421,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk
  }
  
  namespace {
-@@ -281,7 +437,12 @@
+@@ -281,7 +469,12 @@
  // and push it back to black, and that erase is the flash a turn shows. Every other
  // profile keeps the table epd_hl_init attached.
  const EpdWaveform* waveformFor(EpdiyLcdRefresh mode) {
@@ -344,7 +435,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk
  }
  
  // 1bpp 页 -> epdiy 4bpp。展开表把调用方的位约定翻成 epdiy 的灰度级；本玻璃实测
-@@ -313,7 +474,59 @@
+@@ -313,7 +506,65 @@
  }
  #endif
  
@@ -401,11 +492,17 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk
 +
 +bool pushFrame(EpdiyLcdRefresh mode, bool turnOff, bool allowAsync, bool clearGrayAreas = false,
 +               bool forceAllLines = false) {
++  const int64_t pushStartedUs = esp_timer_get_time();
++  ++g_pushFrames;
++  struct PushAccounting {
++    int64_t started;
++    ~PushAccounting() { g_pushUs += static_cast<uint64_t>(esp_timer_get_time() - started); }
++  } pushAccounting{pushStartedUs};
 +  waitScan();
    epd_poweron();
    if (!g_powerReady) {
      g_baselineKnown = false;
-@@ -326,10 +539,105 @@
+@@ -326,10 +577,105 @@
      memset(g_hl.back_fb, 0xFF, static_cast<size_t>(epd_width()) / 2 * epd_height());
      mode = EpdiyLcdRefresh::Full;
    }
@@ -512,7 +609,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk
    const EpdWaveform* waveform = waveformFor(mode);
    const bool swapWaveform = waveform != g_hl.waveform;
    if (swapWaveform) epd_hl_waveform(&g_hl, waveform);
-@@ -338,8 +646,45 @@
+@@ -338,8 +684,45 @@
    // / Full takes the all-lines-and-columns-dirty path; every other profile is pushed
    // differentially, and it is only a differential push that lets the held diagonal
    // actually skip a pixel.
@@ -560,7 +657,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk
    if (swapWaveform) epd_hl_waveform(&g_hl, &E0470_WAVEFORM);
  #if FREEINK_READPICO_DIAGNOSTICS
    int diffMs, drawMs, copyMs;
-@@ -357,36 +702,204 @@
+@@ -357,36 +740,204 @@
  #endif
    g_baselineKnown = err == EPD_DRAW_SUCCESS;
    if (!g_baselineKnown) ESP_LOGE("EpdiyLcd", "Frame failed (%u); clean retry required", static_cast<unsigned>(err));
@@ -769,7 +866,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk
    if (!g_started || fb == nullptr || g_fb4 == nullptr || g_cfg == nullptr) return false;
  
  #if FREEINK_READPICO_DIAGNOSTICS
-@@ -402,10 +915,36 @@
+@@ -402,10 +953,36 @@
  #if FREEINK_READPICO_DIAGNOSTICS
    recordConversion(conversionStartedUs);
  #endif
@@ -807,11 +904,50 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk
    if (!g_started || fb == nullptr || g_base == nullptr || g_cfg == nullptr) return;
    // 只留底图：不展开、不推帧。灰阶提交会用它合成整页，所以整帧只被一种波形驱动一次。
    // / Stash only: no expansion, no frame push. The grey commit composes the whole page
-@@ -414,7 +953,60 @@
+@@ -414,7 +991,99 @@
    memcpy(g_base, fb, bytes);
  }
  
 -bool epdiyLcdDrawGray(const uint8_t* lsb, const uint8_t* msb, EpdiyLcdRefresh mode, bool turnOff) {
++bool epdiyLcdCleanArea(const uint8_t* fb, uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
++  waitScan();
++  if (!g_started || fb == nullptr || g_fb4 == nullptr || g_cfg == nullptr) return false;
++  if (w == 0 || h == 0) return false;
++  if (x >= epd_width() || y >= epd_height()) return false;
++  if (static_cast<int>(x) + w > epd_width()) w = static_cast<uint16_t>(epd_width() - x);
++  if (static_cast<int>(y) + h > epd_height()) h = static_cast<uint16_t>(epd_height() - y);
++  epd_poweron();
++  if (!g_powerReady) {
++    g_baselineKnown = false;
++    ESP_LOGE("EpdiyLcd", "Panel power-on failed; area clean skipped");
++    epd_poweroff();
++    return false;
++  }
++  // A forced-full rect rebuilds that rect from the framebuffer, but says nothing
++  // about the rest of the panel: refuse when the outside baseline is unknown.
++  if (!g_baselineKnown) {
++    epd_poweroff();
++    return false;
++  }
++  fillFrom1bpp(fb);
++  const int temperature = static_cast<int>(panelTemperature());
++  const EpdWaveform* waveform = waveformFor(EpdiyLcdRefresh::Full);
++  const bool swapWaveform = waveform != g_hl.waveform;
++  if (swapWaveform) epd_hl_waveform(&g_hl, waveform);
++  const EpdRect area = {.x = static_cast<int>(x),
++                        .y = static_cast<int>(y),
++                        .width = static_cast<int>(w),
++                        .height = static_cast<int>(h)};
++  const auto err = epd_hl_update_area_full(&g_hl, drawModeFor(EpdiyLcdRefresh::Full), temperature, area);
++  if (swapWaveform) epd_hl_waveform(&g_hl, &E0470_WAVEFORM);
++  g_baselineKnown = err == EPD_DRAW_SUCCESS;
++  if (!g_baselineKnown) {
++    ESP_LOGE("EpdiyLcd", "Area clean failed (%u); clean retry required", static_cast<unsigned>(err));
++  }
++  if (g_baselineKnown) (void)boardReleaseDrive();
++  return g_baselineKnown;
++}
++
 +bool epdiyLcdUpdateArea(const uint8_t* fb, uint16_t x, uint16_t y, uint16_t w, uint16_t h, EpdiyLcdRefresh mode) {
 +  // 区段刷新保持同步：它要等 415ms 扫描才返回，但调用方是主循环里的分钟级时钟，
 +  // 不存在可重叠的排版工作；与整帧异步扫描也绝不能并发（同一个 render_context）。
@@ -869,7 +1005,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk
    if (!g_started || g_fb4 == nullptr || g_cfg == nullptr) return false;
    if (g_base == nullptr || lsb == nullptr || msb == nullptr) return false;
  
-@@ -459,15 +1051,34 @@
+@@ -459,15 +1128,43 @@
  #if FREEINK_READPICO_DIAGNOSTICS
    recordConversion(conversionStartedUs);
  #endif
@@ -902,7 +1038,16 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/EpdiyLcd.cpp sdk
  
  bool epdiyLcdReady() { return g_started && g_fb4 != nullptr; }
 +
++bool epdiyLcdScanInProgress() { return epd_draw_scan_pending(); }
++
++
 +void epdiyLcdSetWaterTurn(int direction) { g_waterTurnDirection = direction; }
++
++static bool g_aaRealDiagonal = false;
++
++void epdiyLcdSetAaRealDiagonal(bool on) { g_aaRealDiagonal = on; }
++
++bool epdiyLcdAaRealDiagonal() { return g_aaRealDiagonal; }
  
  }  // namespace freeink
 diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/e0470/e0470_epaper_waveform.c sdk_work/libs/display/EpdiyLcd/src/e0470/e0470_epaper_waveform.c
@@ -1946,13 +2091,120 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/highle
  }
  
  enum EpdDrawError epd_hl_update_area(
+diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/output_common/line_mask.h sdk_work/libs/display/EpdiyLcd/src/epdiy/src/output_common/line_mask.h
+--- sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/output_common/line_mask.h
++++ sdk_work/libs/display/EpdiyLcd/src/epdiy/src/output_common/line_mask.h
+@@ -0,0 +1,42 @@
++// Column mask for a windowed (area) scan.
++//
++// The panel consumes 2 bits per pixel (one 16-level value per pixel, packed four
++// pixels to a byte). A scan may drive only a column range: `dirty_columns`
++// carries, per two pixels, one byte whose nibbles say whether that pixel pair is
++// inside the range. This turns that into the 2-bit-per-pixel enable mask the
++// line writer ANDs into every line.
++//
++// Kept in a dependency-free header so a host test can pin the mapping: a mask
++// that is too narrow leaves stale pixels (the glass keeps the old frame where
++// the framebuffer changed) and one that is too wide drives pixels the caller
++// never intended to touch.
++#pragma once
++
++#include <stddef.h>
++#include <stdint.h>
++#include <string.h>
++
++// Conventions (pinned by src/line_mask/run_line_mask_test.sh):
++//   - dirty_columns: one byte per TWO pixels; LOW nibble = first pixel of the
++//     pair, HIGH nibble = second; any non-zero nibble means "inside the range".
++//     That is what _interlace_line_unaligned writes (`<< (4 * (x % 2))`).
++//   - line_mask: four pixels per byte, FIRST pixel in the LOW 2 bits, and a
++//     pixel's group is 0b11 when enabled.
++// `mask_len` is the line-mask length in bytes; each byte covers four pixels.
++// `dirty_columns` NULL means "no column restriction" (whole line enabled).
++static inline void epd_line_mask_from_columns(uint8_t* line_mask, const uint8_t* dirty_columns, int mask_len) {
++    if (line_mask == NULL || mask_len <= 0) return;
++    if (dirty_columns == NULL) {
++        memset(line_mask, 0xFF, (size_t)mask_len);
++        return;
++    }
++    const int pixels = mask_len * 4;
++    for (int c = 0; c < pixels / 2; c += 2) {
++        uint8_t mask = 0;
++        mask |= (dirty_columns[c + 1] & 0xF0) != 0 ? 0xC0 : 0x00;
++        mask |= (dirty_columns[c + 1] & 0x0F) != 0 ? 0x30 : 0x00;
++        mask |= (dirty_columns[c] & 0xF0) != 0 ? 0x0C : 0x00;
++        mask |= (dirty_columns[c] & 0x0F) != 0 ? 0x03 : 0x00;
++        line_mask[c / 2] = mask;
++    }
++}
+diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/output_common/render_context.c sdk_work/libs/display/EpdiyLcd/src/epdiy/src/output_common/render_context.c
+--- sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/output_common/render_context.c
++++ sdk_work/libs/display/EpdiyLcd/src/epdiy/src/output_common/render_context.c
+@@ -4,6 +4,7 @@
+ #include "esp_log.h"
+ 
+ #include "../epdiy.h"
++#include "line_mask.h"
+ #include "lut.h"
+ #include "render_method.h"
+ 
+@@ -85,6 +86,7 @@
+     ctx->lut_build_func(ctx->conversion_lut, phases, ctx->current_frame);
+ 
+     ctx->lines_prepared = 0;
++    atomic_store_explicit(&ctx->frame_started, false, memory_order_release);
+     ctx->lines_consumed = 0;
+     if (ctx->line_threads != NULL) {
+         for (int i = 0; i < ctx->lines_total; i++) {
+@@ -94,17 +96,6 @@
+ }
+ 
+ void epd_populate_line_mask(uint8_t* line_mask, const uint8_t* dirty_columns, int mask_len) {
+-    if (dirty_columns == NULL) {
+-        memset(line_mask, 0xFF, mask_len);
+-    } else {
+-        int pixels = mask_len * 4;
+-        for (int c = 0; c < pixels / 2; c += 2) {
+-            uint8_t mask = 0;
+-            mask |= (dirty_columns[c + 1] & 0xF0) != 0 ? 0xC0 : 0x00;
+-            mask |= (dirty_columns[c + 1] & 0x0F) != 0 ? 0x30 : 0x00;
+-            mask |= (dirty_columns[c] & 0xF0) != 0 ? 0x0C : 0x00;
+-            mask |= (dirty_columns[c] & 0x0F) != 0 ? 0x03 : 0x00;
+-            line_mask[c / 2] = mask;
+-        }
+-    }
++    // The per-pixel mapping lives in line_mask.h so a host test can pin it.
++    epd_line_mask_from_columns(line_mask, dirty_columns, mask_len);
+ }
+\ No newline at end of file
 diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/output_common/render_context.h sdk_work/libs/display/EpdiyLcd/src/epdiy/src/output_common/render_context.h
 --- sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/output_common/render_context.h
 +++ sdk_work/libs/display/EpdiyLcd/src/epdiy/src/output_common/render_context.h
-@@ -64,6 +64,14 @@
+@@ -25,6 +25,8 @@
+ 
+     /// index of the next line of data to process
+     atomic_int lines_prepared;
++    /// Exactly one feeder may start the physical frame (normal and error path).
++    atomic_bool frame_started;
+     volatile int lines_consumed;
+     int lines_total;
+ 
+@@ -53,6 +55,10 @@
+     const EpdWaveform* waveform;
+     enum EpdDrawMode mode;
+     enum EpdDrawError error;
++    /// First underrun line/count for the current scan (telemetry + recovery).
++    int underrun_first_line;
++    uint32_t underrun_lines;
++    int64_t underrun_us;
+ 
+     // Lookup table size.
+     size_t conversion_lut_size;
+@@ -63,6 +69,14 @@
+     lut_func_t lut_lookup_func;
      /// LUT building function. Must not be NULL
      lut_build_func_t lut_build_func;
- 
++
 +    // 同一物理扫描中的逐行或逐列错相 LUT。/ Per-line or per-column staggered LUTs in one physical scan.
 +    const uint8_t* const* phase_luts;
 +    const int8_t* line_phase;
@@ -1960,14 +2212,133 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/output
 +    const int* col_band_x1;
 +    const int8_t* col_band_phase;
 +    int col_band_n;
-+
+ 
      /// Queue of lines prepared for output to the display,
      /// one for each thread.
-     LineQueue_t line_queues[NUM_RENDER_THREADS];
+diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/output_lcd/lcd_driver.c sdk_work/libs/display/EpdiyLcd/src/epdiy/src/output_lcd/lcd_driver.c
+--- sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/output_lcd/lcd_driver.c
++++ sdk_work/libs/display/EpdiyLcd/src/epdiy/src/output_lcd/lcd_driver.c
+@@ -164,6 +164,50 @@
+ 
+ static s3_lcd_t lcd = { 0 };
+ 
++// Frame-boundary guard (2026-10-28).
++//
++// The panel's gate driver is a ring: one frame must clock exactly 693 CKV pulses
++// before the next one begins. Resetting the RMT while the previous finite loop
++// is still running truncates that lap; the ring then stays shifted and every
++// later refresh paints at the wrong row (the smear in
++// docs/engineering/read-pico-refresh-stability.md). One cause was the error
++// path starting a frame from both feeders; that is fixed at the source in
++// render_lcd.c. This wait is the belt-and-suspenders invariant for every other
++// caller: never reconfigure the RMT early, wait the previous lap out.
++//
++// Called from epd_lcd_start_frame() in task context, BEFORE the critical
++// section. A wait only happens on a violated invariant (normally zero).
++static int64_t s_ckv_start_us;
++static int s_ckv_cycles;
++static bool s_ckv_running;
++static uint32_t s_ckv_waits;
++
++static void IRAM_ATTR ckv_note_start(int cycles) {
++    s_ckv_running = true;
++    s_ckv_start_us = esp_timer_get_time();
++    s_ckv_cycles = cycles;
++}
++
++static void ckv_wait_previous_loop(void) {
++    if (!s_ckv_running) return;
++    const int64_t end = s_ckv_start_us + (int64_t)s_ckv_cycles * lcd.line_time_01us / 10;
++    int64_t now = esp_timer_get_time();
++    if (now >= end) return;
++    const int64_t overlap = end - now;
++    ++s_ckv_waits;
++    while (now < end) {
++        const int64_t remain = end - now;
++        if (remain > 2000) {
++            vTaskDelay(pdMS_TO_TICKS(1));
++        } else {
++            esp_rom_delay_us((uint32_t)remain);
++        }
++        now = esp_timer_get_time();
++    }
++    ESP_LOGE("epd_lcd", "CKV lap not finished; waited %lldus (count=%u)", (long long)overlap,
++             (unsigned)s_ckv_waits);
++}
++
+ void IRAM_ATTR epd_lcd_line_source_cb(line_cb_func_t line_source, void* payload) {
+     lcd.line_source_cb = line_source;
+     lcd.line_cb_payload = payload;
+@@ -191,6 +235,7 @@
+ }
+ 
+ static void IRAM_ATTR start_ckv_cycles(int cycles) {
++    ckv_note_start(cycles);
+     rmt_compat_tx_configure_finite_loop(RMT_CKV_CHAN, cycles);
+     rmt_compat_tx_reset_mem(RMT_CKV_CHAN);
+     rmt_compat_tx_start(RMT_CKV_CHAN);
+@@ -804,6 +849,9 @@
+ }
+ 
+ void IRAM_ATTR epd_lcd_start_frame() {
++    // Task context only; let the previous finite CKV loop finish before the RMT
++    // is reconfigured. See ckv_wait_previous_loop().
++    ckv_wait_previous_loop();
+     int initial_lines = min(LINE_BATCH, lcd.display_lines);
+ 
+     // hsync: pulse width, back porch, active width, front porch
+@@ -856,6 +904,7 @@
+     lcd_ll_start(lcd.hal.dev);
+ 
+     taskEXIT_CRITICAL(&frame_start_spinlock);
++
+ }
+ 
+ #else
 diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/output_lcd/render_lcd.c sdk_work/libs/display/EpdiyLcd/src/epdiy/src/output_lcd/render_lcd.c
 --- sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/output_lcd/render_lcd.c
 +++ sdk_work/libs/display/EpdiyLcd/src/epdiy/src/output_lcd/render_lcd.c
-@@ -77,6 +77,19 @@
+@@ -8,6 +8,7 @@
+ 
+ #include <esp_idf_version.h>
+ #include <esp_log.h>
++#include <esp_timer.h>
+ #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
+ #if __has_include(<rom/cache.h>)
+ #include <rom/cache.h>
+@@ -30,6 +31,15 @@
+ // declare vector optimized line mask application.
+ void epd_apply_line_mask_VE(uint8_t* line, const uint8_t* mask, int mask_len);
+ 
++// Remember where the first line of the scan went missing (telemetry + recovery).
++static inline void IRAM_ATTR note_underrun(RenderContext_t* ctx) {
++    if (ctx->underrun_lines == 0) {
++        ctx->underrun_first_line = ctx->lines_consumed;
++        ctx->underrun_us = esp_timer_get_time();
++    }
++    ++ctx->underrun_lines;
++}
++
+ __attribute__((optimize("O3"))) static bool IRAM_ATTR
+ retrieve_line_isr(RenderContext_t* ctx, uint8_t* buf) {
+     if (ctx->lines_consumed >= ctx->lines_total) {
+@@ -38,6 +48,7 @@
+     int thread = ctx->line_threads[ctx->lines_consumed];
+     if (thread >= NUM_RENDER_THREADS) {
+         ctx->error |= EPD_DRAW_EMPTY_LINE_QUEUE;
++        note_underrun(ctx);
+         memset(buf, 0x00, ctx->display_width / 4);
+         ctx->lines_consumed += 1;
+         return pdFALSE;
+@@ -49,6 +60,7 @@
+ 
+     if (lq_read(lq, buf) != 0) {
+         ctx->error |= EPD_DRAW_EMPTY_LINE_QUEUE;
++        note_underrun(ctx);
+         memset(buf, 0x00, ctx->display_width / 4);
+     }
+ 
+@@ -77,6 +89,19 @@
          epd_lcd_frame_done_cb((frame_done_func_t)handle_lcd_frame_done, ctx);
          prepare_context_for_next_frame(ctx);
  
@@ -1987,7 +2358,39 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/output
          // start both feeder tasks
          xTaskNotifyGive(ctx->feed_tasks[!xPortGetCoreID()]);
          xTaskNotifyGive(ctx->feed_tasks[xPortGetCoreID()]);
-@@ -207,6 +220,16 @@
+@@ -165,6 +190,19 @@
+ 
+ #define int_min(a, b) (((a) < (b)) ? (a) : (b))
+ 
++// Exactly one feeder may start the physical frame. Both feeders run
++// lcd_calculate_frame() and the error path starts a frame before the line loop,
++// so without this claim an underrun makes both of them call
++// epd_lcd_start_frame() ~50us apart. The second call resets the RMT CKV loop at
++// the start of the first one, truncating ~11ms of gate clocks and moving the
++// panel's gate ring; that is the smear this tree has been chasing.
++static bool IRAM_ATTR claim_frame_start(RenderContext_t* ctx) {
++    bool expected = false;
++    return atomic_compare_exchange_strong_explicit(
++        &ctx->frame_started, &expected, true, memory_order_acq_rel, memory_order_acquire
++    );
++}
++
+ // 每帧开扫之前先算好多少行。这段预填是帧与帧之间的空档：行队列只要跑在 DMA 前面
+ // 就行，一行 16us 才消费一条，喂线程几微秒就算完一条，所以预填不需要很多；太少了
+ // 会在 ISR 延迟抖动时欠载（EPD_DRAW_EMPTY_LINE_QUEUE）。
+@@ -190,8 +228,9 @@
+     if (ctx->error) {
+         memset(ctx->line_threads, 0, ctx->lines_total);
+         epd_lcd_line_source_cb((line_cb_func_t)&retrieve_line_isr, ctx);
+-        epd_lcd_start_frame();
+-        ESP_LOGW("epd_lcd", "draw frame draw initiated, but an error flag is set: %X", ctx->error);
++        if (claim_frame_start(ctx)) {
++            epd_lcd_start_frame();
++        }
+         return;
+     }
+ 
+@@ -207,13 +246,29 @@
  
      // index of the line that triggers the frame output when processed
      int trigger_line = int_min(s_prefill_lines, max_y - min_y);
@@ -2002,9 +2405,23 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/output
 +    const int max_trigger = 2 * ctx->line_queues[thread_id].size - 16;
 +    if (trigger_line > max_trigger) trigger_line = max_trigger;
  
++    // Dynamic work sharing: either feeder may take any line. The 2026-10-28
++    // overlay probe showed the core-1 feeder is materially slower under a heavy
++    // overlay scan; a fixed even/odd split pinned half the lines to that core and
++    // moved the underrun from ~line 225 to ~191. The atomic counter lets the
++    // faster core take more of the work, which is what keeps the pair ahead of
++    // the 16 us line clock.
      while (l = atomic_fetch_add(&ctx->lines_prepared, 1), l < ctx->lines_total) {
          ctx->line_threads[l] = thread_id;
-@@ -253,7 +276,29 @@
+ 
+         // queue is sufficiently filled to fill both bounce buffers, frame
+         // can begin
+-        if (l - min_y == trigger_line) {
++        if (l - min_y == trigger_line && claim_frame_start(ctx)) {
+             epd_lcd_line_source_cb((line_cb_func_t)&retrieve_line_isr, ctx);
+             epd_lcd_start_frame();
+         }
+@@ -253,7 +308,29 @@
              buf = lq_current(lq);
          }
  
@@ -2122,7 +2539,15 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/render
      EpdRect area,
      const uint8_t* data,
      EpdRect crop_to,
-@@ -250,6 +315,13 @@
+@@ -246,10 +311,21 @@
+     render_context.mode = mode;
+     render_context.waveform = waveform;
+     render_context.error = EPD_DRAW_SUCCESS;
++    // Keep the first underrun of the whole scan, not the last phase.
++    render_context.underrun_first_line = -1;
++    render_context.underrun_lines = 0;
++    render_context.underrun_us = 0;
+     render_context.drawn_lines = drawn_lines;
      render_context.data_ptr = data;
      render_context.lut_build_func = lut_functions.build_func;
      render_context.lut_lookup_func = lut_functions.lookup_func;
@@ -2136,7 +2561,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/render
  
      render_context.lines_prepared = 0;
      render_context.lines_consumed = 0;
-@@ -282,16 +354,83 @@
+@@ -282,18 +358,91 @@
          render_context.line_mask, drawn_columns, render_context.display_width / 4
      );
  
@@ -2145,6 +2570,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/render
 +}
  
 -    if (render_context.error & EPD_DRAW_EMPTY_LINE_QUEUE) {
+-        ESP_LOGE("epdiy", "line buffer underrun occurred!");
 +enum EpdDrawError epd_draw_base_start(
 +    EpdRect area,
 +    const uint8_t* data,
@@ -2157,12 +2583,15 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/render
 +) {
 +    if (s_scan_task == NULL || s_scan_done == NULL) {
 +        return EPD_DRAW_SCAN_BUSY;
-+    }
+     }
+-
+-    if (render_context.error != EPD_DRAW_SUCCESS) {
+-        return render_context.error;
 +    if (s_scan_pending) {
 +        // The caller broke the contract. Refuse instead of corrupting the
 +        // context of the scan that is still running.
 +        return EPD_DRAW_SCAN_BUSY;
-+    }
+     }
 +    enum EpdDrawError err = epd_draw_base_prepare(
 +        area, data, crop_to, mode, temperature, drawn_lines, drawn_columns, waveform
 +    );
@@ -2172,9 +2601,9 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/render
 +    s_scan_error = EPD_DRAW_SUCCESS;
 +    s_scan_pending = true;
 +    xTaskNotifyGive(s_scan_task);
-+    return EPD_DRAW_SUCCESS;
-+}
-+
+     return EPD_DRAW_SUCCESS;
+ }
+ 
 +enum EpdDrawError epd_draw_wait(void) {
 +    if (!s_scan_pending) {
 +        return s_scan_error;
@@ -2190,13 +2619,17 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/render
 +    render_context.col_band_n = 0;
 +
 +    if (s_scan_error & EPD_DRAW_EMPTY_LINE_QUEUE) {
-         ESP_LOGE("epdiy", "line buffer underrun occurred!");
-     }
++        ESP_LOGE(
++            "epdiy",
++            "line buffer underrun occurred! first_line=%d count=%u at=%lldus mode=0x%x wf=%d frame=%d/%d",
++            render_context.underrun_first_line, (unsigned)render_context.underrun_lines,
++            (long long)render_context.underrun_us, (unsigned)render_context.mode,
++            render_context.waveform_index, render_context.current_frame, render_context.cycle_frames
++        );
++    }
 +    return s_scan_error;
 +}
- 
--    if (render_context.error != EPD_DRAW_SUCCESS) {
--        return render_context.error;
++
 +bool epd_draw_scan_pending(void) {
 +    return s_scan_pending;
 +}
@@ -2219,13 +2652,14 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/render
 +    );
 +    if (err != EPD_DRAW_SUCCESS) {
 +        return err;
-     }
--    return EPD_DRAW_SUCCESS;
++    }
 +    return epd_draw_wait();
- }
- 
++}
++
  static void IRAM_ATTR render_thread(void* arg) {
-@@ -381,6 +520,16 @@
+     int thread_id = (int)arg;
+ 
+@@ -381,6 +530,16 @@
          if (xTaskCreatePinnedToCore(render_thread, "epd_prep", 1 << 12, (void*)i,
                                    configMAX_PRIORITIES - 1, &render_context.feed_tasks[i], i) != pdPASS) goto fail;
      }
@@ -2242,7 +2676,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/EpdiyLcd/src/epdiy/src/render
      renderer_ready = true;
      return true;
  fail:
-@@ -392,6 +541,15 @@
+@@ -392,6 +551,15 @@
  void epd_renderer_deinit() {
      const EpdBoardDefinition* board = epd_current_board();
      if (board_init_attempted && board != NULL) board->poweroff(epd_ctrl_state());
@@ -2545,7 +2979,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/include/FreeIn
  #include "RefreshContext.h"
  
  // FreeInk SDK — display facade.
-@@ -101,9 +102,22 @@
+@@ -101,9 +102,26 @@
    uint32_t getBufferSize() const { return bufferSize; }
    uint8_t getGrayscaleLevels() const { return BoardConfig::ACTIVE.grayscaleLevels; }
    uint8_t* beginGrayscale16();
@@ -2561,6 +2995,10 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/include/FreeIn
 +  bool commitGrayscale16Areas(const GrayArea* areas, int count, bool clean = false);
    void cancelGrayscale16();
  
++  // Idle rail release (see PanelDriver::idlePowerTick). True when the rails were
++  // dropped on this tick; the next push powers them up again.
++  bool idlePowerTick(uint32_t nowMs);
++
 +  // Water-ripple page turn request for panels that can stagger the reveal
 +  // (Read Pico). >0 forward, <0 backward, 0 off; applies to the next presented
 +  // frame only. No-op on panels without the capability.
@@ -2569,7 +3007,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/include/FreeIn
    // Frame buffer operations
    void clearScreen(uint8_t color = 0xFF) const;
    void drawImage(const uint8_t* imageData, uint16_t x, uint16_t y, uint16_t w, uint16_t h,
-@@ -459,6 +473,9 @@
+@@ -459,6 +477,9 @@
    void cancelGrayscalePass();
    bool acceptGrayscaleRows(unsigned plane, const uint8_t* data, uint16_t y, uint16_t rows);
    bool _refreshPending = false;
@@ -2648,7 +3086,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/FreeInkDis
    if (!acceptGrayscaleRows(0, lsbBuffer, 0, getDisplayHeight())) return;
  #if FREEINK_SSD1677_TEXT_ROUTING
    if (!_textAaPending) selectTextAaDriver(false);
-@@ -997,14 +1019,44 @@
+@@ -997,14 +1019,46 @@
    return buffer;
  }
  
@@ -2680,6 +3118,8 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/FreeInkDis
 +  return _driver->commitGrayscale16Areas(frameBuffer, areas, count, clean);
 +}
 +
++bool FreeInkDisplay::idlePowerTick(const uint32_t nowMs) { return _driver && _driver->idlePowerTick(nowMs); }
++
 +bool FreeInkDisplay::commitGrayscale16(bool clean) {
 +  if (!_nativeGrayActive || !_driver) return false;
 +  _nativeGrayActive = false;
@@ -2695,7 +3135,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/FreeInkDis
  void FreeInkDisplay::cancelGrayscale16() {
    if (_nativeGrayActive && _driver) _driver->cancelGrayscale16();
    _nativeGrayActive = false;
-@@ -1045,7 +1097,9 @@
+@@ -1045,7 +1099,9 @@
    if (!caps.supported()) return false;
    if (_inversionDirty && (mode == GrayscaleMode::Overlay || caps.base == GrayscaleBase::Separate))
      displayBuffer(fallback, turnOffScreen, context);
@@ -2706,7 +3146,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/FreeInkDis
    _shadowValid = false;
    _grayPassFailed = false;
    if (mode == GrayscaleMode::Overlay) {
-@@ -1065,7 +1119,11 @@
+@@ -1065,7 +1121,11 @@
      displayBuffer(fallback, turnOffScreen, context);
      return;
    }
@@ -2719,7 +3159,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/FreeInkDis
  #if FREEINK_SSD1677_TEXT_ROUTING
    const bool textAa = context == RefreshContext::TextOnlyAntiAliasing && _textCombinedAvailable;
    _textAaPending = false;
-@@ -1190,13 +1248,20 @@
+@@ -1190,13 +1250,20 @@
  
  void FreeInkDisplay::cleanupGrayscaleBuffers(const uint8_t* bwBuffer) {
    cancelGrayscalePass();
@@ -2784,7 +3224,19 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/driver/Epd
  void EpdiyLcdDriver::copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) {
    (void)bus;
    if (_lsb == nullptr || lsb == nullptr) return;
-@@ -169,6 +194,27 @@
+@@ -164,11 +189,39 @@
+   // / The test is "not the clean profile" rather than "is Fast": the reader promotes an
+   // ordinary page turn to GL16 (Half) on Read Pico, so keying on Fast alone would leave
+   // the table uninstalled and silently lose the flicker-free turn.
+-  const EpdiyLcdRefresh grayMode = _lastBaseMode == EpdiyLcdRefresh::Full ? EpdiyLcdRefresh::Full
+-                                                                         : EpdiyLcdRefresh::TextTurn;
++  // A/B (epdiyLcdSetAaRealDiagonal): the real-diagonal GL16 table re-drives
++  // unchanged pixels so mid-tones cannot drift, at the cost of an erase-then-
++  // redraw flash on static areas. Default stays on the text-turn table.
++  const EpdiyLcdRefresh aaMode =
++      epdiyLcdAaRealDiagonal() ? EpdiyLcdRefresh::Half : EpdiyLcdRefresh::TextTurn;
++  const EpdiyLcdRefresh grayMode =
++      _lastBaseMode == EpdiyLcdRefresh::Full ? EpdiyLcdRefresh::Full : aaMode;
    epdiyLcdDrawGray(_lsb, _msb, grayMode, turnOff);
  }
  
@@ -2801,7 +3253,9 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/driver/Epd
 +    displayGray(bus, fb, turnOff, lut, factoryMode);
 +    return false;
 +  }
-+  return epdiyLcdDrawGrayAsync(_lsb, _msb, EpdiyLcdRefresh::TextTurn, false);
++  return epdiyLcdDrawGrayAsync(_lsb, _msb,
++                               epdiyLcdAaRealDiagonal() ? EpdiyLcdRefresh::Half : EpdiyLcdRefresh::TextTurn,
++                               false);
 +}
 +
 +void EpdiyLcdDriver::displayGrayFinish(EpdBus& bus) {
@@ -2812,7 +3266,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/driver/Epd
  void EpdiyLcdDriver::displayGrayscaleBaseWithContext(EpdBus& bus, const uint8_t* fb, RefreshMode fallback, bool turnOff,
                                                       RefreshContext context) {
    (void)bus;
-@@ -180,6 +226,28 @@
+@@ -180,6 +233,28 @@
    // / Defer: the host writes the LSB/MSB planes next and calls displayGray(), which
    // composes the whole page and presents it once.
    epdiyLcdStashBase(fb);
@@ -2844,7 +3298,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/driver/Epd
 diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.h sdk_work/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.h
 --- sdk_pristine/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.h
 +++ sdk_work/libs/display/FreeInkDisplay/src/driver/EpdiyLcdDriver.h
-@@ -64,7 +64,34 @@
+@@ -64,7 +64,36 @@
    GrayscaleCapabilities grayscaleCapabilities(GrayscaleMode mode = GrayscaleMode::Overlay) const override;
  
    uint8_t* beginGrayscale16() override { return _ready ? epdiyLcdBeginGrayscale16() : nullptr; }
@@ -2852,6 +3306,8 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/driver/Epd
 +  uint8_t* beginGrayscale16From1bpp(const uint8_t* fb) override {
 +    return _ready ? epdiyLcdBeginGrayscale16From1bpp(fb) : nullptr;
 +  }
++  bool idlePowerTick(uint32_t nowMs) override { return _ready && epdiyLcdIdleTick(nowMs); }
++
 +  bool commitGrayscale16(const uint8_t* bwProxy) override {
 +    return _ready && epdiyLcdCommitGrayscale16(bwProxy, false);
 +  }
@@ -2880,7 +3336,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/driver/Epd
    void cancelGrayscale16() override { epdiyLcdCancelGrayscale16(); }
    void begin(EpdBus& bus) override;
    void deepSleep(EpdBus& bus) override;
-@@ -97,6 +124,60 @@
+@@ -97,6 +126,60 @@
    // / Combined base: see above.
    void displayGrayscaleBaseWithContext(EpdBus& bus, const uint8_t* fb, RefreshMode fallback, bool turnOff,
                                         RefreshContext context) override;
@@ -2952,7 +3408,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/driver/Pan
  #include "../../include/GrayscaleCapabilities.h"
  #include "../bus/EpdBus.h"
  
-@@ -113,10 +114,42 @@
+@@ -113,10 +114,47 @@
    // Borrow native 4bpp storage: even pixels in the low nibble, 0 black / 15 white.
    // Unsupported drivers do not allocate or emulate a native frame.
    virtual uint8_t* beginGrayscale16() { return nullptr; }
@@ -2962,6 +3418,11 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/driver/Pan
 +    (void)fb;
 +    return nullptr;
 +  }
++  // Idle rail release. Default: nothing (boards without a switched rail). Called
++  // from the main loop with the current millisecond clock; returns true when the
++  // rails were actually dropped this tick.
++  virtual bool idlePowerTick(uint32_t) { return false; }
++
    virtual bool commitGrayscale16(const uint8_t* bwProxy) {
      (void)bwProxy;
      return false;
@@ -2995,7 +3456,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/driver/Pan
    virtual void cancelGrayscale16() {}
  
    // --- grayscale (dual-plane LSB/MSB) ---
-@@ -188,6 +221,28 @@
+@@ -188,6 +226,28 @@
      (void)factoryMode;
      display(bus, fb, nullptr, RefreshMode::Fast, turnOff);
    }
@@ -3024,7 +3485,7 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/driver/Pan
    // Diagnostic four-gray comparison. The full frame is first rendered with
    // the controller's flashing OTP waveform; `custom*` is then rebuilt with the
    // driver's non-flashing grayscale path. Default drivers keep the OTP frame.
-@@ -232,6 +287,11 @@
+@@ -232,6 +292,11 @@
    // non-flashing. Drivers may use this to widen their drive set (re-blacken
    // the unchanged background each update) or bias their deghost direction.
    virtual void setBackgroundHint(bool darkBackground) { (void)darkBackground; }
@@ -3039,21 +3500,106 @@ diff -ruN --exclude=.git sdk_pristine/libs/display/FreeInkDisplay/src/driver/Pan
 diff -ruN --exclude=.git sdk_pristine/libs/hardware/BoardReadPico/include/BoardReadPico.h sdk_work/libs/hardware/BoardReadPico/include/BoardReadPico.h
 --- sdk_pristine/libs/hardware/BoardReadPico/include/BoardReadPico.h
 +++ sdk_work/libs/hardware/BoardReadPico/include/BoardReadPico.h
-@@ -122,4 +122,10 @@
+@@ -88,6 +88,14 @@
+ // pmu_charge_state values (0 unknown, 1 not charging, 2 charging, 3 full, 4 fault).
+ bool pmuBattery(uint16_t& mV, uint16_t& socPermille, uint8_t& chargeState);
+ 
++// Drain the PMU event FIFO and report whether it contained a key press
++// (KEY_DOWN / KEY_SHORT / KEY_LONG). Used after a light-sleep timer wake: the
++// FCA9555 INT# edge can be missed for a short press, but the PMU keeps the event
++// until it is acknowledged. Also returns true when the key is currently held.
++bool pmuTakeKeyWakeup(uint16_t sinceEventId = 0);
++// Last PMU event id observed by the STATUS polls (0 before the first event).
++uint16_t pmuLastEventId();
++
+ // Rtc::PmuTimeHooks implementations: PMU_CMD_TIME_GET (0x0007) / PMU_CMD_TIME_SYNC
+ // (0x0005). `synced` is the PMU's own calibration flag; a PMU that has never been
+ // synced returns unixSec = 0.
+@@ -121,5 +129,11 @@
+ bool epdPrepare();
  bool epdPowerOn();
  void epdPowerOff();
- 
++
 +// Release the pixel drive (drop XOE) while KEEPING the HV rails up. Called at the
 +// end of a frame push so an idle/still frame is not left driven; the next
 +// epdPowerOn() re-raises XOE. Returns false only on an I2C error (the caller may
 +// retry; the panel image is unaffected either way — it is bistable).
 +bool epdReleaseDrive();
-+
+ 
  }  // namespace BoardReadPico
+diff -ruN --exclude=.git sdk_pristine/libs/hardware/BoardReadPico/src/BoardReadPico.cpp sdk_work/libs/hardware/BoardReadPico/src/BoardReadPico.cpp
+--- sdk_pristine/libs/hardware/BoardReadPico/src/BoardReadPico.cpp
++++ sdk_work/libs/hardware/BoardReadPico/src/BoardReadPico.cpp
+@@ -125,6 +125,9 @@
+ constexpr uint8_t kPmuPwrShutdownPending = 4;
+ constexpr uint8_t kPmuPwrSoftSleep = 8;
+ 
++constexpr uint8_t kPmuEvtKeyDown = 0x01;
++constexpr uint8_t kPmuEvtKeyShort = 0x03;
++constexpr uint8_t kPmuEvtKeyLong = 0x04;
+ constexpr uint8_t kPmuEvtShutdownRequested = 0x22;
+ // STATUS.flags (read_pico_pmu.c `parse_status`: raw[4..7], u32 LE) bit 5. This is
+ // a LEVEL, not an event: it stays set for the whole press, which is what the
+@@ -775,6 +778,30 @@
+   chargeState = raw[4];
+   return mV != 0;
+ }
++
++bool pmuTakeKeyWakeup(const uint16_t sinceEventId) {
++  if (!g_pmuPresent) return false;
++  bool wake = false;
++  for (int i = 0; i < 8; ++i) {
++    if (!pmuPoll()) break;
++    if (g_pmuPendingEvents == 0) break;
++    uint16_t id = 0;
++    uint8_t type = 0;
++    if (!pmuPeekEvent(id, type)) break;
++    const bool isKey = type == kPmuEvtKeyDown || type == kPmuEvtKeyShort || type == kPmuEvtKeyLong;
++    // An event the caller already saw before sleeping (the press that entered
++    // standby) is stale; ACK it but never turn it into a wake.
++    if (isKey && (sinceEventId == 0 || static_cast<int16_t>(id - sinceEventId) > 0)) wake = true;
++    // ACK every event, including key-up and unrelated charge/card events, so a
++    // stale head cannot hide the next key press. This mirrors the reference
++    // read_pico_pmu_take_key_wakeup() drain loop.
++    (void)pmuEventAck(id);
++    if (id == 0) break;
++  }
++  return wake;
++}
++
++uint16_t pmuLastEventId() { return g_pmuLastEventId.load(); }
+ 
+ bool pmuTimeGet(uint32_t& unixSec, bool& synced) {
+   unixSec = 0;
 diff -ruN --exclude=.git sdk_pristine/libs/hardware/BoardReadPico/src/ReadPicoEpdiyConfig.cpp sdk_work/libs/hardware/BoardReadPico/src/ReadPicoEpdiyConfig.cpp
 --- sdk_pristine/libs/hardware/BoardReadPico/src/ReadPicoEpdiyConfig.cpp
 +++ sdk_work/libs/hardware/BoardReadPico/src/ReadPicoEpdiyConfig.cpp
-@@ -137,7 +137,8 @@
+@@ -106,10 +106,20 @@
+ constexpr int kPclkMhz = READPICO_PCLK_HZ / 1000000;
+ constexpr Scan kScan = solveScan(kPclkMhz, kPanelWidth, kPanelHeight);
+ 
+-// FULL 档的预填行数：一行 16µs，喂线程余量大，32 行实测无欠载，帧间隙归零。
+-// / FULL-profile prefill: 16 µs/line leaves slack, 32 lines measured underrun-free
+-// and closes the frame gap.
+-constexpr uint8_t kPrefillLines = 32;
++// 预填行数：一行 16µs。32 行（512µs）在普通翻页上够用，但 16 灰阶整页扫描
++// （36/37 相）与快速切页同时发生时，feeder 会在触发帧启动后短暂停顿，32 行垫子
++// 被吃光，欠载恰好从第 32 行开始（2026-10-28 真机）。取 112 = 每线程 64 槽队列
++// 合计 128 行下 2*64-16 的硬上限：垫子最大，且不会让两个 feeder 先在 lq_current
++// 上忙等（128 曾因此死锁）。真正的约束是 CPU 频率，见 HalDisplay 的
++// ScanPowerGuard：80 MHz 下 feeder 只有扫描速度的一半，任何垫子都撑不过一帧。
++// / Prefill: 32 lines (512 us) is enough for ordinary page turns, but during a
++// 36/37-phase 16-gray page scan with rapid page switching the feeder can stall
++// right after the frame starts and the queue underruns exactly at line 32
++// (2026-10-28, hardware). 112 is the 2*64-16 ceiling for two 64-slot queues: the
++// largest cushion that cannot deadlock both feeders in lq_current (128 did). The
++// real constraint is CPU frequency -- see ScanPowerGuard in HalDisplay: at
++// 80 MHz the feeders run at half the line rate and no cushion survives a frame.
++constexpr uint8_t kPrefillLines = 112;
+ 
+ }  // namespace
+ 
+@@ -137,7 +147,8 @@
        // / Reuse the board power hooks (ReadPicoPower.cpp): they already
        // implement the verified board_poweron() order with the VCOM gate before any
        // rail comes up.
@@ -3105,7 +3651,32 @@ diff -ruN --exclude=.git sdk_pristine/libs/hardware/BoardReadPico/src/ReadPicoPo
 diff -ruN --exclude=.git sdk_pristine/libs/hardware/SDCardManager/src/SdmmcBlockDevice.cpp sdk_work/libs/hardware/SDCardManager/src/SdmmcBlockDevice.cpp
 --- sdk_pristine/libs/hardware/SDCardManager/src/SdmmcBlockDevice.cpp
 +++ sdk_work/libs/hardware/SDCardManager/src/SdmmcBlockDevice.cpp
-@@ -116,8 +116,18 @@
+@@ -33,10 +33,24 @@
+ #if FREEINK_DEVICE_READPICO
+ constexpr uint32_t kSdmmcMaxFreqKhz = SDMMC_FREQ_HIGHSPEED;  // 40 MHz
+ constexpr uint32_t kSdmmcRetrySettleMs = 200;
++// Run-time clock fallback (docs/07 D6). The reference firmware pins the slot at
++// high speed because 20 MHz was "too slow for random small reads"; that stays the
++// first choice. But a card that negotiates 40 MHz and then cannot hold it (a tired
++// card, a fingerprint on the contacts, a long ribbon) currently fails the whole
++// mount and the device boots to "SD card error" with no way back. Drop the clock
++// before giving up: sdmmc_card_init() derives the card clock from
++// host.max_freq_khz and skips HS mode entirely at or below SDMMC_FREQ_DEFAULT
++// (framework-espidf components/sdmmc/sdmmc_sd.c:489-492), so 20 MHz is a plain
++// default-speed card and 10 MHz is the last resort.
++constexpr uint32_t kSdmmcFreqLadderKhz[] = {SDMMC_FREQ_HIGHSPEED, SDMMC_FREQ_DEFAULT, 10000};
+ #else
+ constexpr uint32_t kSdmmcMaxFreqKhz = SDMMC_FREQ_DEFAULT;  // 20 MHz
+ constexpr uint32_t kSdmmcRetrySettleMs = 0;
++// Other SDMMC targets keep their single clock: no hardware evidence for a ladder
++// there, and the retry pacing above already differs per board.
++constexpr uint32_t kSdmmcFreqLadderKhz[] = {SDMMC_FREQ_DEFAULT};
+ #endif
++constexpr size_t kSdmmcFreqLadderSteps = sizeof(kSdmmcFreqLadderKhz) / sizeof(kSdmmcFreqLadderKhz[0]);
+ }  // namespace
+ 
+ bool SdmmcBlockDevice::begin(const BoardConfig::SdmmcPins& pins) {
+@@ -116,8 +130,18 @@
    // live in PSRAM / at an unaligned address, while native SDMMC requires an
    // internal-RAM DMA buffer. Limiting each transfer to eight sectors keeps the
    // buffer bounded at 4 KiB and avoids heap churn in the USB-MSC callbacks.
@@ -3126,7 +3697,78 @@ diff -ruN --exclude=.git sdk_pristine/libs/hardware/SDCardManager/src/SdmmcBlock
    if (!_dmaBuffer) {
      free(card);
      sdmmc_host_deinit();
-@@ -178,10 +188,13 @@
+@@ -131,27 +155,41 @@
+   // 0x107; validating a real read here means _card is only published once genuine
+   // block I/O works, and the gate is left in the exact LOW state that read succeeded under.
+   esp_err_t mountErr = ESP_FAIL;
+-  for (int attempt = 0; attempt < 4; attempt++) {
+-    if (sdPwr >= 0) {
+-      digitalWrite(sdPwr, HIGH);
+-      delay(80);
+-      digitalWrite(sdPwr, LOW);  // run with the enable held LOW
+-      delay(120);
+-    } else if (attempt > 0 && kSdmmcRetrySettleMs != 0) {
+-      // No gate to power-cycle (Read Pico): let the card finish its power-on
+-      // negotiation before the next attempt, which is what the reference
+-      // firmware's 200 ms re-mount does (read_pico_sd.c mount_card()).
+-      delay(kSdmmcRetrySettleMs);
++  uint32_t mountedKhz = 0;
++  for (size_t step = 0; step < kSdmmcFreqLadderSteps; step++) {
++    host.max_freq_khz = kSdmmcFreqLadderKhz[step];
++    for (int attempt = 0; attempt < 4; attempt++) {
++      if (sdPwr >= 0) {
++        digitalWrite(sdPwr, HIGH);
++        delay(80);
++        digitalWrite(sdPwr, LOW);  // run with the enable held LOW
++        delay(120);
++      } else if (attempt > 0 && kSdmmcRetrySettleMs != 0) {
++        // No gate to power-cycle (Read Pico): let the card finish its power-on
++        // negotiation before the next attempt, which is what the reference
++        // firmware's 200 ms re-mount does (read_pico_sd.c mount_card()).
++        delay(kSdmmcRetrySettleMs);
++      }
++      esp_err_t e = sdmmc_card_init(&host, card);
++      if (e != ESP_OK && card->csd.capacity == 0) {
++        mountErr = e;  // failed before CSD — nothing to read; power-cycle and retry
++        continue;
++      }
++      // CSD is valid (capacity known); prove real block I/O before committing.
++      e = sdmmc_read_sectors(card, _dmaBuffer, 0, 1);
++      mountErr = e;
++      if (e == ESP_OK) break;
+     }
+-    esp_err_t e = sdmmc_card_init(&host, card);
+-    if (e != ESP_OK && card->csd.capacity == 0) {
+-      mountErr = e;  // failed before CSD — nothing to read; power-cycle and retry
+-      continue;
++    if (mountErr == ESP_OK) {
++      mountedKhz = host.max_freq_khz;
++      break;
+     }
+-    // CSD is valid (capacity known); prove real block I/O before committing.
+-    e = sdmmc_read_sectors(card, _dmaBuffer, 0, 1);
+-    mountErr = e;
+-    if (e == ESP_OK) break;
++    // sdmmc_card_init() memsets the card struct and sends CMD0 before every
++    // attempt, so the next ladder step starts from a clean card state.
++    if (step + 1 < kSdmmcFreqLadderSteps && Serial)
++      Serial.printf("[%lu] [SD] SDMMC mount at %lu kHz failed (%s); retrying at %lu kHz\n", millis(),
++                    static_cast<unsigned long>(host.max_freq_khz), esp_err_to_name(mountErr),
++                    static_cast<unsigned long>(kSdmmcFreqLadderKhz[step + 1]));
+   }
+   if (mountErr != ESP_OK) {
+     if (Serial)
+@@ -162,6 +200,9 @@
+     sdmmc_host_deinit();
+     return false;
+   }
++  if (Serial)
++    Serial.printf("[%lu] [SD] SDMMC mounted at %lu kHz (%u-bit)\n", millis(), static_cast<unsigned long>(mountedKhz),
++                  static_cast<unsigned>(pins.busWidth));
+   _card = card;
+   return true;
+ }
+@@ -178,10 +219,13 @@
    }
  }
  

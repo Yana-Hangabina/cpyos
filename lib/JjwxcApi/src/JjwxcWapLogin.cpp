@@ -121,7 +121,7 @@ bool collectPage(void* ctx, const uint8_t* data, const size_t len) {
 
 // Shared by both attempts. `warmUp` runs the anonymous GET that collects JJSESS.
 WapLoginStatus runAttempt(WapClient& client, const char* loginName, const char* password, const char* checkType,
-                          const char* deviceCode, const WapLoginBuffers& bufs, const bool warmUp,
+                          const char* deviceCode, const char* authKey, const WapLoginBuffers& bufs, const bool warmUp,
                           WapLoginResult& out) {
   out = WapLoginResult{};
   if (loginName == nullptr || loginName[0] == '\0' || password == nullptr) {
@@ -150,8 +150,10 @@ WapLoginStatus runAttempt(WapClient& client, const char* loginName, const char* 
     }
   }
 
-  const size_t formLen = wapBuildLoginForm(loginName, password, warmUp ? "" : checkType, deviceCode, bufs.form,
-                                           bufs.formCap);
+  const size_t formLen = (authKey != nullptr && authKey[0] != '\0')
+                             ? wapBuildLoginFormWithAuth(loginName, password, authKey, bufs.form, bufs.formCap)
+                             : wapBuildLoginForm(loginName, password, warmUp ? "" : checkType, deviceCode, bufs.form,
+                                                 bufs.formCap);
   if (formLen == 0) {
     out.status = WapLoginStatus::Protocol;
     return out.status;
@@ -264,6 +266,30 @@ size_t wapUrlEncode(const char* s, const size_t len, char* out, const size_t out
   return used;
 }
 
+size_t wapBuildLoginFormWithAuth(const char* loginName, const char* password, const char* authKey, char* out,
+                                 const size_t outCap) {
+  if (loginName == nullptr || loginName[0] == '\0' || password == nullptr || out == nullptr || outCap == 0) return 0;
+  out[0] = '\0';
+  size_t used = 0;
+  bool ok = true;
+  ok = ok && appendField(out, outCap, used, "referer", "/my", true);
+  ok = ok && appendField(out, outCap, used, "login_mode", "jjwxc", true);
+  ok = ok && appendField(out, outCap, used, "loginname", loginName, true);
+  ok = ok && appendField(out, outCap, used, "loginpass", password, true);
+  ok = ok && appendField(out, outCap, used, "select_device_name", "", true);
+  ok = ok && appendField(out, outCap, used, "checktype", "", true);
+  ok = ok && appendField(out, outCap, used, "checkdevicecodetype", "", true);
+  ok = ok && appendField(out, outCap, used, "shumei_transcation", "", true);
+  ok = ok && appendField(out, outCap, used, "shumei_captcha_rid", "", true);
+  ok = ok && appendField(out, outCap, used, "authKey", authKey != nullptr ? authKey : "", true);
+  ok = ok && appendField(out, outCap, used, "registerRule", "on", true);
+  ok = ok && appendField(out, outCap, used, "cookietime", "1", true);
+  ok = ok && appendField(out, outCap, used, "shumeideviceId", kWapShumeiFallback, true);
+  ok = ok && appendField(out, outCap, used, "sub", "%E7%99%BB%E3%80%80%E5%85%A5", false);
+  if (!ok) return 0;
+  return used;
+}
+
 size_t wapBuildLoginForm(const char* loginName, const char* password, const char* checkType, const char* deviceCode,
                          char* out, const size_t outCap) {
   // An empty account is refused here as well as in runAttempt: building the body is the
@@ -310,14 +336,24 @@ WapLoginStatus wapLogin(WapClient& client, const char* loginName, const char* pa
   // A sid left over from a previous session would otherwise make a failed login look
   // successful, because success is decided by the jar.
   client.jar().clear();
-  return runAttempt(client, loginName, password, nullptr, nullptr, bufs, /*warmUp=*/true, out);
+  return runAttempt(client, loginName, password, nullptr, nullptr, nullptr, bufs, /*warmUp=*/true, out);
 }
 
 WapLoginStatus wapLoginWithCode(WapClient& client, const char* loginName, const char* password, const char* checkType,
                                 const char* deviceCode, const WapLoginBuffers& bufs, WapLoginResult& out) {
   // Deliberately does not clear the jar: JJSESS and friends from the first attempt are
   // what make this one a continuation rather than a fresh anonymous login.
-  return runAttempt(client, loginName, password, checkType, deviceCode, bufs, /*warmUp=*/false, out);
+  return runAttempt(client, loginName, password, checkType, deviceCode, nullptr, bufs, /*warmUp=*/false, out);
+}
+
+WapLoginStatus wapLoginWithAuthKey(WapClient& client, const char* loginName, const char* password, const char* authKey,
+                                   const WapLoginBuffers& bufs, WapLoginResult& out) {
+  if (authKey == nullptr || authKey[0] == '\0') {
+    out = WapLoginResult{};
+    out.status = WapLoginStatus::Protocol;
+    return out.status;
+  }
+  return runAttempt(client, loginName, password, nullptr, nullptr, authKey, bufs, /*warmUp=*/false, out);
 }
 
 WapRedirectMeaning wapClassifyChapterRedirect(const char* location) {

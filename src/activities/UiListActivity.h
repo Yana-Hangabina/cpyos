@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+
 #include "activities/Activity.h"
 #include "components/UiAppHost.h"
 #include "util/ButtonNavigator.h"
@@ -19,11 +21,25 @@ class UiListActivity : public Activity, protected UiAppHost {
   void onEnter() override;
   void loop() override;
   void render(RenderLock&&) override;
+  // Every list screen is 1-bit and repaints the whole surface while changing
+  // only the viewport/focus rows, so the band path applies to all of them. No
+  // list subclass draws a grayscale base (checked across src/activities); a
+  // future one must override this to false.
+  bool wantsBandUpdates() const override { return true; }
+  // Serial soak hook: move the selection like NavNext/NavPrevious would (the tab
+  // variant overrides it to walk tabs + rows).
+  void debugMoveRing(int delta) override;
 
  protected:
   // Base-owned row action; subclass-registered actions start at ACTION_USER.
   static constexpr freeink::ui::ActionId ACTION_ROW = 1;
   static constexpr freeink::ui::ActionId ACTION_USER = 2;
+  // Swipe-to-delete reveal button. This id is hit-tested directly by the base
+  // (never registered as an FreeInkApp handler), because the shared
+  // FreeInkApp<24, 8> handler table is already full on LibraryListActivity:
+  // an app.on() here would be dropped silently (see AGENTS.md 23.6b).
+  // Deliberately far above the ACTION_USER chain so no subclass can collide.
+  static constexpr freeink::ui::ActionId ACTION_SWIPE_DELETE = 0x7F00;
 
   UiListActivity(const char* name, GfxRenderer& renderer, MappedInputManager& mappedInput,
                  bool wantsTouchLongPress = false, bool upstreamStyle = false);
@@ -41,6 +57,17 @@ class UiListActivity : public Activity, protected UiAppHost {
   // Touch long-press on a row; only fires when the subclass opted in via the
   // wantsTouchLongPress constructor flag (rows must also carry InputLongPress).
   virtual void onRowLongPress(int index) {}
+  // Swipe-to-delete: a left swipe on a row reveals a trash button on that row
+  // (upstream ba39565c). Nothing is removed without an explicit second tap, and
+  // the subclass's swipeDelete() still goes through its normal confirmation.
+  // Both are touch-only and off unless canSwipeDelete() opts the row in.
+  virtual bool canSwipeDelete(int index) const { return false; }
+  virtual void swipeDelete(int index) {}
+  // Publishes the open row's trash button onto the list's props. Call from
+  // buildScreen right before screen.list(props).
+  void configureSwipeDelete(UiScreen& screen, freeink::ui::ListProps& props);
+  // Drops the revealed row (no-op when none is open).
+  void closeSwipeDelete();
   // The selection/viewport state the loop, sync, and row dispatch operate on.
   // Default is the single `nav` member; UiTabListActivity redirects it to the
   // active tab's per-tab state.
@@ -65,6 +92,14 @@ class UiListActivity : public Activity, protected UiAppHost {
   virtual void drawChrome();
   // Button hints, drawn after the app renders. Default: Back/Select/Up/Down.
   virtual void drawFooter();
+  // Called after the UI canvas is complete and before displayBuffer(); debug
+  // snapshot hooks use it to copy what is about to be shown.
+  virtual void beforeDisplayHook() {}
+  // Called after the page (and footer) are painted, before the single
+  // presentation step. A host that owns a modal paints it here so a 16-level
+  // page keeps its mid-tones under the scrim -- presenting the dialog in its
+  // own 1-bit push would flatten the whole page for as long as it is open.
+  virtual bool paintOverlayBeforePresent() { return false; }
 
   // --- helpers ---------------------------------------------------------------
   // Measure visibleRows for the screen band, apply follow-on-build, clamp the
@@ -88,6 +123,16 @@ class UiListActivity : public Activity, protected UiAppHost {
   // Named apart from UiAppHost::routeTouch so the host overload stays visible
   // (not name-hidden) to subclasses with extra touch surfaces.
   bool routeListTouch();
+  // Open-row input: Back/Confirm/tap-elsewhere close it, a tap on the trash
+  // button runs swipeDelete(), a right swipe closes it, and a left swipe on a
+  // row opts into it. Runs before button handling so an open row owns Back.
+  bool handleSwipeDeleteInput();
+
+  // Index of the row whose trash button is revealed (-1 = none). Read from the
+  // render task through configureSwipeDelete, written by the loop task.
+  std::atomic<int16_t> revealedIndex{-1};
+  // Storage for props.reveal; ListProps only borrows the pointer for one build.
+  freeink::ui::ListRevealAction swipeReveal{};
 
   const bool wantsTouchLongPress;
 };

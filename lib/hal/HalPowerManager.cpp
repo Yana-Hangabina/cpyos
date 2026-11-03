@@ -35,6 +35,8 @@ HalPowerManager powerManager;  // Singleton instance
 static constexpr gpio_num_t XTEINK_C3_GPIO13 = GPIO_NUM_13;
 
 namespace {
+uint8_t g_lastLightSleepFailure = 0;
+int g_lastLightSleepError = 0;
 #if !FREEINK_DEVICE_READPICO
 struct StandbyRetention {
   int8_t pin;
@@ -95,65 +97,124 @@ void readPicoHostShutdown() {
 // primitive takes the high mask whenever a pickup-wake feature lands.
 HalPowerManager::LightSleepWakeReason lightSleepReadPico(const uint32_t seconds) {
   using LightSleepWakeReason = HalPowerManager::LightSleepWakeReason;
-  constexpr uint64_t kIoeIntMask = 1ULL << READPICO_IOE_INT;
+  g_lastLightSleepFailure = 0;
+  g_lastLightSleepError = 0;
 
   if (seconds == 0) {
+    g_lastLightSleepFailure = 1;
     LOG_ERR("PWR", "Invalid light-sleep request: seconds=0");
     return LightSleepWakeReason::Failed;
   }
   if (!BoardReadPico::ready()) {
     // Without the expander the INT# net has no driver and no reader, so there is
     // no wake source to arm and no way to attribute a wake.
+    g_lastLightSleepFailure = 2;
     LOG_ERR("PWR", "FCA9555 is not up; no light-sleep wake source available");
     return LightSleepWakeReason::Failed;
   }
 
   // Release a pending assertion first: the expander's INT# is open-drain and NOT
   // latched, and reading its Input register is what releases it (fca9555.h).
-  // Leaving a stale low on the line would end the sleep immediately.
+  // The PMU's event FIFO can otherwise keep CW_INT low; drain it too so old
+  // events cannot make the first slice wake immediately.
   BoardReadPico::clearIoeInt();
-
-  if (!freeink::PowerManager::armLightSleepWakeupLevels(kIoeIntMask, 0)) {
-    LOG_ERR("PWR", "Failed to arm the GPIO%d light-sleep wake", READPICO_IOE_INT);
+  (void)BoardReadPico::pmuTakeKeyWakeup();
+  // The PMU's CW_INT is an input to the expander; ACKing the FIFO releases it,
+  // but the expander's own INT# latch is only released by reading Port 0. Do
+  // that again after the ACK, otherwise the GPIO wake source is still asserted
+  // and esp_light_sleep_start() rejects with ESP_ERR_SLEEP_REJECT.
+  for (int i = 0; i < 5 && BoardReadPico::ioeIntAsserted(); ++i) {
+    delay(10);
+    (void)BoardReadPico::pmuTakeKeyWakeup();
+    BoardReadPico::clearIoeInt();
+  }
+  if (BoardReadPico::ioeIntAsserted()) {
+    g_lastLightSleepFailure = 8;
+    LOG_ERR("PWR", "IOE INT is still asserted; refusing light sleep");
     return LightSleepWakeReason::Failed;
   }
-  const esp_err_t timerError = esp_sleep_enable_timer_wakeup(static_cast<uint64_t>(seconds) * 1000000ULL);
-  if (timerError != ESP_OK) {
-    freeink::PowerManager::clearLightSleepWakeup(kIoeIntMask);
-    LOG_ERR("PWR", "Failed to arm the light-sleep timer: %d", static_cast<int>(timerError));
-    return LightSleepWakeReason::Failed;
-  }
+  const uint16_t eventBaseline = BoardReadPico::pmuLastEventId();
 
-  const esp_err_t sleepError = esp_light_sleep_start();
-  const esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
-  freeink::PowerManager::clearLightSleepWakeup(kIoeIntMask);
-  const esp_err_t timerCleanupError = esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
+  // Timer-only light sleep. Arming GPIO41 (FCA9555 INT#) as a wake source made
+  // esp_light_sleep_start() reject with ESP_ERR_SLEEP_REJECT (0x103) whenever
+  // CW_INT was already asserted at entry; the 2 s timer below polls the PMU event
+  // FIFO, which is what actually catches short key presses. A key wake can be up
+  // to one slice late, but it is reliable and does not leave the clock awake.
+  const auto cleanup = [] { (void)esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER); };
 
-  if (sleepError != ESP_OK) {
-    LOG_ERR("PWR", "Light sleep failed: %d", static_cast<int>(sleepError));
-    return LightSleepWakeReason::Failed;
-  }
-  if (timerCleanupError != ESP_OK) {
-    LOG_ERR("PWR", "Failed to clean up the light-sleep timer: %d", static_cast<int>(timerCleanupError));
-    return LightSleepWakeReason::Failed;
-  }
+  // read-pico-reader's lock loop uses a 2 s PMU poll: the IOE edge alone misses
+  // a short key press (the line is released before the chip is awake), while the
+  // PMU keeps KEY_SHORT in its event FIFO. A short slice wakes often enough to
+  // drain that FIFO; the clock face still only redraws at the requested minute.
+  constexpr int64_t kKeyPollMs = 2000;
+  constexpr int64_t kMinSleepMs = 500;
+  const int64_t deadlineMs = static_cast<int64_t>(millis()) + static_cast<int64_t>(seconds) * 1000;
+  const int64_t sleepStartMs = static_cast<int64_t>(millis());
+  int externalWakeCount = 0;
 
-  switch (cause) {
-    case ESP_SLEEP_WAKEUP_TIMER:
+  while (static_cast<int64_t>(millis()) < deadlineMs) {
+    const int64_t remainingMs = deadlineMs - static_cast<int64_t>(millis());
+    if (remainingMs < kMinSleepMs) {
+      // Too short for the RTC wake path; let Standby redraw and re-arm instead
+      // of risking ESP_ERR_SLEEP_TOO_SHORT_SLEEP_DURATION/REJECT.
+      cleanup();
       return LightSleepWakeReason::Timer;
-    case ESP_SLEEP_WAKEUP_GPIO:
-      // The armed line is the expander INT#, i.e. the PMU's own interrupt (power
-      // key, AC-in, RTC alarm) or any other expander input change (card detect,
-      // PGOOD). Reported as PowerButton because that is the only "an external
-      // event ended the sleep" value the enum has; StandbyActivity leaves
-      // immersive standby on it, which is the correct response to any of them.
-      // No waitForPowerButtonRelease(): the key is PMU-owned and there is no GPIO
-      // to poll.
-      return LightSleepWakeReason::PowerButton;
-    default:
-      LOG_ERR("PWR", "Unexpected light-sleep wake cause: %d", static_cast<int>(cause));
+    }
+    const int64_t sliceMs = remainingMs < kKeyPollMs ? remainingMs : kKeyPollMs;
+    if (sliceMs <= 0) break;
+    const esp_err_t timerError =
+        esp_sleep_enable_timer_wakeup(static_cast<uint64_t>(sliceMs) * 1000ULL);
+    if (timerError != ESP_OK) {
+      g_lastLightSleepFailure = 4;
+      cleanup();
+      LOG_ERR("PWR", "Failed to arm the light-sleep timer: %d", static_cast<int>(timerError));
       return LightSleepWakeReason::Failed;
+    }
+
+    const esp_err_t sleepError = esp_light_sleep_start();
+    const esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
+    BoardReadPico::clearIoeInt();
+
+    // The PMU event is authoritative even when the IOE edge was missed. This is
+    // what turns a short key press into a wake before the 60 s clock tick.
+    if (BoardReadPico::pmuTakeKeyWakeup(eventBaseline)) {
+      // The first poll after entering sleep can still see the release event of
+      // the press that opened standby. It is not a user request to leave the
+      // clock; ignore early events (they were ACKed above) and keep sleeping.
+      if (static_cast<int64_t>(millis()) - sleepStartMs < 4000) {
+        LOG_DBG("PWR", "Ignoring early PMU key event after light-sleep entry");
+        continue;
+      }
+      cleanup();
+      return LightSleepWakeReason::PowerButton;
+    }
+    if (sleepError != ESP_OK) {
+      g_lastLightSleepFailure = 5;
+      g_lastLightSleepError = static_cast<int>(sleepError);
+      cleanup();
+      LOG_ERR("PWR", "Light sleep failed: %d", static_cast<int>(sleepError));
+      return LightSleepWakeReason::Failed;
+    }
+    if (cause == ESP_SLEEP_WAKEUP_GPIO) {
+      // Timer-only sleeper: GPIO should not be armed. Treat an unexpected GPIO
+      // wake as an external event and keep sleeping, with a bound.
+      if (++externalWakeCount > 20) {
+        g_lastLightSleepFailure = 6;
+        cleanup();
+        return LightSleepWakeReason::Failed;
+      }
+      delay(20);
+      continue;
+    }
+    if (cause == ESP_SLEEP_WAKEUP_TIMER) continue;
+    g_lastLightSleepFailure = 7;
+    cleanup();
+    LOG_ERR("PWR", "Unexpected light-sleep wake cause: %d", static_cast<int>(cause));
+    return LightSleepWakeReason::Failed;
   }
+
+  cleanup();
+  return LightSleepWakeReason::Timer;
 }
 #endif  // FREEINK_DEVICE_READPICO
 }  // namespace
@@ -444,11 +505,24 @@ uint16_t HalPowerManager::getBatteryPercentage() const {
   return _batteryCachedPercent / 10;
 }
 
-HalPowerManager::Lock::Lock() {
+uint8_t HalPowerManager::lastLightSleepFailure() { return g_lastLightSleepFailure; }
+
+int HalPowerManager::lastLightSleepError() { return g_lastLightSleepError; }
+
+HalPowerManager::BatteryTelemetry HalPowerManager::readBatteryTelemetry() const {
+  BatteryTelemetry telemetry;
+#if FREEINK_DEVICE_READPICO
+  telemetry.valid =
+      BoardReadPico::pmuBattery(telemetry.millivolts, telemetry.socPermille, telemetry.chargeState);
+#endif
+  return telemetry;
+}
+
+HalPowerManager::Lock::Lock(bool quiet) : quiet_(quiet) {
   xSemaphoreTake(powerManager.modeMutex, portMAX_DELAY);
   // Current limitation: only one lock at a time
   if (powerManager.currentLockMode != None) {
-    LOG_ERR("PWR", "Lock already held, ignore");
+    if (!quiet_) LOG_ERR("PWR", "Lock already held, ignore");
     valid = false;
   } else {
     powerManager.currentLockMode = NormalSpeed;
@@ -467,4 +541,10 @@ HalPowerManager::Lock::~Lock() {
     powerManager.currentLockMode = None;
   }
   xSemaphoreGive(powerManager.modeMutex);
+}
+
+const char* HalPowerManager::debugModeMutexHolderName() const {
+  if (modeMutex == nullptr) return "(uninit)";
+  TaskHandle_t holder = xSemaphoreGetMutexHolder(modeMutex);
+  return holder != nullptr ? pcTaskGetName(holder) : "(none)";
 }
