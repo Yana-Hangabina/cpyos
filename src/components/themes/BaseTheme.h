@@ -180,7 +180,8 @@ enum UIIcon {
   Calculator,
   Woodfish,
   Usb,
-  Blocks
+  Blocks,
+  Browser
 };
 
 // Default theme implementation (Classic Theme)
