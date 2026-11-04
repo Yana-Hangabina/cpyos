@@ -5415,7 +5415,16 @@ void EpubReaderActivity::drawReaderHeader() const {
     }
     const int available = clusterRight - m.left - 12;
     if (available > 0) {
-      const std::string shown = renderer.truncatedText(kChromeTextFont, title.c_str(), available);
+      std::string shown = renderer.truncatedText(kChromeTextFont, title.c_str(), available);
+      // A truncated "book · chapter" used to cut inside the chapter's bracket
+      // ("怪谈鬼村（…"). Prefer a clean book-title truncation when the composed
+      // title does not fit.
+      if (shown != title && sb.titleMode != CrossPointSettings::STATUS_BAR_TITLE::BOOK_TITLE) {
+        const std::string bookOnly = epub->getTitle();
+        if (!bookOnly.empty()) {
+          shown = renderer.truncatedText(kChromeTextFont, bookOnly.c_str(), available);
+        }
+      }
       renderer.drawText(kChromeTextFont, m.left, m.titleY, shown.c_str(), true);
     }
   }
@@ -7385,11 +7394,14 @@ void EpubReaderActivity::drawBookmarkCorner(const int top, const int rightMargin
   constexpr int kW = 28;
   constexpr int kH = 72;
   constexpr int kNotch = 12;
-  constexpr int kHitW = 88;
-  constexpr int kHitH = 104;
+  // The old 88x104 target was anchored to the screen edge and covered the
+  // battery capsule (which ends at x ~= screenW - 52), so a tap on the battery
+  // toggled the bookmark. Keep a 44x86 target around the visible flag instead.
+  constexpr int kHitW = kW + 16;
+  constexpr int kHitH = kH + 14;
   const int screenW = renderer.getScreenWidth();
   const int x = screenW - 16 - kW;
-  bookmarkCornerRect_ = Rect{std::max(0, screenW - kHitW), 0, kHitW, kHitH};
+  bookmarkCornerRect_ = Rect{std::max(0, x - 8), 0, kHitW, kHitH};
 
   if (currentPageBookmarked) {
     renderer.fillRect(x, 0, kW, kH - kNotch, true);

@@ -95,11 +95,14 @@ inline Layout paintWait(const GfxRenderer& renderer, const char* title, const ch
   constexpr int kPillH = 56;
   const int pillX = cardX + (cardW - kPillW) / 2;
   const int pillY = cardY + kCardH - 28 - kPillH;
-  renderer.fillRoundedRect(pillX, pillY, kPillW, kPillH, kPillH / 2, Color::Black);
+  // Cancel is a secondary action: an outlined capsule, not the black primary
+  // style (the purchase drawer and the Wi-Fi sheet already treat it that way).
+  renderer.fillRoundedRect(pillX, pillY, kPillW, kPillH, kPillH / 2, Color::White);
+  renderer.drawRoundedRect(pillX, pillY, kPillW, kPillH, 2, kPillH / 2, true);
   const char* cancel = tr(STR_CANCEL);
   const int cancelW = renderer.getTextWidth(UI_10_FONT_ID, cancel);
   renderer.drawText(UI_10_FONT_ID, pillX + (kPillW - cancelW) / 2,
-                    pillY + (kPillH - renderer.getLineHeight(UI_10_FONT_ID)) / 2, cancel, false);
+                    pillY + (kPillH - renderer.getLineHeight(UI_10_FONT_ID)) / 2, cancel, true);
   out.cancel = Rect{pillX, pillY, kPillW, kPillH};
   out.card = Rect{cardX, cardY, cardW, kCardH};
   return out;

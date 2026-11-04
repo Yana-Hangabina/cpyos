@@ -268,10 +268,11 @@ void ReaderToolbarUi::buildToolTabs(UiScreen& screen, const fui::Rect row, const
                   static_cast<int16_t>(textW + 2), tab.height},
         label, style);
     if (active) {
-      const int16_t underlineW = 28;
-      screen.target().fill(fui::Rect{static_cast<int16_t>(tab.x + (tab.width - underlineW) / 2),
-                                     static_cast<int16_t>(tab.bottom() - 4), underlineW, 4},
-                           ink, 2);
+      // Underline under the label, 6 px above the strip rule. The old fixed
+      // 28 px dash sat at tab.bottom() - 4 and overlapped the 2 px rule by 2 px,
+      // so the indicator read as one thick line.
+      const int16_t labelX = static_cast<int16_t>(groupX + iconSize + iconGap);
+      screen.target().fill(fui::Rect{labelX, static_cast<int16_t>(tab.bottom() - 10), textW, 3}, ink, 2);
     }
     screen.frame().hit(tab, ACTION_TOOL, static_cast<int16_t>(i), fui::InputTouch);
   }
@@ -658,8 +659,14 @@ void ReaderToolbarUi::buildPanel(UiScreen& screen) {
         screen.target().fill(fui::Rect{static_cast<int16_t>(box.right() - stepW - 1), box.y, 1, box.height}, ink);
         const fui::Rect minus{box.x, box.y, stepW, box.height};
         const fui::Rect plus{static_cast<int16_t>(box.right() - stepW), box.y, stepW, box.height};
-        screen.target().text(minus, "-", valueStyle);
-        screen.target().text(plus, "+", valueStyle);
+        // Drawn 20x2 strokes instead of the "-"/"+" glyphs: the hyphen sat on
+        // the text baseline and the two signs had different optical centres.
+        const int16_t cy = static_cast<int16_t>(box.y + box.height / 2);
+        const int16_t mx = static_cast<int16_t>(minus.x + minus.width / 2);
+        const int16_t px = static_cast<int16_t>(plus.x + plus.width / 2);
+        screen.target().fill(fui::Rect{static_cast<int16_t>(mx - 10), static_cast<int16_t>(cy - 1), 20, 2}, ink);
+        screen.target().fill(fui::Rect{static_cast<int16_t>(px - 10), static_cast<int16_t>(cy - 1), 20, 2}, ink);
+        screen.target().fill(fui::Rect{static_cast<int16_t>(px - 1), static_cast<int16_t>(cy - 10), 2, 20}, ink);
         const std::string shown = stepValueText(value.c_str());
         screen.target().text(
             fui::Rect{static_cast<int16_t>(minus.right()), box.y, static_cast<int16_t>(plus.x - minus.right()),
@@ -728,10 +735,12 @@ void ReaderToolbarUi::buildPanel(UiScreen& screen) {
   listProps_.rowHeight = listRowH;
   listProps_.rowGap = listRowGap;
   listProps_.toggleCheckbox = false;
-  listProps_.toggleWidth = UiHighDpiProfile::enabled ? 48 : 28;
-  listProps_.toggleHeight = UiHighDpiProfile::enabled ? 28 : 18;
-  listProps_.toggleRadius = UiHighDpiProfile::enabled ? 14 : 9;
-  listProps_.toggleKnobRadius = UiHighDpiProfile::enabled ? 10 : 6;
+  // Same switch as Settings (56x32 / 16 / 12); the reader panel had its own
+  // smaller 48x28 variant.
+  listProps_.toggleWidth = UiHighDpiProfile::enabled ? 56 : 28;
+  listProps_.toggleHeight = UiHighDpiProfile::enabled ? 32 : 18;
+  listProps_.toggleRadius = UiHighDpiProfile::enabled ? 16 : 9;
+  listProps_.toggleKnobRadius = UiHighDpiProfile::enabled ? 12 : 6;
   listProps_.toggleKnobInset = 3;
   listProps_.toggleBorderWidth = 2;
   listProps_.labelText = tokens.bodyText;
