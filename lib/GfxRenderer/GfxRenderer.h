@@ -522,10 +522,14 @@ class GfxRenderer {
   void maskRoundedRectOutsideCorners(int x, int y, int width, int height, int radius, Color color = Color::White) const;
   void fillRect(int x, int y, int width, int height, bool state = true) const;
   void fillRectDither(int x, int y, int width, int height, Color color) const;
-  // 12.5 % modal scrim (design §2.5). Lighter than LightGray (25 %): on the
-  // native-gray plane it fills flat level 13/15, on 1-bit it writes one black
-  // pixel per 8-px run with the phase shifted on odd rows. The phase is fixed,
-  // so a full-screen scrim needs no per-pixel rotation.
+  // 3.125 % modal scrim (a quarter of the design §2.5 g1, after device feedback
+  // that 12.5 % was a busy speckle, 25 % a grey slab, and 6.25 % still not
+  // perceptibly lighter). Both planes get the same lattice: one black pixel per
+  // 32-px run, the carrying byte rotating over four rows. On the native-gray
+  // plane only those dots are written, so the page's own text keeps full
+  // contrast and a thirty-second of the pixels drive -- the modal card's
+  // outline marks the modal, not a full-page grey wash. The phase is fixed, so
+  // a full-screen scrim needs no per-pixel rotation.
   void fillRectScrim(int x, int y, int width, int height) const;
   void fillRoundedRect(int x, int y, int width, int height, int cornerRadius, Color color) const;
   void fillRoundedRect(int x, int y, int width, int height, int cornerRadius, bool roundTopLeft, bool roundTopRight,

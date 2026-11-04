@@ -1871,50 +1871,58 @@ void GfxRenderer::fillRectScrim(const int x, const int y, const int width, const
   const uint8_t tailMask = static_cast<uint8_t>(0xFFu << (7 - (phyX1 & 7)));
   const int32_t stride = static_cast<int32_t>(panelWidthBytes);
 
-  // 12.5 % in PHYSICAL space: ONE black pixel per 8-px run on every row, with
-  // the dot shifted half a run on odd rows, so the result is a single-pixel
-  // diagonal lattice rather than dashed horizontal lines. Density does not
-  // depend on rotation.
-  uint8_t whiteMasks[2] = {static_cast<uint8_t>(0xFFu & ~(1u << 7)), static_cast<uint8_t>(0xFFu & ~(1u << 3))};
+  // 3.125 % in PHYSICAL space: one black pixel per 32-px run, with the carrying
+  // byte rotating over four rows, so the dots form one sparse diagonal lattice
+  // -- not dashed horizontal lines, not a checkerboard that would average to a
+  // different grey. Density does not depend on rotation. Device feedback: 12.5 %
+  // (g1) read as a busy speckle and halving it was still not perceptibly
+  // lighter, so the veil is now a quarter of g1 and the modal card's outline
+  // does the focusing -- ink on e-ink is a ghosting cost, never blur.
+  constexpr uint8_t kDotMask = static_cast<uint8_t>(0xFFu & ~(1u << 7));
 
   const bool gray = grayscale16Buffer != nullptr;
   const int grayStride = panelWidth / 2;
-  constexpr uint8_t kGrayLevel = 13;  // 13/15 ≈ 87 % white ≈ 12.5 % black
+  constexpr uint8_t kGrayDotLevel = 0;  // same black dot the 1-bit plane shows
 
   for (int py = phyY0; py <= phyY1; ++py) {
-    const uint8_t pattern = whiteMasks[py & 1];
+    const int rowPhase = py & 3;
+    const auto patternFor = [rowPhase](const int byteIndex) -> uint8_t {
+      return (byteIndex & 3) == rowPhase ? kDotMask : static_cast<uint8_t>(0xFF);
+    };
     // Darken, never replace: framebuffer bit 1 is white, so ANDing with the
     // pattern adds the lattice's black dots and keeps every black pixel the
-    // page already had. (Filling the pattern's white bits would erase 7/8 of
+    // page already had. (Filling the pattern's white bits would erase 15/16 of
     // the page -- the "scrim" must dim what is there, not paint over it.)
     uint8_t* row = target + static_cast<int32_t>(py - originY) * stride;
     if (byteStart == byteEnd) {
-      const uint8_t keepMask = static_cast<uint8_t>(pattern | ~(headMask & tailMask));
+      const uint8_t keepMask = static_cast<uint8_t>(patternFor(byteStart) | ~(headMask & tailMask));
       row[byteStart] &= keepMask;
     } else {
-      row[byteStart] &= static_cast<uint8_t>(pattern | ~headMask);
+      row[byteStart] &= static_cast<uint8_t>(patternFor(byteStart) | ~headMask);
       if (byteEnd > byteStart + 1) {
-        for (int i = byteStart + 1; i < byteEnd; ++i) row[i] &= pattern;
+        for (int i = byteStart + 1; i < byteEnd; ++i) row[i] &= patternFor(i);
       }
-      row[byteEnd] &= static_cast<uint8_t>(pattern | ~tailMask);
+      row[byteEnd] &= static_cast<uint8_t>(patternFor(byteEnd) | ~tailMask);
     }
     if (gray) {
       uint8_t* grow = grayscale16Buffer + static_cast<size_t>(py) * grayStride;
-      // 16-level front: keep the darker of the two levels, so the page's
-      // mid-tones survive under the scrim instead of being flattened to 221.
-      const auto darken = [](uint8_t& packed, const bool high) {
-        const unsigned shift = high ? 4 : 0;
-        const uint8_t current = static_cast<uint8_t>((packed >> shift) & 0x0F);
-        if (current > kGrayLevel) {
-          packed = static_cast<uint8_t>((packed & ~(0x0Fu << shift)) | (kGrayLevel << shift));
+      // The 16-level front gets the SAME lattice, in black, instead of the old
+      // flat level-13 wash. A uniform wash turns the whole page into a grey
+      // slab (the "大面积深色" that reads as dirt on this panel) and drives
+      // every pixel; the dots match what the 1-bit plane shows, cost a
+      // sixteenth of the drive, and leave the page's own text at full contrast
+      // -- the card's outline is what marks the modal, not the ink.
+      const int firstLatticeByte = phyX0 >> 3;
+      const int lastLatticeByte = phyX1 >> 3;
+      for (int i = firstLatticeByte; i <= lastLatticeByte; ++i) {
+        if (patternFor(i) != kDotMask) continue;
+        const int dotX = i * 8;  // bit 7 of the byte is its leftmost pixel
+        if (dotX < phyX0 || dotX > phyX1) continue;
+        // dotX is a multiple of 8, so it is always the low nibble of its byte.
+        uint8_t& packed = grow[dotX >> 1];
+        if ((packed & 0x0Fu) > kGrayDotLevel) {
+          packed = static_cast<uint8_t>((packed & 0xF0u) | kGrayDotLevel);
         }
-      };
-      const int firstByte = phyX0 >> 1;
-      const int lastByte = phyX1 >> 1;
-      for (int i = firstByte; i <= lastByte; ++i) {
-        const int x0 = i * 2;
-        if (x0 >= phyX0 && x0 <= phyX1) darken(grow[i], false);
-        if (x0 + 1 >= phyX0 && x0 + 1 <= phyX1) darken(grow[i], true);
       }
     }
   }
