@@ -2026,6 +2026,8 @@ void loop() {
 #endif
       } else if (cmd == "WIFI") {
         activityManager.pushActivity(std::make_unique<WifiSelectionActivity>(renderer, mappedInputManager, false, false));
+      } else if (cmd == "WIFIDEMO") {
+        if (auto* activity = activityManager.currentActivityPtr()) activity->debugWifiDemo();
       } else if (cmd == "SLEEP") {
         activityManager.goToSleep(false);
       } else if (cmd == "STANDBY") {

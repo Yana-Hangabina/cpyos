@@ -74,6 +74,9 @@ class Activity {
   virtual void debugOpenPanel(int) {}
   virtual void debugCloseOverlay() {}
   virtual void debugTypeChar() {}
+  // Serial-only: prepend synthetic SSIDs that exercise the text fallback chain
+  // (covered and missing emoji) to the current Wi-Fi list.
+  virtual void debugWifiDemo() {}
   // Serial-only hooks for the reading browser. Kept on the base so main.cpp can
   // drive the app without knowing its type.
   virtual void debugBrowserPage(int) {}

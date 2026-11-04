@@ -487,6 +487,35 @@ void WifiSelectionActivity::appendHiddenNetworkEntry() {
   networks.push_back(std::move(placeholder));
 }
 
+void WifiSelectionActivity::debugWifiDemo() {
+  // Covered emoji (in the bundled subset) and missing ones side by side, so a
+  // single screenshot shows whether the Wi-Fi row path reaches the emoji face
+  // and where its coverage ends. Serial-only; never connects anything.
+  static const char* const kNames[] = {
+      "开心😀",      // U+1F600, bundled
+      "苹果🍎",      // U+1F34E, bundled
+      "家🏠",        // U+1F3E0, not bundled -> hollow box before the fix
+      "信号📶",      // U+1F4F6, not bundled
+      "猫猫🐱",      // U+1F431, not bundled
+  };
+  constexpr size_t kCount = sizeof(kNames) / sizeof(kNames[0]);
+  for (size_t i = kCount; i-- > 0;) {
+    WifiNetworkInfo demo;
+    demo.ssid = kNames[i];
+    demo.rssi = -52 - static_cast<int32_t>(i * 4);
+    demo.isEncrypted = true;
+    demo.hasSavedPassword = false;
+    networks.insert(networks.begin(), std::move(demo));
+  }
+  realNetworkCount += kCount;
+  selectedNetworkIndex = 0;
+  listNav.selected = 0;
+  listNav.top = 0;
+  rebuildNetworkRowItems();
+  state = WifiSelectionState::NETWORK_LIST;
+  requestUpdate();
+}
+
 // Derives networkStatuses/networkRowItems from `networks`. Called whenever
 // `networks` changes (both branches of processWifiScanResults()) so
 // buildListScreen() reuses the cached rows on every repaint instead of
