@@ -175,7 +175,6 @@ class EpubReaderActivity final : public ReaderActivity {
     int top = 0;
     int lineH = 0;
     int titleY = 0;
-    int metaY = 0;
     int ruleY = 0;
     int headerBottom = 0;
     int waveY = 0;
