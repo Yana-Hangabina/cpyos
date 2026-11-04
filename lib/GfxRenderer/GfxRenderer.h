@@ -522,14 +522,13 @@ class GfxRenderer {
   void maskRoundedRectOutsideCorners(int x, int y, int width, int height, int radius, Color color = Color::White) const;
   void fillRect(int x, int y, int width, int height, bool state = true) const;
   void fillRectDither(int x, int y, int width, int height, Color color) const;
-  // 3.125 % modal scrim (a quarter of the design §2.5 g1, after device feedback
-  // that 12.5 % was a busy speckle, 25 % a grey slab, and 6.25 % still not
-  // perceptibly lighter). Both planes get the same lattice: one black pixel per
-  // 32-px run, the carrying byte rotating over four rows. On the native-gray
-  // plane only those dots are written, so the page's own text keeps full
-  // contrast and a thirty-second of the pixels drive -- the modal card's
-  // outline marks the modal, not a full-page grey wash. The phase is fixed, so
-  // a full-screen scrim needs no per-pixel rotation.
+  // Modal scrim that FADES the covered area instead of darkening it: one pixel
+  // in four keeps its ink, the rest goes to white (both planes, same 2x2 grid,
+  // in physical space so it needs no per-pixel rotation). Adding black can only
+  // darken -- 12.5 % read as a busy speckle, 25 % as a grey slab -- whereas
+  // erasing pushes the page back to a quarter of its ink, so the modal card
+  // (white, 2 px outline) is what the eye lands on and the panel has less to
+  // ghost, not more.
   void fillRectScrim(int x, int y, int width, int height) const;
   void fillRoundedRect(int x, int y, int width, int height, int cornerRadius, Color color) const;
   void fillRoundedRect(int x, int y, int width, int height, int cornerRadius, bool roundTopLeft, bool roundTopRight,

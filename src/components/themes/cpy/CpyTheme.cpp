@@ -721,13 +721,13 @@ void CpyTheme::drawDuckSwim(const GfxRenderer& renderer, const int x, const int 
 }
 
 void CpyTheme::drawModalScrim(const GfxRenderer& renderer) const {
-  // Design §2.5 started at g1 (12.5 %), but device feedback was that it read as
-  // a busy speckle over the whole panel and, on a 16-level page, as a large
-  // slab of grey (25 % was worse; halving it to 6.25 % was still not
-  // perceptibly lighter). Ink on e-ink is not alpha: more scrim means more
-  // driven pixels and more ghosting, never more blur. The veil is now a
-  // quarter of g1 (3.125 %) and the modal card carries the focus with its own
-  // 2 px outline (drawModalCardFrame) instead.
+  // Design §2.5 started at a g1 (12.5 %) dither, but device feedback was that
+  // it read as a busy speckle and, on a 16-level page, as a large slab of grey
+  // (25 % was worse, and merely lightening the dither was not perceptibly
+  // different). Ink on e-ink is not alpha: adding black can only darken, never
+  // blur. So the scrim now FADES the page -- it keeps a quarter of the ink and
+  // sends the rest to white -- and the modal card carries the focus with its
+  // own 2 px outline (drawModalCardFrame).
   // Full panel, status band included: a modal owns the whole surface, and a
   // scrim that stopped short of the header would leave a bright strip behind.
   renderer.fillRectScrim(0, 0, renderer.getScreenWidth(), renderer.getScreenHeight());

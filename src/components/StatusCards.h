@@ -13,7 +13,8 @@
 
 // The system's two persistent surfaces above a page:
 //
-//   W (wait)  -- a light (3.125%) scrim + a 560x328 outlined card with the
+//   W (wait)  -- a fade scrim (the page keeps a quarter of its ink) + a
+//                560x328 outlined card with the
 //                theme's duck/wave progress bar, a title and up to two detail
 //                lines, plus an optional Cancel pill. Used for every blocking
 //                "loading / indexing / syncing / rebuilding" state, so the same
@@ -22,9 +23,9 @@
 //                message that stays until the user acts (errors that carry
 //                Back/Retry hints rather than a timeout).
 //
-// The scrim only de-emphasises: the card's own outline carries the focus,
-// because turning the scrim darker on e-ink means driving (and ghosting) more
-// of the page, not blurring it.
+// The scrim fades the page instead of darkening it: on e-ink adding black can
+// only darken (never blur) and costs ghosting, while erasing ink pushes the
+// page back and leaves the card's outline as the focus.
 //
 // Neither is a page: the caller keeps the level it was on. paint() draws into
 // the current framebuffer and never presents -- hosts inside a render pass
