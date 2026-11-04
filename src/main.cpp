@@ -1859,6 +1859,14 @@ void loop() {
         SETTINGS.saveToFile();
         activityManager.requestUpdate();
         logSerial.printf("BOLD=%u\n", (unsigned)SETTINGS.fakeBold);
+      } else if (cmd.startsWith("DARK")) {
+        // Serial-only dark-mode A/B for the scrim/surface audit on the device.
+        const int space = cmd.indexOf(' ');
+        SETTINGS.screenInverted = space > 0 ? (cmd.substring(space + 1).toInt() != 0) : !SETTINGS.screenInverted;
+        display.setInverted(SETTINGS.screenInverted != 0);
+        SETTINGS.saveToFile();
+        activityManager.requestUpdate();
+        logSerial.printf("DARK=%u\n", (unsigned)SETTINGS.screenInverted);
       } else if (cmd == "CONFIRM") {
         if (auto* activity = activityManager.currentActivityPtr()) activity->debugConfirm();
       } else if (cmd == "ROWDOWN" || cmd == "ROWUP") {
