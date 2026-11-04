@@ -24,7 +24,7 @@
 #include "ReaderToolbarUi.h"
 #include "components/OptionPopup.h"
 #ifdef BOARD_HAS_PSRAM
-#include "activities/apps/jjwxc/JjwxcPsramAllocator.h"
+#include "booksource/PsramAllocator.h"
 #endif
 
 class TtfEpdFont;
@@ -518,6 +518,9 @@ class EpubReaderActivity final : public ReaderActivity {
   std::vector<JjwxcCommentSidecar::Count, jjwxc::PsramAllocator<JjwxcCommentSidecar::Count>> commentCounts_;
 
   void resolveJjwxcBook();
+  // Re-resolve the file path after the source repackaged the book (a title
+  // change renames the artefact). No-op when no source component is linked.
+  void resolveSourceBookPathAfterRepackage(std::string& path);
   void loadJjwxcCommentCounts();
   uint16_t commentTotalFor(uint32_t paragraphId) const;
   // Fills `out` with this page's bubbles. Returns the count. `top/right/bottom/

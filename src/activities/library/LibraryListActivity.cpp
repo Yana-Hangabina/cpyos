@@ -33,8 +33,7 @@
 #include "fontIds.h"
 #include "util/BookCacheUtils.h"
 #ifdef BOARD_HAS_PSRAM
-#include "activities/apps/jjwxc/JjwxcActivity.h"
-#include "activities/apps/jjwxc/JjwxcUpdates.h"
+#include "booksource/BookSource.h"
 #endif
 #include "util/BookCoverLoader.h"
 
@@ -535,33 +534,40 @@ void LibraryListActivity::syncShelfAndUpdates() {
   // is what makes a freshly copied book appear. Only then ask the online side.
   promptRebuildIndex();
 #ifdef BOARD_HAS_PSRAM
-  if (!jjwxcUpdates::sessionPresent()) return;
+  if (!booksource::sessionPresent()) return;
   // The app's shelf walk is the only code that may hold a TLS session: it runs
   // on the PSRAM-stacked worker task and gives the heap back before returning
   // (JjwxcActivity::RefreshUpdates). Doing it here would put a handshake on the
   // render task, which is how a 60-second freeze happens when the AP is gone.
   const bool reopenIndex = index.isOpen();
   index.close();
-  JjwxcActivity::requestDeepLink("", JjwxcActivity::DeepLinkAction::RefreshUpdates);
-  const bool started = startActivityForResultWith<JjwxcActivity>([this, reopenIndex](const ActivityResult& result) {
+  booksource::ISource* source = booksource::active();
+  if (source == nullptr) {
+    if (reopenIndex && !index.open(library::libraryIndexPath())) LOG_ERR("LIB", "cannot reopen library index");
+    return;
+  }
+  source->requestAppLink({booksource::AppAction::RefreshUpdates});
+  std::unique_ptr<Activity> app = source->newAppActivity(renderer, mappedInput);
+  if (!app) {
+    LOG_ERR("LIB", "OOM: source update check activity");
+    source->requestAppLink({booksource::AppAction::None});
+    if (reopenIndex && !index.open(library::libraryIndexPath())) LOG_ERR("LIB", "cannot reopen library index");
+    return;
+  }
+  startActivityForResult(std::move(app), [this, reopenIndex](const ActivityResult& result) {
     swallowHeldReleases();
     if (reopenIndex && !index.open(library::libraryIndexPath())) LOG_ERR("LIB", "cannot reopen library index");
     // The snapshot changed underneath us; the badges must re-read the card.
-    jjwxcUpdates::invalidate();
-    const auto* jjwxcResult = std::get_if<JjwxcReaderResult>(&result.data);
-    const bool completed = jjwxcResult != nullptr && jjwxcResult->completed;
-    LOG_INF("LIB", "JJWXC update check %s", completed ? "ok" : "failed");
+    booksource::invalidateUpdates();
+    const auto* sourceResult = std::get_if<booksource::AppResult>(&result.data);
+    const bool completed = sourceResult != nullptr && sourceResult->completed;
+    LOG_INF("LIB", "source update check %s", completed ? "ok" : "failed");
     const char* options[] = {tr(STR_OK_BUTTON)};
     optionPopup.showMessage(tr(STR_LIBRARY),
                             completed ? tr(STR_JJWXC_UPDATES_CHECKED) : tr(STR_JJWXC_UPDATES_FAILED), options, 1, 0,
                             [this](int) { swallowHeldReleases(); });
     requestUpdate(true);
   });
-  if (!started) {
-    LOG_ERR("LIB", "OOM: JJWXC update check activity");
-    JjwxcActivity::requestDeepLink("", JjwxcActivity::DeepLinkAction::None);
-    if (reopenIndex && !index.open(library::libraryIndexPath())) LOG_ERR("LIB", "cannot reopen library index");
-  }
 #endif
 }
 
@@ -650,8 +656,10 @@ void LibraryListActivity::jjwxcSearchTrampoline(void* ctx, const char* query) {
 
 void LibraryListActivity::openJjwxcSearch(const char* query) {
 #ifdef BOARD_HAS_PSRAM
-  JjwxcActivity::requestSearchDeepLink(query);
-  activityManager.goToJjwxc();
+  if (booksource::ISource* source = booksource::active()) {
+    source->requestSearch(query);
+    activityManager.goToJjwxc();
+  }
 #endif
 }
 
@@ -925,7 +933,7 @@ void LibraryListActivity::applyFilter() {
       // downloaded to the card) and 本地 (everything else the index picked up).
       path.clear();
       if (!index.readPath(record, path)) continue;
-      const bool isJjwxc = path.rfind("/JJWXC/", 0) == 0;
+      const bool isJjwxc = booksource::badgeForPath(path.c_str()) != nullptr;
       const bool isWeRead = path.rfind("/WeRead/", 0) == 0;
       switch (chipFilter) {
         case SourceChip::Jjwxc:
@@ -1071,7 +1079,7 @@ void LibraryListActivity::appendSourceSuffix(const int entry, std::string& autho
   // a claim this device has no evidence for.
   uint32_t newChapters = 0;
 #ifdef BOARD_HAS_PSRAM
-  if (path.rfind("/JJWXC/", 0) == 0) newChapters = jjwxcUpdates::gapForPath(path.c_str()).newChapters;
+  if (path.rfind("/JJWXC/", 0) == 0) newChapters = booksource::updateGapForPath(path.c_str()).newChapters;
 #endif
   if (newChapters > 0) {
     char tail[48];
@@ -1909,7 +1917,7 @@ void LibraryListActivity::buildCoverGrid(UiScreen& screen) {
             } else if (badgePath.rfind("/JJWXC/", 0) == 0) {
               gridSlotSource[slot] = 3;
 #ifdef BOARD_HAS_PSRAM
-              const auto gap = jjwxcUpdates::gapForPath(badgePath.c_str());
+              const auto gap = booksource::updateGapForPath(badgePath.c_str());
               gridSlotNew[slot] = static_cast<uint16_t>(std::min<uint32_t>(gap.newChapters, 999));
 #endif
             } else {

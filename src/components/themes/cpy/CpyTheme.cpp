@@ -1,5 +1,5 @@
 #include "CpyTheme.h"
-#include "activities/apps/jjwxc/JjwxcCacheService.h"
+#include "booksource/BookSource.h"
 
 #include <GfxRenderer.h>
 #include <HalGPIO.h>
@@ -999,25 +999,25 @@ void CpyTheme::drawMainTabTitle(const GfxRenderer& renderer, const Rect rect, co
 
   // Background paragraph-comment cache state, left of the date. It only exists
   // while there is work or an unacknowledged completed item.
-  const auto cacheBadge = jjwxc_cache_service::badge();
+  const auto cacheBadge = booksource::jobBadge();
   int cacheLeft = metaLeft;
-  if (cacheBadge != jjwxc_cache_service::Badge::None) {
+  if (cacheBadge != booksource::JobBadge::None) {
     constexpr int size = 22;
     const int x = metaLeft - 12 - size;
     const int y = centerY - size / 2;
     cacheLeft = x;
     switch (cacheBadge) {
-      case jjwxc_cache_service::Badge::Running:
+      case booksource::JobBadge::Working:
         renderer.fillRect(x + 9, y + 2, 4, 10, true);
         renderer.drawLine(x + 4, y + 11, x + 11, y + 18, 3, true);
         renderer.drawLine(x + 11, y + 18, x + 18, y + 11, 3, true);
         renderer.drawLine(x + 3, y + 21, x + 19, y + 21, 2, true);
         break;
-      case jjwxc_cache_service::Badge::Paused:
+      case booksource::JobBadge::Paused:
         renderer.fillRect(x + 6, y + 3, 4, 16, true);
         renderer.fillRect(x + 14, y + 3, 4, 16, true);
         break;
-      case jjwxc_cache_service::Badge::Done:
+      case booksource::JobBadge::Done:
         renderer.drawLine(x + 3, y + 12, x + 9, y + 18, 3, true);
         renderer.drawLine(x + 9, y + 18, x + 19, y + 4, 3, true);
         break;
@@ -1115,8 +1115,8 @@ void CpyTheme::drawMainTabStatusBar(const GfxRenderer& renderer, const Rect rect
   // Background paragraph-comment cache state. It sits just left of the date (or
   // the battery when the clock is not set) and only exists while there is work
   // or an unacknowledged completed item.
-  const auto cacheBadge = jjwxc_cache_service::badge();
-  if (cacheBadge != jjwxc_cache_service::Badge::None) {
+  const auto cacheBadge = booksource::jobBadge();
+  if (cacheBadge != booksource::JobBadge::None) {
     const int size = 22;
     int iconRight = right - CpyMetrics::values.batteryWidth - 10;
     if (now > 1700000000) {
@@ -1129,18 +1129,18 @@ void CpyTheme::drawMainTabStatusBar(const GfxRenderer& renderer, const Rect rect
     const int x = iconRight - size;
     const int y = rect.y + (rect.height - size) / 2;
     switch (cacheBadge) {
-      case jjwxc_cache_service::Badge::Running:
+      case booksource::JobBadge::Working:
         // Down-arrow into a tray: "downloading".
         renderer.fillRect(x + 9, y + 2, 4, 10, true);
         renderer.drawLine(x + 4, y + 11, x + 11, y + 18, 3, true);
         renderer.drawLine(x + 11, y + 18, x + 18, y + 11, 3, true);
         renderer.drawLine(x + 3, y + 21, x + 19, y + 21, 2, true);
         break;
-      case jjwxc_cache_service::Badge::Paused:
+      case booksource::JobBadge::Paused:
         renderer.fillRect(x + 6, y + 3, 4, 16, true);
         renderer.fillRect(x + 14, y + 3, 4, 16, true);
         break;
-      case jjwxc_cache_service::Badge::Done:
+      case booksource::JobBadge::Done:
         renderer.drawLine(x + 3, y + 12, x + 9, y + 18, 3, true);
         renderer.drawLine(x + 9, y + 18, x + 19, y + 4, 3, true);
         break;
