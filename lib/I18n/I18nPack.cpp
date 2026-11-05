@@ -208,6 +208,11 @@ Validity status() { return gStatus; }
 
 const char* statusText() { return gStatus == Validity::Ok ? nullptr : validityName(gStatus); }
 
+bool needsUpdate() {
+  if (!init()) return true;
+  return gHeader.keyCount != I18N_KEY_COUNT || gHeader.contentSignature != I18N_CONTENT_SIGNATURE;
+}
+
 bool isPacked(Language lang) {
   const auto index = static_cast<size_t>(lang);
   if (index >= static_cast<size_t>(Language::_COUNT)) return false;

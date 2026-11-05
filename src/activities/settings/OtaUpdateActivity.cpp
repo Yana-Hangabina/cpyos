@@ -152,6 +152,7 @@ void OtaUpdateActivity::onEnter() {
   resetUi();
   failedDetail = nullptr;
   packsOnly = false;
+  autoCheckPending = autoCheckPacks;
   app.on(ACTION_RELEASE_PAGE, &OtaUpdateActivity::onReleasePage, this);
   app.on(ACTION_INSTALL_UPDATE, &OtaUpdateActivity::onInstallUpdate, this);
   app.setScreen(&OtaUpdateActivity::updateScreen, this);
@@ -661,6 +662,11 @@ void OtaUpdateActivity::runUpdateInstall() {
 }
 
 void OtaUpdateActivity::loop() {
+  if (autoCheckPending) {
+    autoCheckPending = false;
+    beginWifiSelection();
+    return;
+  }
   switch (state) {
     case State::Ready: {
       if (waitForConfirmRelease) {

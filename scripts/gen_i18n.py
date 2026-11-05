@@ -1453,6 +1453,30 @@ def main(
         languages, language_names, language_bcp47, string_keys, translations, inherited_sets = (
             load_translations(translations_dir, verbose, only_languages)
         )
+        # A released pack is positional. New images accept an older pack only
+        # when its key order is a prefix of the current order, so the order file
+        # freezes every key that has ever shipped (including unused ones) and
+        # new keys are appended. Never remove or reorder an entry here.
+        key_order_path = os.path.join(output_dir, "key_order.txt")
+        ordered_keys: List[str] = []
+        if os.path.isfile(key_order_path):
+            ordered_keys = [
+                line.strip()
+                for line in Path(key_order_path).read_text(encoding="utf-8").splitlines()
+                if line.strip() and not line.lstrip().startswith("#")
+            ]
+            missing_ordered = [key for key in ordered_keys if key not in translations]
+            if missing_ordered:
+                print(
+                    "Error: key_order.txt lists keys missing from the translations; "
+                    "restore them or update the order deliberately:",
+                    file=sys.stderr,
+                )
+                for key in missing_ordered[:10]:
+                    print(f"  - {key}", file=sys.stderr)
+                sys.exit(1)
+            ordered_set = set(ordered_keys)
+            string_keys = ordered_keys + [key for key in string_keys if key not in ordered_set]
         builtin = parse_builtin_langs(builtin_langs, languages)
 
         # --- Unused-string detection ---
@@ -1510,12 +1534,23 @@ def main(
             print()
 
         if unused_set and strip_unused:
-            string_keys = [k for k in string_keys if k not in unused_set]
+            # Keep every frozen key even if the current source no longer calls
+            # it: dropping it would shift the positional offsets of a newer
+            # image. Only keys added after the frozen list may be stripped.
+            frozen = set(ordered_keys)
+            removable = {key for key in unused_set if key not in frozen}
+            string_keys = [k for k in string_keys if k not in removable]
             translations = {
-                k: v for k, v in translations.items() if k not in unused_set
+                k: v for k, v in translations.items() if k not in removable
             }
             inherited_sets = [s - unused_set for s in inherited_sets]
-            print(f"  Stripping {len(unused_set)} unused string(s) from output.")
+            print(f"  Stripping {len(removable)} unused string(s) from output.")
+
+        # Freeze the exact order that was just emitted. New keys are appended
+        # here, so the next release sees them as part of the prefix. Keys in the
+        # file are never removed automatically; a deliberate edit is required.
+        if os.path.isfile(key_order_path):
+            Path(key_order_path).write_text("\n".join(string_keys) + "\n", encoding="utf-8")
 
         out = Path(output_dir)
         generate_keys_header(
