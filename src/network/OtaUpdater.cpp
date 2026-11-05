@@ -362,8 +362,19 @@ OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate(const Channel requestedCh
   // The mirror-prefixed release URL is the primary route, but a hung mirror
   // used to block the whole check until the 45 s socket timeout (0.6.0). Try a
   // bounded size/timeout list instead: release URL, Pages copy, direct GitHub.
-  const std::string fastest = selectFastestDownloadUrl(CrossMuxEndpoints::CPYOS_OTA_URL, 3000);
-  const char* manifestCandidates[] = {fastest.c_str(), CrossMuxEndpoints::CPYOS_OTA_PAGES_URL};
+  // A dead route must not cost seven full TLS probes. Try a short, ordered
+  // list with a hard per-request timeout; Pages is first because it is a single
+  // host and is what the earliest CPYOS releases used successfully.
+  constexpr char kGithubManifest[] =
+      "https://github.com/Yana-Hangabina/cpyos/releases/latest/download/readpico-ota.json";
+  constexpr char kGhfastManifest[] =
+      "https://ghfast.top/https://github.com/Yana-Hangabina/cpyos/releases/latest/download/readpico-ota.json";
+  const char* manifestCandidates[] = {
+      CrossMuxEndpoints::CPYOS_OTA_PAGES_URL,
+      kGhfastManifest,
+      CrossMuxEndpoints::CPYOS_OTA_URL,
+      kGithubManifest,
+  };
   for (const char* candidate : manifestCandidates) {
     if (candidate == nullptr || candidate[0] == '\0') continue;
     if (std::strlen(candidate) >= releaseUrlCapacity) {
@@ -521,25 +532,33 @@ OtaUpdater::OtaUpdaterError OtaUpdater::loadPackManifest() {
     LOG_ERR("OTA", "pack manifest: no release URL yet");
     return HTTP_ERROR;
   }
-  const std::string packsUrl = siblingAssetUrl(manifestUrl.empty() ? otaUrl : manifestUrl, "readpico-packs.txt");
-  if (packsUrl.empty()) {
-    LOG_ERR("OTA", "pack manifest: cannot derive a sibling URL");
-    return HTTP_ERROR;
-  }
+  const std::string primaryPacks = siblingAssetUrl(manifestUrl.empty() ? otaUrl : manifestUrl, "readpico-packs.txt");
+  const std::string pagesPacks = siblingAssetUrl(CrossMuxEndpoints::CPYOS_OTA_PAGES_URL, "readpico-packs.txt");
+  const std::string ghfastPacks =
+      "https://ghfast.top/https://github.com/Yana-Hangabina/cpyos/releases/latest/download/readpico-packs.txt";
+  const std::string proxyPacks = siblingAssetUrl(CrossMuxEndpoints::CPYOS_OTA_URL, "readpico-packs.txt");
+  const std::string packCandidates[] = {primaryPacks, pagesPacks, ghfastPacks, proxyPacks};
 
   auto body = makeUniqueNoThrow<char[]>(kPackManifestBytes);
   if (!body) return OOM_ERROR;
   size_t bodyLen = 0;
-  const bool fetchOk = HttpDownloader::fetchUrl(packsUrl, [&](const uint8_t* data, size_t len) {
-    if (bodyLen + len >= kPackManifestBytes) return false;
-    std::memcpy(body.get() + bodyLen, data, len);
-    bodyLen += len;
-    return true;
-  }, "", "", /*timeoutMs=*/12000);
-  if (!fetchOk) {
-    LOG_ERR("OTA", "pack manifest fetch failed: %s", packsUrl.c_str());
-    return HTTP_ERROR;
+  bool fetchOk = false;
+  for (const std::string& packsUrl : packCandidates) {
+    if (packsUrl.empty()) continue;
+    bodyLen = 0;
+    fetchOk = HttpDownloader::fetchUrl(packsUrl, [&](const uint8_t* data, size_t len) {
+      if (bodyLen + len >= kPackManifestBytes) return false;
+      std::memcpy(body.get() + bodyLen, data, len);
+      bodyLen += len;
+      return true;
+    }, "", "", /*timeoutMs=*/12000);
+    if (fetchOk) {
+      LOG_INF("OTA", "pack manifest: %s", packsUrl.c_str());
+      break;
+    }
+    LOG_ERR("OTA", "pack manifest failed via %s", packsUrl.c_str());
   }
+  if (!fetchOk) return HTTP_ERROR;
   body[bodyLen] = '\0';
 
   const esp_partition_t* partition = dataPartition();
