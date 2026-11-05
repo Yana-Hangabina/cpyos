@@ -109,6 +109,7 @@ class Activity {
   virtual void debugDismissHint() {}
   virtual void debugOpenJjwxcComment() {}
   virtual void debugOpenFakeJjwxcComment() {}
+  virtual void debugOpenJjwxcChapterComments() {}
   // Serial-only probe for the comment panel's background prefetch: exercise the
   // real refresh/like paths without a touch screen.
   virtual void debugRefreshJjwxcComment() {}

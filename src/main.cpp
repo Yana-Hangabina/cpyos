@@ -2159,6 +2159,9 @@ void loop() {
         if (auto* activity = activityManager.currentActivityPtr()) activity->debugLikeJjwxcComment();
       } else if (cmd == "COMMENT") {
         if (auto* activity = activityManager.currentActivityPtr()) activity->debugOpenJjwxcComment();
+      } else if (cmd == "CHCOMMENT") {
+        // Serial hook for the reader's whole-chapter (章评) panel.
+        if (auto* activity = activityManager.currentActivityPtr()) activity->debugOpenJjwxcChapterComments();
 #if defined(BOARD_HAS_PSRAM) && defined(CROSSPOINT_BOOKSOURCE_JJWXC)
       } else if (cmd == "JJCACHEUI") {
 #ifdef BOARD_HAS_PSRAM

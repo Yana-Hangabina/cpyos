@@ -782,6 +782,12 @@ update this section.
   a chapter this account cannot read again. There is no whole-book "refreshing"
   flag: an existing EPUB never triggers a re-pull, and refreshing is an explicit
   user action that ignores the remembered state.
+- `<novelId>/comments/<chapterId>.bin` is `JJC1` (per-paragraph comment totals) and
+  `<novelId>/comments/<chapterId>-<paragraphId>.bin` is `JJD1` (one page of comment
+  bodies). `paragraphId == 0` is the whole-chapter (章评) scope, stored at
+  `comments/<chapterId>-0.bin`; the JJD1 image itself is paragraph-agnostic. Byte
+  layouts live in `lib/Epub/Epub/JjwxcCommentSidecar.h`. A rejected image degrades
+  to "no offline comments" and is never partially applied.
 - `<novelId>/novel.bin` is `JXN1` (`0x314E584A`), a header plus exactly one
   368-byte record: `char novelId[16]`, `char title[96]`, `char author[48]`,
   `char coverUrl[192]`, `uint32 remoteChapterCount`, `uint32 cachedChapterCount`,

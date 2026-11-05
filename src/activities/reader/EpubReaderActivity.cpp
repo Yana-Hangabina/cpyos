@@ -3020,6 +3020,9 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
       // growing a second network path inside the reader.
       openJjwxcBookDetail();
       return;
+    case EpubReaderMenuActivity::MenuAction::JJWXC_CHAPTER_COMMENTS:
+      openJjwxcChapterComments();
+      return;
 #endif
     case EpubReaderMenuActivity::MenuAction::SELECT_CHAPTER: {
       const int spineIdx = currentSpineIndex;
@@ -7507,6 +7510,7 @@ int EpubReaderActivity::layoutCommentBubbles(const Page&, int, int, int, int, in
 void EpubReaderActivity::drawCommentBubbles() const {}
 void EpubReaderActivity::drawCommentBubbleList(const CommentBubble*, int) const {}
 void EpubReaderActivity::openCommentBubble(const CommentBubble&) {}
+void EpubReaderActivity::openJjwxcChapterComments() {}
 void EpubReaderActivity::drawJjwxcPlaceholderAction(int, int) {
   jjwxcActionActive_ = false;
   jjwxcMoreActive_ = false;
@@ -7519,5 +7523,6 @@ void EpubReaderActivity::openJjwxcChapterAction(uint32_t, bool, int) {}
 void EpubReaderActivity::prepareForJjwxcChild() {}
 void EpubReaderActivity::debugOpenFakeJjwxcComment() {}
 void EpubReaderActivity::debugOpenJjwxcComment() {}
+void EpubReaderActivity::debugOpenJjwxcChapterComments() {}
 void EpubReaderActivity::debugOpenStressComment() {}
 #endif
