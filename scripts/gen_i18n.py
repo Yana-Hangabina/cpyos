@@ -740,6 +740,18 @@ def generate_keys_header(
     """
     compiled = [c for c in languages if builtin is None or c in builtin]
     embedded_zh = "ZH_CN" in compiled
+    # Prefix fingerprints let a newer image read a pack built before keys were
+    # appended: I18N_KEY_PREFIX_SIGNATURES[n] is fnv1a32(keys[:n]). The loader
+    # accepts an older pack only when its recorded signature equals the prefix,
+    # then treats the missing keys as English. Append-only key order is the
+    # contract that makes this safe; removing or reordering a key still rejects.
+    prefix_signatures: List[int] = [0x811C9DC5]
+    prefix_value = 0x811C9DC5
+    for key in string_keys:
+        for byte in key.encode("ascii") + b"\x00":
+            prefix_value ^= byte
+            prefix_value = (prefix_value * 0x01000193) & 0xFFFFFFFF
+        prefix_signatures.append(prefix_value)
     lines: List[str] = [
         "#pragma once",
         "#include <cstdint>",
@@ -748,17 +760,26 @@ def generate_keys_header(
         CLANG_FORMAT_OFF_COMMENT,
         "",
         "// Number of string keys and an FNV-1a fingerprint of their names in enum",
-        "// order. The data-partition language pack records the same pair; a pack",
-        "// built from a different translation set is rejected wholesale rather than",
-        "// read at the wrong offsets.",
+        "// order. The data-partition language pack records the same pair. A newer",
+        "// image accepts an older pack when its signature matches the prefix below;",
+        "// keys appended since then fall back to English instead of rejecting the",
+        "// whole pack. Removing or reordering keys still requires a fresh pack.",
         f"constexpr uint32_t I18N_KEY_COUNT = {len(string_keys)};",
         f"constexpr uint32_t I18N_KEY_SIGNATURE = 0x{fnv1a32(string_keys):08X}u;",
         "",
+        "// I18N_KEY_PREFIX_SIGNATURES[n] = FNV-1a over the first n key names.",
+        "// Used to accept language packs built before new keys were appended.",
+        "constexpr uint32_t I18N_KEY_PREFIX_SIGNATURES[] = {",
+        *[f"    0x{value:08X}u," for value in prefix_signatures],
+        "};",
+        "static_assert(sizeof(I18N_KEY_PREFIX_SIGNATURES) / sizeof(uint32_t) ==",
+        "                  I18N_KEY_COUNT + 1,",
+        '              "prefix signature table must cover every key count");',
+        "",
         "// FNV-1a over every translation value, key order then language order, each",
-        "// NUL-terminated. The pack records the same number, so a pack rebuilt from",
-        "// edited text with an unchanged key set is rejected instead of quietly",
-        "// serving stale translations. The device cannot recompute this: it holds",
-        "// only the embedded languages.",
+        "// NUL-terminated. A mismatch is logged but no longer rejects the pack:",
+        "// translations are content, not schema. Missing or stale text falls back",
+        "// per key instead of discarding every language.",
         f"constexpr uint32_t I18N_CONTENT_SIGNATURE = 0x{content_signature_value:08X}u;",
         "",
         "// 1 when Chinese is embedded in this build's image. The pack build keeps",

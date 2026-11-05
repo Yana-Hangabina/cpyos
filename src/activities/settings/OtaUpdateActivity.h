@@ -28,6 +28,7 @@ class OtaUpdateActivity : public Activity, private UiAppHost {
   int selectedReadyRow = 0;
   bool waitForConfirmRelease = false;
   bool readingStatsReleased = false;
+  bool packsOnly = false;
   size_t progressBytes = 0;
   size_t progressTotalBytes = 0;
   unsigned int lastProgressRefreshPercent = 0;
