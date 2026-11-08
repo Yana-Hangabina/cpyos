@@ -13,6 +13,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
+#include <cstring>
 #include <iterator>
 #include <new>
 
@@ -365,6 +367,20 @@ void ChapterHtmlSlimParser::flushPartWordBuffer() {
 
   // flush the buffer
   partWordBuffer[partWordBufferIndex] = '\0';
+  // The cap owns the block's first visible character, so it never reaches addWord. A
+  // block whose text is preceded by something else (a list bullet) keeps no cap.
+  if (dropCap.scale256 != 0 && dropCap.letterPending) {
+    if (insideTableCell || currentTextBlock->size() > 0) {
+      dropCap.scale256 = 0;
+    } else if (consumeDropCapLetter()) {
+      // The whole word was the letter: the paragraph starts with the next word.
+      if (partWordBufferIndex == 0) {
+        nextWordContinues = false;
+        listItemBulletOnly = false;
+        return;
+      }
+    }
+  }
   const size_t wordBytes = static_cast<size_t>(partWordBufferIndex);
   if (insideTableCell && !tableRowStacked && tableCellTextBytes + wordBytes > MAX_GRID_TABLE_CELL_BYTES) {
     fallbackTableRowToStacked();
@@ -426,6 +442,18 @@ void ChapterHtmlSlimParser::breakPreservedLine() {
 constexpr float MIN_BLOCK_FONT_SCALE = 0.5f;
 constexpr float MAX_BLOCK_FONT_SCALE = 3.0f;
 
+// Drop caps (layout milestone M6): a ::first-letter size of at least 2x the block's own
+// text, capped at the 3x the bilinear resampler still reads cleanly, and never fewer
+// than two text lines so the glyph cannot swallow the whole first line.
+constexpr float MIN_DROP_CAP_RATIO = 2.0f;
+constexpr float MAX_DROP_CAP_RATIO = 3.0f;
+constexpr uint8_t MIN_DROP_CAP_LINES = 2;
+constexpr uint8_t MAX_DROP_CAP_LINES = 3;
+
+// Leading whitespace is indentation, not the first letter, so a drop cap takes the first
+// visible character after it.
+constexpr bool isDropCapSkippable(const uint32_t cp) { return cp == ' ' || cp == '\t' || cp == 0xA0 || cp == 0x3000; }
+
 // Browser default sizes for <h1>..<h6>, relative to the parent block.
 constexpr float HEADING_FONT_SCALES[] = {2.0f, 1.5f, 1.17f, 1.0f, 0.83f, 0.67f};
 
@@ -452,6 +480,7 @@ void ChapterHtmlSlimParser::startNewTextBlock(const BlockStyle& blockStyle) {
       }
 
       currentTextBlock->setBlockStyle(style.getCombinedBlockStyle(incoming, BlockStyle::CombineAxis::Vertical));
+      applyPendingDropCap();
       currentBlockParagraphIndex = activeParagraphIndex;
       inlineSize = InlineSizeState{};
 
@@ -482,6 +511,7 @@ void ChapterHtmlSlimParser::startNewTextBlock(const BlockStyle& blockStyle) {
   // The previous block was just laid out (makePages used inlineSize); the new block
   // starts with its own sizing state.
   inlineSize = InlineSizeState{};
+  applyPendingDropCap();
   currentTextBlock =
       makeUniqueNoThrow<ParsedText>(extraParagraphSpacing, firstLineIndent, hyphenationEnabled, focusReadingEnabled,
                                     blockStyle, collectTouchLinks, paragraphIndentSpaces, firstLineIndentPx);
@@ -1615,6 +1645,7 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
     // blocks that restart from it.
     auto stackEntry = accumulated;
     stackEntry.pageBreakBefore = false;
+    self->requestDropCap(self->firstLetterStyle, accumulated.fontScale);
     self->blockStyleStack.push_back(stackEntry);
     self->startNewTextBlock(accumulated.withoutBottom());
     if (self->hasFailed()) return;
@@ -1658,6 +1689,7 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                                                                                   BlockStyle::CombineAxis::Horizontal);
       auto stackEntry = accumulated;
       stackEntry.pageBreakBefore = false;
+      self->requestDropCap(self->firstLetterStyle, accumulated.fontScale);
       self->blockStyleStack.push_back(stackEntry);
       self->startNewTextBlock(accumulated.withoutBottom());
       if (self->hasFailed()) return;
@@ -2615,6 +2647,119 @@ bool ChapterHtmlSlimParser::parseAndBuildPages() {
   return finishParse();
 }
 
+void ChapterHtmlSlimParser::requestDropCap(const CssStyle& firstLetterStyle, const float blockScale) {
+  pendingDropCapScale = 0;
+  if (!firstLetterStyle.hasFontSize()) return;
+  const CssLength& size = firstLetterStyle.fontSize;
+  float ratio = 0.0f;
+  if (size.unit == CssUnit::Em) {
+    ratio = size.value;
+  } else if (size.unit == CssUnit::Rem) {
+    ratio = blockScale > 0.0f ? size.value / blockScale : size.value;
+  }
+  if (ratio < MIN_DROP_CAP_RATIO) return;
+  const float clamped = std::clamp(ratio, MIN_DROP_CAP_RATIO, MAX_DROP_CAP_RATIO);
+  pendingDropCapScale = static_cast<uint16_t>(std::lround(clamped * 256.0f));
+}
+
+void ChapterHtmlSlimParser::applyPendingDropCap() {
+  if (pendingDropCapScale == 0) return;
+  dropCap = DropCapState{};
+  dropCap.scale256 = pendingDropCapScale;
+  pendingDropCapScale = 0;
+}
+
+// The element that opens the next block may already have left its request behind, so
+// only the state of the block that just laid out is cleared here.
+void ChapterHtmlSlimParser::resetDropCap() {
+  const uint16_t pending = pendingDropCapScale;
+  dropCap = DropCapState{};
+  pendingDropCapScale = pending;
+}
+
+bool ChapterHtmlSlimParser::measureDropCapGlyph(const int face, const uint32_t codepoint, const char* utf8,
+                                                const size_t utf8Len, int& width, int& height) const {
+  // An SD face only knows the metrics of the glyphs it was asked to load, so ask for the
+  // cap's letter first instead of silently dropping the cap.
+  if (renderer.isSdCardFont(face) && utf8 != nullptr && utf8Len > 0) {
+    const char* segment = utf8;
+    const size_t length = utf8Len;
+    renderer.ensureSdCardFontReady(face, &segment, &length, 1, false, false, 0x01);
+  }
+  return renderer.getScaledCodepointMetrics(face, codepoint, dropCap.scale256, EpdFontFamily::REGULAR, width, height);
+}
+
+bool ChapterHtmlSlimParser::consumeDropCapLetter() {
+  if (dropCap.scale256 == 0 || !dropCap.letterPending) return false;
+  const auto* const base = reinterpret_cast<const unsigned char*>(partWordBuffer);
+  const auto* const end = base + static_cast<size_t>(partWordBufferIndex);
+  const auto* letter = base;
+  size_t skipped = 0;
+  while (letter < end) {
+    const unsigned char* before = letter;
+    if (!isDropCapSkippable(utf8NextCodepoint(&letter))) {
+      letter = before;
+      break;
+    }
+    ++skipped;
+  }
+  // Only indentation so far: keep the cap pending for the word that follows.
+  if (letter >= end) return false;
+
+  const unsigned char* afterLetter = letter;
+  const uint32_t codepoint = utf8NextCodepoint(&afterLetter);
+  const size_t letterBytes = static_cast<size_t>(afterLetter - letter);
+  int width = 0;
+  int height = 0;
+  // A cap that cannot be measured would swallow the character, so it is only taken when
+  // the section face can draw it; the block then stays an ordinary paragraph.
+  if (!measureDropCapGlyph(fontId, codepoint, reinterpret_cast<const char*>(letter), letterBytes, width, height)) {
+    dropCap.scale256 = 0;
+    return false;
+  }
+  dropCap.codepoint = codepoint;
+  dropCap.utf8Len = static_cast<uint8_t>(letterBytes);
+  memcpy(dropCap.utf8, letter, letterBytes);
+  dropCap.utf8[dropCap.utf8Len] = '\0';
+  dropCap.letterPending = false;
+  partWordVisibleOffset += static_cast<uint32_t>(skipped + 1);
+  const size_t consumed = static_cast<size_t>(afterLetter - base);
+  partWordBufferIndex -= static_cast<int>(consumed);
+  memmove(partWordBuffer, afterLetter, static_cast<size_t>(partWordBufferIndex));
+  partWordBuffer[partWordBufferIndex] = '\0';
+  return true;
+}
+
+bool ChapterHtmlSlimParser::layoutDropCap(ParsedText& text, const int layoutFontId, const int lineHeight) {
+  if (dropCap.codepoint == 0 || dropCap.scale256 == 0) return false;
+  if (verticalText || lineHeight <= 0) {
+    dropCap.scale256 = 0;
+    return false;
+  }
+  int width = 0;
+  int height = 0;
+  if (!measureDropCapGlyph(layoutFontId, dropCap.codepoint, dropCap.utf8, dropCap.utf8Len, width, height) &&
+      !measureDropCapGlyph(fontId, dropCap.codepoint, dropCap.utf8, dropCap.utf8Len, width, height)) {
+    dropCap.scale256 = 0;
+    LOG_DBG("EHP", "drop cap skipped: no glyph for U+%04X", static_cast<unsigned>(dropCap.codepoint));
+    return false;
+  }
+  const int span = (height + lineHeight - 1) / lineHeight;
+  dropCap.width = static_cast<uint16_t>(width);
+  dropCap.height = static_cast<uint16_t>(height);
+  dropCap.lines = static_cast<uint8_t>(std::clamp(span, static_cast<int>(MIN_DROP_CAP_LINES),
+                                                 static_cast<int>(MAX_DROP_CAP_LINES)));
+  dropCap.faceId = layoutFontId != fontId ? layoutFontId : 0;
+  text.setDropCapReservation(width, dropCap.lines);
+  dropCap.emitPending = true;
+  if (!dropCapLogged) {
+    dropCapLogged = true;
+    LOG_DBG("EHP", "drop cap U+%04X at %ux over %u lines", static_cast<unsigned>(dropCap.codepoint),
+            dropCap.scale256 / 256, dropCap.lines);
+  }
+  return true;
+}
+
 bool ChapterHtmlSlimParser::openBorderBox(const BlockStyle& blockStyle) {
   // The box covers the block's content lane, i.e. exactly the x span addLineToPage
   // gives its lines, so edges land next to the text rather than in the margins.
@@ -2704,6 +2849,28 @@ bool ChapterHtmlSlimParser::addLineToPage(std::unique_ptr<TextBlock> line, const
   }
   pendingFootnotes.erase(pendingFootnotes.begin(), footnoteIt);
 
+  // The capped block's enlarged first letter belongs to the page that receives the
+  // block's first line. Appending it before that line keeps the element order, and
+  // doing it here (after the page break above) means a break leaves it with the text.
+  // The layout can still refuse the reservation (an auto-detected RTL block), and then
+  // there is no lane for the glyph.
+  if (dropCap.emitPending) {
+    dropCap.emitPending = false;
+    if (layoutParagraph != nullptr && layoutParagraph->dropCapReservationActive()) {
+      const int16_t capX = line->getBlockStyle().leftInset();
+      const int capBaseline = static_cast<int16_t>(currentPageNextY + renderer.getFontAscenderSize(lineFontId));
+      auto cap = makeUniqueNoThrow<PageDropCap>(dropCap.codepoint, dropCap.scale256, dropCap.width, dropCap.height,
+                                                dropCap.faceId, capX, capBaseline);
+      if (!cap) {
+        LOG_ERR("EHP", "OOM: PageDropCap (%u bytes)", static_cast<unsigned>(sizeof(PageDropCap)));
+        failAllocation("drop cap");
+        return false;
+      }
+      dropCap.element = cap.get();
+      currentPage->elements.push_back(std::move(cap));
+    }
+  }
+
   // Apply horizontal left inset (margin + padding) as x position offset
   const int16_t xOffset = line->getBlockStyle().leftInset();
   const int rubyShift = line->getRubyShift(renderer.getFontAscenderSize(lineFontId));
@@ -2726,6 +2893,7 @@ bool ChapterHtmlSlimParser::addLineToPage(std::unique_ptr<TextBlock> line, const
     failAllocation("page layout");
     return false;
   }
+  if (dropCap.element != nullptr && dropCap.line == nullptr) dropCap.line = pageLine.get();
   currentPage->elements.push_back(std::move(pageLine));
   currentLineHeight = static_cast<int16_t>(lineHeight);
   currentPageNextY += lineHeight;
@@ -2742,6 +2910,9 @@ void ChapterHtmlSlimParser::completeCurrentPage(const bool doBottomAlign) {
   // Every caller closes its box before handing the page off; dropping here only keeps a
   // stale pointer from outliving the page if a future path forgets.
   dropBorderBox();
+  // Same for the drop cap: its element and anchor line travel with the page.
+  dropCap.element = nullptr;
+  dropCap.line = nullptr;
   if (doBottomAlign) applyVerticalBottomAlign(currentPage.get());
   completePageFn(std::move(currentPage), xpathParagraphIndex, xpathListItemIndex, currentPageVisibleOffset);
 }
@@ -2797,6 +2968,21 @@ void ChapterHtmlSlimParser::breakPageCarryingLines(const page_break_policy::Carr
   std::array<std::unique_ptr<PageElement>, page_break_policy::kMaxCarriedLines> carried;
   std::array<uint32_t, page_break_policy::kMaxCarriedLines> carriedOffsets{};
   std::array<uint16_t, PageLinkList::MAX_SIZE> carriedLinkLines{};
+  // A drop cap is placed with its block's first line, so it moves with that line rather
+  // than staying behind on a page that no longer shows the character it enlarges.
+  std::unique_ptr<PageElement> carriedCap;
+  if (dropCap.element != nullptr && carry.lines > 0) {
+    size_t capIndex = 0;
+    while (capIndex < currentPage->elements.size() && currentPage->elements[capIndex].get() != dropCap.element) {
+      ++capIndex;
+    }
+    const size_t firstCarriedBeforeCap = currentPage->elements.size() - carry.lines;
+    if (capIndex + 1 == firstCarriedBeforeCap &&
+        currentPage->elements[firstCarriedBeforeCap].get() == dropCap.line) {
+      carriedCap = std::move(currentPage->elements[capIndex]);
+      currentPage->elements.erase(currentPage->elements.begin() + capIndex);
+    }
+  }
   const size_t firstCarried = currentPage->elements.size() - carry.lines;
   const int16_t carriedTop = carry.lines > 0 ? currentPage->elements[firstCarried]->yPos : 0;
   const int16_t carriedBottom = currentPageNextY;
@@ -2882,6 +3068,13 @@ void ChapterHtmlSlimParser::breakPageCarryingLines(const page_break_policy::Carr
   currentLineHeight = carry.lines > 0 ? carriedLineHeight : 0;
   currentPageVisibleOffsetSet = false;
   keepWithNextLines = 0;
+  if (carriedCap) {
+    carriedCap->yPos = static_cast<int16_t>(carriedCap->yPos - carriedTop);
+    dropCap.element = static_cast<PageDropCap*>(carriedCap.get());
+    currentPage->elements.push_back(std::move(carriedCap));
+    // The cap's anchor is the first line that travelled with it.
+    dropCap.line = carry.lines > 0 ? carried[0].get() : nullptr;
+  }
   for (size_t i = 0; i < carry.lines; ++i) {
     carried[i]->yPos = static_cast<int16_t>(carried[i]->yPos - carriedTop);
     setCurrentPageVisibleOffset(carriedOffsets[i]);
@@ -2993,6 +3186,12 @@ void ChapterHtmlSlimParser::makePages() {
   const int layoutFontId = prepareBlockFont(*currentTextBlock, blockScale);
   const int lineHeight = renderer.getLineHeight(layoutFontId, lineCompression);
 
+  // A drop cap reserves its column before the lines are broken, so measured width,
+  // break points and drawn x positions all describe the same lane.
+  if (dropCap.scale256 != 0 && !currentTextBlock->isEmpty()) {
+    layoutDropCap(*currentTextBlock, layoutFontId, lineHeight);
+  }
+
   // Apply top spacing before the paragraph (stored in pixels)
   const BlockStyle& blockStyle = currentTextBlock->getBlockStyle();
   if (blockStyle.marginTop > 0) {
@@ -3068,4 +3267,6 @@ void ChapterHtmlSlimParser::makePages() {
                              : 1.5f;
     currentPageNextY += static_cast<int16_t>(lineHeight * factor);
   }
+  // The cap belongs to the block that just placed its lines; the next one starts plain.
+  resetDropCap();
 }

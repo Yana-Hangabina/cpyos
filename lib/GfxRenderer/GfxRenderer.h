@@ -680,6 +680,10 @@ class GfxRenderer {
   // and the caller draws the plain character instead).
   bool drawScaledCodepoint(const EpdFontFamily& fontFamily, uint32_t codepoint, int x, int baselineY, int scale256,
                            EpdFontFamily::Style style = EpdFontFamily::REGULAR, bool black = true) const;
+  // Ink box of the same scaled codepoint, so the layout can reserve exactly the space
+  // drawScaledCodepoint will cover. False means "no glyph", and no cap is laid out.
+  bool getScaledCodepointMetrics(int fontId, uint32_t codepoint, int scale256, EpdFontFamily::Style style,
+                                 int& width, int& height) const;
   int getTextHeight(int fontId) const;
 
   // Grayscale functions

@@ -82,6 +82,12 @@ class ParsedText {
   bool isNaturalAlign;
   bool hasRtlWord;
   bool droppedWords = false;
+  // Drop-cap reservation (layout milestone M6). A block whose ::first-letter rule asks
+  // for one lays its first dropCapLines lines out to the right of the enlarged glyph.
+  // Both stay 0 for every other block, which keeps that layout byte for byte.
+  uint8_t dropCapLines = 0;
+  int16_t dropCapWidth = 0;
+  bool dropCapActive = false;
   // Lines this block still has after the one `layoutAndExtractLines` is currently
   // handing to its callback; -1 outside that window. Layout-only flow feedback for
   // orphan/widow control, never serialized.
@@ -111,6 +117,12 @@ class ParsedText {
   std::vector<size_t> computeHyphenatedLineBreaks(const GfxRenderer& renderer, int fontId, int pageWidth,
                                                   std::vector<uint16_t>& wordWidths, std::vector<bool>& continuesVec,
                                                   std::vector<bool>& noSpaceBeforeVec);
+  // Line ends of the block's first dropCapLines lines, measured against their reduced
+  // width. Empty when no drop cap is reserved or the block is right-to-left.
+  std::vector<size_t> computeDropCapLineBreaks(const GfxRenderer& renderer, int fontId, int pageWidth,
+                                               const std::vector<uint16_t>& wordWidths,
+                                               const std::vector<bool>& continuesVec,
+                                               const std::vector<bool>& noSpaceBeforeVec) const;
   bool hyphenateWordAtIndex(size_t wordIndex, int availableWidth, const GfxRenderer& renderer, int fontId,
                             std::vector<uint16_t>& wordWidths, bool allowFallbackBreaks);
   bool extractLine(size_t lineIndex, size_t lineBreak, size_t lastBreakAt, size_t lineCount, int pageWidth,
@@ -156,6 +168,14 @@ class ParsedText {
   bool isEmpty() const { return words.empty(); }
   bool hadDroppedWords() const { return droppedWords; }
   int linesAfterCurrentLine() const { return linesAfterCurrent; }
+  // Ask for a drop-cap reservation before layout: `lines` text lines start `width` px
+  // in from the block's left edge. Ignored (and reported by the getter) in RTL text,
+  // where the enlarged glyph has no column to sit in.
+  void setDropCapReservation(const int width, const uint8_t lines) {
+    dropCapWidth = static_cast<int16_t>(width);
+    dropCapLines = lines;
+  }
+  bool dropCapReservationActive() const { return dropCapActive; }
   bool layoutAndExtractLines(const GfxRenderer& renderer, int fontId, uint16_t viewportWidth,
                              const std::function<bool(std::unique_ptr<TextBlock>, uint32_t, bool)>& processLine,
                              bool includeLastLine = true, int8_t characterSpacing = 0,
