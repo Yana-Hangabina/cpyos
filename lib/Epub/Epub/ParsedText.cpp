@@ -665,7 +665,10 @@ int ParsedText::resolveFirstLineIndent(const bool isFirstLine, const GfxRenderer
     // centred heading is already positioned and must not be pushed right.
     if (!isNaturalAlign) return 0;
     const int base = blockStyle.textIndentDefined ? blockStyle.textIndent : 0;
-    return std::clamp(base + static_cast<int>(firstLineIndentPx), 0, kMaxFirstLineIndentPx);
+    // A negative text-indent is a legitimate hanging indent (lists, footnote
+    // markers) and the book compensates with margin-left; clamping it to zero
+    // would silently re-indent those paragraphs.
+    return std::clamp(base + static_cast<int>(firstLineIndentPx), -kMaxFirstLineIndentPx, kMaxFirstLineIndentPx);
   }
   const int spaceIndent =
       scaleSpace(renderer.getSpaceWidth(fontId, EpdFontFamily::REGULAR), wordSpacingPercent) * paragraphIndentSpaces;
