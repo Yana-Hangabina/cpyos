@@ -195,12 +195,15 @@ Effort: **8–11 dev-days** (borders ≈ 3, orphans/widows ≈ 3, tables ≈ 3�
 
 **Implementation notes measured on the current tree (2026-11-09):**
 
-- `CssPropertyFlags` is at **24/32 bits** (0..23); `page-break-before/after` (bits 21/22)
-  and `small-caps` (20) are **already parsed and cache-serialized** by M1 — L2/L3c only have to
-  apply them. 8 bits remain: borders can spend 2 (`bordersDefined`, `shaded`) with the four side
-  widths/styles folded into one `CssBorders` field, or 3 if double/dotted/dashed need separate
-  style enums. Any new *value* field also needs a CSS cache read/write line in
-  `CssParser.cpp` (`serializeStyle`/`deserializeStyle`) plus `CSS_CACHE_VERSION`.
+- `CssPropertyFlags` is now at **29/32 bits** (0..28): M4a took 24..28 for
+  `borderTop/Right/Bottom/Left` + `shaded`. `small-caps` (bit 20) is already parsed and
+  cache-serialized by M1, so L3c only has to apply it. Three bits remain; the next property
+  needs a second word and a CSS cache bump.
+- The TextBlock arena layout is verified as documented at `TextBlock.h:14-30`
+  (`textOff`, `xpos`, optional `focusSplitX`, `styles`, optional `focusBoundary`, `text`).
+  L3b's per-word slots must therefore go **before** the text region and the optional regions
+  stay conditional on a presence flag, or every resident page grows by `numWords` bytes for
+  books that never vary the font.
 - `Page::render` iterates elements in insertion order, so a `TAG 5` border box added at block
   start renders its background before the lines that follow it *only if* backgrounds are drawn
   first; the portable shape is a pre-pass over `elements` for shade, then the normal order for
