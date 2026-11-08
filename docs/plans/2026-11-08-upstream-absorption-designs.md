@@ -193,6 +193,26 @@ mode** (`Page::setVertical` has no column mapping for boxes) and must not distur
 
 Effort: **8–11 dev-days** (borders ≈ 3, orphans/widows ≈ 3, tables ≈ 3–4, plus soak).
 
+**Implementation notes measured on the current tree (2026-11-09):**
+
+- `CssPropertyFlags` is at **24/32 bits** (0..23); `page-break-before/after` (bits 21/22)
+  and `small-caps` (20) are **already parsed and cache-serialized** by M1 — L2/L3c only have to
+  apply them. 8 bits remain: borders can spend 2 (`bordersDefined`, `shaded`) with the four side
+  widths/styles folded into one `CssBorders` field, or 3 if double/dotted/dashed need separate
+  style enums. Any new *value* field also needs a CSS cache read/write line in
+  `CssParser.cpp` (`serializeStyle`/`deserializeStyle`) plus `CSS_CACHE_VERSION`.
+- `Page::render` iterates elements in insertion order, so a `TAG 5` border box added at block
+  start renders its background before the lines that follow it *only if* backgrounds are drawn
+  first; the portable shape is a pre-pass over `elements` for shade, then the normal order for
+  borders (two loops in `Page::render`).
+- Observed `TAG_PageLine` walkers that must keep skipping unknown tags (verify after M3 land):
+  `EpubReaderActivity.cpp` selection/word layout (2), bookmark `guideLine` scan, overlay chrome,
+  `PAGEDUMP`; `DictionaryWordSelectActivity.cpp`; `Section.cpp` visible-offset LUT;
+  `Page.cpp` `setVertical` / `hasImages` / serialize order.
+- Device-side pagination gate for both M3 and M6 is `exp/pagination_soak.py` (walks
+  `CMD:PAGEDUMP`): page-index step, strictly increasing y, paragraph index never moving backwards,
+  and exactly one paragraph-final per paragraph in the sample.
+
 ### 3.3 L3 — typography
 
 Split into four independently shippable pieces, ordered by value/risk.
