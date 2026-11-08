@@ -6291,6 +6291,13 @@ void EpubReaderActivity::debugActivateContentsRow(const int row) {
 }
 
 void EpubReaderActivity::debugConfirm() {
+  // Selection bar: CMD:PHRASE opens it, and a second Confirm activates the
+  // focused chip -- the only way to reach the dictionary from the host, since a
+  // 650 ms long press and a touch cannot be produced over serial.
+  if (selectionMenuActive) {
+    activateSelectionMenuChoice(selectionMenuChoice);
+    return;
+  }
   // Text grid: cells 1..4 open their value picker on Confirm, which is the
   // same path the device takes; nothing else is reproducible from serial.
   if (overlay == Overlay::Text && panelIndex >= 1 && panelIndex <= 4) {
