@@ -1881,6 +1881,19 @@ void GfxRenderer::drawPixelDither<Color::DarkGray>(const int x, const int y) con
   drawPixel(x, y, (x + y) % 2 == 0);  // TODO: maybe find a better pattern?
 }
 
+void GfxRenderer::fillRectShade(const int x, const int y, const int width, const int height,
+                                const uint8_t level) const {
+  if (level == 0 || width <= 0 || height <= 0) return;
+  if (level >= 15) {
+    fillRect(x, y, width, height, true);
+    return;
+  }
+  const int step = level <= 2 ? 8 : level <= 5 ? 4 : level <= 8 ? 3 : 2;
+  for (int px = x; px < x + width; px += step) {
+    fillRect(px, y, 1, height, true);
+  }
+}
+
 void GfxRenderer::fillRectDither(const int x, const int y, const int width, const int height, Color color) const {
   switch (color) {
     case Color::Clear:

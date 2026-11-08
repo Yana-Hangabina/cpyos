@@ -17,6 +17,8 @@ enum PageElementTag : uint8_t {
   TAG_PageLine = 1,
   TAG_PageImage = 2,
   TAG_PageHorizontalRule = 3,
+  // 4 is reserved for the drop-cap element (layout milestone M6).
+  TAG_PageBorderBox = 5,
 };
 
 // represents something that has been added to a page
@@ -84,6 +86,47 @@ class PageHorizontalRule final : public PageElement {
   static std::unique_ptr<PageHorizontalRule> deserialize(HalFile& file);
 };
 
+// A decorated block: an optional dithered background plus up to four solid
+// edges. The chapter parser emits one when a block carries border or shade CSS;
+// the box renders behind its lines, so Page draws backgrounds before elements
+// and edges afterwards.
+class PageBorderBox final : public PageElement {
+  uint16_t width_;
+  uint16_t height_;
+  uint8_t shadeLevel_;  // ink 0..15, 0 = no background
+  uint8_t borderTop_;
+  uint8_t borderRight_;
+  uint8_t borderBottom_;
+  uint8_t borderLeft_;
+
+ public:
+  PageBorderBox(const int16_t xPos, const int16_t yPos, const uint16_t width, const uint16_t height,
+                const uint8_t shadeLevel, const uint8_t top, const uint8_t right, const uint8_t bottom,
+                const uint8_t left)
+      : PageElement(xPos, yPos),
+        width_(width),
+        height_(height),
+        shadeLevel_(shadeLevel),
+        borderTop_(top),
+        borderRight_(right),
+        borderBottom_(bottom),
+        borderLeft_(left) {}
+
+  void renderBackground(GfxRenderer& renderer, int xOffset, int yOffset) const;
+  void render(GfxRenderer& renderer, int fontId, int xOffset, int yOffset) override;
+  bool serialize(HalFile& file) override;
+  PageElementTag getTag() const override { return TAG_PageBorderBox; }
+  static std::unique_ptr<PageBorderBox> deserialize(HalFile& file);
+
+  uint16_t boxWidth() const { return width_; }
+  uint16_t boxHeight() const { return height_; }
+  uint8_t shade() const { return shadeLevel_; }
+  uint8_t borderWidthTop() const { return borderTop_; }
+  uint8_t borderWidthRight() const { return borderRight_; }
+  uint8_t borderWidthBottom() const { return borderBottom_; }
+  uint8_t borderWidthLeft() const { return borderLeft_; }
+};
+
 class Page {
  public:
   // the list of block index and line numbers on this page
@@ -98,6 +141,10 @@ class Page {
   // build LUT or the on-disk LUT while the page file is already open, so the reader can persist
   // progress without a second section-file open per page turn.
   uint32_t visibleTextOffset = 0;
+
+  // Set by setVertical(). Bordered boxes have no column mapping yet, so they are
+  // skipped in vertical writing rather than drawn in the wrong place.
+  bool verticalWritingMode = false;
 
   void addFootnote(const char* number, const char* href);
 

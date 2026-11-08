@@ -552,6 +552,10 @@ class GfxRenderer {
   void maskRoundedRectOutsideCorners(int x, int y, int width, int height, int radius, Color color = Color::White) const;
   void fillRect(int x, int y, int width, int height, bool state = true) const;
   void fillRectDither(int x, int y, int width, int height, Color color) const;
+  // 1-bit approximation of a background tone: ink level 1..15 (0 = nothing,
+  // 15 = solid). Cheap vertical stripes rather than per-pixel dithering; a book
+  // background this renderer can honour is light, so the coarse steps suffice.
+  void fillRectShade(int x, int y, int width, int height, uint8_t level) const;
   // Modal scrim that FADES the covered area instead of darkening it: one pixel
   // in four keeps its ink, the rest goes to white (both planes, same 2x2 grid,
   // in physical space so it needs no per-pixel rotation). Adding black can only

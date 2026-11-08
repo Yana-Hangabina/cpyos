@@ -56,6 +56,7 @@ bool Page::addLink(const char* href, const int16_t x, const int16_t y, const int
 }
 
 void Page::setVertical(const bool on, const int viewportWidth, const int colWidth) {
+  verticalWritingMode = on;
   if (!on) {
     for (auto& element : elements) {
       if (element->getTag() == TAG_PageLine) {
@@ -199,8 +200,75 @@ std::unique_ptr<PageHorizontalRule> PageHorizontalRule::deserialize(HalFile& fil
   return rule;
 }
 
+void PageBorderBox::renderBackground(GfxRenderer& renderer, const int xOffset, const int yOffset) const {
+  if (shadeLevel_ == 0) return;
+  renderer.fillRectShade(xPos + xOffset, yPos + yOffset, width_, height_, shadeLevel_);
+}
+
+void PageBorderBox::render(GfxRenderer& renderer, const int fontId, const int xOffset, const int yOffset) {
+  (void)fontId;
+  const int x = xPos + xOffset;
+  const int y = yPos + yOffset;
+  if (borderTop_ > 0) renderer.fillRect(x, y, width_, borderTop_, true);
+  if (borderBottom_ > 0) renderer.fillRect(x, y + height_ - borderBottom_, width_, borderBottom_, true);
+  if (borderLeft_ > 0) renderer.fillRect(x, y, borderLeft_, height_, true);
+  if (borderRight_ > 0) renderer.fillRect(x + width_ - borderRight_, y, borderRight_, height_, true);
+}
+
+bool PageBorderBox::serialize(HalFile& file) {
+  serialization::writePod(file, xPos);
+  serialization::writePod(file, yPos);
+  serialization::writePod(file, width_);
+  serialization::writePod(file, height_);
+  serialization::writePod(file, shadeLevel_);
+  serialization::writePod(file, borderTop_);
+  serialization::writePod(file, borderRight_);
+  serialization::writePod(file, borderBottom_);
+  serialization::writePod(file, borderLeft_);
+  return true;
+}
+
+std::unique_ptr<PageBorderBox> PageBorderBox::deserialize(HalFile& file) {
+  int16_t xPos = 0;
+  int16_t yPos = 0;
+  uint16_t width = 0;
+  uint16_t height = 0;
+  uint8_t shade = 0;
+  uint8_t top = 0;
+  uint8_t right = 0;
+  uint8_t bottom = 0;
+  uint8_t left = 0;
+  if (!serialization::readPod(file, xPos) || !serialization::readPod(file, yPos) ||
+      !serialization::readPod(file, width) || !serialization::readPod(file, height) ||
+      !serialization::readPod(file, shade) || !serialization::readPod(file, top) ||
+      !serialization::readPod(file, right) || !serialization::readPod(file, bottom) ||
+      !serialization::readPod(file, left)) {
+    return nullptr;
+  }
+  if (width == 0 || height == 0 || shade > 15 || top > 4 || right > 4 || bottom > 4 || left > 4) {
+    LOG_ERR("PGE", "Deserialization failed: invalid border box (w=%u h=%u shade=%u edges=%u/%u/%u/%u)", width, height,
+            shade, top, right, bottom, left);
+    return nullptr;
+  }
+  auto box = makeUniqueNoThrow<PageBorderBox>(xPos, yPos, width, height, shade, top, right, bottom, left);
+  if (!box) {
+    LOG_ERR("PGE", "Deserialization failed: could not allocate PageBorderBox");
+    return nullptr;
+  }
+  return box;
+}
+
 void Page::render(GfxRenderer& renderer, const int fontId, const int xOffset, const int yOffset) const {
-  renderFilteredPageElements(elements, renderer, fontId, xOffset, yOffset, [](const PageElement&) { return true; });
+  if (!verticalWritingMode) {
+    for (const auto& element : elements) {
+      if (element->getTag() == TAG_PageBorderBox) {
+        static_cast<const PageBorderBox&>(*element).renderBackground(renderer, xOffset, yOffset);
+      }
+    }
+  }
+  renderFilteredPageElements(elements, renderer, fontId, xOffset, yOffset, [this](const PageElement& element) {
+    return !(verticalWritingMode && element.getTag() == TAG_PageBorderBox);
+  });
 }
 
 void Page::renderImages(GfxRenderer& renderer, const int fontId, const int xOffset, const int yOffset) const {
@@ -210,7 +278,15 @@ void Page::renderImages(GfxRenderer& renderer, const int fontId, const int xOffs
 
 void Page::renderWithImagePlaceholders(GfxRenderer& renderer, const int fontId, const int xOffset,
                                        const int yOffset) const {
+  if (!verticalWritingMode) {
+    for (const auto& element : elements) {
+      if (element->getTag() == TAG_PageBorderBox) {
+        static_cast<const PageBorderBox&>(*element).renderBackground(renderer, xOffset, yOffset);
+      }
+    }
+  }
   for (const auto& element : elements) {
+    if (verticalWritingMode && element->getTag() == TAG_PageBorderBox) continue;
     if (element->getTag() == TAG_PageImage) {
       static_cast<const PageImage&>(*element).renderPlaceholder(renderer, xOffset, yOffset);
     } else {
@@ -331,6 +407,12 @@ std::unique_ptr<Page> Page::deserialize(HalFile& file, const bool collectTouchLi
         return nullptr;
       }
       page->elements.push_back(std::move(rule));
+    } else if (tag == TAG_PageBorderBox) {
+      auto box = PageBorderBox::deserialize(file);
+      if (!box) {
+        return nullptr;
+      }
+      page->elements.push_back(std::move(box));
     } else {
       LOG_ERR("PGE", "Deserialization failed: Unknown tag %u", tag);
       return nullptr;
