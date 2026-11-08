@@ -229,6 +229,17 @@ heuristic so `<p><span class="big">Chapter One</span></p>` still sizes the block
 This covers headings, `.title{font-size:2em}`, `<small>` blocks — most real-world usage — with
 **no per-word runs and no arena change**.
 
+**L3c — small caps (2–3 dd).** `EpdFontFamily::SMALL_CAPS` (bit 128) and
+`utf8UppercaseForSmallCaps()` are in tree with host tests. The renderer half must keep
+measurement and drawing byte-identical: `getTextAdvanceX` and `drawText` have several
+branches today (SD advance table, resident 1/2/4-bit faces, 16-level coverage, focus runs), so
+the contained shape is **one early branch in each**: a small-caps string is walked
+codepoint-by-codepoint with `utf8UppercaseForSmallCaps`, each glyph drawn by
+`drawScaledCodepoint(..., 192, ...)` and advanced by `advanceX * 3 / 4` with no kerning and no
+Arabic shaping. Kerning is deliberately dropped (pair metrics would have to be rescaled in both
+paths, and small caps is a Latin-only decoration); tracking still applies. Anything else in the
+string keeps the normal path.
+
 **L3b — per-word runs (7–9 dd).** Only after L3a.
 - Model: extend the TextBlock arena with a slots region instead of upstream's second allocation:
   `arenaSize()` gains `+numWords` bytes (slot per word) and the 4×`int32` slot table is stored in
