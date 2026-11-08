@@ -17,7 +17,7 @@ enum PageElementTag : uint8_t {
   TAG_PageLine = 1,
   TAG_PageImage = 2,
   TAG_PageHorizontalRule = 3,
-  // 4 is reserved for the drop-cap element (layout milestone M6).
+  TAG_PageDropCap = 4,
   TAG_PageBorderBox = 5,
 };
 
@@ -125,6 +125,39 @@ class PageBorderBox final : public PageElement {
   uint8_t borderWidthRight() const { return borderRight_; }
   uint8_t borderWidthBottom() const { return borderBottom_; }
   uint8_t borderWidthLeft() const { return borderLeft_; }
+};
+
+// The first letter of a paragraph, drawn enlarged so lines two and three wrap
+// around it (layout milestone M6). The glyph is painted by the renderer's scaled
+// codepoint path; the element only carries the character, its scale and where the
+// baseline sits. Selection and word hit-testing skip it: the enlarged letter is
+// not part of any line's word run, so it cannot be selected or looked up.
+class PageDropCap final : public PageElement {
+  uint32_t codepoint_;
+  uint16_t scale256_;  // 256 = 1:1; the parser caps it at 3x
+  uint16_t width_;
+  uint16_t height_;
+  int32_t faceId_;     // 0 = the section's reader face
+
+ public:
+  PageDropCap(const uint32_t codepoint, const uint16_t scale256, const uint16_t width, const uint16_t height,
+              const int32_t faceId, const int16_t xPos, const int16_t yPos)
+      : PageElement(xPos, yPos),
+        codepoint_(codepoint),
+        scale256_(scale256),
+        width_(width),
+        height_(height),
+        faceId_(faceId) {}
+
+  void render(GfxRenderer& renderer, int fontId, int xOffset, int yOffset) override;
+  bool serialize(HalFile& file) override;
+  PageElementTag getTag() const override { return TAG_PageDropCap; }
+  static std::unique_ptr<PageDropCap> deserialize(HalFile& file);
+
+  uint32_t codepoint() const { return codepoint_; }
+  uint16_t scale() const { return scale256_; }
+  uint16_t capWidth() const { return width_; }
+  uint16_t capHeight() const { return height_; }
 };
 
 class Page {

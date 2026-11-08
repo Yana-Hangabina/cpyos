@@ -258,6 +258,54 @@ std::unique_ptr<PageBorderBox> PageBorderBox::deserialize(HalFile& file) {
   return box;
 }
 
+void PageDropCap::render(GfxRenderer& renderer, const int fontId, const int xOffset, const int yOffset) {
+  const auto& fonts = renderer.getFontMap();
+  const int desired = faceId_ != 0 ? static_cast<int>(faceId_) : fontId;
+  auto it = fonts.find(desired);
+  if (it == fonts.end()) it = fonts.find(fontId);
+  if (it == fonts.end()) return;
+  renderer.drawScaledCodepoint(it->second, codepoint_, xPos + xOffset, yPos + yOffset, scale256_,
+                              EpdFontFamily::REGULAR, true);
+}
+
+bool PageDropCap::serialize(HalFile& file) {
+  serialization::writePod(file, xPos);
+  serialization::writePod(file, yPos);
+  serialization::writePod(file, codepoint_);
+  serialization::writePod(file, scale256_);
+  serialization::writePod(file, width_);
+  serialization::writePod(file, height_);
+  serialization::writePod(file, faceId_);
+  return true;
+}
+
+std::unique_ptr<PageDropCap> PageDropCap::deserialize(HalFile& file) {
+  int16_t xPos = 0;
+  int16_t yPos = 0;
+  uint32_t codepoint = 0;
+  uint16_t scale256 = 0;
+  uint16_t width = 0;
+  uint16_t height = 0;
+  int32_t faceId = 0;
+  if (!serialization::readPod(file, xPos) || !serialization::readPod(file, yPos) ||
+      !serialization::readPod(file, codepoint) || !serialization::readPod(file, scale256) ||
+      !serialization::readPod(file, width) || !serialization::readPod(file, height) ||
+      !serialization::readPod(file, faceId)) {
+    return nullptr;
+  }
+  if (codepoint == 0 || codepoint > 0x10FFFF || scale256 < 256 || scale256 > 1024 || width == 0 || height == 0) {
+    LOG_ERR("PGE", "Deserialization failed: invalid drop cap (cp=%u scale=%u w=%u h=%u)", codepoint, scale256, width,
+            height);
+    return nullptr;
+  }
+  auto cap = makeUniqueNoThrow<PageDropCap>(codepoint, scale256, width, height, faceId, xPos, yPos);
+  if (!cap) {
+    LOG_ERR("PGE", "Deserialization failed: could not allocate PageDropCap");
+    return nullptr;
+  }
+  return cap;
+}
+
 void Page::render(GfxRenderer& renderer, const int fontId, const int xOffset, const int yOffset) const {
   if (!verticalWritingMode) {
     for (const auto& element : elements) {
@@ -267,7 +315,8 @@ void Page::render(GfxRenderer& renderer, const int fontId, const int xOffset, co
     }
   }
   renderFilteredPageElements(elements, renderer, fontId, xOffset, yOffset, [this](const PageElement& element) {
-    return !(verticalWritingMode && element.getTag() == TAG_PageBorderBox);
+    if (!verticalWritingMode) return true;
+    return element.getTag() != TAG_PageBorderBox && element.getTag() != TAG_PageDropCap;
   });
 }
 
@@ -286,7 +335,10 @@ void Page::renderWithImagePlaceholders(GfxRenderer& renderer, const int fontId, 
     }
   }
   for (const auto& element : elements) {
-    if (verticalWritingMode && element->getTag() == TAG_PageBorderBox) continue;
+    if (verticalWritingMode &&
+        (element->getTag() == TAG_PageBorderBox || element->getTag() == TAG_PageDropCap)) {
+      continue;
+    }
     if (element->getTag() == TAG_PageImage) {
       static_cast<const PageImage&>(*element).renderPlaceholder(renderer, xOffset, yOffset);
     } else {
@@ -407,6 +459,12 @@ std::unique_ptr<Page> Page::deserialize(HalFile& file, const bool collectTouchLi
         return nullptr;
       }
       page->elements.push_back(std::move(rule));
+    } else if (tag == TAG_PageDropCap) {
+      auto cap = PageDropCap::deserialize(file);
+      if (!cap) {
+        return nullptr;
+      }
+      page->elements.push_back(std::move(cap));
     } else if (tag == TAG_PageBorderBox) {
       auto box = PageBorderBox::deserialize(file);
       if (!box) {
