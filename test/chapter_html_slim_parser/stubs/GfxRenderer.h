@@ -37,6 +37,14 @@ class GfxRenderer {
                            bool = true) const {
     return false;
   }
+  // A drop cap's ink box in the fixture's metrics: 8 px wide, 12 px tall, scaled.
+  bool getScaledCodepointMetrics(int, uint32_t codepoint, int scale256, EpdFontFamily::Style, int& width,
+                                 int& height) const {
+    if (codepoint == 0) return false;
+    width = 8 * scale256 / 256;
+    height = 12 * scale256 / 256;
+    return width > 0 && height > 0;
+  }
   void drawText(int, int, int, const char*, bool, EpdFontFamily::Style,
                 BidiUtils::BidiBaseDir = BidiUtils::BidiBaseDir::AUTO, int8_t = 0) const {}
   int getTextWidth(int font, const char* text, EpdFontFamily::Style style,

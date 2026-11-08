@@ -80,3 +80,8 @@ void PageBorderBox::render(GfxRenderer&, int, int, int) {}
 void PageBorderBox::renderBackground(GfxRenderer&, int, int) const {}
 bool PageBorderBox::serialize(HalFile&) { return false; }
 std::unique_ptr<PageBorderBox> PageBorderBox::deserialize(HalFile&) { return nullptr; }
+
+// Same for the drop cap of a ::first-letter block.
+void PageDropCap::render(GfxRenderer&, int, int, int) {}
+bool PageDropCap::serialize(HalFile&) { return false; }
+std::unique_ptr<PageDropCap> PageDropCap::deserialize(HalFile&) { return nullptr; }

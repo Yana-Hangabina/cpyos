@@ -715,6 +715,10 @@ bool ParsedText::layoutAndExtractLines(const GfxRenderer& renderer, const int fo
       blockStyle.alignment == CssTextAlign::Justify ||
       (blockStyle.isRtl ? blockStyle.alignment == CssTextAlign::Right : blockStyle.alignment == CssTextAlign::Left);
 
+  // A drop cap only reserves space in horizontal, left-to-right text: there is no
+  // column for the glyph in vertical writing, and no left edge to hang it from in RTL.
+  dropCapActive = dropCapLines > 0 && dropCapWidth > 0 && !blockStyle.isRtl;
+
   // Ensure SD card font glyph metrics are loaded before measuring word widths.
   // For flash-based fonts isSdCardFont() returns false and this block is skipped
   // entirely — no heap allocation. For SD card fonts this reads glyph metadata
@@ -989,6 +993,62 @@ std::vector<uint16_t> ParsedText::calculateWordWidths(const GfxRenderer& rendere
   return wordWidths;
 }
 
+// Greedy line ends for the lines the enlarged first letter occupies. They are laid out
+// against the reduced width here and the optimal breaker is then told about them, so a
+// paragraph with a cap never needs the breaker's line-number state. No word is split:
+// the design skips hyphenation on those lines.
+std::vector<size_t> ParsedText::computeDropCapLineBreaks(const GfxRenderer& renderer, const int fontId,
+                                                        const int pageWidth,
+                                                        const std::vector<uint16_t>& wordWidths,
+                                                        const std::vector<bool>& continuesVec,
+                                                        const std::vector<bool>& noSpaceBeforeVec) const {
+  std::vector<size_t> breaks;
+  if (!dropCapActive) return breaks;
+  const int firstLineIndent = resolveFirstLineIndent(true, renderer, fontId);
+  size_t currentIndex = 0;
+  for (uint8_t line = 0; line < dropCapLines && currentIndex < wordWidths.size(); ++line) {
+    const int leftReserve =
+        line == 0 ? std::max(firstLineIndent, static_cast<int>(dropCapWidth)) : static_cast<int>(dropCapWidth);
+    const int lineLimit = pageWidth - leftReserve;
+    const size_t lineStart = currentIndex;
+    int lineWidth = calculateRubyExtraStartOffset(lineStart, wordWidths.size(), renderer, fontId);
+    size_t lastFittingBreak = lineStart;
+    while (currentIndex < wordWidths.size()) {
+      const bool isFirstWord = currentIndex == lineStart;
+      int spacing = 0;
+      if (!isFirstWord && continuesVec[currentIndex]) {
+        spacing =
+            renderer.getKerning(fontId, lastCodepoint(wordAt(currentIndex - 1)), firstCodepoint(wordAt(currentIndex)),
+                                wordStyles[currentIndex - 1], blockStyle.characterSpacing);
+      } else if (!isFirstWord && noSpaceBeforeVec[currentIndex]) {
+        spacing = blockStyle.characterSpacing;
+      } else if (!isFirstWord) {
+        spacing =
+            scaleSpace(renderer.getSpaceAdvance(fontId, lastCodepoint(wordAt(currentIndex - 1)),
+                                                firstCodepoint(wordAt(currentIndex)), wordStyles[currentIndex - 1]),
+                       wordSpacingPercent);
+      }
+      const int hangingAllowance =
+          LineBreakRules::hangableAllowance(lastCodepoint(wordAt(currentIndex)), wordWidths[currentIndex]);
+      if (lineWidth + spacing + wordWidths[currentIndex] > lineLimit + hangingAllowance) break;
+      lineWidth += spacing + wordWidths[currentIndex];
+      ++currentIndex;
+      if (lineWidth + calculateRubyExtraEndOffset(lineStart, currentIndex, renderer, fontId) <= lineLimit) {
+        lastFittingBreak = currentIndex;
+      }
+    }
+    if (lastFittingBreak > lineStart) currentIndex = lastFittingBreak;
+    while (currentIndex > lineStart + 1 && currentIndex < wordWidths.size() &&
+           !TokenBoundary::allowsBreak(continuesVec[currentIndex], noSpaceBeforeVec[currentIndex])) {
+      --currentIndex;
+    }
+    // One word per line at minimum, or an oversized word would stall the loop.
+    if (currentIndex == lineStart) currentIndex = lineStart + 1;
+    breaks.push_back(currentIndex);
+  }
+  return breaks;
+}
+
 bool ParsedText::computeLineBreaks(const GfxRenderer& renderer, const int fontId, const int pageWidth,
                                    std::vector<uint16_t>& wordWidths, std::vector<bool>& continuesVec,
                                    std::vector<bool>& noSpaceBeforeVec, std::unique_ptr<LineBreakState[]>& workspace,
@@ -1001,9 +1061,13 @@ bool ParsedText::computeLineBreaks(const GfxRenderer& renderer, const int fontId
   const int firstLineIndent = resolveFirstLineIndent(true, renderer, fontId);
 
   // Ensure any word that would overflow even as the first entry on a line is split using fallback hyphenation.
+  // First word needs to fit in reduced width if there's an indent, or in the lane left of
+  // the cap; the greedy cap breaker never splits, so this is the only guard against a
+  // first word running under the glyph.
+  const int firstLineWidth = pageWidth - (dropCapActive ? std::max(firstLineIndent, static_cast<int>(dropCapWidth))
+                                                        : firstLineIndent);
   for (size_t i = 0; i < wordWidths.size(); ++i) {
-    // First word needs to fit in reduced width if there's an indent
-    const int effectiveWidth = i == 0 ? pageWidth - firstLineIndent : pageWidth;
+    const int effectiveWidth = i == 0 ? firstLineWidth : pageWidth;
     while (wordWidths[i] > effectiveWidth) {
       if (!hyphenateWordAtIndex(i, effectiveWidth, renderer, fontId, wordWidths, /*allowFallbackBreaks=*/true)) {
         break;
@@ -1126,6 +1190,19 @@ bool ParsedText::computeLineBreaks(const GfxRenderer& renderer, const int fontId
   lineBreakCount = 0;
   size_t currentWordIndex = 0;
 
+  // The capped lines were broken against their reduced width already; overriding just
+  // their entries leaves the optimal breaks of everything after them intact, because a
+  // workspace entry only describes the words from that index onwards.
+  if (dropCapActive) {
+    size_t start = 0;
+    for (const size_t end :
+         computeDropCapLineBreaks(renderer, fontId, pageWidth, wordWidths, continuesVec, noSpaceBeforeVec)) {
+      if (start >= totalWordCount || end <= start || end > totalWordCount) break;
+      workspace[start].breakIndex = end - 1;
+      start = end;
+    }
+  }
+
   while (currentWordIndex < totalWordCount) {
     size_t nextBreakIndex = workspace[currentWordIndex].breakIndex + 1;
 
@@ -1152,6 +1229,15 @@ std::vector<size_t> ParsedText::computeHyphenatedLineBreaks(const GfxRenderer& r
   std::vector<size_t> lineBreakIndices;
   size_t currentIndex = 0;
   bool isFirstLine = true;
+
+  // The capped lines are broken first, against their reduced width and without word
+  // splitting; the greedy splitter carries on from where they ended.
+  for (const size_t end : computeDropCapLineBreaks(renderer, fontId, pageWidth, wordWidths, continuesVec,
+                                                   noSpaceBeforeVec)) {
+    lineBreakIndices.push_back(end);
+    currentIndex = end;
+    isFirstLine = false;
+  }
 
   while (currentIndex < wordWidths.size()) {
     const size_t lineStart = currentIndex;
@@ -1405,6 +1491,10 @@ bool ParsedText::extractLine(const size_t lineIndex, const size_t lineBreak, siz
   const uint32_t lineVisibleOffset = visibleOffsetAt(lastBreakAt);
 
   const int firstLineIndent = resolveFirstLineIndent(lineIndex == 0, renderer, fontId);
+  // Lines inside the cap's span start after the glyph; the first-line indent shares that
+  // left edge rather than stacking on it.
+  const int capIndent = (dropCapActive && lineIndex < dropCapLines) ? static_cast<int>(dropCapWidth) : 0;
+  const int leftReserve = std::max(firstLineIndent, capIndent);
 
   std::vector<std::string> lineRubyTexts(lineWordCount);
   if (!rubyTexts.empty() && lastBreakAt < rubyTexts.size()) {
@@ -1464,7 +1554,7 @@ bool ParsedText::extractLine(const size_t lineIndex, const size_t lineBreak, siz
   }
 
   // Calculate spacing (account for indent reducing effective page width on first line)
-  const int effectivePageWidth = pageWidth - firstLineIndent;
+  const int effectivePageWidth = pageWidth - leftReserve;
   const bool isLastLine = lineIndex == lineCount - 1;
 
   // For RTL, implicit/default Left alignment becomes Right alignment.
@@ -1580,7 +1670,7 @@ bool ParsedText::extractLine(const size_t lineIndex, const size_t lineBreak, siz
         xpos = (effectivePageWidth - contentWidth) / 2;
       }
     } else {
-      xpos = firstLineIndent;
+      xpos = leftReserve;
       if (effectiveAlignment == CssTextAlign::Right) {
         xpos = effectivePageWidth - contentWidth;
       } else if (effectiveAlignment == CssTextAlign::Center) {
@@ -1671,7 +1761,7 @@ bool ParsedText::extractLine(const size_t lineIndex, const size_t lineBreak, siz
       }
     } else {
       // LTR: position words from left to right
-      int xpos = firstLineIndent + extraStartOffset;
+      int xpos = leftReserve + extraStartOffset;
       if (effectiveAlignment == CssTextAlign::Right) {
         xpos = effectivePageWidth - lineWordWidthSum - totalNaturalGaps;
       } else if (effectiveAlignment == CssTextAlign::Center) {

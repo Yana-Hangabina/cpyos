@@ -52,6 +52,17 @@ class GfxRenderer {
                            bool = true) const {
     return false;
   }
+  // A drop cap's ink box is one glyph: the stub's advance wide and its line height tall,
+  // scaled like the real primitive so layout can derive the number of lines it spans.
+  bool getScaledCodepointMetrics(int fontId, uint32_t codepoint, int scale256, EpdFontFamily::Style,
+                                 int& width, int& height) const {
+    if (codepoint == 0) return false;
+    const int glyph = fontId >= layout_m2_stub::kBlockFontBase ? 12 : 8;
+    const int line = fontId >= layout_m2_stub::kBlockFontBase ? 24 : 16;
+    width = glyph * scale256 / 256;
+    height = (line * 3 / 4) * scale256 / 256;
+    return width > 0 && height > 0;
+  }
   void drawText(int, int, int, const char*, bool, EpdFontFamily::Style,
                 BidiUtils::BidiBaseDir = BidiUtils::BidiBaseDir::AUTO, int8_t = 0) const {}
   int getTextWidth(int font, const char* text, EpdFontFamily::Style style,

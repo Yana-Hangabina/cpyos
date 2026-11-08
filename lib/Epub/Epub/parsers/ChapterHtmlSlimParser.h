@@ -23,6 +23,8 @@
 
 class Page;
 class PageBorderBox;
+class PageDropCap;
+class PageElement;
 class GfxRenderer;
 class Epub;
 
@@ -95,6 +97,26 @@ class ChapterHtmlSlimParser {
   // The block's box was cut by a page break, so its continuation omits the top edge.
   // Cleared when a new block starts laying out.
   bool borderBoxContinues = false;
+  // Drop cap of the block being laid out (layout milestone M6). The block's first
+  // visible character becomes a scaled page element, and the block's first lines are
+  // laid out to its right. Everything here stays zero for a block whose ::first-letter
+  // rule does not ask for one, so plain paragraphs lay out exactly as before.
+  struct DropCapState {
+    uint32_t codepoint = 0;
+    char utf8[5] = {};
+    uint8_t utf8Len = 0;
+    uint16_t scale256 = 0;  // 0 = this block has no cap
+    uint16_t width = 0;     // scaled ink box of the glyph
+    uint16_t height = 0;
+    int32_t faceId = 0;  // 0 = the section's reader face
+    uint8_t lines = 0;   // text lines the glyph spans
+    bool letterPending = true;  // the block's first character is still to be taken
+    bool emitPending = false;   // the element still has to be placed on a page
+    PageDropCap* element = nullptr;
+    PageElement* line = nullptr;  // the PageLine the cap sits next to
+  } dropCap;
+  uint16_t pendingDropCapScale = 0;  // request of the element being opened
+  bool dropCapLogged = false;        // one line per section, not per paragraph
   bool verticalText = false;  // boxes have no column mapping, so vertical layout emits none
   int fontId;
   float lineCompression;
@@ -308,6 +330,20 @@ class ChapterHtmlSlimParser {
   // is a page break and drops the bottom edge. A box left without lines is dropped.
   void closeBorderBox(int16_t bottom, bool cutBottom);
   void dropBorderBox();
+  // Read an element's ::first-letter font-size as a drop-cap request: at least twice the
+  // block's own size and clamped to the 2x..3x the primitive draws well.
+  void requestDropCap(const CssStyle& firstLetterStyle, float blockScale);
+  // Hand the pending request to the block that is about to start.
+  void applyPendingDropCap();
+  // Take the block's first visible character out of the pending word for the cap.
+  bool consumeDropCapLetter();
+  // Scaled ink box of the cap's glyph in one face, at the request's scale.
+  bool measureDropCapGlyph(int face, uint32_t codepoint, const char* utf8, size_t utf8Len, int& width,
+                           int& height) const;
+  // Resolve the cap's metrics against the face the block is laid out with and reserve
+  // its column. False leaves the block plain.
+  bool layoutDropCap(ParsedText& text, int layoutFontId, int lineHeight);
+  void resetDropCap();
   // Face for a block scale, or 0 when the block keeps the section font.
   int fontIdForScale(float scale) const;
   static EpdFontFamily::Style fontStyleForTextDecoration(CssTextDecoration decoration);

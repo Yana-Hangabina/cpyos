@@ -81,10 +81,12 @@ namespace {
 //             and a heading travels with the block it introduces (layout M3)
 //   91 / 92 - pages carry a border/shade box element for decorated blocks, so a cached
 //             page written without one would render the boxless layout (layout M4b)
+//   92 / 93 - a ::first-letter drop cap indents its block's first lines and adds a
+//             scaled glyph element, so an older page would render the plain layout (M6)
 #ifdef ENABLE_CHINESE_VERSION
-constexpr uint8_t SECTION_FILE_VERSION = 92;
+constexpr uint8_t SECTION_FILE_VERSION = 93;
 #else
-constexpr uint8_t SECTION_FILE_VERSION = 91;
+constexpr uint8_t SECTION_FILE_VERSION = 92;
 #endif
 // Written into the version field while a build is in progress; patched to
 // SECTION_FILE_VERSION only when the build is finalized. An abandoned /

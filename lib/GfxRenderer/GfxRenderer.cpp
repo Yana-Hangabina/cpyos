@@ -4319,6 +4319,22 @@ bool GfxRenderer::drawScaledCodepoint(const EpdFontFamily& fontFamily, const uin
   return true;
 }
 
+bool GfxRenderer::getScaledCodepointMetrics(const int fontId, const uint32_t codepoint, const int scale256,
+                                            const EpdFontFamily::Style style, int& width, int& height) const {
+  const auto fontIt = fontMap.find(fontId);
+  if (fontIt == fontMap.end()) return false;
+  EpdGlyph solidFallback;
+  const EpdGlyph* glyph = fontIt->second.getGlyphMetrics(codepoint, solidFallback, style);
+  if (glyph == nullptr || glyph == &solidFallback) return false;
+  const int scale = std::clamp(scale256, 256, 1024);
+  const auto scaled = [scale](const int value) { return (value * scale + 128) / 256; };
+  // Measured from the pen, like drawScaledCodepoint draws it: the left bearing is part of
+  // the space the glyph occupies, so the reserved column ends at the ink's right edge.
+  width = scaled(glyph->width) + std::max(0, scaled(glyph->left));
+  height = scaled(glyph->height);
+  return width > 0 && height > 0;
+}
+
 void GfxRenderer::drawTextRotated90CW(const int fontId, const int x, const int y, const char* text, const bool black,
                                       const EpdFontFamily::Style style) const {
   // Cannot draw a NULL / empty string
