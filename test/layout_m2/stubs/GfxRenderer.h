@@ -46,6 +46,8 @@ class GfxRenderer {
   }
   bool isFontCacheScanning() const { return false; }
   void drawLine(int, int, int, int, int, bool) const {}
+  void fillRect(int, int, int, int, bool) const {}
+  void fillRectShade(int, int, int, int, uint8_t) const {}
   void drawText(int, int, int, const char*, bool, EpdFontFamily::Style,
                 BidiUtils::BidiBaseDir = BidiUtils::BidiBaseDir::AUTO, int8_t = 0) const {}
   int getTextWidth(int font, const char* text, EpdFontFamily::Style style,
