@@ -2712,7 +2712,12 @@ bool GfxRenderer::commitGrayscale16Area(int x, int y, int width, int height, con
                            clean);
   if (!committed) cancelNativeGray(display);
   grayscale16Buffer = nullptr;
-  if (committed) uiFastRefreshCount = 0;
+  if (committed) {
+    uiFastRefreshCount = 0;
+    // The glass now shows this frame; a later band diff is only meaningful
+    // within the same screen session.
+    noteFramePresented();
+  }
   return committed;
 }
 
@@ -2749,7 +2754,10 @@ bool GfxRenderer::commitGrayscale16Areas(const GrayAreaRect* areas, const int co
   const bool committed = commitNativeGrayAreas(display, physical, physicalCount, clean);
   if (!committed) cancelNativeGray(display);
   grayscale16Buffer = nullptr;
-  if (committed) uiFastRefreshCount = 0;
+  if (committed) {
+    uiFastRefreshCount = 0;
+    noteFramePresented();
+  }
   return committed;
 }
 
@@ -2798,6 +2806,7 @@ bool GfxRenderer::commitGrayscale16(bool clean) const {
     nextRefreshOverride = HalDisplay::FULL_REFRESH;
     nextRefreshOverrideFromGray = true;
   }
+  if (committed) noteFramePresented();
   return committed;
 }
 
@@ -3469,7 +3478,7 @@ void GfxRenderer::displayBuffer(HalDisplay::RefreshMode refreshMode, DisplayRefr
   // Band path: the caller opt-in'd (keyboard, list focus), the framebuffer is
   // complete, and only a strip changed -- push the strip instead of re-driving
   // the page. A FULL push keeps the full path so the sweep still resets the panel.
-  if (bandUpdates_ && bandSnapshot_ != nullptr && !s_bandSuspended &&
+  if (bandUpdates_ && bandSnapshot_ != nullptr && presentedThisSession() && !s_bandSuspended &&
       effectiveRefreshMode != HalDisplay::FULL_REFRESH && !fadingFix) {
     int bx = 0;
     int by = 0;
@@ -3522,6 +3531,7 @@ void GfxRenderer::displayBuffer(HalDisplay::RefreshMode refreshMode, DisplayRefr
       clearDirtyUnion();
       uiFastRefreshCount = 0;
       std::memcpy(bandSnapshot_, frameBuffer, getBufferSize());
+      presentedEpoch_ = contentEpoch_;
       return true;
     };
     const bool haveChange = computeChangedBand(&bx, &by, &bw, &bh);
@@ -3536,6 +3546,7 @@ void GfxRenderer::displayBuffer(HalDisplay::RefreshMode refreshMode, DisplayRefr
         clearDirtyUnion();
       } else {
         LOG_DBG("GFX", "band: no change, push skipped");
+        presentedEpoch_ = contentEpoch_;
         return;
       }
     } else {
@@ -3578,6 +3589,7 @@ void GfxRenderer::displayBuffer(HalDisplay::RefreshMode refreshMode, DisplayRefr
             disarmScanWatchdog();
           }
           std::memcpy(bandSnapshot_, frameBuffer, getBufferSize());
+          presentedEpoch_ = contentEpoch_;
           return;
         }
       }
@@ -3601,6 +3613,7 @@ void GfxRenderer::displayBuffer(HalDisplay::RefreshMode refreshMode, DisplayRefr
   if (bandSnapshot_ != nullptr && !s_bandSuspended) {
     std::memcpy(bandSnapshot_, frameBuffer, getBufferSize());
   }
+  presentedEpoch_ = contentEpoch_;
 #endif
   ++s_renderStats.pagePushes;
   s_renderStats.pageAreaPixels += static_cast<uint64_t>(panelWidth) * panelHeight;
@@ -3656,6 +3669,7 @@ void GfxRenderer::displayBufferAsync(const HalDisplay::RefreshMode refreshMode, 
 #else
     display.displayBuffer(effectiveRefreshMode, fadingFix, context);
 #endif
+    noteFramePresented();
     return;
   }
 #ifdef SIMULATOR
@@ -3664,6 +3678,12 @@ void GfxRenderer::displayBufferAsync(const HalDisplay::RefreshMode refreshMode, 
 #else
   display.displayBufferAsync(effectiveRefreshMode, context);
 #endif
+  // The scan is in flight, but the submitted frame is fixed: snapshot it now so a
+  // band diff after waitRefreshComplete() compares against what will be on glass.
+  if (bandSnapshot_ != nullptr && !s_bandSuspended) {
+    std::memcpy(bandSnapshot_, frameBuffer, getBufferSize());
+  }
+  presentedEpoch_ = contentEpoch_;
 }
 
 void GfxRenderer::waitRefreshComplete() const { display.waitRefreshComplete(); }
@@ -4294,6 +4314,7 @@ void GfxRenderer::displayGrayscaleBase(HalDisplay::RefreshMode fallback, Display
 #else
   display.displayGrayscaleBase(fallback, fadingFix, context);
 #endif
+  noteFramePresented();
 }
 
 bool GfxRenderer::displayGrayscaleBase(HalDisplay::GrayscaleMode mode, HalDisplay::RefreshMode fallback) const {
@@ -4307,6 +4328,7 @@ bool GfxRenderer::displayGrayscaleBase(HalDisplay::GrayscaleMode mode, HalDispla
   }
   if (nextRefreshOverridePending) nextRefreshOverridePending = false;
   absoluteGrayPlanes = mode != HalDisplay::GrayscaleMode::Overlay;
+  noteFramePresented();
   return true;
 }
 
@@ -4382,6 +4404,7 @@ void GfxRenderer::copyGrayscaleMsbBuffers() const { display.copyGrayscaleMsbBuff
 void GfxRenderer::displayGrayBuffer() const {
   display.displayGrayBuffer(fadingFix);
   absoluteGrayPlanes = false;
+  noteFramePresented();
 }
 
 void GfxRenderer::setRenderMode(RenderMode mode) {

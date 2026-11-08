@@ -420,6 +420,12 @@ class GfxRenderer {
     if (bandSnapshot_ != nullptr) std::memcpy(bandSnapshot_, frameBuffer, getBufferSize());
     presentedEpoch_ = contentEpoch_;
   }
+  // A band push diffs against bandSnapshot_, which describes the glass, not the
+  // screen session. After an activity switch the glass still shows the previous
+  // screen while the snapshot may coincidentally match the new framebuffer, so a
+  // band push would leave the old screen up (keyboard entry after Home). Only a
+  // presentation within the current epoch makes a diff meaningful.
+  bool presentedThisSession() const { return presentedEpoch_ == contentEpoch_; }
   // True when displayBufferAsync() genuinely overlaps: panel defers and
   // fadingFix isn't forcing the blocking path. Callers can skip overlap
   // scaffolding (e.g. whole-plane grayscale buffers) when false.
