@@ -4213,6 +4213,63 @@ int GfxRenderer::getTextHeight(int fontId) const {
   return fontIt->second.getData(EpdFontFamily::REGULAR)->ascender;
 }
 
+bool GfxRenderer::drawScaledCodepoint(const EpdFontFamily& fontFamily, const uint32_t codepoint, const int x,
+                                      const int baselineY, const int scale256, const EpdFontFamily::Style style,
+                                      const bool black) const {
+  const int scale = std::clamp(scale256, 256, 1024);
+  EpdGlyph solidFallback;
+  const EpdGlyph* glyph = fontFamily.getGlyphMetrics(codepoint, solidFallback, style);
+  const EpdFontData* fontData = fontFamily.getData(style);
+  if (glyph == nullptr || fontData == nullptr) return false;
+  const auto scaled = [scale](const int value) { return (value * scale + 128) / 256; };
+  if (glyph == &solidFallback) {
+    const int w = scaled(glyph->width);
+    const int h = scaled(glyph->height);
+    if (w > 0 && h > 0) fillRect(x + scaled(glyph->left), baselineY - scaled(glyph->top), w, h, black);
+    return true;
+  }
+  const uint8_t* bitmap = getGlyphBitmap(fontData, glyph);
+  const int srcW = glyph->width;
+  const int srcH = glyph->height;
+  if (bitmap == nullptr || srcW <= 0 || srcH <= 0) return false;
+
+  const int dstW = scaled(srcW);
+  const int dstH = scaled(srcH);
+  if (dstW <= 0 || dstH <= 0) return false;
+  const int dstX = x + (glyph->left * scale) / 256;
+  const int dstY = baselineY - (glyph->top * scale) / 256;
+  const auto coverageAt = [&](int sx, int sy) -> int {
+    sx = std::clamp(sx, 0, srcW - 1);
+    sy = std::clamp(sy, 0, srcH - 1);
+    const int pos = sy * srcW + sx;
+    if (fontData->is4Bit) return get4BitCoverage(bitmap, pos) * 17;
+    if (fontData->is2Bit) return get2BitCoverage(bitmap, pos) * 85;
+    return (bitmap[pos >> 3] & (0x80 >> (pos & 7))) != 0 ? 255 : 0;
+  };
+  // Fixed point 8.8: source coordinate = (dst + 0.5) * 256 / scale - 0.5.
+  const auto samplePos = [scale](const int dst) { return ((dst * 2 + 1) * 32768) / scale - 128; };
+  for (int dy = 0; dy < dstH; ++dy) {
+    const int syFp = samplePos(dy);
+    const int y0 = syFp >= 0 ? syFp >> 8 : -(((-syFp) + 255) >> 8);
+    const int fy = syFp - y0 * 256;
+    for (int dx = 0; dx < dstW; ++dx) {
+      const int sxFp = samplePos(dx);
+      const int x0 = sxFp >= 0 ? sxFp >> 8 : -(((-sxFp) + 255) >> 8);
+      const int fx = sxFp - x0 * 256;
+      const int top = coverageAt(x0, y0) * (256 - fx) + coverageAt(x0 + 1, y0) * fx;
+      const int bottom = coverageAt(x0, y0 + 1) * (256 - fx) + coverageAt(x0 + 1, y0 + 1) * fx;
+      const int coverage = (top * (256 - fy) + bottom * fy) >> 16;
+      const uint8_t level = static_cast<uint8_t>((coverage * 15 + 127) / 255);
+      if (grayscale16Buffer != nullptr) {
+        draw4BitGlyphPixel(*this, dstX + dx, dstY + dy, level, !black);
+      } else if (level >= 8) {
+        drawPixel(dstX + dx, dstY + dy, black);
+      }
+    }
+  }
+  return true;
+}
+
 void GfxRenderer::drawTextRotated90CW(const int fontId, const int x, const int y, const char* text, const bool black,
                                       const EpdFontFamily::Style style) const {
   // Cannot draw a NULL / empty string

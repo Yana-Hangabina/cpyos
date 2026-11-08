@@ -673,6 +673,13 @@ class GfxRenderer {
   // Helper for drawing rotated text (90 degrees clockwise, for side buttons)
   void drawTextRotated90CW(int fontId, int x, int y, const char* text, bool black = true,
                            EpdFontFamily::Style style = EpdFontFamily::REGULAR) const;
+  // Drop-cap primitive (layout milestone M6): draws one codepoint scaled by
+  // scale256 (256 = 1:1, clamped to 1..4x) at the given baseline, sampling the
+  // glyph with bilinear coverage so the 16-level canvas keeps its edge tones.
+  // Returns false when the face has no bitmap (a missing glyph stays unrendered
+  // and the caller draws the plain character instead).
+  bool drawScaledCodepoint(const EpdFontFamily& fontFamily, uint32_t codepoint, int x, int baselineY, int scale256,
+                           EpdFontFamily::Style style = EpdFontFamily::REGULAR, bool black = true) const;
   int getTextHeight(int fontId) const;
 
   // Grayscale functions
