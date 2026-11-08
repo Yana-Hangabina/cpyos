@@ -367,6 +367,11 @@ Batch 0 约 1.5–2 周；Batch 1 与 Batch 2 可由两条工作流并行，墙�
 - **封面失败备忘**：`BookCoverLoader` 用 RAM 失败备忘（封面路径 + 容器大小 + override 状态）
   取代"每次进 Home 重试"，在库重建/`clearThumbFileCache`/重启时失效；顺带修好
   `book_cover_loader` 宿主目标（自 Cbz/Fb2 支持起就因缺桩而无法编译），25 项全绿。
+- **排版 M4a（CSS 半边）**：`border`/四边简写/`border-width`/`border-style`/
+  `background-color`/`background` 解析进 5 个新 flag（24..28），CSS 缓存 15；
+  边框宽度在解析期折算为 1–4 px（避免每个样式 +20 B，C3 在 256 样式上限下多 2.6 KB），
+  底色存为 0–15 的墨级。`CssParserTest` 15/15（含新增的边框+底色缓存往返），
+  cascade/inherit 脚本套仍绿。页面模型/渲染（M4b）等 M3 合并后再动同一批文件。
 
 ### 构建与真机
 
