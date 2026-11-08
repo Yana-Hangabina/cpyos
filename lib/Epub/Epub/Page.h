@@ -118,6 +118,14 @@ class PageBorderBox final : public PageElement {
   PageElementTag getTag() const override { return TAG_PageBorderBox; }
   static std::unique_ptr<PageBorderBox> deserialize(HalFile& file);
 
+  // The chapter parser appends the box before its block's first line, so the height is
+  // only known once that block (or the part of it that fits on this page) ends. A page
+  // break passes 0 for `bottomEdge` to cut the closed side.
+  void setBoxHeight(const uint16_t height, const uint8_t bottomEdge) {
+    height_ = height;
+    borderBottom_ = bottomEdge;
+  }
+
   uint16_t boxWidth() const { return width_; }
   uint16_t boxHeight() const { return height_; }
   uint8_t shade() const { return shadeLevel_; }

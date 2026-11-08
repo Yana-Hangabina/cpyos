@@ -79,10 +79,12 @@ namespace {
 //   90 / 91 - blocks honour page-break-before/after, and a page hands trailing lines
 //             to the next one so it never ends with an orphan or opens with a widow,
 //             and a heading travels with the block it introduces (layout M3)
+//   91 / 92 - pages carry a border/shade box element for decorated blocks, so a cached
+//             page written without one would render the boxless layout (layout M4b)
 #ifdef ENABLE_CHINESE_VERSION
-constexpr uint8_t SECTION_FILE_VERSION = 91;
+constexpr uint8_t SECTION_FILE_VERSION = 92;
 #else
-constexpr uint8_t SECTION_FILE_VERSION = 90;
+constexpr uint8_t SECTION_FILE_VERSION = 91;
 #endif
 // Written into the version field while a build is in progress; patched to
 // SECTION_FILE_VERSION only when the build is finalized. An abandoned /
@@ -544,6 +546,7 @@ bool Section::startBuild(const ReaderRenderSpec& spec, const std::function<void(
   ctx->parser->setTxtChapterBoundaries(txtChapterBoundaries);
   ctx->parser->setTextSpacing(spec.characterSpacing, spec.wordSpacingPercent);
   ctx->parser->setParagraphIndentSpaces(spec.paragraphIndentSpaces);
+  ctx->parser->setVerticalText(spec.verticalText);
   // Resolving the hyphenator is what makes a storage-loading build read a trie off
   // the card (see LanguageRegistry.cpp), so it is gated on the same flag that
   // decides whether breaks are ever computed. Hyphenation is off by default, and

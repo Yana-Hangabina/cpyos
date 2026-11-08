@@ -2598,6 +2598,51 @@ bool ChapterHtmlSlimParser::parseAndBuildPages() {
   return finishParse();
 }
 
+bool ChapterHtmlSlimParser::openBorderBox(const BlockStyle& blockStyle) {
+  // The box covers the block's content lane, i.e. exactly the x span addLineToPage
+  // gives its lines, so edges land next to the text rather than in the margins.
+  const int16_t left = blockStyle.leftInset();
+  const int32_t width = static_cast<int32_t>(viewportWidth) - blockStyle.leftInset() - blockStyle.rightInset();
+  if (width <= 0) return true;  // degenerate lane: nothing sensible to outline
+
+  // Height is a placeholder until the block's last line on this page is known.
+  auto box = makeUniqueNoThrow<PageBorderBox>(
+      left, currentPageNextY, static_cast<uint16_t>(width), 1, blockStyle.shadeLevel,
+      borderBoxContinues ? 0 : blockStyle.borderTop, blockStyle.borderRight, blockStyle.borderBottom,
+      blockStyle.borderLeft);
+  if (!box) {
+    LOG_ERR("EHP", "OOM: PageBorderBox (%u bytes)", static_cast<unsigned>(sizeof(PageBorderBox)));
+    failAllocation("border box");
+    return false;
+  }
+  borderBox.element = box.get();
+  borderBox.top = currentPageNextY;
+  borderBox.bottomEdge = blockStyle.borderBottom;
+  currentPage->elements.push_back(std::move(box));
+  return true;
+}
+
+void ChapterHtmlSlimParser::closeBorderBox(const int16_t bottom, const bool cutBottom) {
+  if (borderBox.element == nullptr) return;
+  const int16_t height = static_cast<int16_t>(bottom - borderBox.top);
+  if (height <= 0) {
+    dropBorderBox();
+    return;
+  }
+  borderBox.element->setBoxHeight(static_cast<uint16_t>(height), cutBottom ? 0 : borderBox.bottomEdge);
+  borderBox = BorderBoxState{};
+}
+
+// The box is appended before its block's lines, so it can only be the page's last
+// element when every line of the block moved to the next page; popping the last slot
+// keeps every recorded element index valid.
+void ChapterHtmlSlimParser::dropBorderBox() {
+  if (borderBox.element == nullptr) return;
+  auto& elements = currentPage->elements;
+  if (!elements.empty() && elements.back().get() == borderBox.element) elements.pop_back();
+  borderBox = BorderBoxState{};
+}
+
 bool ChapterHtmlSlimParser::addLineToPage(std::unique_ptr<TextBlock> line, const uint32_t visibleOffset) {
   if (hasFailed()) return false;
   // A block laid out at a CSS font size reserves that face's line height, not the
@@ -2615,6 +2660,14 @@ bool ChapterHtmlSlimParser::addLineToPage(std::unique_ptr<TextBlock> line, const
     if (hasFailed()) return false;
   }
   setCurrentPageVisibleOffset(visibleOffset);
+
+  // A decorated block gets its box with its first line on this page: appending here
+  // (rather than mid-page) leaves every element index already handed to a link intact,
+  // and Page::render paints box backgrounds before the lines either way. Table cell
+  // lines reach this helper too but are laid out outside a block, so they are excluded.
+  if (borderBox.element == nullptr && !verticalText && layoutParagraph != nullptr && line->getBlockStyle().hasBox) {
+    if (!openBorderBox(line->getBlockStyle())) return false;
+  }
 
   // Make room in the trailing-line ring for this line before it appends anything:
   // a carry moves the lines (and footnotes) recorded from its slot onwards.
@@ -2669,6 +2722,9 @@ bool ChapterHtmlSlimParser::addLineToPage(std::unique_ptr<TextBlock> line, const
 }
 
 void ChapterHtmlSlimParser::completeCurrentPage(const bool doBottomAlign) {
+  // Every caller closes its box before handing the page off; dropping here only keeps a
+  // stale pointer from outliving the page if a future path forgets.
+  dropBorderBox();
   if (doBottomAlign) applyVerticalBottomAlign(currentPage.get());
   completePageFn(std::move(currentPage), xpathParagraphIndex, xpathListItemIndex, currentPageVisibleOffset);
 }
@@ -2773,6 +2829,13 @@ void ChapterHtmlSlimParser::breakPageCarryingLines(const page_break_policy::Carr
     currentPage->links.resize(keptLinks);
   }
 
+  // A box whose block lost every line to the carry would both mis-measure and be cast
+  // as a page line below; drop it while it is still the last element.
+  if (borderBox.element != nullptr && !currentPage->elements.empty() &&
+      currentPage->elements.back().get() == borderBox.element) {
+    dropBorderBox();
+  }
+
   setCurrentPageVisibleOffset(visibleOffset);  // only takes effect on a still-empty page
   if (carry.lines > 0 && !currentPage->elements.empty()) {
     // The last line left on the page now defines its bottom for bottom alignment.
@@ -2782,6 +2845,14 @@ void ChapterHtmlSlimParser::breakPageCarryingLines(const page_break_policy::Carr
     currentLineHeight = static_cast<int16_t>(renderer.getLineHeight(lastFontId, lineCompression) +
                                              block.getRubyShift(renderer.getFontAscenderSize(lastFontId)));
     currentPageContentBottom = static_cast<int16_t>(currentPage->elements.back()->yPos + currentLineHeight);
+  }
+  // The box's part on this page ends at the last line that stayed and loses the edge the
+  // break cuts through. The remainder opens a new box on the first line this block places
+  // on the next page; lines the break carries across stay outside it, because the carry
+  // can also move a heading that the box does not cover.
+  if (borderBox.element != nullptr) {
+    closeBorderBox(currentPageContentBottom, true);
+    borderBoxContinues = true;
   }
   completeCurrentPage(true);  // a filled page is never the chapter's final page
   completedPageCount++;
@@ -2819,7 +2890,7 @@ void ChapterHtmlSlimParser::breakPageCarryingLines(const page_break_policy::Carr
 void ChapterHtmlSlimParser::applyVerticalBottomAlign(Page* page) {
   if (!verticalBottomAlign || !page || currentPageHasGridTable || page->elements.empty()) return;
   // Only pages made entirely of text lines are redistributed; a page carrying
-  // an image or a horizontal rule keeps its fixed layout.
+  // an image, a horizontal rule or a border box keeps its fixed layout.
   int lineCount = 0;
   for (const auto& el : page->elements) {
     if (el->getTag() != TAG_PageLine) return;
@@ -2922,6 +2993,8 @@ void ChapterHtmlSlimParser::makePages() {
   // Only a block laid out here counts its lines for orphan/widow control; table
   // rows push lines through the same helper but are never carried.
   layoutParagraph = currentTextBlock.get();
+  // A new block always draws its full top edge, even right after a cut one.
+  borderBoxContinues = false;
   const bool laidOut = currentTextBlock->layoutAndExtractLines(
       renderer, layoutFontId, effectiveWidth,
       [this](std::unique_ptr<TextBlock> textBlock, const uint32_t offset, const bool paragraphFinal) {
@@ -2931,6 +3004,10 @@ void ChapterHtmlSlimParser::makePages() {
       },
       true, characterSpacing, wordSpacingPercent);
   layoutParagraph = nullptr;
+  // The block's lines end here (or at the page break that cut it): the box spans its
+  // last pushed line. Pages that carry a box keep their fixed layout -- bottom-aligned
+  // redistribution only moves text lines.
+  closeBorderBox(currentPageContentBottom, false);
   if (!laidOut) {
     failAllocation("page layout");
     return;
