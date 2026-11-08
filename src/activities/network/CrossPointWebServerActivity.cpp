@@ -714,8 +714,10 @@ void CrossPointWebServerActivity::renderTransferPage() {
   // Current-network card, always present (frame 14): when nothing is up it
   // says so instead of vanishing and leaving only a dead transfer card.
   {
-    const int cardH = compact ? 112 : 148;
     const int cardPad = 20;
+    // Title, SSID and the meta/join line plus padding. The old 112/148 pair was
+    // tuned to the pre-typography line heights and clipped the third line.
+    const int cardH = cardPad + smallLine + 10 + titleLine + 8 + smallLine + cardPad;
     GUI.drawCardFrame(renderer, Rect{static_cast<int16_t>(innerX), static_cast<int16_t>(y), static_cast<int16_t>(cardW),
                                      static_cast<int16_t>(cardH)},
                       false);
