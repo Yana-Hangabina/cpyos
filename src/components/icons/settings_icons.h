@@ -89,6 +89,7 @@ inline const freeink::Icon* forSetting(const StrId id) {
     case StrId::STR_FONT_SIZE:
       return &icon_case_sensitive_48;
     case StrId::STR_LINE_SPACING:
+    case StrId::STR_LINE_SPACING_PERCENT:
       return &icon_align_justify_48;
     case StrId::STR_WORD_SPACING:
     case StrId::STR_CHARACTER_SPACING:

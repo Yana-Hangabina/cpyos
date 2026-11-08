@@ -18,6 +18,7 @@
 #include "HomeButtonSettings.h"
 #include "KOReaderCredentialStore.h"
 #include "ReaderFontSizes.h"
+#include "ReaderLineSpacing.h"
 #include "SdCardFontSystem.h"
 #include "activities/settings/SettingsActivity.h"
 #include "components/UITheme.h"
@@ -263,7 +264,7 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
 
     std::vector<SettingInfo> v;
     // Rows appended by the batches below (see invariant 2 above the function).
-    // 98 is every unconditional row; each guard adds one row per row it enables:
+    // 99 is every unconditional row; each guard adds one row per row it enables:
     //   FREEINK_CAP_FRONTLIGHT          restore light on wake
     //   CROSSPOINT_FONT_PACK_EMBEDDED   UI font scale
     //   CROSSPOINT_CAP_SOUND_FEEDBACK   sound feedback
@@ -271,7 +272,7 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
     //   FREEINK_CAP_WARMLIGHT           frontlight warmth
     //   FREEINK_DEVICE_READPICO         page turn effect + fast page turn
     //   CROSSPOINT_CAP_BUZZER_FEEDBACK  buzzer source + pitch + strength
-    constexpr size_t entryCount = 98
+    constexpr size_t entryCount = 99
 #if FREEINK_CAP_FRONTLIGHT
                                   + 1
 #endif
@@ -394,6 +395,16 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
                             CrossPointSettings::WORD_SPACING_STEP},
                            "wordSpacing", StrId::STR_CAT_READER)
             .withTextSettings(),
+    });
+    v.insert(v.end(), {
+        // Advanced override for the four levels above: an exact percentage of
+        // the font's natural line height. 0 (the default) keeps the level and
+        // per-family factors, so this row is inert until the user opts in.
+        // It also appears in the in-reader Text sheet (Layout tab).
+        SettingInfo::Value(StrId::STR_LINE_SPACING_PERCENT, &CrossPointSettings::readerLineSpacingPercent,
+                           {reader_line_spacing::PERCENT_MIN, reader_line_spacing::PERCENT_MAX,
+                            reader_line_spacing::PERCENT_STEP},
+                           "readerLineSpacingPercent", StrId::STR_CAT_READER),
     });
     v.insert(v.end(), {
         SettingInfo::Enum(StrId::STR_CHARACTER_SPACING, &CrossPointSettings::characterSpacing,
