@@ -500,6 +500,11 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // available size (and persists the snap) whenever the family changes.
   uint8_t fontPointSize = DEFAULT_FONT_POINT_SIZE;
   uint8_t lineSpacing = NORMAL;
+  // Advanced line-height override as a percentage of the font's natural line
+  // height: 0 = off (keep the 4-level + per-family factors), non-zero replaces
+  // them with percent/100. See src/ReaderLineSpacing.h. Defaults to off, so an
+  // old settings file needs no migration (see fromJson).
+  uint8_t readerLineSpacingPercent = 0;
   uint8_t paragraphAlignment = JUSTIFIED;
   // Vertical page bottom alignment (upstream 8418166c). When on, every non-final
   // text-only page redistributes its leftover space between the lines so the
