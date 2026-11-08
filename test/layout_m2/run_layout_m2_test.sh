@@ -14,7 +14,7 @@ CXX="${CXX:-g++}"
 CC="${CC:-cc}"
 
 INCLUDES=(
-  -I"$ROOT/src/layout_m2/stubs"
+  -I"$ROOT/test/layout_m2/stubs"
   -I"$ROOT/test/chapter_html_slim_parser/stubs"
   -I"$ROOT/lib"
   -I"$ROOT/lib/Epub"
@@ -34,7 +34,7 @@ INCLUDES=(
 )
 
 SOURCES=(
-  "$ROOT/src/layout_m2/LayoutM2Test.cpp"
+  "$ROOT/test/layout_m2/LayoutM2Test.cpp"
   "$ROOT/test/chapter_html_slim_parser/UpstreamParserLinkStubs.cpp"
   "$ROOT/lib/Epub/Epub/Page.cpp"
   "$ROOT/lib/Epub/Epub/blocks/TextBlock.cpp"

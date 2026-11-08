@@ -2,6 +2,9 @@
 
 #include <Epub/blocks/BlockFontProvider.h>
 
+#include <cstddef>
+#include <cstdint>
+
 class GfxRenderer;
 
 // Reader-side BlockFontProvider (layout milestone M2): maps a CSS font-size scale
