@@ -359,6 +359,14 @@ Batch 0 约 1.5–2 周；Batch 1 与 Batch 2 可由两条工作流并行，墙�
   CSS 缓存 14、`SECTION_FILE_VERSION` 89/88。
 - **插件兼容性栈**：`FirmwareIdentity` 词汇表、动态列表索引、固定列表存活、`requires` 过滤；
   列表上限 64。
+- **排版 M2**：CSS `font-size` 在块级生效（标题/`<small>`/`.title`），块字体 provider
+  （`src/ReaderBlockFonts.*`），Section 90/89。
+- **投放修正（2026-11-09）**：列带推送必须发生在**同一屏会话内**（`presentedEpoch_ ==
+  contentEpoch_`），全页/列带/局部清理/无变化跳过/异步推送/全部灰阶提交都推进 epoch。
+  修复前 Home（灰阶页）之后进键盘首帧会拿上一屏的快照做 56×21 条带推送，屏上是首页。
+- **封面失败备忘**：`BookCoverLoader` 用 RAM 失败备忘（封面路径 + 容器大小 + override 状态）
+  取代"每次进 Home 重试"，在库重建/`clearThumbFileCache`/重启时失效；顺带修好
+  `book_cover_loader` 宿主目标（自 Cbz/Fb2 支持起就因缺桩而无法编译），25 项全绿。
 
 ### 构建与真机
 
@@ -376,9 +384,9 @@ Batch 0 约 1.5–2 周；Batch 1 与 Batch 2 可由两条工作流并行，墙�
 
 ### 待做
 
-- 排版 M2–M6（块级字号、分页/孤行、边框/表格、逐词字体/small caps、drop caps）。
+- 排版 M3–M6（分页/孤行、边框/表格、逐词字体/small caps、drop caps）。
 - 字体 P1/P2（行距百分比、Libron、TTF 预热若有性能需要）。
 - Batch 3 其余计划项（设置分组、状态栏 overlay、前端灯图标、clang-format 21、wasTapInRect 迁移、
-  封面失败备忘等）。
+  `a722472c`、`414b3797`）。
 - C3 构建（本轮尚未跑）、az 语言 UI 目视、短语查询实际词典命中（需触摸或补 `CMD:PHRASELOOKUP`）。
 - 内圆角 1:1 标尺照片后写入 `READ_PICO.cornerRadius`（当前 0）。
