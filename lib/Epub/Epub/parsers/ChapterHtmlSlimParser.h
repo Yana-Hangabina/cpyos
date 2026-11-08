@@ -121,6 +121,7 @@ class ChapterHtmlSlimParser {
     CssTextAlign textAlign = CssTextAlign::Left;
     bool hasSup = false, sup = false;
     bool hasSub = false, sub = false;
+    bool hasSmallCaps = false, smallCaps = false;
   };
   std::vector<StyleStackEntry> inlineStyleStack;
   std::vector<BlockStyle> blockStyleStack;  // accumulated block styles from open ancestor elements
@@ -168,6 +169,7 @@ class ChapterHtmlSlimParser {
   bool effectiveTextAlignDefined = false;
   CssTextAlign effectiveTextAlign = CssTextAlign::Left;
   bool effectiveSup = false;
+  bool effectiveSmallCaps = false;
   bool effectiveSub = false;
   static constexpr size_t MAX_GRID_TABLE_COLUMNS = 4;
   static constexpr size_t MAX_GRID_TABLE_CELL_WORDS = 32;

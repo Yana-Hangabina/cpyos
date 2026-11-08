@@ -172,6 +172,10 @@ void ChapterHtmlSlimParser::pushTableTextStyleEntry(const CssStyle& cssStyle) {
     entry.hasItalic = true;
     entry.italic = cssStyle.fontStyle == CssFontStyle::Italic;
   }
+  if (cssStyle.hasSmallCaps()) {
+    entry.hasSmallCaps = true;
+    entry.smallCaps = cssStyle.smallCaps;
+  }
   applyTextDecorationToEntry(entry, cssStyle);
   applyDirectionToEntry(entry, cssStyle);
   entry.setsParagraphDirection = true;
@@ -196,6 +200,10 @@ void ChapterHtmlSlimParser::pushDecorationStyleEntry(const CssTextDecoration def
   if (cssStyle.hasFontStyle()) {
     entry.hasItalic = true;
     entry.italic = cssStyle.fontStyle == CssFontStyle::Italic;
+  }
+  if (cssStyle.hasSmallCaps()) {
+    entry.hasSmallCaps = true;
+    entry.smallCaps = cssStyle.smallCaps;
   }
   applyDirectionToEntry(entry, cssStyle);
   inlineStyleStack.push_back(entry);
@@ -222,6 +230,9 @@ void ChapterHtmlSlimParser::updateEffectiveInlineStyle() {
   effectiveTextAlign = currentCssStyle.textAlign;
   effectiveSup = false;
   effectiveSub = false;
+  // font-variant inherits in CSS; the block's own rule plus any open inline span
+  // covers the way EPUBs use it (an ancestor block rule is not inherited here).
+  effectiveSmallCaps = currentCssStyle.hasSmallCaps() && currentCssStyle.smallCaps;
 
   // Apply inline style stack in order
   for (const auto& entry : inlineStyleStack) {
@@ -255,6 +266,9 @@ void ChapterHtmlSlimParser::updateEffectiveInlineStyle() {
     if (entry.hasSub) {
       effectiveSub = entry.sub;
       if (entry.sub) effectiveSup = false;
+    }
+    if (entry.hasSmallCaps) {
+      effectiveSmallCaps = entry.smallCaps;
     }
   }
 
@@ -344,6 +358,9 @@ void ChapterHtmlSlimParser::flushPartWordBuffer() {
     fontStyle = static_cast<EpdFontFamily::Style>(fontStyle | EpdFontFamily::SUP);
   } else if (effectiveSub) {
     fontStyle = static_cast<EpdFontFamily::Style>(fontStyle | EpdFontFamily::SUB);
+  }
+  if (effectiveSmallCaps) {
+    fontStyle = static_cast<EpdFontFamily::Style>(fontStyle | EpdFontFamily::SMALL_CAPS);
   }
 
   // flush the buffer

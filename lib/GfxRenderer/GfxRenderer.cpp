@@ -1315,11 +1315,49 @@ void GfxRenderer::drawText(const int fontId, const int x, const int y, const cha
   }
 }
 
+namespace {
+// Walks a small-caps run and reports each glyph's uppercase codepoint plus its
+// x offset from the run start; returns the run width. Measurement and drawing
+// both use this walk, so layout cannot disagree with the pixels. Kerning is
+// dropped deliberately (pair metrics would have to be rescaled in both paths,
+// and small caps is a Latin-only decoration); tracking still applies.
+template <typename Emit>
+int smallCapsRun(const EpdFontFamily& family, const char* text, const EpdFontFamily::Style baseStyle,
+                 const int8_t tracking, Emit&& emit) {
+  int width = 0;
+  bool first = true;
+  const uint8_t* cursor = reinterpret_cast<const uint8_t*>(text);
+  while (const uint32_t cp = utf8NextCodepoint(&cursor)) {
+    const uint32_t upper = utf8UppercaseForSmallCaps(cp);
+    EpdGlyph solid;
+    const EpdGlyph* glyph = family.getGlyphMetrics(upper, solid, baseStyle);
+    if (!first) width += tracking;
+    emit(upper, width);
+    if (glyph != nullptr && glyph != &solid) width += (fp4::toPixel(glyph->advanceX) * 3) / 4;
+    first = false;
+  }
+  return width;
+}
+}  // namespace
+
 void GfxRenderer::drawTextRun(const int fontId, const int x, const int y, const char* text, const bool black,
                            const EpdFontFamily::Style style, const BidiUtils::BidiBaseDir baseDir,
                            const int8_t tracking) const {
   // cannot draw a NULL / empty string
   if (text == nullptr || *text == '\0') {
+    return;
+  }
+
+  // CSS small caps: one contained branch, so every other text path is untouched.
+  if ((style & EpdFontFamily::SMALL_CAPS) != 0) {
+    const auto baseStyle = static_cast<EpdFontFamily::Style>(style & ~EpdFontFamily::SMALL_CAPS);
+    const int resolvedFontId = resolveTextFontId(fontId, text, baseStyle);
+    const auto family = fontMap.find(resolvedFontId);
+    if (family != fontMap.end()) {
+      smallCapsRun(family->second, text, baseStyle, tracking, [&](const uint32_t upper, const int offset) {
+        drawScaledCodepoint(family->second, upper, x + offset, y, 192, baseStyle, black);
+      });
+    }
     return;
   }
 
@@ -4078,6 +4116,12 @@ int GfxRenderer::getTextAdvanceX(int fontId, const char* text, EpdFontFamily::St
 #ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
   const int resolvedFontId = resolveTextFontId(fontId, text, style);
 #endif
+  if ((style & EpdFontFamily::SMALL_CAPS) != 0) {
+    const auto baseStyle = static_cast<EpdFontFamily::Style>(style & ~EpdFontFamily::SMALL_CAPS);
+    const auto family = fontMap.find(resolvedFontId);
+    if (family == fontMap.end()) return 0;
+    return smallCapsRun(family->second, text, baseStyle, tracking, [](uint32_t, int) {});
+  }
 
   // Advance table fast-path for SD card fonts during layout.
   // No kerning/ligature lookup — consistent with previous metadataOnly behavior
