@@ -169,6 +169,12 @@ void CpyTheme::drawBatteryPill(const GfxRenderer& renderer, const int right, con
   if (charging) drawBatteryLightningBolt(renderer, x + inset + 1, top + (height - 14) / 2);
 }
 
+int CpyTheme::statusBarBatteryWidth(const GfxRenderer& renderer, const bool showPercent) const {
+  (void)renderer;
+  (void)showPercent;  // the percentage lives inside the pill, so the width is fixed
+  return CpyMetrics::values.batteryWidth;
+}
+
 int CpyTheme::drawStatusBarBattery(const GfxRenderer& renderer, const int x, const int y,
                                    const bool showPercent) const {
   // Same capsule as the header pill, so the reader's bar and the home chrome agree

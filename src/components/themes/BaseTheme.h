@@ -321,6 +321,9 @@ class BaseTheme {
   // Capsule-style themes override this to match their header chrome (CPY: same pill
   // as the home header, percentage inside) instead of the classic outline + text.
   virtual int drawStatusBarBattery(const GfxRenderer& renderer, int x, int y, bool showPercent) const;
+  // Width drawStatusBarBattery() will occupy, for a right-aligned cluster (the
+  // sub-page date header) that must place text before drawing.
+  virtual int statusBarBatteryWidth(const GfxRenderer& renderer, bool showPercent) const;
   virtual void fillBatteryIcon(const GfxRenderer& renderer, Rect rect, uint16_t percentage) const;
   void drawButtonHintsWithStyle(GfxRenderer& renderer, const char* btn1, const char* btn2, const char* btn3,
                                 const char* btn4, bool upstreamStyle) const;

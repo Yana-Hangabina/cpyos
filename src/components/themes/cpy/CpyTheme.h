@@ -208,6 +208,7 @@ class CpyTheme final : public UpstreamStyleTheme {
   // Reader status bar: use the same capsule as the header chrome, so the number
   // sits inside it there too. The rect's width/height are the pill metrics.
   int drawStatusBarBattery(const GfxRenderer& renderer, int x, int y, bool showPercent) const override;
+  int statusBarBatteryWidth(const GfxRenderer& renderer, bool showPercent) const override;
 
  private:
   static Rect tabChipRect(const GfxRenderer& renderer, const Rect& band, const std::vector<TabInfo>& tabs, int index);

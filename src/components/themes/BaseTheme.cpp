@@ -238,6 +238,11 @@ int BaseTheme::drawStatusBarBattery(const GfxRenderer& renderer, const int x, co
                                     const bool showPercent) const {
   const auto metrics = UITheme::getInstance().getMetrics();
   drawBatteryLeft(renderer, Rect{x, y, metrics.batteryWidth, metrics.batteryHeight}, showPercent);
+  return statusBarBatteryWidth(renderer, showPercent);
+}
+
+int BaseTheme::statusBarBatteryWidth(const GfxRenderer& renderer, const bool showPercent) const {
+  const auto metrics = UITheme::getInstance().getMetrics();
   int width = metrics.batteryWidth;
   if (showPercent) {
     const uint16_t percentage = powerManager.getBatteryPercentage();

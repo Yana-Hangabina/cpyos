@@ -18,13 +18,13 @@ void drawHeaderTopLine(const GfxRenderer& renderer, const ThemeMetrics& metrics,
                        const std::string& dateText, const std::string& reminderText) {
   const bool showBatteryPercentage =
       SETTINGS.hideBatteryPercentage != CrossPointSettings::HIDE_BATTERY_PERCENTAGE::HIDE_ALWAYS;
-  const int batteryX = pageWidth - 12 - metrics.batteryWidth;
+  // The cluster is right-aligned and the date sits to its left, so its width has
+  // to be known before drawing. Ask the theme: a capsule theme puts the
+  // percentage inside the pill, the classic one draws it beside the icon.
+  const int clusterWidth = GUI.statusBarBatteryWidth(renderer, showBatteryPercentage);
+  const int batteryX = pageWidth - 12 - clusterWidth;
   int rightEdge = batteryX - 8;
-
-  if (showBatteryPercentage) {
-    const std::string batteryText = std::to_string(powerManager.getBatteryPercentage()) + "%";
-    rightEdge -= renderer.getTextWidth(BaseTheme::STATUS_NUMERIC_FONT_ID, batteryText.c_str()) + 4;
-  }
+  GUI.drawStatusBarBattery(renderer, batteryX, metrics.topPadding, showBatteryPercentage);
 
   int dateX = rightEdge;
   if (!dateText.empty()) {
