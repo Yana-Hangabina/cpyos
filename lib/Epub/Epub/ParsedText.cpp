@@ -346,8 +346,54 @@ bool ParsedText::storeWord(const std::string_view text, WordStore::StoredWord& o
   return false;
 }
 
+// Maps an inline run's face onto this paragraph's slot table (1..3), or 0 for the
+// block's own face. Three extra faces per paragraph matches the block-font cap, so a
+// section cannot pin more faces than the reader budgeted for.
+uint8_t ParsedText::slotForFontId(const int32_t fontId) {
+  if (fontId == 0) return 0;
+  for (uint8_t i = 0; i < wordFontIdCount; ++i) {
+    if (wordFontIds[i] == fontId) return static_cast<uint8_t>(i + 1);
+  }
+  if (wordFontIdCount >= 3) {
+    if (!wordFontSlotOverflowLogged) {
+      wordFontSlotOverflowLogged = true;
+      LOG_INF("PTX", "word font runs capped at 3 faces; this run keeps the block face");
+    }
+    return 0;
+  }
+  wordFontIds[wordFontIdCount] = fontId;
+  return ++wordFontIdCount;
+}
+
+void ParsedText::pushWordFontSlot(const uint8_t slot) {
+  if (wordFontSlots.empty()) {
+    // Stay empty while every word uses the block face: that is what keeps a plain
+    // paragraph's arena byte-identical to the pre-M5b layout.
+    if (slot == 0) return;
+    // `words` already holds this token, so every earlier one is a block-face word.
+    wordFontSlots.assign(words.size() - 1, 0);
+  }
+  wordFontSlots.push_back(slot);
+}
+
+void ParsedText::insertWordFontSlot(const size_t index, const uint8_t slot) {
+  if (wordFontSlots.empty()) return;
+  if (index >= wordFontSlots.size()) {
+    wordFontSlots.push_back(slot);
+  } else {
+    wordFontSlots.insert(wordFontSlots.begin() + static_cast<long>(index), slot);
+  }
+}
+
+int ParsedText::fontIdAt(const size_t index, const int fontId) const {
+  if (index >= wordFontSlots.size()) return fontId;
+  const uint8_t slot = wordFontSlots[index];
+  return slot > 0 && slot <= wordFontIdCount ? static_cast<int>(wordFontIds[slot - 1]) : fontId;
+}
+
 void ParsedText::addWord(std::string word, const EpdFontFamily::Style fontStyle, const bool underline,
-                         const bool attachToPrevious, const uint32_t visibleTextOffset, const uint8_t linkId) {
+                         const bool attachToPrevious, const uint32_t visibleTextOffset, const uint8_t linkId,
+                         const int32_t fontId) {
   if (word.empty()) return;
 
   // The reader's indent mode overrides the book, so a paragraph that starts with
@@ -397,6 +443,7 @@ void ParsedText::addWord(std::string word, const EpdFontFamily::Style fontStyle,
   // All token pushes funnel through here: the arena append is the only
   // fallible step, and a failed append drops the token without touching the
   // parallel arrays (they must stay in lockstep with words).
+  const uint8_t fontSlot = slotForFontId(fontId);
   const auto pushStyledToken = [&](std::string_view token, const EpdFontFamily::Style style, const bool continues,
                                    const bool noSpaceBefore, const uint8_t focusBoundary, const uint32_t tokenOffset,
                                    const bool padRuby) {
@@ -408,6 +455,7 @@ void ParsedText::addWord(std::string word, const EpdFontFamily::Style fontStyle,
     wordNoSpaceBefore.push_back(noSpaceBefore);
     wordFocusBoundary.push_back(focusBoundary);
     if (collectTouchLinks) wordLinkIds.push_back(linkId);
+    pushWordFontSlot(fontSlot);
     pushVisibleOffset(tokenOffset);
     if (padRuby && !rubyTexts.empty()) {
       rubyTexts.push_back("");
@@ -797,6 +845,10 @@ bool ParsedText::layoutAndExtractLines(const GfxRenderer& renderer, const int fo
     wordNoSpaceBefore.erase(wordNoSpaceBefore.begin(), wordNoSpaceBefore.begin() + consumed);
     wordFocusBoundary.erase(wordFocusBoundary.begin(), wordFocusBoundary.begin() + consumed);
     if (collectTouchLinks) wordLinkIds.erase(wordLinkIds.begin(), wordLinkIds.begin() + consumed);
+    if (!wordFontSlots.empty()) {
+      const size_t slotConsumed = std::min(consumed, wordFontSlots.size());
+      wordFontSlots.erase(wordFontSlots.begin(), wordFontSlots.begin() + slotConsumed);
+    }
     eraseVisibleOffsetPrefix(consumed);
     if (!rubyTexts.empty()) {
       const size_t rtConsumed = std::min(consumed, rubyTexts.size());
@@ -823,8 +875,8 @@ int ParsedText::calculateRubyExtraStartOffset(const size_t wordIdx, const size_t
   }
   int groupActualWidth = 0;
   for (size_t k = 0; k < groupWordCount; ++k) {
-    groupActualWidth += measureWordWidth(renderer, fontId, wordAt(wordIdx + k), wordStyles[wordIdx + k],
-                                         blockStyle.characterSpacing, wordSpacingPercent);
+    groupActualWidth += measureWordWidth(renderer, fontIdAt(wordIdx + k, fontId), wordAt(wordIdx + k),
+                                         wordStyles[wordIdx + k], blockStyle.characterSpacing, wordSpacingPercent);
   }
   const int rubyWidth =
       renderer.getTextAdvanceX(fontId, rubyTexts[wordIdx].c_str(), EpdFontFamily::SUP, blockStyle.characterSpacing);
@@ -863,8 +915,8 @@ int ParsedText::calculateRubyExtraEndOffset(const size_t lineStartIdx, const siz
   // Measure the group.
   int groupActualWidth = 0;
   for (size_t k = leaderIdx; k < lineBreakIdx; ++k) {
-    groupActualWidth +=
-        measureWordWidth(renderer, fontId, wordAt(k), wordStyles[k], blockStyle.characterSpacing, wordSpacingPercent);
+    groupActualWidth += measureWordWidth(renderer, fontIdAt(k, fontId), wordAt(k), wordStyles[k],
+                                         blockStyle.characterSpacing, wordSpacingPercent);
   }
   const int rubyWidth =
       renderer.getTextAdvanceX(fontId, rubyTexts[leaderIdx].c_str(), EpdFontFamily::SUP, blockStyle.characterSpacing);
@@ -882,8 +934,8 @@ std::vector<uint16_t> ParsedText::calculateWordWidths(const GfxRenderer& rendere
   wordWidths.reserve(words.size());
 
   for (size_t i = 0; i < words.size(); ++i) {
-    wordWidths.push_back(measureFocusWordWidth(renderer, fontId, wordAt(i), wordStyles[i], wordFocusBoundary[i],
-                                               blockStyle.characterSpacing, wordSpacingPercent));
+    wordWidths.push_back(measureFocusWordWidth(renderer, fontIdAt(i, fontId), wordAt(i), wordStyles[i],
+                                               wordFocusBoundary[i], blockStyle.characterSpacing, wordSpacingPercent));
   }
 
   // Adjust widths for ruby groups to comply with JLReq standards
@@ -1018,15 +1070,16 @@ std::vector<size_t> ParsedText::computeDropCapLineBreaks(const GfxRenderer& rend
       int spacing = 0;
       if (!isFirstWord && continuesVec[currentIndex]) {
         spacing =
-            renderer.getKerning(fontId, lastCodepoint(wordAt(currentIndex - 1)), firstCodepoint(wordAt(currentIndex)),
-                                wordStyles[currentIndex - 1], blockStyle.characterSpacing);
+            renderer.getKerning(fontIdAt(currentIndex - 1, fontId), lastCodepoint(wordAt(currentIndex - 1)),
+                                firstCodepoint(wordAt(currentIndex)), wordStyles[currentIndex - 1],
+                                blockStyle.characterSpacing);
       } else if (!isFirstWord && noSpaceBeforeVec[currentIndex]) {
         spacing = blockStyle.characterSpacing;
       } else if (!isFirstWord) {
-        spacing =
-            scaleSpace(renderer.getSpaceAdvance(fontId, lastCodepoint(wordAt(currentIndex - 1)),
-                                                firstCodepoint(wordAt(currentIndex)), wordStyles[currentIndex - 1]),
-                       wordSpacingPercent);
+        spacing = scaleSpace(
+            renderer.getSpaceAdvance(fontIdAt(currentIndex - 1, fontId), lastCodepoint(wordAt(currentIndex - 1)),
+                                     firstCodepoint(wordAt(currentIndex)), wordStyles[currentIndex - 1]),
+            wordSpacingPercent);
       }
       const int hangingAllowance =
           LineBreakRules::hangableAllowance(lastCodepoint(wordAt(currentIndex)), wordWidths[currentIndex]);
@@ -1105,13 +1158,13 @@ bool ParsedText::computeLineBreaks(const GfxRenderer& renderer, const int fontId
       int gap = 0;
       if (j > static_cast<size_t>(i) && continuesVec[j]) {
         // Attached and breakable-attached boundaries both use kerning when kept on one line.
-        gap = renderer.getKerning(fontId, lastCodepoint(wordAt(j - 1)), firstCodepoint(wordAt(j)), wordStyles[j - 1],
-                                  blockStyle.characterSpacing);
+        gap = renderer.getKerning(fontIdAt(j - 1, fontId), lastCodepoint(wordAt(j - 1)), firstCodepoint(wordAt(j)),
+                                  wordStyles[j - 1], blockStyle.characterSpacing);
       } else if (j > static_cast<size_t>(i) && noSpaceBeforeVec[j]) {
         gap = blockStyle.characterSpacing;
       } else if (j > static_cast<size_t>(i)) {
-        gap = scaleSpace(renderer.getSpaceAdvance(fontId, lastCodepoint(wordAt(j - 1)), firstCodepoint(wordAt(j)),
-                                                  wordStyles[j - 1]),
+        gap = scaleSpace(renderer.getSpaceAdvance(fontIdAt(j - 1, fontId), lastCodepoint(wordAt(j - 1)),
+                                                  firstCodepoint(wordAt(j)), wordStyles[j - 1]),
                          wordSpacingPercent);
       }
 
@@ -1259,16 +1312,16 @@ std::vector<size_t> ParsedText::computeHyphenatedLineBreaks(const GfxRenderer& r
       int spacing = 0;
       if (!isFirstWord && continuesVec[currentIndex]) {
         // Attached and breakable-attached boundaries both use kerning when kept on one line.
-        spacing =
-            renderer.getKerning(fontId, lastCodepoint(wordAt(currentIndex - 1)), firstCodepoint(wordAt(currentIndex)),
-                                wordStyles[currentIndex - 1], blockStyle.characterSpacing);
+        spacing = renderer.getKerning(fontIdAt(currentIndex - 1, fontId), lastCodepoint(wordAt(currentIndex - 1)),
+                                      firstCodepoint(wordAt(currentIndex)), wordStyles[currentIndex - 1],
+                                      blockStyle.characterSpacing);
       } else if (!isFirstWord && noSpaceBeforeVec[currentIndex]) {
         spacing = blockStyle.characterSpacing;
       } else if (!isFirstWord) {
-        spacing =
-            scaleSpace(renderer.getSpaceAdvance(fontId, lastCodepoint(wordAt(currentIndex - 1)),
-                                                firstCodepoint(wordAt(currentIndex)), wordStyles[currentIndex - 1]),
-                       wordSpacingPercent);
+        spacing = scaleSpace(
+            renderer.getSpaceAdvance(fontIdAt(currentIndex - 1, fontId), lastCodepoint(wordAt(currentIndex - 1)),
+                                     firstCodepoint(wordAt(currentIndex)), wordStyles[currentIndex - 1]),
+            wordSpacingPercent);
       }
       const int candidateWidth = spacing + wordWidths[currentIndex];
 
@@ -1346,6 +1399,8 @@ bool ParsedText::hyphenateWordAtIndex(const size_t wordIndex, const int availabl
   // semantics. Bounded by one word.
   const std::string word{wordAt(wordIndex)};  // brace-init: `word(` is an Arduino macro
   const auto style = wordStyles[wordIndex];
+  const int wordFontId = fontIdAt(wordIndex, fontId);
+  const uint8_t fontSlot = wordIndex < wordFontSlots.size() ? wordFontSlots[wordIndex] : 0;
 
   const uint8_t focusBoundary = wordFocusBoundary[wordIndex];
 
@@ -1362,7 +1417,7 @@ bool ParsedText::hyphenateWordAtIndex(const size_t wordIndex, const int availabl
       if (offset == 0 || offset >= word.size()) continue;
 
       const bool needsHyphen = info.requiresInsertedHyphen;
-      const int prefixWidth = measureFocusWordWidth(renderer, fontId, word.substr(0, offset), style,
+      const int prefixWidth = measureFocusWordWidth(renderer, wordFontId, word.substr(0, offset), style,
                                                     focusBoundaryBefore(focusBoundary, offset),
                                                     blockStyle.characterSpacing, wordSpacingPercent, needsHyphen);
       if (prefixWidth > availableWidth || prefixWidth <= chosenWidth) {
@@ -1425,6 +1480,7 @@ bool ParsedText::hyphenateWordAtIndex(const size_t wordIndex, const int availabl
   // Emphasis follows the text across the split, so a break at or after the boundary leaves the
   // remainder fully regular.
   wordFocusBoundary.insert(wordFocusBoundary.begin() + wordIndex + 1, focusBoundaryAfter(focusBoundary, chosenOffset));
+  insertWordFontSlot(wordIndex + 1, fontSlot);
   if (collectTouchLinks) wordLinkIds.insert(wordLinkIds.begin() + wordIndex + 1, wordLinkIds[wordIndex]);
   wordFocusBoundary[wordIndex] = focusBoundaryBefore(focusBoundary, chosenOffset);
   // Invariant: a boundary is always strictly inside its token, so an all-bold part carries BOLD in
@@ -1467,8 +1523,8 @@ bool ParsedText::hyphenateWordAtIndex(const size_t wordIndex, const int availabl
   // Update cached widths to reflect the new prefix/remainder pairing.
   wordWidths[wordIndex] = static_cast<uint16_t>(chosenWidth);
   const uint16_t remainderWidth =
-      measureFocusWordWidth(renderer, fontId, wordStore.view(remainderStored), style, wordFocusBoundary[wordIndex + 1],
-                            blockStyle.characterSpacing, wordSpacingPercent);
+      measureFocusWordWidth(renderer, wordFontId, wordStore.view(remainderStored), style,
+                            wordFocusBoundary[wordIndex + 1], blockStyle.characterSpacing, wordSpacingPercent);
   wordWidths.insert(wordWidths.begin() + wordIndex + 1, remainderWidth);
   return true;
 }
@@ -1541,15 +1597,17 @@ bool ParsedText::extractLine(const size_t lineIndex, const size_t lineBreak, siz
     }
     if (continuesVec[boundaryIdx]) {
       totalNaturalGaps +=
-          renderer.getKerning(fontId, lastCodepoint(lineWords[wordIdx - 1]), firstCodepoint(lineWords[wordIdx]),
-                              lineWordStyles[wordIdx - 1], blockStyle.characterSpacing);
+          renderer.getKerning(fontIdAt(boundaryIdx - 1, fontId), lastCodepoint(lineWords[wordIdx - 1]),
+                              firstCodepoint(lineWords[wordIdx]), lineWordStyles[wordIdx - 1],
+                              blockStyle.characterSpacing);
     } else if (noSpaceBeforeVec[boundaryIdx]) {
       totalNaturalGaps += blockStyle.characterSpacing;
     } else {
-      totalNaturalGaps +=
-          scaleSpace(renderer.getSpaceAdvance(fontId, lastCodepoint(lineWords[wordIdx - 1]),
-                                              firstCodepoint(lineWords[wordIdx]), lineWordStyles[wordIdx - 1]),
-                     wordSpacingPercent);
+      totalNaturalGaps += scaleSpace(renderer.getSpaceAdvance(fontIdAt(boundaryIdx - 1, fontId),
+                                                              lastCodepoint(lineWords[wordIdx - 1]),
+                                                              firstCodepoint(lineWords[wordIdx]),
+                                                              lineWordStyles[wordIdx - 1]),
+                                     wordSpacingPercent);
     }
   }
 
@@ -1636,7 +1694,8 @@ bool ParsedText::extractLine(const size_t lineIndex, const size_t lineBreak, siz
       } else if (wordIdx > 0 && !reorderedContinuesScratch[wordIdx]) {
         reorderedGapCount++;
         reorderedNaturalGaps +=
-            scaleSpace(renderer.getSpaceAdvance(fontId, lastCodepoint(reorderedWordsScratch[wordIdx - 1]),
+            scaleSpace(renderer.getSpaceAdvance(fontIdAt(lastBreakAt + visualOrderScratch[wordIdx - 1], fontId),
+                                                lastCodepoint(reorderedWordsScratch[wordIdx - 1]),
                                                 firstCodepoint(reorderedWordsScratch[wordIdx]),
                                                 reorderedStylesScratch[wordIdx - 1]),
                        wordSpacingPercent);
@@ -1645,9 +1704,11 @@ bool ParsedText::extractLine(const size_t lineIndex, const size_t lineBreak, siz
             reorderedContinuesScratch[wordIdx + 1]) {
           reorderedGapCount++;
         }
-        reorderedNaturalGaps += renderer.getKerning(fontId, lastCodepoint(reorderedWordsScratch[wordIdx - 1]),
-                                                    firstCodepoint(reorderedWordsScratch[wordIdx]),
-                                                    reorderedStylesScratch[wordIdx - 1], blockStyle.characterSpacing);
+        reorderedNaturalGaps +=
+            renderer.getKerning(fontIdAt(lastBreakAt + visualOrderScratch[wordIdx - 1], fontId),
+                                lastCodepoint(reorderedWordsScratch[wordIdx - 1]),
+                                firstCodepoint(reorderedWordsScratch[wordIdx]), reorderedStylesScratch[wordIdx - 1],
+                                blockStyle.characterSpacing);
       }
     }
 
@@ -1685,7 +1746,8 @@ bool ParsedText::extractLine(const size_t lineIndex, const size_t lineBreak, siz
       const bool nextIsContinuation =
           wordIdx + 1 < reorderedWidthsScratch.size() && reorderedContinuesScratch[wordIdx + 1];
       if (nextIsContinuation) {
-        int advance = renderer.getKerning(fontId, lastCodepoint(reorderedWordsScratch[wordIdx]),
+        int advance = renderer.getKerning(fontIdAt(lastBreakAt + visualOrderScratch[wordIdx], fontId),
+                                          lastCodepoint(reorderedWordsScratch[wordIdx]),
                                           firstCodepoint(reorderedWordsScratch[wordIdx + 1]),
                                           reorderedStylesScratch[wordIdx], blockStyle.characterSpacing);
         // wordIdx > 0 mirrors the gap accounting above (which skips index 0): a leading
@@ -1700,7 +1762,8 @@ bool ParsedText::extractLine(const size_t lineIndex, const size_t lineBreak, siz
         const bool nextNoSpace = reorderedNoSpaceBeforeScratch[wordIdx + 1];
         int gap = nextNoSpace
                       ? blockStyle.characterSpacing
-                      : scaleSpace(renderer.getSpaceAdvance(fontId, lastCodepoint(reorderedWordsScratch[wordIdx]),
+                      : scaleSpace(renderer.getSpaceAdvance(fontIdAt(lastBreakAt + visualOrderScratch[wordIdx], fontId),
+                                                            lastCodepoint(reorderedWordsScratch[wordIdx]),
                                                             firstCodepoint(reorderedWordsScratch[wordIdx + 1]),
                                                             reorderedStylesScratch[wordIdx]),
                                    wordSpacingPercent);
@@ -1734,8 +1797,9 @@ bool ParsedText::extractLine(const size_t lineIndex, const size_t lineBreak, siz
         if (nextIsContinuation) {
           // Cross-boundary kerning for continuation words
           int advance =
-              renderer.getKerning(fontId, lastCodepoint(lineWords[wordIdx]), firstCodepoint(lineWords[wordIdx + 1]),
-                                  lineWordStyles[wordIdx], blockStyle.characterSpacing);
+              renderer.getKerning(fontIdAt(lastBreakAt + wordIdx, fontId), lastCodepoint(lineWords[wordIdx]),
+                                  firstCodepoint(lineWords[wordIdx + 1]), lineWordStyles[wordIdx],
+                                  blockStyle.characterSpacing);
           // wordIdx > 0: see the LTR branch — a leading no-break space is not a justifiable gap.
           if (wordIdx > 0 && lineWords[wordIdx] == " " && continuesVec[lastBreakAt + wordIdx] &&
               effectiveAlignment == CssTextAlign::Justify && !isLastLine) {
@@ -1748,7 +1812,8 @@ bool ParsedText::extractLine(const size_t lineIndex, const size_t lineBreak, siz
           if (wordIdx + 1 < lineWordCount) {
             nextNoSpace = noSpaceBeforeVec[lastBreakAt + wordIdx + 1];
             gap = nextNoSpace ? blockStyle.characterSpacing
-                              : scaleSpace(renderer.getSpaceAdvance(fontId, lastCodepoint(lineWords[wordIdx]),
+                              : scaleSpace(renderer.getSpaceAdvance(fontIdAt(lastBreakAt + wordIdx, fontId),
+                                                                    lastCodepoint(lineWords[wordIdx]),
                                                                     firstCodepoint(lineWords[wordIdx + 1]),
                                                                     lineWordStyles[wordIdx]),
                                            wordSpacingPercent);
@@ -1774,9 +1839,9 @@ bool ParsedText::extractLine(const size_t lineIndex, const size_t lineBreak, siz
         const bool nextIsContinuation = wordIdx + 1 < lineWordCount && continuesVec[lastBreakAt + wordIdx + 1];
         if (nextIsContinuation) {
           int advance = wordWidths[lastBreakAt + wordIdx];
-          advance +=
-              renderer.getKerning(fontId, lastCodepoint(lineWords[wordIdx]), firstCodepoint(lineWords[wordIdx + 1]),
-                                  lineWordStyles[wordIdx], blockStyle.characterSpacing);
+          advance += renderer.getKerning(fontIdAt(lastBreakAt + wordIdx, fontId), lastCodepoint(lineWords[wordIdx]),
+                                         firstCodepoint(lineWords[wordIdx + 1]), lineWordStyles[wordIdx],
+                                         blockStyle.characterSpacing);
           // wordIdx > 0 mirrors the gap accounting above (which skips index 0): a leading
           // no-break space must not receive justifyExtra, or the line over-stretches by one
           // gap and the last word is pushed past the right margin (issue #2185).
@@ -1791,7 +1856,8 @@ bool ParsedText::extractLine(const size_t lineIndex, const size_t lineBreak, siz
           if (wordIdx + 1 < lineWordCount) {
             nextNoSpace = noSpaceBeforeVec[lastBreakAt + wordIdx + 1];
             gap = nextNoSpace ? blockStyle.characterSpacing
-                              : scaleSpace(renderer.getSpaceAdvance(fontId, lastCodepoint(lineWords[wordIdx]),
+                              : scaleSpace(renderer.getSpaceAdvance(fontIdAt(lastBreakAt + wordIdx, fontId),
+                                                                    lastCodepoint(lineWords[wordIdx]),
                                                                     firstCodepoint(lineWords[wordIdx + 1]),
                                                                     lineWordStyles[wordIdx]),
                                            wordSpacingPercent);
@@ -1808,6 +1874,41 @@ bool ParsedText::extractLine(const size_t lineIndex, const size_t lineBreak, siz
   const auto focusBoundaryAt = [&](const size_t idx) {
     return willReorder ? reorderedFocusBoundaryScratch[idx] : wordFocusBoundary[lastBreakAt + idx];
   };
+  const auto fontAt = [&](const size_t idx) {
+    return fontIdAt(lastBreakAt + (willReorder ? visualOrderScratch[idx] : idx), fontId);
+  };
+
+  // Per-word faces of this line, renumbered so the block's table is not carried whole.
+  // Slots stay in `lineWords` order, which is visual order after a BiDi reorder.
+  TextBlock::WordFonts lineFonts;
+  std::vector<uint8_t> lineSlots;
+  int32_t lineFontIds[3] = {0, 0, 0};
+  uint8_t lineSlotCount = 0;
+  if (!wordFontSlots.empty()) {
+    lineSlots.assign(lineWordCount, 0);
+    for (size_t i = 0; i < lineWordCount; ++i) {
+      const int32_t id = fontAt(i);
+      if (id == fontId) continue;  // the line's own face needs no slot
+      uint8_t mapped = 0;
+      for (uint8_t k = 0; k < lineSlotCount; ++k) {
+        if (lineFontIds[k] == id) {
+          mapped = static_cast<uint8_t>(k + 1);
+          break;
+        }
+      }
+      if (mapped == 0) {
+        if (lineSlotCount >= 3) continue;
+        lineFontIds[lineSlotCount++] = id;
+        mapped = lineSlotCount;
+      }
+      lineSlots[i] = mapped;
+    }
+    if (lineSlotCount > 0) {
+      lineFonts.slots = lineSlots.data();
+      lineFonts.ids = lineFontIds;
+      lineFonts.count = lineSlotCount;
+    }
+  }
 
   std::vector<TextBlock::LinkSpan> lineLinks;
   std::vector<uint8_t> lineLinkIdsSeen;
@@ -1855,7 +1956,7 @@ bool ParsedText::extractLine(const size_t lineIndex, const size_t lineBreak, siz
     // TextBlock flattens the vectors into its arena; they stay owned here and die at return.
     auto block = makeUniqueNoThrow<TextBlock>(lineWords, lineXPos, lineWordStyles, std::vector<uint8_t>{},
                                               std::vector<uint16_t>{}, blockStyle, std::move(lineRubyTexts),
-                                              std::move(lineLinks));
+                                              std::move(lineLinks), lineFonts);
     if (!block || !block->valid()) {
       LOG_ERR("PTX", "OOM: TextBlock arena allocation failed");
       return false;
@@ -1874,15 +1975,16 @@ bool ParsedText::extractLine(const size_t lineIndex, const size_t lineBreak, siz
     const uint8_t boundary = focusBoundaryAt(i);
     outBoundaries.push_back(boundary);
     const bool rtl = BidiUtils::startsWithRtl(lineWords[i].c_str());
+    const int wordFont = fontAt(i);
     outSplitX.push_back(boundary == 0 ? 0
-                        : rtl         ? measureFocusRtlSplitAdvance(renderer, fontId, lineWords[i], lineWordStyles[i],
+                        : rtl         ? measureFocusRtlSplitAdvance(renderer, wordFont, lineWords[i], lineWordStyles[i],
                                                                     boundary, blockStyle.characterSpacing)
-                                      : measureFocusPrefixAdvance(renderer, fontId, lineWords[i], lineWordStyles[i],
+                                      : measureFocusPrefixAdvance(renderer, wordFont, lineWords[i], lineWordStyles[i],
                                                                   boundary, blockStyle.characterSpacing));
   }
 
   auto block = makeUniqueNoThrow<TextBlock>(lineWords, lineXPos, lineWordStyles, outBoundaries, outSplitX, blockStyle,
-                                            std::move(lineRubyTexts), std::move(lineLinks));
+                                            std::move(lineRubyTexts), std::move(lineLinks), lineFonts);
   if (!block || !block->valid()) {
     LOG_ERR("PTX", "OOM: TextBlock arena allocation failed");
     return false;

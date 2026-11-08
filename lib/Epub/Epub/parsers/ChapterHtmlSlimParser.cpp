@@ -394,7 +394,8 @@ void ChapterHtmlSlimParser::flushPartWordBuffer() {
     }
     linkId = currentFootnoteLinkId;
   }
-  currentTextBlock->addWord(partWordBuffer, fontStyle, false, nextWordContinues, partWordVisibleOffset, linkId);
+  currentTextBlock->addWord(partWordBuffer, fontStyle, false, nextWordContinues, partWordVisibleOffset, linkId,
+                            effectiveWordFontId);
   if (insideTableCell && !tableRowStacked) {
     tableCellTextBytes += wordBytes;
     if (currentTextBlock->size() > MAX_GRID_TABLE_CELL_WORDS) {
@@ -1598,6 +1599,9 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
   // Block-level font-size (layout milestone M2). Inline elements that do not open a
   // block ignore this helper; their whole-block case is the InlineSizeState branch.
   self->applyBlockFontScale(userAlignmentBlockStyle, cssStyle, name);
+  // An inline element that only changes size keeps the block's face at block level and
+  // gets a per-word run instead (layout milestone M5b).
+  self->beginInlineFontRun(name, cssStyle);
   if (cssStyle.hasPreserveWhitespace() && cssStyle.preserveWhitespace) {
     // A preserved block carries its own indentation; a first-line indent would shift it.
     userAlignmentBlockStyle.textIndentDefined = true;
@@ -2234,10 +2238,12 @@ void XMLCALL ChapterHtmlSlimParser::endElement(void* userData, const XML_Char* n
   // Note: depth hasn't been decremented yet, so we check against (depth - 1)
   const bool willPopStyleStack =
       !self->inlineStyleStack.empty() && self->inlineStyleStack.back().depth == self->depth - 1;
+  const bool willPopInlineFont =
+      !self->inlineFontStack.empty() && self->inlineFontStack.back().depth == self->depth - 1;
   const bool willClearBold = self->boldUntilDepth == self->depth - 1;
   const bool willClearItalic = self->italicUntilDepth == self->depth - 1;
 
-  const bool styleWillChange = willPopStyleStack || willClearBold || willClearItalic;
+  const bool styleWillChange = willPopStyleStack || willPopInlineFont || willClearBold || willClearItalic;
   const bool headerOrBlockTag = isHeaderOrBlock(name);
   const bool tableStructuralTag = isTableStructuralTag(name);
   const bool insideSkippedSubtree = self->depth - 1 >= self->skipUntilDepth;
@@ -2371,6 +2377,12 @@ void XMLCALL ChapterHtmlSlimParser::endElement(void* userData, const XML_Char* n
     self->inlineStyleStack.pop_back();
     self->updateEffectiveInlineStyle();
   }
+
+  // The buffer was flushed above, with the run's face; only now does the run close.
+  while (!self->inlineFontStack.empty() && self->inlineFontStack.back().depth >= self->depth) {
+    self->inlineFontStack.pop_back();
+  }
+  self->effectiveWordFontId = self->inlineFontStack.empty() ? 0 : self->inlineFontStack.back().fontId;
 
   // Clear block style when leaving header or block elements
   if (headerOrBlockTag && !insideSkippedSubtree) {
@@ -3146,6 +3158,32 @@ void ChapterHtmlSlimParser::applyBlockFontScale(BlockStyle& blockStyle, const Cs
 int ChapterHtmlSlimParser::fontIdForScale(const float scale) const {
   if (blockFonts == nullptr) return 0;
   return blockFonts->resolveBlockFont(scale);
+}
+
+// Opens a per-word face run for an inline `font-size` (layout M5b). Block elements keep
+// their M2 behaviour, and a sizing span that holds a whole block stays block-level, so
+// neither carves out runs.
+void ChapterHtmlSlimParser::beginInlineFontRun(const char* name, const CssStyle& cssStyle) {
+  if (!cssStyle.hasFontSize() || isHeaderOrBlock(name) || strcmp(name, "hr") == 0) return;
+  const bool wholeBlock =
+      tableDepth == 0 && partWordBufferIndex == 0 && currentTextBlock && currentTextBlock->isEmpty() &&
+      (!inlineSize.valid || inlineSize.open);
+  if (wholeBlock) return;
+  const float parentScale = inlineFontStack.empty()
+                                ? (blockStyleStack.empty() ? 1.0f : blockStyleStack.back().fontScale)
+                                : inlineFontStack.back().scale;
+  const float scale = cssStyle.fontSize.unit == CssUnit::Rem ? cssStyle.fontSize.value
+                                                             : parentScale * cssStyle.fontSize.value;
+  const float clamped = std::clamp(scale, MIN_BLOCK_FONT_SCALE, MAX_BLOCK_FONT_SCALE);
+  const int32_t resolved = fontIdForScale(clamped);
+  if (resolved == 0 || resolved == fontId) return;  // same face as the block: no run
+  if (partWordBufferIndex > 0) {
+    flushPartWordBuffer();
+    if (hasFailed()) return;
+    nextWordContinues = true;
+  }
+  inlineFontStack.push_back({depth, resolved, clamped});
+  effectiveWordFontId = resolved;
 }
 
 int ChapterHtmlSlimParser::prepareBlockFont(ParsedText& text, const float scale) {

@@ -176,6 +176,18 @@ class ChapterHtmlSlimParser {
     bool open = false;
   } inlineSize;
 
+  // Per-word faces (layout milestone M5b). An inline `font-size` that resolves to another
+  // face records it here for the words added while that element is open; the entries nest,
+  // so the innermost open run wins. Empty for a book without inline sizes.
+  struct InlineFontRun {
+    int depth = 0;
+    int32_t fontId = 0;
+    float scale = 1.0f;  // this run's size, the parent of a nested one
+  };
+  std::vector<InlineFontRun> inlineFontStack;
+  int32_t effectiveWordFontId = 0;
+  void beginInlineFontRun(const char* name, const CssStyle& cssStyle);
+
   // Open-element identities for descendant/child selector matching (upstream 0305aaa6).
   // Indexed by parser depth: entry [depth] is written when that element opens, so the valid
   // ancestors of an element are [0, depth). Nothing needs popping. 16 entries x 28 B = 448 B,

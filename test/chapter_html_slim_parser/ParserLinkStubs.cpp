@@ -32,9 +32,10 @@ bool invalidateNextTextBlock = false;
 TextBlock::TextBlock(const std::vector<std::string>& words, const std::vector<int16_t>&,
                      const std::vector<EpdFontFamily::Style>&, const std::vector<uint8_t>&,
                      const std::vector<uint16_t>&, const BlockStyle& blockStyle, std::vector<std::string> rubyTexts,
-                     std::vector<LinkSpan> linkSpans)
+                     std::vector<LinkSpan> linkSpans, const WordFonts& wordFonts)
     : blockStyle(blockStyle), rubyTexts(std::move(rubyTexts)), linkSpans(std::move(linkSpans)) {
   numWords = words.size();
+  fontSlotCount = wordFonts.count;
   isValid = !std::exchange(invalidateNextTextBlock, false);
   laidOutWords.insert(laidOutWords.end(), words.begin(), words.end());
 }
