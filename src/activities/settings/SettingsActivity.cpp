@@ -44,6 +44,7 @@
 #include "MappedInputManager.h"
 #include "OpdsServerListActivity.h"
 #include "OtaUpdateActivity.h"
+#include "ReaderLineSpacing.h"
 #include "ReadingStatsSettingsActivity.h"
 #include "SdCardFontSystem.h"
 #include "ScreenRepairActivity.h"
@@ -1386,6 +1387,14 @@ std::string SettingsActivity::settingValueText(const SettingInfo& setting) {
       snprintf(valueBuffer, sizeof(valueBuffer), tr(STR_SLEEP_TIMER_VALUE_FORMAT),
                static_cast<unsigned int>(SETTINGS.*(setting.valuePtr)));
       return valueBuffer;
+    }
+    if (setting.valuePtr == &CrossPointSettings::readerLineSpacingPercent) {
+      // The raw field is a percentage where 0 means "keep the level factors";
+      // show that state and the unit instead of a bare 0/130 (the same reason
+      // the sleep row above formats itself).
+      if (SETTINGS.readerLineSpacingPercent == reader_line_spacing::PERCENT_OFF)
+        return tr(STR_EXTRA_SPACING_OFF);
+      return std::to_string(SETTINGS.readerLineSpacingPercent) + "%";
     }
     return std::to_string(SETTINGS.*(setting.valuePtr));
   }

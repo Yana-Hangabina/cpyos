@@ -16,6 +16,7 @@
 
 #include "I18nKeys.h"
 #include "ReaderFontSizes.h"
+#include "ReaderLineSpacing.h"
 #include "SettingsList.h"
 #include "fontIds.h"
 #include "util/ParagraphIndentMigration.h"
@@ -947,47 +948,64 @@ float CrossPointSettings::getReaderLineCompression() const {
   // Bookerly-tuned 1.1/1.2 steps were visually near-indistinguishable. At
   // 12pt in portrait (~760px viewport) this scale spans ~26/24/19/15 lines
   // per page — each step reads as a clearly different density.
+  float factor = 1.0f;
   if (sdFontFamilyName[0] != '\0') {
     switch (lineSpacing) {
       case TIGHT:
-        return 0.95f;
+        factor = 0.95f;
+        break;
+      case WIDE:
+        factor = 1.3f;
+        break;
+      case EXTRA_WIDE:
+        factor = 1.6f;
+        break;
       case NORMAL:
       default:
-        return 1.0f;
-      case WIDE:
-        return 1.3f;
-      case EXTRA_WIDE:
-        return 1.6f;
+        factor = 1.0f;
+        break;
+    }
+  } else {
+    switch (fontFamily) {
+      case NOTOSANS:
+        switch (lineSpacing) {
+          case TIGHT:
+            factor = 0.90f;
+            break;
+          case WIDE:
+            factor = 1.0f;
+            break;
+          case EXTRA_WIDE:
+            factor = 1.05f;
+            break;
+          case NORMAL:
+          default:
+            factor = 0.95f;
+            break;
+        }
+        break;
+      case NOTOSERIF:
+      default:
+        switch (lineSpacing) {
+          case TIGHT:
+            factor = 0.95f;
+            break;
+          case WIDE:
+            factor = 1.1f;
+            break;
+          case EXTRA_WIDE:
+            factor = 1.2f;
+            break;
+          case NORMAL:
+          default:
+            factor = 1.0f;
+            break;
+        }
+        break;
     }
   }
-
-  switch (fontFamily) {
-    case NOTOSERIF:
-    default:
-      switch (lineSpacing) {
-        case TIGHT:
-          return 0.95f;
-        case NORMAL:
-        default:
-          return 1.0f;
-        case WIDE:
-          return 1.1f;
-        case EXTRA_WIDE:
-          return 1.2f;
-      }
-    case NOTOSANS:
-      switch (lineSpacing) {
-        case TIGHT:
-          return 0.90f;
-        case NORMAL:
-        default:
-          return 0.95f;
-        case WIDE:
-          return 1.0f;
-        case EXTRA_WIDE:
-          return 1.05f;
-      }
-  }
+  // An explicit percentage wins over the level/family factors; 0 keeps them.
+  return reader_line_spacing::resolve(factor, readerLineSpacingPercent);
 }
 
 unsigned long CrossPointSettings::getSleepTimeoutMs() const {
