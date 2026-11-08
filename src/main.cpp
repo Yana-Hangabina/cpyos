@@ -108,7 +108,7 @@
 #include "activities/apps/sokoban/SokobanGameActivity.h"
 #include "activities/apps/minesweeper/MinesweeperGameActivity.h"
 #endif
-#include "activities/apps/reading-stats/ReadingStatsActivity.h"
+#include "activities/apps/reading-stats/ReadingHeatmapActivity.h"
 #include "activities/settings/LanguageSelectActivity.h"
 #include "activities/settings/SdFirmwareUpdateActivity.h"
 #include "components/UITheme.h"
@@ -2151,9 +2151,10 @@ void loop() {
       } else if (cmd == "STATS") {
         activityManager.goToReadingStatsMenu();
       } else if (cmd == "STATSPAGE") {
-        // The stats dashboard itself, for the sub-page header layout checks; the
-        // menu in front of it needs a touch or a Confirm the host cannot send.
-        activityManager.pushActivity(std::make_unique<ReadingStatsActivity>(renderer, mappedInputManager));
+        // The heatmap always draws the dated sub-page header (the stats dashboard
+        // switches to the tab-bar header when it is opened as a main tab), and the
+        // menus in front of either need a touch the host cannot send.
+        activityManager.pushActivity(std::make_unique<ReadingHeatmapActivity>(renderer, mappedInputManager));
       } else if (cmd == "TRANSFER") {
         activityManager.goToFileTransfer();
       } else if (cmd == "JJWXC") {
