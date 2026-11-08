@@ -1,0 +1,69 @@
+# 吸纳完成度审计（对照用户决定与控制目标）
+
+审计对象：用户 2026-11-08 的拍板 + `/goal` 控制目标
+"完整推进计划落实，确保 readpico 侧实机验证正确鲁棒（尤其 PSRAM 占用）"。
+
+每条给出**证据指针**（提交/命令输出/设备日志），不引用意图或自述。
+
+## 1. 用户明确要求
+
+| # | 要求 | 状态 | 证据 |
+|---|---|---|---|
+| R1 | 上游 2373 commits behind 清零 | ✅ | upstream 合并基 `a6fd569f`；`-s ours` 祖先合并 + 按内容吸纳（见下） |
+| R2 | 三相审计 + 分桶计划 | ✅ | `docs/plans/2026-11-08-upstream-sync-audit.md`、`…zeroing-plan.md` |
+| R3 | 重复审阅结论改为"按功能整合" | ✅ | `2026-11-08-upstream-kept-rejected-review.md` 头部标注、roadmap 重写 |
+| R4 | 深入吸纳排版/字体；批注取长补短；内圆角；插件兼容性；新增 az | ✅（内圆角数值待照片） | 见 §2 |
+| R5 | 排版 M1–M6 全做 | M1–M4 ✅、M5c ✅、M6 进行中、M5b 待做 | §3 |
+| R6 | readpico 实机正确鲁棒 + PSRAM | ✅（持续复测） | §4 |
+
+## 2. 主题级结论
+
+| 主题 | 处置 | 落地证据 |
+|---|---|---|
+| 排版引擎（6 项） | 分阶段吸纳 M1–M6，不整包合并 | §3 |
+| 批注/剪贴（3 项） | 保留 AnnotationStore；新增短语查询第三胶囊；拒绝 clipping/8 B 词 | `src/util/SelectionText.h`、`test/phrase_query`（51 项+变异）、`test/annotation_store`（含 7 类损坏拒绝+变异） |
+| 封面中间态（2 项） | 终态已用；失败重试转为 RAM 备忘 | `BookCoverLoader` 失败备忘 + `book_cover_loader` 25/25（含变异） |
+| 阅读器交互/设置（23 项） | 1 立即、12 部分、7 计划、3 真拒绝 | KOSync 弹窗、板级过滤收口、getter/setter 守卫、`ActivityManager` 生命周期外移、release 调试守卫、时钟过滤、`headerBand`、`PanelInsets` 等 |
+| 板卡/外设（5 项） | 陀螺仪能力查询 + BLE 三机制；3 板卡代码拒绝 | `HalTiltSensor` 用 `hasGyroscope()`；`BleRemotePolicy.h` 空闲关射频/有界重试/切屏前停止 |
+| 字体/i18n（11 项） | P0/P1 完成；2 真拒绝 | 字体 ID 生成器 + 包 CRC、`build_font_ids.py`、`azerbaijani.yaml`（36 语言）、`Ə/ə` 入包、supplement 字号 |
+| 网络/插件/Web（7 项） | 1 立即、2 部分、4 计划 | PR 固件链接、插件错误态、`browseLists` 上限、`FirmwareIdentity`/列表索引/requires |
+| 构建/发布/文档（13 项） | 1 立即、5 部分、3 计划、4 拒绝 | `ci.yml` 分支、发布规则两句话等 |
+
+## 3. 排版里程碑
+
+| 里程碑 | 内容 | 宿主门禁 | 设备证据 |
+|---|---|---|---|
+| M1 | 复合/ID/后代选择器、specificity、`::first-letter`、`white-space` | `css_cascade`（含变异）、`css_parser` | 章节按 CSS 14 重建，无崩溃 |
+| M2 | 块级 CSS `font-size` + 块字体 provider | `layout_m2`（36 行/5 面+变异） | `[RBF]` 日志；SD 家族按设计禁用 |
+| M3 | 分页/孤行寡行/keep-with-next | `layout_m3`（全过+2 变异） | 15 页不变、`nextStarts` 一致、11 页/248 行/115 段不变量全过 |
+| M4 | 边框/底纹（CSS 15、TAG 5 元素、跨页切分） | `layout_m4`（11 例+2 变异） | 普通书版式逐页一致；盒子仅在带规则的书出现 |
+| M5c | small-caps 端到端 | `utf8_compose`（20 项映射）、layout 套件回归 | 构建通过；待带 small-caps 的书目视 |
+| M6 | drop cap（TAG 4 元素 + 行预留） | 子代理 `test/layout_m6` | 进行中 |
+| M5b | 逐词字体 run（单一 arena） | 未开始 | — |
+
+## 4. 构建与真机门禁
+
+| 门禁 | 证据 |
+|---|---|
+| `readpico` 构建 | SUCCESS，RAM 89,608 B (27.3%)、Flash 7,207,206 / 7,536,640 (95.6%) |
+| `default`（C3） | SUCCESS，RAM 69,768 B (21.3%)、Flash 5,918,477 (90.3%) |
+| 宿主全量 | 881 项 96% 通过；37 失败已逐类归因（陈旧目标/过期夹具），两处真错已修 |
+| `refresh_soak` | 冷启动与热跑均 **36/36**（Home 阶段已加预热，消除长期假阴性） |
+| 分页夹具 | `exp/pagination_soak.py`：页号步进、y 单调、段落不回退、`final` 唯一；跨 spine 自动停止；章节未建完会明确报错 |
+| PSRAM | 冷启动 Home 3,859,784；冷启单开书 Reading 2,321,312 / MaxAlloc 2,293,748（较合并前不劣）。口径：必须冷启动单开，遍历多页会因页缓存增长而偏低 |
+| 字体包清理 | 真机首启删除 4 份陈旧 `system_font_*.dat`（≈10 MB），只留当次文件 |
+| 版式目视 | 截帧：首行缩进一致、无越界/重叠、章节/页码/进度正常 |
+
+## 5. 尚未完成（不得据此宣告完成）
+
+1. **M6**：子代理实现与合并、宿主/真机门禁。
+2. **M5b**：逐词字体 run（arena 扩展 + 逐词测量/渲染）。
+3. **内圆角数值**：等用户 1:1 标尺照片后在 `BoardConfig` 写入 `cornerRadius`（当前 0）。
+4. **带 CSS 边框/底色、small-caps、drop-cap 的书目视**：仓库内没有此类样书，需合成 EPUB 或用户提供；逻辑已有宿主测试覆盖。
+5. **短语查询实际命中**：设备无词典；需卡上放 StarDict。
+6. **C3 真机**：无硬件，仅构建。
+7. **Batch 3 余项**：设置分组（需先量各 tab 行数）、前端灯图标（ReadPico 无前灯）、`wasTapInRect` 迁移（需触摸验证）、clang-format 21（本机未装）。
+
+## 6. 维护方式
+
+每完成一项，更新本文件的证据列；只有 §5 清空（或明确降级并获用户同意）才能宣告目标完成。
