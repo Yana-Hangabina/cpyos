@@ -18,13 +18,12 @@ void drawHeaderTopLine(const GfxRenderer& renderer, const ThemeMetrics& metrics,
                        const std::string& dateText, const std::string& reminderText) {
   const bool showBatteryPercentage =
       SETTINGS.hideBatteryPercentage != CrossPointSettings::HIDE_BATTERY_PERCENTAGE::HIDE_ALWAYS;
-  // The cluster is right-aligned and the date sits to its left, so its width has
-  // to be known before drawing. Ask the theme: a capsule theme puts the
-  // percentage inside the pill, the classic one draws it beside the icon.
+  // The theme's header already draws the battery (CpyTheme: the same pill as Home;
+  // BaseTheme: the FreeInkUI header + battery). Drawing one here as well was a
+  // second indicator at a different height. Only the date belongs to this row, and
+  // it is placed left of the cluster the theme drew.
   const int clusterWidth = GUI.statusBarBatteryWidth(renderer, showBatteryPercentage);
-  const int batteryX = pageWidth - 12 - clusterWidth;
-  int rightEdge = batteryX - 8;
-  GUI.drawStatusBarBattery(renderer, batteryX, metrics.topPadding, showBatteryPercentage);
+  int rightEdge = pageWidth - 12 - clusterWidth - 8;
 
   int dateX = rightEdge;
   if (!dateText.empty()) {
