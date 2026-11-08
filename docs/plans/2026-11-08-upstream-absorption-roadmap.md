@@ -385,6 +385,11 @@ Batch 0 约 1.5–2 周；Batch 1 与 Batch 2 可由两条工作流并行，墙�
 - **PSRAM 复测口径**（避免误判）：必须"冷启动后只打开一次书"再采样。遍历过多页会让阅读器
   页面缓存增长（实测同一构建 2,321,312 → 1,834,420 free），那不是回归。冷启动单开：
   **2,321,312 / MaxAlloc 2,293,748**（合并前 2,309,928 / 2,228,212）；Home 冷启 3,859,784。
+- **`verify_release_artifacts.py` 在 worktree 中不可用（预期）**：它要求
+  `esp_app_desc.project_name ∈ {crossmux, cpyos, cpyos-public}`，而 PlatformIO 用**目录名**作
+  项目名，所以 `.worktrees/upstream-sync` 的构建报 `upstream-sync`。这不是 §6 的 vendor-core
+  失效（那种情况是 `arduino-lib-builder`），RAM 也落在 87–91 KB 的健康带。发版校验仍只在
+  `cpyos` 干净检出/CI 做；worktree 内的门禁改用 `esp_app_desc` 幅度、RAM 带与符号核对。
 - **宿主全量套件盘点（2026-11-09）**：`ctest` 881 项，**96%（844）通过**。37 项失败已逐类归因：
   11 项 `_NOT_BUILT` 是陈旧目标（`LibraryBuilder` 缺 `Fb2.h` 桩、`InxNavigation`、`Gnu` 等）；
   其余为**本会话之前就过期的 Python 夹具**（断言上游多布局/旧接口形状，如
