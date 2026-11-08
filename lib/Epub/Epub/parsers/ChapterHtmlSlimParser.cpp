@@ -304,6 +304,9 @@ bool ChapterHtmlSlimParser::allocatePage() {
   currentLineHeight = 0;
   currentPageHasGridTable = false;
   currentPageVisibleOffsetSet = false;
+  paragraphLinesOnPage = 0;
+  keepWithNextLines = 0;
+  recentLineCount = 0;
   return true;
 }
 
@@ -490,6 +493,13 @@ void ChapterHtmlSlimParser::emitHorizontalRule(const BlockStyle& blockStyle) {
 
   if (!currentPage) {
     if (!allocatePage()) return;
+  }
+  // The rule is not a text block, so hand its own forced break to the shared path
+  // through the empty block that stands for it here.
+  if (currentTextBlock) {
+    currentTextBlock->getBlockStyle().pageBreakBefore |= blockStyle.pageBreakBefore;
+    applyPendingPageBreak();
+    if (hasFailed()) return;
   }
 
   const int16_t lineHeight = static_cast<int16_t>(renderer.getLineHeight(fontId, lineCompression));
@@ -1338,6 +1348,10 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                   }
                 }
 
+                // A figure inside a block with page-break-before starts a page.
+                self->applyPendingPageBreak();
+                if (self->hasFailed()) return;
+
                 // Create page for image - only break if image won't fit remaining space
                 if (self->currentPage && !self->currentPage->elements.empty() &&
                     (self->currentPageNextY + imageMarginTop + displayHeight + imageMarginBottom >
@@ -1382,6 +1396,8 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                 self->currentPage->elements.push_back(std::move(pageImage));
                 self->setCurrentPageVisibleOffset(self->visibleTextOffset);
                 self->currentPageNextY += displayHeight + imageMarginBottom;
+                // The figure is what the heading was waiting for.
+                self->keepWithNextLines = 0;
 
                 // The image consumed the empty block's accumulated vertical spacing.
                 // Reset the block so the Vertical merge in startNewTextBlock doesn't
@@ -1575,9 +1591,14 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
     if (self->embeddedStyle && cssStyle.hasTextAlign()) {
       headerBlockStyle.alignment = cssStyle.textAlign;
     }
+    headerBlockStyle.keepWithNext = true;
     const auto accumulated =
         self->blockStyleStack.back().getCombinedBlockStyle(headerBlockStyle, BlockStyle::CombineAxis::Horizontal);
-    self->blockStyleStack.push_back(accumulated);
+    // The break belongs to this heading only: the stack entry must not re-arm it for
+    // blocks that restart from it.
+    auto stackEntry = accumulated;
+    stackEntry.pageBreakBefore = false;
+    self->blockStyleStack.push_back(stackEntry);
     self->startNewTextBlock(accumulated.withoutBottom());
     if (self->hasFailed()) return;
     self->boldUntilDepth = std::min(self->boldUntilDepth, self->depth);
@@ -1618,7 +1639,9 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
       self->currentCssStyle = cssStyle;
       const auto accumulated = self->blockStyleStack.back().getCombinedBlockStyle(userAlignmentBlockStyle,
                                                                                   BlockStyle::CombineAxis::Horizontal);
-      self->blockStyleStack.push_back(accumulated);
+      auto stackEntry = accumulated;
+      stackEntry.pageBreakBefore = false;
+      self->blockStyleStack.push_back(stackEntry);
       self->startNewTextBlock(accumulated.withoutBottom());
       if (self->hasFailed()) return;
       if (!self->currentTextBlock) {
@@ -2314,6 +2337,7 @@ void XMLCALL ChapterHtmlSlimParser::endElement(void* userData, const XML_Char* n
         const auto style = self->currentTextBlock->getBlockStyle();
         self->currentTextBlock->setBlockStyle(style.addBottom(self->blockStyleStack.back()));
       }
+      const bool breakAfter = self->blockStyleStack.back().pageBreakAfter;
       self->blockStyleStack.pop_back();
       // Start a new text block with the parent style to prevent subsequent bare text
       // from inheriting the closed block style (e.g. alignment or margins).
@@ -2321,6 +2345,8 @@ void XMLCALL ChapterHtmlSlimParser::endElement(void* userData, const XML_Char* n
       self->startNewTextBlock(self->blockStyleStack.back().withoutTop().withoutBottom());
       if (self->hasFailed()) return;
       self->updateEffectiveInlineStyle();
+      // Set after the closing element's own text was laid out above.
+      if (breakAfter) self->pendingPageBreak = true;
     }
 
     // </li> closes: if the bullet never got inline text (empty <li> or <li> with only
@@ -2585,13 +2611,19 @@ bool ChapterHtmlSlimParser::addLineToPage(std::unique_ptr<TextBlock> line, const
   }
 
   if (currentPageNextY + lineHeight > viewportHeight) {
-    setCurrentPageVisibleOffset(visibleOffset);
-    completeCurrentPage(true);  // a filled page is never the chapter's final page
+    breakPageCarryingLines(linesToCarry(), visibleOffset);
     if (hasFailed()) return false;
-    completedPageCount++;
-    if (!allocatePage()) return false;
   }
   setCurrentPageVisibleOffset(visibleOffset);
+
+  // Make room in the trailing-line ring for this line before it appends anything:
+  // a carry moves the lines (and footnotes) recorded from its slot onwards.
+  if (recentLineCount == recentLineOffsets.size()) {
+    std::move(recentLineOffsets.begin() + 1, recentLineOffsets.end(), recentLineOffsets.begin());
+    std::move(recentFootnoteStarts.begin() + 1, recentFootnoteStarts.end(), recentFootnoteStarts.begin());
+    --recentLineCount;
+  }
+  recentFootnoteStarts[recentLineCount] = static_cast<uint8_t>(currentPage->footnotes.size());
 
   // Track cumulative words to assign footnotes to the page containing their anchor
   wordsExtractedInBlock += line->wordCount();
@@ -2628,12 +2660,160 @@ bool ChapterHtmlSlimParser::addLineToPage(std::unique_ptr<TextBlock> line, const
   currentLineHeight = static_cast<int16_t>(lineHeight);
   currentPageNextY += lineHeight;
   currentPageContentBottom = currentPageNextY;
+  if (layoutParagraph && paragraphLinesOnPage < UINT8_MAX) ++paragraphLinesOnPage;
+  // The heading above this block has placed its companion line; it must not travel
+  // with a later break in the same block.
+  if (keepWithNextLines > 0 && paragraphLinesOnPage > 0) keepWithNextLines = 0;
+  recentLineOffsets[recentLineCount++] = visibleOffset;
   return true;
 }
 
 void ChapterHtmlSlimParser::completeCurrentPage(const bool doBottomAlign) {
   if (doBottomAlign) applyVerticalBottomAlign(currentPage.get());
   completePageFn(std::move(currentPage), xpathParagraphIndex, xpathListItemIndex, currentPageVisibleOffset);
+}
+
+// Honours page-break-after from the block that just closed and page-break-before on
+// the block about to place content, once.
+void ChapterHtmlSlimParser::applyPendingPageBreak() {
+  bool requested = pendingPageBreak;
+  pendingPageBreak = false;
+  if (currentTextBlock) {
+    BlockStyle& blockStyle = currentTextBlock->getBlockStyle();
+    requested = requested || blockStyle.pageBreakBefore;
+    blockStyle.pageBreakBefore = false;
+  }
+  // A break on an empty page would only emit a blank one.
+  if (!requested || !currentPage || currentPage->elements.empty()) return;
+  // An intentional break is the chapter-boundary case: this page stays top-aligned.
+  completeCurrentPage(false);
+  if (hasFailed()) return;
+  completedPageCount++;
+  allocatePage();
+}
+
+page_break_policy::Carry ChapterHtmlSlimParser::linesToCarry() const {
+  const page_break_policy::State state{
+      paragraphLinesOnPage,
+      layoutParagraph ? layoutParagraph->linesAfterCurrentLine() : -1,
+      keepWithNextLines,
+  };
+  return page_break_policy::decide(state, [this](const size_t lines) { return canCarry(lines); });
+}
+
+// Only the page's trailing text lines move, and never all of them.
+bool ChapterHtmlSlimParser::canCarry(const size_t lines) const {
+  if (lines == 0) return true;
+  if (!currentPage || currentPageHasGridTable || lines > recentLineCount) return false;
+  const auto& elements = currentPage->elements;
+  if (elements.size() <= lines) return false;
+  for (size_t i = 0; i < lines; ++i) {
+    if (elements[elements.size() - 1 - i]->getTag() != TAG_PageLine) return false;
+  }
+  return true;
+}
+
+void ChapterHtmlSlimParser::breakPageCarryingLines(const page_break_policy::Carry carry, const uint32_t visibleOffset) {
+  auto nextPage = makeUniqueNoThrow<Page>();
+  if (!nextPage) {
+    LOG_ERR("EHP", "OOM: Page (%u bytes)", static_cast<unsigned>(sizeof(Page)));
+    failAllocation("carried page");
+    return;
+  }
+
+  std::array<std::unique_ptr<PageElement>, page_break_policy::kMaxCarriedLines> carried;
+  std::array<uint32_t, page_break_policy::kMaxCarriedLines> carriedOffsets{};
+  std::array<uint16_t, PageLinkList::MAX_SIZE> carriedLinkLines{};
+  const size_t firstCarried = currentPage->elements.size() - carry.lines;
+  const int16_t carriedTop = carry.lines > 0 ? currentPage->elements[firstCarried]->yPos : 0;
+  const int16_t carriedBottom = currentPageNextY;
+  const int16_t carriedLineHeight = currentLineHeight;
+  const uint8_t carriedFootnoteStart =
+      carry.lines > 0 ? recentFootnoteStarts[recentLineCount - carry.lines] : 0;
+  for (size_t i = 0; i < carry.lines; ++i) {
+    carried[carry.lines - 1 - i] = std::move(currentPage->elements.back());
+    currentPage->elements.pop_back();
+    carriedOffsets[carry.lines - 1 - i] = recentLineOffsets[recentLineCount - 1 - i];
+  }
+
+  if (carry.lines > 0) {
+    // Links are appended in element order, so the carried ones are a suffix: the
+    // lines that stay keep their indices and their link mapping.
+    const size_t linkCount = currentPage->links.size();
+    uint32_t movedLinks = 0;
+    for (size_t i = 0; i < linkCount; ++i) {
+      const PageLink& link = currentPage->links[i];
+      const bool moves = verticalBottomAlign ? currentPageLinkLines[i] >= firstCarried
+                                             : static_cast<int>(link.y) + link.height > carriedTop;
+      if (!moves) continue;
+      movedLinks |= 1u << i;
+      if (nextPage->addLink(link.href, link.x, static_cast<int16_t>(link.y - carriedTop), link.width, link.height) &&
+          verticalBottomAlign) {
+        carriedLinkLines[nextPage->links.size() - 1] = currentPageLinkLines[i] - firstCarried;
+      }
+    }
+
+    // A footnote whose marker moved belongs on the page that now shows it: every
+    // entry appended from the first carried line's cursor onwards moved with it.
+    const size_t footnoteCount = currentPage->footnotes.size();
+    for (size_t i = carriedFootnoteStart; i < footnoteCount; ++i) {
+      nextPage->addFootnote(currentPage->footnotes[i].number, currentPage->footnotes[i].href);
+    }
+    currentPage->footnotes.resize(carriedFootnoteStart);
+
+    size_t keptLinks = 0;
+    for (size_t i = 0; i < linkCount; ++i) {
+      if (movedLinks & (1u << i)) continue;
+      if (keptLinks != i) {
+        currentPage->links[keptLinks] = currentPage->links[i];
+        if (verticalBottomAlign) currentPageLinkLines[keptLinks] = currentPageLinkLines[i];
+      }
+      ++keptLinks;
+    }
+    currentPage->links.resize(keptLinks);
+  }
+
+  setCurrentPageVisibleOffset(visibleOffset);  // only takes effect on a still-empty page
+  if (carry.lines > 0 && !currentPage->elements.empty()) {
+    // The last line left on the page now defines its bottom for bottom alignment.
+    const auto& last = static_cast<const PageLine&>(*currentPage->elements.back());
+    const TextBlock& block = *last.getBlock();
+    const int lastFontId = block.getBlockStyle().fontId != 0 ? block.getBlockStyle().fontId : fontId;
+    currentLineHeight = static_cast<int16_t>(renderer.getLineHeight(lastFontId, lineCompression) +
+                                             block.getRubyShift(renderer.getFontAscenderSize(lastFontId)));
+    currentPageContentBottom = static_cast<int16_t>(currentPage->elements.back()->yPos + currentLineHeight);
+  }
+  completeCurrentPage(true);  // a filled page is never the chapter's final page
+  completedPageCount++;
+  if (hasFailed()) return;
+
+  currentPage = std::move(nextPage);
+  currentPageNextY = 0;
+  currentPageContentBottom = 0;
+  currentPageHasGridTable = false;
+  currentLineHeight = carry.lines > 0 ? carriedLineHeight : 0;
+  currentPageVisibleOffsetSet = false;
+  keepWithNextLines = 0;
+  for (size_t i = 0; i < carry.lines; ++i) {
+    carried[i]->yPos = static_cast<int16_t>(carried[i]->yPos - carriedTop);
+    setCurrentPageVisibleOffset(carriedOffsets[i]);
+    currentPage->elements.push_back(std::move(carried[i]));
+  }
+  if (carry.lines > 0) {
+    currentPageNextY = static_cast<int16_t>(carriedBottom - carriedTop);
+    currentPageContentBottom = currentPageNextY;
+    if (verticalBottomAlign) {
+      for (size_t i = 0; i < currentPage->links.size(); ++i) currentPageLinkLines[i] = carriedLinkLines[i];
+    }
+  }
+  paragraphLinesOnPage = carry.paragraphLines;
+  for (size_t i = 0; i < carry.lines; ++i) {
+    // Rebase the cursors onto the new page's list: it starts at index 0.
+    recentFootnoteStarts[i] =
+        static_cast<uint8_t>(recentFootnoteStarts[recentLineCount - carry.lines + i] - carriedFootnoteStart);
+    recentLineOffsets[i] = carriedOffsets[i];
+  }
+  recentLineCount = carry.lines;
 }
 
 void ChapterHtmlSlimParser::applyVerticalBottomAlign(Page* page) {
@@ -2713,6 +2893,10 @@ void ChapterHtmlSlimParser::makePages() {
   if (!currentPage) {
     if (!allocatePage()) return;
   }
+  if (!currentTextBlock->isEmpty()) {
+    applyPendingPageBreak();
+    if (hasFailed()) return;
+  }
 
   // The block's own CSS font-size, or the whole-block inline heuristic that was
   // still valid when this block closed. prepareBlockFont records the chosen face on
@@ -2735,14 +2919,19 @@ void ChapterHtmlSlimParser::makePages() {
   const uint16_t effectiveWidth =
       (horizontalInset < viewportWidth) ? static_cast<uint16_t>(viewportWidth - horizontalInset) : viewportWidth;
 
-  if (!currentTextBlock->layoutAndExtractLines(
-          renderer, layoutFontId, effectiveWidth,
-          [this](std::unique_ptr<TextBlock> textBlock, const uint32_t offset, const bool paragraphFinal) {
-            textBlock->setParagraphIndex(currentBlockParagraphIndex);
-            textBlock->setParagraphFinal(paragraphFinal);
-            return addLineToPage(std::move(textBlock), offset);
-          },
-          true, characterSpacing, wordSpacingPercent)) {
+  // Only a block laid out here counts its lines for orphan/widow control; table
+  // rows push lines through the same helper but are never carried.
+  layoutParagraph = currentTextBlock.get();
+  const bool laidOut = currentTextBlock->layoutAndExtractLines(
+      renderer, layoutFontId, effectiveWidth,
+      [this](std::unique_ptr<TextBlock> textBlock, const uint32_t offset, const bool paragraphFinal) {
+        textBlock->setParagraphIndex(currentBlockParagraphIndex);
+        textBlock->setParagraphFinal(paragraphFinal);
+        return addLineToPage(std::move(textBlock), offset);
+      },
+      true, characterSpacing, wordSpacingPercent);
+  layoutParagraph = nullptr;
+  if (!laidOut) {
     failAllocation("page layout");
     return;
   }
@@ -2753,6 +2942,11 @@ void ChapterHtmlSlimParser::makePages() {
   if (currentTextBlock->hadDroppedWords()) {
     layoutOom = true;
   }
+
+  // A heading's lines on this page wait to move with the first line of what follows.
+  keepWithNextLines =
+      page_break_policy::armKeepWithNext(blockStyle.keepWithNext, keepWithNextLines, paragraphLinesOnPage);
+  paragraphLinesOnPage = 0;
 
   // Fallback: transfer any remaining pending footnotes to current page.
   // Normally addLineToPage handles this via word-index tracking, but this catches

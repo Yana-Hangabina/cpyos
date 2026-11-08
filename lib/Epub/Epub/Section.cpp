@@ -76,10 +76,13 @@ namespace {
 //             which rules apply and how text is tokenized (upstream 0305aaa6, layout M1)
 //   89 / 90 - block-level CSS font-size changes line heights and per-line font ids,
 //             and TextBlock gained the 4-byte fontId field (layout M2)
+//   90 / 91 - blocks honour page-break-before/after, and a page hands trailing lines
+//             to the next one so it never ends with an orphan or opens with a widow,
+//             and a heading travels with the block it introduces (layout M3)
 #ifdef ENABLE_CHINESE_VERSION
-constexpr uint8_t SECTION_FILE_VERSION = 90;
+constexpr uint8_t SECTION_FILE_VERSION = 91;
 #else
-constexpr uint8_t SECTION_FILE_VERSION = 89;
+constexpr uint8_t SECTION_FILE_VERSION = 90;
 #endif
 // Written into the version field while a build is in progress; patched to
 // SECTION_FILE_VERSION only when the build is finalized. An abandoned /

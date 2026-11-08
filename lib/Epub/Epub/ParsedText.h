@@ -82,6 +82,10 @@ class ParsedText {
   bool isNaturalAlign;
   bool hasRtlWord;
   bool droppedWords = false;
+  // Lines this block still has after the one `layoutAndExtractLines` is currently
+  // handing to its callback; -1 outside that window. Layout-only flow feedback for
+  // orphan/widow control, never serialized.
+  int linesAfterCurrent = -1;
   std::vector<std::string> reorderedWordsScratch;
   std::vector<EpdFontFamily::Style> reorderedStylesScratch;
   std::vector<uint16_t> reorderedWidthsScratch;
@@ -151,6 +155,7 @@ class ParsedText {
   size_t size() const { return words.size(); }
   bool isEmpty() const { return words.empty(); }
   bool hadDroppedWords() const { return droppedWords; }
+  int linesAfterCurrentLine() const { return linesAfterCurrent; }
   bool layoutAndExtractLines(const GfxRenderer& renderer, int fontId, uint16_t viewportWidth,
                              const std::function<bool(std::unique_ptr<TextBlock>, uint32_t, bool)>& processLine,
                              bool includeLastLine = true, int8_t characterSpacing = 0,

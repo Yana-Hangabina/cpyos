@@ -44,6 +44,14 @@ struct BlockStyle {
   bool fontScaleDefined = false;
   int32_t fontId = 0;
 
+  // Forced page breaks and heading flow (layout milestone M3). Layout-time only: a
+  // break is consumed once, when the block places its first content, and a cached
+  // page already reflects it, so none of these are serialized.
+  bool pageBreakBefore = false;
+  bool pageBreakAfter = false;
+  // A heading waits for the first line of the block that follows it.
+  bool keepWithNext = false;
+
   // Set when this block was created by a <br> element. Used by startNewTextBlock to inject
   // a full line-height gap when the <br> block stays empty (section-break use case).
   // NOT propagated through getCombinedBlockStyle so it can't leak into sibling blocks.
@@ -125,6 +133,11 @@ struct BlockStyle {
       result.fontScaleDefined = true;
     }
 
+    // A forced break belongs to the container's first block: an empty block that
+    // already carries it (deposited when the container opened) keeps it through the
+    // vertical merge. The style stack clears it on push, so siblings never re-break.
+    result.pageBreakBefore = child.pageBreakBefore || pageBreakBefore;
+
     // fromBrElement is consumed by startNewTextBlock when an empty <br> block
     // is merged with the following paragraph; never propagate it further.
     result.fromBrElement = false;
@@ -168,6 +181,8 @@ struct BlockStyle {
       blockStyle.isRtl = (cssStyle.direction == CssTextDirection::Rtl);
       blockStyle.directionDefined = true;
     }
+    blockStyle.pageBreakBefore = cssStyle.pageBreakBefore;
+    blockStyle.pageBreakAfter = cssStyle.pageBreakAfter;
     return blockStyle;
   }
 };
