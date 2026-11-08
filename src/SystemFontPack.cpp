@@ -252,6 +252,22 @@ void registerAt(GfxRenderer& renderer, const uint8_t pointSize, const bool withR
 
 }  // namespace
 
+namespace {
+// A pack whose content changes (font update) lands under a new CRC-named file;
+// the previous copy is dead weight of ~2.5 MB. Keep exactly the file this boot
+// uses and drop the rest, so repeated firmware updates cannot fill the card.
+void pruneStalePackFiles(const char* keepPath) {
+  if (!Storage.ready()) return;
+  constexpr const char* kDir = "/.crosspoint";
+  for (const String& name : Storage.listFiles(kDir, 200)) {
+    if (!name.startsWith("system_font_") || !name.endsWith(".dat")) continue;
+    const String full = String(kDir) + "/" + name;
+    if (full == keepPath) continue;
+    if (Storage.remove(full.c_str())) LOG_INF("SFP", "removed stale font pack %s", name.c_str());
+  }
+}
+}  // namespace
+
 namespace system_font_pack {
 
 bool begin(GfxRenderer& renderer) {
@@ -362,6 +378,7 @@ bool begin(GfxRenderer& renderer) {
       heap_caps_free(raw);
     }
   }
+  if (g_source.backend == Backend::File) pruneStalePackFiles(packPath);
   payloadSize = header.rawSize;
 #else
   const esp_partition_t* partition =

@@ -1357,8 +1357,11 @@ void GfxRenderer::drawTextRun(const int fontId, const int x, const int y, const 
       smallCapsRun(family->second, text, baseStyle, tracking, [&](const uint32_t upper, const int offset) {
         drawScaledCodepoint(family->second, upper, x + offset, y, 192, baseStyle, black);
       });
+      return;
     }
-    return;
+    // No resident face for this id: fall through to the normal path, which knows
+    // how to draw from an SD font's side tables. Better a plain glyph than a
+    // missing line.
   }
 
   // Weight rules, one place for all of them:
@@ -4119,8 +4122,10 @@ int GfxRenderer::getTextAdvanceX(int fontId, const char* text, EpdFontFamily::St
   if ((style & EpdFontFamily::SMALL_CAPS) != 0) {
     const auto baseStyle = static_cast<EpdFontFamily::Style>(style & ~EpdFontFamily::SMALL_CAPS);
     const auto family = fontMap.find(resolvedFontId);
-    if (family == fontMap.end()) return 0;
-    return smallCapsRun(family->second, text, baseStyle, tracking, [](uint32_t, int) {});
+    if (family != fontMap.end()) {
+      return smallCapsRun(family->second, text, baseStyle, tracking, [](uint32_t, int) {});
+    }
+    // Fall through to the normal measurement for fonts resolved from SD tables.
   }
 
   // Advance table fast-path for SD card fonts during layout.
