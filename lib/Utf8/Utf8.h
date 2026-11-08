@@ -36,6 +36,11 @@ void utf8ComposeNfcInPlace(char* buffer);
 // saves.
 uint32_t utf8DecomposedBase(uint32_t cp);
 
+// Simple (1:1) uppercase mapping for CSS small-caps: Latin, Greek and Cyrillic
+// only. Codepoints without a mapping are returned unchanged, which is what a
+// small-caps run over CJK text needs (no case, so no change).
+uint32_t utf8UppercaseForSmallCaps(uint32_t cp);
+
 // Truncate a raw char buffer to the last complete UTF-8 codepoint boundary.
 // Returns the new length (<= len). If the buffer ends mid-sequence, the
 // incomplete trailing bytes are excluded.
