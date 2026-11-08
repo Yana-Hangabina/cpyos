@@ -73,3 +73,10 @@ bool PageImage::serialize(HalFile&) { return false; }
 
 void PageHorizontalRule::render(GfxRenderer&, int, int, int) {}
 bool PageHorizontalRule::serialize(HalFile&) { return false; }
+
+// The parser constructs border boxes for decorated blocks; their pixels and wire
+// format belong to the real Page tests, this target only needs the symbols.
+void PageBorderBox::render(GfxRenderer&, int, int, int) {}
+void PageBorderBox::renderBackground(GfxRenderer&, int, int) const {}
+bool PageBorderBox::serialize(HalFile&) { return false; }
+std::unique_ptr<PageBorderBox> PageBorderBox::deserialize(HalFile&) { return nullptr; }
