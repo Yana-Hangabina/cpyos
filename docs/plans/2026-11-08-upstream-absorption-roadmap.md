@@ -367,11 +367,19 @@ Batch 0 约 1.5–2 周；Batch 1 与 Batch 2 可由两条工作流并行，墙�
 - **封面失败备忘**：`BookCoverLoader` 用 RAM 失败备忘（封面路径 + 容器大小 + override 状态）
   取代"每次进 Home 重试"，在库重建/`clearThumbFileCache`/重启时失效；顺带修好
   `book_cover_loader` 宿主目标（自 Cbz/Fb2 支持起就因缺桩而无法编译），25 项全绿。
+- **排版 M3（已合并、已上机）**：`PageBreakPolicy.h`（孤儿 2/寡行 2/携带 ≤6）、
+  `BlockStyle` 的排版期 `pageBreakBefore/After`+`keepWithNext`、段落 `linesAfterCurrent`、
+  携带整行（含链接/脚注游标/底部对齐重排，不重编号段落），Section 91/90。
+  宿主 `test/layout_m3` 全过并检出两个变异。真机（晋江书 spine 177）：章节页数 15 与合并前一致、
+  起页 `nextStarts=22` 与合并前一致，11 页 / 248 行 / 115 段无 y 逆序、无段落回退、无重复 `final`；
+  `refresh_soak` 热跑 **36/36**；阅读态 PSRAM **2,309,928 / MaxAlloc 2,228,212**
+  （合并前同状态 2,210,776 / 2,097,140，无退化），Home 稳态 3,864,420 / 3,801,076。
 - **排版 M4a（CSS 半边）**：`border`/四边简写/`border-width`/`border-style`/
-  `background-color`/`background` 解析进 5 个新 flag（24..28），CSS 缓存 15；
-  边框宽度在解析期折算为 1–4 px（避免每个样式 +20 B，C3 在 256 样式上限下多 2.6 KB），
-  底色存为 0–15 的墨级。`CssParserTest` 15/15（含新增的边框+底色缓存往返），
-  cascade/inherit 脚本套仍绿。页面模型/渲染（M4b）等 M3 合并后再动同一批文件。
+  `background-color`/`background` 解析进 5 个新 flag（24..28），CSS 缓存 15；边框宽度在解析期
+  折算 1–4 px（每个样式只增 10 B，C3 在 256 样式上限下 +2.5 KB），底色存 0–15 墨级。
+- **排版 M4b（页面元素半边）**：`PageBorderBox`（TAG 5，四边 1–4 px + 0–15 墨级底色，
+  序列化进页面；绘制为“底色先、边框后”两遍，竖排跳过），`GfxRenderer::fillRectShade`
+  用竖向条带近似浅底色。TAG 4 留给 M6 的 drop cap。
 
 ### 构建与真机
 
