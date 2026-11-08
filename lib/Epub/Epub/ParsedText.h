@@ -52,6 +52,14 @@ class ParsedText {
   // token and discarded after layout, never added to the page-cache TextBlock.
   std::vector<uint8_t> wordLinkIds;
   std::vector<std::string> linkTargets;
+  // Per-word face of an inline `font-size` run (layout milestone M5b). A slot of 0
+  // means the block's face. The vector stays EMPTY for a paragraph that never changes
+  // size, so plain text pays neither the byte per word nor a slot table; once a run
+  // appears it is kept in lockstep with `words` (backfilled with zeros).
+  std::vector<uint8_t> wordFontSlots;
+  int32_t wordFontIds[3] = {0, 0, 0};
+  uint8_t wordFontIdCount = 0;
+  bool wordFontSlotOverflowLogged = false;
   // Zero-based visible Unicode-codepoint offsets in the spine body, stored as
   // uint16_t deltas from a shared base to keep this layout-only metadata small.
   // Pathological spans wider than uint16_t use sparse rebases; rendered
@@ -102,6 +110,11 @@ class ParsedText {
 
   std::string_view wordAt(const size_t i) const { return wordStore.view(words[i]); }
   bool storeWord(std::string_view text, WordStore::StoredWord& out);
+  uint8_t slotForFontId(int32_t fontId);
+  void pushWordFontSlot(uint8_t slot);
+  void insertWordFontSlot(size_t index, uint8_t slot);
+  // Renderer face to measure word `index` with: its slot's id, or the line's face.
+  int fontIdAt(size_t index, int fontId) const;
   uint32_t visibleOffsetBaseAt(size_t wordIndex) const;
   uint32_t visibleOffsetAt(size_t wordIndex) const;
   void pushVisibleOffset(uint32_t offset);
@@ -152,7 +165,7 @@ class ParsedText {
   ~ParsedText() = default;
 
   void addWord(std::string word, EpdFontFamily::Style fontStyle, bool underline = false, bool attachToPrevious = false,
-               uint32_t visibleTextOffset = 0, uint8_t linkId = 0);
+               uint32_t visibleTextOffset = 0, uint8_t linkId = 0, int32_t fontId = 0);
   uint8_t addLinkTarget(const char* href);
   bool linkTargetMatches(uint8_t linkId, const char* href) const;
   void setRubyForWordAt(size_t index, const std::string& ruby);

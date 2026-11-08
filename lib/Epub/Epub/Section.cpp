@@ -83,10 +83,12 @@ namespace {
 //             page written without one would render the boxless layout (layout M4b)
 //   92 / 93 - a ::first-letter drop cap indents its block's first lines and adds a
 //             scaled glyph element, so an older page would render the plain layout (M6)
+//   93 / 94 - a line stores a per-word face slot table for inline font-size runs, so a
+//             page cached without it would draw the run at the block's size (M5b)
 #ifdef ENABLE_CHINESE_VERSION
-constexpr uint8_t SECTION_FILE_VERSION = 93;
+constexpr uint8_t SECTION_FILE_VERSION = 94;
 #else
-constexpr uint8_t SECTION_FILE_VERSION = 92;
+constexpr uint8_t SECTION_FILE_VERSION = 93;
 #endif
 // Written into the version field while a build is in progress; patched to
 // SECTION_FILE_VERSION only when the build is finalized. An abandoned /
