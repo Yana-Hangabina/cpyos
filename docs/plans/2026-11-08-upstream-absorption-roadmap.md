@@ -397,7 +397,9 @@ Batch 0 约 1.5–2 周；Batch 1 与 Batch 2 可由两条工作流并行，墙�
 | PSRAM（刷后稳态） | **Free 3,859,660（+32.6 KB）；MaxAlloc 3,801,076（+65.5 KB）** |
 | PSRAM（阅读态） | Free 2,127,684 / MaxAlloc 1,998,836（与刷前同状态 2,142,008 / 1,966,068 同量级） |
 | 首启 | 字体包换代触发一次落盘/重建，boot 11.4 s；第二次起 8.9 s，SFP 直接打开新文件 |
-| soak | 冷启动首跑 2 项抖动失败，复跑 **36/36** |
+| soak | 冷启动首跑 2 项抖动失败，复跑 **36/36**（已给 Home 阶段加预热进入，冷启动现为 36/36） |
+| `default` (C3) | **SUCCESS**：RAM 69,768 B (21.3%)、Flash 5,918,477 / 6,553,600 (90.3%) |
+| C3 构建配方（本树） | `sdkconfig.defaults` 是 `KEY=n` 形式，而 `patch_arduino_rom_libc.py` 只认 `# KEY is not set`。先 `cp sdkconfig.defaults <pkg>/esp32c3/sdkconfig`，再把该行换成注释形式（脚本已内置幂等补丁），然后构建；首次失败是 pioarduino 重装框架把副本冲掉，重装后再补即可 |
 | 其他 | 打开书正常；封面缓存按新校验重建一次；无崩溃/欠载 |
 | 分页夹具（新增） | `exp/pagination_soak.py`：读 `CMD:PAGEDUMP` 走 6 页 138 行 65 段，断言页号步进、y 严格递增、段落索引不回退、每段 `final` 只出现一次；M3 前基线通过，作为孤行/寡行/keep-with-next 的设备侧门禁 |
 
