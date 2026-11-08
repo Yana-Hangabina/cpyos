@@ -471,6 +471,9 @@ bool TextBlock::serialize(HalFile& file) const {
   serialization::writePod(file, blockStyle.isRtl);
   serialization::writePod(file, blockStyle.directionDefined);
   serialization::writePod(file, blockStyle.characterSpacing);
+  // Resolved block font (0 = the section's reader font). 4 B per line, matching
+  // upstream 0305aaa6; the section version bump covers it.
+  serialization::writePod(file, blockStyle.fontId);
 
   return true;
 }
@@ -577,7 +580,8 @@ std::unique_ptr<TextBlock> TextBlock::deserialize(HalFile& file) {
       !serialization::readPod(file, blockStyle.textIndent) ||
       !serialization::readPod(file, blockStyle.textIndentDefined) || !serialization::readPod(file, blockStyle.isRtl) ||
       !serialization::readPod(file, blockStyle.directionDefined) ||
-      !serialization::readPod(file, blockStyle.characterSpacing)) {
+      !serialization::readPod(file, blockStyle.characterSpacing) ||
+      !serialization::readPod(file, blockStyle.fontId)) {
     LOG_ERR("TXB", "Deserialization failed: truncated block style");
     return nullptr;
   }

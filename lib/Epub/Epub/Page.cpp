@@ -77,14 +77,23 @@ void Page::setVertical(const bool on, const int viewportWidth, const int colWidt
 }
 
 void PageLine::render(GfxRenderer& renderer, const int fontId, const int xOffset, const int yOffset) {
+  // A block laid out at a CSS font size draws with that face. The id is checked
+  // against the live font map: a section built in an earlier session can name a
+  // face this session has not loaded (or released), and falling back to the
+  // section font keeps the line readable instead of failing on a missing font.
+  int lineFontId = fontId;
+  const int blockFontId = block->getBlockStyle().fontId;
+  if (blockFontId != 0 && renderer.getFontMap().count(blockFontId) != 0) {
+    lineFontId = blockFontId;
+  }
   if (verticalMode) {
-    const int colW = verticalColW > 0 ? verticalColW : renderer.getLineHeight(fontId);
+    const int colW = verticalColW > 0 ? verticalColW : renderer.getLineHeight(lineFontId);
     const int col = colW > 0 ? yPos / colW : 0;
     const int colX = xOffset + verticalWidth - (col + 1) * colW;
-    block->renderVertical(renderer, fontId, colX, yOffset, colW);
+    block->renderVertical(renderer, lineFontId, colX, yOffset, colW);
     return;
   }
-  block->render(renderer, fontId, xPos + xOffset, yPos + yOffset);
+  block->render(renderer, lineFontId, xPos + xOffset, yPos + yOffset);
 }
 
 bool PageLine::serialize(HalFile& file) {

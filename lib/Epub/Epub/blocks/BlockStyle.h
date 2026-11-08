@@ -34,6 +34,16 @@ struct BlockStyle {
   bool isRtl = false;              // true if resolved direction is RTL
   bool directionDefined = false;   // true if direction was explicitly set in CSS/HTML
 
+  // CSS font-size resolved for this block (layout milestone M2). `fontScale` is the
+  // multiplier over the reader's chosen size (headings and `font-size` rules); it is
+  // inherited by child blocks that do not set their own. `fontId` is the renderer face
+  // chosen for that scale: 0 means "the section's reader font", and it is the only
+  // field of this pair that a laid-out line needs at draw time, so TextBlock
+  // serialises it (4 B/line) while fontScale stays layout-time only.
+  float fontScale = 1.0f;
+  bool fontScaleDefined = false;
+  int32_t fontId = 0;
+
   // Set when this block was created by a <br> element. Used by startNewTextBlock to inject
   // a full line-height gap when the <br> block stays empty (section-break use case).
   // NOT propagated through getCombinedBlockStyle so it can't leak into sibling blocks.
@@ -105,6 +115,14 @@ struct BlockStyle {
     if (!child.directionDefined && directionDefined) {
       result.isRtl = isRtl;
       result.directionDefined = true;
+    }
+
+    // font-size also inherits: a `<div class="title">` sizes its `<h1>` unless the
+    // heading sets its own scale. `fontId` is never inherited -- it is resolved per
+    // block at layout time.
+    if (!child.fontScaleDefined && fontScaleDefined) {
+      result.fontScale = fontScale;
+      result.fontScaleDefined = true;
     }
 
     // fromBrElement is consumed by startNewTextBlock when an empty <br> block

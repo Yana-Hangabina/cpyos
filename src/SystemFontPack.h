@@ -24,6 +24,18 @@ bool begin(GfxRenderer& renderer);
 // Sizes outside 10..34 are ignored. Safe to call when the pack is not ready.
 void configure(GfxRenderer& renderer, const uint8_t* pointSizes, size_t count);
 
+// Register one more point size without releasing the faces currently loaded, and
+// keep it pinned so a later configure() (a UI scale or reader size change) does not
+// drop it. Used by the reader's block-font provider (layout milestone M2): a cached
+// section keeps the face id it was laid out with, so that face must stay resident
+// while the section is readable. Returns false when the pack is not ready or the
+// size is outside 10..34. Callers bound how many sizes they pin.
+bool ensurePointSize(GfxRenderer& renderer, uint8_t pointSize);
+
+// Drop every pinned size. Faces still wanted by configure() stay; the rest are
+// released through the next configure()/begin().
+void releasePinnedPointSizes();
+
 void release(GfxRenderer& renderer);
 bool ready();
 

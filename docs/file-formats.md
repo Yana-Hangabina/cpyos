@@ -103,6 +103,25 @@ if (parsedSize != fileSize) {
 
 ## `section.bin`
 
+### Versions 89 / 90
+
+Pagination is rebuilt because layout now honours CSS `font-size` at block level
+(upstream `0305aaa6`, layout milestone M2): headings, `font-size` rules such as
+`.title { font-size: 2em }`, and a sizing span that wraps a whole paragraph lay
+their lines out with that face, so line heights and measured widths change.
+
+Each serialised text line also gains one 4-byte field. `TextBlock` writes
+`BlockStyle::fontId` (`i32`, 0 = the section's reader font) after
+`characterSpacing`, so a cached page draws with the face it was laid out with.
+That field is the only byte-layout change; the rest of the block style is
+unchanged. The stylesheet cache (`css_rules.cache`) stays at version 14 — the
+CSS wire format did not change, only how the parser applies a value it already
+parsed.
+
+Version 89 is the Latin counter, 90 the CJK-capable one; the partial-build
+sentinels are derived (`0xFE - (version - 28)`), so suspended sections rebuild
+too. Progress and book metadata are untouched.
+
 ### Versions 88 / 89
 
 The byte layout is unchanged; pagination is rebuilt because the CSS cascade now
