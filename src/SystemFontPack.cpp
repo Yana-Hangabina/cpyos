@@ -454,12 +454,15 @@ void configure(GfxRenderer& renderer, const uint8_t* pointSizes, const size_t co
 
 bool ensurePointSize(GfxRenderer& renderer, const uint8_t pointSize) {
   if (!g_ready || pointSize < 10 || pointSize > 34) return false;
-  g_pinnedPointSizes[pointSize] = true;
   const bool loaded = std::any_of(g_fonts.begin(), g_fonts.end(),
                                   [pointSize](const RegisteredFont& entry) { return entry.pointSize == pointSize; });
   if (!loaded) registerAt(renderer, pointSize, /*withRoleAliases=*/false);
-  return std::any_of(g_fonts.begin(), g_fonts.end(),
-                     [pointSize](const RegisteredFont& entry) { return entry.pointSize == pointSize; });
+  const bool ok = std::any_of(g_fonts.begin(), g_fonts.end(),
+                              [pointSize](const RegisteredFont& entry) { return entry.pointSize == pointSize; });
+  // Pin only a face that actually exists; a failed load must not make configure()
+  // keep asking for a size the pack could not build.
+  if (ok) g_pinnedPointSizes[pointSize] = true;
+  return ok;
 }
 
 void releasePinnedPointSizes() {
