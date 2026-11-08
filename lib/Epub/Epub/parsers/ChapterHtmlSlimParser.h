@@ -14,6 +14,7 @@
 #include "Epub/FootnoteEntry.h"
 #include "Epub/PageLink.h"
 #include "Epub/ParsedText.h"
+#include "Epub/blocks/BlockFontProvider.h"
 #include "Epub/blocks/ImageBlock.h"
 #include "Epub/blocks/TextBlock.h"
 #include "Epub/css/CssParser.h"
@@ -80,6 +81,10 @@ class ChapterHtmlSlimParser {
   bool hyphenationEnabled;
   bool focusReadingEnabled;
   const CssParser* cssParser;
+  // Optional: resolves a block's CSS font scale to a renderer face. Null keeps every
+  // block on `fontId` (reader size), which is what host tests and the dictionary
+  // preview use.
+  BlockFontProvider* blockFonts = nullptr;
   bool embeddedStyle;
   bool collectTouchLinks;
   uint8_t imageRendering;
@@ -105,6 +110,18 @@ class ChapterHtmlSlimParser {
   std::vector<StyleStackEntry> inlineStyleStack;
   std::vector<BlockStyle> blockStyleStack;  // accumulated block styles from open ancestor elements
   CssStyle currentCssStyle;
+
+  // Whole-block sizing heuristic (upstream 0305aaa6): a sizing span that opens a block
+  // and holds all of its text sizes the whole block, e.g.
+  // <p><span class="big">Chapter One</span></p>. Body text following the span cancels
+  // it, because then only the span's own words should have been large. Parser-only:
+  // the resolved scale is folded into BlockStyle::fontScale when the block is laid out.
+  struct InlineSizeState {
+    float scale = 1.0f;
+    int depth = -1;  // outermost sizing span
+    bool valid = false;
+    bool open = false;
+  } inlineSize;
 
   // Open-element identities for descendant/child selector matching (upstream 0305aaa6).
   // Indexed by parser depth: entry [depth] is written when that element opens, so the valid
@@ -238,6 +255,15 @@ class ChapterHtmlSlimParser {
   void setCurrentPageVisibleOffset(uint32_t offset);
   bool allocatePage();
   void makePages();
+  // Fold this element's font-size (or the browser default for <h1>..<h6>) into the
+  // block style, clamped to the reader's supported 0.5x..3x range.
+  void applyBlockFontScale(BlockStyle& blockStyle, const CssStyle& cssStyle, const char* tagName) const;
+  // Resolve the scale the block being laid out should use, and record the chosen face
+  // in its BlockStyle. Returns the font id to lay the block out with (always valid:
+  // falls back to the section font).
+  int prepareBlockFont(ParsedText& text, float scale);
+  // Face for a block scale, or 0 when the block keeps the section font.
+  int fontIdForScale(float scale) const;
   static EpdFontFamily::Style fontStyleForTextDecoration(CssTextDecoration decoration);
   static void applyDirectionToEntry(StyleStackEntry& entry, const CssStyle& css);
   static void applyTextDecorationToEntry(StyleStackEntry& entry, const CssStyle& css);
@@ -262,7 +288,7 @@ class ChapterHtmlSlimParser {
       const bool embeddedStyle, const std::string& contentBase, const std::string& imageBasePath,
       const uint8_t imageRendering = 0, std::vector<std::string> tocAnchors = {},
       const std::function<void()>& popupFn = nullptr, const CssParser* cssParser = nullptr,
-      const bool collectTouchLinks = false)
+      const bool collectTouchLinks = false, BlockFontProvider* blockFonts = nullptr)
 
       : epub(epub),
         filepath(filepath),
@@ -281,6 +307,7 @@ class ChapterHtmlSlimParser {
         completePageFn(completePageFn),
         popupFn(popupFn),
         cssParser(embeddedStyle ? cssParser : nullptr),
+        blockFonts(blockFonts),
         embeddedStyle(embeddedStyle),
         collectTouchLinks(collectTouchLinks),
         imageRendering(imageRendering),

@@ -74,10 +74,12 @@ namespace {
 //             the way the non-hyphenated layout already did (upstream cb2a4c78)
 //   88 / 89 - CSS compound/id/descendant/child selectors and <pre> whitespace change
 //             which rules apply and how text is tokenized (upstream 0305aaa6, layout M1)
+//   89 / 90 - block-level CSS font-size changes line heights and per-line font ids,
+//             and TextBlock gained the 4-byte fontId field (layout M2)
 #ifdef ENABLE_CHINESE_VERSION
-constexpr uint8_t SECTION_FILE_VERSION = 89;
+constexpr uint8_t SECTION_FILE_VERSION = 90;
 #else
-constexpr uint8_t SECTION_FILE_VERSION = 88;
+constexpr uint8_t SECTION_FILE_VERSION = 89;
 #endif
 // Written into the version field while a build is in progress; patched to
 // SECTION_FILE_VERSION only when the build is finalized. An abandoned /
@@ -526,7 +528,7 @@ bool Section::startBuild(const ReaderRenderSpec& spec, const std::function<void(
         ctxPtr->lut.push_back({position, paragraphIndex, listItemIndex, visibleTextOffset});
       },
       spec.embeddedStyle, ctxPtr->contentBase, ctxPtr->imageBasePath, spec.imageRendering, std::move(tocAnchors),
-      popupFn, ctxPtr->cssParser, spec.collectTouchLinks);
+      popupFn, ctxPtr->cssParser, spec.collectTouchLinks, blockFontProvider_);
   if (!ctx->parser) {
     LOG_ERR("SCT", "OOM: ChapterHtmlSlimParser");
     buildError_ = BuildError::OutOfMemory;

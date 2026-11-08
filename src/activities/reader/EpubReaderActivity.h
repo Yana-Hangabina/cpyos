@@ -28,10 +28,14 @@
 #endif
 
 class TtfEpdFont;
+class ReaderBlockFonts;
 
 class EpubReaderActivity final : public ReaderActivity {
   std::shared_ptr<Epub> epub;
   std::unique_ptr<Section> section = nullptr;
+  // M2 block font-size resolver. Created with the first section of a reading
+  // session and dropped when the font settings (base size/family) change.
+  std::unique_ptr<ReaderBlockFonts> blockFonts;
   int currentSpineIndex = 0;
   int nextPageNumber = 0;
   // Memo for currentTocIndex()'s sub-chapter lookup, which reads the section's

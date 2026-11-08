@@ -400,6 +400,15 @@ void ChapterHtmlSlimParser::breakPreservedLine() {
   startNewTextBlock(style);
 }
 
+// CSS font-size is applied at block level only; a block that is not text (image,
+// horizontal rule) ignores it. Clamped to the reader's supported 10..34 pt range,
+// which is 0.5x..3x of the smallest and largest reader sizes.
+constexpr float MIN_BLOCK_FONT_SCALE = 0.5f;
+constexpr float MAX_BLOCK_FONT_SCALE = 3.0f;
+
+// Browser default sizes for <h1>..<h6>, relative to the parent block.
+constexpr float HEADING_FONT_SCALES[] = {2.0f, 1.5f, 1.17f, 1.0f, 0.83f, 0.67f};
+
 // start a new text block if needed
 void ChapterHtmlSlimParser::startNewTextBlock(const BlockStyle& blockStyle) {
   if (hasFailed()) return;
@@ -424,6 +433,7 @@ void ChapterHtmlSlimParser::startNewTextBlock(const BlockStyle& blockStyle) {
 
       currentTextBlock->setBlockStyle(style.getCombinedBlockStyle(incoming, BlockStyle::CombineAxis::Vertical));
       currentBlockParagraphIndex = activeParagraphIndex;
+      inlineSize = InlineSizeState{};
 
       flushPendingAnchor();
       return;
@@ -437,6 +447,7 @@ void ChapterHtmlSlimParser::startNewTextBlock(const BlockStyle& blockStyle) {
       currentTextBlock->setBlockStyle(style.getCombinedBlockStyle(blockStyle, BlockStyle::CombineAxis::Vertical));
       listItemBulletOnly = false;
       currentBlockParagraphIndex = activeParagraphIndex;
+      inlineSize = InlineSizeState{};
       flushPendingAnchor();
       return;
     }
@@ -448,6 +459,9 @@ void ChapterHtmlSlimParser::startNewTextBlock(const BlockStyle& blockStyle) {
   // block is flushed so the chapter starts on a fresh page.
   flushPendingAnchor();
   if (hasFailed()) return;
+  // The previous block was just laid out (makePages used inlineSize); the new block
+  // starts with its own sizing state.
+  inlineSize = InlineSizeState{};
   currentTextBlock =
       makeUniqueNoThrow<ParsedText>(extraParagraphSpacing, firstLineIndent, hyphenationEnabled, focusReadingEnabled,
                                     blockStyle, collectTouchLinks, paragraphIndentSpaces, firstLineIndentPx);
@@ -839,6 +853,20 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
     if (!styleAttr.empty()) {
       CssStyle inlineStyle = CssParser::parseInlineStyle(styleAttr);
       cssStyle.applyOver(inlineStyle);
+    }
+  }
+
+  // Browser default sizes the engine has to supply itself: <small>/<big> are inline
+  // elements with no author rule, and per-word runs are a later milestone, so they
+  // matter through the whole-block heuristic below. Only added when CSS did not
+  // already size the element.
+  if (!cssStyle.hasFontSize()) {
+    if (strcmp(name, "small") == 0) {
+      cssStyle.fontSize = CssLength(0.83f, CssUnit::Em);
+      cssStyle.defined.fontSize = 1;
+    } else if (strcmp(name, "big") == 0) {
+      cssStyle.fontSize = CssLength(1.25f, CssUnit::Em);
+      cssStyle.defined.fontSize = 1;
     }
   }
 
@@ -1504,6 +1532,9 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
   const float emSize = static_cast<float>(self->renderer.getFontAscenderSize(self->fontId));
   auto userAlignmentBlockStyle = BlockStyle::fromCssStyle(
       cssStyle, emSize, static_cast<CssTextAlign>(self->paragraphAlignment), self->viewportWidth);
+  // Block-level font-size (layout milestone M2). Inline elements that do not open a
+  // block ignore this helper; their whole-block case is the InlineSizeState branch.
+  self->applyBlockFontScale(userAlignmentBlockStyle, cssStyle, name);
   if (cssStyle.hasPreserveWhitespace() && cssStyle.preserveWhitespace) {
     // A preserved block carries its own indentation; a first-line indent would shift it.
     userAlignmentBlockStyle.textIndentDefined = true;
@@ -1539,6 +1570,7 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
     }
     self->currentCssStyle = cssStyle;
     auto headerBlockStyle = BlockStyle::fromCssStyle(cssStyle, emSize, CssTextAlign::Center, self->viewportWidth);
+    self->applyBlockFontScale(headerBlockStyle, cssStyle, name);
     headerBlockStyle.textAlignDefined = true;
     if (self->embeddedStyle && cssStyle.hasTextAlign()) {
       headerBlockStyle.alignment = cssStyle.textAlign;
@@ -1700,6 +1732,23 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
     self->inlineStyleStack.push_back(entry);
     self->updateEffectiveInlineStyle();
   } else if (strcmp(name, "span") == 0 || !isHeaderOrBlock(name)) {
+    // Whole-block sizing (upstream 0305aaa6): a font-size span that opens an empty
+    // block and holds all of its text sizes the block, e.g.
+    // <p><span class="big">Chapter One</span></p>. Body text following the span
+    // cancels it in characterData(), so the heuristic never touches ordinary text.
+    if (cssStyle.hasFontSize() && self->tableDepth == 0 && self->partWordBufferIndex == 0 &&
+        self->currentTextBlock && self->currentTextBlock->isEmpty() &&
+        (!self->inlineSize.valid || self->inlineSize.open)) {
+      const float base =
+          self->inlineSize.valid ? self->inlineSize.scale : self->currentTextBlock->getBlockStyle().fontScale;
+      self->inlineSize.scale =
+          std::clamp(cssStyle.fontSize.unit == CssUnit::Rem ? cssStyle.fontSize.value
+                                                           : base * cssStyle.fontSize.value,
+                     MIN_BLOCK_FONT_SCALE, MAX_BLOCK_FONT_SCALE);
+      if (!self->inlineSize.valid) self->inlineSize.depth = self->depth;
+      self->inlineSize.valid = true;
+      self->inlineSize.open = true;
+    }
     // Handle span and other inline elements for CSS styling.
     const bool inheritedTableTextAlign = self->tableDepth >= 1 && cssStyle.hasTextAlign();
     if (cssStyle.hasFontWeight() || cssStyle.hasFontStyle() || cssStyle.hasTextDecoration() ||
@@ -1759,6 +1808,18 @@ void XMLCALL ChapterHtmlSlimParser::characterData(void* userData, const XML_Char
   // Middle of skip
   if (self->skipUntilDepth < self->depth) {
     return;
+  }
+
+  // Text after the sizing span closes means the span was not the whole block, so the
+  // block keeps its own font size and the span's words simply render at the reader
+  // size until per-word runs land (layout milestone M5).
+  if (self->inlineSize.valid && !self->inlineSize.open) {
+    for (int i = 0; i < len; ++i) {
+      if (!isWhitespace(s[i])) {
+        self->inlineSize.valid = false;
+        break;
+      }
+    }
   }
 
   // Collect ruby text instead of normal word processing.
@@ -2154,6 +2215,12 @@ void XMLCALL ChapterHtmlSlimParser::endElement(void* userData, const XML_Char* n
 
   self->depth -= 1;
 
+  // Closing the sizing span stops accepting nested sizing spans, but the block stays
+  // sized until ordinary body text follows (see characterData).
+  if (self->inlineSize.valid && self->inlineSize.depth == self->depth) {
+    self->inlineSize.open = false;
+  }
+
   // Closing a footnote link — create entry from collected text and href
   if (self->insideFootnoteLink && self->depth == self->footnoteLinkDepth) {
     if (self->currentFootnote.number[0] != '\0' && self->currentFootnote.href[0] != '\0') {
@@ -2507,8 +2574,11 @@ bool ChapterHtmlSlimParser::parseAndBuildPages() {
 
 bool ChapterHtmlSlimParser::addLineToPage(std::unique_ptr<TextBlock> line, const uint32_t visibleOffset) {
   if (hasFailed()) return false;
+  // A block laid out at a CSS font size reserves that face's line height, not the
+  // reader size's; the resolved id travels on the line's block style.
+  const int lineFontId = line->getBlockStyle().fontId != 0 ? line->getBlockStyle().fontId : fontId;
   const int lineHeight =
-      renderer.getLineHeight(fontId, lineCompression) + line->getRubyShift(renderer.getFontAscenderSize(fontId));
+      renderer.getLineHeight(lineFontId, lineCompression) + line->getRubyShift(renderer.getFontAscenderSize(lineFontId));
 
   if (!currentPage) {
     if (!allocatePage()) return false;
@@ -2534,8 +2604,8 @@ bool ChapterHtmlSlimParser::addLineToPage(std::unique_ptr<TextBlock> line, const
 
   // Apply horizontal left inset (margin + padding) as x position offset
   const int16_t xOffset = line->getBlockStyle().leftInset();
-  const int rubyShift = line->getRubyShift(renderer.getFontAscenderSize(fontId));
-  const int baseLineHeight = renderer.getLineHeight(fontId, lineCompression);
+  const int rubyShift = line->getRubyShift(renderer.getFontAscenderSize(lineFontId));
+  const int baseLineHeight = renderer.getLineHeight(lineFontId, lineCompression);
   for (const auto& link : line->takeLinkSpans()) {
     const size_t linkIndex = currentPage->links.size();
     if (!currentPage->addLink(link.href, static_cast<int16_t>(xOffset + link.x),
@@ -2596,6 +2666,36 @@ void ChapterHtmlSlimParser::applyVerticalBottomAlign(Page* page) {
   }
 }
 
+void ChapterHtmlSlimParser::applyBlockFontScale(BlockStyle& blockStyle, const CssStyle& cssStyle,
+                                                const char* tagName) const {
+  // Parent scale is the innermost open block's inherited scale.
+  const float parentScale = blockStyleStack.empty() ? 1.0f : blockStyleStack.back().fontScale;
+  float scale = parentScale;
+  if (cssStyle.hasFontSize()) {
+    // rem is relative to the reader's body size; every other unit is relative to
+    // the parent's resolved size (upstream 0305aaa6).
+    scale = cssStyle.fontSize.unit == CssUnit::Rem ? cssStyle.fontSize.value : parentScale * cssStyle.fontSize.value;
+  } else if (tagName[0] == 'h' && tagName[1] >= '1' && tagName[1] <= '6' && tagName[2] == '\0') {
+    scale = parentScale * HEADING_FONT_SCALES[tagName[1] - '1'];
+  }
+  blockStyle.fontScale = std::clamp(scale, MIN_BLOCK_FONT_SCALE, MAX_BLOCK_FONT_SCALE);
+  blockStyle.fontScaleDefined = true;
+}
+
+int ChapterHtmlSlimParser::fontIdForScale(const float scale) const {
+  if (blockFonts == nullptr) return 0;
+  return blockFonts->resolveBlockFont(scale);
+}
+
+int ChapterHtmlSlimParser::prepareBlockFont(ParsedText& text, const float scale) {
+  const int resolved = fontIdForScale(scale);
+  // 0 is the serialised spelling of "the section's reader font": a block laid out
+  // with the reader face after all (no provider, or a scale that snapped back to
+  // the reader size) keeps the default and costs nothing on disk.
+  text.getBlockStyle().fontId = (resolved != 0 && resolved != fontId) ? resolved : 0;
+  return resolved != 0 ? resolved : fontId;
+}
+
 void ChapterHtmlSlimParser::makePages() {
   if (hasFailed()) return;
   if (!currentTextBlock) {
@@ -2614,7 +2714,12 @@ void ChapterHtmlSlimParser::makePages() {
     if (!allocatePage()) return;
   }
 
-  const int lineHeight = renderer.getLineHeight(fontId, lineCompression);
+  // The block's own CSS font-size, or the whole-block inline heuristic that was
+  // still valid when this block closed. prepareBlockFont records the chosen face on
+  // the block style so every line serialises it and draws with it.
+  const float blockScale = inlineSize.valid ? inlineSize.scale : currentTextBlock->getBlockStyle().fontScale;
+  const int layoutFontId = prepareBlockFont(*currentTextBlock, blockScale);
+  const int lineHeight = renderer.getLineHeight(layoutFontId, lineCompression);
 
   // Apply top spacing before the paragraph (stored in pixels)
   const BlockStyle& blockStyle = currentTextBlock->getBlockStyle();
@@ -2631,7 +2736,7 @@ void ChapterHtmlSlimParser::makePages() {
       (horizontalInset < viewportWidth) ? static_cast<uint16_t>(viewportWidth - horizontalInset) : viewportWidth;
 
   if (!currentTextBlock->layoutAndExtractLines(
-          renderer, fontId, effectiveWidth,
+          renderer, layoutFontId, effectiveWidth,
           [this](std::unique_ptr<TextBlock> textBlock, const uint32_t offset, const bool paragraphFinal) {
             textBlock->setParagraphIndex(currentBlockParagraphIndex);
             textBlock->setParagraphFinal(paragraphFinal);
