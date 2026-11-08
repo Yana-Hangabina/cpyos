@@ -108,6 +108,7 @@
 #include "activities/apps/sokoban/SokobanGameActivity.h"
 #include "activities/apps/minesweeper/MinesweeperGameActivity.h"
 #endif
+#include "activities/apps/reading-stats/ReadingStatsActivity.h"
 #include "activities/settings/LanguageSelectActivity.h"
 #include "activities/settings/SdFirmwareUpdateActivity.h"
 #include "components/UITheme.h"
@@ -2149,6 +2150,10 @@ void loop() {
             renderer, mappedInputManager, std::string(path.c_str()), false));
       } else if (cmd == "STATS") {
         activityManager.goToReadingStatsMenu();
+      } else if (cmd == "STATSPAGE") {
+        // The stats dashboard itself, for the sub-page header layout checks; the
+        // menu in front of it needs a touch or a Confirm the host cannot send.
+        activityManager.pushActivity(std::make_unique<ReadingStatsActivity>(renderer, mappedInputManager));
       } else if (cmd == "TRANSFER") {
         activityManager.goToFileTransfer();
       } else if (cmd == "JJWXC") {
