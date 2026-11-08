@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "Epub/FootnoteEntry.h"
+#include "Epub/PageBreakPolicy.h"
 #include "Epub/PageLink.h"
 #include "Epub/ParsedText.h"
 #include "Epub/blocks/BlockFontProvider.h"
@@ -66,6 +67,20 @@ class ChapterHtmlSlimParser {
   // cursor per cell, so the plain line count/bottom math does not describe them
   // (upstream 9a7e6b35).
   bool currentPageHasGridTable = false;
+  // Page-break carry state (layout milestone M3). A page hands whole trailing text
+  // lines to the next one so a paragraph never ends with an orphan or opens with a
+  // widow, and a heading travels with the block it introduces. See PageBreakPolicy.h
+  // for the decision itself; nothing here is serialized.
+  ParsedText* layoutParagraph = nullptr;  // block being laid out, if any
+  uint8_t paragraphLinesOnPage = 0;       // of that block, already on this page
+  uint8_t keepWithNextLines = 0;          // heading lines waiting for the next block
+  // Offsets of the page's trailing lines, and how many footnotes each already had
+  // when it was pushed, so carried lines restore the next page's start position and
+  // take their footnotes with them. Bounded by the carry limit: 30 bytes, no heap.
+  std::array<uint32_t, page_break_policy::kMaxCarriedLines> recentLineOffsets{};
+  std::array<uint8_t, page_break_policy::kMaxCarriedLines> recentFootnoteStarts{};
+  size_t recentLineCount = 0;
+  bool pendingPageBreak = false;  // a block just closed with page-break-after
   int fontId;
   float lineCompression;
   uint8_t extraParagraphSpacing;  // 0=off, 1..5=0.5x/0.75x/1x/1.25x/1.5x line height
@@ -255,6 +270,14 @@ class ChapterHtmlSlimParser {
   void setCurrentPageVisibleOffset(uint32_t offset);
   bool allocatePage();
   void makePages();
+  // Honour page-break-after from the block that just closed and page-break-before on
+  // the block about to place content. A break never emits a blank page.
+  void applyPendingPageBreak();
+  [[nodiscard]] page_break_policy::Carry linesToCarry() const;
+  [[nodiscard]] bool canCarry(size_t lines) const;
+  // Complete the page, moving its trailing `carry.lines` text lines and their link
+  // areas to the top of the next page with their spacing intact.
+  void breakPageCarryingLines(page_break_policy::Carry carry, uint32_t visibleOffset);
   // Fold this element's font-size (or the browser default for <h1>..<h6>) into the
   // block style, clamped to the reader's supported 0.5x..3x range.
   void applyBlockFontScale(BlockStyle& blockStyle, const CssStyle& cssStyle, const char* tagName) const;

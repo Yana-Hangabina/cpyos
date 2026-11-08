@@ -766,11 +766,15 @@ bool ParsedText::layoutAndExtractLines(const GfxRenderer& renderer, const int fo
   };
 
   for (size_t i = 0; i < lineCount; ++i) {
+    // Read by the caller's processLine (orphan/widow control) before it decides
+    // whether the line fits at the bottom of the current page.
+    linesAfterCurrent = static_cast<int>(lineCount - 1 - i);
     if (!extractLine(i, breakAt(i), i > 0 ? breakAt(i - 1) : 0, lineBreakCount, pageWidth, wordWidths, wordContinues,
                      wordNoSpaceBefore, processLine, renderer, fontId,
                      includeLastLine && i + 1 == lineCount))
       return false;
   }
+  linesAfterCurrent = -1;
 
   if (lineCount > 0) {
     firstLinePending = false;
