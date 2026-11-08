@@ -52,6 +52,17 @@ struct BlockStyle {
   // A heading waits for the first line of the block that follows it.
   bool keepWithNext = false;
 
+  // Box decoration (layout milestone M4b). Edge widths are already collapsed to 1..4 px
+  // by the CSS parser and `shadeLevel` is the background ink (0 = none, 15 = black).
+  // Layout-time only: the box is an element of the page that was laid out, so a cached
+  // page carries it and nothing here is serialized.
+  uint8_t borderTop = 0;
+  uint8_t borderRight = 0;
+  uint8_t borderBottom = 0;
+  uint8_t borderLeft = 0;
+  uint8_t shadeLevel = 0;
+  bool hasBox = false;  // derived from the five fields above
+
   // Set when this block was created by a <br> element. Used by startNewTextBlock to inject
   // a full line-height gap when the <br> block stays empty (section-break use case).
   // NOT propagated through getCombinedBlockStyle so it can't leak into sibling blocks.
@@ -133,6 +144,19 @@ struct BlockStyle {
       result.fontScaleDefined = true;
     }
 
+    // CSS never inherits borders, but this model flattens ancestors into the block that
+    // places text, so a bordered <div> hands its box to the blocks inside it. A child
+    // that declares its own box keeps it: the parser emits one box per block, and a
+    // nested second outline is not modelled yet.
+    if (!child.hasBox && hasBox) {
+      result.borderTop = borderTop;
+      result.borderRight = borderRight;
+      result.borderBottom = borderBottom;
+      result.borderLeft = borderLeft;
+      result.shadeLevel = shadeLevel;
+      result.hasBox = true;
+    }
+
     // A forced break belongs to the container's first block: an empty block that
     // already carries it (deposited when the container opened) keeps it through the
     // vertical merge. The style stack clears it on push, so siblings never re-break.
@@ -183,6 +207,15 @@ struct BlockStyle {
     }
     blockStyle.pageBreakBefore = cssStyle.pageBreakBefore;
     blockStyle.pageBreakAfter = cssStyle.pageBreakAfter;
+    // Borders hug the content lane instead of widening the insets, so a book without
+    // border/shade CSS lays out byte-identically to before M4b.
+    blockStyle.borderTop = cssStyle.borderTop.widthPx;
+    blockStyle.borderRight = cssStyle.borderRight.widthPx;
+    blockStyle.borderBottom = cssStyle.borderBottom.widthPx;
+    blockStyle.borderLeft = cssStyle.borderLeft.widthPx;
+    blockStyle.shadeLevel = cssStyle.shaded ? cssStyle.shadeLevel : 0;
+    blockStyle.hasBox = blockStyle.borderTop != 0 || blockStyle.borderRight != 0 || blockStyle.borderBottom != 0 ||
+                        blockStyle.borderLeft != 0 || blockStyle.shadeLevel != 0;
     return blockStyle;
   }
 };

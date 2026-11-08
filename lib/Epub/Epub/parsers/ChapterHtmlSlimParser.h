@@ -22,6 +22,7 @@
 #include "Epub/css/CssStyle.h"
 
 class Page;
+class PageBorderBox;
 class GfxRenderer;
 class Epub;
 
@@ -81,6 +82,20 @@ class ChapterHtmlSlimParser {
   std::array<uint8_t, page_break_policy::kMaxCarriedLines> recentFootnoteStarts{};
   size_t recentLineCount = 0;
   bool pendingPageBreak = false;  // a block just closed with page-break-after
+  // Box decoration of the block being laid out (layout milestone M4b). The element is
+  // appended just before the block's first line on a page -- after the page-break
+  // decision, so it never needs an existing element index shifted -- and its height is
+  // filled in when the block, or the part of it that fits, reaches its last line. At
+  // most one box per block per page; the box only exists in horizontal writing.
+  struct BorderBoxState {
+    PageBorderBox* element = nullptr;
+    int16_t top = 0;
+    uint8_t bottomEdge = 0;
+  } borderBox;
+  // The block's box was cut by a page break, so its continuation omits the top edge.
+  // Cleared when a new block starts laying out.
+  bool borderBoxContinues = false;
+  bool verticalText = false;  // boxes have no column mapping, so vertical layout emits none
   int fontId;
   float lineCompression;
   uint8_t extraParagraphSpacing;  // 0=off, 1..5=0.5x/0.75x/1x/1.25x/1.5x line height
@@ -287,6 +302,12 @@ class ChapterHtmlSlimParser {
   // in its BlockStyle. Returns the font id to lay the block out with (always valid:
   // falls back to the section font).
   int prepareBlockFont(ParsedText& text, float scale);
+  // Append the block's box before its first line on this page; returns false only on OOM.
+  bool openBorderBox(const BlockStyle& blockStyle);
+  // Fill in the box height at the block's last line on this page; a `cutBottom` close
+  // is a page break and drops the bottom edge. A box left without lines is dropped.
+  void closeBorderBox(int16_t bottom, bool cutBottom);
+  void dropBorderBox();
   // Face for a block scale, or 0 when the block keeps the section font.
   int fontIdForScale(float scale) const;
   static EpdFontFamily::Style fontStyleForTextDecoration(CssTextDecoration decoration);
@@ -347,6 +368,7 @@ class ChapterHtmlSlimParser {
   }
   void setTxtChapterBoundaries(bool enabled) { txtChapterBoundaries = enabled; }
   void setParagraphIndentSpaces(const uint8_t spaces) { paragraphIndentSpaces = spaces; }
+  void setVerticalText(const bool enabled) { verticalText = enabled; }
 
   // One-shot parse: builds every page before returning (begin + step* + finish).
   bool parseAndBuildPages();
