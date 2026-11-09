@@ -69,6 +69,10 @@
 1. ~~内圆角数值~~ → **用户 2026-11-09 决定保持 0**；`PanelInsets`/主题接入保留，后续给一个像素值即可启用。
 2. **带 CSS 边框/底色、small-caps、drop-cap 的书目视**：仓库内没有此类样书，已合成
    `exp/make_layout_showcase_epub.py` → `layout-showcase.epub`（2.8 KB，两章；XML/CSS 结构已做主机校验）。
+   **主机预检**：`bash exp/check_showcase_css.sh`（把样书 CSS 喂给真实的 `CssParser`，裸 g++），
+   10/10 通过——`boxed` 四边 2px、浅色底纹且不是纯黑；`top-rule` 只有上边 3px；`shaded` 仅底纹无边；
+   `newpage` 解析出 `page-break-before`；`sc` 解析出 small-caps；`::first-letter` 规则存在且 `p.dropcap`
+   解出 3em。说明样书触发的是固件真正识别的语法，不是"看起来像"。
    设备侧一键脚本 `exp/showcase_device_check.py`：`NOSLEEP` → `TRANSFER`（从日志取 IP）→ HTTP 上传 →
    `READ` → 逐页截图 + `PAGEDUMP`；转换用 `exp/showcase_raw_to_png.py`（系统 python + PIL）。
    **待设备唤醒后执行**（2026-11-09 03:09 设备自动休眠、USB 掉线，需按电源键）。
