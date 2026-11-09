@@ -2372,6 +2372,51 @@ void loop() {
             }
           }
         }
+      } else if (cmd.startsWith("PUTFILE ")) {
+        // CMD:PUTFILE <path> <bytes>: debug-only bench upload for fixtures that
+        // normally arrive over the web server. Prints PUTFILE_READY, then takes
+        // exactly <bytes> raw bytes from this port; send them in small paced
+        // chunks (the CDC receive buffer is ~256 B). Parent folders are created.
+        String rest = cmd.substring(8);
+        rest.trim();
+        const int split = rest.lastIndexOf(' ');
+        if (split <= 0) {
+          logSerial.println("PUTFILE_ERR usage: CMD:PUTFILE <path> <bytes>");
+        } else {
+          String path = rest.substring(0, split);
+          const uint32_t size = static_cast<uint32_t>(rest.substring(split + 1).toInt());
+          const int slash = path.lastIndexOf('/');
+          if (slash > 0) Storage.ensureDirectoryExists(path.substring(0, slash).c_str());
+          HalFile f = Storage.open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC);
+          if (!f) {
+            logSerial.printf("PUTFILE_ERR open %s\n", path.c_str());
+          } else if (size == 0 || size > 4u * 1024u * 1024u) {
+            logSerial.printf("PUTFILE_ERR size %u\n", static_cast<unsigned>(size));
+            f.close();
+          } else {
+            logSerial.printf("PUTFILE_READY %u\n", static_cast<unsigned>(size));
+            logSerial.flush();
+            uint8_t buf[256];
+            uint32_t total = 0;
+            uint32_t last = millis();
+            while (total < size && millis() - last < 8000) {
+              const int want = static_cast<int>(std::min<size_t>(sizeof(buf), size - total));
+              const int n = logSerial.read(buf, want);
+              if (n <= 0) {
+                delay(2);
+                continue;
+              }
+              if (f.write(buf, static_cast<size_t>(n)) != static_cast<size_t>(n)) {
+                logSerial.println("PUTFILE_ERR write");
+                break;
+              }
+              total += static_cast<uint32_t>(n);
+              last = millis();
+            }
+            f.close();
+            logSerial.printf("PUTFILE_DONE %u/%u\n", static_cast<unsigned>(total), static_cast<unsigned>(size));
+          }
+        }
       } else if (cmd.startsWith("CAT ")) {
         String path = cmd.substring(4);
         path.trim();
