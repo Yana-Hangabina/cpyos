@@ -63,29 +63,34 @@
 | 串口触摸注入器（`CMD:TAP`） | `GfxRenderer::logicalToTap()`（`tapToLogical` 的逆）把逻辑像素换成归一化触点；`HalGPIO::debugQueueTouchTap()` 只在**下一帧**对全部 `wasTouchTap()` 消费者可见（与真实 release 事件同寿命），之后丢弃。真机自证：`[TAP] inject logical 342,1116 -> 0.9178,0.4985`；2048 新局（游戏结束→重开、进行中→确认框、确认→重开）、推箱子（关卡→选关列表→关卡 3）、首页触摸反馈（BZR 脉冲 + 240 MHz）均按手指路径生效；未命中时无副作用 |
 | `wasTapInRect` 收敛 | 27 处调用改为传**绘制所用的同一个 `Rect`**（`wasTapInRect(const Rect&)`，删除四参版本）；编译通过、行为不变；真机用 `CMD:TAP` 复验 2048 与推箱子两条 `wasTapInRect` 路径 |
 | 本轮最终门禁（Rect 重载 + 注入器） | `readpico` SUCCESS：RAM **89,624 B (27.4%)**、Flash **7,212,866 / 7,536,640 (95.7%)**；app0+app1 均 `Hash of data verified.`；`refresh_soak` **36/36**；分页 13 页/293 行/163 段不变量全过；冷启单开 PSRAM **2,325,316 / MaxAlloc 2,228,212**（较里程碑基线 2,322,012 不劣，MaxAlloc 相同）；注入器与注入日志符号在 ELF 中（`logicalToTap`/`debugQueueTouchTap`/`inject logical`） |
+| 样书上屏 + 词典命中（最终门禁） | `readpico` SUCCESS：RAM **89,624 B (27.4%)**、Flash **7,214,794 / 7,536,640 (95.7%)**；app0+app1 均 `Hash of data verified.`。设备：M4 边框/底纹、M6 首字下沉、M5c 行内 small-caps、强制分页全部按预期上屏（修复三处真缺陷，见 §5 第 2 项）；`CMD:PHRASELOOKUP hello` 弹出真实释义；`refresh_soak` **36/36**；分页 13 页/293 行/163 段不变量全过；冷启单开样书 PSRAM **2,803,220**、内部 `largest 31,732`（与基线一致）；`SECTION_FILE_VERSION` **97/96** |
 | 排版栈分配审计（PSRAM 视角） | 逐条核对 M1–M6 的运行时分配：`TextBlock` 用 `makeUniqueNoThrow<uint8_t[]>` 单块 arena（每行一次，**混合字体行只多 `wordCount` 字节**，例：60 词一行 +60 B；OOM 只打 `TXB OOM` 不 abort）；`drawScaledCodepoint`/`getScaledCodepointMetrics`/`smallCapsRun`/`utf8UppercaseForSmallCaps` **零堆分配**（纯采样/纯映射，字形位图走既有 face 缓存，预算 128 KB–1 MB 且失败可降级）；`PageDropCap`/`PageBorderBox` 是固定结构体随页序列化；`computeDropCapLineBreaks` 原先每次返回一个小 `std::vector<size_t>`（逐行提取时每行一次堆分配），因上限固定为 3 行，已改为**固定容量 `DropCapBreaks`（4 槽）**，该路径现为零分配。结论：**排版里程碑没有新增无界/可抛的 PSRAM 分配**，冷启单开实测与合并前持平（见上一行） |
 
 ## 5. 尚未完成（不得据此宣告完成）
 
 1. ~~内圆角数值~~ → **用户 2026-11-09 决定保持 0**；`PanelInsets`/主题接入保留，后续给一个像素值即可启用。
-2. **带 CSS 边框/底色、small-caps、drop-cap 的书目视**：仓库内没有此类样书，已合成
-   `exp/make_layout_showcase_epub.py` → `layout-showcase.epub`（2.8 KB，两章；XML/CSS 结构已做主机校验）。
-   **主机预检**：`bash exp/check_showcase_css.sh`（把样书 CSS 喂给真实的 `CssParser`，裸 g++），
-   10/10 通过——`boxed` 四边 2px、浅色底纹且不是纯黑；`top-rule` 只有上边 3px；`shaded` 仅底纹无边；
-   `newpage` 解析出 `page-break-before`；`sc` 解析出 small-caps；`::first-letter` 规则存在且 `p.dropcap`
-   解出 3em。说明样书触发的是固件真正识别的语法，不是"看起来像"。
-   设备侧一键脚本 `exp/showcase_device_check.py`：`NOSLEEP` → `TRANSFER`（从日志取 IP）→ HTTP 上传 →
-   `READ` → 逐页截图 + `PAGEDUMP`；转换用 `exp/showcase_raw_to_png.py`（系统 python + PIL）。
-   **待设备唤醒后执行**（2026-11-09 03:09 设备自动休眠、USB 掉线，需按电源键）。
-   验收要点：第 1 章两段被 2 px 实线框完整包住且有浅灰底纹；单上边框/单底纹块正确；`newpage`
-   在新页顶端开始；第 2 章 `D` 占三行的首字下沉且文字绕排、`Small Caps Example` 为缩小的大写字形；
-   长段落无页底孤行/页首寡行。
-3. **短语查询实际命中**：宿主层已覆盖（`phrase_query` 51 项 + 变异），缺的是"设备上真词典命中"。
-   现已备好全套设备侧件：`exp/make_test_stardict.py`（三词条 StarDict，`sametypesequence=m`，
-   写到 `/dictionaries/testdict/`）、`CMD:DICTSELECT <folder>`（写 `SETTINGS.dictionaryName` 并落盘）、
-   `CMD:PHRASELOOKUP <word>`（走 `DictionaryWordSelectActivity` 的真实候选梯度，与选择胶囊同一条尾部，
-   由 `startPhraseLookupWithQuery()` 共用）。`showcase_device_check.py` 会在同一次设备会话里上传词典、
-   选词典、查 `hello` 并截帧 `dict_hello.raw`。**待设备唤醒后执行**（与第 2 项同一次会话）。
+2. ~~带 CSS 边框/底色、small-caps、drop-cap 的书目视~~ → **已上屏验收，并抓出三处真缺陷（全部修复）**。
+   样书：`exp/make_layout_showcase_epub.py` → `exp/layout-showcase.epub`；CSS 预检
+   `bash exp/check_showcase_css.sh` 10/10；设备侧经 `exp/putfile.py`（`CMD:PUTFILE`，64 B 分块）上传，
+   逐页截帧与 `PAGEDUMP`。验收中发现并修复：
+   - **M4 边框泄漏到兄弟段落**：`.shaded` 的 `<div>` 关闭后，空的续接块仍带着它的 box，垂直合并又把
+     box 从旧块继承给下一个 `<p>`，于是底纹盖住了整段后继正文。修法：空块复用容器样式时用
+     `BlockStyle::withBoxFrom(incoming)` 只取**正在进入的容器**的 box；`layout_m4` 新增
+     `testSiblingAfterContainerKeepsNoBox`（先红后绿）。
+   - **M6 首字下沉向上侵入标题**：`PageDropCap` 存的是行基线，3× 字形向上抬约两行，压住标题。
+     改为存**首行行顶**并新增 `GfxRenderer::drawScaledCodepointTop`（顶锚渲染）；`layout_m6` 断言更新。
+   - **M5c 行内 small-caps 完全不生效，修好后又有基线错位**：通用行内标签的 StyleStackEntry 没有把
+     `hasSmallCaps` 记下来（只有块级生效）；补上后 `drawTextRun` 又把 drawText 的"ascender 顶"当成
+     `drawScaledCodepoint` 的基线，导致整段上移一行压住上一行。两处都修，`layout_m5b` 新增
+     `testInlineSpanSmallCaps`（先红后绿）。
+   上屏结果：2 px 实线框+浅灰底纹只包两段、单上边框/单底纹正确、`page-break-before` 从新页顶开始、
+   `D` 占三行且文字绕排、`SMALL CAPS EXAMPLE` 为缩小大写且基线正确、跨页无孤行寡行。
+   `SECTION_FILE_VERSION` 95→97（三次缓存失效：box 泄漏、cap 锚点、行内 small-caps 位）。
+3. ~~短语查询实际命中~~ → **已设备验证**：经 `CMD:DICTSELECT testdict` 选中
+   `exp/make_test_stardict.py` 生成的三词条 StarDict，`CMD:PHRASELOOKUP hello` 走
+   `DictionaryWordSelectActivity` 的真实梯度（`Indexed 3 entries ... in 3 ms`）并弹出
+   `hello: a greeting. (cpyos test dictionary)` 的释义页（截帧 `dict_hello.raw`）。该路径与选择
+   胶囊共用 `startPhraseLookupWithQuery()`，不是旁路。
 4. **C3 真机**：无硬件，仅构建。
 5. **Batch 3 余项**：设置分组（用户决定不做）、前端灯图标（ReadPico 无前灯）、clang-format 21（本机未装）。
    ~~`wasTapInRect` 迁移~~ → **已按"一致性 + 可验证"收口**，见 §4 的两行证据与下面的决定：
