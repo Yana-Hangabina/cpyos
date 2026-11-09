@@ -80,7 +80,12 @@
    验收要点：第 1 章两段被 2 px 实线框完整包住且有浅灰底纹；单上边框/单底纹块正确；`newpage`
    在新页顶端开始；第 2 章 `D` 占三行的首字下沉且文字绕排、`Small Caps Example` 为缩小的大写字形；
    长段落无页底孤行/页首寡行。
-3. **短语查询实际命中**：设备无词典；需卡上放 StarDict。
+3. **短语查询实际命中**：宿主层已覆盖（`phrase_query` 51 项 + 变异），缺的是"设备上真词典命中"。
+   现已备好全套设备侧件：`exp/make_test_stardict.py`（三词条 StarDict，`sametypesequence=m`，
+   写到 `/dictionaries/testdict/`）、`CMD:DICTSELECT <folder>`（写 `SETTINGS.dictionaryName` 并落盘）、
+   `CMD:PHRASELOOKUP <word>`（走 `DictionaryWordSelectActivity` 的真实候选梯度，与选择胶囊同一条尾部，
+   由 `startPhraseLookupWithQuery()` 共用）。`showcase_device_check.py` 会在同一次设备会话里上传词典、
+   选词典、查 `hello` 并截帧 `dict_hello.raw`。**待设备唤醒后执行**（与第 2 项同一次会话）。
 4. **C3 真机**：无硬件，仅构建。
 5. **Batch 3 余项**：设置分组（用户决定不做）、前端灯图标（ReadPico 无前灯）、clang-format 21（本机未装）。
    ~~`wasTapInRect` 迁移~~ → **已按"一致性 + 可验证"收口**，见 §4 的两行证据与下面的决定：

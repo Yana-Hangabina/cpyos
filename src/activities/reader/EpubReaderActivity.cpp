@@ -2014,6 +2014,10 @@ void EpubReaderActivity::startPhraseLookup() {
           static_cast<unsigned>(snapshot.phrase.size()));
   // Drop the overlay before the child takes the screen (same contract as the
   // word picker), so Back returns to a plain page at the same position.
+  startPhraseLookupWithQuery(std::move(query));
+}
+
+bool EpubReaderActivity::startPhraseLookupWithQuery(selection_text::PhraseQuery&& query) {
   endSelection();
   const bool started = startActivityForResultWith<DictionaryWordSelectActivity>(
       [this](const ActivityResult& result) {
@@ -2031,6 +2035,26 @@ void EpubReaderActivity::startPhraseLookup() {
     toast_.show(tr(STR_NOT_AVAILABLE), millis());
     requestUpdate();
   }
+  return started;
+}
+
+void EpubReaderActivity::debugLookupPhrase(const char* text) {
+  // Serial-only (CMD:PHRASELOOKUP): the same ladder the selection chip runs, on a
+  // caller-given word, so a real dictionary hit needs no long press.
+  if (text == nullptr || *text == '\0') return;
+  std::string dictionaryBase;
+  if (!DictionaryRegistry::resolveBasePath(SETTINGS.dictionaryName, dictionaryBase)) {
+    showDictionaryMessage = true;
+    dictionaryMessageTime = millis();
+    LOG_DBG("ERS", "phrase: debug lookup but no usable dictionary");
+    requestUpdate();
+    return;
+  }
+  selection_text::PhraseQuery query;
+  query.text = selection_text::normalizePhrase(text);
+  if (!selection_text::hasLookupContent(query.text)) return;
+  LOG_DBG("ERS", "phrase: debug lookup of %u bytes", static_cast<unsigned>(query.text.size()));
+  startPhraseLookupWithQuery(std::move(query));
 }
 
 void EpubReaderActivity::drawSelectionMenu() {

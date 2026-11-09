@@ -2406,6 +2406,20 @@ void loop() {
         if (auto* activity = activityManager.currentActivityPtr()) activity->debugPageTurn(false);
       } else if (cmd == "PAGEDUMP") {
         if (auto* activity = activityManager.currentActivityPtr()) activity->debugDumpPage();
+      } else if (cmd.startsWith("DICTSELECT ")) {
+        // Serial hook for the phrase-lookup smoke test: the reader reads the
+        // dictionary folder from settings, so pick one explicitly instead of
+        // walking Settings with injected taps.
+        const String name = cmd.substring(11);
+        snprintf(SETTINGS.dictionaryName, sizeof(SETTINGS.dictionaryName), "%s", name.c_str());
+        SETTINGS.saveToFile();
+        LOG_INF("DICT", "dictionary selected: %.31s", SETTINGS.dictionaryName);
+      } else if (cmd.startsWith("PHRASELOOKUP ")) {
+        // Serial hook for the dictionary phrase ladder: same path as the lookup
+        // chip, but with a caller-given word instead of a long-press selection.
+        if (auto* activity = activityManager.currentActivityPtr()) {
+          activity->debugLookupPhrase(cmd.substring(13).c_str());
+        }
       } else if (cmd == "PHRASE") {
         // Serial hook for the reader's three-chip selection bar (look up /
         // highlight / note), which otherwise needs a 650 ms long press.

@@ -24,6 +24,7 @@
 #include "ReaderPageCache.h"
 #include "ReaderToolbarUi.h"
 #include "components/OptionPopup.h"
+#include "util/SelectionText.h"
 #ifdef BOARD_HAS_PSRAM
 #include "booksource/PsramAllocator.h"
 #endif
@@ -351,6 +352,10 @@ class EpubReaderActivity final : public ReaderActivity {
   };
   bool snapshotSelection(SelectionSnapshot& out);
   void startPhraseLookup();
+  // Shared tail of a phrase lookup: close the overlay and hand the query to the
+  // word-select ladder. Both the selection chip and CMD:PHRASELOOKUP use it, so a
+  // serial check exercises the same path a finger does.
+  bool startPhraseLookupWithQuery(selection_text::PhraseQuery&& query);
   void extendSelectionTo(const AnnoWordRect& word);
   uint16_t selectionStartLine = 0;
   uint16_t selectionStartWord = 0;
@@ -753,6 +758,7 @@ class EpubReaderActivity final : public ReaderActivity {
   // uses this to open its value pickers without a touch panel).
   void debugConfirm() override;
   void debugOpenPhraseSelection() override;
+  void debugLookupPhrase(const char* text) override;
   void debugDismissHint() override;
   void debugOpenJjwxcComment() override;
   void debugOpenFakeJjwxcComment() override;
