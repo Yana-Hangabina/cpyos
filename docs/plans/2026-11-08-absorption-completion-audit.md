@@ -46,7 +46,7 @@
 | 门禁 | 证据 |
 |---|---|
 | `readpico` 构建 | SUCCESS，RAM 89,608 B (27.3%)、Flash 7,207,206 / 7,536,640 (95.6%) |
-| `default`（C3） | **SUCCESS**（含 M1–M6 全栈）：RAM 69,760 B (21.3%)、Flash 5,921,339 (90.4%)。★ C3 的 `firmware.bin` 会被随后一次 readpico 构建删除（PlatformIO 换 env 的既定行为），证据以构建日志为准 |
+| `default`（C3） | **SUCCESS（最终 HEAD 复验）**：RAM **69,768 B (21.3%)**、Flash **5,923,051 / 6,553,600 (90.4%)**。含 M1–M6、注入器、Rect 重载、PHRASE 钩子与三处上屏修复。★ C3 的 `firmware.bin` 会被随后一次 readpico 构建删除（PlatformIO 换 env 的既定行为），证据以构建日志为准。★ 复验时框架被重装，ROM-libc 守卫按既定配方放行：`cp sdkconfig.default ~/.platformio/packages/framework-arduinoespressif32-libs/esp32c3/sdkconfig`（该文件含 `# CONFIG_LIBC_OPTIMIZED_MISALIGNED_ACCESS is not set` 注释形式） |
 | 宿主全量 | 881 项 96% 通过；37 失败已逐类归因（陈旧目标/过期夹具），两处真错已修 |
 | `refresh_soak` | 冷启动与热跑均 **36/36**（Home 阶段已加预热，消除长期假阴性） |
 | 分页夹具 | `exp/pagination_soak.py`：页号步进、y 单调、段落不回退、`final` 唯一；跨 spine 自动停止；章节未建完会明确报错 |
@@ -91,7 +91,7 @@
    `DictionaryWordSelectActivity` 的真实梯度（`Indexed 3 entries ... in 3 ms`）并弹出
    `hello: a greeting. (cpyos test dictionary)` 的释义页（截帧 `dict_hello.raw`）。该路径与选择
    胶囊共用 `startPhraseLookupWithQuery()`，不是旁路。
-4. **C3 真机**：无硬件，仅构建。
+4. **C3 真机**：无硬件，仅构建。最终 HEAD 已复验 SUCCESS（69,768 B / 5,923,051 B，90.4%），见 §4 的 C3 行；ROM-libc 守卫用 `cp sdkconfig.default <pkg>/esp32c3/sdkconfig` 放行。
 5. **Batch 3 余项**：设置分组（用户决定不做）、前端灯图标（ReadPico 无前灯）、clang-format 21（本机未装）。
    ~~`wasTapInRect` 迁移~~ → **已按"一致性 + 可验证"收口**，见 §4 的两行证据与下面的决定：
    - 27 处调用逐一核对：命中矩形与绘制矩形**同源**（游戏/头像/阅读统计用 `gameTouchActionRect`，
