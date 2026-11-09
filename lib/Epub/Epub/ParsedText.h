@@ -131,11 +131,24 @@ class ParsedText {
                                                   std::vector<uint16_t>& wordWidths, std::vector<bool>& continuesVec,
                                                   std::vector<bool>& noSpaceBeforeVec);
   // Line ends of the block's first dropCapLines lines, measured against their reduced
-  // width. Empty when no drop cap is reserved or the block is right-to-left.
-  std::vector<size_t> computeDropCapLineBreaks(const GfxRenderer& renderer, int fontId, int pageWidth,
-                                               const std::vector<uint16_t>& wordWidths,
-                                               const std::vector<bool>& continuesVec,
-                                               const std::vector<bool>& noSpaceBeforeVec) const;
+  // width. Empty when no drop cap is reserved or the block is right-to-left. The cap is
+  // at most three lines, so the result is a fixed array: this runs once per extracted
+  // line while a cap is active, and a std::vector there would churn the heap on every
+  // line for no benefit.
+  struct DropCapBreaks {
+    static constexpr uint8_t kMax = 4;
+    size_t ends[kMax] = {};
+    uint8_t count = 0;
+    void push(const size_t end) {
+      if (count < kMax) ends[count++] = end;
+    }
+    const size_t* begin() const { return ends; }
+    const size_t* end() const { return ends + count; }
+  };
+  DropCapBreaks computeDropCapLineBreaks(const GfxRenderer& renderer, int fontId, int pageWidth,
+                                         const std::vector<uint16_t>& wordWidths,
+                                         const std::vector<bool>& continuesVec,
+                                         const std::vector<bool>& noSpaceBeforeVec) const;
   bool hyphenateWordAtIndex(size_t wordIndex, int availableWidth, const GfxRenderer& renderer, int fontId,
                             std::vector<uint16_t>& wordWidths, bool allowFallbackBreaks);
   bool extractLine(size_t lineIndex, size_t lineBreak, size_t lastBreakAt, size_t lineCount, int pageWidth,

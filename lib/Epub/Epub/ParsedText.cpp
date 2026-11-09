@@ -1049,12 +1049,12 @@ std::vector<uint16_t> ParsedText::calculateWordWidths(const GfxRenderer& rendere
 // against the reduced width here and the optimal breaker is then told about them, so a
 // paragraph with a cap never needs the breaker's line-number state. No word is split:
 // the design skips hyphenation on those lines.
-std::vector<size_t> ParsedText::computeDropCapLineBreaks(const GfxRenderer& renderer, const int fontId,
-                                                        const int pageWidth,
-                                                        const std::vector<uint16_t>& wordWidths,
-                                                        const std::vector<bool>& continuesVec,
-                                                        const std::vector<bool>& noSpaceBeforeVec) const {
-  std::vector<size_t> breaks;
+ParsedText::DropCapBreaks ParsedText::computeDropCapLineBreaks(const GfxRenderer& renderer, const int fontId,
+                                                               const int pageWidth,
+                                                               const std::vector<uint16_t>& wordWidths,
+                                                               const std::vector<bool>& continuesVec,
+                                                               const std::vector<bool>& noSpaceBeforeVec) const {
+  DropCapBreaks breaks;
   if (!dropCapActive) return breaks;
   const int firstLineIndent = resolveFirstLineIndent(true, renderer, fontId);
   size_t currentIndex = 0;
@@ -1097,7 +1097,7 @@ std::vector<size_t> ParsedText::computeDropCapLineBreaks(const GfxRenderer& rend
     }
     // One word per line at minimum, or an oversized word would stall the loop.
     if (currentIndex == lineStart) currentIndex = lineStart + 1;
-    breaks.push_back(currentIndex);
+    breaks.push(currentIndex);
   }
   return breaks;
 }

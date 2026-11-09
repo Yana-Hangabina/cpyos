@@ -63,6 +63,7 @@
 | 串口触摸注入器（`CMD:TAP`） | `GfxRenderer::logicalToTap()`（`tapToLogical` 的逆）把逻辑像素换成归一化触点；`HalGPIO::debugQueueTouchTap()` 只在**下一帧**对全部 `wasTouchTap()` 消费者可见（与真实 release 事件同寿命），之后丢弃。真机自证：`[TAP] inject logical 342,1116 -> 0.9178,0.4985`；2048 新局（游戏结束→重开、进行中→确认框、确认→重开）、推箱子（关卡→选关列表→关卡 3）、首页触摸反馈（BZR 脉冲 + 240 MHz）均按手指路径生效；未命中时无副作用 |
 | `wasTapInRect` 收敛 | 27 处调用改为传**绘制所用的同一个 `Rect`**（`wasTapInRect(const Rect&)`，删除四参版本）；编译通过、行为不变；真机用 `CMD:TAP` 复验 2048 与推箱子两条 `wasTapInRect` 路径 |
 | 本轮最终门禁（Rect 重载 + 注入器） | `readpico` SUCCESS：RAM **89,624 B (27.4%)**、Flash **7,212,866 / 7,536,640 (95.7%)**；app0+app1 均 `Hash of data verified.`；`refresh_soak` **36/36**；分页 13 页/293 行/163 段不变量全过；冷启单开 PSRAM **2,325,316 / MaxAlloc 2,228,212**（较里程碑基线 2,322,012 不劣，MaxAlloc 相同）；注入器与注入日志符号在 ELF 中（`logicalToTap`/`debugQueueTouchTap`/`inject logical`） |
+| 排版栈分配审计（PSRAM 视角） | 逐条核对 M1–M6 的运行时分配：`TextBlock` 用 `makeUniqueNoThrow<uint8_t[]>` 单块 arena（每行一次，**混合字体行只多 `wordCount` 字节**，例：60 词一行 +60 B；OOM 只打 `TXB OOM` 不 abort）；`drawScaledCodepoint`/`getScaledCodepointMetrics`/`smallCapsRun`/`utf8UppercaseForSmallCaps` **零堆分配**（纯采样/纯映射，字形位图走既有 face 缓存，预算 128 KB–1 MB 且失败可降级）；`PageDropCap`/`PageBorderBox` 是固定结构体随页序列化；`computeDropCapLineBreaks` 原先每次返回一个小 `std::vector<size_t>`（逐行提取时每行一次堆分配），因上限固定为 3 行，已改为**固定容量 `DropCapBreaks`（4 槽）**，该路径现为零分配。结论：**排版里程碑没有新增无界/可抛的 PSRAM 分配**，冷启单开实测与合并前持平（见上一行） |
 
 ## 5. 尚未完成（不得据此宣告完成）
 
