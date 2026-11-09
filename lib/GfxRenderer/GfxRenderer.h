@@ -82,6 +82,10 @@ class GfxRenderer {
   static constexpr size_t BW_BUFFER_CHUNK_SIZE = 8000;  // 8KB chunks to allow for non-contiguous memory
   static constexpr uint8_t MAX_SYNTHETIC_BOLD_PIXELS = 3;
 
+  // Shared body of the two scaled-glyph entries; `y` is a baseline unless yIsTop.
+  bool drawScaledCodepointAt(const EpdFontFamily& fontFamily, uint32_t codepoint, int x, int y, int scale256,
+                             EpdFontFamily::Style style, bool black, bool yIsTop) const;
+
   HalDisplay& display;
   mutable uint8_t* grayscale16Buffer = nullptr;
   RenderMode renderMode;
@@ -684,6 +688,11 @@ class GfxRenderer {
   // and the caller draws the plain character instead).
   bool drawScaledCodepoint(const EpdFontFamily& fontFamily, uint32_t codepoint, int x, int baselineY, int scale256,
                            EpdFontFamily::Style style = EpdFontFamily::REGULAR, bool black = true) const;
+  // Same primitive with `topY` anchoring the glyph's ink top instead of its baseline.
+  // A drop cap spans several lines: a 3x glyph drawn from the line's baseline would rise
+  // two lines above it and collide with whatever precedes the paragraph.
+  bool drawScaledCodepointTop(const EpdFontFamily& fontFamily, uint32_t codepoint, int x, int topY, int scale256,
+                              EpdFontFamily::Style style = EpdFontFamily::REGULAR, bool black = true) const;
   // Ink box of the same scaled codepoint, so the layout can reserve exactly the space
   // drawScaledCodepoint will cover. False means "no glyph", and no cap is laid out.
   bool getScaledCodepointMetrics(int fontId, uint32_t codepoint, int scale256, EpdFontFamily::Style style,

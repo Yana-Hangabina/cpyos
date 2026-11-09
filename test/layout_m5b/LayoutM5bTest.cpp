@@ -162,7 +162,7 @@ struct Fixture {
 };
 
 const char* const kStyle = "p{margin:0}.s2{font-size:2em}.s3{font-size:3em}.s15{font-size:1.5em}"
-                            ".s25{font-size:2.5em}";
+                            ".s25{font-size:2.5em}.sc{font-variant:small-caps}";
 
 // Fits one 480 px line at both sizes, so positions can be compared word by word.
 const char* const kShortBody = "<html><body><p>alpha beta gamma delta</p></body></html>";
@@ -315,6 +315,24 @@ void testFocusAndDecorationsFollowTheRun() {
   check((style & EpdFontFamily::UNDERLINE) != 0, "style: the run word is still underlined");
 }
 
+void testInlineSpanSmallCaps() {
+  // font-variant on a span must reach the words inside it: the renderer only shrinks a
+  // run when the word style carries SMALL_CAPS. It used to be dropped here, so an
+  // inline <span class="sc"> rendered as ordinary sentence case.
+  Fixture fixture;
+  check(fixture.build("<html><body><p>plain <span class=\"sc\">caps here</span> tail</p></body></html>", kStyle),
+        "small caps: the span parses");
+  const TextBlock* block = fixture.firstLineBlock();
+  check(block != nullptr, "small caps: the paragraph produced a line");
+  if (block == nullptr) return;
+  check(block->wordCount() >= 4, "small caps: all four words are on the line");
+  if (block->wordCount() < 4) return;
+  check((block->wordStyle(0) & EpdFontFamily::SMALL_CAPS) == 0, "small caps: the word before the span is plain");
+  check((block->wordStyle(1) & EpdFontFamily::SMALL_CAPS) != 0, "small caps: the first span word is small caps");
+  check((block->wordStyle(2) & EpdFontFamily::SMALL_CAPS) != 0, "small caps: the last span word is small caps");
+  check((block->wordStyle(3) & EpdFontFamily::SMALL_CAPS) == 0, "small caps: the word after the span is plain");
+}
+
 }  // namespace
 
 int main() {
@@ -324,6 +342,7 @@ int main() {
   testSerializationRoundTripsSlots();
   testFourthSizeFallsBackToTheBlockFace();
   testFocusAndDecorationsFollowTheRun();
+  testInlineSpanSmallCaps();
 
   if (g_failures == 0) {
     std::printf("layout M5b: all checks passed\n");

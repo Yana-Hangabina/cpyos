@@ -480,7 +480,8 @@ void ChapterHtmlSlimParser::startNewTextBlock(const BlockStyle& blockStyle) {
         incoming.marginTop = static_cast<int16_t>(incoming.marginTop + lineHeight);
       }
 
-      currentTextBlock->setBlockStyle(style.getCombinedBlockStyle(incoming, BlockStyle::CombineAxis::Vertical));
+      currentTextBlock->setBlockStyle(
+          style.getCombinedBlockStyle(incoming, BlockStyle::CombineAxis::Vertical).withBoxFrom(incoming));
       applyPendingDropCap();
       currentBlockParagraphIndex = activeParagraphIndex;
       inlineSize = InlineSizeState{};
@@ -494,7 +495,8 @@ void ChapterHtmlSlimParser::startNewTextBlock(const BlockStyle& blockStyle) {
     // the bullet to its own line. The bullet stays inline with the child's text.
     if (listItemBulletOnly) {
       const auto style = currentTextBlock->getBlockStyle();
-      currentTextBlock->setBlockStyle(style.getCombinedBlockStyle(blockStyle, BlockStyle::CombineAxis::Vertical));
+      currentTextBlock->setBlockStyle(
+          style.getCombinedBlockStyle(blockStyle, BlockStyle::CombineAxis::Vertical).withBoxFrom(blockStyle));
       listItemBulletOnly = false;
       currentBlockParagraphIndex = activeParagraphIndex;
       inlineSize = InlineSizeState{};
@@ -1828,7 +1830,8 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
     // Handle span and other inline elements for CSS styling.
     const bool inheritedTableTextAlign = self->tableDepth >= 1 && cssStyle.hasTextAlign();
     if (cssStyle.hasFontWeight() || cssStyle.hasFontStyle() || cssStyle.hasTextDecoration() ||
-        cssStyle.hasDirection() || cssStyle.hasVerticalAlign() || inheritedTableTextAlign) {
+        cssStyle.hasDirection() || cssStyle.hasVerticalAlign() || cssStyle.hasSmallCaps() ||
+        inheritedTableTextAlign) {
       // Flush buffer before style change so preceding text gets current style
       if (self->partWordBufferIndex > 0) {
         self->flushPartWordBuffer();
@@ -1844,6 +1847,12 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
       if (cssStyle.hasFontStyle()) {
         entry.hasItalic = true;
         entry.italic = cssStyle.fontStyle == CssFontStyle::Italic;
+      }
+      // font-variant does not change metrics, but it must still open an entry: it is the
+      // only signal the word run gets for shrinking into capitals.
+      if (cssStyle.hasSmallCaps()) {
+        entry.hasSmallCaps = true;
+        entry.smallCaps = cssStyle.smallCaps;
       }
       applyTextDecorationToEntry(entry, cssStyle);
       applyDirectionToEntry(entry, cssStyle);
@@ -2870,9 +2879,11 @@ bool ChapterHtmlSlimParser::addLineToPage(std::unique_ptr<TextBlock> line, const
     dropCap.emitPending = false;
     if (layoutParagraph != nullptr && layoutParagraph->dropCapReservationActive()) {
       const int16_t capX = line->getBlockStyle().leftInset();
-      const int capBaseline = static_cast<int16_t>(currentPageNextY + renderer.getFontAscenderSize(lineFontId));
+      // The cap's ink top sits on the first reserved line's top; the renderer anchors it
+      // there explicitly (a baseline anchor would push a 3x glyph two lines up).
+      const int16_t capTop = static_cast<int16_t>(currentPageNextY);
       auto cap = makeUniqueNoThrow<PageDropCap>(dropCap.codepoint, dropCap.scale256, dropCap.width, dropCap.height,
-                                                dropCap.faceId, capX, capBaseline);
+                                                dropCap.faceId, capX, capTop);
       if (!cap) {
         LOG_ERR("EHP", "OOM: PageDropCap (%u bytes)", static_cast<unsigned>(sizeof(PageDropCap)));
         failAllocation("drop cap");

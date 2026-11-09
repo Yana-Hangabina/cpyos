@@ -1354,8 +1354,11 @@ void GfxRenderer::drawTextRun(const int fontId, const int x, const int y, const 
     const int resolvedFontId = resolveTextFontId(fontId, text, baseStyle);
     const auto family = fontMap.find(resolvedFontId);
     if (family != fontMap.end()) {
+      // drawTextRun's `y` is the ascent top; the scaled primitive anchors on a baseline,
+      // so a top-anchored span used to rise one ascender into the line above.
+      const int baselineY = y + getFontAscenderSize(resolvedFontId);
       smallCapsRun(family->second, text, baseStyle, tracking, [&](const uint32_t upper, const int offset) {
-        drawScaledCodepoint(family->second, upper, x + offset, y, 192, baseStyle, black);
+        drawScaledCodepoint(family->second, upper, x + offset, baselineY, 192, baseStyle, black);
       });
       return;
     }
@@ -4291,16 +4294,30 @@ int GfxRenderer::getTextHeight(int fontId) const {
 bool GfxRenderer::drawScaledCodepoint(const EpdFontFamily& fontFamily, const uint32_t codepoint, const int x,
                                       const int baselineY, const int scale256, const EpdFontFamily::Style style,
                                       const bool black) const {
+  return drawScaledCodepointAt(fontFamily, codepoint, x, baselineY, scale256, style, black, /*yIsTop=*/false);
+}
+
+bool GfxRenderer::drawScaledCodepointTop(const EpdFontFamily& fontFamily, const uint32_t codepoint, const int x,
+                                         const int topY, const int scale256, const EpdFontFamily::Style style,
+                                         const bool black) const {
+  return drawScaledCodepointAt(fontFamily, codepoint, x, topY, scale256, style, black, /*yIsTop=*/true);
+}
+
+bool GfxRenderer::drawScaledCodepointAt(const EpdFontFamily& fontFamily, const uint32_t codepoint, const int x,
+                                        const int y, const int scale256, const EpdFontFamily::Style style,
+                                        const bool black, const bool yIsTop) const {
   const int scale = std::clamp(scale256, 256, 1024);
   EpdGlyph solidFallback;
   const EpdGlyph* glyph = fontFamily.getGlyphMetrics(codepoint, solidFallback, style);
   const EpdFontData* fontData = fontFamily.getData(style);
   if (glyph == nullptr || fontData == nullptr) return false;
   const auto scaled = [scale](const int value) { return (value * scale + 128) / 256; };
+  const int glyphTop = (glyph->top * scale) / 256;  // same truncation the baseline path always used
   if (glyph == &solidFallback) {
     const int w = scaled(glyph->width);
     const int h = scaled(glyph->height);
-    if (w > 0 && h > 0) fillRect(x + scaled(glyph->left), baselineY - scaled(glyph->top), w, h, black);
+    const int top = yIsTop ? y : y - glyphTop;
+    if (w > 0 && h > 0) fillRect(x + scaled(glyph->left), top, w, h, black);
     return true;
   }
   const uint8_t* bitmap = getGlyphBitmap(fontData, glyph);
@@ -4312,7 +4329,7 @@ bool GfxRenderer::drawScaledCodepoint(const EpdFontFamily& fontFamily, const uin
   const int dstH = scaled(srcH);
   if (dstW <= 0 || dstH <= 0) return false;
   const int dstX = x + (glyph->left * scale) / 256;
-  const int dstY = baselineY - (glyph->top * scale) / 256;
+  const int dstY = yIsTop ? y : y - glyphTop;
   const auto coverageAt = [&](int sx, int sy) -> int {
     sx = std::clamp(sx, 0, srcW - 1);
     sy = std::clamp(sy, 0, srcH - 1);

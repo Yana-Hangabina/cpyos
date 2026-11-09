@@ -91,6 +91,20 @@ struct BlockStyle {
     return result;
   }
 
+  // Replace the box decoration with `source`'s. Used when an empty block is reused for
+  // the container being entered: the element that just closed must not hand its border
+  // or shade to a following sibling.
+  [[nodiscard]] BlockStyle withBoxFrom(const BlockStyle& source) const {
+    BlockStyle result = *this;
+    result.borderTop = source.borderTop;
+    result.borderRight = source.borderRight;
+    result.borderBottom = source.borderBottom;
+    result.borderLeft = source.borderLeft;
+    result.shadeLevel = source.shadeLevel;
+    result.hasBox = source.hasBox;
+    return result;
+  }
+
   // Return a copy with bottom margins/padding collapsed (max) with the source's.
   // Uses CSS margin collapsing: adjacent parent-child margins resolve to the larger value.
   [[nodiscard]] BlockStyle addBottom(const BlockStyle& source) const {

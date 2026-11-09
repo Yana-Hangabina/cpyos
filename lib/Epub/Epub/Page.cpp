@@ -264,8 +264,10 @@ void PageDropCap::render(GfxRenderer& renderer, const int fontId, const int xOff
   auto it = fonts.find(desired);
   if (it == fonts.end()) it = fonts.find(fontId);
   if (it == fonts.end()) return;
-  renderer.drawScaledCodepoint(it->second, codepoint_, xPos + xOffset, yPos + yOffset, scale256_,
-                              EpdFontFamily::REGULAR, true);
+  // yPos is the first reserved line's top: anchor the ink there rather than on the
+  // line's baseline, or a 3x glyph rises two lines above the paragraph.
+  renderer.drawScaledCodepointTop(it->second, codepoint_, xPos + xOffset, yPos + yOffset, scale256_,
+                                  EpdFontFamily::REGULAR, true);
 }
 
 bool PageDropCap::serialize(HalFile& file) {

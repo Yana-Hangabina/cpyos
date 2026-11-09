@@ -165,7 +165,7 @@ void testCapIsLaidOut() {
   check(cap->codepoint() == 'A', "cap: carries the paragraph's first letter");
   check(cap->scale() == 768, "cap: a 3em rule clamps to the 3x the primitive draws");
   check(cap->xPos == 0, "cap: sits at the block's left edge");
-  check(cap->yPos == 12, "cap: baseline is the first line's top plus the face's ascender");
+  check(cap->yPos == 0, "cap: ink top is the first reserved line's top");
   check(cap->capWidth() == 24, "cap: reserves the scaled glyph's ink width");
   check(cap->capHeight() == 36, "cap: reports the scaled glyph's ink height");
   check(!fixture.pages[0]->elements.empty() && fixture.pages[0]->elements[0]->getTag() == TAG_PageDropCap,

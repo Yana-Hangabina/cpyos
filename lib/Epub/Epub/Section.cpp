@@ -85,10 +85,16 @@ namespace {
 //             scaled glyph element, so an older page would render the plain layout (M6)
 //   93 / 94 - a line stores a per-word face slot table for inline font-size runs, so a
 //             page cached without it would draw the run at the block's size (M5b)
+//   94 / 95 - a decorated container no longer hands its box to the next sibling block,
+//             so pages cached with the leaked box must be rebuilt (layout M4b)
+//   95 / 96 - a drop cap stores its ink top (not the line baseline), so cached caps would
+//             still be drawn two lines high (layout M6)
+//   96 / 97 - an inline font-variant span marks its words small-caps, so cached lines
+//             written without that word style would render them in sentence case (M5c)
 #ifdef ENABLE_CHINESE_VERSION
-constexpr uint8_t SECTION_FILE_VERSION = 94;
+constexpr uint8_t SECTION_FILE_VERSION = 97;
 #else
-constexpr uint8_t SECTION_FILE_VERSION = 93;
+constexpr uint8_t SECTION_FILE_VERSION = 96;
 #endif
 // Written into the version field while a build is in progress; patched to
 // SECTION_FILE_VERSION only when the build is finalized. An abandoned /

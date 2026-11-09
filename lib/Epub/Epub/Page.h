@@ -136,10 +136,10 @@ class PageBorderBox final : public PageElement {
 };
 
 // The first letter of a paragraph, drawn enlarged so lines two and three wrap
-// around it (layout milestone M6). The glyph is painted by the renderer's scaled
-// codepoint path; the element only carries the character, its scale and where the
-// baseline sits. Selection and word hit-testing skip it: the enlarged letter is
-// not part of any line's word run, so it cannot be selected or looked up.
+// around it (layout milestone M6). The glyph is painted by the renderer's top-anchored
+// scaled codepoint path; the element only carries the character, its scale and the ink
+// top of the first reserved line. Selection and word hit-testing skip it: the enlarged
+// letter is not part of any line's word run, so it cannot be selected or looked up.
 class PageDropCap final : public PageElement {
   uint32_t codepoint_;
   uint16_t scale256_;  // 256 = 1:1; the parser caps it at 3x

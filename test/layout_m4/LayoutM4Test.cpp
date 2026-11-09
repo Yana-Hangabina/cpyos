@@ -292,6 +292,25 @@ void testTableCellsEmitNoBoxes() {
   for (const auto& page : fixture.pages) check(countBoxes(page.get()) == 0, "table: cell lines emit no box");
 }
 
+void testSiblingAfterContainerKeepsNoBox() {
+  // A shaded <div> hands its box to the blocks inside it, but not to the next sibling.
+  // The empty block left behind by </p> still carried the div's style; merging it into
+  // the following paragraph used to resurrect the box and shade the next <p> too.
+  Fixture fixture;
+  check(fixture.build("<html><body><div class=\"box\"><p>" + words("b", 2) + "</p></div><p>" + words("w", 2) +
+                          "</p></body></html>",
+                      kStyle),
+        "sibling-after-container fixture parses");
+  check(fixture.pages.size() == 1, "sibling box: one page");
+  if (fixture.pages.size() != 1) return;
+  const Page* page = fixture.pages[0].get();
+  check(countBoxes(page) == 1, "sibling box: the sibling paragraph emits no second box");
+  const PageBorderBox* box = boxAt(page, 0);
+  if (!box) return;
+  check(box->yPos == 0, "sibling box: starts at the decorated block's first line");
+  check(box->boxHeight() == 2 * Fixture::kLineHeight, "sibling box: covers only the decorated block");
+}
+
 void testPlainBlockEmitsNothing() {
   Fixture fixture;
   check(fixture.build("<html><body><p>" + words("p", 7) + "</p></body></html>", kStyle),
@@ -319,6 +338,7 @@ int main() {
   testForcedBreakKeepsFullOutline();
   testWidowCarryKeepsBoxesMeasurable();
   testTableCellsEmitNoBoxes();
+  testSiblingAfterContainerKeepsNoBox();
   testPlainBlockEmitsNothing();
   testVerticalEmitsNothing();
 

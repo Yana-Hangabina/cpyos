@@ -37,6 +37,10 @@ class GfxRenderer {
                            bool = true) const {
     return false;
   }
+  bool drawScaledCodepointTop(const EpdFontFamily&, uint32_t, int, int, int,
+                              EpdFontFamily::Style = EpdFontFamily::REGULAR, bool = true) const {
+    return false;
+  }
   // A drop cap's ink box in the fixture's metrics: 8 px wide, 12 px tall, scaled.
   bool getScaledCodepointMetrics(int, uint32_t codepoint, int scale256, EpdFontFamily::Style, int& width,
                                  int& height) const {
