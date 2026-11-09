@@ -46,7 +46,7 @@
 | 门禁 | 证据 |
 |---|---|
 | `readpico` 构建 | SUCCESS，RAM 89,608 B (27.3%)、Flash 7,207,206 / 7,536,640 (95.6%) |
-| `default`（C3） | **SUCCESS**（含 M1–M6 全栈）：RAM 69,760 B (21.3%)、Flash 5,921,339 (90.4%) |
+| `default`（C3） | **SUCCESS**（含 M1–M6 全栈）：RAM 69,760 B (21.3%)、Flash 5,921,339 (90.4%)。★ C3 的 `firmware.bin` 会被随后一次 readpico 构建删除（PlatformIO 换 env 的既定行为），证据以构建日志为准 |
 | 宿主全量 | 881 项 96% 通过；37 失败已逐类归因（陈旧目标/过期夹具），两处真错已修 |
 | `refresh_soak` | 冷启动与热跑均 **36/36**（Home 阶段已加预热，消除长期假阴性） |
 | 分页夹具 | `exp/pagination_soak.py`：页号步进、y 单调、段落不回退、`final` 唯一；跨 spine 自动停止；章节未建完会明确报错 |
@@ -57,11 +57,13 @@
 | 子页日期头 | `CMD:STATSPAGE` → 热力图：日期 + **单个** CPY 胶囊（此前 `drawHeaderTopLine` 多画一枚电池，与主题头叠加成两枚；`72645bed`） |
 | 俄罗斯方块风格页（推箱子） | 真机发现中文 `STR_SOKOBAN_LEVEL` 只有「第」一字：按钮显示为「第」，HUD/列表读作「第 1/155」。改为「关卡」并同步触摸提示措辞（`68943fc7`），复拍按钮为「悔棋 / 关卡」 | 
 | 热力图摘要卡 | 真机发现固定 66 px 卡片在放大后的 UI 字面下把标签压到卡片边框外；改为按 `UI_12+UI_10` 行高动态取高（下限 66）并随布局传递（`43d1170a`），复拍后四项「值/标签」全部落在卡内 |
+| 符号自证（最终 readpico 镜像） | `fontIdAt`/`slotForFontId`/`beginInlineFontRun`/`computeDropCapLineBreaks`/`layoutDropCap`/`getScaledCodepointMetrics`/`drawScaledCodepoint`/`fillRectShade`/`utf8UppercaseForSmallCaps` 均在 ELF 中（各 ≥1），排除“编译进去但被 gc-sections 丢掉” |
+| 长读 soak | 同一章连走 15 页 / 335 行 / 168 段，页号步进与 `nextStarts` 全程连续，无 y 逆序/段落回退/重复 `final`，止于章节边界；跨度前后 PSRAM 2,388,288 →（回首页）2,296,344，MaxAlloc 回升到 2,228,212，无单调下降 |
 | M6 合并后门禁 | `readpico` SUCCESS（RAM 89,608 / Flash 7,209,942，95.7%）；冷启单开 PSRAM 2,686,920 / MaxAlloc 2,555,892；分页 11 页/248 行/117 段不变量全过；`refresh_soak` **36/36** |
 
 ## 5. 尚未完成（不得据此宣告完成）
 
-1. **内圆角数值**：等用户 1:1 标尺照片后在 `BoardConfig` 写入 `cornerRadius`（当前 0）。
+1. ~~内圆角数值~~ → **用户 2026-11-09 决定保持 0**；`PanelInsets`/主题接入保留，后续给一个像素值即可启用。
 2. **带 CSS 边框/底色、small-caps、drop-cap 的书目视**：仓库内没有此类样书，需合成 EPUB 或用户提供；逻辑已有宿主测试覆盖。
 3. **短语查询实际命中**：设备无词典；需卡上放 StarDict。
 4. **C3 真机**：无硬件，仅构建。
