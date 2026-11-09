@@ -441,5 +441,5 @@ Batch 0 约 1.5–2 周；Batch 1 与 Batch 2 可由两条工作流并行，墙�
 - C3 构建：M1–M6 全栈已构建通过（69,760 B / 5,921,339 B，见完成度审计 §4）；此后只改了共享 C++ 的
   `MappedInputManager`/`ParsedText`/`ReaderActivity` 与串口钩子，**无板级差异**。本轮没有重编 C3 的原因是
   卷只剩 3.1 GB，而切换 env 会触发框架重装 + libs 拷贝（已知需 ~4.5 GB）；不再冒险破坏同机其他会话的工具链。
-- az 语言 UI 目视（需设备）。~~短语查询设备命中~~：已用三词条 StarDict + `CMD:DICTSELECT`/`CMD:PHRASELOOKUP` 在真机上弹出释义（完成度审计 §5 第 3 项）。
+- ~~az 语言 UI 目视~~：已用 `CMD:LANG 2` 在真机上切换并截帧（`Ana ekran` / `Oxumağa davam et` / `Kitabxana`，Ə/ğ 字形正常；集合外的键按既有规则回退英文），随后 `CMD:LANG 35` 恢复中文。~~短语查询设备命中~~：已用三词条 StarDict + `CMD:DICTSELECT`/`CMD:PHRASELOOKUP` 在真机上弹出释义（完成度审计 §5 第 3 项）。
 - ~~内圆角~~：用户 2026-11-09 决定**保持 0**；`README_PICO.cornerRadius` 留作一个像素值的开关。

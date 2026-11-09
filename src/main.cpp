@@ -2459,6 +2459,21 @@ void loop() {
         snprintf(SETTINGS.dictionaryName, sizeof(SETTINGS.dictionaryName), "%s", name.c_str());
         SETTINGS.saveToFile();
         LOG_INF("DICT", "dictionary selected: %.31s", SETTINGS.dictionaryName);
+      } else if (cmd.startsWith("LANG ")) {
+        // CMD:LANG <index>: the same side effects as picking the language in
+        // Settings, so a translation can be checked on glass without walking the list.
+        const int index = cmd.substring(5).toInt();
+        if (index >= 0 && index < static_cast<int>(Language::_COUNT)) {
+          SETTINGS.applyLanguageSelection(static_cast<uint8_t>(index));
+          if (SETTINGS.saveToFile()) {
+            I18N.setLanguage(static_cast<Language>(index));
+            bootlang::remember(static_cast<uint8_t>(index));
+            activityManager.requestUpdate(true);
+            LOG_INF("LANG", "language index %d applied", index);
+          } else {
+            LOG_ERR("LANG", "language save failed");
+          }
+        }
       } else if (cmd.startsWith("PHRASELOOKUP ")) {
         // Serial hook for the dictionary phrase ladder: same path as the lookup
         // chip, but with a caller-given word instead of a long-press selection.
