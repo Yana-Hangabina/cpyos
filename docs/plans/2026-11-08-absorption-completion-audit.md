@@ -67,7 +67,14 @@
 ## 5. 尚未完成（不得据此宣告完成）
 
 1. ~~内圆角数值~~ → **用户 2026-11-09 决定保持 0**；`PanelInsets`/主题接入保留，后续给一个像素值即可启用。
-2. **带 CSS 边框/底色、small-caps、drop-cap 的书目视**：仓库内没有此类样书，需合成 EPUB 或用户提供；逻辑已有宿主测试覆盖。
+2. **带 CSS 边框/底色、small-caps、drop-cap 的书目视**：仓库内没有此类样书，已合成
+   `exp/make_layout_showcase_epub.py` → `layout-showcase.epub`（2.8 KB，两章；XML/CSS 结构已做主机校验）。
+   设备侧一键脚本 `exp/showcase_device_check.py`：`NOSLEEP` → `TRANSFER`（从日志取 IP）→ HTTP 上传 →
+   `READ` → 逐页截图 + `PAGEDUMP`；转换用 `exp/showcase_raw_to_png.py`（系统 python + PIL）。
+   **待设备唤醒后执行**（2026-11-09 03:09 设备自动休眠、USB 掉线，需按电源键）。
+   验收要点：第 1 章两段被 2 px 实线框完整包住且有浅灰底纹；单上边框/单底纹块正确；`newpage`
+   在新页顶端开始；第 2 章 `D` 占三行的首字下沉且文字绕排、`Small Caps Example` 为缩小的大写字形；
+   长段落无页底孤行/页首寡行。
 3. **短语查询实际命中**：设备无词典；需卡上放 StarDict。
 4. **C3 真机**：无硬件，仅构建。
 5. **Batch 3 余项**：设置分组（用户决定不做）、前端灯图标（ReadPico 无前灯）、clang-format 21（本机未装）。
