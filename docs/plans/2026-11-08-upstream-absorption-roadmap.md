@@ -302,8 +302,9 @@ CPYOS 的锚定其实**强于**上游：注解存 `spineIndex` + 章内可见码
 
 ### Batch 3：字体 P1/P2 与其余计划项
 22. 行距百分比覆盖；Libron 目录数据；TTF 预热（仅在性能日志证明需要时）。
-23. 设置分组、CPY 版状态栏 overlay、前端灯图标（先量 35 语言是否溢出）、统一 clang-format 21 pass、
-   `wasTapInRect` 迁移、封面失败 RAM 备忘、`a722472c`（出现详情页时）、`414b3797`（统一测试桩）。
+23. 设置分组（用户决定不做）、CPY 版状态栏 overlay、前端灯图标（先量 35 语言是否溢出）、统一 clang-format 21 pass、
+   `wasTapInRect` 迁移（改为 Rect 重载 + `CMD:TAP` 真机门禁，不做 FreeInkUI 化；理由见"待做"）、
+   封面失败 RAM 备忘、`a722472c`（出现详情页时）、`414b3797`（统一测试桩）。
 
 验收门禁（每批）：三构建 + 宿主测试 + `refresh_soak` 36/36；排版改动额外过
 “16 级 AA / 竖排 / 底部对齐 / JJWXC 气泡”四项；圆角改动过截图 A/B。
@@ -427,9 +428,15 @@ Batch 0 约 1.5–2 周；Batch 1 与 Batch 2 可由两条工作流并行，墙�
 
 ### 待做
 
-- 排版 M3–M6（分页/孤行、边框/表格、逐词字体/small caps、drop caps）。
+- 排版 M3–M6（分页/孤行、边框/表格、逐词字体/small caps、drop caps）。**已完成**，见完成度审计 §3。
 - 字体 P1/P2（行距百分比、Libron、TTF 预热若有性能需要）。
-- Batch 3 其余计划项（设置分组、状态栏 overlay、前端灯图标、clang-format 21、wasTapInRect 迁移、
-  `a722472c`、`414b3797`）。
+- Batch 3 其余计划项（状态栏 overlay、前端灯图标、clang-format 21、`a722472c`、`414b3797`）。
+  - ~~设置分组入口~~：用户 2026-11-09 决定**不做**，沿用 CPYOS 自己的滚动列表。
+  - ~~`wasTapInRect` 迁移~~：用户 2026-11-09 要求"既提高一致性又可调试验证"才做。核对结论：
+    27 处调用的命中矩形**全部**来自绘制同一套布局函数（`gameTouchActionRect` / `*Rect(renderer)`），
+    迁到 FreeInkUI 不会提升几何一致性，只会移除旧桥接层（上游 `d52fc820` 的删除动机），
+    因此只做了两件有据可查的事：①`wasTapInRect(Rect)` 单参数重载，命中与绘制传同一个矩形对象；
+    ②新增串口注入器 `CMD:TAP <逻辑x> <逻辑y>`，真机按手指同路径验证（见完成度审计 §4）。
+    FreeInkUI 化的页面（阅读器面板/书架等）本来就没有 `wasTapInRect`，维持现状。
 - C3 构建（本轮尚未跑）、az 语言 UI 目视、短语查询实际词典命中（需触摸或补 `CMD:PHRASELOOKUP`）。
-- 内圆角 1:1 标尺照片后写入 `READ_PICO.cornerRadius`（当前 0）。
+- ~~内圆角~~：用户 2026-11-09 决定**保持 0**；`README_PICO.cornerRadius` 留作一个像素值的开关。

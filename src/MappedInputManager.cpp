@@ -310,10 +310,11 @@ bool MappedInputManager::isScreenTouchHeld(int& x, int& y) const {
 
 bool MappedInputManager::wasScreenTouchReleased() const { return gpio.wasTouchReleased(); }
 
-bool MappedInputManager::wasTapInRect(const int x, const int y, const int width, const int height) const {
+bool MappedInputManager::wasTapInRect(const Rect& rect) const {
   int tx = 0;
   int ty = 0;
-  return wasScreenTapped(tx, ty) && tx >= x && tx < x + width && ty >= y && ty < y + height;
+  return wasScreenTapped(tx, ty) && tx >= rect.x && tx < rect.x + rect.width && ty >= rect.y &&
+         ty < rect.y + rect.height;
 }
 
 bool MappedInputManager::listItemFromPoint(const int x, const int y, int& index, const int itemCount,

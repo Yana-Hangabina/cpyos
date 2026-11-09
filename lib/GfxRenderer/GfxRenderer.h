@@ -360,6 +360,10 @@ class GfxRenderer {
   int getScreenWidth() const;
   int getScreenHeight() const;
   void tapToLogical(float nx, float ny, int& outX, int& outY) const;
+  // Inverse of tapToLogical for the current orientation: normalised touch
+  // coordinates that land on the given logical pixel. Used by the serial tap
+  // injector so host-driven checks hit the same geometry a finger would.
+  void logicalToTap(int lx, int ly, float& nx, float& ny) const;
   void displayBuffer(HalDisplay::RefreshMode refreshMode = HalDisplay::FAST_REFRESH,
                      DisplayRefreshContext context = DisplayRefreshContext::Normal) const;
   // Force the next displayBuffer() to use `mode`, overriding its argument once.

@@ -51,7 +51,7 @@ void UglyAvatarActivity::loop() {
   const Rect saveButton =
       gameTouchActionRect(renderer.getScreenWidth(), renderer.getScreenHeight(), metrics.contentSidePadding,
                           metrics.menuSpacing, metrics.menuRowHeight, 1, 2);
-  if (mappedInput.wasTapInRect(saveButton.x, saveButton.y, saveButton.width, saveButton.height)) {
+  if (mappedInput.wasTapInRect(saveButton)) {
     onSave();
     return;
   }

@@ -1749,6 +1749,23 @@ void loop() {
         uint8_t* buf = display.getFrameBuffer();
         logSerial.write(buf, bufferSize);
         logSerial.printf("SCREENSHOT_END\n");
+      } else if (cmd.startsWith("TAP ")) {
+        // CMD:TAP <logicalX> <logicalY>: queue one synthetic tap for the next
+        // frame. Touch-only controls (drawn rect == hit rect) can then be driven
+        // from the console without a finger, including through FreeInkUI.
+        const int sp1 = cmd.indexOf(' ');
+        const int sp2 = sp1 > 0 ? cmd.indexOf(' ', sp1 + 1) : -1;
+        if (sp2 > sp1) {
+          const int lx = cmd.substring(sp1 + 1, sp2).toInt();
+          const int ly = cmd.substring(sp2 + 1).toInt();
+          float tnx = 0.0f;
+          float tny = 0.0f;
+          renderer.logicalToTap(lx, ly, tnx, tny);
+          gpio.debugQueueTouchTap(tnx, tny);
+          LOG_INF("TAP", "inject logical %d,%d -> %.4f,%.4f", lx, ly, tnx, tny);
+        } else {
+          LOG_INF("TAP", "usage: CMD:TAP <x> <y>");
+        }
       }
 #if defined(ENABLE_CHINESE_VERSION) && defined(BOARD_HAS_PSRAM)
       else if (cmd == "BROWSER" || cmd.startsWith("BROWSER ")) {

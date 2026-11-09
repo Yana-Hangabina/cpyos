@@ -3966,6 +3966,32 @@ void GfxRenderer::tapToLogical(float nx, float ny, int& outX, int& outY) const {
   }
 }
 
+void GfxRenderer::logicalToTap(const int lx, const int ly, float& nx, float& ny) const {
+  int phyX = lx;
+  int phyY = ly;
+  switch (orientation) {
+    case Portrait:
+      phyY = panelHeight - 1 - lx;
+      phyX = ly;
+      break;
+    case PortraitInverted:
+      phyY = lx;
+      phyX = panelWidth - 1 - ly;
+      break;
+    case LandscapeClockwise:
+      phyX = panelWidth - 1 - lx;
+      phyY = panelHeight - 1 - ly;
+      break;
+    case LandscapeCounterClockwise:
+    default:
+      break;
+  }
+  if (phyX < 0) phyX = 0;
+  if (phyY < 0) phyY = 0;
+  ny = static_cast<float>(phyY) / static_cast<float>(panelHeight);
+  nx = static_cast<float>(phyX) / static_cast<float>(panelWidth);
+}
+
 // Translate a logical rect through rotateCoordinates and take the bounding
 // box of its four corners on the physical panel. Output coords are inclusive
 // and clamped. Returns false if the rect ends up fully off-panel.

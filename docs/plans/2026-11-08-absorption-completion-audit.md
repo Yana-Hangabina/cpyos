@@ -13,7 +13,7 @@
 | R2 | 三相审计 + 分桶计划 | ✅ | `docs/plans/2026-11-08-upstream-sync-audit.md`、`…zeroing-plan.md` |
 | R3 | 重复审阅结论改为"按功能整合" | ✅ | `2026-11-08-upstream-kept-rejected-review.md` 头部标注、roadmap 重写 |
 | R4 | 深入吸纳排版/字体；批注取长补短；内圆角；插件兼容性；新增 az | ✅（内圆角数值待照片） | 见 §2 |
-| R5 | 排版 M1–M6 全做 | M1–M4 ✅、M5c ✅、M6 进行中、M5b 待做 | §3 |
+| R5 | 排版 M1–M6 全做 | ✅ | §3：M1–M6 全部落地；`Section` 94/93、CSS 15 |
 | R6 | readpico 实机正确鲁棒 + PSRAM | ✅（持续复测） | §4 |
 
 ## 2. 主题级结论
@@ -60,6 +60,9 @@
 | 符号自证（最终 readpico 镜像） | `fontIdAt`/`slotForFontId`/`beginInlineFontRun`/`computeDropCapLineBreaks`/`layoutDropCap`/`getScaledCodepointMetrics`/`drawScaledCodepoint`/`fillRectShade`/`utf8UppercaseForSmallCaps` 均在 ELF 中（各 ≥1），排除“编译进去但被 gc-sections 丢掉” |
 | 长读 soak | 同一章连走 15 页 / 335 行 / 168 段，页号步进与 `nextStarts` 全程连续，无 y 逆序/段落回退/重复 `final`，止于章节边界；跨度前后 PSRAM 2,388,288 →（回首页）2,296,344，MaxAlloc 回升到 2,228,212，无单调下降 |
 | M6 合并后门禁 | `readpico` SUCCESS（RAM 89,608 / Flash 7,209,942，95.7%）；冷启单开 PSRAM 2,686,920 / MaxAlloc 2,555,892；分页 11 页/248 行/117 段不变量全过；`refresh_soak` **36/36** |
+| 串口触摸注入器（`CMD:TAP`） | `GfxRenderer::logicalToTap()`（`tapToLogical` 的逆）把逻辑像素换成归一化触点；`HalGPIO::debugQueueTouchTap()` 只在**下一帧**对全部 `wasTouchTap()` 消费者可见（与真实 release 事件同寿命），之后丢弃。真机自证：`[TAP] inject logical 342,1116 -> 0.9178,0.4985`；2048 新局（游戏结束→重开、进行中→确认框、确认→重开）、推箱子（关卡→选关列表→关卡 3）、首页触摸反馈（BZR 脉冲 + 240 MHz）均按手指路径生效；未命中时无副作用 |
+| `wasTapInRect` 收敛 | 27 处调用改为传**绘制所用的同一个 `Rect`**（`wasTapInRect(const Rect&)`，删除四参版本）；编译通过、行为不变；真机用 `CMD:TAP` 复验 2048 与推箱子两条 `wasTapInRect` 路径 |
+| 本轮最终门禁（Rect 重载 + 注入器） | `readpico` SUCCESS：RAM **89,624 B (27.4%)**、Flash **7,212,866 / 7,536,640 (95.7%)**；app0+app1 均 `Hash of data verified.`；`refresh_soak` **36/36**；分页 13 页/293 行/163 段不变量全过；冷启单开 PSRAM **2,325,316 / MaxAlloc 2,228,212**（较里程碑基线 2,322,012 不劣，MaxAlloc 相同）；注入器与注入日志符号在 ELF 中（`logicalToTap`/`debugQueueTouchTap`/`inject logical`） |
 
 ## 5. 尚未完成（不得据此宣告完成）
 
@@ -67,7 +70,16 @@
 2. **带 CSS 边框/底色、small-caps、drop-cap 的书目视**：仓库内没有此类样书，需合成 EPUB 或用户提供；逻辑已有宿主测试覆盖。
 3. **短语查询实际命中**：设备无词典；需卡上放 StarDict。
 4. **C3 真机**：无硬件，仅构建。
-5. **Batch 3 余项**：设置分组（需先量各 tab 行数）、前端灯图标（ReadPico 无前灯）、`wasTapInRect` 迁移（需触摸验证）、clang-format 21（本机未装）。
+5. **Batch 3 余项**：设置分组（用户决定不做）、前端灯图标（ReadPico 无前灯）、clang-format 21（本机未装）。
+   ~~`wasTapInRect` 迁移~~ → **已按"一致性 + 可验证"收口**，见 §4 的两行证据与下面的决定：
+   - 27 处调用逐一核对：命中矩形与绘制矩形**同源**（游戏/头像/阅读统计用 `gameTouchActionRect`，
+     ImageViewer 用 `sleepCoverActionRect`/`cpyBackRect`/`cpyPager*Rect`，且同一表达式同时喂给
+     `GUI.drawActionButton`）；因此迁到 FreeInkUI 只移除旧桥接层，不改变几何一致性。
+   - 保留 `wasTapInRect`（它是这些 1-bit 页面唯一的共享几何源，上游删除它的理由在 CPYOS 不成立）；
+     改为只接受 `Rect`（`wasTapInRect(const Rect&)`），调用点把**画给用户的同一个矩形对象**传进来，
+     参数错位这一类错误从此不可表达。
+   - 真机可验证性由串口注入器提供（`CMD:TAP`），已覆盖两条路径：`wasTapInRect`（2048 新局/确认、
+     推箱子关卡/选关）与 FreeInkUI 路由（弹出确认框吞掉开框那一次接触后，第二次点击生效）。
 
 ## 6. 维护方式
 
