@@ -438,5 +438,9 @@ Batch 0 约 1.5–2 周；Batch 1 与 Batch 2 可由两条工作流并行，墙�
     因此只做了两件有据可查的事：①`wasTapInRect(Rect)` 单参数重载，命中与绘制传同一个矩形对象；
     ②新增串口注入器 `CMD:TAP <逻辑x> <逻辑y>`，真机按手指同路径验证（见完成度审计 §4）。
     FreeInkUI 化的页面（阅读器面板/书架等）本来就没有 `wasTapInRect`，维持现状。
-- C3 构建（本轮尚未跑）、az 语言 UI 目视、短语查询实际词典命中（需触摸或补 `CMD:PHRASELOOKUP`）。
+- C3 构建：M1–M6 全栈已构建通过（69,760 B / 5,921,339 B，见完成度审计 §4）；此后只改了共享 C++ 的
+  `MappedInputManager`/`ParsedText`/`ReaderActivity` 与串口钩子，**无板级差异**。本轮没有重编 C3 的原因是
+  卷只剩 3.1 GB，而切换 env 会触发框架重装 + libs 拷贝（已知需 ~4.5 GB）；不再冒险破坏同机其他会话的工具链。
+- az 语言 UI 目视（需设备）；短语查询设备命中：词典夹具与 `CMD:DICTSELECT`/`CMD:PHRASELOOKUP` 已备好，
+  并入 `exp/showcase_device_check.py`，与样书同一次设备会话执行。
 - ~~内圆角~~：用户 2026-11-09 决定**保持 0**；`README_PICO.cornerRadius` 留作一个像素值的开关。
