@@ -1,4 +1,5 @@
 #include "plus_voice_memo_activity.h"
+#include "plus_wav.h"
 
 #include <Arduino.h>
 #include <CrossPointSettings.h>
@@ -35,7 +36,7 @@ constexpr uint32_t kWorkerStackBytes = 8 * 1024;
 constexpr int kAudioWaitMs = 4000;
 constexpr unsigned long kLongPressMs = 900;
 constexpr int kGap = 8;
-constexpr size_t kWavHeaderBytes = 44;
+constexpr size_t kWavHeaderBytes = plus_wav::kHeaderBytes;
 
 enum WorkerError : int {
   kErrNone = 0,
@@ -61,39 +62,6 @@ struct WorkerCtx {
 };
 
 WorkerCtx g_worker{static_cast<int>(PlusVoiceMemoActivity::Job::None), {}};
-
-void put16(uint8_t* p, const uint16_t v) {
-  p[0] = static_cast<uint8_t>(v & 0xFF);
-  p[1] = static_cast<uint8_t>((v >> 8) & 0xFF);
-}
-
-void put32(uint8_t* p, const uint32_t v) {
-  p[0] = static_cast<uint8_t>(v & 0xFF);
-  p[1] = static_cast<uint8_t>((v >> 8) & 0xFF);
-  p[2] = static_cast<uint8_t>((v >> 16) & 0xFF);
-  p[3] = static_cast<uint8_t>((v >> 24) & 0xFF);
-}
-
-uint32_t get32(const uint8_t* p) {
-  return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
-         (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
-}
-
-/* Canonical 44-byte PCM header: 16-bit mono little endian at `rate`. */
-void writeWavHeader(uint8_t* h, const uint32_t dataBytes, const uint32_t rate) {
-  std::memcpy(h, "RIFF", 4);
-  put32(h + 4, 36 + dataBytes);
-  std::memcpy(h + 8, "WAVEfmt ", 8);
-  put32(h + 16, 16);       /* fmt chunk size */
-  put16(h + 20, 1);        /* PCM */
-  put16(h + 22, 1);        /* mono */
-  put32(h + 24, rate);
-  put32(h + 28, rate * 2); /* byte rate */
-  put16(h + 32, 2);        /* block align */
-  put16(h + 34, 16);       /* bits per sample */
-  std::memcpy(h + 36, "data", 4);
-  put32(h + 40, dataBytes);
-}
 
 uint32_t audioRate() {
   const int rate = plus_audio_sample_rate();
@@ -142,7 +110,7 @@ void runRecord(WorkerCtx& c) {
   }
 
   uint8_t header[kWavHeaderBytes];
-  writeWavHeader(header, 0, rate); /* sizes patched once the data is in */
+  plus_wav::writeHeader(header, 0, rate); /* sizes patched once the data is in */
   if (file.write(header, sizeof(header)) != sizeof(header)) {
     c.error.store(kErrWrite);
     Storage.remove(c.path);
@@ -178,7 +146,7 @@ void runRecord(WorkerCtx& c) {
   const uint32_t dataBytes = frames * sizeof(int16_t);
   if (dataBytes > 0) {
     /* Patch the two size fields so the file is a valid WAV even after a stop. */
-    writeWavHeader(header, dataBytes, rate);
+    plus_wav::writeHeader(header, dataBytes, rate);
     if (file.seek(0)) file.write(header, sizeof(header));
   }
   /* flush() fsyncs; the local HalFile closes itself on scope exit. */
@@ -221,7 +189,7 @@ void runPlay(WorkerCtx& c) {
   for (int guard = 0; guard < 32; ++guard) {
     uint8_t chunk[8];
     if (file.read(chunk, sizeof(chunk)) != sizeof(chunk)) break;
-    const uint32_t size = get32(chunk + 4);
+    const uint32_t size = plus_wav::get32(chunk + 4);
     if (std::memcmp(chunk, "data", 4) == 0) {
       remaining = size;
       break;
@@ -229,7 +197,7 @@ void runPlay(WorkerCtx& c) {
     if (std::memcmp(chunk, "fmt ", 4) == 0 && size >= 4) {
       const size_t here = file.position();
       uint8_t rateBytes[4];
-      if (file.read(rateBytes, sizeof(rateBytes)) == sizeof(rateBytes)) fileRate = get32(rateBytes);
+      if (file.read(rateBytes, sizeof(rateBytes)) == sizeof(rateBytes)) fileRate = plus_wav::get32(rateBytes);
       if (!file.seek(here + size + (size & 1))) break;
       continue;
     }
