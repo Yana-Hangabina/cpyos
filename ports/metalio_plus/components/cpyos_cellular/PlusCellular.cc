@@ -156,6 +156,13 @@ int plus_cellular_csq(void) {
     return s_modem->GetSignalStrength();
 }
 
+bool plus_cellular_registered(void) {
+    std::unique_lock<std::mutex> lock(s_mutex, std::try_to_lock);
+    if (!lock.owns_lock() || !s_modem || !s_ready.load()) return false;
+    const int stat = s_modem->GetCellInfo().stat;
+    return stat == 1 || stat == 5;
+}
+
 const char* plus_cellular_ip(void) {
     static char text[16] = {};
     text[0] = '\0';

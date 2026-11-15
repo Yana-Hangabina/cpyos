@@ -2203,9 +2203,10 @@ void consoleExec(char* line) {
         if (SETTINGS.networkType == CrossPointSettings::NETWORK_CELLULAR && plus_cellular_active()) {
             const int csq = plus_cellular_csq();
             if (csq >= 0 && csq <= 31) {
-                printf("cellular: csq=%d (%d dBm)\n", csq, -113 + 2 * csq);
+                printf("cellular: csq=%d (%d dBm) registered=%d\n", csq, -113 + 2 * csq,
+                       plus_cellular_registered() ? 1 : 0);
             } else {
-                printf("cellular: csq=%d (unknown)\n", csq);
+                printf("cellular: csq=%d (unknown) registered=%d\n", csq, plus_cellular_registered() ? 1 : 0);
             }
         }
     } else if (strcmp(command, "haptic") == 0) {

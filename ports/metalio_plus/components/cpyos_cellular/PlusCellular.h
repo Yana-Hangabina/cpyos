@@ -28,6 +28,10 @@ const char* plus_cellular_ip(void);
  * starting/stopping, so a console probe can never race the data path. */
 int plus_cellular_csq(void);
 
+/* True when the modem reports home/roaming registration (CEREG stat 1 or 5).
+ * Same try-lock rule as the CSQ probe. */
+bool plus_cellular_registered(void);
+
 #ifdef __cplusplus
 }
 #endif

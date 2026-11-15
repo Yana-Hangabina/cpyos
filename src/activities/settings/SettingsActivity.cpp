@@ -1142,14 +1142,18 @@ void SettingsActivity::toggleCurrentSetting() {
         if (plus_cellular_ready()) {
           const int csq = plus_cellular_csq();
           if (csq >= 0 && csq <= 31) {
-            std::snprintf(body, sizeof(body), "%s  CSQ %d (%d dBm)", plus_cellular_ip(), csq, -113 + 2 * csq);
+            std::snprintf(body, sizeof(body), "%s  CSQ %d (%d dBm) %s", plus_cellular_ip(), csq, -113 + 2 * csq,
+                          plus_cellular_registered() ? "REG" : "NO REG");
           } else {
             std::snprintf(body, sizeof(body), "%s", plus_cellular_ip());
           }
         } else {
           std::snprintf(body, sizeof(body), "%s", tr(STR_NOT_AVAILABLE));
         }
-        status_card::showMessage(renderer, tr(STR_NETWORK_4G), body);
+        {
+          RenderLock lock(*this);
+          status_card::showMessage(renderer, tr(STR_NETWORK_4G), body);
+        }
         requestUpdate();
       }
 #endif
