@@ -514,6 +514,10 @@ void MyActivity::drawTools() {
       if (app_catalog::at(appIndex).id == appVisibility::AppId::VoiceMemo && maskIcon == nullptr) {
         maskIcon = &icon_music_48;
       }
+      // AI voice client: same problem, different asset — the Lucide speaker.
+      if (app_catalog::at(appIndex).id == appVisibility::AppId::VoiceClient && maskIcon == nullptr) {
+        maskIcon = &icon_volume_2_48;
+      }
 #endif
     } else {
       title = StrId::STR_PLUGIN_DIRECTORY;

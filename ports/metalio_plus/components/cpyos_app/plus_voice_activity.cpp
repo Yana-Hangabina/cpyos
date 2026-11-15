@@ -1,0 +1,463 @@
+#include "plus_voice_activity.h"
+
+#include <Arduino.h>
+#include <CrossPointSettings.h>
+#include <EpdFontFamily.h>
+#include <HalPowerManager.h>
+#include <HalStorage.h>
+#include <Logging.h>
+#include <WiFi.h>
+#include <plus_audio.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+
+#include "I18n.h"
+#include "MappedInputManager.h"
+#include "NetworkStartup.h"
+#include "WifiCredentialStore.h"
+#include "activities/network/WifiSelectionActivity.h"
+#include "activities/util/KeyboardEntryActivity.h"
+#include "components/UITheme.h"
+#include "fontIds.h"
+
+namespace {
+
+constexpr const char* kTag = "VOICEUI";
+constexpr int kGap = 8;
+constexpr int kTalkHeight = 120;
+constexpr int kUrlMax = sizeof(plus_voice::Config::url) - 1;
+constexpr int kTokenMax = sizeof(plus_voice::Config::token) - 1;
+
+/* The token is a bearer secret: show only that one is stored. */
+constexpr const char* kMasked = "********";
+
+}  // namespace
+
+/* ------------------------------------------------------------------ life -- */
+
+void PlusVoiceActivity::onEnter() {
+  Activity::onEnter();
+  exiting_ = false;
+  selected_ = kRowUrl;
+  notice_ = StrId::STR_NONE_OPT;
+  talkHeld_ = false;
+  confirmTalk_ = false;
+  wifiOwned_ = false;
+  output_[0] = '\0';
+
+  plus_voice::loadConfig(config_);
+  /* A page reopened after an abnormal exit may still own the previous worker. */
+  plus_voice::stop();
+  lastPhase_ = plus_voice::Phase::Idle;
+  lastPtt_ = false;
+  LOG_INF(kTag, "enter: url=%d token=%d version=%u", config_.url[0] != '\0' ? 1 : 0,
+          config_.token[0] != '\0' ? 1 : 0, static_cast<unsigned>(config_.version));
+  requestUpdate();
+}
+
+void PlusVoiceActivity::onExit() {
+  exiting_ = true;
+  plus_voice::stop();
+  plus_audio_pa(false);
+  /* Only release a radio this page brought up; a session started elsewhere
+   * (file transfer, WeRead) keeps its own claim. */
+  if (wifiOwned_) {
+    NetworkStartup::releaseRadio();
+    wifiOwned_ = false;
+  }
+  LOG_INF(kTag, "exit");
+  Activity::onExit();
+}
+
+bool PlusVoiceActivity::preventAutoSleep() {
+  /* Only an active turn needs the panel awake; an idle open channel may sleep
+   * like any other page (the session is torn down on exit either way). */
+  return talkHeld_ || plus_voice::status().ptt;
+}
+
+void PlusVoiceActivity::debugConfirm() { activateRow(selected_); }
+void PlusVoiceActivity::debugCancel() { activityManager.goToApps(); }
+
+/* ----------------------------------------------------------------- input -- */
+
+int PlusVoiceActivity::rowHeight() const { return GUI.getListRowStep(true); }
+
+Rect PlusVoiceActivity::listRect() const {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const int top = metrics.topPadding + metrics.headerHeight + metrics.tabBarHeight + kGap;
+  return Rect{0, top, renderer.getScreenWidth(), rowHeight() * kRowCount};
+}
+
+Rect PlusVoiceActivity::talkRect() const {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const int width = renderer.getScreenWidth();
+  const int bottom = renderer.getScreenHeight() - metrics.buttonHintsHeight - kGap;
+  return Rect{40, bottom - kTalkHeight, width - 80, kTalkHeight};
+}
+
+Rect PlusVoiceActivity::textRect() const {
+  const Rect list = listRect();
+  const Rect talk = talkRect();
+  const int top = list.y + list.height + kGap;
+  const int height = std::max(0, talk.y - kGap - top);
+  return Rect{40, top, renderer.getScreenWidth() - 80, height};
+}
+
+void PlusVoiceActivity::moveSelection(const int delta) {
+  const int next = std::clamp(selected_ + delta, 0, kRowCount - 1);
+  if (next == selected_) return;
+  selected_ = next;
+  requestUpdate();
+}
+
+void PlusVoiceActivity::activateRow(const int row) {
+  switch (row) {
+    case kRowUrl:
+      editUrl();
+      break;
+    case kRowToken:
+      editToken();
+      break;
+    case kRowConnect:
+      connectOrDisconnect();
+      break;
+    case kRowTalk:
+      /* Handled by the hold logic in loop(); a plain Confirm press here has no
+       * meaning of its own. */
+      break;
+    default:
+      break;
+  }
+}
+
+void PlusVoiceActivity::editUrl() {
+  auto handler = [this](const ActivityResult& result) {
+    if (result.isCancelled) return;
+    const auto& kb = std::get<KeyboardResult>(result.data);
+    {
+      /* The render task reads config_ through rowSubtitle(); replace the string
+       * under the render lock so a frame cannot see it half written. */
+      RenderLock lock(*this);
+      /* An "https://" / "http://" leftover from the URL keyboard's prefill is not
+       * a server: treat it as cleared. */
+      if (kb.text == "ws://" || kb.text == "wss://" || kb.text == "http://" || kb.text == "https://") {
+        config_.url[0] = '\0';
+      } else {
+        std::strncpy(config_.url, kb.text.c_str(), kUrlMax);
+        config_.url[kUrlMax] = '\0';
+      }
+      notice_ = StrId::STR_NONE_OPT;
+    }
+    plus_voice::saveConfig(config_);
+    requestUpdate();
+  };
+  std::string prefill = config_.url;
+  if (prefill.empty()) prefill = "wss://";
+  startActivityForResultWith<KeyboardEntryActivity>(handler, tr(STR_SYNC_SERVER_URL), prefill, kUrlMax,
+                                                    InputType::Url);
+}
+
+void PlusVoiceActivity::editToken() {
+  auto handler = [this](const ActivityResult& result) {
+    if (result.isCancelled) return;
+    const auto& kb = std::get<KeyboardResult>(result.data);
+    {
+      RenderLock lock(*this);
+      std::strncpy(config_.token, kb.text.c_str(), kTokenMax);
+      config_.token[kTokenMax] = '\0';
+      notice_ = StrId::STR_NONE_OPT;
+    }
+    plus_voice::saveConfig(config_);
+    requestUpdate();
+  };
+  /* Password input: masked on screen and never echoed to the log. */
+  startActivityForResultWith<KeyboardEntryActivity>(handler, tr(STR_PASSWORD), config_.token, kTokenMax,
+                                                    InputType::Password);
+}
+
+/* --------------------------------------------------------------- session -- */
+
+void PlusVoiceActivity::connectOrDisconnect() {
+  if (plus_voice::running()) {
+    endSession();
+    return;
+  }
+  if (!config_.valid()) {
+    notice_ = StrId::STR_NO_SERVER_URL;
+    requestUpdate();
+    return;
+  }
+  notice_ = StrId::STR_NONE_OPT;
+
+  if (WiFi.status() != WL_CONNECTED) {
+    if (trySilentNetwork()) {
+      beginConnect();
+      return;
+    }
+    wifiOwned_ = true;
+    if (!startActivityForResultWith<WifiSelectionActivity>(
+            [this](const ActivityResult& result) { onWifiResult(!result.isCancelled); })) {
+      notice_ = StrId::STR_CONNECTION_FAILED;
+      requestUpdate();
+    }
+    return;
+  }
+  beginConnect();
+}
+
+void PlusVoiceActivity::onWifiResult(const bool connected) {
+  if (!connected) {
+    notice_ = StrId::STR_CONNECTION_FAILED;
+    requestUpdate();
+    return;
+  }
+  beginConnect();
+}
+
+/* The browser and font-extras pages both found the Wi-Fi sheet's list rendering
+ * fragments the internal heap; connecting the last saved network silently keeps
+ * the TLS session's contiguous block intact. Falls back to the sheet. */
+bool PlusVoiceActivity::trySilentNetwork() {
+  HalPowerManager::Lock powerLock(/*quiet=*/true);
+  WIFI_STORE.loadFromFile();
+  const auto credential = WIFI_STORE.findCredential(WIFI_STORE.getLastConnectedSsid());
+  if (!credential.has_value()) {
+    LOG_INF(kTag, "no saved network for a silent connect");
+    return false;
+  }
+  if (!NetworkStartup::setMode(renderer, WIFI_STA)) return false;
+  WiFi.begin(credential->ssid.c_str(), credential->password.c_str());
+  const uint32_t deadline = millis() + 15000;
+  while (WiFi.status() != WL_CONNECTED && static_cast<int32_t>(deadline - millis()) > 0) {
+    delay(100);
+  }
+  const bool connected = WiFi.status() == WL_CONNECTED;
+  LOG_INF(kTag, "saved network connect %s", connected ? "ok" : "failed");
+  if (!connected) {
+    NetworkStartup::releaseRadio();
+    return false;
+  }
+  wifiOwned_ = true;
+  return true;
+}
+
+void PlusVoiceActivity::beginConnect() {
+  notice_ = StrId::STR_NONE_OPT;
+  /* Hand render memory back before the TLS session and libopus allocate. */
+  NetworkStartup::prepare(renderer);
+  if (!plus_voice::start(config_)) {
+    notice_ = StrId::STR_CONNECTION_FAILED;
+    LOG_ERR(kTag, "worker start failed");
+  }
+  lastPhase_ = plus_voice::status().phase;
+  requestUpdate();
+}
+
+void PlusVoiceActivity::endSession() {
+  setTalk(false);
+  plus_voice::stop();
+  plus_audio_pa(false);
+  lastPhase_ = plus_voice::status().phase;
+  requestUpdate();
+}
+
+void PlusVoiceActivity::setTalk(const bool held) {
+  /* PTT is only meaningful on an open channel; keeping the local flag honest
+   * stops the capsule from inverting while the session is still connecting. */
+  if (held && plus_voice::status().phase != plus_voice::Phase::Connected) return;
+  if (held == talkHeld_) return;
+  talkHeld_ = held;
+  plus_voice::setPtt(held);
+  requestUpdate();
+}
+
+void PlusVoiceActivity::pollSession() {
+  const plus_voice::Status st = plus_voice::status();
+  char text[sizeof(output_)];
+  plus_voice::copyLastText(text, sizeof(text));
+  const bool textChanged = std::strcmp(text, output_) != 0;
+  if (textChanged) std::snprintf(output_, sizeof(output_), "%s", text);
+
+  if (st.phase == lastPhase_ && st.ptt == lastPtt_ && !textChanged) return;
+  if (st.phase != lastPhase_) {
+    LOG_INF(kTag, "phase %d -> %d (err %d)", static_cast<int>(lastPhase_), static_cast<int>(st.phase), st.error);
+  }
+  lastPhase_ = st.phase;
+  lastPtt_ = st.ptt;
+  if (!exiting_) requestUpdate();
+}
+
+/* ------------------------------------------------------------------ loop -- */
+
+void PlusVoiceActivity::loop() {
+  pollSession();
+
+  if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+    activityManager.goToApps();
+    return;
+  }
+
+  /* Talk row: hold Confirm to stream, release to stop. The release must not
+   * also activate the row (one gesture, one action). */
+  if (selected_ == kRowTalk) {
+    if (mappedInput.isPressed(MappedInputManager::Button::Confirm)) {
+      if (!confirmTalk_) {
+        confirmTalk_ = true;
+        setTalk(true);
+      }
+    } else if (confirmTalk_) {
+      confirmTalk_ = false;
+      setTalk(false);
+      return;
+    }
+  }
+
+#if FREEINK_CAP_TOUCH
+  /* The capsule is the primary (touch) hold target. Level state, not a tap:
+   * the release edge, a drag off the capsule and Back all stop the turn. */
+  int tx = 0;
+  int ty = 0;
+  const bool contact = mappedInput.isScreenTouchHeld(tx, ty);
+  const Rect talk = talkRect();
+  const bool onCapsule = contact && tx >= talk.x && tx < talk.x + talk.width && ty >= talk.y &&
+                         ty < talk.y + talk.height;
+  if (onCapsule != talkHeld_ && (onCapsule || talkHeld_)) setTalk(onCapsule);
+#else
+  (void)0;
+#endif
+
+  if (mappedInput.wasPressed(MappedInputManager::Button::Up)) moveSelection(-1);
+  if (mappedInput.wasPressed(MappedInputManager::Button::Down)) moveSelection(1);
+
+  /* Confirm activates the highlighted row, except on the Talk row where the
+   * press/release pair above already owned the gesture. */
+  if (selected_ != kRowTalk && mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+    activateRow(selected_);
+    return;
+  }
+
+  const Rect list = listRect();
+  if (handleListTouch(selected_, kRowCount, list.y, list.height, true) == ListTouchResult::Activated) {
+    activateRow(selected_);
+    return;
+  }
+}
+
+/* ---------------------------------------------------------------- render -- */
+
+const char* PlusVoiceActivity::statusText() const {
+  const plus_voice::Status st = plus_voice::status();
+  switch (st.phase) {
+    case plus_voice::Phase::Connecting:
+      return tr(STR_CONNECTING);
+    case plus_voice::Phase::Connected:
+      return tr(STR_CONNECTED);
+    case plus_voice::Phase::Failed:
+      return tr(STR_CONNECTION_FAILED);
+    case plus_voice::Phase::Idle:
+    default:
+      if (notice_ != StrId::STR_NONE_OPT) return I18N.get(notice_);
+      if (!config_.valid()) return tr(STR_NO_SERVER_URL);
+      return "";
+  }
+}
+
+std::string PlusVoiceActivity::rowTitle(const int row) const {
+  switch (row) {
+    case kRowUrl:
+      /* Reused label: the EN translation blob has no headroom for a dedicated
+       * "server URL" key, and this is the closest existing wording. */
+      return tr(STR_SYNC_SERVER_URL);
+    case kRowToken:
+      return tr(STR_PASSWORD);
+    case kRowConnect:
+      return tr(STR_CONNECT);
+    case kRowTalk:
+      return tr(STR_PTT);
+    default:
+      return "";
+  }
+}
+
+std::string PlusVoiceActivity::rowSubtitle(const int row) const {
+  switch (row) {
+    case kRowUrl:
+      return config_.url[0] != '\0' ? config_.url : tr(STR_NO_SERVER_URL);
+    case kRowToken:
+      return config_.token[0] != '\0' ? kMasked : "";
+    case kRowConnect:
+      /* The right-hand value already says Connect/Disconnect; no second line. */
+      return "";
+    case kRowTalk: {
+      const plus_voice::Status st = plus_voice::status();
+      char buf[48];
+      std::snprintf(buf, sizeof(buf), "%u / %u", static_cast<unsigned>(st.sentFrames),
+                    static_cast<unsigned>(st.recvFrames));
+      return plus_voice::running() ? buf : "";
+    }
+    default:
+      return "";
+  }
+}
+
+std::string PlusVoiceActivity::rowValue(const int row) const {
+  if (row == kRowConnect) return plus_voice::running() ? tr(STR_BT_DISCONNECT) : tr(STR_CONNECT);
+  return "";
+}
+
+void PlusVoiceActivity::render(RenderLock&&) {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const int width = renderer.getScreenWidth();
+
+  renderer.clearScreen();
+  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, width, metrics.headerHeight}, tr(STR_VOICE_CLIENT));
+  GUI.drawSubHeader(renderer, Rect{0, metrics.topPadding + metrics.headerHeight, width, metrics.tabBarHeight},
+                    statusText(), nullptr);
+
+  const Rect list = listRect();
+  auto title = [this](const int i) { return rowTitle(i); };
+  auto subtitle = [this](const int i) { return rowSubtitle(i); };
+  auto value = [this](const int i) { return rowValue(i); };
+  GUI.drawList(renderer, list, kRowCount, selected_, title, subtitle, nullptr, value, true);
+
+  /* Everything below the list: the failure notice (never a reboot page) and the
+   * last transcript/sentence from the server. */
+  const Rect text = textRect();
+  if (text.height > 0) {
+    int y = text.y;
+    const int lineHeight = renderer.getLineHeight(UI_10_FONT_ID);
+    if (notice_ != StrId::STR_NONE_OPT) {
+      const std::string line = renderer.truncatedText(UI_10_FONT_ID, I18N.get(notice_), text.width);
+      renderer.drawText(UI_10_FONT_ID, text.x, y, line.c_str());
+      y += lineHeight + 4;
+    }
+    if (output_[0] != '\0' && y + lineHeight <= text.y + text.height) {
+      const std::string line = renderer.truncatedText(UI_10_FONT_ID, output_, text.width);
+      renderer.drawText(UI_10_FONT_ID, text.x, y, line.c_str());
+    }
+  }
+
+  /* Hold-to-talk capsule. Drawn and hit-tested from the same rect; inverted
+   * while the worker reports an active turn. */
+  const Rect talk = talkRect();
+  const plus_voice::Status st = plus_voice::status();
+  const bool talking = st.ptt || talkHeld_;
+  const int radius = std::min(talk.height / 2, 40);
+  if (talking) {
+    renderer.fillRoundedRect(talk.x, talk.y, talk.width, talk.height, radius, Color::Black);
+  } else {
+    renderer.fillRoundedRect(talk.x, talk.y, talk.width, talk.height, radius, Color::White);
+    renderer.drawRoundedRect(talk.x, talk.y, talk.width, talk.height, 2, radius, true);
+  }
+  const char* label = tr(STR_PTT);
+  const int labelWidth = renderer.getTextWidth(UI_12_FONT_ID, label, EpdFontFamily::BOLD);
+  renderer.drawText(UI_12_FONT_ID, talk.x + (talk.width - labelWidth) / 2,
+                    talk.y + (talk.height - renderer.getLineHeight(UI_12_FONT_ID)) / 2, label, !talking,
+                    EpdFontFamily::BOLD);
+
+  const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_SELECT), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
+  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+  renderer.displayBuffer();
+}

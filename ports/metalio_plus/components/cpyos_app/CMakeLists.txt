@@ -50,6 +50,8 @@ set(APP_SOURCES
     "plus_transfer_hooks.cpp"
     "plus_ota.cpp"
     "plus_ota_activity.cpp"
+    "plus_voice_activity.cpp"
+    "plus_voice_client.cpp"
     "plus_voice_memo_activity.cpp"
     "power_off_activity.cpp"
     ${ACTIVITY_SRCS}
@@ -130,6 +132,11 @@ idf_component_register(
     SRCS ${APP_SOURCES}
     INCLUDE_DIRS ${APP_INCLUDES}
     REQUIRES cpyos_ui cpyos_books freeink_font ArduinoJson pubsubclient qrcode esp_http_client
+             # AI-voice client (plus_voice_client.cpp / plus_voice_activity.cpp).
+             # Namespaced build names of the managed components declared in
+             # main/idf_component.yml; esp-opus is listed explicitly because
+             # opus_encoder.h pulls <opus.h> into our translation unit.
+             espressif__esp_websocket_client espressif__cjson 78__esp-opus-encoder 78__esp-opus
              esp_psram nvs_flash esp_hw_support)
 
 # Vendor OTA (CloudZao Burner). The personal key lives in a gitignored file so

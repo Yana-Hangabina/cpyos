@@ -109,11 +109,11 @@ Both are built into the official firmware on top of this audio path:
 - WeChat mini-program = `ink-screen` endpoints (`library/sync`,
   `push-resources`) plus a WSS channel, also behind the vendor cloud account.
 
-Consequence: the audio **device** side is done, but the AI/WeChat services need
-either the official cloud endpoints + device activation, or a user-supplied
-xiaozhi server URL/token. Wake word (esp-sr) is not usable here: the vendor
-stub (`model_path.h`) and `CONFIG_WAKE_WORD_DISABLED=y` confirm the S31 build
-has no AFE; the client is push-to-talk only.
+Consequence: the audio **device** side is done. The AI client now speaks the
+official xiaozhi protocol with a user-supplied server URL/token; the WeChat
+mini-program still needs the vendor cloud. Wake word (esp-sr) is not usable
+here: the vendor stub (`model_path.h`) and `CONFIG_WAKE_WORD_DISABLED=y`
+confirm the S31 build has no AFE; the client is push-to-talk only.
 
 ### What exists now (2026-11-15)
 
@@ -122,17 +122,29 @@ has no AFE; the client is push-to-talk only.
   `AT+BTSCO=0` disconnect; mode 1 is restored on exit. No cloud.
 - **Voice memo** (tools tile): mic → mono 16 kHz WAV under `/recordings`, and
   playback through the same PA path. No codec, no cloud.
-- **AI voice client is not ported.** A faithful port needs:
-  1. `78/esp-opus-encoder` (~2.4.1) + `78/esp-opus` (managed components; not
-     vendored in our tree), `espressif/cjson`, and the vendor's 896-line
-     `audio_service` + `protocols/{protocol,websocket_protocol}.cc`;
-  2. a server URL/token source. The vendor writes NVS `xz_websocket` /
-     `yx_websocket` during cloud activation and `cloudzao_endpoints.c` is
-     blank; a self-hosted xiaozhi server works only if the user supplies its
-     URL/token, so CPYOS must add a settings file for them;
-  3. a PTT UI (BOOT is the download strap on this board; use a touch/cover-key
-     push-to-talk).
-  Estimated +250–330 KB flash and ~70 KB internal RAM. Until a server and the
-  Opus components are available, shipping this would be unverifiable code.
+- **AI voice client is implemented (2026-11-15), untested without a server.**
+  The official wire format is ported literally: `Authorization: Bearer`,
+  `Protocol-Version`, `Device-Id`/`Client-Id` headers, the vendor client
+  hello (with `features.mcp=false`), server-hello parsing, and v1/v2/v3 Opus
+  framing (`type 0`, other binary types and fragmented frames dropped).
+  Push-to-talk only: the capsule (or Confirm) sends `listen start
+  {mode:"manual"}`, 60 ms / 960-sample frames from the mic are Opus-encoded at
+  16 kHz mono, and server audio is decoded to the BH1098's fixed 16 kHz. No
+  wake word, AEC, AGC, MCP or IoT surface.
+  - Dependencies (managed, not vendored): `78/esp-opus-encoder ~2.4.1` (pulls
+    `78/esp-opus 1.0.5`), `espressif/esp_websocket_client ^1.8.0`,
+    `espressif/cjson ^1.7.19`. `78/esp-websocket` is **yanked and targets
+    IDF ^5.3**, so it cannot be used on 6.1; the 60-line wrapper's behaviour is
+    implemented directly on `esp_websocket_client`.
+  - Config: `/.crosspoint/voice.json` `{url, token, version}`; the token is
+    obfuscated with the eFuse MAC and never logged. A self-hosted xiaozhi
+    server URL/token is enough; no vendor activation.
+  - TLS: CA bundle first, then an explicit retry without verification (logged),
+    matching the port's `CONFIG_ESP_TLS_SKIP_SERVER_CERT_VERIFY=y`.
+  - Cost: image 6,199,600 B (about 485 KB spare); peak internal RAM ~70–100 KB,
+    so the page frees render memory before connecting.
+  - Still needs: a real xiaozhi server and a headset/mic test; libopus
+    fixed-point is the flash/RAM unknown; wire format is vendor-source exact,
+    not live-traffic verified.
 - **WeChat mini-program is not portable** without the vendor cloud: every
   endpoint/WSS host and the device token are blank/cloud-issued.

@@ -119,6 +119,7 @@ machine and are summarized here by their key lines.
 | Audio | Embedded/SD CFF fonts | V (host) | FreeType double-scale fixed; both Plus skips removed; host parity 1.00. One on-glass page render still to do. |
 | Audio | BH1098 Bluetooth audio (modes 2/3, inquiry, pair) | U | Settings → Controls → BT audio: vendor `AT+INQUIRING` / `AT+BT:` / `AT+CONNECT` flow, mode 2 while the page is open, mode 1 restored on exit, `AT+BTSCO=0` to disconnect. Needs a headset. |
 | Audio | Local voice memo | U | Tools → Voice memo: 16 kHz mono WAV under `/recordings`, internal-stack worker captures (stereo averaged), list/play/long-press delete; PA muted on every exit and the device stays awake while recording. Needs a mic pass. |
+| Audio | AI voice (xiaozhi PTT) | U | Tools → AI Voice: official headers/hello/framing (v1/v2/v3) over `esp_websocket_client`, Opus 16 kHz via `78/esp-opus-encoder`, config `/.crosspoint/voice.json` (URL + obfuscated token), hold-to-talk, no wake word/AEC/MCP. Managed deps fetched at configure. Needs a real server + headset; image 6,199,600 B (~485 KB spare). |
 | Camera | GC2145 still capture | U | Tools → Images (camera): vendor DVP driver + 586-entry GC2145 table + hardware JPEG q80, saved to `/photos/IMG_<epoch>.jpg`; LCD_CAM handed off with `bus_hold_low`/`bus_restore` + `waitForScanIdle`, panel re-pushed FULL. Needs hardware: exposure, first-frame ghosting, two captures, no-sensor path. |
 
 ## Next verification order

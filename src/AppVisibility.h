@@ -36,7 +36,11 @@ enum class AppId : uint8_t {
   // playback through the BH1098. Appended for the same reason; the guard keeps
   // every other target's id table byte-identical to what shipped.
   VoiceMemo = 20,
-  Count = 21,
+  // AI voice client (Metalio E-INK4 Plus only): push-to-talk to a xiaozhi
+  // WebSocket server. Appended, never reordered: 0..20 keep their persisted
+  // bits, and 22..31 remain available.
+  VoiceClient = 21,
+  Count = 22,
 #else
   Count = 20,
 #endif

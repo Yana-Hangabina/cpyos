@@ -28,6 +28,7 @@ void openWoodfish() { activityManager.goToWoodfish(); }
 #if defined(CROSSPOINT_PLUS_PORT)
 void openCamera() { activityManager.goToCamera(); }
 void openVoiceMemo() { activityManager.goToVoiceMemo(); }
+void openVoiceClient() { activityManager.goToVoiceClient(); }
 #endif
 #ifdef ENABLE_CHINESE_VERSION
 void openWeRead() { activityManager.goToWeRead(); }
@@ -79,6 +80,9 @@ constexpr app_catalog::Entry kEntries[] = {
     // edit scope, so the tile is drawn with the existing Lucide music note in
     // MyActivity; the value below is only what the visibility list falls back to.
     {AppId::VoiceMemo, StrId::STR_VOICE_MEMO, UIIcon::Text, &openVoiceMemo},
+    // AI voice client (push-to-talk over a xiaozhi WebSocket). Like the memo
+    // tile it has no UIIcon glyph; MyActivity substitutes the Lucide speaker.
+    {AppId::VoiceClient, StrId::STR_VOICE_CLIENT, UIIcon::Text, &openVoiceClient},
 #endif
 };
 
