@@ -256,6 +256,7 @@ screenshot                dump the live 1-bit framebuffer as a BMP over the seri
 crypto                    PSA AES-CBC + SHA-256 self-test
 wifi                      scan, first 10 SSIDs with RSSI
 apoff                      release the radio (SoftAP is refused: S31 beacon pool fault)
+slptest [s]               real light-sleep park/sleep (USB console does not return; reset with esptool)
 web [ssid] [pass]        start the SD file-transfer page (AP if ssid given); `weboff` stops it
 radiooff                 stop the web server and fully release/deinit Wi-Fi
 usbmsc on|off            expose the SD card as a USB drive (one-way; power-cycle after)

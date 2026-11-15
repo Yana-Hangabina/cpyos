@@ -73,8 +73,12 @@ against the bring-up image over USB.
 - [x] SD mount at 40 MHz 4-bit (2026-11-09); `sdwrite`/list/download/upload/delete
       covered by `exp/plus_verify_all.sh`; `sdpark` now verifies the light-sleep
       handle park/reopen without sleeping
-- [x] Wi-Fi STA + SoftAP; `web` page, HTTP API, WebDAV, port-81 Calibre upload
-      (`plus_network_check.py` / `plus_formats_recheck.py`)
+- [x] Wi-Fi **station**: `esp_wifi_init`, retries (`reason=201` for a fake SSID)
+      and a 19–20 network scan verified 2026-11-15 after releasing the audio I2S
+      DMA (`NetworkStartup::prepare`). **SoftAP is refused**: the S31 library
+      faults on its 752-byte beacon event buffer (`alloc eb` -> Load access
+      fault). Full HTTP/WebDAV/Calibre transfer still needs a network with
+      credentials (`plus_network_check.py`)
 - [ ] USB MSC (ANA_SW low, host sees the card). Verified once (Mac mounted the card
       and took a 7 MB file); the eject path left USB dead once, so routine updates
       use SD flashing instead
@@ -87,11 +91,15 @@ against the bring-up image over USB.
 - [x] **Not enabled:** the CX25601N BATFET cutoff register stays read-only; the
       software 3.1 V guard + P1.3 pulse train is in place and needs a supervised
       battery session
-- [ ] Audio: `audio tone 300` / `audio mic 400` (state=2, RMS>0) are scripted by
-      `exp/plus_audio_check.py`; speaker loudness and PA polarity need ears
-- [ ] Camera (GC2145): still capture, first FULL after the LCD_CAM hand-off,
-      two consecutive captures, no-sensor path
+- [x] Audio: `audio tone 300` -> 4800 frames, state=2, mic RMS 29–88
+      (`exp/plus_audio_check.py` pattern), including after a Wi-Fi session that
+      released the I2S channels. Speaker loudness and PA polarity still need ears
+- [ ] Camera (GC2145): **no sensor on this unit** — the camera page reports
+      `no ACK at 0x3c` and an I2C scan lists no 0x3c. The page degrades to
+      `Unavailable` and re-initializes the panel; capture needs a populated module
 - [ ] AI voice with a real xiaozhi URL/token; BT audio pairing with a headset
+- [x] Embedded CFF font: a 5.6 KB CFF-subset EPUB opened and rendered page 0
+      (518 ms) with `Embedded EPUB font: font @16pt` on 2026-11-15
 
 ## 6. Open items (not requirements met by a green build)
 

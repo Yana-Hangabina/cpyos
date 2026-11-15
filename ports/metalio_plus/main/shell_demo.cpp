@@ -130,6 +130,7 @@ extern "C" void plus_boot_hang_request(void);
 #include "I18nPack.h"
 #include "KOReaderCredentialStore.h"
 #include "NetworkStartup.h"
+#include "HalPowerManager.h"
 #include "MappedInputManager.h"
 #include "UiCjkFallbacks.h"
 #include "components/UITheme.h"
@@ -752,7 +753,7 @@ void consoleHelp() {
     printf("commands: help info dmaheap cryptotest tracetext batt rtc sd imu touch keys slpinfo i2c sdwrite haptic [ms] panel [fast] window screenshot screenshotgray browser <url> tlsprobe <host> putfile <path> <bytes> flash <sd path> lang <zh|en> tap <lx> <ly> key <name> swipe <x0> <y0> <x1> <y1> crypto pinyin hyphen wifi light <0-100> [warm 0-100]\n"
            "          ap <ssid> [pass] | apoff | radiooff | web [ssid] [pass] | weboff | usbmsc on|off\n"
            "          wificonnect <ssid> <password> | selftest | touchraw | rtcset <epoch> | bt on|off|scan [seconds]\n"
-           "          settings [tab] | my [tab] | camera | stats | stab <tab> | saction <n> | slist\n"
+           "          settings [tab] | my [tab] | camera | slptest [s] | stats | stab <tab> | saction <n> | slist\n"
            "          wipe <dir> | ota [check|url <u>|channel 0|1] | pageturn 0|1 | pwroff\n");
     // Bench/debug hooks (kept on one line so `help` stays scannable).
     printf("          act areatest audio boothang cat cellprobe cellular cellularforget clean confirm cpu dict embfont "
@@ -2148,6 +2149,15 @@ void consoleExec(char* line) {
         consoleSettings(args);
     } else if (strcmp(command, "camera") == 0) {
         activityManager.goToCamera();
+    } else if (strcmp(command, "slptest") == 0) {
+        int seconds = args != nullptr ? atoi(args) : 5;
+        if (seconds < 1) seconds = 1;
+        if (seconds > 30) seconds = 30;
+        printf("slptest: light sleep %d s\n", seconds);
+        const auto reason = powerManager.lightSleepFor((uint32_t)seconds);
+        printf("slptest: wake=%d failure=%u err=%d\n", (int)reason,
+               (unsigned)HalPowerManager::lastLightSleepFailure(),
+               HalPowerManager::lastLightSleepError());
     } else if (strcmp(command, "my") == 0) {
         consoleMy(args);
     } else if (strcmp(command, "stats") == 0) {
