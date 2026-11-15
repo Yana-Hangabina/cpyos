@@ -20,14 +20,19 @@
  */
 class PlusVoiceActivity final : public Activity {
  public:
-  PlusVoiceActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
-      : Activity("PlusVoice", renderer, mappedInput) {}
+  // autoTalk is what the physical AI key's long press requests: open the page
+  // and begin listening as soon as the channel is up, instead of asking the
+  // user to hold a second control while TLS negotiates.
+  explicit PlusVoiceActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
+                             bool autoTalk = false)
+      : Activity("PlusVoice", renderer, mappedInput), autoTalk_(autoTalk) {}
 
   void onEnter() override;
   void onExit() override;
   void loop() override;
   void render(RenderLock&&) override;
   bool preventAutoSleep() override;
+  bool onAiKey(bool longPress) override;
 
   // Serial hooks (bench harness drives the page without touching the panel).
   void debugConfirm() override;
@@ -65,5 +70,8 @@ class PlusVoiceActivity final : public Activity {
   bool confirmTalk_ = false;   // this Confirm press started a talk turn
   bool wifiOwned_ = false;     // we brought the radio up; release it on exit
   bool exiting_ = false;
+  bool autoTalk_ = false;          // long-press entry: listen once connected
+  bool pendingAutoTalk_ = false;   // connect in flight, start the turn on open
+  bool autoConnectPending_ = false;  // start the session on the first loop
   char output_[128] = {0};
 };

@@ -28,6 +28,13 @@ bool s_lowWarned = false;
 
 uint8_t s_lastFailure = static_cast<uint8_t>(HalPowerManager::LightSleepFailure::None);
 int s_lastError = 0;
+volatile uint32_t s_wakeSeq = 0;
+volatile uint8_t s_wakeReason = 0;
+
+void noteWake(const HalPowerManager::LightSleepWakeReason reason) {
+    s_wakeReason = static_cast<uint8_t>(reason);
+    s_wakeSeq = s_wakeSeq + 1;
+}
 
 void recordFailure(HalPowerManager::LightSleepFailure code, esp_err_t err) {
     s_lastFailure = static_cast<uint8_t>(code);
@@ -179,6 +186,10 @@ uint8_t HalPowerManager::lastLightSleepFailure() { return s_lastFailure; }
 
 int HalPowerManager::lastLightSleepError() { return s_lastError; }
 
+uint32_t HalPowerManager::wakeEventSequence() { return s_wakeSeq; }
+
+uint8_t HalPowerManager::lastWakeReason() { return s_wakeReason; }
+
 bool HalPowerManager::lightSleep(const HalGPIO& gpio) const {
     // There is no "nap for a few milliseconds" primitive on this board: the TCA
     // INT line is shared with the accelerometer, the panel PMIC must be parked,
@@ -235,6 +246,7 @@ HalPowerManager::LightSleepWakeReason HalPowerManager::lightSleepFor(uint32_t se
         esp_err_t restoreErr = ESP_OK;
         restoreParkedHardware(applied, &restoreErr);
         recordFailure(code, err);
+        noteWake(LightSleepWakeReason::Failed);
         ESP_LOGW(TAG, "light sleep refused at %u (err=%d, restore=%d)", static_cast<unsigned>(code),
                  static_cast<int>(err), static_cast<int>(restoreErr));
         return LightSleepWakeReason::Failed;
@@ -318,11 +330,13 @@ HalPowerManager::LightSleepWakeReason HalPowerManager::lightSleepFor(uint32_t se
     const bool restored = restoreParkedHardware(applied, &restoreErr);
     if (sleepErr != ESP_OK) {
         recordFailure(LightSleepFailure::SleepStart, sleepErr);
+        noteWake(LightSleepWakeReason::Failed);
         ESP_LOGW(TAG, "light sleep returned %s", esp_err_to_name(sleepErr));
         return LightSleepWakeReason::Failed;
     }
     if (!restored) {
         recordFailure(LightSleepFailure::Restore, restoreErr);
+        noteWake(LightSleepWakeReason::Failed);
         ESP_LOGE(TAG, "wake restore failed (%s); SD/rails may be incomplete",
                  esp_err_to_name(restoreErr));
         return LightSleepWakeReason::Failed;
@@ -333,10 +347,12 @@ HalPowerManager::LightSleepWakeReason HalPowerManager::lightSleepFor(uint32_t se
     // wake with P1.7 actually low is reported as PowerButton.
     if (wokeOnExt1 && powerKeyLow) {
         recordFailure(LightSleepFailure::None, 0);
+        noteWake(LightSleepWakeReason::PowerButton);
         ESP_LOGI(TAG, "light sleep woke on the power key");
         return LightSleepWakeReason::PowerButton;
     }
     recordFailure(LightSleepFailure::None, 0);
+    noteWake(LightSleepWakeReason::Timer);
     ESP_LOGI(TAG, "light sleep woke on %s", wokeOnExt1 ? "GPIO2 (not the key)" : "timer");
     return LightSleepWakeReason::Timer;
 #endif

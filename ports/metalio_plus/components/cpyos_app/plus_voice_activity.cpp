@@ -43,6 +43,8 @@ void PlusVoiceActivity::onEnter() {
   talkHeld_ = false;
   confirmTalk_ = false;
   wifiOwned_ = false;
+  pendingAutoTalk_ = false;
+  autoConnectPending_ = false;
   output_[0] = '\0';
 
   plus_voice::loadConfig(config_);
@@ -50,8 +52,15 @@ void PlusVoiceActivity::onEnter() {
   plus_voice::stop();
   lastPhase_ = plus_voice::Phase::Idle;
   lastPtt_ = false;
-  LOG_INF(kTag, "enter: url=%d token=%d version=%u", config_.url[0] != '\0' ? 1 : 0,
-          config_.token[0] != '\0' ? 1 : 0, static_cast<unsigned>(config_.version));
+  if (autoTalk_ && config_.valid()) {
+    // The physical AI key's long press asked for a turn. The channel is not up
+    // yet; connect on the first loop iteration and start listening once it is.
+    pendingAutoTalk_ = true;
+    autoConnectPending_ = true;
+  }
+  LOG_INF(kTag, "enter: url=%d token=%d version=%u auto=%d", config_.url[0] != '\0' ? 1 : 0,
+          config_.token[0] != '\0' ? 1 : 0, static_cast<unsigned>(config_.version),
+          autoTalk_ ? 1 : 0);
   requestUpdate();
 }
 
@@ -74,9 +83,35 @@ void PlusVoiceActivity::onExit() {
 }
 
 bool PlusVoiceActivity::preventAutoSleep() {
-  /* Only an active turn needs the panel awake; an idle open channel may sleep
-   * like any other page (the session is torn down on exit either way). */
-  return talkHeld_ || plus_voice::status().ptt;
+  /* Only an active turn (or the connect that a physical-key long press asked
+   * for) needs the panel awake; an idle open channel may sleep like any other
+   * page (the session is torn down on exit either way). */
+  return talkHeld_ || pendingAutoTalk_ || plus_voice::status().ptt;
+}
+
+bool PlusVoiceActivity::onAiKey(const bool /*longPress*/) {
+  const plus_voice::Phase phase = plus_voice::status().phase;
+  if (phase == plus_voice::Phase::Connected) {
+    // One press, one state change: the key is the hands-free talk toggle while
+    // this page is in front.
+    setTalk(!talkHeld_);
+    return true;
+  }
+  if (phase == plus_voice::Phase::Connecting) {
+    // Cancel the queued turn, but keep the channel coming up: the user may
+    // still want to talk with the on-screen capsule.
+    if (pendingAutoTalk_) {
+      pendingAutoTalk_ = false;
+      notice_ = StrId::STR_NONE_OPT;
+      requestUpdate();
+    }
+    return true;
+  }
+  // Idle/Failed: start a session that listens as soon as it is ready.
+  pendingAutoTalk_ = true;
+  if (plus_voice::running()) plus_voice::stop();
+  connectOrDisconnect();
+  return true;
 }
 
 void PlusVoiceActivity::debugConfirm() { activateRow(selected_); }
@@ -223,8 +258,11 @@ void PlusVoiceActivity::beginConnect() {
   /* Hand render memory back before the TLS session and libopus allocate. */
   NetworkStartup::prepare(renderer);
   if (!plus_voice::start(config_)) {
-    notice_ = StrId::STR_CONNECTION_FAILED;
-    LOG_ERR(kTag, "worker start failed");
+    // start() only fails on a task/heap allocation here (the caller checks
+    // running() first); say so instead of blaming the server.
+    pendingAutoTalk_ = false;
+    notice_ = StrId::STR_BT_LOW_MEMORY;
+    LOG_ERR(kTag, "worker start failed (memory)");
   }
   lastPhase_ = plus_voice::status().phase;
   requestUpdate();
@@ -261,12 +299,26 @@ void PlusVoiceActivity::pollSession() {
   }
   lastPhase_ = st.phase;
   lastPtt_ = st.ptt;
+  if (st.phase == plus_voice::Phase::Connected && pendingAutoTalk_) {
+    pendingAutoTalk_ = false;
+    setTalk(true);
+  } else if (st.phase == plus_voice::Phase::Failed) {
+    pendingAutoTalk_ = false;
+  }
   if (!exiting_) requestUpdate();
 }
 
 /* ------------------------------------------------------------------ loop -- */
 
 void PlusVoiceActivity::loop() {
+  if (autoConnectPending_) {
+    autoConnectPending_ = false;
+    if (config_.valid()) {
+      connectOrDisconnect();
+    } else {
+      pendingAutoTalk_ = false;
+    }
+  }
   pollSession();
 
   if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
@@ -324,6 +376,7 @@ void PlusVoiceActivity::loop() {
 
 const char* PlusVoiceActivity::statusText() const {
   const plus_voice::Status st = plus_voice::status();
+  if (st.ptt || talkHeld_) return tr(STR_LISTENING);
   switch (st.phase) {
     case plus_voice::Phase::Connecting:
       return tr(STR_CONNECTING);
@@ -426,7 +479,9 @@ void PlusVoiceActivity::render(RenderLock&&) {
     renderer.fillRoundedRect(talk.x, talk.y, talk.width, talk.height, radius, Color::White);
     renderer.drawRoundedRect(talk.x, talk.y, talk.width, talk.height, 2, radius, true);
   }
-  const char* label = tr(STR_PTT);
+  /* The physical AI key toggles this capsule hands-free; the label has to say
+   * which state the next press produces, not just "Talk". */
+  const char* label = talking ? tr(STR_LISTENING) : tr(STR_PTT);
   const int labelWidth = renderer.getTextWidth(UI_12_FONT_ID, label, EpdFontFamily::BOLD);
   renderer.drawText(UI_12_FONT_ID, talk.x + (talk.width - labelWidth) / 2,
                     talk.y + (talk.height - renderer.getLineHeight(UI_12_FONT_ID)) / 2, label, !talking,

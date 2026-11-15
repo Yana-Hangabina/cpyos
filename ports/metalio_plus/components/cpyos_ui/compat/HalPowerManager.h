@@ -75,6 +75,12 @@ public:
   LightSleepWakeReason lightSleepFor(uint32_t seconds) const;
   static uint8_t lastLightSleepFailure();
   static int lastLightSleepError();
+  // Monotonic counter + reason of the last light-sleep attempt that actually
+  // left the CPU (including a refused park). The UI loop appends one line to
+  // /.crosspoint/power.log per new sequence, which is the only persistent
+  // evidence available after a USB-less wake.
+  static uint32_t wakeEventSequence();
+  static uint8_t lastWakeReason();
   // No generic "sleep a bit" path exists on this board (the vendor always goes
   // through the full park sequence above), so this reports failure.
   bool lightSleep(const HalGPIO& gpio) const;

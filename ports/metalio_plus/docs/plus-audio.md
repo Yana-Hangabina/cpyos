@@ -3,7 +3,9 @@
 Status: **speaker and microphone verified on hardware** (2026-11-14). Bluetooth
 audio, the voice memo and the xiaozhi push-to-talk AI client are implemented
 (2026-11-15) but still need a headset/server pass; the WeChat mini-program needs
-the vendor cloud (see the last section).
+the vendor cloud (see the last section). The BT and AI-voice workers now run on
+PSRAM stacks with a fail-closed internal-RAM guard (2026-11-16) — see
+`docs/plus-ai-key.md` for the budget and the physical AI-key binding.
 
 ## Hardware
 

@@ -55,6 +55,18 @@ CONFIG_BT_NIMBLE_SM_SC=y
 CONFIG_BT_NIMBLE_NVS_PERSIST=y
 CONFIG_BT_NIMBLE_MAX_BONDS=4
 CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1
+# kiikoread's metalio47 profile: trim the NimBLE buffers to a single HID
+# central. The defaults ask for 8 CCCDs, a 256-byte ATT MTU and 24 MSYS/ACL
+# buffers, which is several KB of internal RAM this board cannot spare while
+# Wi-Fi, TLS and the AI-voice/4G workers are resident.
+CONFIG_BT_NIMBLE_MAX_CCCDS=2
+CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=23
+CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT=6
+CONFIG_BT_NIMBLE_MSYS_2_BLOCK_COUNT=6
+CONFIG_BT_NIMBLE_ACL_BUF_COUNT=6
+CONFIG_BT_NIMBLE_ATT_MAX_PREP_ENTRIES=4
+CONFIG_BT_CTRL_BLE_ADV_REPORT_FLOW_CTRL_NUM=50
+CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y
 
 # WebSocket upload server on port 81 (Calibre plugin / fast uploads).
 CONFIG_HTTPD_WS_SUPPORT=y

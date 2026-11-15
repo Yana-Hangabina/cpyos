@@ -53,6 +53,8 @@ extern "C" bool plus_last_push_tps_ok();
 #include "epd_board_metalio_eink4_plus.h"
 #include "plus_battery.h"
 #include "plus_audio.h"
+#include "plus_ai_key.h"
+#include "plus_voice_activity.h"
 #include "PlusCellular.h"
 #include <SoundFeedback.h>
 
@@ -74,6 +76,9 @@ extern "C" bool plus_last_push_tps_ok();
 
 #include <algorithm>
 #include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
 
 
 #include <esp_app_desc.h>
@@ -472,6 +477,70 @@ void plus_console_start();
 // reboot every minute instead of showing the page.
 extern "C" void plus_boot_done();
 
+// Persistent power evidence for USB-less sessions. USB opens reset the SoC,
+// so a wake/battery histogram cannot live only on the console; one line per
+// wake and one per sample goes to /.crosspoint/power.log and is read back after
+// the cable is plugged in again. All writes happen on the UI task, after
+// HalStorage has restored its parked handles.
+static uint32_t s_battLogUntil = 0;
+static uint32_t s_battLogNext = 0;
+static uint32_t s_powerWakeSeq = 0;
+
+void plusPowerLogLine(const char* fmt, ...) {
+    FILE* f = fopen("/sdcard/.crosspoint/power.log", "a");
+    if (f == nullptr) return;
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(f, fmt, ap);
+    va_end(ap);
+    fputc('\n', f);
+    fclose(f);
+}
+
+void consoleBattLog(const char* args) {
+    const int minutes = args != nullptr ? atoi(args) : 0;
+    if (minutes <= 0) {
+        s_battLogUntil = 0;
+        printf("battlog: off\n");
+        return;
+    }
+    s_battLogUntil = millis() + static_cast<uint32_t>(minutes) * 60000u;
+    s_battLogNext = millis();
+    printf("battlog: %d min -> /.crosspoint/power.log\n", minutes);
+}
+
+void plusPowerTick() {
+    const uint32_t now = millis();
+    const uint32_t seq = powerManager.wakeEventSequence();
+    const bool woke = seq != s_powerWakeSeq;
+    const bool due = s_battLogUntil != 0 && static_cast<int32_t>(now - s_battLogNext) >= 0;
+    if (!woke && !due) return;
+    if (s_battLogUntil != 0 && static_cast<int32_t>(now - s_battLogUntil) >= 0) {
+        s_battLogUntil = 0;
+        printf("battlog: done\n");
+        return;
+    }
+
+    plus_battery_sample_t sample{};
+    const bool have = PlusBattery_Read(&sample);
+    const int wifi = WiFi.status() == WL_CONNECTED ? 1 : 0;
+    if (woke) {
+        s_powerWakeSeq = seq;
+        plusPowerLogLine("wake reason=%u ms=%lu mv=%d ma=%d soc=%d chg=%d usb=%d",
+                         static_cast<unsigned>(powerManager.lastWakeReason()),
+                         static_cast<unsigned long>(now), have ? sample.millivolts : 0,
+                         have ? sample.milliamps : 0, have ? sample.soc_percent : 0,
+                         PlusBattery_IsCharging() ? 1 : 0, gpio.isUsbConnected() ? 1 : 0);
+    }
+    if (due) {
+        s_battLogNext = now + 60000u;
+        plusPowerLogLine("sample ms=%lu mv=%d ma=%d soc=%d chg=%d usb=%d wifi=%d",
+                         static_cast<unsigned long>(now), have ? sample.millivolts : 0,
+                         have ? sample.milliamps : 0, have ? sample.soc_percent : 0,
+                         PlusBattery_IsCharging() ? 1 : 0, gpio.isUsbConnected() ? 1 : 0, wifi);
+    }
+}
+
 extern "C" void cpyos_shell_demo(void) {
 #if defined(CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG)
     // The USB-Serial/JTAG VFS defaults to ESP_LINE_ENDINGS_CR on receive, which
@@ -515,6 +584,10 @@ extern "C" void cpyos_shell_demo(void) {
     display.begin();
     STEP_MEM("display ok; gpio.begin");
     gpio.begin();
+    // GPIO61 is the vendor/kiikoread AI/BOOT key. It is not part of the input
+    // manager's mask, so the UI loop samples it on the same 25 ms debounce the
+    // vendor uses.
+    plus_ai_key::begin();
     // Boot feedback, deliberately BEFORE plus_audio_init(): the BH1098 reset
     // drives the shared motor line for its rail discharge, and any haptic pulse
     // issued during s_bt_reset_active is masked by that sequence.
@@ -541,6 +614,11 @@ extern "C" void cpyos_shell_demo(void) {
     ESP_LOGE("PLUS", "shell step: sd=%d; settings", mounted ? 1 : 0);
     if (mounted) {
         Storage.begin();
+        // First line of this boot in the persistent power log: a cable replug
+        // resets the SoC, so this is how the test session is delimited.
+        plusPowerLogLine("boot reset=%d cause=%d ms=%lu", static_cast<int>(esp_reset_reason()),
+                         static_cast<int>(plusFirstWakeupCause()),
+                         static_cast<unsigned long>(millis()));
         const bool hadSettings = SETTINGS.loadFromFile();
 #if defined(CPYOS_DEV_SLEEP_DEFAULT_NEVER)
         // Development default only: the sleep timeout starts at "never" so
@@ -2169,6 +2247,18 @@ void consoleExec(char* line) {
     } else if (strcmp(command, "btaudio") == 0) {
         activityManager.pushActivity(
             std::make_unique<PlusBtAudioActivity>(renderer, mappedInputManager));
+    } else if (strcmp(command, "aikey") == 0) {
+        // Bench: inject one AI-key event through the same sampler the loop
+        // polls, so the routing/blocklist/page toggle is exercised unchanged.
+        if (args != nullptr && strcmp(args, "long") == 0) {
+            plus_ai_key::debugInject(plus_ai_key::Event::Long);
+            printf("aikey: long queued\n");
+        } else if (args != nullptr && strcmp(args, "short") == 0) {
+            plus_ai_key::debugInject(plus_ai_key::Event::Short);
+            printf("aikey: short queued\n");
+        } else {
+            printf("aikey: usage aikey short|long\n");
+        }
     } else if (strcmp(command, "dns") == 0) {
         // Bench override for resolver diagnostics: the ISP/router here answers
         // app-cdn.jjwxc.net with a dead CDN edge, which makes a firmware
@@ -2389,6 +2479,8 @@ void consoleExec(char* line) {
         }
     } else if (strcmp(command, "batt") == 0) {
         consoleBattery();
+    } else if (strcmp(command, "battlog") == 0) {
+        consoleBattLog(args);
     } else if (strcmp(command, "rtc") == 0) {
         consoleRtc();
     } else if (strcmp(command, "sd") == 0) {
@@ -3005,6 +3097,7 @@ static void maybeOfferFontExtrasForMissingUiGlyph() {
 extern "C" void cpyos_shell_loop(void) {
     // loop() owns input polling, activity dispatch and render requests; the
     // render task created by begin() performs the panel pushes.
+    plusPowerTick();
     if (usb_msc::running()) {
         // The SD card belongs to the USB host now; the activity layer must not
         // touch it. When the host releases the volume, reboot back to the app.
@@ -3027,6 +3120,31 @@ extern "C" void cpyos_shell_loop(void) {
     gpio.setSideKeysNavigate(activityManager.isReaderActivity());
     gpio.beginFrame();
     mappedInputManager.update();
+    // Physical AI key: short press opens the AI-voice page, long press opens it
+    // and starts the turn as soon as the channel is up. Pages that are already
+    // showing AI voice consume the key as a hands-free talk toggle; system
+    // pages that must not lose their modal state ignore it.
+    {
+        const auto aiEvent = plus_ai_key::poll(millis());
+        if (aiEvent != plus_ai_key::Event::None) {
+            Activity* current = activityManager.currentActivityPtr();
+            const char* name = current != nullptr ? current->debugName() : "";
+            const bool blocked = current == nullptr || activityManager.isSwitchPending() ||
+                                 std::strcmp(name, "Boot") == 0 || std::strcmp(name, "Sleep") == 0 ||
+                                 std::strcmp(name, "Standby") == 0 || std::strcmp(name, "WifiSelection") == 0 ||
+                                 std::strcmp(name, "KeyboardEntry") == 0 ||
+                                 std::strcmp(name, "OtaUpdate") == 0 || std::strcmp(name, "UsbDrive") == 0 ||
+                                 std::strcmp(name, "PlusTransfer") == 0 || std::strcmp(name, "PlusOta") == 0 ||
+                                 std::strcmp(name, "PlusCamera") == 0 || std::strcmp(name, "PowerOff") == 0;
+            if (!blocked) {
+                const bool longPress = aiEvent == plus_ai_key::Event::Long;
+                if (!current->onAiKey(longPress)) {
+                    activityManager.pushActivity(
+                        std::make_unique<PlusVoiceActivity>(renderer, mappedInputManager, longPress));
+                }
+            }
+        }
+    }
     // A tap/drag on the volume HUD is consumed here, before the activity sees
     // the contact (and with its tap/swipe suppressed).
     handleVolumeOverlayTouch();

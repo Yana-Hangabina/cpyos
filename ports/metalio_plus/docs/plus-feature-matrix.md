@@ -127,6 +127,17 @@ machine and are summarized here by their key lines.
 | Audio/4G | P14 rail sharing during a BT reset | U | `plus_audio` no longer refuses while 4G is active: a weak `plus_audio_prepare_rail_cycle()` stops the modem, the reset cuts P14, and `plus_audio_rail_cycle_done()` starts the vendor's `cell-recover` re-init after 1 s (Nt26Board order). Needs a 4G unit to confirm re-attach while the BT handshake finishes. |
 | Haptics | Vendor pulse widths | V (host/build) | Weak/medium/strong are now the vendor's 35/50/70 ms on TCA P0.3 (was 20/35/60). The vendor's 70 % soft-PWM is not ported yet; steady-on is kept until motor polarity/feel is checked on hardware. |
 
+## 2026-11-16 batch (implemented, build-verified, device pending)
+
+| Area | Feature | Status | Notes |
+|---|---|---|---|
+| Input | Physical AI/BOOT key (GPIO61) | U | `plus_ai_key` samples the vendor's 25 ms / 500 ms short-long split; short opens the AI-voice page, long opens it and auto-listens when the channel connects. On that page the key toggles hands-free talk. Modal pages (keyboard, Wi-Fi, OTA, MSC, standby, boot) ignore it. Bench: `aikey short|long`. See `docs/plus-ai-key.md` |
+| Audio | AI voice memory | U | The 16 KiB voice worker stack moved from internal to **PSRAM** (caps task, caps delete) and the page refuses to start below 16 KiB of contiguous internal RAM with a localized message. This is the response to the `内存不足` seen when the page was opened with Wi-Fi resident; TLS/Opus stay on the heap (mbedTLS external alloc). Worker exit logs its stack high-water mark |
+| Audio | BT audio worker OOM | U | The BH1098 worker also uses a PSRAM stack (4K words = 16 KiB) and `vTaskDeleteWithCaps`; fixed the `STR_BT_LOW_MEMORY` seen after Wi-Fi was up. `STR_BT_LOW_MEMORY` is now generic wording and also used by the voice page |
+| BLE | Page-turner RAM profile | U | Adopted kiikoread's `metalio47` NimBLE profile verbatim: CCCDs 8->2, ATT MTU 256->23, MSYS 24->6 each, ACL 24->6, prep entries 64->4, adv-report flow control 100->50, `ESP_COEX_SW_COEXIST_ENABLE=y`. Bonds still persist in NVS; physical pager still required |
+| Network | DNS override bench | V | ISP/router resolvers here answer `app-cdn.jjwxc.net` with a dead CDN edge (`222.211.66.24`); public resolvers return a live one (`43.174.199.137`). Added `WiFi.setDNS()/useDhcpDns()/hostByName()` plus `dns <ip|dhcp>` and `resolve <host>`. With `dns 1.1.1.1` the JJWXC app fetches `novelbasicinfo` and `chapterList` from `app-cdn` again, so the earlier `ESP_ERR_HTTP_CONNECT` was the network, not the firmware |
+| Power | USB-less evidence | U | `battlog <min>` samples the BQ27220 once a minute to `/.crosspoint/power.log`; every light-sleep attempt appends a `wake reason=<timer|power|failed>` line and every boot a `boot reset=...` line, so a cable replug can be read back automatically. Steps in `docs/plus-usb-less-test.md` |
+
 ## Deliberately not ported (with reasons)
 
 These are the remaining vendor/CPYOS features that are **not** in this port. Each

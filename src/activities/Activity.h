@@ -65,6 +65,10 @@ class Activity {
   virtual bool handleForcedRefresh() { return false; }
   virtual bool isHomeActivity() const { return false; }
   virtual bool handleHomeGesture() { return false; }
+  // Hardware AI/BOOT key on boards that have one (Metalio E-INK4 Plus, GPIO61).
+  // Return true when this page consumed the gesture; the port otherwise opens
+  // the AI-voice page.
+  virtual bool onAiKey(bool /*longPress*/) { return false; }
   virtual MainTab mainTab() const { return MainTab::None; }
   virtual bool mainTabBackReturnsToTabs() const { return true; }
   virtual void selectMainTabContentEdge(MainTabContentEdge) {}

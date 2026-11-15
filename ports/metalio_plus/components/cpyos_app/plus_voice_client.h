@@ -29,12 +29,13 @@
  *
  * Threading contract:
  * - start()/stop()/setPtt()/status() are called from the UI task only.
- * - The worker is one INTERNAL-stack task on core 0 (never PSRAM: it streams
- *   PCM to the I2S path and must not run from external RAM). It owns the
- *   WebSocket handle and the opus codecs, publishes atomics only, and deletes
- *   itself when it finishes. stop() waits a bounded time for that; a worker
- *   that outlives the page cannot touch freed memory because every buffer it
- *   uses is either its own stack or this module's static state.
+ * - The worker is one PSRAM-stack task on core 0 (started/removed with the
+ *   caps variants). Only sockets and the I2S calls run on it, never an
+ *   internal-flash operation, which is the rule that makes an external stack
+ *   legal. It owns the WebSocket handle and the opus codecs, publishes atomics
+ *   only, and deletes itself when it finishes. stop() waits a bounded time for
+ *   that; a worker that outlives the page cannot touch freed memory because
+ *   every buffer it uses is either its own stack or this module's static state.
  */
 namespace plus_voice {
 

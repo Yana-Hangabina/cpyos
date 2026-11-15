@@ -607,7 +607,9 @@ void workerTrampoline(void*) {
   /* g_task is deliberately NOT cleared here: it is written only by the UI task
    * (start/stop), so the worker never races the handle the page reads. */
   g_ctx.done.store(true);
-  vTaskDelete(nullptr);
+  LOG_INF(kTag, "worker exited; stack free=%u",
+          static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
+  vTaskDeleteWithCaps(nullptr);
 }
 
 }  // namespace
@@ -687,15 +689,35 @@ bool start(const Config& cfg) {
   g_ctx.text[0] = '\0';
   portEXIT_CRITICAL(&g_ctx.textMux);
 
-  const BaseType_t ok = xTaskCreatePinnedToCore(workerTrampoline, "plusVoice", kWorkerStackBytes,
-                                                nullptr, tskIDLE_PRIORITY, &g_task, 0);
+  // TLS, the websocket client and libopus still need a contiguous internal
+  // block; a 16 KiB stack taken from the same pool was the difference between
+  // "connects" and "not enough memory" once Wi-Fi was resident. The stack
+  // itself only waits on sockets/I2S and never touches internal flash, so it
+  // lives in PSRAM (the same rule the JJWXC/browser workers follow).
+  constexpr size_t kMinInternalLargest = 16 * 1024;
+  if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < kMinInternalLargest) {
+    g_task = nullptr;
+    g_ctx.done.store(true);
+    g_ctx.phase.store(static_cast<int>(Phase::Idle));
+    g_ctx.error.store(kErrMemory);
+    LOG_ERR(kTag, "worker not started: internal largest %u < %u",
+            static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+            static_cast<unsigned>(kMinInternalLargest));
+    return false;
+  }
+  const BaseType_t ok = xTaskCreatePinnedToCoreWithCaps(
+      workerTrampoline, "plusVoice", kWorkerStackBytes, nullptr, tskIDLE_PRIORITY, &g_task, 0,
+      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (ok != pdPASS) {
     g_task = nullptr;
     g_ctx.done.store(true);
     g_ctx.phase.store(static_cast<int>(Phase::Idle));
+    g_ctx.error.store(kErrMemory);
     LOG_ERR(kTag, "worker task creation failed");
     return false;
   }
+  LOG_INF(kTag, "worker up: stack in PSRAM, internal largest=%u",
+          static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
   return true;
 }
 
