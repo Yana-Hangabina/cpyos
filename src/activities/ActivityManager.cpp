@@ -63,6 +63,7 @@
 // Port-local page: the file lives in the Plus component (cpyos_app), which is
 // also what compiles this translation unit.
 #include "plus_camera_activity.h"
+#include "plus_voice_memo_activity.h"
 #endif
 #if !defined(CROSSPOINT_PORT_MINIMAL_APPS)
 #include "apps/sudoku/SudokuMenuActivity.h"
@@ -869,6 +870,7 @@ void ActivityManager::goToCalculator() {
 
 #ifdef CROSSPOINT_PLUS_PORT
 void ActivityManager::goToCamera() { replaceActivityWith<PlusCameraActivity>(); }
+void ActivityManager::goToVoiceMemo() { replaceActivityWith<PlusVoiceMemoActivity>(); }
 #endif
 
 void ActivityManager::goToWoodfish() {

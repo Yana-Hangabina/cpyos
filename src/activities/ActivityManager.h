@@ -186,6 +186,9 @@ class ActivityManager {
   // site are both gated on the port macro because the activity itself lives in
   // the Plus component; other targets never see the tile.
   void goToCamera();
+  // Metalio E-INK4 Plus voice memo (BH1098 mic capture + WAV playback). Same
+  // gating: the page lives in the Plus component.
+  void goToVoiceMemo();
 #endif
   void goHome(HomeMenuItem initialMenuItem = HomeMenuItem::NONE);
   MainTabFocus getMainTabFocus() const { return mainTabFocus; }

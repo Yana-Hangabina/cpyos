@@ -50,6 +50,7 @@ set(APP_SOURCES
     "plus_transfer_hooks.cpp"
     "plus_ota.cpp"
     "plus_ota_activity.cpp"
+    "plus_voice_memo_activity.cpp"
     "power_off_activity.cpp"
     ${ACTIVITY_SRCS}
     ${COMPONENT_SRCS}

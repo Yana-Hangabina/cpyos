@@ -27,6 +27,7 @@ void openCalculator() { activityManager.goToCalculator(); }
 void openWoodfish() { activityManager.goToWoodfish(); }
 #if defined(CROSSPOINT_PLUS_PORT)
 void openCamera() { activityManager.goToCamera(); }
+void openVoiceMemo() { activityManager.goToVoiceMemo(); }
 #endif
 #ifdef ENABLE_CHINESE_VERSION
 void openWeRead() { activityManager.goToWeRead(); }
@@ -73,6 +74,11 @@ constexpr app_catalog::Entry kEntries[] = {
     // sensor. Reuses the existing "images" label and the Image icon; a new i18n
     // key would not fit the 15-bit English blob budget.
     {AppId::Camera, StrId::STR_IMAGES, UIIcon::Image, &openCamera},
+    // Voice memo: the Plus is also the only target with the BH1098 microphone
+    // path. UIIcon has no audio glyph and BaseTheme.h is outside this port's
+    // edit scope, so the tile is drawn with the existing Lucide music note in
+    // MyActivity; the value below is only what the visibility list falls back to.
+    {AppId::VoiceMemo, StrId::STR_VOICE_MEMO, UIIcon::Text, &openVoiceMemo},
 #endif
 };
 

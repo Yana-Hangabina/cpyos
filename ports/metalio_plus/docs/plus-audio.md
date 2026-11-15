@@ -111,7 +111,29 @@ Both are built into the official firmware on top of this audio path:
 
 Consequence: the audio **device** side is done, but the AI/WeChat services need
 either the official cloud endpoints + device activation, or a user-supplied
-xiaozhi server URL/token. The next step is a configurable client (settings file
-holding URL/token) that reuses the official protocol code, with a push-to-talk
-entry in the CPYOS UI; wake word (esp-sr) is optional and costs roughly 1–2 MB
-of flash.
+xiaozhi server URL/token. Wake word (esp-sr) is not usable here: the vendor
+stub (`model_path.h`) and `CONFIG_WAKE_WORD_DISABLED=y` confirm the S31 build
+has no AFE; the client is push-to-talk only.
+
+### What exists now (2026-11-15)
+
+- **Bluetooth audio page** (Settings → Controls → BT audio): the vendor mode
+  2/3 handshake, `AT+INQUIRING` / `AT+BT:<addr><name>` / `AT+CONNECT=<addr>`,
+  `AT+BTSCO=0` disconnect; mode 1 is restored on exit. No cloud.
+- **Voice memo** (tools tile): mic → mono 16 kHz WAV under `/recordings`, and
+  playback through the same PA path. No codec, no cloud.
+- **AI voice client is not ported.** A faithful port needs:
+  1. `78/esp-opus-encoder` (~2.4.1) + `78/esp-opus` (managed components; not
+     vendored in our tree), `espressif/cjson`, and the vendor's 896-line
+     `audio_service` + `protocols/{protocol,websocket_protocol}.cc`;
+  2. a server URL/token source. The vendor writes NVS `xz_websocket` /
+     `yx_websocket` during cloud activation and `cloudzao_endpoints.c` is
+     blank; a self-hosted xiaozhi server works only if the user supplies its
+     URL/token, so CPYOS must add a settings file for them;
+  3. a PTT UI (BOOT is the download strap on this board; use a touch/cover-key
+     push-to-talk).
+  Estimated +250–330 KB flash and ~70 KB internal RAM. Until a server and the
+  Opus components are available, shipping this would be unverifiable code.
+- **WeChat mini-program is not portable** without the vendor cloud: every
+  endpoint/WSS host and the device token are blank/cloud-issued.
+

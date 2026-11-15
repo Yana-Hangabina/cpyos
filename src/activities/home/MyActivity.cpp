@@ -507,6 +507,14 @@ void MyActivity::drawTools() {
       // 48 px image asset already exists for list rows, so route it through
       // the mask path the plugin tile uses. Only the camera tile uses it.
       if (icon == UIIcon::Image) maskIcon = &icon_image_48;
+#if defined(CROSSPOINT_PLUS_PORT)
+      // The voice memo tile: UIIcon has no audio glyph and BaseTheme.h is not
+      // part of this port's edit scope, so the catalog row borrows the existing
+      // Lucide 48 px music note through the same mask path.
+      if (app_catalog::at(appIndex).id == appVisibility::AppId::VoiceMemo && maskIcon == nullptr) {
+        maskIcon = &icon_music_48;
+      }
+#endif
     } else {
       title = StrId::STR_PLUGIN_DIRECTORY;
       maskIcon = &icon_blocks_48;
