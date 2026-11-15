@@ -486,8 +486,9 @@ firmware or the Read Pico table.
    and the hardware BATFET cutoff. Deep sleep is deliberately not added: the
    vendor's "off" is the P1.3 pulse, not `esp_deep_sleep`. The light-sleep
    style/image rows are visible; only the deep-sleep rows stay hidden
-   (`CROSSPOINT_PORT_NO_DEEP_SLEEP_SCREENS=1`). Light sleep refuses to park
-   while a book file is open.
+   (`CROSSPOINT_PORT_NO_DEEP_SLEEP_SCREENS=1`). Open SD handles (the reader's
+   Section) are parked and reopened across a light-sleep slice, so standby over
+   a book sleeps too; `sdpark` self-tests that path without sleeping.
 2. **Activity host** — done: `ActivityManager` runs the shared CPYOS activities
    with no `src/` fork. Networking: minimal HTTP file page, documented file API,
    WebDAV, port-81 Calibre upload and a framebuffer screenshot endpoint, the **official CPYOS HomePage** at `/`, **FilesPage** (`/files`, `/files/en`) and **FontsPage** (`/fonts`, upload/delete SD fonts via `/api/fonts`), `/js/jszip.min.js`, `/simple` (minimal page), a human-readable `/diag` page, and `/api/diag`. `/settings` shows the current values and now accepts `POST /api/settings`
@@ -497,10 +498,11 @@ The transfer page also starts an open SoftAP hotspot when no network is joined.
    **Remaining:** the full multi-page CPYOS web UI (needs an Arduino `WebServer`
    shim); font-extra downloads are compiled but not
    device-verified.
-3. **Reader** — 16-level text implemented; **windowed refresh is disabled**
-   (full-frame push until the area path is validated); the water-ripple engine
-   is not ported and its setting is hidden; fast page turn stays but the panel
-   path is still GC16. Unverified on glass.
+3. **Reader** — 16-level text implemented; windowed scans and column bands are
+   live (3 s watchdog; see `docs/engineering/partial-refresh-rollout.md`). The
+   Read Pico 44-tick water-ripple engine is not used; the same setting drives the
+   vendor's `MODE_SPATIAL_WIPE_GL` (ten GL16 bands, one phase apart). Continuous
+   reading with fast page turn uses `MODE_DU`. Optical result still needs eyes.
 4. **OTA / release** — the dual-OTA table now holds two 5.43 MB shell images
    (6.375 MiB each), so the size blocker is gone. Updates still remain serial
    (`scripts/flash_metalio_plus.py` / `flash_chunked.py`) until the port is
