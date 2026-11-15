@@ -265,9 +265,9 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
         // --- Display ---
         SettingInfo::Enum(StrId::STR_STANDBY_STYLE, &CrossPointSettings::standbyStyle, standbyStyleValues,
                           "standbyStyle", StrId::STR_CAT_DISPLAY),
-#if !defined(CROSSPOINT_PORT_NO_SLEEP_SCREENS)
         SettingInfo::Enum(StrId::STR_LIGHT_SLEEP_STYLE, &CrossPointSettings::lightSleepStyle, lightSleepStyleValues,
                           "lightSleepStyle", StrId::STR_CAT_DISPLAY),
+#if !defined(CROSSPOINT_PORT_NO_DEEP_SLEEP_SCREENS)
         SettingInfo::Enum(StrId::STR_DEEP_SLEEP_STYLE, &CrossPointSettings::deepSleepStyle, deepSleepStyleValues,
                           "deepSleepStyle", StrId::STR_CAT_DISPLAY),
 #endif
@@ -283,8 +283,8 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
     });
     v.insert(v.end(), {
         SettingInfo::Action(StrId::STR_STANDBY_IMAGE, SettingAction::StandbyImage),
-#if !defined(CROSSPOINT_PORT_NO_SLEEP_SCREENS)
         SettingInfo::Action(StrId::STR_LIGHT_SLEEP_IMAGE, SettingAction::LightSleepImage),
+#if !defined(CROSSPOINT_PORT_NO_DEEP_SLEEP_SCREENS)
         SettingInfo::Action(StrId::STR_DEEP_SLEEP_IMAGE, SettingAction::DeepSleepImage),
 #endif
     });

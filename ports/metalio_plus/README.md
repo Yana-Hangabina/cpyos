@@ -480,18 +480,19 @@ firmware or the Read Pico table.
 
 1. **HAL** — done: PCF8563 RTC + SNTP, BQ27220 fuel gauge, CX25601N status,
    4-bit SD ladder, FT6336U/cover/volume/power keys, motor, IMU, USB MSC
-   routing, BLE HID. **Frontlight is a stub** (capability off; 10% duty cap must
-   be added before enabling). **Remaining:** CPU DVFS, light/deep sleep and
-   PMU/EXT1 wake. The vendor `power_policy` application sequence is available and
-   documented step by step (engineering doc §2.7), including the S31 MPLL/bias
-   backport that plain `esp_light_sleep_start()` needs; it is **not ported yet**
-   because it must be validated on hardware (SD park/restore, EXT1 on GPIO2,
-   P1.7 wake). The light/deep sleep style and image rows are hidden on this port
-   (`CROSSPOINT_PORT_NO_SLEEP_SCREENS=1`) instead of left inert; standby
-   style/image remain.
+   routing, BLE HID, frontlight (vendor 10 % cap) and **light sleep** (vendor
+   TPS/bus/expander/EXT1 sequence, wake reason from P1.7). **Remaining:** CPU
+   DVFS (this S31 build accepts `esp_pm_configure` but never moves the clock)
+   and the hardware BATFET cutoff. Deep sleep is deliberately not added: the
+   vendor's "off" is the P1.3 pulse, not `esp_deep_sleep`. The light-sleep
+   style/image rows are visible; only the deep-sleep rows stay hidden
+   (`CROSSPOINT_PORT_NO_DEEP_SLEEP_SCREENS=1`). Light sleep refuses to park
+   while a book file is open.
 2. **Activity host** — done: `ActivityManager` runs the shared CPYOS activities
    with no `src/` fork. Networking: minimal HTTP file page, documented file API,
-   WebDAV, port-81 Calibre upload and a framebuffer screenshot endpoint, the **official CPYOS HomePage** at `/`, **FilesPage** (`/files`, `/files/en`) and **FontsPage** (`/fonts`, upload/delete SD fonts via `/api/fonts`), `/js/jszip.min.js`, `/simple` (minimal page), a human-readable `/diag` page, and `/api/diag`. `/settings` shows the current values read-only; its frontlight form changes settings only (the LED path is a stub). Other changes stay on the device.
+   WebDAV, port-81 Calibre upload and a framebuffer screenshot endpoint, the **official CPYOS HomePage** at `/`, **FilesPage** (`/files`, `/files/en`) and **FontsPage** (`/fonts`, upload/delete SD fonts via `/api/fonts`), `/js/jszip.min.js`, `/simple` (minimal page), a human-readable `/diag` page, and `/api/diag`. `/settings` shows the current values and now accepts `POST /api/settings`
+(two-pass validation, credential keys refused); `/api/frontlight` applies live.
+The transfer page also starts an open SoftAP hotspot when no network is joined.
    The File Transfer tile opens the native transfer/Calibre page described above.
    **Remaining:** the full multi-page CPYOS web UI (needs an Arduino `WebServer`
    shim); font-extra downloads are compiled but not

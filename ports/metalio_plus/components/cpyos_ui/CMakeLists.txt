@@ -181,9 +181,10 @@ target_compile_definitions(${COMPONENT_LIB} PUBLIC CROSSPOINT_PORT_CLEAN_USES_FU
 # scan watchdog. Without this macro GfxRenderer pushes only the changed band.
 # A fetch task that will not stop must not be deleted mid-heap on this port.
 target_compile_definitions(${COMPONENT_LIB} PUBLIC CROSSPOINT_PORT_STUCK_JOB_RESTART=1)
-# Light/deep sleep are not implemented on the Plus; hide their style/image rows
-# instead of offering settings that cannot take effect. Standby style/image stay.
-target_compile_definitions(${COMPONENT_LIB} PUBLIC CROSSPOINT_PORT_NO_SLEEP_SCREENS=1)
+# Light sleep is implemented (vendor TPS/bus/expander/EXT1 sequence) and its
+# style/image rows stay visible. Deep sleep is not: the vendor's "off" is the
+# P1.3 power-off pulse, so hide only the deep-sleep rows.
+target_compile_definitions(${COMPONENT_LIB} PUBLIC CROSSPOINT_PORT_NO_DEEP_SLEEP_SCREENS=1)
 
 # These change public class layouts (FontCacheManager, SdCardFontSystem, ...).
 # They MUST be PUBLIC: a dependent TU compiled without them builds a smaller
