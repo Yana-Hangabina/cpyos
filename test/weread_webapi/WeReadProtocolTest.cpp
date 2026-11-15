@@ -763,3 +763,18 @@ TEST(WeReadProtocol, Crc32MatchesStandardVector) {
   crc = WeReadProtocol::crc32Update(crc, reinterpret_cast<const uint8_t*>(input), strlen(input));
   EXPECT_EQ(crc ^ 0xFFFFFFFF, 0xCBF43926u);
 }
+
+TEST(WeReadPreview, PrimaryResponseLooksLikeAPaidPreview) {
+  // An 11,283-word chapter answered with a 283-byte shard is the paid preview
+  // shape measured on the 1701-chapter book; a full response is not.
+  EXPECT_TRUE(WeReadClient::OperationTestPeer::primaryLooksLikePreview(11283, 283, false));
+  EXPECT_FALSE(WeReadClient::OperationTestPeer::primaryLooksLikePreview(11283, 24000, false));
+  EXPECT_FALSE(WeReadClient::OperationTestPeer::primaryLooksLikePreview(11283, 283, true));  // TXT metadata
+  EXPECT_FALSE(WeReadClient::OperationTestPeer::primaryLooksLikePreview(100, 50, false));    // short chapter
+}
+
+TEST(WeReadPreview, DecodedChapterLooksLikeAPaidPreview) {
+  EXPECT_TRUE(WeReadClient::OperationTestPeer::chapterLooksLikePreview(11283, 470));
+  EXPECT_FALSE(WeReadClient::OperationTestPeer::chapterLooksLikePreview(11283, 30000));
+  EXPECT_FALSE(WeReadClient::OperationTestPeer::chapterLooksLikePreview(150, 100));  // short chapter
+}
