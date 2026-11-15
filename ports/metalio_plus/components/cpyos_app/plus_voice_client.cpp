@@ -687,7 +687,7 @@ bool start(const Config& cfg) {
   g_ctx.text[0] = '\0';
   portEXIT_CRITICAL(&g_ctx.textMux);
 
-  const BaseType_t ok = xTaskCreatePinnedToCore(workerTrampoline, "plusVoice", kWorkerStackBytes / sizeof(StackType_t),
+  const BaseType_t ok = xTaskCreatePinnedToCore(workerTrampoline, "plusVoice", kWorkerStackBytes,
                                                 nullptr, tskIDLE_PRIORITY, &g_task, 0);
   if (ok != pdPASS) {
     g_task = nullptr;

@@ -136,7 +136,7 @@ void PlusOtaActivity::startJob(const Job job) {
   // allocates from PSRAM via the wolfSSL allocator, so 16 KiB internal is enough.
   constexpr uint32_t kWorkerStackBytes = 16 * 1024;
   workerStackInPsram_ = false;
-  const BaseType_t ok = xTaskCreatePinnedToCore(workerTrampoline, "plusOta", kWorkerStackBytes / sizeof(StackType_t),
+  const BaseType_t ok = xTaskCreatePinnedToCore(workerTrampoline, "plusOta", kWorkerStackBytes,
                                                 this, tskIDLE_PRIORITY, &worker_, 0);
   if (ok != pdPASS) {
     worker_ = nullptr;

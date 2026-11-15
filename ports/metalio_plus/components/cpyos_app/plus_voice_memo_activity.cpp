@@ -409,7 +409,7 @@ void PlusVoiceMemoActivity::startJob(const Job job) {
    * itself with vTaskDelete(nullptr), so the handle below is only ever dropped,
    * never passed to vTaskDelete() from the UI task. */
   const BaseType_t ok = xTaskCreatePinnedToCore(workerTrampoline, "plusVoiceMemo",
-                                                kWorkerStackBytes / sizeof(StackType_t), nullptr, tskIDLE_PRIORITY,
+                                                kWorkerStackBytes, nullptr, tskIDLE_PRIORITY,
                                                 &worker_, 0);
   if (ok != pdPASS) {
     worker_ = nullptr;

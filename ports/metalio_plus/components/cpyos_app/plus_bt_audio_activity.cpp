@@ -144,7 +144,7 @@ void PlusBtAudioActivity::startJob(const Job job, const char* address) {
   /* Internal stack: the worker only talks UART/I2S and sleeps through the
    * vendor's 700 ms gaps; it never touches internal flash. */
   const BaseType_t ok = xTaskCreatePinnedToCore(workerTrampoline, "plusBtAudio",
-                                                kWorkerStackBytes / sizeof(StackType_t), nullptr, tskIDLE_PRIORITY,
+                                                kWorkerStackBytes, nullptr, tskIDLE_PRIORITY,
                                                 &worker_, 0);
   if (ok != pdPASS) {
     worker_ = nullptr;
