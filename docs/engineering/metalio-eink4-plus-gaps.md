@@ -270,3 +270,15 @@ Until step 2, **do not run `git clean -fdx` in the public tree**.
      pristine/selected `ota_0`.
 5. Record every deviation here and in `docs/BRINGUP.md`; keep every image
    labelled `0.0.0-untested` until the acceptance matrix is complete.
+
+### Open risk observed 2026-11-15 (not reproduced)
+
+One UI soak run ended in `assert failed: block_locate_free
+rom/heap/tlsf/tlsf_control_functions.h:618 (block_size(block) >= *size)`
+followed by a reboot. That run also had a fake saved Wi-Fi network and a
+FontExtras "missing glyph" prompt opening its Wi-Fi sheet during the library
+phase. Two later soaks (26 beats / 11 screenshots each), a direct
+`open /stix.epub`, `plus_formats_recheck` and the CFF-subset EPUB all passed
+with no assert. Keep this as an unresolved risk: if it recurs, capture the
+30 s of `boot.log` before the reboot plus the activity trace; the TLSF assert
+means heap metadata corruption, not a deterministic encode/layout error.
