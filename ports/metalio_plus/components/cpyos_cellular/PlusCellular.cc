@@ -50,6 +50,14 @@ void ensureNetif(void) {
 }  // namespace
 
 bool plus_cellular_start(int timeout_ms) {
+    // The BH1098 boot reset drives the shared P14 rail. Wait for an audio init
+    // to finish *before* taking the modem mutex: that worker may need the same
+    // mutex to stop the modem for its rail cycle, so holding it here would park
+    // the reset behind this wait. Two callers that both pass the wait are
+    // serialised by the lock below (the second joins the same event group).
+    for (int i = 0; i < 150 && plus_audio_state() == PLUS_AUDIO_INITIALIZING; ++i) {
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
     std::lock_guard<std::mutex> lock(s_mutex);
     if (s_active.load() && s_ready.load()) return true;
     if (s_active.load()) {
@@ -60,12 +68,6 @@ bool plus_cellular_start(int timeout_ms) {
         return (bits & kConnectedBit) != 0;
     }
 
-    // The BH1098 boot reset drives the same P14 rail this modem sits on; let it
-    // finish first, otherwise the reset cuts the modem mid-handshake (official
-    // Nt26Board recovers on the P14 rising edge for the same reason).
-    for (int i = 0; i < 150 && plus_audio_state() == PLUS_AUDIO_INITIALIZING; ++i) {
-        vTaskDelay(pdMS_TO_TICKS(100));
-    }
     ensureNetif();
     if (s_events == nullptr) s_events = xEventGroupCreate();
     if (s_events == nullptr) return false;
