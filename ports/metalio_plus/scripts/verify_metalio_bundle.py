@@ -92,7 +92,7 @@ def main() -> int:
             fail(f"{pinyin[0]}: not a usable PYDB pack (reserved gap at spiffs+0x80000)")
         hyphen_data = bundle.read(hyphen[0])
         if len(hyphen_data) < 64 or hyphen_data[:4] != b"HYPN" or len(hyphen_data) > 0x70000:
-            fail(f"{hyphen[0]}: not a usable HYPN pack (must end before 0xF70000)")
+            fail(f"{hyphen[0]}: not a usable HYPN pack (must end before the i18n pack)")
         emoji_data = bundle.read(emoji[0])
         if len(emoji_data) < 32 or emoji_data[:4] != b"EMJ1":
             fail(f"{emoji[0]}: not an EMJ1 pack")
@@ -121,7 +121,11 @@ def main() -> int:
             fail(f"SHA256SUMS does not cover: {sorted(missing)}")
 
         notice = bundle.read("UNTESTED-ON-HARDWARE.txt").decode("utf-8", "replace")
-        for needle in ("UNTESTED ON HARDWARE", "0xE70000", "0xF00000", "0xF70000", "0xFD0000", "bringup_serial"):
+        # Port-OTA layout (partitions_plus_ota.csv): spiffs at 0xCD0000. The
+        # single-slot readpico-style table is a different layout and must not be
+        # used to validate this bundle.
+        for needle in ("UNTESTED ON HARDWARE", "0xCD0000", "0xD26000", "0xD60000", "0xDD0000",
+                       "0xE30000", "0xE50000", "bringup_serial"):
             if needle not in notice:
                 fail(f"UNTESTED notice lacks {needle!r}")
         sbom = bundle.read("SBOM.txt").decode("utf-8", "replace")

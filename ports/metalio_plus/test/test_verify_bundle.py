@@ -25,8 +25,8 @@ LEGAL = (
     "legal/Metalio-E-INK4-Plus-MIT.txt",
     "legal/Crosspoint-Simulator-MIT.txt",
 )
-NOTICE = ("CPYOS — UNTESTED ON HARDWARE\npinyin 0xE70000 hyphen 0xF00000 "
-          "language 0xF70000 emoji 0xFD0000 bringup_serial\n"
+NOTICE = ("CPYOS — UNTESTED ON HARDWARE\npinyin 0xCD0000 web 0xD26000 hyphen 0xD60000 "
+          "language 0xDD0000 emoji 0xE30000 core 0xE50000 bringup_serial\n"
           "bringup_serial.py\n")
 SBOM = "espressif/esp_tinyusb 2.4.0\nespressif/tinyusb 0.21.0~4\nUNTESTED ON HARDWARE\n"
 
