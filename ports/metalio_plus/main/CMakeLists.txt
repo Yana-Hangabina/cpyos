@@ -18,7 +18,7 @@ if(DEFINED ENV{CPYOS_SHELL_DEMO})
     if(NOT web_pages_result EQUAL 0)
         message(FATAL_ERROR "gen_web_pages.py failed (${web_pages_result})")
     endif()
-    list(APPEND MAIN_SRCS "shell_demo.cpp" "plus_log_mirror.cpp" "web_transfer.cpp" "web_plugins.cpp" "ws_upload.cpp" "webdav.cpp" "usb_msc.cpp")
+    list(APPEND MAIN_SRCS "shell_demo.cpp" "plus_log_mirror.cpp" "web_transfer.cpp" "web_plugins.cpp" "web_stores.cpp" "ws_upload.cpp" "webdav.cpp" "usb_msc.cpp")
     # esp_driver_usb_serial_jtag: the bench console disables the VFS CR->LF
     # translation so binary uploads survive (see shell_demo.cpp).
     list(APPEND MAIN_REQUIRES cpyos_ui cpyos_books cpyos_app esp_http_server esp_driver_usb_serial_jtag esp_driver_uart )
@@ -33,6 +33,7 @@ idf_component_register(SRCS ${MAIN_SRCS}
     "${CMAKE_CURRENT_LIST_DIR}/../../../lib/Pinyin"
     "${CMAKE_CURRENT_LIST_DIR}/../../../lib/DeviceSecret"
     "${CMAKE_CURRENT_LIST_DIR}/../../../lib/SoundFeedback"
+    "${CMAKE_CURRENT_LIST_DIR}/../../../src"
     "${CMAKE_CURRENT_LIST_DIR}/../../../src/util"
     "${CMAKE_CURRENT_LIST_DIR}/../../../src/network"
     REQUIRES ${MAIN_REQUIRES})

@@ -51,6 +51,8 @@ SHELL_MARKERS = {
     "browser plugin runner": b"Plugin runner active",
     "browser plugin job queue": b"/api/plugin-jobs/claim",
     "browser plugin fs upload": b"/api/plugin-fs",
+    "opds api": b"/api/opds/delete",
+    "wifi credentials api": b"/api/wifi/delete",
     "webdav methods": b"PROPFIND",
     "webdav temp rename": b".davtmp",
     "websocket upload": b"PROGRESS:",

@@ -35,6 +35,7 @@
 #include "form_fields.h"
 #include "multipart.h"
 #include "web_plugins.h"
+#include "web_stores.h"
 #include "webdav.h"
 #include "HalDisplay.h"
 #include "transfer_paths.h"
@@ -1340,6 +1341,9 @@ bool start() {
     // matches, so a wildcard registered earlier would shadow these exact URIs.
     if (!web_plugins::registerRoutes(s_server)) {
         ESP_LOGW(TAG, "browser plugin routes not registered");
+    }
+    if (!web_stores::registerRoutes(s_server)) {
+        ESP_LOGW(TAG, "OPDS/Wi-Fi store routes not registered");
     }
     if (!webdav::registerHandlers(s_server)) {
         ESP_LOGW(TAG, "WebDAV handlers not registered");
