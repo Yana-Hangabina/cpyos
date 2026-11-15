@@ -1,7 +1,9 @@
 # Speaker, microphone and voice on the Metalio E-INK4 Plus
 
-Status: **speaker and microphone verified on hardware** (2026-11-14). The AI
-voice client and the WeChat mini-program are staged work, see the last section.
+Status: **speaker and microphone verified on hardware** (2026-11-14). Bluetooth
+audio, the voice memo and the xiaozhi push-to-talk AI client are implemented
+(2026-11-15) but still need a headset/server pass; the WeChat mini-program needs
+the vendor cloud (see the last section).
 
 ## Hardware
 
