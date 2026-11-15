@@ -26,7 +26,7 @@ for entry in "${variants[@]}"; do
   envs="${entry#*:}"
   echo "== $name ($envs)"
   # shellcheck disable=SC2086
-  env $envs idf.py --preview reconfigure build >"/tmp/metalio_${name}.log" 2>&1 || {
+  env $envs idf.py --preview -DPROJECT_VER=0.0.0-untested reconfigure build >"/tmp/metalio_${name}.log" 2>&1 || {
     echo "FAILED: see /tmp/metalio_${name}.log" >&2
     exit 1
   }

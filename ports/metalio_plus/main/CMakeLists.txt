@@ -1,5 +1,5 @@
 set(MAIN_SRCS "main.c")
-set(MAIN_REQUIRES cpyos_metalio_bsp spi_flash esp_tinyusb bt)
+set(MAIN_REQUIRES cpyos_metalio_bsp spi_flash esp_tinyusb bt app_update nvs_flash esp_partition)
 if(DEFINED ENV{CPYOS_UI_PROBE})
     list(APPEND MAIN_SRCS "ui_probe.cpp")
     list(APPEND MAIN_REQUIRES cpyos_ui cpyos_books)
