@@ -53,10 +53,30 @@ framed driver in `cpyos_cellular` is the definitive test when hardware exists.
   is selected; the JJK app skips the Wi-Fi sheet in 4G mode and waits for
   `NetworkStartup::setMode()` instead.
 
+## Memory and UI budget
+
+- The modem installs an `esp_netif` and a UART-Ethernet task inside `iot_eth`;
+  nothing in `PlusCellular` adds a full-time stack of its own. The only extra
+  task is `cell-recover` (8 KiB **internal**, priority 3) and it exists only
+  for the few seconds after a P14 rail cycle, not while the link is idle.
+- UART2 runs at 2 Mbaud through UHCI; its DMA buffers are internal and small
+  (the modem frames are 1.5 KB), and the driver is the vendor's own code.
+- 4G and Wi-Fi are mutually exclusive by `networkType` (switch saves + reboots,
+  like the vendor), so they never compete for the same internal pool. What does
+  compete is TLS: `CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y` puts those buffers in
+  PSRAM, and the AI-voice worker's 16 KiB stack is also in PSRAM with a
+  16 KiB internal-largest guard. The same guard applies when the voice page is
+  opened over 4G; the log line is `worker up: stack in PSRAM, internal
+  largest=<bytes>`.
+- UI: My shows `4G <ip>`; Settings → Controls adds a `4G` row (only when a
+  module was detected) with IP, CSQ/dBm and registration read through a safe
+  try-lock (a busy modem never blocks the UI). Signal **bars** and the SIM
+  internal/external switch are still absent.
+
 ## Known gaps
 
-- No SIM internal/external switch, signal bars (CSQ) or registration text in
-  the UI; the official network tab has those.
+- No SIM internal/external switch or signal-bar widget; the official network
+  tab has those. The 4G status row does show IP + CSQ/dBm.
 - No P14-rising-edge recovery on every rail change, only around the BH1098
   power reset: `plus_audio` stops the modem before the reset (weak
   `plus_audio_prepare_rail_cycle()` hook) and `PlusCellular` re-initialises it
