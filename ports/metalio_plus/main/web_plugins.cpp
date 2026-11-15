@@ -52,6 +52,7 @@
 #include "PluginLocations.h"
 #include "ProtectedPaths.h"
 #include "multipart.h"
+#include "plugin_job_table.h"
 #include "transfer_paths.h"
 
 namespace web_plugins {
@@ -427,40 +428,12 @@ esp_err_t pluginRunnerPageHandler(httpd_req_t* req) {
 
 // ---------------------------------------------------------------------------
 // Plugin job queue: {plugin, action, args} in, {id, state, result} out.
+// The lifecycle (bounded slots, lease re-queue, claim echo) lives in
+// plugin_job_table.h so the host test pins it without IDF.
 // ---------------------------------------------------------------------------
 
-struct PluginJob {
-    uint32_t id = 0;         // 0 = empty slot
-    uint32_t claim = 0;      // current claim; a completion must echo it
-    uint32_t updatedAt = 0;  // ms of the last state change
-    uint8_t state = 0;
-    char plugin[24] = {0};
-    char action[24] = {0};
-    char args[192] = {0};    // serialized JSON value
-    char result[192] = {0};  // serialized JSON value from the executor
-};
-
-constexpr uint8_t JOB_EMPTY = 0;
-constexpr uint8_t JOB_PENDING = 1;
-constexpr uint8_t JOB_RUNNING = 2;
-constexpr uint8_t JOB_DONE = 3;
-constexpr uint8_t JOB_ERROR = 4;
-constexpr size_t kMaxJobs = 6;
 constexpr uint32_t kJobLeaseMs = 10UL * 60 * 1000;
-
-PluginJob g_jobs[kMaxJobs];
-uint32_t g_nextJobId = 1;
-uint32_t g_nextJobClaim = 1;
-
-PluginJob* allocJob() {
-    PluginJob* best = nullptr;
-    for (auto& job : g_jobs) {
-        if (job.state == JOB_EMPTY) return &job;
-        const bool finished = job.state == JOB_DONE || job.state == JOB_ERROR;
-        if (finished && (best == nullptr || job.updatedAt < best->updatedAt)) best = &job;
-    }
-    return best;
-}
+plugin_jobs::Table<6> g_jobs;
 
 // POST /api/plugin-jobs {plugin, action, args?} -> {id}
 esp_err_t pluginJobSubmitHandler(httpd_req_t* req) {
@@ -476,16 +449,12 @@ esp_err_t pluginJobSubmitHandler(httpd_req_t* req) {
         return !s.isEmpty();
     };
     if (!safeComponent(plugin.c_str()) || !identifierSafe(action) ||
-        plugin.length() >= sizeof(PluginJob::plugin) || action.length() >= sizeof(PluginJob::action) ||
-        (!reqDoc["args"].isNull() && measureJson(reqDoc["args"]) >= sizeof(PluginJob::args))) {
+        plugin.length() >= plugin_jobs::kPluginLen || action.length() >= plugin_jobs::kActionLen ||
+        (!reqDoc["args"].isNull() && measureJson(reqDoc["args"]) >= plugin_jobs::kArgsLen)) {
         return sendJsonError(req, "400 Bad Request", "bad plugin/action/args");
     }
-    PluginJob* job = allocJob();
+    plugin_jobs::Job* job = g_jobs.alloc(nowMs());
     if (job == nullptr) return sendJsonError(req, "503 Service Unavailable", "job queue full");
-    *job = PluginJob{};
-    job->id = g_nextJobId++;
-    job->state = JOB_PENDING;
-    job->updatedAt = nowMs();
     snprintf(job->plugin, sizeof(job->plugin), "%s", plugin.c_str());
     snprintf(job->action, sizeof(job->action), "%s", action.c_str());
     if (!reqDoc["args"].isNull()) serializeJson(reqDoc["args"], job->args, sizeof(job->args));
@@ -498,25 +467,16 @@ esp_err_t pluginJobSubmitHandler(httpd_req_t* req) {
 // GET /api/plugin-jobs/claim?plugin=<name> -> {id, claim, action, args} | {id:0}
 esp_err_t pluginJobClaimHandler(httpd_req_t* req) {
     const std::string plugin = queryParam(req, "plugin");
-    const uint32_t now = nowMs();
-    for (auto& job : g_jobs) {
-        if (job.state == JOB_RUNNING && now - job.updatedAt > kJobLeaseMs) {
-            job.state = JOB_PENDING;
-            job.updatedAt = now;
-            ESP_LOGI(TAG, "plugin job %u lease expired; requeued", static_cast<unsigned>(job.id));
-        }
-        if (job.state != JOB_PENDING || plugin != job.plugin) continue;
-        job.state = JOB_RUNNING;
-        job.claim = g_nextJobClaim++;
-        job.updatedAt = now;
-        std::string msg = "{\"id\":" + std::to_string(job.id) + ",\"claim\":" + std::to_string(job.claim) +
-                          ",\"action\":\"" + job.action + "\",\"args\":" +
-                          (job.args[0] ? job.args : "{}") + "}";
+    const plugin_jobs::Job* job = g_jobs.claim(plugin.c_str(), nowMs(), kJobLeaseMs);
+    if (job == nullptr) {
         httpd_resp_set_type(req, "application/json");
-        return httpd_resp_send(req, msg.c_str(), msg.size());
+        return httpd_resp_send(req, "{\"id\":0}", HTTPD_RESP_USE_STRLEN);
     }
+    std::string msg = "{\"id\":" + std::to_string(job->id) + ",\"claim\":" + std::to_string(job->claim) +
+                      ",\"action\":\"" + job->action + "\",\"args\":" +
+                      (job->args[0] ? job->args : "{}") + "}";
     httpd_resp_set_type(req, "application/json");
-    return httpd_resp_send(req, "{\"id\":0}", HTTPD_RESP_USE_STRLEN);
+    return httpd_resp_send(req, msg.c_str(), msg.size());
 }
 
 // POST /api/plugin-jobs/complete {id, claim, ok, result?} -> {ok}
@@ -527,33 +487,29 @@ esp_err_t pluginJobCompleteHandler(httpd_req_t* req) {
     if (!readJsonBody(req, reqDoc)) return ESP_OK;
     const uint32_t id = reqDoc["id"] | 0;
     const uint32_t claim = reqDoc["claim"] | 0;
-    for (auto& job : g_jobs) {
-        if (job.id != id) continue;
-        if (job.state == JOB_DONE || job.state == JOB_ERROR) {
-            JsonDocument settled;  // already settled: answering twice is harmless
-            settled["ok"] = true;
-            return sendJson(req, settled);
+    const bool ok = reqDoc["ok"] | false;
+    std::string resultJson;
+    if (!reqDoc["result"].isNull()) {
+        if (measureJson(reqDoc["result"]) >= plugin_jobs::kResultLen) {
+            resultJson = "{\"error\":\"result too large\"}";
+        } else {
+            serializeJson(reqDoc["result"], resultJson);
         }
-        if (job.state != JOB_RUNNING) break;
-        if (job.claim != claim) {
+    }
+    switch (g_jobs.complete(id, claim, ok, resultJson.empty() ? nullptr : resultJson.c_str(), nowMs())) {
+        case plugin_jobs::Outcome::Ok:
+            ESP_LOGI(TAG, "plugin job %u %s", static_cast<unsigned>(id), ok ? "done" : "failed");
+            [[fallthrough]];
+        case plugin_jobs::Outcome::AlreadySettled: {
+            JsonDocument resp;  // answering twice is harmless
+            resp["ok"] = true;
+            return sendJson(req, resp);
+        }
+        case plugin_jobs::Outcome::StaleClaim:
             ESP_LOGI(TAG, "plugin job %u: stale completion ignored", static_cast<unsigned>(id));
             return sendJsonError(req, "409 Conflict", "stale claim");
-        }
-        const bool ok = reqDoc["ok"] | false;
-        job.state = ok ? JOB_DONE : JOB_ERROR;
-        job.updatedAt = nowMs();
-        job.result[0] = '\0';
-        if (!reqDoc["result"].isNull()) {
-            if (measureJson(reqDoc["result"]) >= sizeof(job.result)) {
-                snprintf(job.result, sizeof(job.result), "%s", "{\"error\":\"result too large\"}");
-            } else {
-                serializeJson(reqDoc["result"], job.result, sizeof(job.result));
-            }
-        }
-        ESP_LOGI(TAG, "plugin job %u %s", static_cast<unsigned>(id), ok ? "done" : "failed");
-        JsonDocument resp;
-        resp["ok"] = true;
-        return sendJson(req, resp);
+        case plugin_jobs::Outcome::NotFound:
+            break;
     }
     return sendJsonError(req, "404 Not Found", "no such running job");
 }
@@ -562,11 +518,11 @@ esp_err_t pluginJobCompleteHandler(httpd_req_t* req) {
 esp_err_t pluginJobStatusHandler(httpd_req_t* req) {
     const uint32_t id = strtoul(queryParam(req, "id").c_str(), nullptr, 10);
     static constexpr const char* kStateNames[] = {"empty", "pending", "running", "done", "error"};
-    for (auto& job : g_jobs) {
-        if (job.id != id || job.state == JOB_EMPTY) continue;
+    const plugin_jobs::Job* job = g_jobs.find(id);
+    if (job != nullptr) {
         std::string msg = "{\"id\":" + std::to_string(id) + ",\"state\":\"" +
-                          kStateNames[job.state & 0x07] + "\",\"result\":" +
-                          (job.result[0] ? job.result : "null") + "}";
+                          kStateNames[job->state & 0x07] + "\",\"result\":" +
+                          (job->result[0] ? job->result : "null") + "}";
         httpd_resp_set_type(req, "application/json");
         return httpd_resp_send(req, msg.c_str(), msg.size());
     }

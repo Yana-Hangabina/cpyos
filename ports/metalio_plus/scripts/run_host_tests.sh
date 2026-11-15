@@ -66,6 +66,9 @@ bash ports/metalio_plus/test/run_ws_protocol_test.sh
 echo "== multipart /upload parser (ASan/UBSan)"
 bash ports/metalio_plus/test/run_multipart_test.sh
 
+echo "== browser plugin job table (ASan/UBSan)"
+bash ports/metalio_plus/test/run_plugin_jobs_test.sh
+
 echo "== form/JSON helpers for the file-management API (ASan/UBSan)"
 bash ports/metalio_plus/test/run_form_fields_test.sh
 
