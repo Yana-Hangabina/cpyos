@@ -52,15 +52,27 @@ volatile bool g_portRadioBusy = false;
 namespace {
 
 constexpr const char* TAG = "PLUS-WIFI";
-// Lean driver profile: the default 16 static RX + 32 cached TX buffers do not
-// fit next to the S31 panel queues (esp_wifi_init: ESP_ERR_NO_MEM). Stay with
-// the precompiled driver but ask for fewer buffers at init time.
 wifi_init_config_t leanInitConfig() {
+    // The panel's two 128-line feeder queues leave the stock 16 static RX
+    // buffers without a contiguous internal block (esp_wifi_init NO_MEM). Two
+    // are enough to associate, scan and run TLS. Everything else (TX cache,
+    // management short buffers, aggregation) stays at the vendor defaults.
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-    // Only the RX pool is reduced; the S31 Wi-Fi library rejects a dynamic TX
-    // pool (esp_wifi_init: ESP_ERR_INVALID_ARG), so TX/mgmt stay at defaults.
-    cfg.static_rx_buf_num = 4;
-    cfg.dynamic_rx_buf_num = 16;
+    cfg.static_rx_buf_num = 2;
+    cfg.dynamic_rx_buf_num = 8;
+    cfg.nvs_enable = false;  // reference S31 profile: RAM-only driver config
+    // BA aggregation makes each static RX buffer carry the reorder window
+    // (16 x 1700 B); two of those do not fit, and even the second plain buffer
+    // failed. Single-stream TLS/HTTP does not need aggregation.
+    cfg.ampdu_rx_enable = 0;
+    cfg.ampdu_tx_enable = 0;
+    cfg.rx_ba_win = 1;
+    // With Wi-Fi/LWIP forced to internal RAM (SPIRAM_TRY_ALLOCATE_WIFI_LWIP=n)
+    // the stock 16 static + 32 cached TX buffers consume ~77 KB and starve the
+    // second static RX allocation. Four of each still cover one HTTP/TLS stream.
+    cfg.static_tx_buf_num = 4;
+    cfg.cache_tx_buf_num = 4;
+    cfg.mgmt_sbuf_num = 6;
     return cfg;
 }
 

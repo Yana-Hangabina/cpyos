@@ -25,11 +25,6 @@ constexpr int kGap = 6;
 constexpr unsigned long kCompleteHoldMs = 6000;
 constexpr int kCapsuleH = 56;
 constexpr int kCapsuleGap = 12;
-// Open AP (no passphrase): the page is already unauthenticated HTTP on a
-// network the user just created with the device in their hands.
-constexpr const char* kHotspotSsid = "CrossPoint-Reader";
-constexpr int kHotspotChannel = 1;
-constexpr int kHotspotMaxStations = 4;
 }  // namespace
 
 void PlusTransferActivity::onEnter() {
@@ -90,26 +85,16 @@ void PlusTransferActivity::startServer() {
 
 void PlusTransferActivity::startHotspot() {
   if (hotspotOn) return;
-  // setMode() is the documented entry point for enabling the radio, but only
-  // when it is down: softAP() keeps an already joined station (AP+STA), so a
-  // user who picked a network can still open the hotspot without dropping it.
-  if (WiFi.getMode() == WIFI_OFF && !NetworkStartup::setMode(renderer, WIFI_AP)) {
-    LOG_ERR("XFER", "hotspot: AP mode failed");
-    usbFailed = false;
-    state = PlusTransferState::ERROR;
-    return;
-  }
-  if (!WiFi.softAP(kHotspotSsid, nullptr, kHotspotChannel, 0, kHotspotMaxStations)) {
-    LOG_ERR("XFER", "hotspot: softAP failed (mode=%d)", static_cast<int>(WiFi.getMode()));
-    usbFailed = false;
-    state = PlusTransferState::ERROR;
-    return;
-  }
-  hotspotOn = true;
-  ssid = kHotspotSsid;
-  ip = WiFi.softAPIP().toString().c_str();
-  LOG_INF("XFER", "hotspot up: %s at %s", ssid.c_str(), ip.c_str());
-  if (state != PlusTransferState::SERVER_RUNNING) startServer();
+  // S31 SoftAP is not usable in the full shell image: the precompiled Wi-Fi
+  // library allocates a 752-byte beacon event buffer that does not fit next to
+  // the panel queues (alloc eb len=752 type=4 fail -> Load access fault), and it
+  // faults instead of returning an error. Refuse before touching the driver;
+  // STA transfers and the USB-drive path still work.
+  LOG_ERR("XFER", "hotspot unavailable on this image (S31 SoftAP beacon pool); use a Wi-Fi network or USB drive");
+  usbFailed = false;
+  state = PlusTransferState::ERROR;
+  requestUpdate();
+  return;
 }
 
 void PlusTransferActivity::stopHotspot() {

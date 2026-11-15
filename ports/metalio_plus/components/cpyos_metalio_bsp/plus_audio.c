@@ -638,6 +638,28 @@ static int32_t volume_factor(void) {
     return (int32_t)((int64_t)pct * pct * 65536 / 10000);
 }
 
+/* Release the I2S driver's DMA descriptors/buffers before a network session.
+ * The full shell leaves only ~27 KB contiguous internal RAM at Home; audio
+ * warming at boot (sound feedback) takes a chunk of the DMA pool and
+ * esp_wifi_init then fails with ESP_ERR_NO_MEM. The BT module stays in mode 1,
+ * so the next PCM write re-creates the channels through i2s_ensure(). */
+void plus_audio_release_i2s(void) {
+    if (atomic_load(&s_state) == PLUS_AUDIO_INITIALIZING) return;
+    if (atomic_load(&s_stream_ops) != 0) return;
+    plus_audio_pa(false);
+    if (s_tx) {
+        (void)i2s_channel_disable(s_tx);
+        (void)i2s_del_channel(s_tx);
+        s_tx = NULL;
+    }
+    if (s_rx) {
+        (void)i2s_channel_disable(s_rx);
+        (void)i2s_del_channel(s_rx);
+        s_rx = NULL;
+    }
+    s_i2s_ok = false;
+}
+
 int plus_audio_write_pcm(const int16_t* mono, int samples) {
     if (mono == NULL || samples <= 0) return -1;
     /* Only mode 1 clocks I2S. In mode 2/3 the module is a Bluetooth endpoint

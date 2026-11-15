@@ -752,7 +752,7 @@ void consoleHelp() {
     printf("commands: help info dmaheap cryptotest tracetext batt rtc sd imu touch keys slpinfo i2c sdwrite haptic [ms] panel [fast] window screenshot screenshotgray browser <url> tlsprobe <host> putfile <path> <bytes> flash <sd path> lang <zh|en> tap <lx> <ly> key <name> swipe <x0> <y0> <x1> <y1> crypto pinyin hyphen wifi light <0-100> [warm 0-100]\n"
            "          ap <ssid> [pass] | apoff | radiooff | web [ssid] [pass] | weboff | usbmsc on|off\n"
            "          wificonnect <ssid> <password> | selftest | touchraw | rtcset <epoch> | bt on|off|scan [seconds]\n"
-           "          settings [tab] | my [tab] | stats | stab <tab> | saction <n> | slist\n"
+           "          settings [tab] | my [tab] | camera | stats | stab <tab> | saction <n> | slist\n"
            "          wipe <dir> | ota [check|url <u>|channel 0|1] | pageturn 0|1 | pwroff\n");
     // Bench/debug hooks (kept on one line so `help` stays scannable).
     printf("          act areatest audio boothang cat cellprobe cellular cellularforget clean confirm cpu dict embfont "
@@ -1710,20 +1710,10 @@ void consoleLight(const char* args) {
 }
 
 void consoleAp(const char* args) {
-    char ssid[33] = {};
-    char pass[65] = {};
-    const int parsed = sscanf(args, "%32s %64s", ssid, pass);
-    if (parsed < 1) {
-        printf("ap: usage ap <ssid> [pass] | apoff\n");
-        return;
-    }
-    if (!WiFi.mode(WIFI_AP) || !WiFi.softAP(ssid, parsed >= 2 ? pass : nullptr)) {
-        printf("ap: failed (mode=%d)\n", (int)WiFi.getMode());
-        return;
-    }
-    const IPAddress ip = WiFi.softAPIP();
-    printf("ap: ssid=%s on=%d ip=%u.%u.%u.%u stations=%u\n", ssid, WiFi.getMode() == WIFI_AP ? 1 : 0,
-           (unsigned)ip[0], (unsigned)ip[1], (unsigned)ip[2], (unsigned)ip[3], (unsigned)WiFi.softAPgetStationNum());
+    (void)args;
+    // The S31 SoftAP path in the precompiled lib needs a beacon event buffer
+    // that this image cannot provide and faults instead of failing cleanly.
+    printf("ap: SoftAP unavailable on this image; use web <ssid> <pass> on a known network\n");
 }
 
 void consoleApOff() {
@@ -1746,18 +1736,16 @@ void consoleWeb(const char* args) {
     char pass[65] = {};
     const int parsed = sscanf(args, "%32s %64s", ssid, pass);
     IPAddress ip;
+    // See consoleAp: release render memory before the Wi-Fi driver allocates.
+    NetworkStartup::prepare(renderer);
     if (parsed >= 1) {
-        if (!WiFi.mode(WIFI_AP) || !WiFi.softAP(ssid, parsed >= 2 ? pass : nullptr)) {
-            printf("web: could not start the SoftAP\n");
-            return;
-        }
-        ip = WiFi.softAPIP();
-    } else {
-        ip = WiFi.localIP();
-        if (static_cast<uint32_t>(ip) == 0) {
-            printf("web: no Wi-Fi. Usage: web <ssid> [pass] | weboff\n");
-            return;
-        }
+        printf("web: SoftAP unavailable on this image; join a network first (wificonnect) and run web\n");
+        return;
+    }
+    ip = WiFi.localIP();
+    if (static_cast<uint32_t>(ip) == 0) {
+        printf("web: no Wi-Fi. Run wificonnect <ssid> <password>, then web\n");
+        return;
     }
     if (!web_transfer::start()) {
         printf("web: server failed to start\n");
@@ -1821,6 +1809,7 @@ void consoleUsbMsc(const char* args) {
 }
 
 void consoleWifi() {
+    NetworkStartup::prepare(renderer);
     const int count = WiFi.scanNetworks();
     printf("wifi: %d network(s)\n", count);
     for (int i = 0; i < count && i < 10; ++i) {
@@ -1853,6 +1842,7 @@ void consoleWifiConnect(const char* args) {
     WIFI_STORE.setLastConnectedSsid(ssid);
     const bool saved = WIFI_STORE.saveToFile();
     printf("wificonnect: stored=%d saved=%d ssid='%s'", stored, saved, ssid);
+    NetworkStartup::prepare(renderer);
     const int result = WiFi.begin(ssid, pass);
     printf(" result=%d status=%d ip=%s\n", result, static_cast<int>(WiFi.status()),
            WiFi.localIP().toString().c_str());
@@ -2156,6 +2146,8 @@ void consoleExec(char* line) {
         consoleSelect(args);
     } else if (strcmp(command, "settings") == 0) {
         consoleSettings(args);
+    } else if (strcmp(command, "camera") == 0) {
+        activityManager.goToCamera();
     } else if (strcmp(command, "my") == 0) {
         consoleMy(args);
     } else if (strcmp(command, "stats") == 0) {

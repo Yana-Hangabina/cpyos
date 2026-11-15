@@ -23,6 +23,9 @@
 // Port-only: the cellular link aliases WIFI_STA in the Arduino compat layer, so
 // releaseRadio() must be able to tell the modem apart from a real station.
 #include <PlusCellular.h>
+// Port-only: sound feedback warms the BH1098 I2S path at boot, whose DMA
+// descriptors sit in the same internal pool esp_wifi_init needs.
+#include <plus_audio.h>
 #endif
 
 namespace {
@@ -79,6 +82,12 @@ void logMemory(const char* stage) {
 }
 
 void prepare(GfxRenderer& renderer) {
+#if defined(CROSSPOINT_PLUS_PORT)
+  // The S31 panel feeder queues and the audio I2S DMA pool share internal RAM;
+  // with the full shell the Wi-Fi driver cannot allocate unless the audio
+  // channels are gone. A later cue re-creates them on demand.
+  plus_audio_release_i2s();
+#endif
   logMemory("before font reclaim");
   const MemorySnapshot before = readMemorySnapshot();
   if (!shouldReleaseRenderMemory(before)) return;

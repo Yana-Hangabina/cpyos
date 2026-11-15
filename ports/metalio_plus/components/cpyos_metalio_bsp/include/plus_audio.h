@@ -72,6 +72,10 @@ void plus_audio_set_volume(int percent);
 /* Drop the mode claim after the BT rail was cut (sleep / power off). */
 void plus_audio_shutdown(void);
 
+/* Free the I2S channels' DMA memory before a network session (esp_wifi_init
+ * needs contiguous internal/DMA blocks); the next PCM write re-creates them. */
+void plus_audio_release_i2s(void);
+
 /* ------------------------------------------------------- Bluetooth AT ----
  *
  * The BH1098G is also the board's Bluetooth audio SoC, and it is controlled
