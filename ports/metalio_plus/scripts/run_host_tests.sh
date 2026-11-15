@@ -33,7 +33,11 @@ python3 -m unittest ports.metalio_plus.test.test_package_metalio_plus \
                    ports.metalio_plus.test.test_reference_inventory
 
 bundle="$root/../../artifacts/cpyos-metalio-plus-0.0.0-untested.zip"
-if [[ -f "$bundle" ]]; then
+# Only verify a bundle produced from this tree. An older bundle (the 2026-11-09
+# bring-up zip) describes the single-slot layout and would fail the current
+# port-OTA notice checks for a reason that is not a regression.
+if [[ -f "$bundle" ]] && [[ ! -f ports/metalio_plus/build/cpyos_metalio_plus.bin \
+                           || "$bundle" -nt ports/metalio_plus/build/cpyos_metalio_plus.bin ]]; then
   python3 ports/metalio_plus/scripts/verify_metalio_bundle.py --bundle "$bundle"
 fi
 
