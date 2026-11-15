@@ -1,4 +1,5 @@
 #include "plus_bt_audio_activity.h"
+#include "plus_bt_audio_parse.h"
 
 #include <Arduino.h>
 #include <Logging.h>
@@ -33,26 +34,10 @@ struct WorkerCtx {
 };
 WorkerCtx g_worker{0, nullptr};
 
-bool isHexAddress(const char* text, size_t len) {
-  if (len != 12) return false;
-  for (size_t i = 0; i < len; ++i) {
-    const char c = text[i];
-    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) return false;
-  }
-  return true;
-}
-
-/* Vendor: "AT+BT:<12 hex><name>"; the name is whatever follows the address. */
-bool parseDeviceLine(const char* line, char* address, size_t addressCap, char* name, size_t nameCap) {
-  constexpr const char* kPrefix = "AT+BT:";
-  if (strncmp(line, kPrefix, 6) != 0) return false;
-  const char* payload = line + 6;
-  const size_t len = strlen(payload);
-  if (len < 12 || !isHexAddress(payload, 12)) return false;
-  snprintf(address, addressCap, "%.12s", payload);
-  snprintf(name, nameCap, "%s", payload + 12);
-  return true;
-}
+using plus_bt_audio::isConnectSuccess;
+using plus_bt_audio::isConnectTimeout;
+using plus_bt_audio::isInquiryComplete;
+using plus_bt_audio::parseDeviceLine;
 
 void trim(char* text) {
   size_t len = strlen(text);
@@ -265,12 +250,12 @@ void PlusBtAudioActivity::handleLine(const char* line) {
     LOG_INF("BTAUD", "inquiry started");
     return;
   }
-  if (strstr(line, "INQ COMPLETE") != nullptr) {
+  if (isInquiryComplete(line)) {
     if (phase_ == Phase::Scanning) phase_ = Phase::Idle;
     LOG_INF("BTAUD", "inquiry complete: %d device(s)", deviceCount_);
     return;
   }
-  if (strstr(line, "CONNECT SUCCESS") != nullptr) {
+  if (isConnectSuccess(line)) {
     phase_ = Phase::Connected;
     connectedIndex_ = (pendingConnectIndex_ >= 0 && pendingConnectIndex_ < deviceCount_) ? pendingConnectIndex_
                                                                                        : connectedIndex_;
@@ -278,7 +263,7 @@ void PlusBtAudioActivity::handleLine(const char* line) {
     LOG_INF("BTAUD", "connect success");
     return;
   }
-  if (strstr(line, "CONNECT TIMEOUT") != nullptr) {
+  if (isConnectTimeout(line)) {
     pendingConnectIndex_ = -1;
     setFailed(StrId::STR_BT_CONNECTION_FAILED);
     LOG_INF("BTAUD", "connect timeout (module gave up)");
