@@ -136,4 +136,3 @@ has no AFE; the client is push-to-talk only.
   Opus components are available, shipping this would be unverifiable code.
 - **WeChat mini-program is not portable** without the vendor cloud: every
   endpoint/WSS host and the device token are blank/cloud-issued.
-
