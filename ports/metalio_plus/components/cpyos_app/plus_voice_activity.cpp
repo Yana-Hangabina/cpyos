@@ -3,7 +3,6 @@
 #include <Arduino.h>
 #include <CrossPointSettings.h>
 #include <EpdFontFamily.h>
-#include <HalPowerManager.h>
 #include <HalStorage.h>
 #include <Logging.h>
 #include <WiFi.h>
@@ -16,7 +15,6 @@
 #include "I18n.h"
 #include "MappedInputManager.h"
 #include "NetworkStartup.h"
-#include "WifiCredentialStore.h"
 #include "activities/network/WifiSelectionActivity.h"
 #include "activities/util/KeyboardEntryActivity.h"
 #include "components/UITheme.h"
@@ -178,7 +176,6 @@ void PlusVoiceActivity::editToken() {
 }
 
 /* --------------------------------------------------------------- session -- */
-
 void PlusVoiceActivity::connectOrDisconnect() {
   if (plus_voice::running()) {
     endSession();
@@ -192,10 +189,8 @@ void PlusVoiceActivity::connectOrDisconnect() {
   notice_ = StrId::STR_NONE_OPT;
 
   if (WiFi.status() != WL_CONNECTED) {
-    if (trySilentNetwork()) {
-      beginConnect();
-      return;
-    }
+    // The shared sheet auto-connects the last saved network and gives the user
+    // progress/cancel; never block the UI task on a connect.
     wifiOwned_ = true;
     if (!startActivityForResultWith<WifiSelectionActivity>(
             [this](const ActivityResult& result) { onWifiResult(!result.isCancelled); })) {
@@ -216,32 +211,8 @@ void PlusVoiceActivity::onWifiResult(const bool connected) {
   beginConnect();
 }
 
-/* The browser and font-extras pages both found the Wi-Fi sheet's list rendering
- * fragments the internal heap; connecting the last saved network silently keeps
- * the TLS session's contiguous block intact. Falls back to the sheet. */
-bool PlusVoiceActivity::trySilentNetwork() {
-  HalPowerManager::Lock powerLock(/*quiet=*/true);
-  WIFI_STORE.loadFromFile();
-  const auto credential = WIFI_STORE.findCredential(WIFI_STORE.getLastConnectedSsid());
-  if (!credential.has_value()) {
-    LOG_INF(kTag, "no saved network for a silent connect");
-    return false;
-  }
-  if (!NetworkStartup::setMode(renderer, WIFI_STA)) return false;
-  WiFi.begin(credential->ssid.c_str(), credential->password.c_str());
-  const uint32_t deadline = millis() + 15000;
-  while (WiFi.status() != WL_CONNECTED && static_cast<int32_t>(deadline - millis()) > 0) {
-    delay(100);
-  }
-  const bool connected = WiFi.status() == WL_CONNECTED;
-  LOG_INF(kTag, "saved network connect %s", connected ? "ok" : "failed");
-  if (!connected) {
-    NetworkStartup::releaseRadio();
-    return false;
-  }
-  wifiOwned_ = true;
-  return true;
-}
+/* The Wi-Fi sheet auto-connects the last saved network and keeps the connect on
+ * its own task; this page never blocks the UI on a join. */
 
 void PlusVoiceActivity::beginConnect() {
   notice_ = StrId::STR_NONE_OPT;

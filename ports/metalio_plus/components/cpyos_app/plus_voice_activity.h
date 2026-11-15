@@ -43,7 +43,6 @@ class PlusVoiceActivity final : public Activity {
   void connectOrDisconnect();
   void beginConnect();
   void endSession();
-  bool trySilentNetwork();
   void onWifiResult(bool connected);
   void pollSession();
   void setTalk(bool held);
