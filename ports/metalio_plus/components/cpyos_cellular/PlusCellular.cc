@@ -175,9 +175,44 @@ const char* plus_cellular_ip(void) {
     return text;
 }
 
-/* Strong definition of the weak hook in plus_audio.c: P14 is shared, so the
- * BH1098 reset must be refused while the modem owns the rail (official board
- * recovers the modem on the P14 rising edge; we never cut it instead). */
-extern "C" bool plus_audio_rail_shared_busy(void) {
-    return plus_cellular_active() || plus_cellular_ready();
+/* Strong definitions of the weak hooks in plus_audio.c. P14 is shared, so a
+ * BH1098 power reset cuts the modem. The official board does not refuse audio
+ * while 4G is up: it tears the modem down before the reset and re-initialises
+ * it on the P14 rising edge (Nt26Board::PreparePowerOff /
+ * RecoverAfterPowerOnAsync). Mirror that here instead of failing audio. */
+namespace {
+std::atomic<bool> sRailCycleHadModem{false};
+std::atomic<bool> sRailRecoverActive{false};
+
+void railRecoverTask(void*) {
+    // P14 has just come back up: give the modem the vendor 1 s settle before
+    // the UART/netif are recreated. Audio's own handshake runs concurrently.
+    vTaskDelay(pdMS_TO_TICKS(1000));
+    const bool ok = plus_cellular_start(45000);
+    if (ok) {
+        ESP_LOGI(kTag, "4G recovered after the BT power reset");
+    } else {
+        ESP_LOGE(kTag, "4G recovery after the BT power reset failed");
+    }
+    sRailRecoverActive.store(false);
+    vTaskDelete(nullptr);
+}
+}  // namespace
+
+extern "C" void plus_audio_prepare_rail_cycle(void) {
+    const bool wasActive = plus_cellular_active() || plus_cellular_ready();
+    sRailCycleHadModem.store(wasActive);
+    if (!wasActive) return;
+    ESP_LOGW(kTag, "BT power reset will cut P14: stopping the modem first");
+    plus_cellular_stop();
+}
+
+extern "C" void plus_audio_rail_cycle_done(void) {
+    if (!sRailCycleHadModem.exchange(false)) return;
+    bool expected = false;
+    if (!sRailRecoverActive.compare_exchange_strong(expected, true)) return;
+    if (xTaskCreate(railRecoverTask, "cell-recover", 8192, nullptr, 3, nullptr) != pdPASS) {
+        sRailRecoverActive.store(false);
+        ESP_LOGE(kTag, "cannot start the 4G recovery task");
+    }
 }

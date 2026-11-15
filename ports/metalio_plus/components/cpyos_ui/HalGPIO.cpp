@@ -56,9 +56,11 @@ constexpr int kSwipeMinPx = 60;
 constexpr unsigned long kLongPressMs = 500;
 constexpr unsigned long kSwipeMaxMs = 700;
 
-// Motor pulse lengths by CPYOS haptic level (off/low/medium/high). The vendor
-// drive is 25 ms on TCA9555 P0.3; stay within its 100 ms minimum gap.
-constexpr uint16_t kHapticPulseMs[] = {0, 20, 35, 60};
+// Motor pulse lengths by CPYOS haptic level (off/weak/medium/strong), taken from
+// the vendor constants (main/haptic_feedback.cc: 35/50/70 ms). The vendor drives
+// those pulses at 70 % soft-PWM on TCA9555 P0.3; this port holds the line steady
+// until the motor polarity/feel is verified on hardware. Keep the 100 ms gap.
+constexpr uint16_t kHapticPulseMs[] = {0, 35, 50, 70};
 constexpr unsigned long kHapticMinGapMs = 100;
 
 esp_timer_handle_t hapticTimer = nullptr;

@@ -89,11 +89,13 @@ off the keys surface as `wasVolumeUp/DownPressed/Released` and
 
 - 16 kHz mono only; the BH1098G provides that clock in mode 1. Other sample
   rates are rejected by `HalAudioOutput` rather than resampled.
-- **4G and audio are mutually exclusive on this rail.** The BT reset cuts P14,
-  which also powers the modem, so `plus_audio` refuses to start while
-  `plus_cellular_active()/ready()` (weak hook implemented by `PlusCellular`).
-  Audio retries once 4G is stopped. The vendor instead recovers the modem on
-  the P14 rising edge.
+- **4G survives an audio start.** The BT reset cuts P14, which also powers the
+  modem, so `plus_audio` calls the weak `plus_audio_prepare_rail_cycle()` hook
+  first (the cellular component stops the modem) and
+  `plus_audio_rail_cycle_done()` right after the rail comes back up (the modem
+  is re-initialised in the background, vendor `Nt26Board` order). Audio is no
+  longer refused while 4G is active; an in-flight 4G transfer is interrupted by
+  the reset exactly as it is on the vendor firmware.
 - If a future power path cuts P1.4 (sleep/off), call `plus_audio_shutdown()`;
   the next use re-runs the reset + handshake.
 - Enabling sound feedback makes the first boot run the vendor BT reset (shared

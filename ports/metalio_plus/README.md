@@ -98,7 +98,7 @@ Both images `esp_app_desc`: project `cpyos_metalio_plus`, version `0.0.0-unteste
 | OTA | **hard-disabled** (`CPYOS_OTA_DISABLED`): the only published manifests target Read Pico, so check/install return "wrong device" instead of risking a cross-SoC flash |
 | IMU (SC7A20H) | **ported**: the shared `Imu` driver runs on a real Arduino-`Wire` backend over the BSP I2C1 bus; the shell starts the tilt sensor and feeds motion page-turn (tilt/shake) each loop. Unverified on hardware |
 | Frontlight (cool/warm) | **Not enabled in this build.** The compat capability (`FREEINK_CAP_FRONTLIGHT`) excludes the port, so `FrontlightManager` is a stub and GPIO6/7 are not driven; `light`/`/api/frontlight` only update settings. The vendor driver caps 100 % UI brightness at **10 % PWM full scale**; apply that cap before enabling, or the LEDs/driver can be over-driven. The `{6, 20000, 10, true, 7, false}` profile is left as the intended wiring. This is a documented gap, not a working feature |
-| Haptics (motor) | **ported**: the shell drives the TCA9555 P0.3 motor through the BSP's shadowed `..._motor_set()`. A new key/touch press starts one non-blocking pulse (20/35/60 ms for the low/medium/high settings, ≥100 ms apart, vendor drive is 25 ms); "Off" stops it. Polarity/duration unverified on hardware |
+| Haptics (motor) | **ported**: the shell drives the TCA9555 P0.3 motor through the BSP's shadowed `..._motor_set()`. A new key/touch press starts one non-blocking pulse (35/50/70 ms for the weak/medium/strong settings, ≥100 ms apart, matching the vendor constants); "Off" stops it. The vendor drives pulses at 70 % soft-PWM; this port holds the line steady until polarity/feel is verified on hardware |
 | Side volume keys | **ported**: TCA9555 P1.0/P1.1 (active low, vendor decode) map to Up/Down on every screen, alongside the cover keys and touch. Polarity/order unverified on hardware |
 | Water-ripple page turn | **ported as the vendor spatial wipe**: `HalDisplay::setPageTurnDirection` arms the next commit with `MODE_SPATIAL_WIPE_GL` (ten GL16 bands, each one phase later — the same staggered-phase idea as Read Pico's `e0470_page_turn`), on both the 1-bit and the 16-level push paths. `MODE_SPATIAL_WIPE_REVERSE` (bit 17, vendor patch) carries the back-page direction. Measured in the reader: `gray wipe dir=1`, 1005 ms vs 875 ms plain GL16 (+10 frames). The setting is visible again; visual quality still needs the user's eyes |
 | PCM playback (I²S), AI key | not ported. RTC (PCF8563), **SNTP time sync** (`esp_netif_sntp`, one server because this build uses `CONFIG_LWIP_SNTP_MAX_SERVERS=1`, China/mainland server selected by the content profile) and the fuel gauge (BQ27220) **are** ported |
@@ -439,11 +439,11 @@ firmware or the Read Pico table.
   clears `BoardConfig::ACTIVE.audio.buzzer` at boot. Do not reinstate a buzzer on
   this pin; the Plus's audio path is I²S, which is not ported.
 - **Motor and side keys are on the expander.** The motor is TCA9555 P0.3
-  (active high, 20/35/60 ms pulses) and the volume keys are P1.0/P1.1 (active
-  low, mapped to Up/Down). The BSP's shadowed output helper is used so the motor
-  write never clobbers the TPS65185 rail bits. **Polarity and the key order still
-  need a bench check**; if the motor runs inverted, swap the level writes in
-  `HalGPIO::updateHapticFeedback()`.
+  (active high, 35/50/70 ms pulses, vendor constants) and the volume keys are
+  P1.0/P1.1 (active low, mapped to Up/Down). The BSP's shadowed output helper is
+  used so the motor write never clobbers the TPS65185 rail bits. **Polarity and
+  the key order still need a bench check**; if the motor runs inverted, swap the
+  level writes in `HalGPIO::updateHapticFeedback()`.
 
 ## Provenance and licenses
 

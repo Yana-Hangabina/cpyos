@@ -122,6 +122,8 @@ machine and are summarized here by their key lines.
 | Audio | AI voice (xiaozhi PTT) | U | Tools → AI Voice: official headers/hello/framing (v1/v2/v3) over `esp_websocket_client`, Opus 16 kHz via `78/esp-opus-encoder`, config `/.crosspoint/voice.json` (URL + obfuscated token), hold-to-talk, no wake word/AEC/MCP. Managed deps fetched at configure. Needs a real server + headset; image 6,199,600 B (~485 KB spare). |
 | Diagnostics | Host gate (2026-11-15) | V | `bash scripts/run_host_tests.sh` **93 tests, all pass**: license/rc110 (uart_uhci + iot_eth attributed), packaging/flash/transfer/WebDAV/WS, feature presence on the current build (watchdog + writable-settings markers, `--allow-private` for the dev shell), display modes, gzip web pages, console help, **GC2145 table** (586 rows, pinned SHA-256, identical to the vendor header). WeRead 46+38+6 host tests; CFF parity 1.00; voice-frame, BT-parser and WAV-header suites. |
 | Camera | GC2145 still capture | U | Tools → Images (camera): vendor DVP driver + 586-entry GC2145 table + hardware JPEG q80, saved to `/photos/IMG_<epoch>.jpg`; LCD_CAM handed off with `bus_hold_low`/`bus_restore` + `waitForScanIdle`, panel re-pushed FULL. Needs hardware: exposure, first-frame ghosting, two captures, no-sensor path. |
+| Audio/4G | P14 rail sharing during a BT reset | U | `plus_audio` no longer refuses while 4G is active: a weak `plus_audio_prepare_rail_cycle()` stops the modem, the reset cuts P14, and `plus_audio_rail_cycle_done()` starts the vendor's `cell-recover` re-init after 1 s (Nt26Board order). Needs a 4G unit to confirm re-attach while the BT handshake finishes. |
+| Haptics | Vendor pulse widths | V (host/build) | Weak/medium/strong are now the vendor's 35/50/70 ms on TCA P0.3 (was 20/35/60). The vendor's 70 % soft-PWM is not ported yet; steady-on is kept until motor polarity/feel is checked on hardware. |
 
 ## Deliberately not ported (with reasons)
 
@@ -138,7 +140,6 @@ has a concrete blocker; none is silently missing.
 | WeChat mini-program bind/push | Every endpoint/WSS host and the device token come from the vendor cloud; no offline subset | Vendor cloud account/activation |
 | Real-time translation / cloud voice beyond PTT | Needs the vendor cloud ASR/translation service; the local path is push-to-talk only | A user-supplied compatible server |
 | Vendor wallpapers / sys-mon / factory test / MCP server | CPYOS standby images already cover wallpapers; the others have no consumer in this UI and the MCP surface depends on the AI voice channel | Product decision + the corresponding server |
-| Audio and 4G at the same time | P14 is shared; the BH1098 reset cuts the modem, so audio refuses while 4G is active (safe) | The official P14-rising-edge modem recovery (restart/re-attach) with a 4G unit to validate |
 
 ## Next verification order
 

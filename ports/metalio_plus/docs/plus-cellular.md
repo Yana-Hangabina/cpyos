@@ -57,9 +57,12 @@ framed driver in `cpyos_cellular` is the definitive test when hardware exists.
 
 - No SIM internal/external switch, signal bars (CSQ) or registration text in
   the UI; the official network tab has those.
-- No P14-rising-edge recovery beyond the boot order. The BH1098 audio reset also
-  cuts P14, so `plus_audio` refuses to initialise while the modem is active
-  (strong `plus_audio_rail_shared_busy()` hook); audio and 4G therefore do not
-  run at the same time. The official board recovers the modem on the rising
-  edge; that is not implemented.
+- No P14-rising-edge recovery on every rail change, only around the BH1098
+  power reset: `plus_audio` stops the modem before the reset (weak
+  `plus_audio_prepare_rail_cycle()` hook) and `PlusCellular` re-initialises it
+  in the background once P14 is high again
+  (`plus_audio_rail_cycle_done()` → `cell-recover` task, vendor
+  `PreparePowerOff` / `RecoverAfterPowerOnAsync` order). Audio and 4G now run
+  together; an in-flight download is interrupted by the reset, and a failed
+  recovery is logged without a reboot or Wi-Fi fallback (same as the vendor).
 - Over-the-air update / firmware download over 4G is untested.

@@ -408,26 +408,30 @@ esp_err_t plus_audio_bt_play_pause(void) { return plus_audio_at("AT+PP=1", NULL,
 
 static bool i2s_ensure(void);  /* defined below; the worker initialises it */
 
-/* The P14 rail is shared by 4G, BT and the PA. The cellular component provides
- * a strong definition on the Plus; when it reports the modem in use, the BT
- * reset must not run (cutting P14 would kill the data link). */
-bool plus_audio_rail_shared_busy(void) __attribute__((weak));
+/* The P14 rail is shared by 4G, BT and the PA, and the BH1098 power reset cuts
+ * it for ~1 s. The official board does not refuse audio while 4G is up: it
+ * stops the modem before the reset and re-initialises it on the rising edge
+ * (Nt26Board::PreparePowerOff / RecoverAfterPowerOnAsync). The cellular
+ * component provides both hooks; without it they are no-ops. */
+void plus_audio_prepare_rail_cycle(void) __attribute__((weak));
+void plus_audio_rail_cycle_done(void) __attribute__((weak));
 
 static void mode_worker(void* arg) {
     (void)arg;
     epd_board_metalio_eink4_plus_pa_set(false);
 
-    if (plus_audio_rail_shared_busy != NULL && plus_audio_rail_shared_busy()) {
-        ESP_LOGE(TAG, "audio init deferred: shared P14 rail is in use by 4G");
-        atomic_store(&s_state, PLUS_AUDIO_FAILED);
-        atomic_store(&s_worker_done, true);
-        vTaskDelete(NULL);
-        return;
+    if (plus_audio_prepare_rail_cycle != NULL) {
+        plus_audio_prepare_rail_cycle();
     }
 
     /* The rail is already on (BSP default); the reset gives the module a known
      * state and takes ~1.5 s, so it runs once per power cycle, not per retry. */
     bool powered = epd_board_metalio_eink4_plus_bt_power_reset() == ESP_OK;
+    if (plus_audio_rail_cycle_done != NULL) {
+        /* P14 is high again: let the modem re-attach in the background while
+         * this worker finishes the BT handshake. */
+        plus_audio_rail_cycle_done();
+    }
     if (!powered) {
         ESP_LOGE(TAG, "BT power reset failed");
         atomic_store(&s_state, PLUS_AUDIO_FAILED);

@@ -61,6 +61,8 @@ SHELL_MARKERS = {
     "4g transport": b"starting 4G data path",
     "sd sleep park": b"sdpark: read1=",
     "light-sleep handle reopen": b"light-sleep resume:",
+    "audio/4g rail cycle": b"BT power reset will cut P14",
+    "4g rail recovery": b"4G recovered after the BT power reset",
 }
 
 READER_MARKERS = {
