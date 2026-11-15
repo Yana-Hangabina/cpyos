@@ -48,7 +48,9 @@ public:
   bool prepareForDeepSleep();
   // Sleep-park entry point: flushes and closes every open descriptor (the
   // reader's Section keeps one for the whole book) and records the byte offset
-  // or directory cursor. False = do not sleep (fail closed).
+  // or directory cursor. New opens are refused until restoreAfterLightSleep()
+  // so a task running between parking and sleep cannot leave a fresh handle on
+  // the card. False = do not sleep (fail closed).
   bool quiesceForLightSleep();
   // Counterpart used after wake: remounts a card that vanished during sleep and
   // reopens every parked handle at its saved offset. False = at least one handle

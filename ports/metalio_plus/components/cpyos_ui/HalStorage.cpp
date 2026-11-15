@@ -14,6 +14,7 @@
 #include <freertos/semphr.h>
 
 #include <cerrno>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -298,6 +299,11 @@ SemaphoreHandle_t openFileMutex() {
 
 plus_open_file_link *s_openFilesHead = nullptr;
 
+// Set between parkOpenHandles() and unparkOpenHandles(): new opens are refused
+// so a task that wakes between parking and esp_light_sleep_start() cannot leave
+// a fresh FAT file object open on a card whose clock is about to stop.
+std::atomic<bool> s_handlesParked{false};
+
 void registerOpenFile(plus_open_file_link *link) {
   SemaphoreHandle_t mutex = openFileMutex();
   if (mutex == nullptr) return;
@@ -357,6 +363,9 @@ size_t countOpenFiles() {
 // short and this only runs on the standby path.
 bool parkOpenHandles() {
   bool ok = true;
+  // Refuse new opens for the whole park window (cleared by unparkOpenHandles,
+  // which the caller runs on failure too).
+  s_handlesParked.store(true);
   SemaphoreHandle_t mutex = openFileMutex();
   if (mutex != nullptr) xSemaphoreTake(mutex, portMAX_DELAY);
   for (plus_open_file_link *it = s_openFilesHead; it != nullptr; it = it->next) {
@@ -369,7 +378,10 @@ bool parkOpenHandles() {
         fprintf(stderr, "[SD] park: current offset unknown (errno=%d)\n", errno);
         ok = false;
       }
-      if (fsync(*it->fd) != 0) {
+      // Only a writable handle has anything to flush; a read-only file object
+      // must not turn a no-op fsync into a refused sleep.
+      const bool writable = (it->flags != nullptr && (*it->flags & (O_WRONLY | O_RDWR)) != 0);
+      if (writable && fsync(*it->fd) != 0) {
         fprintf(stderr, "[SD] park: fsync failed (errno=%d)\n", errno);
         ok = false;
       }
@@ -394,6 +406,8 @@ bool parkOpenHandles() {
     }
   }
   if (mutex != nullptr) xSemaphoreGive(mutex);
+  // The flag stays set until unparkOpenHandles() (also the failure path), so a
+  // partially parked state can never be mixed with fresh opens.
   return ok;
 }
 
@@ -444,6 +458,7 @@ bool unparkOpenHandles() {
     it->parked = false;
   }
   if (mutex != nullptr) xSemaphoreGive(mutex);
+  s_handlesParked.store(false);
   if (failed != 0) {
     fprintf(stderr, "[SD] light-sleep resume: %u handle(s) could not be reopened\n",
             static_cast<unsigned>(failed));
@@ -477,6 +492,11 @@ public:
   }
 
   bool open(const char *p, int flags) {
+    if (s_handlesParked.load()) {
+      fprintf(stderr, "[SD] open refused while parked for light sleep: %s\n", p != nullptr ? p : "?");
+      errno = EBUSY;
+      return false;
+    }
     path = p;
     openFlags = flags;
     // The simulator's FsApiConstants.h just includes <fcntl.h> and typedef int
@@ -493,6 +513,11 @@ public:
   }
 
   bool openAsDir(const char *p) {
+    if (s_handlesParked.load()) {
+      fprintf(stderr, "[SD] opendir refused while parked for light sleep: %s\n", p != nullptr ? p : "?");
+      errno = EBUSY;
+      return false;
+    }
     path = p;
     dir = opendir(p);
     directoryPosition = 0;
