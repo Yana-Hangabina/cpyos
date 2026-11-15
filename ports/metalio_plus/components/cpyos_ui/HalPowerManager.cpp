@@ -303,8 +303,14 @@ HalPowerManager::LightSleepWakeReason HalPowerManager::lightSleepFor(uint32_t se
     const bool wokeOnExt1 = (causes & (1u << ESP_SLEEP_WAKEUP_EXT1)) != 0;
 
     // 8. Wake. P1.7 must be sampled before ioexp_restore_keys() re-configures
-    //    the key ports, and while the rails are still dead.
-    const bool powerKeyLow = readPowerKeyLowAtWake();
+    //    the key ports, and while the rails are still dead. kiikoread requires
+    //    two low samples 30 ms apart before inheriting a key: a single sample of
+    //    a released contact can read low inside the wake latency.
+    bool powerKeyLow = readPowerKeyLowAtWake();
+    if (powerKeyLow) {
+        vTaskDelay(pdMS_TO_TICKS(30));
+        powerKeyLow = readPowerKeyLowAtWake();
+    }
     esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_EXT1);
     esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
 
