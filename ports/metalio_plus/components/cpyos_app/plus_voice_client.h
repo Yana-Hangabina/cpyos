@@ -71,7 +71,9 @@ bool saveConfig(const Config& cfg);
 bool start(const Config& cfg);
 // Requests a stop, stops PTT and waits up to ~15 s for the worker to close the
 // channel and delete itself. Safe to call when nothing is running.
-void stop();
+// Stops the worker and waits for it to release the socket. Returns false when
+// it is still exiting (the caller must not tear the radio down underneath it).
+bool stop();
 bool running();
 
 // Level-triggered: true while the user holds the talk button. Ignored until the

@@ -699,18 +699,19 @@ bool start(const Config& cfg) {
   return true;
 }
 
-void stop() {
+bool stop() {
   g_ctx.ptt.store(false);
   g_ctx.stop.store(true);
   if (g_task == nullptr) {
     g_ctx.done.store(true);
-    return;
+    return true;
   }
   const uint32_t deadline = millis() + kStopWaitMs;
   while (!g_ctx.done.load() && static_cast<int32_t>(deadline - millis()) > 0) {
     vTaskDelay(pdMS_TO_TICKS(20));
   }
-  if (!g_ctx.done.load()) {
+  const bool stopped = g_ctx.done.load();
+  if (!stopped) {
     /* Every blocking call on the worker has a bound (mic 250 ms, send 1 s, TLS
      * connect 15 s), so this is a stuck socket, not a normal exit. The worker's
      * state is static, so it is safe to leave it finishing on its own; the
@@ -718,6 +719,7 @@ void stop() {
     LOG_ERR(kTag, "worker did not stop in time; leaving it to exit on its own");
   }
   g_task = nullptr; /* self-deleting task: only ever drop the handle */
+  return stopped;
 }
 
 bool running() { return !g_ctx.done.load(); }

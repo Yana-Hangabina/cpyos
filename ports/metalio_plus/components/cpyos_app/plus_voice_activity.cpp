@@ -57,12 +57,16 @@ void PlusVoiceActivity::onEnter() {
 
 void PlusVoiceActivity::onExit() {
   exiting_ = true;
-  plus_voice::stop();
+  const bool stopped = plus_voice::stop();
   plus_audio_pa(false);
-  /* Only release a radio this page brought up; a session started elsewhere
-   * (file transfer, WeRead) keeps its own claim. */
+  /* Only release a radio this page brought up, and only once the worker has
+   * actually released the socket; a timed-out worker may still be inside TLS. */
   if (wifiOwned_) {
-    NetworkStartup::releaseRadio();
+    if (stopped) {
+      NetworkStartup::releaseRadio();
+    } else {
+      LOG_ERR(kTag, "worker still exiting; leaving the radio up");
+    }
     wifiOwned_ = false;
   }
   LOG_INF(kTag, "exit");
