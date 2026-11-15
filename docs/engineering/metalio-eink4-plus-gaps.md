@@ -118,30 +118,26 @@ plus the full `scripts/run_host_tests.sh`.
   starts NimBLE (`BLE HID host started`), the page reveals scan/paired/map and
   the live scan lists nearby peers (`yyyy`, `BH1098_BLE_YZ`, `midea`); `bt
   scan` reports start/stop memory. Only the physical pager pairing remains.
-- **CFF defect root-caused to the vendored FreeType CFF path (2026-11-13)**:
-  `test/otf_support/CffSizeHostTest.c` renders the SAME family shipped as
-  `.otf` (CFF) and `.ttf` (glyf) through the firmware's FreeType amalgamation at
-  one pixel size. Result: **CFF 62x62 ink vs glyf 31x30, advance 32 for both**
-  (ratio 2.07), and the outline control box is 3074 vs 1501 in 26.6 units while
-  `upem`/`x_scale`/advance are identical. The font data itself is consistent
-  (identical glyph bounds 16,-81..959,836; upem 1000; FontMatrix 0.001 for both
-  faces). So the defect is a **2.048x (≈2048/1000) outline scale inside the CFF
-  driver**, not our layout or the font files: ink doubles while metrics stay
-  right. The probe is now part of `run_otf_support_test.sh` and prints
-  `NOTE: CFF outline scale defect reproduced (ratio 2.07 != 1.0)`; flip it to a
-  hard failure once a stock FreeType build renders 1:1. Next step: diff the
-  vendored `ft_cff.c` amalgamation against stock FreeType 2.13.3 and look for a
-  hard-coded 2048 em (cffobjs/cffgload font-matrix application). Containment
-  (`SdCardFontRegistry` Plus-only skip + embedded-font skip) stays until fixed.
-- **CFF outlines are contained, not fixed (2026-11-13)**: every CFF surface
-  draws at ~2× the nominal ink size with nominal line metrics — embedded EPUB
-  faces (skipped by default) **and** SD `.otf` families (measured: selecting
-  `/fonts/TestOTF/…otf` produced overlapping 2× text). The defect sits in the
-  port's FreeType/FreeInkFont CFF path (TrueType/glyf is exact), so
-  `SdCardFontRegistry` now drops CFF files at discovery with
-  `Skipping CFF/OTF file (device renders CFF at 2x)` (Plus-only guard; Read
-  Pico renders CFF correctly). Fixing it needs a FreeType-level investigation
-  with on-glass A/B; until then users can use TTF/TTC families and `.cpfont`.
+- **CFF double-scale root cause found and fixed (2026-11-15)**:
+  the vendored FreeType amalgam does not link the `pshinter` module, so
+  `cff_slot_init()` leaves `glyph_hints` NULL. The Type 2 interpreter then
+  scales the outline itself (`cf2_getScaleAndHintFlag` sees `hinting == true`),
+  and `cff_slot_load` scales the same points a second time because
+  `builder.hints_funcs` is NULL. Result: ink at `x_scale²` (×2.0–2.7 depending
+  on size) while `horiAdvance` is scaled once — exactly the "2× ink, 1×
+  metrics" symptom. The earlier 2048/1000 hypothesis was wrong. The fix is a
+  guard in `cffgload.c` that clears `hinting` when no hinter is available;
+  host test `test/otf_support/CffSizeHostTest.c` now hard-fails if hinted and
+  unhinted loads disagree, and CFF vs glyf ink is 1.00. Carried by
+  `patches/freeink-sdk-cff/cff-otf.patch` (regenerated, reverse dry-run clean).
+  The Plus-only SD/embedded CFF skips are removed.
+- **CFF outlines were contained, not fixed (2026-11-13, superseded)**: every
+  CFF surface previously drew at ~2× the nominal ink size with nominal line
+  metrics — embedded EPUB faces (skipped by default) **and** SD `.otf` families
+  (measured: selecting `/fonts/TestOTF/…otf` produced overlapping 2× text).
+  `SdCardFontRegistry` and the reader skipped CFF faces Plus-only; Read Pico
+  was unaffected because its `FORCE_AUTOHINT` path re-loaded at NO_SCALE.
+  Both skips are removed now that the driver scales once.
 
 ## 2. Vendor features: implementation status
 

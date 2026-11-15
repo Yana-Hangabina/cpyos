@@ -6,6 +6,7 @@
 
 #include <Arduino.h>
 #include <GfxRenderer.h>
+#include <Logging.h>
 #include <WiFi.h>
 
 #include <algorithm>
@@ -22,6 +23,13 @@ namespace {
 constexpr unsigned long kPollMs = 500;
 constexpr int kGap = 6;
 constexpr unsigned long kCompleteHoldMs = 6000;
+constexpr int kCapsuleH = 56;
+constexpr int kCapsuleGap = 12;
+// Open AP (no passphrase): the page is already unauthenticated HTTP on a
+// network the user just created with the device in their hands.
+constexpr const char* kHotspotSsid = "CrossPoint-Reader";
+constexpr int kHotspotChannel = 1;
+constexpr int kHotspotMaxStations = 4;
 }  // namespace
 
 void PlusTransferActivity::onEnter() {
@@ -37,7 +45,9 @@ void PlusTransferActivity::onEnter() {
   usbConfirm = false;
   usbPromptAt = 0;
   usbFailed = false;
+  hotspotOn = false;
   usbRect = Rect{};
+  hotspotRect = Rect{};
   requestUpdate();
 
   if (WiFi.status() != WL_CONNECTED) {
@@ -53,8 +63,13 @@ void PlusTransferActivity::onEnter() {
 
 void PlusTransferActivity::onWifiResult(bool connected) {
   if (!connected) {
+    // No network is not a dead end: this page can raise its own hotspot, so
+    // stay here instead of bouncing the user back to the previous screen.
     NetworkStartup::releaseRadio();
-    finish();
+    ssid.clear();
+    ip.clear();
+    state = PlusTransferState::NO_NETWORK;
+    requestUpdate();
     return;
   }
   ssid = WiFi.SSID().c_str();
@@ -73,9 +88,53 @@ void PlusTransferActivity::startServer() {
   requestUpdate();
 }
 
+void PlusTransferActivity::startHotspot() {
+  if (hotspotOn) return;
+  // setMode() is the documented entry point for enabling the radio, but only
+  // when it is down: softAP() keeps an already joined station (AP+STA), so a
+  // user who picked a network can still open the hotspot without dropping it.
+  if (WiFi.getMode() == WIFI_OFF && !NetworkStartup::setMode(renderer, WIFI_AP)) {
+    LOG_ERR("XFER", "hotspot: AP mode failed");
+    usbFailed = false;
+    state = PlusTransferState::ERROR;
+    return;
+  }
+  if (!WiFi.softAP(kHotspotSsid, nullptr, kHotspotChannel, 0, kHotspotMaxStations)) {
+    LOG_ERR("XFER", "hotspot: softAP failed (mode=%d)", static_cast<int>(WiFi.getMode()));
+    usbFailed = false;
+    state = PlusTransferState::ERROR;
+    return;
+  }
+  hotspotOn = true;
+  ssid = kHotspotSsid;
+  ip = WiFi.softAPIP().toString().c_str();
+  LOG_INF("XFER", "hotspot up: %s at %s", ssid.c_str(), ip.c_str());
+  if (state != PlusTransferState::SERVER_RUNNING) startServer();
+}
+
+void PlusTransferActivity::stopHotspot() {
+  if (!hotspotOn) return;
+  hotspotOn = false;
+  // Keep a joined station alive: only the AP interface goes away.
+  WiFi.softAPdisconnect(false);
+  if (WiFi.status() == WL_CONNECTED) {
+    ssid = WiFi.SSID().c_str();
+    ip = WiFi.localIP().toString().c_str();
+    LOG_INF("XFER", "hotspot down; serving on the joined network %s", ip.c_str());
+    return;
+  }
+  LOG_INF("XFER", "hotspot down; no network left, stopping the server");
+  plus_transfer::stop();
+  ssid.clear();
+  ip.clear();
+  state = PlusTransferState::NO_NETWORK;
+}
+
 void PlusTransferActivity::onExit() {
   Activity::onExit();
   plus_transfer::stop();
+  // Drops the AP as well as any station (esp_wifi_deinit), so the hotspot never
+  // outlives the page.
   NetworkStartup::releaseRadio();
 }
 
@@ -83,6 +142,9 @@ void PlusTransferActivity::loop() {
   if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
     exitRequested = true;
   }
+
+  const bool actionsVisible =
+      state == PlusTransferState::SERVER_RUNNING || state == PlusTransferState::NO_NETWORK;
 
   if (state == PlusTransferState::SERVER_RUNNING) {
     const unsigned long now = millis();
@@ -108,7 +170,17 @@ void PlusTransferActivity::loop() {
     }
   }
 
-  if (state == PlusTransferState::SERVER_RUNNING && usbRect.width > 0 &&
+  if (actionsVisible && hotspotRect.width > 0 &&
+      mappedInput.wasTapInRect(hotspotRect.x, hotspotRect.y, hotspotRect.width, hotspotRect.height)) {
+    if (hotspotOn) {
+      stopHotspot();
+    } else {
+      startHotspot();
+    }
+    requestUpdate();
+  }
+
+  if (actionsVisible && usbRect.width > 0 &&
       mappedInput.wasTapInRect(usbRect.x, usbRect.y, usbRect.width, usbRect.height)) {
     if (!usbConfirm) {
       usbConfirm = true;
@@ -132,6 +204,36 @@ void PlusTransferActivity::loop() {
   }
 }
 
+// The hotspot and USB actions share one row of two capsules at the bottom of
+// the page. Both rects are (re)assigned here so the tap targets always match
+// what was drawn last.
+void PlusTransferActivity::drawActionCapsules() const {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const int pageWidth = renderer.getScreenWidth();
+  const int pageHeight = renderer.getScreenHeight();
+  const int contentBottom = pageHeight - metrics.buttonHintsHeight - kGap;
+  const int y = contentBottom - kCapsuleH;
+  const int side = metrics.contentSidePadding;
+  const int total = pageWidth - side * 2;
+  const int capsuleW = (total - kCapsuleGap) / 2;
+  const int textH = renderer.getLineHeight(UI_10_FONT_ID);
+
+  hotspotRect = Rect{side, y, capsuleW, kCapsuleH};
+  renderer.drawRoundedRect(hotspotRect.x, hotspotRect.y, hotspotRect.width, hotspotRect.height, 2,
+                           kCapsuleH / 2, true);
+  const char* hotspotLabel = hotspotOn ? tr(STR_WIFI_OFF) : tr(STR_CREATE_HOTSPOT);
+  const int hotspotTextW = renderer.getTextWidth(UI_10_FONT_ID, hotspotLabel, EpdFontFamily::BOLD);
+  renderer.drawText(UI_10_FONT_ID, hotspotRect.x + (hotspotRect.width - hotspotTextW) / 2,
+                    y + (kCapsuleH - textH) / 2, hotspotLabel, true, EpdFontFamily::BOLD);
+
+  usbRect = Rect{side + capsuleW + kCapsuleGap, y, total - capsuleW - kCapsuleGap, kCapsuleH};
+  renderer.drawRoundedRect(usbRect.x, usbRect.y, usbRect.width, usbRect.height, 2, kCapsuleH / 2, true);
+  const char* usbLabel = usbConfirm ? tr(STR_CONFIRM) : tr(STR_USB_DRIVE);
+  const int usbTextW = renderer.getTextWidth(UI_10_FONT_ID, usbLabel, EpdFontFamily::BOLD);
+  renderer.drawText(UI_10_FONT_ID, usbRect.x + (usbRect.width - usbTextW) / 2, y + (kCapsuleH - textH) / 2,
+                    usbLabel, true, EpdFontFamily::BOLD);
+}
+
 void PlusTransferActivity::renderRunning() const {
   const auto& metrics = UITheme::getInstance().getMetrics();
   const int pageWidth = renderer.getScreenWidth();
@@ -139,9 +241,10 @@ void PlusTransferActivity::renderRunning() const {
   const int subHeaderY = metrics.topPadding + metrics.headerHeight;
   const int subHeaderBottom = subHeaderY + metrics.tabBarHeight;
   const int contentBottom = pageHeight - metrics.buttonHintsHeight - kGap;
-  constexpr int kUsbCapsuleH = 56;
-  const int clipBottom = contentBottom - kUsbCapsuleH - 10;
+  const int clipBottom = contentBottom - kCapsuleH - 10;
 
+  // When the hotspot is up the sub-header carries the AP's SSID and address:
+  // that is the pair the user has to type on the phone.
   GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, tr(STR_FILE_TRANSFER));
   GUI.drawSubHeader(renderer, Rect{0, subHeaderY, pageWidth, metrics.tabBarHeight}, ssid.c_str(),
                     (std::string(tr(STR_IP_ADDRESS_PREFIX)) + ip).c_str());
@@ -153,6 +256,12 @@ void PlusTransferActivity::renderRunning() const {
     const int line12 = renderer.getLineHeight(UI_12_FONT_ID);
     const int textWidth = pageWidth - metrics.contentSidePadding * 2;
     int y = subHeaderBottom + kGap;
+
+    if (hotspotOn) {
+      renderer.drawText(UI_12_FONT_ID, metrics.contentSidePadding, y, tr(STR_HOTSPOT_MODE), true,
+                        EpdFontFamily::BOLD);
+      y += line12 + kGap;
+    }
 
     renderer.drawText(UI_12_FONT_ID, metrics.contentSidePadding, y, tr(STR_CALIBRE_SETUP), true,
                       EpdFontFamily::BOLD);
@@ -185,14 +294,34 @@ void PlusTransferActivity::renderRunning() const {
     }
   }
 
-  const int usbW = std::min(pageWidth - metrics.contentSidePadding * 2, 360);
-  const int usbX = (pageWidth - usbW) / 2;
-  const int usbY = contentBottom - kUsbCapsuleH;
-  renderer.drawRoundedRect(usbX, usbY, usbW, kUsbCapsuleH, 2, kUsbCapsuleH / 2, true);
-  const int usbTextH = renderer.getLineHeight(UI_10_FONT_ID);
-  renderer.drawCenteredText(UI_10_FONT_ID, usbY + (kUsbCapsuleH - usbTextH) / 2,
-                            usbConfirm ? tr(STR_CONFIRM) : tr(STR_USB_DRIVE), true, EpdFontFamily::BOLD);
-  usbRect = Rect{usbX, usbY, usbW, kUsbCapsuleH};
+  drawActionCapsules();
+
+  const auto labels = mappedInput.mapLabels(tr(STR_EXIT), "", "", "");
+  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+}
+
+// Reached when the user cancels the Wi-Fi picker: the page stays so the hotspot
+// can be raised from here.
+void PlusTransferActivity::renderNoNetwork() const {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const int pageWidth = renderer.getScreenWidth();
+  const int pageHeight = renderer.getScreenHeight();
+  const int clipBottom = pageHeight - metrics.buttonHintsHeight - kGap - kCapsuleH - 10;
+
+  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, tr(STR_FILE_TRANSFER));
+
+  {
+    const int top = metrics.topPadding + metrics.headerHeight;
+    const GfxRenderer::ClipScope clip(renderer, 0, top, pageWidth, std::max(0, clipBottom - top));
+    const int line12 = renderer.getLineHeight(UI_12_FONT_ID);
+    const int line10 = renderer.getLineHeight(UI_10_FONT_ID);
+    const int centre = (top + clipBottom) / 2;
+    renderer.drawCenteredText(UI_12_FONT_ID, centre - line12, tr(STR_CONNECTION_FAILED), true,
+                              EpdFontFamily::BOLD);
+    renderer.drawCenteredText(UI_10_FONT_ID, centre + line10 / 2, tr(STR_HOTSPOT_DESC));
+  }
+
+  drawActionCapsules();
 
   const auto labels = mappedInput.mapLabels(tr(STR_EXIT), "", "", "");
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
@@ -204,7 +333,13 @@ void PlusTransferActivity::render(RenderLock&&) {
 
   if (state == PlusTransferState::SERVER_RUNNING) {
     renderRunning();
+  } else if (state == PlusTransferState::NO_NETWORK) {
+    renderNoNetwork();
   } else {
+    // No action row in these states: clear the tap targets so a stale rect from
+    // the previous frame cannot be hit.
+    usbRect = Rect{};
+    hotspotRect = Rect{};
     GUI.drawHeader(renderer, Rect{0, metrics.topPadding, renderer.getScreenWidth(), metrics.headerHeight},
                    tr(STR_FILE_TRANSFER));
     const int centre = renderer.getScreenHeight() / 2;

@@ -106,6 +106,21 @@ const char* motionLabel() {
 }
 
 std::string wifiValue() {
+#if defined(CROSSPOINT_PLUS_PORT)
+  // 4G: the compat layer reports the modem link as a connected station and
+  // SSID() as "4G", which would read like a Wi-Fi join. Show the transport the
+  // user selected instead, plus the modem's own lease when there is one.
+  if (SETTINGS.networkType == CrossPointSettings::NETWORK_CELLULAR) {
+    const String ip = WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : String();
+    char buf[64];
+    if (ip.length() > 0) {
+      std::snprintf(buf, sizeof(buf), "%s %s", tr(STR_NETWORK_4G), ip.c_str());
+    } else {
+      std::snprintf(buf, sizeof(buf), "%s", tr(STR_NETWORK_4G));
+    }
+    return buf;
+  }
+#endif
   if (WiFi.status() == WL_CONNECTED) {
     char buf[64];
     std::snprintf(buf, sizeof(buf), I18N.get(StrId::STR_WIFI_CONNECTED_FMT), WiFi.SSID().c_str());

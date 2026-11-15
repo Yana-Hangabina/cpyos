@@ -60,6 +60,11 @@
 #include <plus_battery.h>
 #include <plus_charger.h>
 #include <CrossPointSettings.h>
+// The shared settings list is header-only and already compiled into the UI
+// component, so the POST handler below walks exactly the same rows the device
+// Settings screen and the CPYOS web server do.
+#include <SettingsList.h>
+#include <ArduinoJson.h>
 #include <mbedtls/sha256.h>
 
 #include <algorithm>
@@ -317,8 +322,9 @@ esp_err_t screenshotHandler(httpd_req_t* req) {
     return err;
 }
 
-// GET /api/settings — read-only view of the device settings that make sense to
-// inspect remotely. Writes intentionally stay in the device UI.
+// GET /api/settings — a compact view of the settings most worth inspecting
+// remotely. POST /api/settings (below) applies changes; this GET stays as-is so
+// the existing settings page keeps working.
 esp_err_t settingsHandler(httpd_req_t* req) {
     char body[320];
     snprintf(body, sizeof(body),
@@ -334,6 +340,195 @@ esp_err_t settingsHandler(httpd_req_t* req) {
              static_cast<unsigned>(SETTINGS.frontlightWarmth));
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, body, HTTPD_RESP_USE_STRLEN);
+}
+
+// POST /api/settings — the esp_http_server twin of
+// CrossPointWebServer::handlePostSettings(): a flat JSON object {key: value} is
+// clamped against the shared settings list, persisted with saveToFile() and the
+// frontlight is applied live.
+//
+// Two deliberate differences from a blind copy:
+//   * credentials are never writable (KOReader/OPDS passwords, Wi-Fi secrets),
+//     and anything whose key looks like a secret is refused, so a future
+//     credential row cannot be opened by accident;
+//   * unknown keys and out-of-range values are reported instead of silently
+//     ignored, and the whole batch is validated before the first write so a
+//     typo never half-applies.
+// Values are never logged — only key names, and only when rejected.
+constexpr size_t kMaxSettingsBody = 8192;
+
+esp_err_t sendSettingsJson(httpd_req_t* req, const char* status, const char* body) {
+    if (status != nullptr) httpd_resp_set_status(req, status);
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, body, HTTPD_RESP_USE_STRLEN);
+}
+
+bool containsIgnoreCase(const char* haystack, const char* needle) {
+    const size_t needleLen = std::strlen(needle);
+    for (const char* p = haystack; *p != '\0'; ++p) {
+        size_t i = 0;
+        while (i < needleLen && p[i] != '\0' &&
+               std::tolower(static_cast<unsigned char>(p[i])) == needle[i]) {
+            ++i;
+        }
+        if (i == needleLen) return true;
+    }
+    return false;
+}
+
+// Credentials and anything that reads like one stay device-only.
+bool isSecretSetting(const SettingInfo& s) {
+    if (s.key == nullptr) return true;
+    if (s.obfuscated || s.nameId == StrId::STR_KOREADER_PASSWORD) return true;
+    static const char* kSecretWords[] = {"password", "passwd", "secret", "token", "credential", "wifipass",
+                                         "wifissid"};
+    for (const char* word : kSecretWords) {
+        if (containsIgnoreCase(s.key, word)) return true;
+    }
+    return false;
+}
+
+// nullptr = acceptable, otherwise the reason reported back to the client.
+const char* settingValueProblem(const SettingInfo& s, JsonVariantConst value) {
+    switch (s.type) {
+        case SettingType::TOGGLE:
+            return (value.is<int>() || value.is<bool>()) ? nullptr : "bad value";
+        case SettingType::ENUM: {
+            if (!value.is<int>()) return "bad value";
+            const int maxValue = s.enumStringValues.empty()
+                                     ? static_cast<int>(s.enumLabels().size())
+                                     : static_cast<int>(s.enumStringValues.size());
+            const int parsed = value.as<int>();
+            return (parsed >= 0 && parsed < maxValue) ? nullptr : "bad value";
+        }
+        case SettingType::VALUE: {
+            if (!value.is<int>()) return "bad value";
+            const int parsed = value.as<int>();
+            return (parsed >= s.valueRange.min && parsed <= s.valueRange.max) ? nullptr : "bad value";
+        }
+        case SettingType::STRING: {
+            if (!value.is<const char*>()) return "bad value";
+            const char* text = value.as<const char*>();
+            const size_t length = text != nullptr ? std::strlen(text) : 0;
+            const size_t limit = s.stringMaxLen > 0 ? s.stringMaxLen - 1 : 256;
+            return length <= limit ? nullptr : "bad value";
+        }
+        default:
+            return "unsupported";
+    }
+}
+
+void applySettingValue(const SettingInfo& s, JsonVariantConst value, int& applied) {
+    switch (s.type) {
+        case SettingType::TOGGLE: {
+            const int parsed = value.as<int>() ? 1 : 0;
+            if (s.valuePtr) SETTINGS.*(s.valuePtr) = static_cast<uint8_t>(parsed);
+            applied++;
+            break;
+        }
+        case SettingType::ENUM: {
+            const int parsed = value.as<int>();
+            if (s.valuePtr) {
+                SETTINGS.*(s.valuePtr) = static_cast<uint8_t>(parsed);
+            } else if (s.valueSetter) {
+                s.valueSetter(static_cast<uint8_t>(parsed));
+            }
+            applied++;
+            break;
+        }
+        case SettingType::VALUE: {
+            const int parsed = value.as<int>();
+            if (s.valuePtr) {
+                SETTINGS.*(s.valuePtr) = static_cast<uint8_t>(parsed);
+            } else if (s.signedValuePtr) {
+                SETTINGS.*(s.signedValuePtr) = static_cast<int8_t>(parsed);
+            }
+            applied++;
+            break;
+        }
+        case SettingType::STRING: {
+            const char* text = value.as<const char*>();
+            const std::string parsed = text != nullptr ? text : "";
+            if (s.stringSetter) {
+                s.stringSetter(parsed);
+            } else if (s.stringMaxLen > 0) {
+                char* target = reinterpret_cast<char*>(&SETTINGS) + s.stringOffset;
+                strncpy(target, parsed.c_str(), s.stringMaxLen - 1);
+                target[s.stringMaxLen - 1] = '\0';
+            }
+            applied++;
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+esp_err_t settingsPostHandler(httpd_req_t* req) {
+    if (req->content_len <= 0 || static_cast<size_t>(req->content_len) > kMaxSettingsBody) {
+        return sendSettingsJson(req, "400 Bad Request", "{\"ok\":false,\"error\":\"body size\"}");
+    }
+    std::string body(static_cast<size_t>(req->content_len), '\0');
+    size_t received = 0;
+    while (received < body.size()) {
+        const int got = httpd_req_recv(req, &body[received], body.size() - received);
+        if (got <= 0) {
+            return sendSettingsJson(req, "408 Request Timeout", "{\"ok\":false,\"error\":\"short body\"}");
+        }
+        received += static_cast<size_t>(got);
+    }
+
+    JsonDocument doc;
+    const DeserializationError err = deserializeJson(doc, body.c_str(), body.size());
+    if (err || !doc.is<JsonObject>()) {
+        return sendSettingsJson(req, "400 Bad Request", "{\"ok\":false,\"error\":\"invalid json\"}");
+    }
+
+    // Validation pass: nothing is written until the whole batch is known good.
+    for (JsonPairConst pair : doc.as<JsonObjectConst>()) {
+        const char* key = pair.key().c_str();
+        bool known = false;
+        bool secret = false;
+        const char* problem = nullptr;
+        forEachSettingsListEntry(&sdFontSystem.registry(), [&](const SettingInfo& s) {
+            if (known || s.key == nullptr || std::strcmp(s.key, key) != 0) return;
+            known = true;
+            secret = isSecretSetting(s);
+            if (!secret) problem = settingValueProblem(s, pair.value());
+        });
+        if (!known) {
+            ESP_LOGW(TAG, "settings POST: unknown key '%s'", key);
+            return sendSettingsJson(req, "400 Bad Request", "{\"ok\":false,\"error\":\"unknown key\"}");
+        }
+        if (secret) {
+            ESP_LOGW(TAG, "settings POST: refused credential key '%s'", key);
+            return sendSettingsJson(req, "403 Forbidden", "{\"ok\":false,\"error\":\"not writable\"}");
+        }
+        if (problem != nullptr) {
+            ESP_LOGW(TAG, "settings POST: rejected value for '%s'", key);
+            char reply[96];
+            snprintf(reply, sizeof(reply), "{\"ok\":false,\"error\":\"bad value\",\"key\":\"%s\"}", key);
+            return sendSettingsJson(req, "400 Bad Request", reply);
+        }
+    }
+
+    int applied = 0;
+    for (JsonPairConst pair : doc.as<JsonObjectConst>()) {
+        const char* key = pair.key().c_str();
+        forEachSettingsListEntry(&sdFontSystem.registry(), [&](const SettingInfo& s) {
+            if (s.key == nullptr || std::strcmp(s.key, key) != 0) return;
+            applySettingValue(s, pair.value(), applied);
+        });
+    }
+
+    SETTINGS.saveToFile();
+    Frontlight.setWarmth(SETTINGS.frontlightWarmth);
+    Frontlight.setBrightness(SETTINGS.frontlightBrightness);
+    ESP_LOGI(TAG, "settings POST applied %d setting(s)", applied);
+
+    char reply[64];
+    snprintf(reply, sizeof(reply), "{\"ok\":true,\"applied\":%d}", applied);
+    return sendSettingsJson(req, nullptr, reply);
 }
 
 // GET /api/frontlight[?brightness=0..100&warmth=0..100&on=0|1]
@@ -465,9 +660,10 @@ esp_err_t jszipHandler(httpd_req_t* req) {
     return httpd_resp_send(req, jszip_minJs, sizeof(jszip_minJs));
 }
 
-// Settings on the Plus are owned by the device UI. This page reports them
-// read-only and allows the one live control the HTTP API already exposes: the
-// frontlight. Everything else points back to the device.
+// Settings on the Plus are shared with the CPYOS web server: GET reports a
+// compact view, POST /api/settings writes any non-credential row, and the
+// frontlight keeps its own live control. Rows the API does not expose still
+// live on the device.
 esp_err_t settingsPageHandler(httpd_req_t* req) {
     static const char page[] = R"HTML(<!doctype html><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -476,13 +672,15 @@ esp_err_t settingsPageHandler(httpd_req_t* req) {
 table{border-collapse:collapse;margin-bottom:16px}td{padding:4px 10px;border-bottom:1px solid #ddd}
 td:first-child{color:#555}input[type=range]{width:220px;vertical-align:middle}
 button{border:1px solid #999;background:#fff;border-radius:6px;padding:6px 10px}</style>
-<h2>设备设置（只读） / Device settings (read-only)</h2>
+<h2>设备设置 / Device settings</h2>
+<p style="font-size:13px;margin:0 0 12px">可用 <code>POST /api/settings</code> 写入同名字段（凭据类字段不开放）。
+Exposed rows can be written with <code>POST /api/settings</code> (credentials excluded).</p>
 <table id="t"></table>
 <h3>前光 / Frontlight</h3>
 <label>亮度 brightness <input id="b" type="range" min="0" max="100"></label><br><br>
 <label>色温 warmth <input id="w" type="range" min="0" max="100"></label><br><br>
 <button onclick="applyLight()">应用 / Apply</button><span id="st"></span>
-<p>其他设置请在设备上修改。 Change the remaining settings on the device.<br>
+<p>未列出的设置请在设备上修改。 Settings not listed here still live on the device.<br>
 <a href="/">Home</a> · <a href="/files">文件 / Files</a> · <a href="/fonts">字体 / Fonts</a></p>
 <script>
 async function load(){
@@ -1085,6 +1283,7 @@ bool start() {
     const httpd_uri_t screenshotUri = makeUri("/api/screenshot.bmp", HTTP_GET, screenshotHandler);
     const httpd_uri_t frontlightUri = makeUri("/api/frontlight", HTTP_GET, frontlightHandler);
     const httpd_uri_t settingsUri = makeUri("/api/settings", HTTP_GET, settingsHandler);
+    const httpd_uri_t settingsPostUri = makeUri("/api/settings", HTTP_POST, settingsPostHandler);
     const httpd_uri_t diagUri = makeUri("/api/diag", HTTP_GET, diagHandler);
     const httpd_uri_t filesZhUri = makeUri("/files/zh", HTTP_GET, filesPageHandler);
     const httpd_uri_t filesEnUri = makeUri("/files/en", HTTP_GET, filesPageHandler);
@@ -1115,6 +1314,7 @@ bool start() {
     httpd_register_uri_handler(s_server, &screenshotUri);
     httpd_register_uri_handler(s_server, &frontlightUri);
     httpd_register_uri_handler(s_server, &settingsUri);
+    httpd_register_uri_handler(s_server, &settingsPostUri);
     httpd_register_uri_handler(s_server, &diagUri);
     httpd_register_uri_handler(s_server, &filesZhUri);
     httpd_register_uri_handler(s_server, &filesEnUri);

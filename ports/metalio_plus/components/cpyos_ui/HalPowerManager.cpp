@@ -1,10 +1,22 @@
 #include "HalPowerManager.h"
 
+#include <driver/gpio.h>
 #include <esp_log.h>
+#include <esp_sleep.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 
+#include "BackgroundWork.h"
 #include "HalGPIO.h"
+#include "PortRadioState.h"
+#include "config.h"
+#include "cpyos_sd.h"
+#include "epd_board_metalio_eink4_plus.h"
+#include "epdiy.h"
 #include "plus_battery.h"
 #include "plus_battery_filter.h"
+// Included last: HalStorage.h defines the `Storage` singleton macro.
+#include "HalStorage.h"
 
 namespace {
 
@@ -13,6 +25,97 @@ plus_battery_sample_t s_sample{};
 unsigned long s_lastPollMs = 0;
 plus_battery::PercentFilter s_percent;
 bool s_lowWarned = false;
+
+uint8_t s_lastFailure = static_cast<uint8_t>(HalPowerManager::LightSleepFailure::None);
+int s_lastError = 0;
+
+void recordFailure(HalPowerManager::LightSleepFailure code, esp_err_t err) {
+    s_lastFailure = static_cast<uint8_t>(code);
+    s_lastError = static_cast<int>(err);
+}
+
+#if defined(CROSSPOINT_PLUS_PORT)
+
+// Hardware that was parked before esp_light_sleep_start(). Every bit has a
+// matching undo, and the undo runs in the vendor order on any failure path so a
+// refused sleep never leaves the panel biased or the card unmounted.
+enum : unsigned {
+    kParkedSd = 1u << 0,
+    kParkedTps = 1u << 1,
+    kParkedBus = 1u << 2,
+    kParkedEpd = 1u << 3,
+    kMaskedKeys = 1u << 4,
+    kWakePin = 1u << 5,
+    kArmedWake = 1u << 6,
+    kCutRails = 1u << 7,
+    kLatchedBus = 1u << 8,
+};
+
+// Wake sources live in the always-on domain: map the 32-bit mask of the one
+// pin we arm.
+constexpr uint64_t kIntLineMask = 1ULL << static_cast<unsigned>(IO_EXPANDER_INT_GPIO);
+
+// Vendor ordering: keys first (the expander must be back before any other I2C
+// user), then the P14->P5 rails, then the EPD bus/LCD, then the card. Each step
+// is attempted even when an earlier one failed, because a half-restored board is
+// worse than a logged second failure.
+bool restoreParkedHardware(unsigned applied, esp_err_t* firstError) {
+    esp_err_t first = ESP_OK;
+    auto note = [&first](esp_err_t err) {
+        if (err != ESP_OK && first == ESP_OK) first = err;
+    };
+
+    if ((applied & (kMaskedKeys | kWakePin | kArmedWake)) != 0) {
+        note(epd_board_metalio_eink4_plus_ioexp_restore_keys());
+    }
+    if ((applied & kCutRails) != 0) {
+        note(epd_board_metalio_eink4_plus_sleep_restore_rails());
+    }
+    if ((applied & (kParkedBus | kLatchedBus)) != 0) {
+        epd_board_metalio_eink4_plus_bus_restore();
+    }
+    if ((applied & kParkedSd) != 0) {
+        if (!HalStorage::getInstance().restoreAfterLightSleep()) first = ESP_FAIL;
+    }
+    if (firstError != nullptr) *firstError = first;
+    return first == ESP_OK;
+}
+
+// The expander INT# is open-drain (wired-OR with the accelerometer). Vendor
+// policy: configure it as a pulled-up input and require it to settle high
+// before arming EXT1 ANY_LOW, otherwise the wake source is already asserted and
+// esp_light_sleep_start() would return immediately (or be rejected).
+bool waitIntLineHigh() {
+    gpio_set_direction(IO_EXPANDER_INT_GPIO, GPIO_MODE_INPUT);
+    gpio_pullup_en(IO_EXPANDER_INT_GPIO);
+    gpio_pulldown_dis(IO_EXPANDER_INT_GPIO);
+    for (int i = 0; i < 30; ++i) {
+        if (gpio_get_level(IO_EXPANDER_INT_GPIO) != 0) return true;
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    ESP_LOGW(TAG, "GPIO%d still low after masking the expander", static_cast<int>(IO_EXPANDER_INT_GPIO));
+    return false;
+}
+
+// Latched at the instant the CPU returns, i.e. while the rails are still dead
+// and the expander still has P1.7 configured as an input. A press/release that
+// happens within the wake latency is missed, which is why three samples are
+// taken ~10 ms apart: the vendor firmware also treats a momentarily-low P1.7 as
+// "the power key woke us".
+bool readPowerKeyLowAtWake() {
+    constexpr int kPort = EPD_IO_POWER >> 3;
+    constexpr uint8_t kBit = static_cast<uint8_t>(1u << (EPD_IO_POWER & 7));
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        uint8_t port = 0xFF;
+        if (epd_board_metalio_eink4_plus_ioexp_read_port(kPort, &port) && (port & kBit) == 0) {
+            return true;
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    return false;
+}
+
+#endif  // CROSSPOINT_PLUS_PORT
 
 }  // namespace
 
@@ -37,7 +140,9 @@ void HalPowerManager::setPowerSaving(bool enable) {
     // 320/240 but the clock never leaves 320 (see BRINGUP 2026-11-12), so the
     // port keeps a fixed 320 MHz and this stays a no-op.
     (void)enable;
-}uint16_t HalPowerManager::getBatteryPercentage() const {
+}
+
+uint16_t HalPowerManager::getBatteryPercentage() const {
     if (millis() - s_lastPollMs >= BATTERY_POLL_MS) {
         plus_battery_sample_t sample{};
         if (PlusBattery_Read(&sample)) {
@@ -68,6 +173,163 @@ void HalPowerManager::setPowerSaving(bool enable) {
         s_lowWarned = false;
     }
     return static_cast<uint16_t>(s_percent.update(raw));
+}
+
+uint8_t HalPowerManager::lastLightSleepFailure() { return s_lastFailure; }
+
+int HalPowerManager::lastLightSleepError() { return s_lastError; }
+
+bool HalPowerManager::lightSleep(const HalGPIO& gpio) const {
+    // There is no "nap for a few milliseconds" primitive on this board: the TCA
+    // INT line is shared with the accelerometer, the panel PMIC must be parked,
+    // and the SD card has to be unmounted first. Everything therefore goes
+    // through lightSleepFor(); reporting success here would only hide a caller
+    // that never parks anything.
+    (void)gpio;
+    recordFailure(LightSleepFailure::NotPorted, 0);
+    return false;
+}
+
+bool HalPowerManager::canStandbyLightSleep(const HalGPIO& gpio) const {
+#if defined(CROSSPOINT_PLUS_PORT)
+    // Fail closed: every condition below is a state in which the park sequence
+    // would either be pointless (USB power keeps the console alive and the rails
+    // irrelevant) or unsafe (a live radio/worker/boot transaction touching I2C,
+    // SPI or the card while the expander and the bus are masked).
+    if (!epd_board_metalio_eink4_plus_ioexp_ok()) return false;  // no wake source
+    if (epd_current_board() == nullptr) return false;
+    if (gpio.isUsbConnected()) return false;
+    if (g_portRadioBusy) return false;  // radio bring-up/teardown in flight
+    if (background_work::active()) return false;  // cache/comment/download worker
+    // SD: either there is no card (nothing to quiesce) or the storage lock must
+    // be free right now, i.e. no FAT transaction is in flight.
+    return HalStorage::getInstance().canParkForLightSleep();
+#else
+    (void)gpio;
+    return false;
+#endif
+}
+
+HalPowerManager::LightSleepWakeReason HalPowerManager::lightSleepFor(uint32_t seconds) const {
+#if !defined(CROSSPOINT_PLUS_PORT)
+    (void)seconds;
+    return LightSleepWakeReason::Failed;
+#else
+    recordFailure(LightSleepFailure::None, 0);
+    if (seconds == 0) {
+        recordFailure(LightSleepFailure::NotAllowed, 0);
+        return LightSleepWakeReason::Failed;
+    }
+    if (!epd_board_metalio_eink4_plus_ioexp_ok() || epd_current_board() == nullptr) {
+        recordFailure(LightSleepFailure::NotAllowed, ESP_ERR_INVALID_STATE);
+        return LightSleepWakeReason::Failed;
+    }
+
+    unsigned applied = 0;
+    // Restores whatever was parked and reports Failed. Used only before the CPU
+    // actually sleeps: after a successful wake the restore runs on its own so a
+    // single failing step still gets logged with its own code.
+    auto abortPark = [&applied](LightSleepFailure code, esp_err_t err) {
+        esp_err_t restoreErr = ESP_OK;
+        restoreParkedHardware(applied, &restoreErr);
+        recordFailure(code, err);
+        ESP_LOGW(TAG, "light sleep refused at %u (err=%d, restore=%d)", static_cast<unsigned>(code),
+                 static_cast<int>(err), static_cast<int>(restoreErr));
+        return LightSleepWakeReason::Failed;
+    };
+
+    // 1. SD quiescence: flush + close every open file under the storage lock.
+    //    Failing here means the card cannot be proven safe, so never sleep.
+    if (!HalStorage::getInstance().quiesceForLightSleep()) {
+        return abortPark(LightSleepFailure::SdPark, ESP_FAIL);
+    }
+    applied |= kParkedSd;
+
+    // 2. Panel PMIC to SLEEP, then park the parallel bus (vendor order).
+    esp_err_t err = epd_board_metalio_eink4_plus_tps_enter_sleep();
+    if (err != ESP_OK) return abortPark(LightSleepFailure::TpsSleep, err);
+    applied |= kParkedTps;
+
+    epd_board_metalio_eink4_plus_bus_hold_low();
+    applied |= kParkedBus;
+
+    // 3. The epdiy power-off the display driver itself uses at the end of every
+    //    push: keeps VCOM/PWRUP de-asserted while the rails go away.
+    epd_poweroff();
+    applied |= kParkedEpd;
+
+    // 4. Expander: TPS pins low, keys idle high, P1.7 sampled as an input.
+    err = epd_board_metalio_eink4_plus_ioexp_mask_for_sleep();
+    if (err != ESP_OK) return abortPark(LightSleepFailure::IoExpMask, err);
+    applied |= kMaskedKeys;
+
+    if (!epd_board_metalio_eink4_plus_ioexp_enable_power_wake_pin()) {
+        return abortPark(LightSleepFailure::PowerWakePin, ESP_ERR_INVALID_STATE);
+    }
+    applied |= kWakePin;
+
+    if (!waitIntLineHigh()) return abortPark(LightSleepFailure::IntLineLow, ESP_ERR_TIMEOUT);
+
+    // 5. Wake sources: EXT1 ANY_LOW on the expander INT plus the timer.
+    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+    if (!esp_sleep_is_valid_wakeup_gpio(IO_EXPANDER_INT_GPIO)) {
+        return abortPark(LightSleepFailure::WakeConfig, ESP_ERR_INVALID_ARG);
+    }
+    err = esp_sleep_enable_ext1_wakeup_io(kIntLineMask, ESP_EXT1_WAKEUP_ANY_LOW);
+    if (err != ESP_OK) return abortPark(LightSleepFailure::WakeConfig, err);
+    err = esp_sleep_enable_timer_wakeup(static_cast<uint64_t>(seconds) * 1000000ULL);
+    if (err != ESP_OK) return abortPark(LightSleepFailure::TimerConfig, err);
+    applied |= kArmedWake;
+
+    // 6. Cut the shared peripheral rails (P5 then P14) and latch the parked EPD
+    //    pads. Ordering and registration of the restore responsibility follow
+    //    the vendor policy: mark first, then cut, because a failed write may
+    //    already have changed some outputs.
+    applied |= kCutRails;
+    err = epd_board_metalio_eink4_plus_sleep_cut_rails();
+    if (err != ESP_OK) return abortPark(LightSleepFailure::RailCut, err);
+    epd_board_metalio_eink4_plus_bus_latch_for_sleep();
+    applied |= kLatchedBus;
+
+    // 7. Sleep. The UI task owns this call (never the render task): the park
+    //    sequence drives I2C/GPIO directly.
+    const esp_err_t sleepErr = esp_light_sleep_start();
+    // Bitmap form: esp_sleep_get_wakeup_cause() is deprecated in IDF 6.x.
+    const uint32_t causes = esp_sleep_get_wakeup_causes();
+    const bool wokeOnExt1 = (causes & (1u << ESP_SLEEP_WAKEUP_EXT1)) != 0;
+
+    // 8. Wake. P1.7 must be sampled before ioexp_restore_keys() re-configures
+    //    the key ports, and while the rails are still dead.
+    const bool powerKeyLow = readPowerKeyLowAtWake();
+    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_EXT1);
+    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
+
+    esp_err_t restoreErr = ESP_OK;
+    const bool restored = restoreParkedHardware(applied, &restoreErr);
+    if (sleepErr != ESP_OK) {
+        recordFailure(LightSleepFailure::SleepStart, sleepErr);
+        ESP_LOGW(TAG, "light sleep returned %s", esp_err_to_name(sleepErr));
+        return LightSleepWakeReason::Failed;
+    }
+    if (!restored) {
+        recordFailure(LightSleepFailure::Restore, restoreErr);
+        ESP_LOGE(TAG, "wake restore failed (%s); SD/rails may be incomplete",
+                 esp_err_to_name(restoreErr));
+        return LightSleepWakeReason::Failed;
+    }
+
+    // A bare GPIO2 wake is NOT a power key: the accelerometer shares that line,
+    // and a key released inside the wake latency reads high here. Only an EXT1
+    // wake with P1.7 actually low is reported as PowerButton.
+    if (wokeOnExt1 && powerKeyLow) {
+        recordFailure(LightSleepFailure::None, 0);
+        ESP_LOGI(TAG, "light sleep woke on the power key");
+        return LightSleepWakeReason::PowerButton;
+    }
+    recordFailure(LightSleepFailure::None, 0);
+    ESP_LOGI(TAG, "light sleep woke on %s", wokeOnExt1 ? "GPIO2 (not the key)" : "timer");
+    return LightSleepWakeReason::Timer;
+#endif
 }
 
 HalPowerManager::Lock::Lock(bool /*quiet*/) {}

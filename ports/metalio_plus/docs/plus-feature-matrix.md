@@ -41,8 +41,8 @@ machine and are summarized here by their key lines.
 | Reader | Bookmarks | V | menu "切换书签" -> `Saving 1 bookmarks`, corner ribbon on the page, menu gains a "书签" entry, survives a reboot |
 | Reader | Annotations | V | long-press selects a word and opens 高亮 / 批注内容; highlight applied and the 16-level shading was confirmed **on the glass by the user** (2026-11-12) |
 | Reader | Dictionary (StarDict) | V | fixture `/dictionaries/test/test.{idx,dict,ifo}`: index built from 4 entries (qidx sidecar written), `hello` -> 24 B, `你好` -> 17 B, miss reported as NotFound (`CMD:dict <word>`) |
-| Reader | EPUB embedded fonts (A5) | V (glyf fonts; CFF skipped) | embedded **TrueType** used: `Embedded EPUB font: SHSansSC @18pt id=-1407635844 (18184 bytes)`, clean layout. Embedded **CFF** faces are skipped by default with `embedded EPUB font skipped (CFF scale mismatch)`: this panel renders CFF glyphs at ~2x with 1x metrics (verified on glass, overlapping text). `embfont 1` lifts the skip for A/B only (2026-11-13) |
-| Reader | SD font families (`/fonts`) | V (TTF; CFF guarded) | Uploaded `/fonts/TestTTF/test-ttf-cn.ttf` over WebDAV: `Found family: TestTTF`, `Resident TTF … (1563 KB) in PSRAM`, `Reader TTF face loaded: 1024 KB cache / 4096 glyphs (reading budget)`, `Loaded TTF font: TestTTF @ 16pt`, page renders in the SD face. A CFF `.otf` family is skipped at discovery with `Skipping CFF/OTF file (device renders CFF at 2x)`: selecting it drew overlapping ~2x text — same defect as the embedded CFF faces, so the port hides such families instead of letting users pick a broken face (2026-11-13) |
+| Reader | EPUB embedded fonts (A5) | V (glyf) / host-fixed CFF | embedded **TrueType** used: `Embedded EPUB font: SHSansSC @18pt id=-1407635844 (18184 bytes)`, clean layout. Embedded **CFF** faces were skipped while a FreeType double-scale was open; the driver now loads unhinted when no `pshinter` is linked, the host regression pins hinted==unhinted (ink CFF/TTF ratio 1.00), and both skips are removed. Device page render with a CFF EPUB is the remaining check (2026-11-15) |
+| Reader | SD font families (`/fonts`) | V (TTF) / host-fixed CFF | Uploaded `/fonts/TestTTF/test-ttf-cn.ttf` over WebDAV: `Found family: TestTTF`, `Resident TTF … (1563 KB) in PSRAM`, `Reader TTF face loaded: 1024 KB cache / 4096 glyphs (reading budget)`, `Loaded TTF font: TestTTF @ 16pt`, page renders in the SD face. CFF `.otf` families were hidden at discovery for the same double-scale bug; the discovery skip is gone and the host test covers the fix. Device selection of an `.otf` family still needs one pass (2026-11-15) |
 | Reader | XTC comic | V | `exp/make_test_xtc.py` generates a two-page 480x800 1-bit XTC (96,132 B); on the card it opens as `XtcReader`, renders page 1 and page 2/2 (`Rendered page 2/2 (1-bit)`) with the frame/diagonal fixture (2026-11-12) |
 | Reader | Footnotes | V | crafted EPUB (`epub:type="noteref"` → `notes.xhtml#fn1`): the More panel shows 脚注, activating it opens the note; on this probe the inline card found no body (`footnote card: no body for notes.xhtml`) and took its designed fallback to jump to the notes page ("1. The footnote body text.", 100%) (2026-11-12) |
 | Reader | JJWXC placeholder page + "缓存本章" button | V | `/tmp/menu.png` (uncached chapter 6 placeholder) |
@@ -103,6 +103,20 @@ machine and are summarized here by their key lines.
 | Diagnostics | automated regression (`exp/plus_soak.py`) | V | PASS: 11 screenshots, 21 heartbeats, SD, 0 fatal; clears the parked `open` target at the end |
 | Diagnostics | scripted in-app navigation | V | `CMD:ring <n>` / `CMD:confirm` drive each activity's debug hooks; JJWXC logs `state -> N` on every page change |
 | Diagnostics | SD bench hooks | V | `CMD:sdwrite`, `CMD:sdstress <n>` (write + full scan), `CMD:sdremount` |
+
+## 2026-11-15 batch (implemented, build-verified, device pending)
+
+| Area | Feature | Status | Notes |
+|---|---|---|---|
+| Network | WeRead reading-time sync | U | Ported from the dev tree: `WeReadReadingClock`, per-book `WSTB` ledger, `Kind::TimeSync`, `Phase::VerifyTimeSync`, consent row in Manage. Readpico + Plus build clean; device pass pending. EN i18n headroom is now **10 B**. |
+| Network | WeRead paid/locked chapter placeholders | U | `skipChapter` + preview heuristics + `<!--wr-unavailable-->` pages; a 1701-chapter paid book now caches the free chapters and skips the rest instead of aborting. Build-verified only. |
+| Network | 4G as the connection for every app | U | `WifiSelectionActivity` treats an active modem link as connected (worker bring-up, no scan/`setMode`), `releaseRadio()` no longer stops 4G, `cellprobe` persists the verdict and `cellularforget` re-probes. Needs a 4G unit. |
+| Network | 4G status row | U | My page shows `4G <ip>` when the modem is active. |
+| Web | `POST /api/settings` | U | Two-pass validation, credential keys refused, values never logged, `saveToFile` + live frontlight. 32 HTTP + 12 WebDAV routes of 48. |
+| Web | SoftAP hotspot from the transfer page | U | `CrossPoint-Reader`, open AP, AP+STA when a station is joined; stop returns to STA; radio released on exit. |
+| Power | Standby light sleep | U | Vendor sequence (TPS sleep, bus hold, EPD off, expander mask, P1.7 wake pin, EXT1 GPIO2 ANY_LOW + timer, rail cut, bus latch). Fails closed when any HalFile/DIR is open (the reader's Section keeps one), so standby over Home sleeps and standby over a book does not yet. |
+| Audio | I2S warm-up retry | U | A Wi-Fi scan can hold the internal DMA pool; the shell now retries a failed handshake up to 3× with a 15 s backoff once the radio is idle. |
+| Audio | Embedded/SD CFF fonts | V (host) | FreeType double-scale fixed; both Plus skips removed; host parity 1.00. One on-glass page render still to do. |
 
 ## Next verification order
 

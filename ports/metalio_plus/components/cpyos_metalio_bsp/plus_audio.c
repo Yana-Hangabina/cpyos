@@ -207,6 +207,20 @@ plus_audio_state_t plus_audio_state(void) {
     return (plus_audio_state_t)atomic_load(&s_state);
 }
 
+esp_err_t plus_audio_retry(void) {
+    /* The worker is one-shot: a failed attempt (e.g. I2S DMA refused while a
+     * Wi-Fi scan holds internal DMA) would otherwise leave audio dead for the
+     * whole power cycle. Only a finished, failed attempt may be restarted; an
+     * in-flight handshake must not be duplicated. */
+    const plus_audio_state_t st = plus_audio_state();
+    if (st == PLUS_AUDIO_INITIALIZING || st == PLUS_AUDIO_READY) return ESP_OK;
+    if (st != PLUS_AUDIO_FAILED || !atomic_load(&s_worker_done)) return ESP_ERR_INVALID_STATE;
+    atomic_store(&s_worker_done, false);
+    atomic_store(&s_state, PLUS_AUDIO_NOT_READY);
+    atomic_store(&s_worker_started, false);
+    return plus_audio_init();
+}
+
 bool plus_audio_mode_ready(void) {
     return plus_audio_state() == PLUS_AUDIO_READY;
 }

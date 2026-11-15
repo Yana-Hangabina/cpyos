@@ -22,6 +22,9 @@
 #include "ReaderFontPreview.h"
 #include "ReaderPageCache.h"
 #include "ReaderToolbarUi.h"
+#ifdef ENABLE_CHINESE_VERSION
+#include "activities/apps/weread/WeReadTimeSync.h"
+#endif
 #include "components/OptionPopup.h"
 #ifdef BOARD_HAS_PSRAM
 #include "booksource/PsramAllocator.h"
@@ -144,6 +147,15 @@ class EpubReaderActivity final : public ReaderActivity {
   char wereadBookId_[64] = {};
   bool clearInitialProgressAfterSave_ = false;
   bool maybeOfferCompleteChineseFont();
+  // Effective reading-time accounting for WeRead progress sync. The clock only
+  // accumulates; whole seconds are flushed to the per-book ledger on a 30 s
+  // cadence and on exit, which keeps the upload idempotent across sessions.
+  weread_time_sync::ReadingClock weReadClock_;
+  uint64_t weReadLastSampleMs_ = 0;
+  bool weReadTracking_ = false;
+  void trackWeReadTime();
+  void flushWeReadPendingSeconds();
+  void kickWeReadTimeSync();
 #endif
 
   // Toolbar reader menu (SETTINGS.readerMenuStyle == READER_MENU_TOOLBAR): drawn

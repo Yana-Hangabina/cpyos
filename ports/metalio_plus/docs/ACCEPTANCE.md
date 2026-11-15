@@ -1,8 +1,11 @@
 # Metalio E-INK4 Plus — acceptance checklist
 
-Every item below is reproducible in this repository. **Nothing in the firmware
-has run on hardware yet**; the device rows stay unchecked until a real unit
-passes them and the evidence is recorded here.
+Every item below is reproducible in this repository. **Sections 1–4 are green;
+section 5 has been exercised on one unit and the per-feature evidence now lives
+in [`plus-feature-matrix.md`](plus-feature-matrix.md).** The unchecked rows here
+are kept as the original bring-up checklist; use the matrix for the current
+state (verified / untested / blocked), because it is updated with every device
+session.
 
 ## 1. Build gates (software)
 

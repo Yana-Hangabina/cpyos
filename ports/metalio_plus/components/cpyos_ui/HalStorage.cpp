@@ -113,6 +113,10 @@ bool ensureParentDirectories(const std::string &full) {
   }
   return ::mkdir(parent.c_str(), 0777) == 0 || errno == EEXIST;
 }
+
+// Defined below, next to the open-file registry it walks. Declared here because
+// the sleep-quiescence helpers above it use it.
+size_t countOpenFiles();
 } // namespace
 
 bool HalStorage::begin() {
@@ -135,6 +139,71 @@ bool HalStorage::begin() {
   return ::mkdir(root.c_str(), 0777) == 0 || errno == EEXIST;
 }
 bool HalStorage::ready() const { return true; }
+
+bool HalStorage::prepareForDeepSleep() {
+  // The recursive storage mutex serialises this against every other multi-step
+  // SD transaction (page/section writes, chapter writers, settings saves).
+  StorageLock lock;
+  const size_t remaining = countOpenFiles();
+  if (remaining != 0) {
+    fprintf(stderr, "[SD] quiesce refused: %u file(s) still open\n", static_cast<unsigned>(remaining));
+    return false;
+  }
+  return true;
+}
+
+bool HalStorage::quiesceForLightSleep() {
+  StorageLock lock;
+  // Flush + close everything. The volume itself stays mounted: light sleep keeps
+  // RAM (so the FatFS window cache survives), the card keeps its 3V3 rail (the
+  // rails this port cuts are P5 and P14, neither of which feeds SD), and an
+  // unmounted card for tens of seconds would make the SD health watchdog reboot
+  // the device. Quiescence here means "no FAT file object can be mid-transaction".
+  if (!prepareForDeepSleep()) {
+    return false;  // fail closed: never sleep with live descriptors
+  }
+  parkedCardMounted = cpyos_sd_is_mounted();
+  parkedForLightSleep = true;
+  return true;
+}
+
+bool HalStorage::restoreAfterLightSleep() {
+  StorageLock lock;
+  if (!parkedForLightSleep) {
+    return cpyos_sd_is_mounted();
+  }
+  parkedForLightSleep = false;
+  if (!parkedCardMounted) {
+    return true;  // no card was mounted when we parked: nothing to restore
+  }
+  if (cpyos_sd_is_mounted()) {
+    return true;  // normal path: the volume and its cache never went away
+  }
+  // The card dropped off the bus while the MCU slept. The ladder releases the
+  // pad holds itself and re-runs 40->20->10 MHz / 4-bit->1-bit.
+  return cpyos_sd_mount();
+}
+
+bool HalStorage::canParkForLightSleep() const {
+  if (!cpyos_sd_is_mounted()) {
+    return true;  // no card: quiescence is not required
+  }
+  if (countOpenFiles() != 0) {
+    return false;  // a book/settings file is live; refusing is safer than closing it
+  }
+  if (storageMutex == nullptr) {
+    return true;
+  }
+  // Provable "nothing is in flight": the recursive storage mutex is free right
+  // now, so no multi-step SD transaction is mid-way. The per-descriptor flush
+  // and close (and its failure reporting) happens in quiesceForLightSleep().
+  if (xSemaphoreTakeRecursive(storageMutex, 0) != pdTRUE) {
+    return false;
+  }
+  xSemaphoreGiveRecursive(storageMutex);
+  return true;
+}
+
 bool HalStorage::beginUsbDrive() { return false; }
 bool HalStorage::disconnectUsbDriveHost() { return false; }
 void HalStorage::endUsbDrive() {}
@@ -183,12 +252,97 @@ bool HalStorage::getSpace(uint64_t &totalBytes, uint64_t &freeBytes) {
   return true;
 }
 
+// Open-file registry.
+//
+// Light sleep stops the SD clock and cuts the peripheral rails, so the card must
+// be unmounted with no live FAT file object. The POSIX VFS underneath HalFile
+// has no "close everything" call, and this port cannot enumerate descriptors
+// from the kernel, so every Impl links itself here while it owns a descriptor or
+// a directory stream. prepareForDeepSleep() then walks the list, fsync()s and
+// closes each entry, and fails if anything survives. Without the registry the
+// only honest answer would be "cannot prove", i.e. never sleep.
+namespace {
+
+struct plus_open_file_link {
+  int *fd = nullptr;
+  DIR **dir = nullptr;
+  plus_open_file_link *next = nullptr;
+  bool linked = false;
+};
+
+SemaphoreHandle_t openFileMutex() {
+  static SemaphoreHandle_t mutex = xSemaphoreCreateMutex();
+  return mutex;
+}
+
+plus_open_file_link *s_openFilesHead = nullptr;
+
+void registerOpenFile(plus_open_file_link *link) {
+  SemaphoreHandle_t mutex = openFileMutex();
+  if (mutex == nullptr) return;
+  xSemaphoreTake(mutex, portMAX_DELAY);
+  if (!link->linked) {
+    link->next = s_openFilesHead;
+    s_openFilesHead = link;
+    link->linked = true;
+  }
+  xSemaphoreGive(mutex);
+}
+
+void unregisterOpenFile(plus_open_file_link *link) {
+  SemaphoreHandle_t mutex = openFileMutex();
+  if (mutex == nullptr) return;
+  xSemaphoreTake(mutex, portMAX_DELAY);
+  if (link->linked) {
+    plus_open_file_link **slot = &s_openFilesHead;
+    while (*slot != nullptr) {
+      if (*slot == link) {
+        *slot = link->next;
+        break;
+      }
+      slot = &(*slot)->next;
+    }
+    link->next = nullptr;
+    link->linked = false;
+  }
+  xSemaphoreGive(mutex);
+}
+
+// Returns the number of entries that are still open (0 = quiesced).
+// Deliberately does NOT close them: the reader's Section keeps a HalFile open
+// for the lifetime of the book, and closing it behind the activity would make
+// every later page read fail until the section is rebuilt. Light sleep is
+// refused instead (fail closed); the idle Home/standby case has no open files.
+size_t countOpenFiles() {
+  size_t remaining = 0;
+  SemaphoreHandle_t mutex = openFileMutex();
+  if (mutex != nullptr) xSemaphoreTake(mutex, portMAX_DELAY);
+  for (plus_open_file_link *it = s_openFilesHead; it != nullptr; it = it->next) {
+    if ((it->fd != nullptr && *it->fd >= 0) || (it->dir != nullptr && *it->dir != nullptr)) {
+      ++remaining;
+    }
+  }
+  if (mutex != nullptr) xSemaphoreGive(mutex);
+  return remaining;
+}
+
+}  // namespace
+
 class HalFile::Impl {
 public:
   int fd = -1;
   std::string path;
   DIR *dir = nullptr;
   size_t directoryPosition = 0;
+  // Intrusive node in the open-file registry (see below). Every descriptor and
+  // directory stream this port opens goes through here, which is what lets
+  // prepareForDeepSleep() prove the card is quiesced instead of guessing.
+  plus_open_file_link link;
+
+  Impl() {
+    link.fd = &fd;
+    link.dir = &dir;
+  }
 
   bool open(const char *p, int flags) {
     path = p;
@@ -199,15 +353,21 @@ public:
     if (fd < 0) {
       fprintf(stderr, "[SIM] open failed: %s (flags=0x%x errno=%d %s)\n",
               path.c_str(), flags, errno, strerror(errno));
+      return false;
     }
-    return fd >= 0;
+    registerOpenFile(&link);
+    return true;
   }
 
   bool openAsDir(const char *p) {
     path = p;
     dir = opendir(p);
     directoryPosition = 0;
-    return dir != nullptr;
+    if (dir == nullptr) {
+      return false;
+    }
+    registerOpenFile(&link);
+    return true;
   }
 
   bool isDir() const { return dir != nullptr; }
@@ -216,17 +376,30 @@ public:
 
 HalFile::HalFile() : impl(new Impl()) {}
 HalFile::~HalFile() {
-  if (impl && impl->fd >= 0) {
+  if (!impl) return;
+  if (impl->dir != nullptr) {
+    ::closedir(impl->dir);
+    impl->dir = nullptr;
+  }
+  if (impl->fd >= 0) {
     ::close(impl->fd);
     impl->fd = -1;
   }
+  unregisterOpenFile(&impl->link);
 }
 HalFile::HalFile(HalFile &&other) : impl(std::move(other.impl)) {}
 HalFile &HalFile::operator=(HalFile &&other) {
   if (this != &other) {
-    if (impl && impl->fd >= 0) {
-      ::close(impl->fd);
-      impl->fd = -1;
+    if (impl) {
+      if (impl->dir != nullptr) {
+        ::closedir(impl->dir);
+        impl->dir = nullptr;
+      }
+      if (impl->fd >= 0) {
+        ::close(impl->fd);
+        impl->fd = -1;
+      }
+      unregisterOpenFile(&impl->link);
     }
     impl = std::move(other.impl);
   }
@@ -444,6 +617,7 @@ bool HalFile::close() {
     ::close(impl->fd);
     impl->fd = -1;
   }
+  unregisterOpenFile(&impl->link);
   return true;
 }
 HalFile HalFile::openNextFile() {

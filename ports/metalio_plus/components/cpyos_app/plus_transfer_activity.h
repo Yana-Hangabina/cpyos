@@ -4,7 +4,7 @@
 
 #include "activities/Activity.h"
 
-enum class PlusTransferState { WIFI_SELECTION, SERVER_STARTING, SERVER_RUNNING, ERROR };
+enum class PlusTransferState { WIFI_SELECTION, NO_NETWORK, SERVER_STARTING, SERVER_RUNNING, ERROR };
 
 /**
  * Native stand-in for CPYOS's web-server / Calibre pages on Metalio Plus.
@@ -13,6 +13,11 @@ enum class PlusTransferState { WIFI_SELECTION, SERVER_STARTING, SERVER_RUNNING, 
  * HTTP/WebDAV server (`web_transfer`) and the port-81 Calibre upload socket
  * (`ws_upload`), shows the address and live progress, and releases the radio on
  * exit. It is reached from the File Transfer tile and the network entry.
+ *
+ * The page also owns a SoftAP ("CrossPoint-Reader", open, channel 1, 4 clients)
+ * so a device with no network in range can still be reached from a phone. The
+ * hotspot is started and stopped from the action row and never outlives the
+ * page: onExit() always drops the radio.
  */
 class PlusTransferActivity final : public Activity {
  public:
@@ -29,7 +34,11 @@ class PlusTransferActivity final : public Activity {
  private:
   void onWifiResult(bool connected);
   void startServer();
+  void startHotspot();
+  void stopHotspot();
+  void drawActionCapsules() const;
   void renderRunning() const;
+  void renderNoNetwork() const;
 
   PlusTransferState state = PlusTransferState::WIFI_SELECTION;
   std::string ssid;
@@ -43,5 +52,7 @@ class PlusTransferActivity final : public Activity {
   bool usbConfirm = false;
   unsigned long usbPromptAt = 0;
   bool usbFailed = false;
+  bool hotspotOn = false;
   mutable Rect usbRect{};
+  mutable Rect hotspotRect{};
 };

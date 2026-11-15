@@ -34,18 +34,50 @@ public:
   // Control CPU frequency for power saving
   void setPowerSaving(bool enabled);
 
-  // Light sleep is not ported on the Plus yet (PMU/TCA wake sequencing is
-  // unimplemented); every call reports failure and never sleeps.
+  // Standby light sleep (Plus port).
+  //
+  // The wake source is the TCA9555 INT# on GPIO2 (not an ESP power-key GPIO):
+  // the expander asserts it for the P1.7 power key, and the SC7A20H shares the
+  // same wired-OR line. The real sequence lives in HalPowerManager.cpp and
+  // mirrors the vendor power policy: park SD, TPS sleep, hold the EPD bus low,
+  // mask the expander, arm EXT1 ANY_LOW + timer, cut the P5/P14 rails, sleep.
   enum class LightSleepWakeReason : uint8_t { Timer, PowerButton, Failed };
-  bool canStandbyLightSleep(const HalGPIO&) const { return false; }
+
+  // Distinct small codes for StandbyActivity's `failed(n/e)` log line. `n` is
+  // one of these, `e` is the esp_err_t of the failing step (0 when the step
+  // returns bool).
+  enum class LightSleepFailure : uint8_t {
+    None = 0,
+    NotAllowed = 1,   // precondition rejected (no expander, timer 0, ...)
+    SdPark = 2,       // SD could not be flushed/closed
+    TpsSleep = 3,     // TPS65185 did not enter SLEEP
+    BusHold = 4,      // reserved: the bus park API cannot report failure
+    EpdPowerOff = 5,  // reserved: epd_poweroff() returns void
+    IoExpMask = 6,    // expander could not be masked for sleep
+    PowerWakePin = 7, // P1.7 input could not be configured/released
+    IntLineLow = 8,   // GPIO2 never returned high after masking
+    WakeConfig = 9,   // EXT1 ANY_LOW on GPIO2 rejected
+    TimerConfig = 10, // timer wake rejected
+    RailCut = 11,     // P5/P14 rail cut failed
+    SleepStart = 12,  // esp_light_sleep_start() returned an error
+    Restore = 13,     // a wake-restore step failed (rails/bus/SD)
+    NotPorted = 14,   // lightSleep(): no generic path on this board
+  };
+
+  // True only when this board can actually park: expander alive, no USB, radio
+  // idle, no background worker, and SD quiescence possible (no card, or no
+  // transaction in flight).
+  bool canStandbyLightSleep(const HalGPIO& gpio) const;
   const char* debugModeMutexHolderName() const { return "(none)"; }
-  LightSleepWakeReason lightSleepFor(uint32_t) const { return LightSleepWakeReason::Failed; }
-  static uint8_t lastLightSleepFailure() { return 0; }
-  static int lastLightSleepError() { return 0; }
-  bool lightSleep(const HalGPIO &) const {
-    delay(50);
-    return true;
-  }
+  // Parks the hardware, sleeps for `seconds`, restores it, and reports why it
+  // woke. Never sleeps when a park step fails: everything is restored first and
+  // Failed is returned (see lastLightSleepFailure()).
+  LightSleepWakeReason lightSleepFor(uint32_t seconds) const;
+  static uint8_t lastLightSleepFailure();
+  static int lastLightSleepError();
+  // No generic "sleep a bit" path exists on this board (the vendor always goes
+  // through the full park sequence above), so this reports failure.
+  bool lightSleep(const HalGPIO& gpio) const;
   bool onEinkBusyWaitSlice(int8_t, uint8_t) { return false; }
   void noteMainLoopIteration() {}
   void noteRenderWaitBegin() {}

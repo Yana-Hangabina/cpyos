@@ -2167,8 +2167,31 @@ void consoleExec(char* line) {
                    plus_audio_mode_ready() ? 1 : 0, plus_audio_sample_rate());
         }
     } else if (strcmp(command, "cellprobe") == 0) {
+        // The probe installs its own UART2 driver; while the 4G session owns the
+        // modem that install fails and the "no bytes" answer says nothing about
+        // the hardware, so never let that wipe a working configuration.
+        if (plus_cellular_active()) {
+            printf("cellprobe: skipped, the 4G session owns UART2 (use cellularforget on the next boot)\n");
+            return;
+        }
         const bool present = probeCellularOnce();
-        printf("cellprobe: present=%d\n", present ? 1 : 0);
+        // Persist the probe the same way the boot probe does: the settings row
+        // and the 4G transport both gate on these two flags, so a bench probe
+        // must be able to declare a module without hand-editing settings. The
+        // settings store lives in NVS (internal flash); this console task's
+        // stack is internal RAM, so the save is legal here.
+        SETTINGS.cellularPresent = present ? 1 : 0;
+        SETTINGS.cellularProbed = 1;
+        SETTINGS.saveToFile();
+        printf("cellprobe: present=%d (saved; reboot to switch the network type)\n", present ? 1 : 0);
+    } else if (strcmp(command, "cellularforget") == 0) {
+        // Drop the "already probed" flag so the next boot probes again (the boot
+        // probe only runs while cellularProbed is 0). Presence is left as-is
+        // until that boot rewrites it, so the network-type row does not vanish
+        // in the current session.
+        SETTINGS.cellularProbed = 0;
+        SETTINGS.saveToFile();
+        printf("cellularforget: probed=0, next boot will probe again\n");
     } else if (strcmp(command, "cellular") == 0) {
         printf("cellular: present=%u probed=%u\n", (unsigned)SETTINGS.cellularPresent,
                (unsigned)SETTINGS.cellularProbed);
@@ -3060,9 +3083,26 @@ extern "C" void cpyos_shell_loop(void) {
     // its TCA writes used to collide with the TPS power-on and blank the first
     // frame. Cues simply drop until the mode is ready.
     constexpr unsigned long kAudioWarmupDelayMs = 9000;
-    if (SETTINGS.soundFeedbackLevel != 0 && plus_audio_state() == PLUS_AUDIO_NOT_READY &&
-        millis() >= kAudioWarmupDelayMs) {
+    constexpr unsigned long kAudioRetryDelayMs = 15000;
+    constexpr int kAudioRetryLimit = 3;
+    static unsigned long audioNextAttemptMs = kAudioWarmupDelayMs;
+    static int audioRetries = 0;
+    const unsigned long nowAudioMs = millis();
+    if (SETTINGS.soundFeedbackLevel == 0) {
+        audioRetries = 0;
+        audioNextAttemptMs = kAudioWarmupDelayMs;
+    } else if (plus_audio_state() == PLUS_AUDIO_NOT_READY && nowAudioMs >= audioNextAttemptMs &&
+               WiFi.getMode() == WIFI_OFF) {
         plus_audio_init();
+    } else if (plus_audio_state() == PLUS_AUDIO_FAILED && audioRetries < kAudioRetryLimit &&
+               nowAudioMs >= audioNextAttemptMs && WiFi.getMode() == WIFI_OFF) {
+        // A Wi-Fi scan can hold the internal DMA pool, which made
+        // i2s_alloc_dma_desc fail and killed audio for the whole power cycle.
+        // Retry now that the radio is idle, with a bounded backoff.
+        audioRetries++;
+        audioNextAttemptMs = nowAudioMs + kAudioRetryDelayMs;
+        const esp_err_t retry = plus_audio_retry();
+        ESP_LOGW("PLUS", "audio retry %d/%d: %s", audioRetries, kAudioRetryLimit, esp_err_to_name(retry));
     }
     // With 4G selected, bring the modem up once the boot UI and the BH1098 rail
     // reset are done (the reset shares P14). The official firmware starts the

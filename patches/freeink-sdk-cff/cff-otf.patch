@@ -1734,9 +1734,9 @@ diff -Nur a/libs/font/FreeInkFont/third_party/freetype/src/cff/cfferrs.h b/libs/
 +
 +/* END */
 diff -Nur a/libs/font/FreeInkFont/third_party/freetype/src/cff/cffgload.c b/libs/font/FreeInkFont/third_party/freetype/src/cff/cffgload.c
---- a/libs/font/FreeInkFont/third_party/freetype/src/cff/cffgload.c	1970-01-01 08:00:00
-+++ b/libs/font/FreeInkFont/third_party/freetype/src/cff/cffgload.c	2026-10-16 13:36:47
-@@ -0,0 +1,762 @@
+--- a/libs/font/FreeInkFont/third_party/freetype/src/cff/cffgload.c
++++ b/libs/font/FreeInkFont/third_party/freetype/src/cff/cffgload.c
+@@ -0,0 +1,772 @@
 +/****************************************************************************
 + *
 + * cffgload.c
@@ -2203,6 +2203,16 @@ diff -Nur a/libs/font/FreeInkFont/third_party/freetype/src/cff/cffgload.c b/libs
 +    /* if FT_LOAD_NO_SCALE is active                         */
 +    hinting = FT_BOOL( ( load_flags & FT_LOAD_NO_HINTING ) == 0 );
 +    scaled  = FT_BOOL( ( load_flags & FT_LOAD_NO_SCALE   ) == 0 );
++
++    /* This amalgamation may not link the `pshinter' module (the CPYOS build
++     * leaves it out).  cff_slot_init() then cannot set glyph_hints, and the
++     * Type 2 interpreter below scales the outline itself while cff_slot_load
++     * scales it a second time because builder.hints_funcs is NULL: ink ends up
++     * at x_scale^2 while the advance is scaled once.  Without the hinter the
++     * outline is never hinted, so ask for the unhinted (single-scaled) path. */
++    if ( hinting && glyph->root.internal &&
++         !glyph->root.internal->glyph_hints )
++      hinting = FALSE;
 +
 +    glyph->hint        = hinting;
 +    glyph->scaled      = scaled;

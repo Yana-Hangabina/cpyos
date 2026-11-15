@@ -33,6 +33,12 @@
 #include <Txt.h>
 #include <WiFi.h>
 
+#ifdef ENABLE_CHINESE_VERSION
+namespace {
+uint64_t readerMonotonicMs();
+}  // namespace
+#endif
+
 // The windowed-push watchdog lives in main.cpp: the area path has no bounded
 // wait inside epdiy, so callers arm a deadline and a stuck scan restarts instead
 // of hanging the device (this board has no reset button).
@@ -61,10 +67,11 @@ extern void disarmScanWatchdog();
 #include "EpubReaderFootnoteSelectActivity.h"
 
 #if defined(CROSSPOINT_PLUS_PORT)
-// Port bench switch (`embfont 1`): allows CFF faces too, for A/B runs. Glyf
-// (TrueType) faces are always allowed -- measured working on the Plus.
+// Port bench entry point (CMD:embfont). Embedded CFF faces used to be skipped
+// here because the vendored FreeType scaled their outlines twice; the driver
+// now loads unhinted when no pshinter module is linked, so both outline kinds
+// are used.
 extern "C" bool plus_embedded_font_enabled();
-#include "SfntCff.h"
 #endif
 #include "EpubReaderFootnotesActivity.h"
 #include "EpubReaderPercentSelectionActivity.h"
@@ -391,6 +398,17 @@ void EpubReaderActivity::onExit() {
     saveProgress(origin.spineIndex, origin.pageNumber, 0);
   }
 
+#ifdef ENABLE_CHINESE_VERSION
+  if (weReadTracking_) {
+    flushWeReadPendingSeconds();
+    // Leaving the book is a natural settle point: if Wi-Fi is already up the
+    // remainder is handed to the background worker before the reader dies.
+    kickWeReadTimeSync();
+    weReadTracking_ = false;
+    weReadClock_.stop();
+  }
+#endif
+
   READING_STATS.endSession();
   ACHIEVEMENTS.recordSessionEnded(READING_STATS.getLastSessionSnapshot());
 #if FREEINK_DEVICE_READPICO
@@ -500,15 +518,6 @@ void EpubReaderActivity::loadEmbeddedFontIfPresent() {
       continue;
     }
     const uint32_t fontBytes = sink.size();
-#if defined(CROSSPOINT_PLUS_PORT)
-    // CFF faces are the broken ones on this panel (glyphs ~2x, metrics 1x);
-    // TrueType/glyf faces render correctly and are used. `embfont 1` lifts this
-    // skip for A/B runs.
-    if (!plus_embedded_font_enabled() && sfntHasCffOutlines(sink.data(), fontBytes)) {
-      LOG_INF("ERS", "embedded EPUB font skipped (CFF scale mismatch): %s", href.c_str());
-      continue;
-    }
-#endif
     if (sink.overflowed() || fontBytes < 512) {
       LOG_DBG("ERS", "Embedded font rejected (size %u): %s", static_cast<unsigned>(fontBytes), href.c_str());
       continue;
@@ -706,6 +715,15 @@ bool EpubReaderActivity::loadBook() {
       clearInitialProgressAfterSave_ = true;
     } else {
       WeReadStore::clearInitialProgress(wereadBookId_);
+    }
+    // Effective reading time starts counting only for WeRead books with the
+    // opt-in enabled; the ledger itself lives on the card.
+    weread_time_sync::begin();
+    if (weread_time_sync::enabled()) {
+      const uint64_t nowMs = readerMonotonicMs();
+      weReadClock_.begin(nowMs);
+      weReadLastSampleMs_ = nowMs;
+      weReadTracking_ = true;
     }
   }
 #endif
@@ -2343,6 +2361,10 @@ void EpubReaderActivity::loop() {
     return;
   }
 
+#ifdef ENABLE_CHINESE_VERSION
+  trackWeReadTime();
+#endif
+
   // renderContents() marked the one-shot hint as seen on the render task; the
   // settings write has to happen here, on the UI task. Exactly one write per
   // device: the flag is consumed with exchange().
@@ -3299,6 +3321,69 @@ bool EpubReaderActivity::launchKOReaderSync() {
 }
 
 #ifdef ENABLE_CHINESE_VERSION
+namespace {
+// Monotonic milliseconds for the reading clock. millis() wraps after ~49 days;
+// the session counter is extended so a wrap cannot look like a huge gap.
+uint64_t readerMonotonicMs() {
+  static uint32_t last = 0;
+  static uint64_t base = 0;
+  const uint32_t now = millis();
+  if (now < last) base += 0x100000000ULL;
+  last = now;
+  return base + now;
+}
+}  // namespace
+
+void EpubReaderActivity::flushWeReadPendingSeconds() {
+  if (!weReadTracking_ || !wereadBookId_[0]) return;
+  const uint32_t seconds = weReadClock_.takeSeconds();
+  if (seconds > 0) weread_time_sync::addPending(wereadBookId_, seconds);
+}
+
+void EpubReaderActivity::trackWeReadTime() {
+  if (!weReadTracking_ || !wereadBookId_[0]) return;
+  const uint64_t nowMs = readerMonotonicMs();
+  if (nowMs - weReadLastSampleMs_ < 1000ULL) return;
+  weReadLastSampleMs_ = nowMs;
+  // Menus and the first-run map are not reading; move the cursor instead of
+  // counting that gap as effective time.
+  const bool reading = overlay == Overlay::None && !gestureHintVisible;
+  if (reading) {
+    weReadClock_.sample(nowMs);
+  } else {
+    weReadClock_.skipTo(nowMs);
+  }
+  if (!weReadClock_.tickDue(nowMs)) return;
+  weReadClock_.markTick(nowMs);
+  flushWeReadPendingSeconds();
+  kickWeReadTimeSync();
+}
+
+void EpubReaderActivity::kickWeReadTimeSync() {
+  if (!weReadTracking_ || !wereadBookId_[0] || !epub) return;
+  if (WiFi.status() != WL_CONNECTED) return;
+  if (weread_time_sync::busy()) return;
+  const uint32_t pending = weread_time_sync::pendingSeconds(wereadBookId_);
+  if (pending < weread_time_sync::kMinUploadSeconds) return;
+
+  const int currentPage = section ? section->currentPage : nextPageNumber;
+  const int totalPages = section ? section->estimatedTotalPages() : cachedChapterTotalPageCount;
+  const float chapterFraction =
+      totalPages > 1 ? static_cast<float>(currentPage) / static_cast<float>(totalPages - 1) : 0.0f;
+  const float localFraction = epub->calculateProgress(currentSpineIndex, chapterFraction);
+  const auto context =
+      WeReadProgressSyncActivity::makeContext(*epub, wereadBookId_, localFraction, getCurrentPosition());
+  WeReadClient::ProgressSyncInput input;
+  input.localFraction = context.localFraction;
+  input.localTocIndex = context.localTocIndex;
+  input.localOffset = context.localOffset;
+  input.localOffsetBasis = context.localOffsetBasis;
+  input.readingSeconds = pending > 3600 ? 3600 : pending;
+  if (weread_time_sync::kick(wereadBookId_, input)) {
+    LOG_INF("WRSync", "time sync queued: %u second(s)", static_cast<unsigned>(input.readingSeconds));
+  }
+}
+
 bool EpubReaderActivity::launchWeReadSync() {
   if (!wereadBookId_[0]) return false;
 
@@ -3309,6 +3394,9 @@ bool EpubReaderActivity::launchWeReadSync() {
   const float localFraction = epub->calculateProgress(currentSpineIndex, chapterFraction);
   const CrossPointPosition localPosition = getCurrentPosition();
   std::string savedEpubPath = epub->getSourcePath();
+
+  // Flush accumulated seconds first so the sync request can carry them.
+  flushWeReadPendingSeconds();
 
   if (!saveProgress(currentSpineIndex, currentPage, totalPages)) {
     LOG_ERR("WRSync", "Aborting sync because current progress could not be saved");

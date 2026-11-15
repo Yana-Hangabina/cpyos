@@ -1,10 +1,13 @@
 # CPYOS on Metalio E-INK4 Plus (port scaffold + hardware bring-up)
 
-> **Status: build-only. UNTESTED ON HARDWARE (except the font tiers).**
-> This is not a complete CPYOS port and must not be advertised as hardware-verified.
-> The font tiers and the full-shell bring-up were verified on one unit on
-> 2026-11-14 (Chinese renders, SFP/USF/CORE loaded); every other subsystem below
-> remains untested. Do not flash it to a Read Pico or to any other device.
+> **Status: hardware bring-up complete on one unit; the per-feature evidence
+> table is [`docs/plus-feature-matrix.md`](docs/plus-feature-matrix.md).**
+> Boot, display/refresh, input, storage, reader and formats, library/settings,
+> apps, JJWXC/WeRead/browser, web transfer/WebDAV/Calibre, audio, frontlight
+> and the power card are verified on hardware. Still unverified: 4G (no module
+> on this unit), BLE pager pairing, tilt/pinch, battery-only shutdown, USB MSC
+> eject and a CFF page render. Do not flash this image to a Read Pico or to any
+> other device — it is built for ESP32-S31 only.
 
 > **STOP — the stock Metalio E-INK4 Plus does NOT use `partitions.csv`.**
 > The vendor firmware (CloudZao v2.0.74) has two 5 MiB app slots
@@ -35,17 +38,17 @@ analysis says why, and what evidence would close each item.
 |---|---|---|
 | Stock-layout compatibility / shell size | **Bring-up and reader only.** The vendor has two 5 MiB app slots; the full shell is 5.43 MB | The shell fits the CPYOS dual-OTA table (`-B build_shell2`, two 6.375 MiB slots). It does not fit the stock 5 MiB slots; the single-slot table is optional and gives more spiffs space. Never flash the shell at the stock layout; the planner refuses it |
 | Vendor-layout data packs | Not written on the stock table | The stock `model`/`resources`/`font_data` partitions are vendor-owned and the CPYOS loaders use offsets relative to the CPYOS spiffs base, which does not exist there. A partition-aware pack layout is a later port task |
-| Battery safety / power off | **Do not run on battery yet.** Charger is read-only; no 3.1 V BATFET cutoff, no software power-off, CPU fixed at 320 MHz | Vendor CX25601N init/UV cutoff and P1.3 power-off are not ported (no cell parameters assumed). Keep USB power for the first sessions; porting the UV cutoff is the next must-do (engineering gaps §2a) |
-| Light/deep sleep, PMU/EXT1 wake | Standby overlay only; LEDs off in standby, CPU stays awake | Vendor `power_policy` sequence documented step by step (engineering doc §2.7): SD park, TPS/bus, key mask, EXT1 on GPIO2, P1.7 wake, S31 MPLL/bias backport. Porting it requires a real unit to validate wake and PSRAM/clock state |
-| OTA / SD full install | Serial `flash_metalio_plus.py` only; official `burner.cloudzao.com` channel not used | One 9.625 MiB slot; the shell fits after the UI font subset moved into app0. The vendor OTA is an unsigned JSON/`esp_ota` flow; enabling any OTA needs signing, manifest and slot rules |
-| Audio (speaker) / AI voice | None; buzzer intentionally unassigned | BH1098G external I2S master/codec + NS4150 PA; the vendor codec protocol and cloud ASR/TTS are not ported. PA stays off. Haptics cover the feedback role |
-| 4G + Wi-Fi dual mode | Wi-Fi only | NT26K Cat-1 on UART2 (TX58/RX59/MRDY60/SRDY3), power P1.4 shared with BT/PA, reset P1.2 shared with touch; AT/PPP `esp-ml307` not ported. **P1.4 stays HIGH like the vendor Wi-Fi mode**; cutting it starved TCA/TPS on the first unit |
-| Frontlight | **Stub** (capability excluded; GPIO6/7 dark) | Vendor caps 100 % UI at 10 % PWM full scale; apply that clamp in `FrontlightManager`/`HalFrontlight` before enabling, or the LEDs can be over-driven |
-| WeChat mini-program bind/push | Not implemented | Vendor uses a cloud/WSS QR-session flow (not ESP BLE), so no conflict with the HID host; needs the cloud service and credentials |
-| SD-card logging for user feedback | Not implemented | Planned port of the vendor `vprintf`→4 KiB ring→256 KiB circular log with a settings toggle; never log credentials/cookies |
-| Touch firmware upgrade | Not ported | Vendor upgrades FT6336U FW v03 at boot; driver is vendored, upgrade image is not. Check the unit's FW before assuming touch parity |
-| Browser settings writes | `/settings` is read-only; `/api/frontlight` only changes settings (the LED hardware is a stub in this build) | Wi-Fi/OPDS/layout changes must be applied on the UI task and persisted safely; no authenticated write API is implemented |
-| Device acceptance | **Partially verified on one unit (2026-11-09):** TCA/TPS power-on, 48-frame panel push, I2C scan (IMU/TCA/touch/RTC/gauge/TPS/charger), FT6336 fw v03, 4-bit SD 40 MHz, BQ27220, PCF8563. Optical panel, touch/keys and the rest are still pending | `docs/BRINGUP.md` §1a; every image is stamped `0.0.0-untested` and the bundle refuses non-untested builds |
+| Battery safety / power off | **Do not run on battery without a supervised test.** The charger stays read-only; a software 3.1 V cutoff pulses P1.3 (10 s grace) and the 3 s power card draws a themed "已关机" page before the PMU pulse | The vendor CX25601N UV/BATFET registers and cell parameters are still not written (no documented pack). Battery-only shutdown, cutoff and standby drain need one unplugged session (engineering gaps §2a) |
+| Light/deep sleep, PMU/EXT1 wake | **Light sleep ported from the vendor sequence** (SD quiesce, TPS/bus, expander mask, P1.7 wake, EXT1 GPIO2 + timer, rail cut); deep sleep stays unimplemented (the vendor's "off" is the P1.3 pulse, not `esp_deep_sleep`). Light sleep fails closed while a book file is open | Real light-sleep current/wake timing needs one hardware session; deep sleep is deliberately not added |
+| OTA / SD full install | Serial `flash_metalio_plus.py` + device-side SD image flashing + the vendor OTA page. The vendor channel needs a personal key (`plus_ota_key.local`, absent) and CPYOS has no Plus release manifest yet | Publishing a Plus OTA manifest/slot rule is a release-pipeline task; the SD/HTTP path is usable today |
+| Audio (speaker) / AI voice | **Speaker, microphone and sound cues are ported and verified** (`plus_audio`, BH1098G). AI voice is not ported: the official client needs Opus + a xiaozhi WebSocket server URL/token; the vendor cloud endpoints are blank in the open-source tree | See [docs/plus-audio.md](docs/plus-audio.md). A user-supplied xiaozhi server is feasible (~250–330 KB flash, push-to-talk, no wake word) |
+| 4G + Wi-Fi dual mode | **Ported from the official firmware** (UART2 2 Mbaud framed UART-Ethernet, `iot_eth` + DHCP, `networkType` save+restart). This unit has no module (`present=0`), so only the Wi-Fi path is exercised | Needs a 4G unit: attach/DHCP/TLS, switching both ways, SIM/CSQ UI |
+| Frontlight | **Ported** (GPIO6/7, 10-bit 20 kHz) with the vendor 10 % PWM cap and a boot current probe; user confirmed light/brightness/warmth | Brightness ceiling is the vendor safe value; no auto-brightness |
+| WeChat mini-program bind/push | Not implemented | Vendor uses a cloud/WSS QR-session flow with a device token from its own cloud; there is no offline subset |
+| SD-card logging for user feedback | **Implemented** (`plus_log_mirror`): `boot.log` mirrors ESP_LOG/LOG_*, rotates above 192 KiB and masks credentials before writing | — |
+| Touch firmware upgrade | Not ported | Vendor upgrades FT6336U FW v03 at boot; driver is vendored, upgrade image is not |
+| Browser settings writes | `/api/settings` is being made writable; `/api/frontlight` already applies | Wi-Fi/OPDS/layout changes must be applied on the UI task and persisted safely |
+| Device acceptance | **Mostly verified on one unit (2026-11-09…15):** power-on/I2C/SD, display modes, reader formats, library, settings, apps, JJWXC/WeRead/browser, web transfer/WebDAV/Calibre, audio, frontlight, power card | Remaining: 4G, BLE pager, tilt/pinch, battery-only, USB MSC eject, CFF page render, VCOM measurement; see `docs/plus-feature-matrix.md` |
 
 ## What builds today
 

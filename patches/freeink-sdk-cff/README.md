@@ -30,6 +30,12 @@ verified byte-identical trees, so no cross-version glue):
 4. `third_party/freetype/include/freetype/config/ftmodule.h` — register
    `cff_driver_class` and `psaux_module_class` under `FREEINK_FONT_ENABLE_CFF`,
    matching how the file already gates psnames/autofit/raster.
+5. `third_party/freetype/src/cff/cffgload.c` — scale fix (2026-11-15). The
+   amalgam does not link `pshinter`, so `glyph_hints` is NULL; the Type 2
+   interpreter scales the outline and `cff_slot_load` scaled it again, giving
+   ~2× ink with 1× advances. The guard clears `hinting` when no hinter is
+   available. Verified by `test/otf_support/CffSizeHostTest.c` (hinted vs
+   unhinted ink/advance must agree; CFF vs glyf ratio 1.00).
 
 The flag is enabled per-environment (`readpico_hardware` build_flags in
 `platformio.ini`), not globally: the driver adds ~57 KB of text (xtensa

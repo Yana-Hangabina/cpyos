@@ -39,6 +39,12 @@ esp_err_t plus_audio_init(void);
 plus_audio_state_t plus_audio_state(void);
 bool plus_audio_mode_ready(void);
 
+/* Restart a handshake that finished in PLUS_AUDIO_FAILED. The I2S DMA pool can
+ * be exhausted by a concurrent Wi-Fi scan (i2s_alloc_dma_desc: NO_MEM), which
+ * used to disable audio for the rest of the power cycle. Returns ESP_OK when a
+ * retry was started (or audio is already up), ESP_ERR_INVALID_STATE otherwise. */
+esp_err_t plus_audio_retry(void);
+
 /* Wait until the mode is confirmed. Starts the handshake on first use.
  * Returns false on timeout or when this power cycle already failed. */
 bool plus_audio_wait_ready(int timeout_ms);

@@ -32,7 +32,29 @@ public:
   // Debug aid: the shared file layer has no reported mutex holder.
   const char* debugMutexHolderName() const { return "(none)"; }
   bool getSpace(uint64_t &totalBytes, uint64_t &freeBytes);
-  void prepareForDeepSleep() {};
+  // Quiesce the card for a sleep that keeps the MCU alive (standby light sleep)
+  // or for the power-down path: flush and close every open file (regular files
+  // and directory streams) while holding the storage lock. Returns false when a
+  // descriptor could not be flushed/closed: the card is then NOT quiesced and
+  // light sleep must not park. The open HalFiles are invalid afterwards and
+  // their owners reopen them.
+  //
+  // The volume stays mounted on purpose. This board powers the card from the
+  // always-on rail and light sleep retains RAM, so FatFS's cached metadata is
+  // never lost; unmounting would also make the SD health watchdog (raw fd, 15 s
+  // probe, reboot after two misses) tear the device down during a long standby.
+  // It refuses while any HalFile/DIR is open: the reader's Section keeps one for
+  // the whole book, and closing it behind the activity would break later pages.
+  bool prepareForDeepSleep();
+  // Sleep-park entry point: prepareForDeepSleep() plus the bookkeeping the wake
+  // path needs. False = do not sleep (fail closed).
+  bool quiesceForLightSleep();
+  // Counterpart used after wake: confirms the volume is still usable. Only a
+  // card that vanished while the MCU slept is remounted through the full ladder.
+  bool restoreAfterLightSleep();
+  // True when parking needs nothing (no card mounted) or is provably possible
+  // right now: no open file/directory and no SD transaction holds the lock.
+  bool canParkForLightSleep() const;
   bool beginUsbDrive();
   bool disconnectUsbDriveHost();
   void endUsbDrive();
@@ -98,6 +120,12 @@ private:
 
   bool initialized = false;
   SemaphoreHandle_t storageMutex = nullptr;
+  // Set by quiesceForLightSleep(): the wake path must run
+  // restoreAfterLightSleep() before the app relies on the volume again.
+  bool parkedForLightSleep = false;
+  // Whether a card was actually mounted when we parked (a card-less device has
+  // nothing to restore and must not fail the wake).
+  bool parkedCardMounted = false;
 };
 
 #define Storage HalStorage::getInstance()

@@ -2391,3 +2391,33 @@ only untested part, and it needs the hardware.
 `管理字体`). `日期与时间` is `ClockSettings`, which embeds timezone/DST —
 there is no separate `DateTimeSettings` page on this build. `恢复系统设置` and
 `屏幕修复` intentionally stay on the page (popup / full sweep).
+
+### CFF 2× fixed, Wi-Fi lean init confirmed, and a serial-open hazard (2026-11-15)
+
+**CFF/OTF now renders at the right size.** The double scale came from the
+vendored FreeType amalgam having no `pshinter`: `glyph_hints` stayed NULL, the
+Type 2 interpreter scaled the outline, and `cff_slot_load` scaled it again.
+`cffgload.c` now clears `hinting` when no hinter is linked. Host proof:
+`test/otf_support/CffSizeHostTest.c` shows hinted == unhinted and CFF/glyf ink
+ratio 1.00 (was 2.07). The Plus-only SD/embedded CFF skips are removed; the
+device still needs one page render with an `.otf` family (blocked below).
+
+**Wi-Fi driver init works with the lean RX pool.** `wifi` returned 17 networks
+(the saved AP at -35 dBm), so `esp_wifi_init` no longer fails with
+`ESP_ERR_NO_MEM`; `radiooff` released the radio cleanly. TLS/browser was not
+re-tested in this session because the card wedged first.
+
+**Audio vs Wi-Fi DMA contention (new).** When the BH1098 warm-up ran while a
+Wi-Fi scan held internal DMA, `i2s_alloc_dma_desc` failed with
+`ESP_ERR_NO_MEM` and the audio worker gave up for the whole power cycle
+(`PLUS-AUD: audio unavailable after initialization`). A retry with backoff (or
+deferring the warm-up while `g_portRadioBusy`) is required; the speaker path
+itself was verified earlier when no radio was active.
+
+**Opening the USB-Serial/JTAG console resets the chip.** Every fresh
+`serial.Serial(...).open()` produced `rst:0x17 (CHIP_USB_UART_RESET)`, and one
+of those resets landed while the SD card was mounted. The next boots then
+failed **every** SD profile with `ESP_ERR_INVALID_CRC`, including 1-bit/1 MHz:
+the card itself needs a **real power cycle** (PMU off/on), not another reset,
+`sdremount`, or reflash. Tooling rule: open the console **once**, wait for the
+`act:` handshake, and never loop open/close while the card is in use.

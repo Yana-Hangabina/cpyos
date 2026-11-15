@@ -12,15 +12,6 @@
 #include <cstring>
 #include <iterator>
 
-#if defined(CROSSPOINT_PORT_PLUS) || defined(CPYOS_PLUS_BOARD_PROFILE)
-#include "SfntCff.h"
-// The Plus renders CFF glyphs at ~2x their nominal size while line metrics stay
-// nominal, so a selected OTF family draws overlapping text. Keep CFF faces out
-// of the family list instead of letting users pick a broken face. Read Pico
-// renders CFF correctly, so this guard is Plus-only.
-#define CPYOS_SKIP_CFF_SD_FONTS 1
-#endif
-
 // --- SdCardFontFamilyInfo helpers ---
 
 const SdCardFontFileInfo* SdCardFontFamilyInfo::findFile(uint8_t size, uint8_t style) const {
@@ -315,22 +306,6 @@ void SdCardFontRegistry::scanDirectory(const char* dirPath, SdCardFontFamilyInfo
 #if CROSSPOINT_VECTOR_FONTS
     size_t baseLen = 0;
     if (parseVectorFontName(nameBuffer, baseLen)) {
-#if defined(CPYOS_SKIP_CFF_SD_FONTS)
-      {
-        const std::string path = std::string(dirPath) + "/" + nameBuffer;
-        uint8_t head[512] = {};
-        size_t got = 0;
-        HalFile probe;
-        if (Storage.openFileForRead("SDREG", path.c_str(), probe)) {
-          got = probe.read(head, sizeof(head));
-          probe.close();
-        }
-        if (got >= 12 && sfntHasCffOutlines(head, got)) {
-          LOG_INF("SDREG", "Skipping CFF/OTF file (device renders CFF at 2x): %s", path.c_str());
-          continue;
-        }
-      }
-#endif
       // Vector file in a family folder: seed the style role from the filename
       // (e.g. Merriweather/Merriweather-Italic.ttf → italic); refineVectorStyles
       // upgrades it from the face's own metadata and dedups by role afterwards.
