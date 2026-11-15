@@ -131,6 +131,7 @@ extern "C" void plus_boot_hang_request(void);
 #include "KOReaderCredentialStore.h"
 #include "NetworkStartup.h"
 #include "HalPowerManager.h"
+#include "plus_bt_audio_activity.h"
 #include "MappedInputManager.h"
 #include "UiCjkFallbacks.h"
 #include "components/UITheme.h"
@@ -1745,8 +1746,24 @@ void consoleWeb(const char* args) {
     }
     ip = WiFi.localIP();
     if (static_cast<uint32_t>(ip) == 0) {
-        printf("web: no Wi-Fi. Run wificonnect <ssid> <password>, then web\n");
-        return;
+        // Join the last saved network without handling its password here: the
+        // store already has it (the UI Wi-Fi sheet does the same).
+        WIFI_STORE.loadFromFile();
+        const std::string last = WIFI_STORE.getLastConnectedSsid();
+        const auto saved = last.empty() ? std::nullopt : WIFI_STORE.findCredential(last);
+        if (saved) {
+            printf("web: connecting saved network '%s'\n", saved->ssid.c_str());
+            (void)WiFi.begin(saved->ssid.c_str(), saved->password.c_str());
+            const unsigned long deadline = millis() + 20000;
+            while (millis() < deadline && WiFi.status() != WL_CONNECTED) {
+                vTaskDelay(pdMS_TO_TICKS(200));
+            }
+            ip = WiFi.localIP();
+        }
+        if (static_cast<uint32_t>(ip) == 0) {
+            printf("web: no Wi-Fi. Connect a network in Settings, or wificonnect <ssid> <password>\n");
+            return;
+        }
     }
     if (!web_transfer::start()) {
         printf("web: server failed to start\n");
@@ -2149,6 +2166,38 @@ void consoleExec(char* line) {
         consoleSettings(args);
     } else if (strcmp(command, "camera") == 0) {
         activityManager.goToCamera();
+    } else if (strcmp(command, "btaudio") == 0) {
+        activityManager.pushActivity(
+            std::make_unique<PlusBtAudioActivity>(renderer, mappedInputManager));
+    } else if (strcmp(command, "dns") == 0) {
+        // Bench override for resolver diagnostics: the ISP/router here answers
+        // app-cdn.jjwxc.net with a dead CDN edge, which makes a firmware
+        // failure indistinguishable from a network outage without this.
+        if (args == nullptr || *args == '\0') {
+            printf("dns: usage dns <a.b.c.d|dhcp>\n");
+        } else if (strcmp(args, "dhcp") == 0) {
+            printf("dns: dhcp -> %d\n", (int)WiFi.useDhcpDns());
+        } else {
+            unsigned a = 0, b = 0, c = 0, d = 0;
+            if (sscanf(args, "%u.%u.%u.%u", &a, &b, &c, &d) == 4 && a < 256 && b < 256 && c < 256 &&
+                d < 256) {
+                const bool ok = WiFi.setDNS(IPAddress((uint8_t)a, (uint8_t)b, (uint8_t)c, (uint8_t)d),
+                                            IPAddress(8, 8, 8, 8));
+                printf("dns: %u.%u.%u.%u -> %d\n", a, b, c, d, (int)ok);
+            } else {
+                printf("dns: bad address '%s'\n", args);
+            }
+        }
+    } else if (strcmp(command, "resolve") == 0) {
+        if (args == nullptr || *args == '\0') {
+            printf("resolve: usage resolve <host>\n");
+        } else {
+            IPAddress ip;
+            const uint32_t started = millis();
+            const bool ok = WiFi.hostByName(args, ip);
+            printf("resolve: %s %s %u.%u.%u.%u in %u ms\n", args, ok ? "ok" : "fail", ip[0], ip[1],
+                   ip[2], ip[3], (unsigned)(millis() - started));
+        }
     } else if (strcmp(command, "slptest") == 0) {
         int seconds = args != nullptr ? atoi(args) : 5;
         if (seconds < 1) seconds = 1;

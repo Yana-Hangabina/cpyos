@@ -44,6 +44,16 @@ class WiFiClass {
   bool persistent(bool enable);
   bool setHostname(const char* name);
   String getHostname();
+  // Bounded A-record lookup through lwIP. Exposed for bench diagnostics: the
+  // router's DNS here hands out a dead CDN edge for one of the book sources,
+  // and there is no way to prove the firmware path without seeing what the
+  // resolver actually returned.
+  bool hostByName(const char* host, IPAddress& out);
+  // Override / restore the resolver applied to the station netif. setDNS()
+  // flushes lwIP's cache so an entry learned from the DHCP servers cannot keep
+  // answering after the switch.
+  bool setDNS(IPAddress primary, IPAddress secondary = IPAddress());
+  bool useDhcpDns();
   IPAddress localIP();
   IPAddress softAPIP();
   int8_t scanNetworks(bool async = false, bool showHidden = false);

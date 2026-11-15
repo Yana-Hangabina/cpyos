@@ -2,6 +2,7 @@
 #include "plus_bt_audio_parse.h"
 
 #include <Arduino.h>
+#include <esp_heap_caps.h>
 #include <Logging.h>
 #include <plus_audio.h>
 
@@ -20,7 +21,8 @@ constexpr unsigned long kDrainIntervalMs = 200;
 constexpr size_t kDrainBytes = 512;
 constexpr unsigned long kLongPressMs = 900;
 constexpr int kGap = 8;
-constexpr uint32_t kWorkerStackBytes = 8 * 1024;
+// xTaskCreatePinnedToCoreWithCaps counts StackType_t words: 4K words = 16 KiB.
+constexpr uint32_t kWorkerStackBytes = 4 * 1024;
 
 /* Worker hand-off lives at file scope, not in the activity: the task self-deletes
  * after publishing its result, so a task that outlives the page (it cannot be
@@ -78,7 +80,7 @@ void runJob(const int job, const char* address) {
 
 void workerTrampoline(void* /*arg*/) {
   runJob(g_worker.job, g_worker.address);
-  vTaskDelete(nullptr);
+  vTaskDeleteWithCaps(nullptr);
 }
 
 }  // namespace
@@ -141,11 +143,13 @@ void PlusBtAudioActivity::startJob(const Job job, const char* address) {
   g_worker.error.store(0);
   g_worker.done.store(false);
 
-  /* Internal stack: the worker only talks UART/I2S and sleeps through the
-   * vendor's 700 ms gaps; it never touches internal flash. */
-  const BaseType_t ok = xTaskCreatePinnedToCore(workerTrampoline, "plusBtAudio",
-                                                kWorkerStackBytes, nullptr, tskIDLE_PRIORITY,
-                                                &worker_, 0);
+  /* PSRAM stack: the worker only talks UART and sleeps through the vendor's
+   * 700 ms gaps; it never touches internal flash. With Wi-Fi/TLS resident the
+   * internal heap cannot reliably provide an 8 KiB contiguous stack and the
+   * page reported STR_BT_LOW_MEMORY. */
+  const BaseType_t ok = xTaskCreatePinnedToCoreWithCaps(
+      workerTrampoline, "plusBtAudio", kWorkerStackBytes, nullptr, tskIDLE_PRIORITY, &worker_, 0,
+      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (ok != pdPASS) {
     worker_ = nullptr;
     job_ = Job::None;

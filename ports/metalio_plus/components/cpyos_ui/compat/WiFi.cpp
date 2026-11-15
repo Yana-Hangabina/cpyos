@@ -41,7 +41,9 @@ volatile bool g_portRadioBusy = false;
 #include <freertos/FreeRTOS.h>
 #include <freertos/event_groups.h>
 #include <freertos/task.h>
+#include <lwip/dns.h>
 #include <lwip/inet.h>
+#include <lwip/netdb.h>
 #include <lwip/sockets.h>
 
 #include <algorithm>
@@ -349,6 +351,54 @@ String WiFiClass::getHostname() {
         return String(name);
     }
     return String();
+}
+
+bool WiFiClass::hostByName(const char* host, IPAddress& out) {
+    if (host == nullptr || *host == '\0') return false;
+    struct addrinfo hints {};
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    struct addrinfo* res = nullptr;
+    const int rc = getaddrinfo(host, nullptr, &hints, &res);
+    if (rc != 0 || res == nullptr) {
+        ESP_LOGW(TAG, "getaddrinfo(%s) failed: %d", host, rc);
+        if (res != nullptr) freeaddrinfo(res);
+        return false;
+    }
+    const auto* addr = reinterpret_cast<const struct sockaddr_in*>(res->ai_addr);
+    out = IPAddress(static_cast<uint32_t>(addr->sin_addr.s_addr));
+    freeaddrinfo(res);
+    return true;
+}
+
+bool WiFiClass::setDNS(IPAddress primary, IPAddress secondary) {
+    if (s_staNetif == nullptr) return false;
+    esp_netif_dns_info_t mainDns{};
+    mainDns.ip.type = ESP_IPADDR_TYPE_V4;
+    mainDns.ip.u_addr.ip4.addr = static_cast<uint32_t>(primary);
+    if (esp_netif_set_dns_info(s_staNetif, ESP_NETIF_DNS_MAIN, &mainDns) != ESP_OK) return false;
+    if (static_cast<uint32_t>(secondary) != 0) {
+        esp_netif_dns_info_t backupDns{};
+        backupDns.ip.type = ESP_IPADDR_TYPE_V4;
+        backupDns.ip.u_addr.ip4.addr = static_cast<uint32_t>(secondary);
+        (void)esp_netif_set_dns_info(s_staNetif, ESP_NETIF_DNS_BACKUP, &backupDns);
+    }
+    // A cached A record outlives the resolver change; flush it or the next
+    // lookup still answers with whatever DHCP taught lwIP.
+    dns_clear_cache();
+    ESP_LOGI(TAG, "DNS main %u.%u.%u.%u", primary[0], primary[1], primary[2], primary[3]);
+    return true;
+}
+
+bool WiFiClass::useDhcpDns() {
+    if (s_staNetif == nullptr) return false;
+    // Restarting the client is the only supported way to get the DHCP-provided
+    // servers back: there is no "clear custom DNS" call in esp_netif.
+    esp_netif_dhcpc_stop(s_staNetif);
+    const esp_err_t err = esp_netif_dhcpc_start(s_staNetif);
+    dns_clear_cache();
+    ESP_LOGI(TAG, "DNS back to DHCP (%s)", esp_err_to_name(err));
+    return err == ESP_OK || err == ESP_ERR_ESP_NETIF_DHCP_ALREADY_STARTED;
 }
 
 IPAddress WiFiClass::localIP() {
