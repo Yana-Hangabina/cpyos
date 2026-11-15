@@ -38,7 +38,12 @@ class VendorInventoryTest(unittest.TestCase):
         rows, unknown = mod.collect(tree)
         self.assertEqual(unknown, [])
         self.assertGreaterEqual(len(rows), 40)
-        self.assertEqual(sum(1 for row in rows if row["status"] == "ported"), 3)
+        # Pin the entries that are actually implemented rather than a count, so
+        # a new "ported" claim has to be a deliberate edit here (audio was added
+        # 2026-11-15; before that this set held only the BSP and haptics).
+        ported = {row["entry"] for row in rows if row["status"] == "ported"}
+        self.assertEqual(ported, {"boards/", "audio/", "battery_uv_lockout.h",
+                                  "haptic_feedback.cc", "haptic_feedback.h"})
 
 
 if __name__ == "__main__":
