@@ -54,6 +54,11 @@ SHELL_MARKERS = {
     "protected epub": b"encryption.xml",
     "pinyin data probe": b"pinyin: loaded=",
     "hyphenation data probe": b"hyphen: en=",
+    "camera driver": b"GC2145",
+    "bluetooth audio": b"AT+INQUIRING",
+    "voice memo": b"Voice memo",
+    "ai voice": b"xiaozhi",
+    "4g transport": b"starting 4G data path",
 }
 
 READER_MARKERS = {
