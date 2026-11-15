@@ -47,6 +47,8 @@ enum class SettingAction {
   // Metalio E-INK4 Plus only: the BH1098G Bluetooth audio page (row guarded by
   // CROSSPOINT_PLUS_PORT in SettingsList.h).
   BluetoothAudio,
+  // Metalio E-INK4 Plus only: read-only 4G status (signal/IP).
+  CellularStatus,
 };
 
 struct SettingInfo {

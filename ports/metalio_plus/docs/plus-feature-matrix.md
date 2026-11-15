@@ -111,7 +111,7 @@ machine and are summarized here by their key lines.
 | Network | WeRead reading-time sync | U | Ported from the dev tree: `WeReadReadingClock`, per-book `WSTB` ledger, `Kind::TimeSync`, `Phase::VerifyTimeSync`, consent row in Manage. Readpico + Plus build clean; device pass pending. EN i18n headroom is now **10 B**. |
 | Network | WeRead paid/locked chapter placeholders | U | `skipChapter` + preview heuristics + `<!--wr-unavailable-->` pages; a 1701-chapter paid book now caches the free chapters and skips the rest instead of aborting. Build-verified only. |
 | Network | 4G as the connection for every app | U | `WifiSelectionActivity` treats an active modem link as connected (worker bring-up, no scan/`setMode`), `releaseRadio()` no longer stops 4G, `cellprobe` persists the verdict and `cellularforget` re-probes. Needs a 4G unit. |
-| Network | 4G status row | U | My page shows `4G <ip>` when the modem is active. |
+| Network | 4G status UI | U | My page shows `4G <ip>`; Settings → Controls adds a `4G` row (only when a module was detected) that shows IP + CSQ/dBm through the safe try-lock probe. Needs a module. |
 | Web | `POST /api/settings` | U | Two-pass validation, credential keys refused, values never logged, `saveToFile` + live frontlight. 32 HTTP + 12 WebDAV routes of 48. |
 | Web | SoftAP hotspot from the transfer page | U | `CrossPoint-Reader`, open AP, AP+STA when a station is joined; stop returns to STA; radio released on exit. |
 | Power | Standby light sleep | U | Vendor sequence (TPS sleep, bus hold, EPD off, expander mask, P1.7 wake pin, EXT1 GPIO2 ANY_LOW + timer, rail cut, bus latch). Fails closed when any HalFile/DIR is open (the reader's Section keeps one), so standby over Home sleeps and standby over a book does not yet. |

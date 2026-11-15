@@ -1,5 +1,8 @@
 #include "SettingsActivity.h"
 #include "components/StatusCards.h"
+#if defined(CROSSPOINT_PLUS_PORT)
+#include <PlusCellular.h>
+#endif
 
 #include <BoardConfig.h>
 #include <GfxRenderer.h>
@@ -157,6 +160,7 @@ SettingsGroup groupForSetting(const SettingInfo& setting) {
     case SettingAction::DeepSleepImage:
       return {StrId::STR_SET_GROUP_SLEEP_STANDBY, 0};
     case SettingAction::BluetoothAudio:
+    case SettingAction::CellularStatus:
       // Metalio Plus only; there is no dedicated group, so it lands with the
       // rest of the board-specific rows at the end of the Controls tab.
       return {StrId::STR_SET_GROUP_OTHER, 9};
@@ -515,6 +519,9 @@ void SettingsActivity::rebuildSettingsLists() {
   // SettingsList.h carries no category (like the standby-image actions), so the
   // visible row is appended here, at the end of the Controls tab.
   controlsSettings.push_back(SettingInfo::Action(StrId::STR_BT_AUDIO, SettingAction::BluetoothAudio));
+  if (SETTINGS.cellularPresent) {
+    controlsSettings.push_back(SettingInfo::Action(StrId::STR_NETWORK_4G, SettingAction::CellularStatus));
+  }
 #endif
   systemSettings.push_back(SettingInfo::Action(StrId::STR_APPS_TITLE, SettingAction::Apps));
   systemSettings.push_back(SettingInfo::Action(StrId::STR_APP_VISIBILITY, SettingAction::AppVisibility));
@@ -1128,6 +1135,25 @@ void SettingsActivity::toggleCurrentSetting() {
       case SettingAction::SdFirmwareUpdate:
         startActivityForResultWith<SdFirmwareUpdateActivity>(resultHandler);
         break;
+      case SettingAction::CellularStatus:
+#if defined(CROSSPOINT_PLUS_PORT)
+      {
+        char body[96];
+        if (plus_cellular_ready()) {
+          const int csq = plus_cellular_csq();
+          if (csq >= 0 && csq <= 31) {
+            std::snprintf(body, sizeof(body), "%s  CSQ %d (%d dBm)", plus_cellular_ip(), csq, -113 + 2 * csq);
+          } else {
+            std::snprintf(body, sizeof(body), "%s", plus_cellular_ip());
+          }
+        } else {
+          std::snprintf(body, sizeof(body), "%s", tr(STR_NOT_AVAILABLE));
+        }
+        status_card::showMessage(renderer, tr(STR_NETWORK_4G), body);
+        requestUpdate();
+      }
+#endif
+      break;
       case SettingAction::ScreenRepair:
         startActivityForResultWith<ScreenRepairActivity>(resultHandler);
         break;

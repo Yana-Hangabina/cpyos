@@ -228,6 +228,8 @@ inline const freeink::Icon* forSetting(const StrId id) {
     case StrId::STR_DATE_AND_TIME:
       return &icon_clock_48;
     case StrId::STR_WIFI_NETWORKS:
+    case StrId::STR_NETWORK_TYPE:
+    case StrId::STR_NETWORK_4G:
       return &icon_wifi_48;
     case StrId::STR_KOREADER_SYNC:
     case StrId::STR_OPDS_SERVERS:
