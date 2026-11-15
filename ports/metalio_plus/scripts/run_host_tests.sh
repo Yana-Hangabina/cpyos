@@ -24,6 +24,7 @@ python3 -m unittest ports.metalio_plus.test.test_package_metalio_plus \
                    ports.metalio_plus.test.test_port_jjwxc_wiring \
                    ports.metalio_plus.test.test_transfer_page \
                    ports.metalio_plus.test.test_display_modes \
+                   ports.metalio_plus.test.test_camera_table \
                    ports.metalio_plus.test.test_standby_power \
                    ports.metalio_plus.test.test_touch_input_wiring \
                    ports.metalio_plus.test.test_web_pages \
