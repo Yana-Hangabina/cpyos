@@ -32,13 +32,16 @@ DISPOSITIONS: dict[str, tuple[str, str]] = {
     "display": ("replaced",
                 "Vendor LVGL/A2UI/epd-font UI stack is replaced by CPYOS GfxRenderer/Activity/EpdFont; "
                 "the vendor board display path is the source of the vendored BSP."),
-    "audio": ("not-ported",
-              "Vendor I2S codec/wake-word stack needs the vendor audio board; the port leaves the buzzer "
-              "unassigned and links no audio code."),
+    "audio": ("ported",
+              "BH1098G mode-1 UART/I2S path in components/cpyos_metalio_bsp/plus_audio.c, "
+              "Bluetooth audio page, voice memo and the push-to-talk xiaozhi client in components/cpyos_app; "
+              "no vendor AFE/wake word on the S31."),
     "reader": ("replaced",
                "Vendor reader/JPEG pipeline is replaced by the CPYOS book engine (EPUB/TXT/FB2/XTC/CBZ)."),
     "protocols": ("not-applicable",
-                  "Vendor cloud/assistant protocol helpers; CPYOS uses its own HTTP/TLS/WebDAV stacks."),
+                  "Vendor cloud/assistant protocol helpers are not reused; CPYOS has its own HTTP/TLS/"
+                  "WebDAV stacks and reimplements the xiaozhi WebSocket v1/v2/v3 wire format in "
+                  "components/cpyos_app/plus_voice_client.cpp."),
     "workbuddy": ("not-applicable",
                   "Vendor cloud AI assistant application; no service integration in this port."),
     "assets": ("not-applicable", "Vendor UI/assistant asset bundle."),
@@ -53,8 +56,9 @@ DISPOSITIONS: dict[str, tuple[str, str]] = {
     "ask_ai_boot_stubs.cc": ("not-applicable", "Vendor cloud AI stubs."),
     "assets.cc": ("not-applicable", "Vendor asset bundle implementation."),
     "assets.h": ("not-applicable", "Vendor asset bundle interface."),
-    "battery_uv_lockout.h": ("reference",
-                             "Vendor under-voltage lockout idea; the port only reads BQ27220/CX25601N status."),
+    "battery_uv_lockout.h": ("ported",
+                             "3.1 V software guard in the shell (30 s poll, 10 s grace, P1.3 pulse train); "
+                             "the CX25601N BATFET register itself stays read-only until cell parameters are measured."),
     "chat_cloud.h": ("not-applicable", "Vendor cloud chat."),
     "chat_memory.h": ("not-applicable", "Vendor cloud chat memory."),
     "cloudzao_endpoints.c": ("not-applicable", "Vendor cloud endpoints."),
@@ -64,17 +68,20 @@ DISPOSITIONS: dict[str, tuple[str, str]] = {
     "device_state_event.h": ("replaced", "Vendor state events replaced by CPYOS settings/activity flow."),
     "device_wifi_location.h": ("not-applicable", "Vendor Wi-Fi geolocation; not used."),
     "firmware_memory.h": ("reference", "Vendor memory constants; CPYOS uses its own heap policy."),
-    "haptic_feedback.cc": ("ported", "Motor pulse semantics are implemented in HalGPIO on TCA P0.3."),
-    "haptic_feedback.h": ("ported", "Motor pulse semantics are implemented in HalGPIO on TCA P0.3."),
-    "mcp_server.cc": ("not-applicable", "Vendor MCP service."),
-    "mcp_server.h": ("not-applicable", "Vendor MCP service."),
-    "model_path.h": ("not-applicable", "Vendor AI model paths."),
+    "haptic_feedback.cc": ("ported",
+                           "Motor pulse semantics in HalGPIO on TCA P0.3; pulse widths now match the vendor "
+                           "constants 35/50/70 ms (the vendor's 70 % soft-PWM is not ported)."),
+    "haptic_feedback.h": ("ported", "See haptic_feedback.cc: HalGPIO pulse on TCA P0.3."),
+    "mcp_server.cc": ("not-applicable", "Vendor MCP service; depends on the vendor AI cloud."),
+    "mcp_server.h": ("not-applicable", "Vendor MCP service; depends on the vendor AI cloud."),
+    "model_path.h": ("not-applicable", "Vendor AI model paths; the S31 build has no AFE/wake word."),
     "ota.cc": ("not-ported",
-               "Vendor OTA is not ported: the Plus uses a single 14.375 MiB slot, so a second OTA slot "
-               "cannot hold the current image; updates are serial/SD-full-install only."),
-    "ota.h": ("not-ported", "See ota.cc: single-slot layout leaves no OTA target."),
-    "ota_ignore.cc": ("not-ported", "Vendor OTA helper."),
-    "ota_ignore.h": ("not-ported", "Vendor OTA helper."),
+               "Vendor cloud OTA needs plus_ota_key.local and burner.cloudzao.com; CPYOS OTA stays "
+               "disabled (no Plus release channel). Device-side SD image flashing writes the inactive "
+               "app slot through the shared SdFirmwareUpdateActivity/flash path."),
+    "ota.h": ("not-ported", "See ota.cc: vendor cloud OTA only; CPYOS flashes images from SD."),
+    "ota_ignore.cc": ("not-ported", "Vendor OTA helper; no consumer in CPYOS."),
+    "ota_ignore.h": ("not-ported", "Vendor OTA helper; no consumer in CPYOS."),
     "settings.cc": ("replaced", "Vendor settings replaced by CPYOS CrossPointSettings (JSON on SD)."),
     "settings.h": ("replaced", "Vendor settings replaced by CPYOS CrossPointSettings."),
     "system_info.cc": ("replaced", "Vendor system info replaced by HalSystem."),

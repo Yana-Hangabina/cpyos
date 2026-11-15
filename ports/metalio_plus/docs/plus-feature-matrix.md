@@ -148,10 +148,13 @@ has a concrete blocker; none is silently missing.
    used for the scan.
 2. Water-ripple look on the glass: enable 设置 → 阅读 → 翻页效果 → 水波纹 and
    turn a few pages; `CMD:WIPE 1|-1` is the no-settings A/B.
-3. OTA and light/deep sleep stay blocked on purpose: this port has no release
-   channel (a Read Pico manifest would target the wrong SoC) and its power-off
-   is a PMU handoff; see `docs/engineering/metalio-eink4-plus-gaps.md` §2/§2a.
-4. Battery-only operation stays gated on the UV-cutoff/power-off port (§2a).
+3. `sdpark`, then standby light sleep over an open book (power key + timer
+   wake), then a BT reset / AI voice start while 4G is attached (the
+   `cell-recover` re-attach), then haptic feel at weak/medium/strong.
+4. OTA stays blocked on purpose: this port has no release channel (a Read Pico
+   manifest would target the wrong SoC); power-off is a PMU handoff; see
+   `docs/engineering/metalio-eink4-plus-gaps.md` §2/§2a.
+5. Battery-only operation stays gated on the UV-cutoff/power-off port (§2a).
 
 ## Bench console hooks (for scripted device tests)
 
