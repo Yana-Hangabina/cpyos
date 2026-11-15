@@ -167,3 +167,10 @@ const char* plus_cellular_ip(void) {
     snprintf(text, sizeof(text), IPSTR, IP2STR(&info.ip));
     return text;
 }
+
+/* Strong definition of the weak hook in plus_audio.c: P14 is shared, so the
+ * BH1098 reset must be refused while the modem owns the rail (official board
+ * recovers the modem on the P14 rising edge; we never cut it instead). */
+extern "C" bool plus_audio_rail_shared_busy(void) {
+    return plus_cellular_active() || plus_cellular_ready();
+}
