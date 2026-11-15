@@ -133,6 +133,7 @@ has a concrete blocker; none is silently missing.
 
 | Feature | Why not | What would unblock it |
 |---|---|---|
+| PDF (MuPDF) | The shared PDF reader is behind `CROSSPOINT_MUPDF` and is **not built**: MuPDF adds ~1.7 MB, while the Plus image (6,242,976 B) has ~441 KB spare in its 6.375 MiB slot. PDFs are also hidden from the library (`LibraryBuilder` gates the extension on the same flag) | A smaller PDF engine, or an app-slot/layout change |
 | Plugin `/api/crypto` RSA/PKCS#12 ops | The shared server serves them from wolfSSL; this port links PSA instead and has no import path for caller-supplied PKCS#8/PKCS#12. `random`/`sha1`/`sha256`/AES are implemented; the rest answer an explicit error | Link wolfSSL (flash/RAM cost) or add a PSA key-import path |
 | Touch firmware upgrade (FT6336U v03) | The unit already runs v03 and the vendor checks the version; a wrong image can brick touch. The upgrade binary is not in this repository | A unit with older FW, the signed image and a recovery path |
 | Vendor-layout data packs | The stock `model`/`resources`/`font_data` partitions are vendor-owned; CPYOS loaders use offsets relative to the CPYOS spiffs base | A partition-aware pack layout for the stock table |
