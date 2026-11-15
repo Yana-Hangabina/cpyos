@@ -66,7 +66,7 @@ public:
 
   // True only when this board can actually park: expander alive, no USB, radio
   // idle, no background worker, and SD quiescence possible (no card, or no
-  // transaction in flight).
+  // transaction in flight; open book files are parked and reopened).
   bool canStandbyLightSleep(const HalGPIO& gpio) const;
   const char* debugModeMutexHolderName() const { return "(none)"; }
   // Parks the hardware, sleeps for `seconds`, restores it, and reports why it

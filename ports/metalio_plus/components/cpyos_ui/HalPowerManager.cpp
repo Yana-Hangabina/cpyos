@@ -202,7 +202,9 @@ bool HalPowerManager::canStandbyLightSleep(const HalGPIO& gpio) const {
     if (g_portRadioBusy) return false;  // radio bring-up/teardown in flight
     if (background_work::active()) return false;  // cache/comment/download worker
     // SD: either there is no card (nothing to quiesce) or the storage lock must
-    // be free right now, i.e. no FAT transaction is in flight.
+    // be free right now, i.e. no FAT transaction is in flight. Open handles are
+    // parked and reopened by quiesceForLightSleep(), so reading a book no longer
+    // blocks standby sleep.
     return HalStorage::getInstance().canParkForLightSleep();
 #else
     (void)gpio;
@@ -239,7 +241,9 @@ HalPowerManager::LightSleepWakeReason HalPowerManager::lightSleepFor(uint32_t se
     };
 
     // 1. SD quiescence: flush + close every open file under the storage lock.
-    //    Failing here means the card cannot be proven safe, so never sleep.
+    //    The handles are reopened at their saved offsets on the way back, so
+    //    an open book no longer prevents sleep. Failing here means the card
+    //    cannot be proven safe, so never sleep.
     if (!HalStorage::getInstance().quiesceForLightSleep()) {
         return abortPark(LightSleepFailure::SdPark, ESP_FAIL);
     }

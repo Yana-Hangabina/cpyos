@@ -43,17 +43,20 @@ public:
   // always-on rail and light sleep retains RAM, so FatFS's cached metadata is
   // never lost; unmounting would also make the SD health watchdog (raw fd, 15 s
   // probe, reboot after two misses) tear the device down during a long standby.
-  // It refuses while any HalFile/DIR is open: the reader's Section keeps one for
-  // the whole book, and closing it behind the activity would break later pages.
+  // It refuses while any HalFile/DIR is open, because deep sleep ends the
+  // process and must not abandon a handle mid-write.
   bool prepareForDeepSleep();
-  // Sleep-park entry point: prepareForDeepSleep() plus the bookkeeping the wake
-  // path needs. False = do not sleep (fail closed).
+  // Sleep-park entry point: flushes and closes every open descriptor (the
+  // reader's Section keeps one for the whole book) and records the byte offset
+  // or directory cursor. False = do not sleep (fail closed).
   bool quiesceForLightSleep();
-  // Counterpart used after wake: confirms the volume is still usable. Only a
-  // card that vanished while the MCU slept is remounted through the full ladder.
+  // Counterpart used after wake: remounts a card that vanished during sleep and
+  // reopens every parked handle at its saved offset. False = at least one handle
+  // could not be reopened (it stays invalid; later I/O fails visibly).
   bool restoreAfterLightSleep();
   // True when parking needs nothing (no card mounted) or is provably possible
-  // right now: no open file/directory and no SD transaction holds the lock.
+  // right now: no SD transaction holds the lock. Open descriptors are fine —
+  // they are parked and reopened.
   bool canParkForLightSleep() const;
   bool beginUsbDrive();
   bool disconnectUsbDriveHost();

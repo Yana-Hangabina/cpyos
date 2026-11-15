@@ -114,9 +114,11 @@ bool ensureParentDirectories(const std::string &full) {
   return ::mkdir(parent.c_str(), 0777) == 0 || errno == EEXIST;
 }
 
-// Defined below, next to the open-file registry it walks. Declared here because
-// the sleep-quiescence helpers above it use it.
+// Defined below, next to the open-file registry they walk. Declared here because
+// the sleep helpers above them use them.
 size_t countOpenFiles();
+bool parkOpenHandles();
+bool unparkOpenHandles();
 } // namespace
 
 bool HalStorage::begin() {
@@ -154,12 +156,19 @@ bool HalStorage::prepareForDeepSleep() {
 
 bool HalStorage::quiesceForLightSleep() {
   StorageLock lock;
-  // Flush + close everything. The volume itself stays mounted: light sleep keeps
-  // RAM (so the FatFS window cache survives), the card keeps its 3V3 rail (the
-  // rails this port cuts are P5 and P14, neither of which feeds SD), and an
-  // unmounted card for tens of seconds would make the SD health watchdog reboot
-  // the device. Quiescence here means "no FAT file object can be mid-transaction".
-  if (!prepareForDeepSleep()) {
+  // Park (flush + close) every descriptor, then reopen it after wake. Light
+  // sleep keeps RAM, so the FatFS window cache survives, but the SDMMC clock
+  // stops while the MCU sleeps and the vendor's own policy requires the card to
+  // have no live file object at that point.
+  //
+  // Closing without a reopen path was why standby over a book refused to sleep
+  // (the reader's Section keeps one HalFile open for the whole book). Each
+  // entry remembers its offset (and directory cursor), so the reader continues
+  // exactly where it stopped. If parking itself fails, unpark what was already
+  // closed before refusing, so a failed attempt never leaves the app with dead
+  // handles.
+  if (!parkOpenHandles()) {
+    unparkOpenHandles();
     return false;  // fail closed: never sleep with live descriptors
   }
   parkedCardMounted = cpyos_sd_is_mounted();
@@ -174,29 +183,33 @@ bool HalStorage::restoreAfterLightSleep() {
   }
   parkedForLightSleep = false;
   if (!parkedCardMounted) {
-    return true;  // no card was mounted when we parked: nothing to restore
+    return unparkOpenHandles();  // no card was mounted when we parked
   }
-  if (cpyos_sd_is_mounted()) {
-    return true;  // normal path: the volume and its cache never went away
+  if (!cpyos_sd_is_mounted()) {
+    // The card dropped off the bus while the MCU slept. The ladder releases the
+    // pad holds itself and re-runs 40->20->10 MHz / 4-bit->1-bit.
+    if (!cpyos_sd_mount()) {
+      return false;
+    }
   }
-  // The card dropped off the bus while the MCU slept. The ladder releases the
-  // pad holds itself and re-runs 40->20->10 MHz / 4-bit->1-bit.
-  return cpyos_sd_mount();
+  // Reopen at the exact byte offset / directory cursor every handle held. A
+  // handle the remounted volume cannot reopen stays invalid; its later reads
+  // fail visibly instead of touching a stale descriptor.
+  return unparkOpenHandles();
 }
 
 bool HalStorage::canParkForLightSleep() const {
   if (!cpyos_sd_is_mounted()) {
     return true;  // no card: quiescence is not required
   }
-  if (countOpenFiles() != 0) {
-    return false;  // a book/settings file is live; refusing is safer than closing it
-  }
   if (storageMutex == nullptr) {
     return true;
   }
   // Provable "nothing is in flight": the recursive storage mutex is free right
-  // now, so no multi-step SD transaction is mid-way. The per-descriptor flush
-  // and close (and its failure reporting) happens in quiesceForLightSleep().
+  // now, so no multi-step SD transaction is mid-way. Open descriptors are not a
+  // reason to refuse: quiesceForLightSleep() parks and reopens them. Single
+  // HalFile reads do not take this mutex, so light sleep must only be attempted
+  // from the idle standby loop (no page render or chapter job is running).
   if (xSemaphoreTakeRecursive(storageMutex, 0) != pdTRUE) {
     return false;
   }
@@ -266,6 +279,14 @@ namespace {
 struct plus_open_file_link {
   int *fd = nullptr;
   DIR **dir = nullptr;
+  std::string *path = nullptr;
+  int *flags = nullptr;
+  size_t *dirPos = nullptr;
+  // Light-sleep parking state: what to reopen and where to resume.
+  bool parked = false;
+  bool parkedDir = false;
+  int parkedFlags = 0;
+  size_t parkedOffset = 0;
   plus_open_file_link *next = nullptr;
   bool linked = false;
 };
@@ -309,10 +330,8 @@ void unregisterOpenFile(plus_open_file_link *link) {
 }
 
 // Returns the number of entries that are still open (0 = quiesced).
-// Deliberately does NOT close them: the reader's Section keeps a HalFile open
-// for the lifetime of the book, and closing it behind the activity would make
-// every later page read fail until the section is rebuilt. Light sleep is
-// refused instead (fail closed); the idle Home/standby case has no open files.
+// Used by prepareForDeepSleep(), which still refuses to leave live handles
+// behind (deep sleep ends the process anyway and must not cut a mid-write).
 size_t countOpenFiles() {
   size_t remaining = 0;
   SemaphoreHandle_t mutex = openFileMutex();
@@ -326,6 +345,113 @@ size_t countOpenFiles() {
   return remaining;
 }
 
+// Light-sleep parking: flush + close every open descriptor, remembering what to
+// reopen and where to resume. The reader's Section keeps one file open for the
+// whole book, so closing without a reopen path is what made standby over a book
+// refuse to sleep. Reads/writes are byte-addressed on this VFS, so reopening the
+// same path and seeking to the saved offset is loss-free; directories replay
+// their raw-entry cursor (a POSIX telldir cookie is not valid for a new stream).
+//
+// Caller holds the storage lock. The open-file mutex is held while descriptors
+// are closed so the registry cannot be mutated mid-walk; POSIX close/fsync are
+// short and this only runs on the standby path.
+bool parkOpenHandles() {
+  bool ok = true;
+  SemaphoreHandle_t mutex = openFileMutex();
+  if (mutex != nullptr) xSemaphoreTake(mutex, portMAX_DELAY);
+  for (plus_open_file_link *it = s_openFilesHead; it != nullptr; it = it->next) {
+    if (it->parked) continue;
+    if (it->fd != nullptr && *it->fd >= 0) {
+      const off_t pos = lseek(*it->fd, 0, SEEK_CUR);
+      if (pos < 0) {
+        // Unknown offset: still close (the sleep decision is about the card),
+        // but report the loss and resume at 0 rather than seek to garbage.
+        fprintf(stderr, "[SD] park: current offset unknown (errno=%d)\n", errno);
+        ok = false;
+      }
+      if (fsync(*it->fd) != 0) {
+        fprintf(stderr, "[SD] park: fsync failed (errno=%d)\n", errno);
+        ok = false;
+      }
+      if (::close(*it->fd) != 0) {
+        fprintf(stderr, "[SD] park: close failed (errno=%d)\n", errno);
+        ok = false;
+      }
+      it->parked = true;
+      it->parkedDir = false;
+      it->parkedFlags = it->flags != nullptr ? *it->flags : O_RDONLY;
+      it->parkedOffset = pos > 0 ? static_cast<size_t>(pos) : 0;
+      *it->fd = -1;
+    } else if (it->dir != nullptr && *it->dir != nullptr) {
+      if (::closedir(*it->dir) != 0) {
+        fprintf(stderr, "[SD] park: closedir failed (errno=%d)\n", errno);
+        ok = false;
+      }
+      *it->dir = nullptr;
+      it->parked = true;
+      it->parkedDir = true;
+      it->parkedOffset = it->dirPos != nullptr ? *it->dirPos : 0;
+    }
+  }
+  if (mutex != nullptr) xSemaphoreGive(mutex);
+  return ok;
+}
+
+// Reopens every parked descriptor at its saved offset. Failures are reported
+// once per handle; the handle stays invalid, so a later read/write fails
+// visibly instead of using a stale descriptor. Returns false if any failed.
+bool unparkOpenHandles() {
+  bool ok = true;
+  size_t failed = 0;
+  SemaphoreHandle_t mutex = openFileMutex();
+  if (mutex != nullptr) xSemaphoreTake(mutex, portMAX_DELAY);
+  for (plus_open_file_link *it = s_openFilesHead; it != nullptr; it = it->next) {
+    if (!it->parked) continue;
+    const char *path = it->path != nullptr ? it->path->c_str() : "";
+    if (it->parkedDir) {
+      DIR *dir = *path != '\0' ? ::opendir(path) : nullptr;
+      bool restored = dir != nullptr;
+      if (restored) {
+        for (size_t i = 0; i < it->parkedOffset; ++i) {
+          if (::readdir(dir) == nullptr) {
+            restored = false;
+            break;
+          }
+        }
+      }
+      if (restored) {
+        if (it->dir != nullptr) *it->dir = dir;
+        if (it->dirPos != nullptr) *it->dirPos = it->parkedOffset;
+      } else {
+        if (dir != nullptr) ::closedir(dir);
+        fprintf(stderr, "[SD] rescue: cannot reopen directory %s\n", path);
+        ++failed;
+      }
+    } else {
+      const int fd = *path != '\0' ? ::open(path, it->parkedFlags, 0666) : -1;
+      bool restored = fd >= 0;
+      if (restored && it->parkedOffset > 0) {
+        restored = lseek(fd, static_cast<off_t>(it->parkedOffset), SEEK_SET) >= 0;
+      }
+      if (restored) {
+        if (it->fd != nullptr) *it->fd = fd;
+      } else {
+        if (fd >= 0) ::close(fd);
+        fprintf(stderr, "[SD] rescue: cannot reopen %s\n", path);
+        ++failed;
+      }
+    }
+    it->parked = false;
+  }
+  if (mutex != nullptr) xSemaphoreGive(mutex);
+  if (failed != 0) {
+    fprintf(stderr, "[SD] light-sleep resume: %u handle(s) could not be reopened\n",
+            static_cast<unsigned>(failed));
+    ok = false;
+  }
+  return ok;
+}
+
 }  // namespace
 
 class HalFile::Impl {
@@ -334,18 +460,25 @@ public:
   std::string path;
   DIR *dir = nullptr;
   size_t directoryPosition = 0;
+  // Creation flags, replayed when light sleep parks and reopens the handle.
+  int openFlags = O_RDONLY;
   // Intrusive node in the open-file registry (see below). Every descriptor and
   // directory stream this port opens goes through here, which is what lets
-  // prepareForDeepSleep() prove the card is quiesced instead of guessing.
+  // prepareForDeepSleep() prove the card is quiesced and quiesceForLightSleep()
+  // park/reopen it instead of guessing.
   plus_open_file_link link;
 
   Impl() {
     link.fd = &fd;
     link.dir = &dir;
+    link.path = &path;
+    link.flags = &openFlags;
+    link.dirPos = &directoryPosition;
   }
 
   bool open(const char *p, int flags) {
     path = p;
+    openFlags = flags;
     // The simulator's FsApiConstants.h just includes <fcntl.h> and typedef int
     // oflag_t, so all O_* constants are already native POSIX values — pass them
     // straight through.

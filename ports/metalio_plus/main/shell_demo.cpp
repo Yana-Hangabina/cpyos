@@ -757,7 +757,7 @@ void consoleHelp() {
     // Bench/debug hooks (kept on one line so `help` stays scannable).
     printf("          act areatest audio boothang cat cellprobe cellular cellularforget clean confirm cpu dict embfont "
            " fastturn fbclear fbink flpresent hash httpprobe imgtest logtest ls mkdir open orient part pwrdemo pwrhold "
-           " reboot retrysd ring rm sdformat sdhealth sdhealthfail sdremount sdrename sdstress sync tail textaa touchdown "
+           " reboot retrysd ring rm sdformat sdhealth sdhealthfail sdremount sdpark sdrename sdstress sync tail textaa touchdown "
            " touchup volume vtext wave wifisaved\n");
 }
 
@@ -950,6 +950,61 @@ void consoleSdRemount() {
     fflush(stdout);
     const bool ok = cpyos_sd_remount();
     printf("sdremount: %s\n", ok ? "ok" : "FAILED");
+}
+
+// Self-test for the light-sleep park path without actually sleeping: open a
+// HalFile, read part of it, park every handle (flush + close), restore (reopen
+// at the saved offset), and compare the next bytes with a fresh handle. This is
+// what lets standby over a book sleep; run it before trusting a battery test.
+void consoleSdPark() {
+    const char* physical = "/sdcard/.plus_park_test.bin";
+    const char* logical = "/.plus_park_test.bin";
+    uint8_t pattern[160];
+    for (size_t i = 0; i < sizeof(pattern); ++i) pattern[i] = static_cast<uint8_t>((i * 11U + 5U) & 0xFFU);
+    const int fd = open(physical, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) {
+        printf("sdpark: cannot create %s\n", physical);
+        return;
+    }
+    const bool wrote = write(fd, pattern, sizeof(pattern)) == static_cast<ssize_t>(sizeof(pattern));
+    close(fd);
+    if (!wrote) {
+        printf("sdpark: short write\n");
+        return;
+    }
+
+    HalFile f = Storage.open(logical, O_RDONLY);
+    if (!f) {
+        printf("sdpark: cannot open its own fixture\n");
+        unlink(physical);
+        return;
+    }
+    uint8_t before[40] = {0};
+    const size_t read1 = static_cast<size_t>(f.read(before, sizeof(before)));
+    const size_t pos = f.position();
+    const bool parked = Storage.quiesceForLightSleep();
+    const bool restored = Storage.restoreAfterLightSleep();
+    uint8_t after[40] = {0};
+    const int n2 = f.read(after, sizeof(after));
+    const size_t read2 = n2 > 0 ? static_cast<size_t>(n2) : 0;
+
+    bool match = false;
+    {
+        HalFile fresh = Storage.open(logical, O_RDONLY);
+        if (fresh && fresh.seek(pos)) {
+            uint8_t ref[40] = {0};
+            const int n = fresh.read(ref, sizeof(ref));
+            const size_t refLen = n > 0 ? static_cast<size_t>(n) : 0;
+            match = refLen == read2 && (read2 == 0 || memcmp(ref, after, read2) == 0);
+        }
+    }
+    bool contiguous = read1 == sizeof(before) && read2 == sizeof(after) &&
+                      (memcmp(before, pattern, read1) == 0) &&
+                      (memcmp(after, pattern + pos, read2) == 0);
+    printf("sdpark: read1=%u pos=%u park=%d restore=%d read2=%u match=%d contiguous=%d\n",
+           static_cast<unsigned>(read1), static_cast<unsigned>(pos), parked ? 1 : 0, restored ? 1 : 0,
+           static_cast<unsigned>(read2), match ? 1 : 0, contiguous ? 1 : 0);
+    unlink(physical);
 }
 
 void consoleSdStress(const char* args) {
@@ -2402,6 +2457,8 @@ void consoleExec(char* line) {
         consoleSdStress(args);
     } else if (strcmp(command, "sdremount") == 0) {
         consoleSdRemount();
+    } else if (strcmp(command, "sdpark") == 0) {
+        consoleSdPark();
     } else if (strcmp(command, "sdrename") == 0) {
         consoleSdRename(args);
     } else if (strcmp(command, "sdhealthfail") == 0) {

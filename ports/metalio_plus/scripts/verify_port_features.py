@@ -59,6 +59,8 @@ SHELL_MARKERS = {
     "voice memo": b"Voice memo",
     "ai voice": b"xiaozhi",
     "4g transport": b"starting 4G data path",
+    "sd sleep park": b"sdpark: read1=",
+    "light-sleep handle reopen": b"light-sleep resume:",
 }
 
 READER_MARKERS = {

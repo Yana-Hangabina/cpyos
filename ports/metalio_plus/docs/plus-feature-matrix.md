@@ -93,7 +93,7 @@ machine and are summarized here by their key lines.
 | Network | WebDAV mount | V | `OPTIONS /` advertises `DAV: 1,2` and `Allow: OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, PROPPATCH, MKCOL, COPY, MOVE, LOCK, UNLOCK`; `PROPFIND` 207, `PUT` 201, `GET` 200 (body echoed), `DELETE` 204 on the LAN server (2026-11-13) |
 | Power | Battery percentage (hysteresis + critical warning) | V | `battery: 4379 mV 5 mA 100% valid=1 charging=0`; the bar uses the gauge SOC through `plus_battery_filter` (2-point dead band, end snaps; host test 14 cases) and logs `battery critical … connect power` once below 4 % (2026-11-12) |
 | Power | Standby overlay + power-key exit | V | `Entering/Exiting activity: Standby`, clock page |
-| Power | Light/deep sleep | N/A | deliberately not ported; the board's off is a PMU handoff |
+| Power | Light/deep sleep | Partial | Light sleep is ported (vendor sequence, see the 2026-11-15 batch); deep sleep stays "off is a PMU handoff". Standby light sleep now also runs with a book open: `HalStorage` parks every open HalFile/DIR (offset + directory cursor) and reopens it after wake |
 | Storage | SD 4-bit 40 MHz, long write loads | V | mounts 4-bit at 40000 kHz, attempt 1 |
 | Storage | SD write-wedge recovery | V | `sd-health` probes every 15 s; `CMD:sdhealthfail` forces two probe failures -> `remounting the card` -> remount at 4-bit 40 MHz in 50 ms -> `sdwrite` PASS. The real wedge still needs Wi-Fi + cache concurrency to reproduce |
 | Storage | device-side OTA flash (`flash /path`) | V | wrote app1, switched otadata, booted the new image |
@@ -114,7 +114,7 @@ machine and are summarized here by their key lines.
 | Network | 4G status UI | U | My page shows `4G <ip>`; Settings → Controls adds a `4G` row (only when a module was detected) that shows IP + CSQ/dBm through the safe try-lock probe. Needs a module. |
 | Web | `POST /api/settings` | U | Two-pass validation, credential keys refused, values never logged, `saveToFile` + live frontlight. 32 HTTP + 12 WebDAV routes of 48. |
 | Web | SoftAP hotspot from the transfer page | U | `CrossPoint-Reader`, open AP, AP+STA when a station is joined; stop returns to STA; radio released on exit. |
-| Power | Standby light sleep | U | Vendor sequence (TPS sleep, bus hold, EPD off, expander mask, P1.7 wake pin, EXT1 GPIO2 ANY_LOW + timer, rail cut, bus latch). Fails closed when any HalFile/DIR is open (the reader's Section keeps one), so standby over Home sleeps and standby over a book does not yet. |
+| Power | Standby light sleep | U | Vendor sequence (TPS sleep, bus hold, EPD off, expander mask, P1.7 wake pin, EXT1 GPIO2 ANY_LOW + timer, rail cut, bus latch). Open HalFile/DIR handles are parked and reopened at their saved offset, so standby over a book sleeps too (not only over Home). |
 | Audio | I2S warm-up retry | U | A Wi-Fi scan can hold the internal DMA pool; the shell now retries a failed handshake up to 3× with a 15 s backoff once the radio is idle. |
 | Audio | Embedded/SD CFF fonts | V (host) | FreeType double-scale fixed; both Plus skips removed; host parity 1.00. One on-glass page render still to do. |
 | Audio | BH1098 Bluetooth audio (modes 2/3, inquiry, pair) | U | Settings → Controls → BT audio: vendor `AT+INQUIRING` / `AT+BT:` / `AT+CONNECT` flow, mode 2 while the page is open, mode 1 restored on exit, `AT+BTSCO=0` to disconnect. Needs a headset. |
@@ -157,5 +157,7 @@ has a concrete blocker; none is silently missing.
 `act` prints the current activity name, `ring <n>` moves an activity's selection,
 `sel <n>` sets it absolutely, `confirm` activates it, `key <name>` sends a key,
 `tap <x> <y>` taps logical coordinates. Storage: `sdwrite`, `sdstress <n>`
-(write + full scan per round), `sdremount`. JJWXC logs `state -> N` on every page
+(write + full scan per round), `sdremount`, `sdpark` (opens a file, parks all
+handles, restores, and verifies the stream continues at the same offset — the
+light-sleep path without sleeping). JJWXC logs `state -> N` on every page
 change.
