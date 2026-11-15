@@ -115,6 +115,19 @@ With Wi-Fi connected and `btaudio` open the BT page must log
 `BTAUD job ... started` and `inquiry started`, never
 `worker task creation failed`.
 
+Measured on 2026-11-16 with the saved AP associated (`internal largest=27,648`):
+
+```
+voiceprobe: start=1 phase=1 err=0 largest=27648
+[VOICE] worker up: stack in PSRAM, internal largest=27648
+[VOICE] worker exited; stack free=13752        # 2.6 KiB high-water
+voiceprobe: stopped phase=3                    # refused local port, expected
+```
+
+`voiceprobe` starts the real worker against `ws://127.0.0.1:9/` and stops it;
+it needs no xiaozhi server. The important part is that the 16 KiB stack no
+longer comes out of the 27,648-byte internal block.
+
 Physical pass:
 
 1. Short-press the AI key on Home -> AI Voice opens, idle.

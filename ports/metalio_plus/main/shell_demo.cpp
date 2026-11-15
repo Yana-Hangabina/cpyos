@@ -55,6 +55,7 @@ extern "C" bool plus_last_push_tps_ok();
 #include "plus_audio.h"
 #include "plus_ai_key.h"
 #include "plus_voice_activity.h"
+#include "plus_voice_client.h"
 #include "PlusCellular.h"
 #include <SoundFeedback.h>
 
@@ -2247,6 +2248,22 @@ void consoleExec(char* line) {
     } else if (strcmp(command, "btaudio") == 0) {
         activityManager.pushActivity(
             std::make_unique<PlusBtAudioActivity>(renderer, mappedInputManager));
+    } else if (strcmp(command, "voiceprobe") == 0) {
+        // Memory-only probe: start the real voice worker against a refused
+        // local port and stop it. Proves the PSRAM stack + internal guard with
+        // Wi-Fi resident, without needing a xiaozhi server.
+        plus_voice::Config cfg{};
+        std::strncpy(cfg.url, "ws://127.0.0.1:9/", sizeof(cfg.url) - 1);
+        cfg.version = 1;
+        const bool started = plus_voice::start(cfg);
+        printf("voiceprobe: start=%d phase=%d err=%d largest=%u\n", started ? 1 : 0,
+               static_cast<int>(plus_voice::status().phase), plus_voice::status().error,
+               static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
+        if (started) {
+            vTaskDelay(pdMS_TO_TICKS(4000));
+            plus_voice::stop();
+            printf("voiceprobe: stopped phase=%d\n", static_cast<int>(plus_voice::status().phase));
+        }
     } else if (strcmp(command, "aikey") == 0) {
         // Bench: inject one AI-key event through the same sampler the loop
         // polls, so the routing/blocklist/page toggle is exercised unchanged.
