@@ -89,6 +89,8 @@ void PlusCameraActivity::capturePhoto() {
     RenderLock lock;
     display.waitForScanIdle(3000);
     status_card::showWait(renderer, tr(STR_LOADING_POPUP), nullptr, nullptr, -1, false, millis());
+    // The wait card is itself a push: let it finish before LCD_CAM is dismantled.
+    display.waitForScanIdle(3000);
     err = plus_camera_capture_jpeg(&jpeg, &length);
   }
   // The panel was dismantled and rebuilt around the capture: the frame drawn
