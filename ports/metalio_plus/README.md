@@ -48,7 +48,7 @@ analysis says why, and what evidence would close each item.
 | SD-card logging for user feedback | **Implemented** (`plus_log_mirror`): `boot.log` mirrors ESP_LOG/LOG_*, rotates above 192 KiB and masks credentials before writing | — |
 | Touch firmware upgrade | Not ported | Vendor upgrades FT6336U FW v03 at boot; driver is vendored, upgrade image is not |
 | Browser settings writes | `POST /api/settings` is writable (two-pass validation, credential keys refused, live frontlight); `/api/frontlight` applies directly. `/api/opds*` and `/api/wifi*` edit the same stores as the Settings pages (passwords never returned) | Device pass over LAN; Wi-Fi changes take effect on the next connect |
-| Device acceptance | **Mostly verified on one unit (2026-11-09…15):** power-on/I2C/SD, display modes, reader formats, library, settings, apps, JJWXC/WeRead/browser, web transfer/WebDAV/Calibre, audio, frontlight, power card | Remaining: 4G, BLE pager, tilt/pinch, battery-only, USB MSC eject, CFF page render, VCOM, light sleep with a book, audio/camera/voice passes; see `docs/plus-feature-matrix.md` |
+| Device acceptance | **Mostly verified on one unit (2026-11-09…15):** power-on/I2C/SD, display modes, reader formats, library, settings, apps, JJWXC/WeRead/browser, web transfer/WebDAV/Calibre, audio, frontlight, power card | Remaining after the 2026-11-15 pass: 4G (no module), BLE pager (no peer), tilt/pinch (physical motion), battery-only cutoff/VCOM, USB MSC eject, light sleep with the USB console detached, network app flows (no Wi-Fi credentials on the device), BT audio/AI voice (headset/server). The camera module is absent on this unit and SoftAP is blocked by the S31 library; see `docs/plus-feature-matrix.md` |
 
 ## What builds today
 
