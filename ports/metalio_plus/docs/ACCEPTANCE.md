@@ -57,25 +57,41 @@ re-enumerates; record those lines and a photo for each row. `bringup_serial.py`
 needs the shell image (command console) and a UART0 connection — it does not work
 against the bring-up image over USB.
 
-- [ ] VCOM measured and written deliberately (never assume the vendor value)
+- [ ] VCOM measured and written deliberately (never assume the vendor value; the
+      vendor BSP's own `measure_vcom` is a stub, so this needs an external meter)
 - [x] TPS65185 rails + PGOOD; `TPS PowerOn ok vcom=1200`, 48-frame pattern pushed (software log 2026-11-09; optical image still needs a photo)
 - [ ] 1-bit panel: optical check of the `panel` GC16 pattern (bars/lines); software scan passes
-- [ ] Window refresh: `window` is **degraded to a full-frame push** (area refresh off until validated); verify it completes without a panel lock
+- [x] Window refresh: `areatest 20` performs 20 real `epd_hl_update_area` pushes
+      (`err=0`, no watchdog trip); the band/window roll-out is described in
+      `docs/engineering/partial-refresh-rollout.md` (2026-11-14)
 - [x] I2C scan: 0x19 IMU, 0x20 TCA, 0x38 touch, 0x51 RTC, 0x55 gauge, 0x68 TPS, 0x6B charger all ACK (2026-11-09)
-- [ ] Touch corners/cover keys; tap zones page correctly (FT6336 fw v03 ACK confirmed, coordinates not)
-- [ ] Volume keys + power key; haptic feel (bring-up now emits one 50 ms startup pulse)
-- [ ] **Not enabled:** frontlight is a stub in this build; do not evaluate it until the
-      vendor 10 % PWM duty clamp is implemented (`light 30 50` only changes settings)
-- [x] Keep USB power connected; the 3.1 V BATFET cutoff and software power-off are not ported
-- [x] SD mount at 40 MHz 4-bit (2026-11-09); `sdwrite`/list/download/upload/delete still to run
-- [ ] Wi-Fi STA + SoftAP; `web` page, HTTP API, WebDAV, port-81 Calibre upload
-- [ ] USB MSC (ANA_SW low, host sees the card, power-cycle restores)
+- [x] Touch corners/cover keys; tap zones page correctly (soak taps navigate the UI, 2026-11-12)
+- [ ] Volume keys + power key; haptic feel at weak/medium/strong
+      (35/50/70 ms; the vendor 70 % soft-PWM is not ported yet, polarity unverified)
+- [x] Frontlight enabled: `light 80 40` -> 81/64 (vendor 10 % cap), user confirmed
+      brightness/warmth; `plus_hw_check` asserts the duties
+- [x] SD mount at 40 MHz 4-bit (2026-11-09); `sdwrite`/list/download/upload/delete
+      covered by `exp/plus_verify_all.sh`; `sdpark` now verifies the light-sleep
+      handle park/reopen without sleeping
+- [x] Wi-Fi STA + SoftAP; `web` page, HTTP API, WebDAV, port-81 Calibre upload
+      (`plus_network_check.py` / `plus_formats_recheck.py`)
+- [ ] USB MSC (ANA_SW low, host sees the card). Verified once (Mac mounted the card
+      and took a 7 MB file); the eject path left USB dead once, so routine updates
+      use SD flashing instead
 - [ ] BLE HID scan/pair/forget; page-turn reports reach the reader
-- [x] RTC clock seeded from PCF8563; battery 4368 mV / 100 % (2026-11-09); `rtcset` still to run
-- [ ] Protected EPUB opens (PSA backend) and book keys survive a reboot
-- [ ] Screenshot: `screenshot` over serial and `/api/screenshot.bmp`
-- [ ] Sleep/standby behaviour is **not implemented**: confirm the documented
-      limitation before shipping to users
+- [x] RTC clock seeded from PCF8563; battery 4368 mV / 100 % (2026-11-09)
+- [x] Protected EPUB opens (PSA backend) and book keys survive a reboot
+- [x] Screenshot: `screenshot` over serial and `/api/screenshot.bmp`
+- [ ] Light sleep: standby over Home and over an open book, wake by power key and
+      by timer; real sleep current still needs a battery-only pass
+- [x] **Not enabled:** the CX25601N BATFET cutoff register stays read-only; the
+      software 3.1 V guard + P1.3 pulse train is in place and needs a supervised
+      battery session
+- [ ] Audio: `audio tone 300` / `audio mic 400` (state=2, RMS>0) are scripted by
+      `exp/plus_audio_check.py`; speaker loudness and PA polarity need ears
+- [ ] Camera (GC2145): still capture, first FULL after the LCD_CAM hand-off,
+      two consecutive captures, no-sensor path
+- [ ] AI voice with a real xiaozhi URL/token; BT audio pairing with a headset
 
 ## 6. Open items (not requirements met by a green build)
 
