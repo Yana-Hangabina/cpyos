@@ -59,6 +59,13 @@ extern void disarmScanWatchdog();
 #include "EpubReaderBookmarksActivity.h"
 #include "EpubReaderChapterSelectionActivity.h"
 #include "EpubReaderFootnoteSelectActivity.h"
+
+#if defined(CROSSPOINT_PLUS_PORT)
+// Port bench switch (`embfont 1`): allows CFF faces too, for A/B runs. Glyf
+// (TrueType) faces are always allowed -- measured working on the Plus.
+extern "C" bool plus_embedded_font_enabled();
+#include "SfntCff.h"
+#endif
 #include "EpubReaderFootnotesActivity.h"
 #include "EpubReaderPercentSelectionActivity.h"
 #include "EpubReaderUtils.h"
@@ -440,6 +447,7 @@ class PsramGrowingSink final : public Print {
 
   bool overflowed() const { return overflowed_; }
   uint32_t size() const { return size_; }
+  const uint8_t* data() const { return buf_.get(); }
   memory::ByteBuffer take() {
     size_ = cap_ = 0;
     return std::move(buf_);
@@ -476,6 +484,8 @@ void EpubReaderActivity::loadEmbeddedFontIfPresent() {
   // after the first open on the device.
   epub->discoverEmbeddedFontsFromZip();
   if (epub->getEmbeddedFonts().empty()) return;
+#if defined(CROSSPOINT_PLUS_PORT)
+#endif
 
   const auto pointSize = SETTINGS.fontPointSize;
   const bool havePsram = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) > 0;
@@ -490,6 +500,15 @@ void EpubReaderActivity::loadEmbeddedFontIfPresent() {
       continue;
     }
     const uint32_t fontBytes = sink.size();
+#if defined(CROSSPOINT_PLUS_PORT)
+    // CFF faces are the broken ones on this panel (glyphs ~2x, metrics 1x);
+    // TrueType/glyf faces render correctly and are used. `embfont 1` lifts this
+    // skip for A/B runs.
+    if (!plus_embedded_font_enabled() && sfntHasCffOutlines(sink.data(), fontBytes)) {
+      LOG_INF("ERS", "embedded EPUB font skipped (CFF scale mismatch): %s", href.c_str());
+      continue;
+    }
+#endif
     if (sink.overflowed() || fontBytes < 512) {
       LOG_DBG("ERS", "Embedded font rejected (size %u): %s", static_cast<unsigned>(fontBytes), href.c_str());
       continue;
@@ -507,6 +526,19 @@ void EpubReaderActivity::loadEmbeddedFontIfPresent() {
     const int id = readerVectorFontId((family + "\x01epub").c_str(), static_cast<uint8_t>(pointSize));
     renderer.insertFont(id, face->family());
     renderer.registerTtfFont(id, face.get());
+#if defined(CROSSPOINT_PLUS_PORT)
+    // Facts for the CFF scale report: face metrics vs what the renderer measures
+    // for one glyph. TTF and CFF at the same point size should print the same.
+    {
+      const EpdFontData* fd = face->family().getData(EpdFontFamily::REGULAR);
+      if (fd != nullptr) {
+        LOG_DBG("ERS", "embedded face metrics: advY=%u asc=%d desc=%d", (unsigned)fd->advanceY, fd->ascender,
+                fd->descender);
+      }
+      LOG_DBG("ERS", "embedded face measure: line=%d A=%d", renderer.getLineHeight(id),
+              renderer.getTextWidth(id, "A"));
+    }
+#endif
     embeddedFontBytes_ = std::move(bytes);
     embeddedFont_ = face.release();
     embeddedFontId_ = id;
@@ -2090,8 +2122,11 @@ void EpubReaderActivity::exportAnnotations() {
   char stamp[16] = "";
   const time_t now = time(nullptr);
   if (now > 0) {
-    const tm* local = localtime(&now);
-    if (local != nullptr) strftime(stamp, sizeof(stamp), "%Y-%m-%d", local);
+    // localtime_r, not localtime: newlib's localtime() needs a 2.5 KB
+    // thread-local buffer, and on the RISC-V port that TLS block is placed in
+    // every task stack (the 1 KB IPC task overflows and corrupts the heap).
+    tm local{};
+    if (localtime_r(&now, &local) != nullptr) strftime(stamp, sizeof(stamp), "%Y-%m-%d", &local);
   }
   const std::string body = annotations::formatExport(epub->getTitle(), stamp, annotations_);
   const std::string path = epub->getCachePath() + "/annotations.txt";
@@ -6079,6 +6114,12 @@ void EpubReaderActivity::debugConfirm() {
   if (overlay == Overlay::Text && panelIndex >= 1 && panelIndex <= 4) {
     showTextRowPopup(panelIndex);
     requestUpdate();
+  }
+}
+
+void EpubReaderActivity::debugSync() {
+  if (!launchKOReaderSync()) {
+    LOG_ERR("KOSync", "debug sync ignored: no credentials configured");
   }
 }
 

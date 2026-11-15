@@ -145,7 +145,21 @@ void MyActivity::onEnter() {
 
 Rect MyActivity::tabRect(const int index) const {
   const Rect content = pageContentRect();
-  return Rect{content.x + kMargin + index * 120, content.y, 110, kTabH};
+  // Slot widths follow the measured label (bold when active) instead of a
+  // fixed 120 px pitch. The pitch was tuned for 2-3 glyph CJK labels; a
+  // proportional script ("Records") is wider and ran into the next tab.
+  const char* labels[kTabCount] = {I18N.get(StrId::STR_MY_TAB_RECORDS), I18N.get(StrId::STR_MY_TAB_TOOLS),
+                                   I18N.get(StrId::STR_SETTINGS_TITLE)};
+  int x = content.x + kMargin;
+  for (int i = 0; i < kTabCount; ++i) {
+    const bool on = static_cast<int>(tab_) == i;
+    const int w = renderer.getTextWidth(UI_12_FONT_ID, labels[i],
+                                        on ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
+    const int slot = w + 56;  // trailing air keeps the old 120 px CJK rhythm
+    if (i == index) return Rect{x, content.y, slot, kTabH};
+    x += slot;
+  }
+  return Rect{x, content.y, 110, kTabH};
 }
 
 Rect MyActivity::bodyRect() const {
@@ -506,8 +520,15 @@ void MyActivity::drawQuickPills() {
   const std::string wifi = wifiValue();
   const char* labels[3] = {wifi.c_str(), tr(STR_BLUETOOTH), nullptr};
   char sleep[48];
-  std::snprintf(sleep, sizeof(sleep), I18N.get(StrId::STR_SLEEP_MINUTES_FMT),
-                static_cast<unsigned>(SETTINGS.sleepTimeoutMinutes));
+  if (SETTINGS.sleepTimeoutMinutes >= CrossPointSettings::SLEEP_TIMEOUT_NEVER_MINUTES) {
+    // "Never" is the top of the value range, not a number of minutes; printing
+    // the raw value showed "31 min" instead of the never label the settings row
+    // already uses. The moon icon already says what the pill is about.
+    std::snprintf(sleep, sizeof(sleep), "%s", tr(STR_SLEEP_NEVER));
+  } else {
+    std::snprintf(sleep, sizeof(sleep), I18N.get(StrId::STR_SLEEP_MINUTES_FMT),
+                  static_cast<unsigned>(SETTINGS.sleepTimeoutMinutes));
+  }
   labels[2] = sleep;
   const freeink::Icon* icons[3] = {&icon_wifi_48, &icon_bluetooth_48, &icon_moon_48};
   for (int i = 0; i < 3; ++i) {
@@ -604,12 +625,23 @@ void MyActivity::drawSettingsCard(const int index) {
     const Rect r = cardRowRect(index, row);
     renderer.drawLine(r.x, r.y, r.x + r.width, r.y, true);
     drawMaskIcon(renderer, *rowIcons[row], r.x + 18, r.y + (r.height - 24) / 2, 24);
-    renderer.drawText(UI_10_FONT_ID, r.x + 52,
-                      r.y + (r.height - renderer.getLineHeight(UI_10_FONT_ID)) / 2, labels[row]);
+    const int labelX = r.x + 52;
+    // Long translations ("Texteinstellungen", "Touch-Steuerung") used to run
+    // under the right-aligned value: truncate the label to the space actually
+    // left of it instead of drawing both and hoping they fit.
+    int labelMax = r.x + r.width - 26;
+    std::string shown;
+    int valueWidth = 0;
     if (!values[row].empty()) {
-      const std::string shown = renderer.truncatedText(SMALL_FONT_ID, values[row].c_str(), 118);
-      const int vw = renderer.getTextWidth(SMALL_FONT_ID, shown.c_str());
-      renderer.drawText(SMALL_FONT_ID, r.x + r.width - 26 - vw,
+      shown = renderer.truncatedText(SMALL_FONT_ID, values[row].c_str(), 118);
+      valueWidth = renderer.getTextWidth(SMALL_FONT_ID, shown.c_str());
+      labelMax = r.x + r.width - 26 - valueWidth - 10;
+    }
+    const std::string label = renderer.truncatedText(UI_10_FONT_ID, labels[row], std::max(40, labelMax - labelX));
+    renderer.drawText(UI_10_FONT_ID, labelX, r.y + (r.height - renderer.getLineHeight(UI_10_FONT_ID)) / 2,
+                      label.c_str());
+    if (!shown.empty()) {
+      renderer.drawText(SMALL_FONT_ID, r.x + r.width - 26 - valueWidth,
                         r.y + (r.height - renderer.getLineHeight(SMALL_FONT_ID)) / 2, shown.c_str());
     }
     if (chevron[row]) drawChevron(renderer, r.x + r.width - 18, r.y + r.height / 2 - 6);
@@ -774,6 +806,13 @@ bool MyActivity::handleSettingsTouch(const int x, const int y) {
   return false;
 }
 
+void MyActivity::debugSelect(const int index) {
+  tab_ = Tab::Tools;
+  const int count = toolCount();
+  if (count > 0) toolSelected_ = std::clamp(index, 0, count - 1);
+  requestUpdate();
+}
+
 void MyActivity::debugMoveRing(const int delta) {
   if (delta == 0) return;
   if (tab_ != Tab::Tools) {
@@ -783,6 +822,21 @@ void MyActivity::debugMoveRing(const int delta) {
     toolSelected_ = ((toolSelected_ + delta) % count + count) % count;
   }
   requestUpdate();
+}
+
+void MyActivity::debugConfirm() {
+  switch (tab_) {
+    case Tab::Tools:
+      openTool(toolSelected_);
+      break;
+    case Tab::Records:
+      // The chart's "achievements and profile" row opens the reading-stats hub.
+      openBookList();
+      break;
+    case Tab::Settings:
+      openSettingsCategory(0);
+      break;
+  }
 }
 
 void MyActivity::loop() {

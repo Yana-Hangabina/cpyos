@@ -728,7 +728,10 @@ void InxRecentActivity::drawDashboard(const Rect& content, const bool drawCoverA
       const int cx = rects.todayCard.x + 16 + i * kColW;
       drawMaskIcon(renderer, *icons[i], cx, rects.todayCard.y + 16, 24);
       renderer.drawText(UI_12_FONT_ID, cx, rects.todayCard.y + 52, values[i], true, EpdFontFamily::BOLD);
-      renderer.drawText(SMALL_FONT_ID, cx, rects.todayCard.y + 90, I18N.get(labels[i]));
+      // Longer translations ("This week", "Diese Woche") used to run into the
+      // neighbouring column; keep the four labels inside their 100 px slots.
+      const std::string label = renderer.truncatedText(SMALL_FONT_ID, I18N.get(labels[i]), kColW - 8);
+      renderer.drawText(SMALL_FONT_ID, cx, rects.todayCard.y + 90, label.c_str());
     }
 
     // Seven slim columns on the right, today in black.

@@ -706,6 +706,7 @@ class EpubReaderActivity final : public ReaderActivity {
   // Serial soak hook: press Confirm on the focused panel cell (the Text grid
   // uses this to open its value pickers without a touch panel).
   void debugConfirm() override;
+  void debugSync() override;
   void debugDismissHint() override;
   void debugOpenJjwxcComment() override;
   void debugOpenFakeJjwxcComment() override;

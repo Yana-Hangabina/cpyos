@@ -1,0 +1,125 @@
+# CPYOS feature matrix — Metalio E-INK4 Plus
+
+Objective: every CPYOS feature that works on Read Pico must be usable on the
+Plus and **verified on the device**, not just compiled.
+
+Status legend: **V** verified on hardware (log/screenshot evidence),
+**U** untested (needs a device pass), **B** blocked by an external condition,
+**N/A** not applicable to this build.
+
+Evidence paths are relative to this repository; screenshots/logs from the
+2026-11-11 sessions live under `/tmp/soak6`, `/tmp/plus_*.log` on the bring-up
+machine and are summarized here by their key lines.
+
+| Area | Feature | Status | Evidence / notes |
+|---|---|---|---|
+| Boot | cold boot to home, storage-error page when the card is missing | V | boot banner + `route returned`; storage page verified earlier |
+| Boot | Real Metalio Plus board profile | V | `METALIO_PLUS` selected via `CPYOS_PLUS_BOARD_PROFILE`; boot/home/gates clean, runtime ACTIVE mutation removed (2026-11-12). Frontlight duties now use the vendor 10 % cap (`80 40` -> 81/64; the 245/163 measured under the profile switch was the old half-scale mapping, 5× vendor current, removed 2026-11-13) |
+| Boot | settings + language persistence across reboot | V | `lang en` -> `reboot` -> `info` `language=0`, sleep=31 |
+| Language | 33 UI languages from the data-partition pack | V | `CROSSPOINT_I18N_PACK=1`; EN/ZH stay in the image, the other 33 come from `i18n_pack.dat` (JILP v2, 345,504 B) flashed at spiffs+0x100000. `lang 9` (de) -> `[I18N] 'DE' loaded from the pack: 9497 B blob + 3636 B offsets`, German Home ("Keine Bücher", "Bibliothek") and Settings ("Einstellungen / Lesen / Anzeige / Bedienung / System") render; `lang 34` returns to Chinese (2026-11-13). Long German labels are ellipsized instead of running under the row value |
+| Boot | OTA-slot fallback when boot stalls | V | `boothang` (bench) stalls the next boot before init; after the 60 s watchdog the unit rebooted from the other slot: `running=app0@0x00010000` -> `running=app1@0x00740000` (2026-11-12). Limit: a panic **loop** ends in a reset before the 60 s timer, so this covers silent stalls, not crash loops |
+| Input | touch (FT6336), cover keys, power key | V | taps navigate the whole UI; `key back/right/power` drive the reader and standby |
+| Display | 1-bit UI, 16-level text, standby clock | V | `/tmp/soak6` screenshots; standby clock + duck page |
+| Display | GL16 16-level page turns (no GC16 flash) | V | `gray GL16 ~869ms`, 0 underruns over 3 turns |
+| Display | Transient UI refresh | V (DU20, ghost bound by periodic FULL) | transient frames (keyboard/panels/sliders) now use the 20-phase DU table: keystroke push 739 -> 399 ms (GL36 605, DU14 326). `wave 0..3` switches at run time; the every-8th GL16 and the shared periodic FULL bound DU residue. Frontlight-slider experiments and the vendor 10 % cap: `ports/metalio_plus/docs/BRINGUP.md` (frontlight sections) |
+| Display | Area/window refresh + column-band push | V (mechanism; needs eyes) | `displayWindow` now performs a real `epd_hl_update_area` push on this port (the Read Pico quarantine is bypassed only when `CPYOS_PLUS_BOARD_PROFILE` is defined), guarded by a 3 s scan watchdog that restarts a scan which never returns (no reset key on this board). `CMD:areatest 20`: 20 windowed scans, `err=0`, no watchdog trip, ~690 ms each. `CROSSPOINT_PORT_NO_BAND_DIFF` removed, so lists/keyboards push only the changed band (`band: no change, push skipped` on touch lists whose cursor is invisible). Windowed scans still sweep all 693 rows, so the saving is driven pixels/ghosting, not time (2026-11-14) |
+| Display | Frontlight (cool/warm, vendor 10 % cap) | V | user confirmed light + brightness/warmth; duties now follow the vendor mapping (`light 80 40` -> 81/64, `light 100 50` -> 102/102; the earlier 255/255 was 5× vendor current and is gone). `plus_hw_check` asserts 81/64 |
+| Library | index 9 books, sources (local/JJWXC), thumbnails | V | `/tmp/soak6/01_library.bmp`, source counts log |
+| Library | file browser (folders + files, image/text icons) | V | `/tmp/fbrowser.png` (AirPage/JJWXC/metalio + files) |
+| Reader | EPUB (plain) | V | task #5 + end-of-book screen verified 2026-11-11 |
+| Reader | EPUB (JJWXC protected, AES) | V | `/tmp/plus_jj.png`, 157 chapters, decrypted text |
+| Reader | TXT + FB2 | V | 30 KB Chinese TXT: page 16/37 renders, 15 page turns -> 23 GL16 commits, 0 underruns, memory stable (75-78 KB internal free) |
+| Reader | CBZ comic (JPEG pages, PNG pages) | V | `/tmp/plus_cbz_shot.png`, `/tmp/pngcbz.png` |
+| Reader | ImageViewer (single JPEG/PNG) | V | file browser -> `Entering activity: ImageViewer`, 240x320 JPEG scaled to 684x912 and rendered (`/tmp/iv.png`) |
+| Reader | Vertical text (竖排) | V | `vtext 1` + reopen: characters flow top-to-bottom in right-to-left columns, title/pager rotate with the column axis (screenshot 2026-11-13); restored to 横排 after the pass |
+| Reader | Reading orientation (portrait / landscape CW) | V | More panel 阅读方向 -> 横屏(顺时针): the reader re-paginates (`[SCT] Deserialization failed: Parameters do not match` invalidates the section, then a 16-level page render) and stays stable; restored to portrait, persisted (`orient 0` bench) (2026-11-13) |
+| Reader | Auto page turn (1/min) | V | More panel rate picker 关/1/3/6/12; with 1/min the spine advanced 128 -> 130 -> 133 and the footer showed 自动翻页已启用: 1; turned back to 关 afterwards (2026-11-13) |
+| Reader | Jump to percent | V | More panel 跳转到 % opens `EpubReaderPercentSelection`; tapping the slider at mid-track set 50 %, 确认 applied it: `Progress saved: spine=0 offset=10775 page=16` and reopening the book restored 17/17 with the footer at **50%** (2026-11-13). Keyboard Right presses in the dialog did not step the value in this pass (touch slider was used instead) |
+| Reader | Page screenshot (reader menu 截屏) | V | `Screenshot saved to /screenshots/Hyphen-Probe/Hyphen-Probe_ch1_p2_3pct_28460.bmp` (107,070 B, 684×1216 1-bit); the downloaded BMP opens upright with the page chrome and text. Two shared-code bugs were fixed on the way: FatFs mkdir has no parent creation (`/screenshots/<title>/` failed on a card that never took a shot) and the BMP row buffer was hard-coded to 68 B for the 528-px X3 — the Plus row is 88 B, so every screenshot was rejected (2026-11-13) |
+| Reader | Page as QR (以二维码显示页面) | V | Menu row opens `QrDisplay`; the on-glass frame decodes (zxing-cpp) as a valid 674-character QR whose payload is exactly the visible page text ("indispensable characteristics throughout …") (2026-11-13) |
+| Reader | Fast page turn | V | Text sheet switch: page push 890 ms (GL16) -> **400 ms** (DU20; same clean cadence); `fastPageTurn`/`pageTurnEffect` now persist (they were never serialized on non-ReadPico boards -- fixed in CrossPointSettings) (2026-11-13) |
+| Reader | Bookmarks | V | menu "切换书签" -> `Saving 1 bookmarks`, corner ribbon on the page, menu gains a "书签" entry, survives a reboot |
+| Reader | Annotations | V | long-press selects a word and opens 高亮 / 批注内容; highlight applied and the 16-level shading was confirmed **on the glass by the user** (2026-11-12) |
+| Reader | Dictionary (StarDict) | V | fixture `/dictionaries/test/test.{idx,dict,ifo}`: index built from 4 entries (qidx sidecar written), `hello` -> 24 B, `你好` -> 17 B, miss reported as NotFound (`CMD:dict <word>`) |
+| Reader | EPUB embedded fonts (A5) | V (glyf fonts; CFF skipped) | embedded **TrueType** used: `Embedded EPUB font: SHSansSC @18pt id=-1407635844 (18184 bytes)`, clean layout. Embedded **CFF** faces are skipped by default with `embedded EPUB font skipped (CFF scale mismatch)`: this panel renders CFF glyphs at ~2x with 1x metrics (verified on glass, overlapping text). `embfont 1` lifts the skip for A/B only (2026-11-13) |
+| Reader | SD font families (`/fonts`) | V (TTF; CFF guarded) | Uploaded `/fonts/TestTTF/test-ttf-cn.ttf` over WebDAV: `Found family: TestTTF`, `Resident TTF … (1563 KB) in PSRAM`, `Reader TTF face loaded: 1024 KB cache / 4096 glyphs (reading budget)`, `Loaded TTF font: TestTTF @ 16pt`, page renders in the SD face. A CFF `.otf` family is skipped at discovery with `Skipping CFF/OTF file (device renders CFF at 2x)`: selecting it drew overlapping ~2x text — same defect as the embedded CFF faces, so the port hides such families instead of letting users pick a broken face (2026-11-13) |
+| Reader | XTC comic | V | `exp/make_test_xtc.py` generates a two-page 480x800 1-bit XTC (96,132 B); on the card it opens as `XtcReader`, renders page 1 and page 2/2 (`Rendered page 2/2 (1-bit)`) with the frame/diagonal fixture (2026-11-12) |
+| Reader | Footnotes | V | crafted EPUB (`epub:type="noteref"` → `notes.xhtml#fn1`): the More panel shows 脚注, activating it opens the note; on this probe the inline card found no body (`footnote card: no body for notes.xhtml`) and took its designed fallback to jump to the notes page ("1. The footnote body text.", 100%) (2026-11-12) |
+| Reader | JJWXC placeholder page + "缓存本章" button | V | `/tmp/menu.png` (uncached chapter 6 placeholder) |
+| Reader | Reader menu (toolbar default; list style still selectable) | V | OK opens `EpubReaderMenu`: 章节/选择章节/书签/切换书签/深色模式/前光/查词/阅读方向/自动翻页/跳转/截屏 (`/tmp/rmenu.png`) |
+| Settings | four categories, pickers, toggles | V | `/tmp/soak6/02..04`; persistence above; Reader category page clean and complete (阅读辅助/翻页与方向/图像/字体与词典) |
+| Settings | Text settings page (preview, font/size/layout/style tabs) | V | `/tmp/ts2.png`; enter/exit without the old RLCK deadlock |
+| Settings | KOReader sync page | V (page) | opens `KOReaderSettings` (credentials / server URL / behaviour) |
+| Network | KOReader progress sync (bidirectional) | V | Against a local kosync server over http: `GET /syncs/progress/<hash>` 204 → upload flow `PUT` body `{"document":"d8ab…","progress":"/body/DocFragment[2]/…", "percentage":0.5625,"device":"CrossPoint"}` → 200; with a seeded 20 % remote the compare page shows "远端 One 20.00% / 本地 Two 56.25%" and "应用远端进度" jumps the reader to Chapter One (1/17) (2026-11-13) |
+| Settings | OPDS catalog | V | End to end over a LAN HTTP/1.1 feed: `Feed parsed as OPDS 1.x Atom` → entry row "Mini Probe Book / CPYOS" → tap downloads `Downloading: .../book.epub -> /CPYOS - Mini Probe Book.epub` / `Downloaded 2218 bytes` → the EPUB opens in EpubReader (2026-11-13). Required the plain-HTTP `available()` fix below |
+| Settings | Screen repair (white -> black -> white) | V | `[SCREEN] Screen repair: white -> black -> white`, three `full clean drive (GC16, whole panel)` + the return-page clean, back to Settings (2026-11-12) |
+| Settings | SD firmware update page | V | opens `FileBrowser` to pick the image; flashing itself is covered by the `flash` bench hook and the device-side OTA flash row |
+| Settings | Plugin catalog | V | opens `PluginCatalog`; no plugin directory on the card (`/plugins`, `/.plugins`, `/.crosspoint/plugins` all absent) is handled as an empty catalog |
+| Settings | Display category page layout | V | user photo 2026-11-12 shows the page correctly; the earlier "overlap" was the screenshot path (both BMP captures read intermediate buffers for fui/gray pages) |
+| Apps | Tools drawer — every tile opens its page | V | `exp/plus_ui_sweep.py`: 17 tiles driven with `my 1` + `sel`/`confirm`; reached FileTransfer, OPDS, WeRead, JJWXC, WebBrowser, AirPage, ReadingStats, Sudoku, Gomoku, Sokoban, Minesweeper, 2048, Calculator, Woodfish, Standby, FileBrowser (screenshots `20_tool_*.bmp`) (2026-11-13) |
+| Apps | Reading statistics suite (hub + stats + heatmap + profile + achievements) | V | `my 0` → `confirm` → `ReadingStatsMenu`; `sel 0..3` opens `ReadingStats`, `ReadingHeatmap`, `ReadingProfile`, `Achievements` (58-achievement list renders, screenshot `ach.png`). This pass found and fixed a real defect: the pages ask `NOTOSERIF_18_FONT_ID`, which the system font pack only registered for the reader's 18 pt size, so the large numbers drew nothing (`[GFX] Font 840051567 not found`). `Typography::apply()` now aliases the serif ids onto the display/body roles (2026-11-13) |
+| Settings | Every action row opens its page | V | `exp/plus_ui_sweep.py` (settings segment): System tab 15/15 (`应用`/`隐藏应用`/`日期与时间`/`WiFi 网络`/`KOReader 同步`/`OPDS 服务器`/`清除阅读缓存`/`恢复系统设置`/`检查更新`/`SD 卡固件更新`/`屏幕修复`/`插件`/`键盘布局`/`关于`/`语言`), Controls tab 2/2 (`点击区域`/`蓝牙`), Reader tab 2+ (`文字设置`/`管理字体`); `restore` and `screen repair` stay on the page by design (popup / full sweep). `Date/time` is `ClockSettings` (which embeds timezone/DST), not a separate page (2026-11-13) |
+| Input | Bluetooth page-turner | V (scan) / B (physical peer) | Enabling the toggle starts the host (`BLE HID host started`, `ready: 0 bonded device(s)`) and reveals scan / paired / map rows; `sel 1` opens the live scan list (real peers: `yyyy`, `BH1098_BLE_YZ`, `midea`); `bt scan 4` returned `bt: 0 device(s)` with the full start/stop memory log. Pairing and page-turn key decoding need an actual pager. The sweep also exposed that `confirm` was a no-op on plain `UiListActivity` pages — `debugConfirm()` added to the base (2026-11-13) |
+| Display | Page-turn effect (water ripple) | V (mechanism; needs eyes) | Mapped onto the vendor's own `MODE_SPATIAL_WIPE_GL` (ten GL16 bands, each one phase later — the same staggered-phase idea as Read Pico's engine) on both push paths, with `MODE_SPATIAL_WIPE_REVERSE` (vendor bit 17) for the back direction; `CROSSPOINT_PORT_NO_WATER_TURN` removed so the setting is visible again. In the reader: `gray wipe dir=1`, 1005 ms vs 875 ms plain GL16 (+10 frames), 11 consecutive `wave WIPE` pushes with no rejection. The animation itself needs the user's eyes; `CMD:WIPE <dir>` and `CMD:PAGETURN 0|1` A/B it (2026-11-13) |
+| Apps | Tools grid (16 tiles with the default visibility + plugins) | V | `/tmp/soak6/05_tools.bmp`; the grid grows with `hiddenAppsMask` (18 tiles / 6 rows with two apps unhidden, `/tmp/tools_b1.bmp`) |
+| Apps | 2048 | V | `Entering activity: Game2048`; user confirmed display |
+| Apps | Sudoku / calculator | V | `Entering activity: SudokuMenu` (difficulty menu renders) and `Entering activity: Calculator`; soak taps corrected to (555,480)/(330,716) |
+| Apps | Sokoban, Minesweeper, Gomoku | V | `act` reports `Sokoban`, `MinesweeperMenu`, `GomokuMenu` after tapping the grid tiles at (190/340/490, 675) |
+| Apps | Chinese chess | V | unhidden via `hiddenAppsMask`: `ChineseChessMenu` (新游戏·双人 / 对战 AI / 统计) -> `ChineseChess` renders the 10x9 board, pieces, "River", both clocks and 选择棋子 (2026-11-13) |
+| Apps | Ugly avatar | V | `UglyAvatar` renders the face and 随机 / 保存 buttons |
+| Apps | Buddy | V | `Buddy` shows the egg ("点击蛋领取"); tapping hatches "Mallowmate · 史诗" with the duck art and stat bars (专注 56 / 耐心 37 / 幸运 29 / 智慧 44 / 勇气 …) |
+| Apps | Pixel switch | V (page) | `PixelSwitch` enters and paints its first frame; it draws on a grey canvas, so the 1-bit screenshot proxy stays stale (same capture limitation as the library grid) |
+| Apps | Wooden fish | V | `Woodfish` renders the fish/mallet; a tap on the fish advanced 累计功德 0 -> 2 |
+| Apps | AirPage | V (page) | tile opens `AirPage` and renders its first frame; it reads `/AirPage/latest.pxc`, absent on this card (expected empty state) |
+| Apps | BLE keyboard / page-turner | B (external device) | `bt` brings the BTDM controller + NimBLE host up (`bt: ready`); pairing a real BLE pager needs the device |
+| Apps | Reading statistics | V | with the clock set: 本周/今日 1m, 阅读天数 1, 开始书籍 1 after a short read; before `rtcset` everything stayed 0m (PCF8563 VL) |
+| Clock | PCF8563 RTC + status/standby clock | V | `rtcset <epoch>` -> `rtcset: ok 2026-11-11 14:17:46 UTC`, VL cleared; reading-time accounting starts working. The board has no backup cell, so a full power loss returns it to VL |
+| Network | Wi-Fi driver init | V (fixed) | lean `wifi_init_config_t`; waits for STA_START before the first connect |
+| Network | Wi-Fi auto-connect from a saved AP | V (fixed) | first attempt rejected with reason 202; LOST_IP no longer counts as failure and one 250 ms retry connects (assoc 2.6 s, IP 3.6 s), sheet exits itself |
+| Network | TLS + browser | V | `plus_network_check.py` PASS on the 2026-11-12 AP (driver, association, TLS+GET, browser activity, JJWXC app). **Plain HTTP fixed 2026-11-13**: the compat `WiFiClient::available()` answered 0 for queued data (FIONREAD), so header reads timed out; with the peek fallback the browser renders `http://` pages (`status=200 body=589`) and OPDS/Calibre-style LAN catalogs work |
+| Network | JJWXC shelf + detail | V | 5 pages / 143 books parsed; `novelbasicinfo`, cover 390 KB, thumbnail, cloud progress |
+| Network | JJWXC chapter list | V | `chapter list: 79 chapters, first vip 14` -> ChapterList state |
+| Network | JJWXC reading-progress sync | V | opening a book posts `getReadingProgress` then `readingProgressAndroid/readingProgress`; `spine.bin` (1852 B) and `synced_progress` (10 B) exist on the card (2026-11-12) |
+| Network | JJWXC chapter comments (章评) | V | reader menu `章评` -> `comment list: chapter=0 20 shown / 28 total`, like/reply rows render (2026-11-12) |
+| Network | JJWXC chapter cache | V | free chapters 1 and 6 cached (xhtml 10.4 KB / 10.4 KB), paragraph-comment bodies prefetched, `10982409-10982409.epub` packaged with `.key`; no `0x107` (2026-11-12) |
+| Network | JJWXC update chapter list from the reader | V | Reader menu row → `Jjwxc` deep link → Wi-Fi → `chapter list fetch: status=0 entries=231` → `packaged 231 chapters` + `repackaged chapter list placeholders: 231 chapters` → back to `EpubReader` → `EpubReaderChapterSelection` opens (2026-11-13) |
+| Network | JJWXC idle keep-alive reuse | V (fixed) | sessions idle >5 s are reset before reuse; a stale socket otherwise stalled the next request |
+| Network | WeRead online | V | logged-in session: shelf loads (5 books + cover over CDN), book detail (rating 8.7/10, intro), online chapter list, range cache 1–3 -> packaged 3-spine EPUB -> reader shows page 5/17 at 12% (2026-11-12) |
+| Network | Font extras manifest + download | V | manifest served by pages (3 packs), `完整 Emoji` 825 KB downloaded, SHA verified, row shows 已安装 (2026-11-12) |
+| Network | JJWXC chapter purchase | B (account risk) | purchase path is private-code parity; not exercised on this account (risk-controlled; the maintainer asked not to spend) |
+| Network | OTA update check | V | page and Wi-Fi path work; the port answers `OTA is disabled on this port (no release channel before hardware validation)` by design |
+| Network | Web transfer (HTTP upload/download/delete, settings/frontlight/screenshot APIs) | V | 17 B / 4 KiB / 128 KiB uploads 201, download sha256 equal, delete 200 (LAN session 2026-11-12) |
+| Network | Calibre wireless (WebSocket :81) | V | The port's `web_transfer` starts the esp_http_server WebSocket listener (`upload websocket ready on port 81`). A standards-compliant client (`websocket-client`) uploaded 200,000 B: `READY` → `PROGRESS:65536/131072/196608/200000` → `DONE`, device log `uploaded /sdcard/calibre_probe2.bin (200000 bytes)`, and an HTTP download matched the payload byte-for-byte (2026-11-13). Two real fixes made it work: the main server's control socket was stealing port 81 and both httpd instances exceeded `CONFIG_LWIP_MAX_SOCKETS` (see BRINGUP) |
+| Network | WebDAV mount | V | `OPTIONS /` advertises `DAV: 1,2` and `Allow: OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, PROPPATCH, MKCOL, COPY, MOVE, LOCK, UNLOCK`; `PROPFIND` 207, `PUT` 201, `GET` 200 (body echoed), `DELETE` 204 on the LAN server (2026-11-13) |
+| Power | Battery percentage (hysteresis + critical warning) | V | `battery: 4379 mV 5 mA 100% valid=1 charging=0`; the bar uses the gauge SOC through `plus_battery_filter` (2-point dead band, end snaps; host test 14 cases) and logs `battery critical … connect power` once below 4 % (2026-11-12) |
+| Power | Standby overlay + power-key exit | V | `Entering/Exiting activity: Standby`, clock page |
+| Power | Light/deep sleep | N/A | deliberately not ported; the board's off is a PMU handoff |
+| Storage | SD 4-bit 40 MHz, long write loads | V | mounts 4-bit at 40000 kHz, attempt 1 |
+| Storage | SD write-wedge recovery | V | `sd-health` probes every 15 s; `CMD:sdhealthfail` forces two probe failures -> `remounting the card` -> remount at 4-bit 40 MHz in 50 ms -> `sdwrite` PASS. The real wedge still needs Wi-Fi + cache concurrency to reproduce |
+| Storage | device-side OTA flash (`flash /path`) | V | wrote app1, switched otadata, booted the new image |
+| Storage | USB MSC | V (with caveat) | card mounted on the Mac and took a 7 MB file; the eject path once left USB dead, so it is not used for routine updates |
+| Diagnostics | heartbeat, SD log mirror, `CMD:` bench (`cat` reads the mirror back) | V | `[hb]` every 10 s; `boot.log` captures ESP_LOG and `LOG_*`, rotates above 192 KiB, and **masks credentials before writing** (`logtest` proves `sid=************ … keep=this`); `httpprobe <host> [port] [path]` drives the compat Client and prints connect/write/read plus the `available()` count (2026-11-12/13) |
+| Diagnostics | one-command gate (`exp/plus_verify_all.sh`) | V | 2026-11-13 (wipe build, bin 7,476,016 B, sha256 `0bd27446…3eae`): hw / soak / network / formats PASS, JJWXC failed once on `HTTP_CONNECT` to app-cdn and passed on the immediate re-run (`PASS: shelf 30 books, chapter list 158 chapters`) — a network flake, not a regression. `--ui-sweep` adds the page-coverage walk. runs **hw** (`plus_hw_check.py`, incl. exact frontlight duties) + soak + network (TLS browser **and a plain-HTTP `httpprobe`**) + **formats** (`plus_formats_recheck.py`: plain/notes EPUB, XTC, packaged JJWXC EPUB each reopen and page once with no parse error) + JJWXC; latest run **ALL PASS** (2026-11-13, logs `/tmp/plus_verify_final7`; earlier full runs `final3`–`final6` cover the language-pack, Calibre and plain-HTTP builds. `final4`'s JJWXC stage needed a re-run after a CDC re-enumeration, now handled by a port-wait in `plus_session`) |
+| Diagnostics | automated regression (`exp/plus_soak.py`) | V | PASS: 11 screenshots, 21 heartbeats, SD, 0 fatal; clears the parked `open` target at the end |
+| Diagnostics | scripted in-app navigation | V | `CMD:ring <n>` / `CMD:confirm` drive each activity's debug hooks; JJWXC logs `state -> N` on every page change |
+| Diagnostics | SD bench hooks | V | `CMD:sdwrite`, `CMD:sdstress <n>` (write + full scan), `CMD:sdremount` |
+
+## Next verification order
+
+1. The physical BLE page-turner (pairing + key mapping) — the only input path
+   that still needs hardware; pairing also needs a peer that is not the phone
+   used for the scan.
+2. Water-ripple look on the glass: enable 设置 → 阅读 → 翻页效果 → 水波纹 and
+   turn a few pages; `CMD:WIPE 1|-1` is the no-settings A/B.
+3. OTA and light/deep sleep stay blocked on purpose: this port has no release
+   channel (a Read Pico manifest would target the wrong SoC) and its power-off
+   is a PMU handoff; see `docs/engineering/metalio-eink4-plus-gaps.md` §2/§2a.
+4. Battery-only operation stays gated on the UV-cutoff/power-off port (§2a).
+
+## Bench console hooks (for scripted device tests)
+
+`act` prints the current activity name, `ring <n>` moves an activity's selection,
+`sel <n>` sets it absolutely, `confirm` activates it, `key <name>` sends a key,
+`tap <x> <y>` taps logical coordinates. Storage: `sdwrite`, `sdstress <n>`
+(write + full scan per round), `sdremount`. JJWXC logs `state -> N` on every page
+change.

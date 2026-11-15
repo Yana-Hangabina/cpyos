@@ -33,6 +33,8 @@ class MyActivity final : public Activity {
     requestUpdate();
   }
   void debugMoveRing(int delta) override;
+  void debugSelect(int index) override;
+  void debugConfirm() override;
 
  private:
   enum class Tab : uint8_t { Records = 0, Tools = 1, Settings = 2 };

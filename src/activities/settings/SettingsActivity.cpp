@@ -4,6 +4,7 @@
 #include <BoardConfig.h>
 #include <GfxRenderer.h>
 #include <HalDisplay.h>
+#include <HalFrontlight.h>
 #include <HalStorage.h>
 #include <HalSystem.h>
 #include <LibraryBuilder.h>
@@ -43,7 +44,11 @@
 #include "LanguageSelectActivity.h"
 #include "MappedInputManager.h"
 #include "OpdsServerListActivity.h"
+#if defined(CPYOS_PLUS_VENDOR_OTA)
+#include "plus_ota_activity.h"
+#else
 #include "OtaUpdateActivity.h"
+#endif
 #include "ReadingStatsSettingsActivity.h"
 #include "SdCardFontSystem.h"
 #include "ScreenRepairActivity.h"
@@ -739,6 +744,13 @@ void SettingsActivity::onRowAction(const fui::ActionEvent& event) { UiTabListAct
 void SettingsActivity::onExit() {
   Activity::onExit();
 
+#if defined(CPYOS_PLUS_BOARD_PROFILE)
+  // The frontlight-presence toggle changes which rows exist AND must not leave
+  // an absent pair driven; apply both here so the next repaint is consistent.
+  Frontlight.setPresentOverride(SETTINGS.frontlightPresent != 0);
+  if (!SETTINGS.frontlightPresent) Frontlight.setOn(false);
+#endif
+
   UITheme::getInstance().reload();  // Re-apply theme in case it was changed
 }
 
@@ -751,6 +763,46 @@ void SettingsActivity::debugShowPopupDemo() {
   constexpr int kLast = static_cast<int>(std::size(kOptions)) - 1;
   optionPopup.show("Long picker", kOptions, kLast + 1, kLast, [](int) {});
   requestUpdate();
+}
+
+void SettingsActivity::debugSetTab(const int tab) {
+  if (tab < 0 || tab >= categoryCount) return;
+  onTabAction(tab);
+  requestUpdate();
+}
+
+void SettingsActivity::debugListActions() {
+  if (currentSettings == nullptr) {
+    LOG_INF("PLUS", "slist tab=%d: no category", selectedCategoryIndex);
+    return;
+  }
+  int ordinal = 0;
+  for (const auto& setting : *currentSettings) {
+    if (setting.action == SettingAction::None) continue;
+    LOG_INF("PLUS", "saction tab=%d #%d %s", selectedCategoryIndex, ordinal, I18N.get(setting.nameId));
+    ++ordinal;
+  }
+  LOG_INF("PLUS", "slist tab=%d actions=%d", selectedCategoryIndex, ordinal);
+}
+
+void SettingsActivity::debugActivateAction(const int ordinal) {
+  if (currentSettings == nullptr || ordinal < 0) return;
+  int seen = 0;
+  for (size_t i = 0; i < currentSettings->size(); ++i) {
+    const SettingInfo& setting = (*currentSettings)[i];
+    if (setting.action == SettingAction::None) continue;
+    if (seen++ != ordinal) continue;
+    for (int row = 0; row < listCount(); ++row) {
+      if (settingIndexAtRow(row) != static_cast<int>(i)) continue;
+      LOG_INF("PLUS", "saction open tab=%d #%d %s", selectedCategoryIndex, ordinal, I18N.get(setting.nameId));
+      activeNav().selected = row + 1;
+      activateIndex(row);
+      return;
+    }
+    LOG_INF("PLUS", "saction tab=%d #%d: row vanished", selectedCategoryIndex, ordinal);
+    return;
+  }
+  LOG_INF("PLUS", "saction tab=%d #%d: no such action row", selectedCategoryIndex, ordinal);
 }
 
 bool SettingsActivity::paintOverlayBeforePresent() {
@@ -1138,6 +1190,14 @@ void SettingsActivity::toggleCurrentSetting() {
 
   syncQuickResumeTimeoutForSleepScreen(sleepScreenChanged, quickResumeTimeoutChanged);
   SETTINGS.saveToFile();
+  if (setting.valuePtr == &CrossPointSettings::networkType) {
+    // Official firmware semantics: the transport is chosen at boot, so a change
+    // takes effect after a restart instead of switching under live sockets.
+    LOG_INF("SET", "networkType=%u; restarting", static_cast<unsigned>(SETTINGS.networkType));
+    vTaskDelay(pdMS_TO_TICKS(250));
+    silentRestart();
+    return;
+  }
   rebuildSettingsLists();
   // Ring positions include the group headers; settingsCount does not. Clamping
   // to settingsCount snapped a row below a header back to an earlier setting.
@@ -1203,12 +1263,22 @@ void SettingsActivity::releaseListsForMemoryHungryChild() {
 void SettingsActivity::openOtaUpdate() {
   releaseListsForMemoryHungryChild();
 
+#if defined(CPYOS_PLUS_VENDOR_OTA)
+  // Metalio E-Ink4 Plus: the vendor OTA channel (CloudZao Burner). The GitHub
+  // release manifests target Read Pico and must never be offered on this SoC.
+  if (startActivityForResultWith<PlusOtaActivity>([this](const ActivityResult&) {
+        rebuildSettingsLists();
+      })) {
+    return;
+  }
+#else
   if (startActivityForResultWith<OtaUpdateActivity>([this](const ActivityResult&) {
         SETTINGS.saveToFile();
         rebuildSettingsLists();
       })) {
     return;
   }
+#endif
 
   rebuildSettingsLists();
   requestUpdate();

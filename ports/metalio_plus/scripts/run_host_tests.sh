@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Run every host-side regression for the Metalio E-INK4 Plus port.
+#
+#   bash ports/metalio_plus/scripts/run_host_tests.sh
+#
+# Optional: KIIKOREAD_RC110_DIR=/path/to/read-pico-reader also runs the rc110
+# inventory (the license test uses it automatically when it exists).
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/../../.." && pwd)"
+cd "$root"
+
+echo "== license scope / rc110 copy checks"
+python3 scripts/tests/test_license_scope.py
+
+echo "== packaging and flash planner"
+python3 -m unittest ports.metalio_plus.test.test_package_metalio_plus \
+                   ports.metalio_plus.test.test_flash_metalio_plus \
+                   ports.metalio_plus.test.test_verify_bundle \
+                   ports.metalio_plus.test.test_verify_features \
+                   ports.metalio_plus.test.test_console_docs \
+                   ports.metalio_plus.test.test_vendor_sleep_docs \
+                   ports.metalio_plus.test.test_vendor_app_inventory \
+                   ports.metalio_plus.test.test_port_jjwxc_wiring \
+                   ports.metalio_plus.test.test_transfer_page \
+                   ports.metalio_plus.test.test_display_modes \
+                   ports.metalio_plus.test.test_standby_power \
+                   ports.metalio_plus.test.test_touch_input_wiring \
+                   ports.metalio_plus.test.test_web_pages \
+                   ports.metalio_plus.test.test_web_fonts \
+                   ports.metalio_plus.test.test_docs_artifacts \
+                   ports.metalio_plus.test.test_reference_inventory
+
+bundle="$root/../../artifacts/cpyos-metalio-plus-0.0.0-untested.zip"
+if [[ -f "$bundle" ]]; then
+  python3 ports/metalio_plus/scripts/verify_metalio_bundle.py --bundle "$bundle"
+fi
+
+if [[ -f ports/metalio_plus/build/cpyos_metalio_plus.elf \
+   || -d "$root/../../artifacts" ]]; then
+  echo "== feature presence in the built images"
+  python3 ports/metalio_plus/scripts/verify_port_features.py
+fi
+
+echo "== BLE HID report decoding (ASan/UBSan)"
+bash ports/metalio_plus/test/run_ble_hid_decode_test.sh
+
+echo "== HTTP transfer path safety (ASan/UBSan)"
+bash ports/metalio_plus/test/run_transfer_paths_test.sh
+
+echo "== WebSocket upload START parser (ASan/UBSan)"
+bash ports/metalio_plus/test/run_ws_protocol_test.sh
+
+echo "== multipart /upload parser (ASan/UBSan)"
+bash ports/metalio_plus/test/run_multipart_test.sh
+
+echo "== form/JSON helpers for the file-management API (ASan/UBSan)"
+bash ports/metalio_plus/test/run_form_fields_test.sh
+
+echo "== 1-bit framebuffer BMP encoder (ASan/UBSan)"
+bash ports/metalio_plus/test/run_bmp_export_test.sh
+
+echo "== WebDAV formatting helpers (ASan/UBSan)"
+bash ports/metalio_plus/test/run_webdav_format_test.sh
+
+echo "== portrait touch mapping (ASan/UBSan)"
+bash ports/metalio_plus/test/run_touch_map_test.sh
+
+echo "== font name validation (ASan/UBSan)"
+bash ports/metalio_plus/test/run_font_store_test.sh
+
+echo "== two-finger pinch classification (ASan/UBSan)"
+bash ports/metalio_plus/test/run_touch_pair_test.sh
+
+if [[ -n "${KIIKOREAD_RC110_DIR:-}" ]]; then
+  echo "== rc110 inventory"
+  python3 ports/metalio_plus/scripts/inventory_kiikoread.py \
+      --tree "$KIIKOREAD_RC110_DIR" --json >/dev/null
+  echo "inventory ok"
+fi
+
+echo "all host tests passed"

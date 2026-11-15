@@ -423,10 +423,18 @@ EpdFontFamily ui12FontFamily(&ui12RegularFont, &ui12BoldFont);
 // setupDisplay by SystemFontPack. The 8pt built-in subset stays as the
 // emergency fallback when the pack is absent (app-only OTA before the first
 // full install); the other placeholders are dropped and replaced at boot.
+static EpdFontData emptyCjk8Data;
 static EpdFontData emptyCjk10Data;
 static EpdFontData emptyCjk14Data;
 static EpdFontData emptyCjk16Data;
+// Embedded builds register the vector UI face at 8pt too (Compact density),
+// so the 3,500-glyph bitmap has no role left there. The C3/spiffs profile
+// keeps it: its pack can be absent after an app-only OTA.
+#if defined(CROSSPOINT_FONT_PACK_EMBEDDED)
+EpdFont cjk8Font(&emptyCjk8Data);
+#else
 EpdFont cjk8Font(&notosans_cjk_8);
+#endif
 EpdFont cjk10Font(&emptyCjk10Data);
 EpdFont cjk14Font(&emptyCjk14Data);
 EpdFont cjk16Font(&emptyCjk16Data);

@@ -1,56 +1,49 @@
-# External CJK font pack
+# Scalable CJK and UI-script font assets
 
-One scalable family for every CJK surface (system UI, book titles/authors,
-JJWXC text and reader body). It replaces the built-in 12/14/16pt bitmap slices,
-so a string never changes family or point size just because it contains a rarer
-character.
-
-## Files
+See [`docs/engineering/font-tiers.md`](../../docs/engineering/font-tiers.md) for
+the design and the 8pt analysis.
 
 | File | Use |
 |---|---|
-| `CPYOSHanSansSC-Regular-8105.ttf` | source TTF, 9,029 cmap entries |
-| `cpyos_han_sans.def` | raw-deflate carrier linked into Read Pico app0; inflated to PSRAM at boot |
-| `chars_8105.txt` | coverage contract (the 2013 通用规范汉字表) |
+| `CPYOSHanSansSC-UI.ttf` | Tier-0 UI subset: translations + hard-coded UI strings + calendar + all non-Han glyphs the source carried |
+| `cpyos_han_sans.def` | CPFZ carrier linked into Read Pico / Plus app0 and kept in PSRAM (system UI never reads SD) |
+| `CPYOSWorldScripts-UI.ttf` | Tier-0b non-CJK UI vocabulary (Vietnamese, Czech/Polish/Turkish, Hebrew, Arabic, …) |
+| `cpyos_ui_ext.def` | CPFZ carrier for the UI-script supplement (~25 KB) |
+| `chars_ui.txt` | UI coverage contract (1,416 UI codepoints) |
+| `CPYOSHanSansSC-Regular-8105.ttf` | Full 8,105-character reading family; source of the C3 spiffs pack and `build/cjk_core.dat` |
+| `chars_8105.txt` | Reading coverage contract (2013 通用规范汉字表) |
 | `OFL.txt` | SIL Open Font License 1.1 notice |
 
-`build/system_font.dat` (the C3 spiffs pack) is generated from the TTF; it is
-not committed because it is a deterministic wrapper.
+`build/cjk_core.dat` (the compressed reading core written to the data partition)
+and `build/system_font.dat` (the C3 spiffs wrapper) are generated, not committed.
 
 ## Coverage and licensing
 
-* Font: [Noto Sans CJK SC Regular](https://github.com/notofonts/noto-cjk), SIL OFL 1.1.
-* Charset: [通用规范汉字表](https://github.com/jaywcjlove/table-of-general-standard-chinese-characters)
-  (MIT), unioned with GB2312, ASCII and common CJK/Latin punctuation.
-* The family is renamed to `CPYOS Han Sans SC`; no Reserved Font Name is used.
-* Characters outside this set (including most Ext-B/C/D ideographs) still need
-  a user-installed SD font.
-* U+00B7 MIDDLE DOT is included even though it is not one of the 8,105 Han
-  characters: bylines and metadata use it as a separator. Without the glyph,
-  the renderer selects the 8pt emergency face for the whole string, making the
-  line visibly smaller. The glyph is a period outline raised to the middle-dot
-  position (the source subset omitted the original codepoint).
-* U+00AB/U+00BB GUILLEMET and U+2212 MINUS SIGN are cmap aliases to the
-  existing `<`/`>`/`-` glyphs. The Chinese/English navigation strings already
-  use `« 返回`, `下一页 »` and `− / +`; without these aliases those whole
-  labels fall back to 8pt as well.
-* U+2039/U+203A SINGLE GUILLEMETS are the settings picker's row chevrons
-  (`SettingsActivity` appends `›` to every non-toggle value). They are cmap
-  aliases to `<`/`>`, like the double guillemets; without them every picker
-  row ended in a tofu square that read as an empty checkbox.
+* CJK font: [Noto Sans CJK SC Regular](https://github.com/notofonts/noto-cjk), SIL OFL 1.1.
+* UI-script font: Noto Sans family (Latin/Greek/Cyrillic/Arabic/Hebrew/Vietnamese),
+  SIL OFL 1.1.
+* Reading charset: [通用规范汉字表](https://github.com/jaywcjlove/table-of-general-standard-chinese-characters)
+  (MIT), unioned with GB2312, ASCII and common CJK/Latin punctuation. The family
+  is renamed to `CPYOS Han Sans SC`; no Reserved Font Name is used.
+* Characters outside these sets (most Ext-B/C/D ideographs, full non-CJK book
+  text) still need a downloadable font-extra or a user-installed SD font.
+* U+00B7 MIDDLE DOT, U+00AB/U+00BB and U+2039/U+203A GUILLEMETS, and U+2212
+  MINUS are cmap-aliased into the UI subset. Without them bylines, navigation
+  labels and every settings-picker chevron fell back to a different face.
 
 ## Regeneration
 
 ```bash
-# 1. subset the full OTF (fontTools) to chars_8105.txt + GB2312 + punctuation
-# 2. convert CFF to TrueType: otf2ttf <subset.otf> -o CPYOSHanSansSC-Regular-8105.ttf
-#    then delete the unused `post`, `VORG`, `vhea`, `vmtx` and `BASE` tables
-#    (FreeType only needs horizontal metrics; this saves ~120 KB raw)
-# 3. rebuild both carriers
-python3 scripts/build_system_font_pack.py \
-  --embedded-out assets/fonts/cpyos_han_sans.def
+python3 scripts/build_ui_font_subset.py           # all UI assets + build/cjk_core.dat
+python3 scripts/build_ui_font_subset.py --check   # verify committed assets
+python3 scripts/generate_data_manifest.py         # core row + partition checks
+python3 -m unittest scripts.tests.test_system_font_pack
 ```
 
-The script asserts nothing about coverage; `scripts/tests/test_system_font_pack.py`
-checks that the committed TTF covers `chars_8105.txt` and that the `.def`
-carrier inflates back to the same bytes.
+The UI subset is derived from the committed 8,105 TTF (single design source),
+so a UI glyph and the same glyph in a book have identical outlines. The
+`--check` mode and the unit test fail when a new UI string introduces a
+codepoint that neither the CJK face nor the UI-script face can draw.
+
+The C3 pack still comes from `scripts/build_system_font_pack.py --font
+assets/fonts/CPYOSHanSansSC-Regular-8105.ttf`.
