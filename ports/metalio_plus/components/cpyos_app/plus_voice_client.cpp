@@ -1,4 +1,5 @@
 #include "plus_voice_client.h"
+#include "plus_voice_frames.h"
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
@@ -51,8 +52,6 @@ constexpr uint32_t kStopWaitMs = 15000;
  * not eat the internal heap the TLS session and libopus states need. */
 constexpr uint32_t kAudioSlots = 8;
 constexpr uint32_t kAudioMax = 1024;
-
-constexpr uint8_t kBinaryTypeOpus = 0;
 
 enum WorkerError : int {
   kErrNone = 0,
@@ -159,20 +158,7 @@ const char* clientId() {
   return id;
 }
 
-uint32_t readBe16(const uint8_t* p) { return (uint32_t(p[0]) << 8) | p[1]; }
-uint32_t readBe32(const uint8_t* p) {
-  return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | p[3];
-}
-void writeBe16(uint8_t* p, uint16_t v) {
-  p[0] = uint8_t(v >> 8);
-  p[1] = uint8_t(v & 0xFF);
-}
-void writeBe32(uint8_t* p, uint32_t v) {
-  p[0] = uint8_t(v >> 24);
-  p[1] = uint8_t((v >> 16) & 0xFF);
-  p[2] = uint8_t((v >> 8) & 0xFF);
-  p[3] = uint8_t(v & 0xFF);
-}
+
 
 bool pushAudio(const uint8_t* data, size_t len) {
   if (len == 0 || len > kAudioMax) return false;
@@ -251,22 +237,7 @@ void onServerBinary(const uint8_t* data, size_t len) {
   const uint8_t version = g_ctx.cfg.version;
   const uint8_t* payload = data;
   size_t payloadLen = len;
-
-  if (version == 2) {
-    if (len < 16) return;
-    if (readBe16(data + 2) != kBinaryTypeOpus) return;
-    const uint32_t declared = readBe32(data + 12);
-    payload = data + 16;
-    payloadLen = len - 16;
-    if (declared < payloadLen) payloadLen = declared;
-  } else if (version == 3) {
-    if (len < 4) return;
-    if (data[0] != kBinaryTypeOpus) return;
-    const uint32_t declared = readBe16(data + 2);
-    payload = data + 4;
-    payloadLen = len - 4;
-    if (declared < payloadLen) payloadLen = declared;
-  }
+  if (!parseAudioHeader(version, data, len, &payload, &payloadLen)) return;
 
   if (!pushAudio(payload, payloadLen)) {
     LOG_INF(kTag, "incoming audio dropped (queue full or oversized: %u B)", static_cast<unsigned>(payloadLen));
@@ -370,20 +341,9 @@ bool sendListen(const char* state) {
 }
 
 bool sendOpus(const uint8_t* opus, size_t len, uint32_t timestampMs) {
-  size_t header = 0;
-  if (g_ctx.cfg.version == 2) {
-    header = 16;
-    writeBe16(g_txFrame + 0, g_ctx.cfg.version);
-    writeBe16(g_txFrame + 2, kBinaryTypeOpus);
-    writeBe32(g_txFrame + 4, 0);
-    writeBe32(g_txFrame + 8, timestampMs);
-    writeBe32(g_txFrame + 12, static_cast<uint32_t>(len));
-  } else if (g_ctx.cfg.version == 3) {
-    header = 4;
-    g_txFrame[0] = kBinaryTypeOpus;
-    g_txFrame[1] = 0;
-    writeBe16(g_txFrame + 2, static_cast<uint16_t>(len));
-  }
+  const uint8_t version = g_ctx.cfg.version;
+  const size_t header = buildAudioHeader(version, kTypeOpus, timestampMs, len, g_txFrame, sizeof(g_txFrame));
+  if ((version == 2 || version == 3) && header == 0) return false;
   if (len + header > sizeof(g_txFrame)) return false;
   std::memcpy(g_txFrame + header, opus, len);
   const int sent = esp_websocket_client_send_bin(g_ctx.ws, reinterpret_cast<const char*>(g_txFrame),
