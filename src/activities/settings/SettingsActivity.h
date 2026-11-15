@@ -44,6 +44,9 @@ enum class SettingAction {
   StandbyImage,
   LightSleepImage,
   DeepSleepImage,
+  // Metalio E-INK4 Plus only: the BH1098G Bluetooth audio page (row guarded by
+  // CROSSPOINT_PLUS_PORT in SettingsList.h).
+  BluetoothAudio,
 };
 
 struct SettingInfo {

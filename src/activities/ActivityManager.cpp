@@ -59,6 +59,11 @@
 #include "apps/reading-stats/ReadingStatsActivity.h"
 #include "apps/reading-stats/ReadingStatsMenuActivity.h"
 #include "apps/standby/StandbyActivity.h"
+#if defined(CROSSPOINT_PLUS_PORT)
+// Port-local page: the file lives in the Plus component (cpyos_app), which is
+// also what compiles this translation unit.
+#include "plus_camera_activity.h"
+#endif
 #if !defined(CROSSPOINT_PORT_MINIMAL_APPS)
 #include "apps/sudoku/SudokuMenuActivity.h"
 #endif
@@ -861,6 +866,10 @@ void ActivityManager::goToCalculator() {
   replaceActivityWith<CalculatorActivity>();
 #endif
 }
+
+#ifdef CROSSPOINT_PLUS_PORT
+void ActivityManager::goToCamera() { replaceActivityWith<PlusCameraActivity>(); }
+#endif
 
 void ActivityManager::goToWoodfish() {
 #if defined(CROSSPOINT_PORT_MINIMAL_APPS)

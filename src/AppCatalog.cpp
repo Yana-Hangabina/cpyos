@@ -25,6 +25,9 @@ void openBuddy() { activityManager.goToBuddy(); }
 void openPixelSwitch() { activityManager.goToPixelSwitch(); }
 void openCalculator() { activityManager.goToCalculator(); }
 void openWoodfish() { activityManager.goToWoodfish(); }
+#if defined(CROSSPOINT_PLUS_PORT)
+void openCamera() { activityManager.goToCamera(); }
+#endif
 #ifdef ENABLE_CHINESE_VERSION
 void openWeRead() { activityManager.goToWeRead(); }
 void openChineseChess() { activityManager.goToChineseChess(); }
@@ -65,6 +68,12 @@ constexpr app_catalog::Entry kEntries[] = {
     {AppId::Calculator, StrId::STR_CALCULATOR_TITLE, UIIcon::Calculator, &openCalculator},
     {AppId::Woodfish, StrId::STR_WOODFISH_TITLE, UIIcon::Woodfish, &openWoodfish},
     {AppId::Standby, StrId::STR_STANDBY_TITLE, UIIcon::Standby, &openStandby},
+#if defined(CROSSPOINT_PLUS_PORT)
+    // Metalio E-INK4 Plus only: the board is the one target with a GC2145 DVP
+    // sensor. Reuses the existing "images" label and the Image icon; a new i18n
+    // key would not fit the 15-bit English blob budget.
+    {AppId::Camera, StrId::STR_IMAGES, UIIcon::Image, &openCamera},
+#endif
 };
 
 constexpr int kCount = static_cast<int>(sizeof(kEntries) / sizeof(kEntries[0]));

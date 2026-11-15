@@ -44,6 +44,8 @@ file(GLOB UI_SRCS "${REPO_ROOT}/freeink-sdk/libs/ui/FreeInkUI/src/*.cpp")
 
 set(APP_SOURCES
     "bluetooth_activity_stub.cpp"
+    "plus_bt_audio_activity.cpp"
+    "plus_camera_activity.cpp"
     "plus_transfer_activity.cpp"
     "plus_transfer_hooks.cpp"
     "plus_ota.cpp"

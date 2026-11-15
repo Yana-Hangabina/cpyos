@@ -254,6 +254,9 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
 #if CROSSPOINT_CAP_BUZZER_FEEDBACK
                                   + 3
 #endif
+#if defined(CROSSPOINT_PLUS_PORT)
+                                  + 1
+#endif
         ;
     // ponytail: Four-entry batches bound C3 stack use; recheck ELF frames when SettingInfo grows.
     v.reserve(entryCount);
@@ -540,6 +543,17 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
         SettingInfo::Toggle(StrId::STR_BACK_SHORT_TO_FILE_BROWSER, &CrossPointSettings::backShortToFileBrowser,
                             "backShortToFileBrowser", StrId::STR_CAT_CONTROLS),
     });
+#if defined(CROSSPOINT_PLUS_PORT)
+    v.insert(v.end(), {
+        // Metalio E-INK4 Plus only: the BH1098G Bluetooth audio module on UART1
+        // (AT-command scan / pair). The port's cpyos_ui component defines
+        // CROSSPOINT_PLUS_PORT, so Read Pico never sees this row. Like the
+        // standby-image actions it carries no category here: SettingsActivity
+        // appends the visible ACTION row to the Controls tab (the base entry
+        // keeps it in the shared list for the settings API).
+        SettingInfo::Action(StrId::STR_BT_AUDIO, SettingAction::BluetoothAudio),
+    });
+#endif
     v.insert(v.end(), {
         // --- System ---
         SettingInfo::Value(

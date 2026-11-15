@@ -501,6 +501,12 @@ void MyActivity::drawTools() {
       if (appIndex < 0) continue;
       title = app_catalog::at(appIndex).titleId;
       icon = app_catalog::at(appIndex).icon;
+      // InxAppIcons has no UIIcon::Image entry (its switch falls through to
+      // nullptr), so a catalog row that asks for the image glyph would draw no
+      // icon at all -- the same failure the Wifi/File tiles had. The Lucide
+      // 48 px image asset already exists for list rows, so route it through
+      // the mask path the plugin tile uses. Only the camera tile uses it.
+      if (icon == UIIcon::Image) maskIcon = &icon_image_48;
     } else {
       title = StrId::STR_PLUGIN_DIRECTORY;
       maskIcon = &icon_blocks_48;

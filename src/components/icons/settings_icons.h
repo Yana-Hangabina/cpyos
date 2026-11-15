@@ -181,6 +181,9 @@ inline const freeink::Icon* forSetting(const StrId id) {
     // list is aligned on every board that shows them.
     case StrId::STR_BLUETOOTH:
       return &icon_bluetooth_48;
+    // Metalio E-INK4 Plus Bluetooth audio page (row only exists on that port).
+    case StrId::STR_BT_AUDIO:
+      return &icon_bluetooth_48;
     case StrId::STR_HOME_BUTTON:
       return &icon_house_48;
     case StrId::STR_REMAP_FRONT_BUTTONS:

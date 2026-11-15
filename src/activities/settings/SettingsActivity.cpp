@@ -49,6 +49,9 @@
 #else
 #include "OtaUpdateActivity.h"
 #endif
+#if defined(CROSSPOINT_PLUS_PORT)
+#include "plus_bt_audio_activity.h"
+#endif
 #include "ReadingStatsSettingsActivity.h"
 #include "SdCardFontSystem.h"
 #include "ScreenRepairActivity.h"
@@ -153,6 +156,10 @@ SettingsGroup groupForSetting(const SettingInfo& setting) {
     case SettingAction::LightSleepImage:
     case SettingAction::DeepSleepImage:
       return {StrId::STR_SET_GROUP_SLEEP_STANDBY, 0};
+    case SettingAction::BluetoothAudio:
+      // Metalio Plus only; there is no dedicated group, so it lands with the
+      // rest of the board-specific rows at the end of the Controls tab.
+      return {StrId::STR_SET_GROUP_OTHER, 9};
     case SettingAction::None:
       break;
   }
@@ -502,6 +509,12 @@ void SettingsActivity::rebuildSettingsLists() {
   }
 #if FREEINK_CAP_BLE_HID_HOST
   controlsSettings.push_back(SettingInfo::Action(StrId::STR_BLUETOOTH, SettingAction::Bluetooth));
+#endif
+#if defined(CROSSPOINT_PLUS_PORT)
+  // Metalio E-INK4 Plus: the BH1098G Bluetooth audio page. The base entry in
+  // SettingsList.h carries no category (like the standby-image actions), so the
+  // visible row is appended here, at the end of the Controls tab.
+  controlsSettings.push_back(SettingInfo::Action(StrId::STR_BT_AUDIO, SettingAction::BluetoothAudio));
 #endif
   systemSettings.push_back(SettingInfo::Action(StrId::STR_APPS_TITLE, SettingAction::Apps));
   systemSettings.push_back(SettingInfo::Action(StrId::STR_APP_VISIBILITY, SettingAction::AppVisibility));
@@ -1039,6 +1052,17 @@ void SettingsActivity::toggleCurrentSetting() {
 #if FREEINK_CAP_BLE_HID_HOST
         releaseListsForMemoryHungryChild();
         if (!startActivityForResultWith<BluetoothSettingsActivity>(resultHandler)) {
+          rebuildSettingsLists();
+          requestUpdate();
+        }
+#endif
+        break;
+      case SettingAction::BluetoothAudio:
+#if defined(CROSSPOINT_PLUS_PORT)
+        // Metalio E-INK4 Plus: the BH1098G AT-command page (scan / pair a
+        // headset). Only this board has that module on UART1.
+        releaseListsForMemoryHungryChild();
+        if (!startActivityForResultWith<PlusBtAudioActivity>(resultHandler)) {
           rebuildSettingsLists();
           requestUpdate();
         }

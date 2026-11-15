@@ -1,6 +1,7 @@
 #include "plus_audio.h"
 
 #include <stdatomic.h>
+#include <stdio.h>
 #include <string.h>
 
 #include <driver/gpio.h>
@@ -9,6 +10,7 @@
 #include <esp_log.h>
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 #include <freertos/task.h>
 
 #include "config.h"
@@ -32,11 +34,25 @@ static const int kSampleRate = 16000;
 static const int kRetries = 3;
 static const int kAckTimeoutMs = 1000;
 static const int kBootSettleMs = 700;
+/* The vendor waits this long between the "what to expect" command (AT+RX / AT+TX)
+ * and the mode command itself; the module needs it to settle its audio path. */
+static const int kModeGapMs = 700;
 
 static atomic_int s_state = PLUS_AUDIO_NOT_READY;
 static atomic_bool s_worker_started = false;
 static atomic_bool s_worker_done = false;
 static atomic_int s_volume = 80;
+
+/* Bluetooth AT channel state. s_bt_mode is 0 until the handshake accepted mode 1;
+ * every mode switch updates it only after the module acknowledged. */
+static atomic_int s_bt_mode = 0;
+static atomic_bool s_scan_active = false;
+/* Non-zero while a PCM write/read is inside I2S, so a mode switch can wait for
+ * the cue to finish instead of cutting the DMA mid-frame. */
+static atomic_int s_stream_ops = 0;
+
+static bool s_uart_ok = false;
+static SemaphoreHandle_t s_at_mutex = NULL;
 
 static i2s_chan_handle_t s_tx = NULL;
 static i2s_chan_handle_t s_rx = NULL;
@@ -45,6 +61,7 @@ static bool s_i2s_ok = false;
 /* ---------------------------------------------------------------- UART ---- */
 
 static bool uart_open(void) {
+    if (s_uart_ok) return true;
     uart_config_t cfg = {
         .baud_rate = AUDIO_UART_BAUD,
         .data_bits = UART_DATA_8_BITS,
@@ -53,17 +70,17 @@ static bool uart_open(void) {
         .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
         .source_clk = UART_SCLK_DEFAULT,
     };
-    if (uart_driver_install(AUDIO_UART, 2048, 0, 0, NULL, 0) != ESP_OK) {
-        return false;
+    /* Already installed by an earlier caller: only (re)apply the parameters. */
+    if (uart_is_driver_installed(AUDIO_UART) ||
+        uart_driver_install(AUDIO_UART, 2048, 0, 0, NULL, 0) == ESP_OK) {
+        if (uart_param_config(AUDIO_UART, &cfg) != ESP_OK) return false;
+        if (uart_set_pin(AUDIO_UART, BT_AUDIO_TX_PIN, BT_AUDIO_RX_PIN, UART_PIN_NO_CHANGE,
+                         UART_PIN_NO_CHANGE) != ESP_OK) {
+            return false;
+        }
+        s_uart_ok = true;
     }
-    if (uart_param_config(AUDIO_UART, &cfg) != ESP_OK) {
-        return false;
-    }
-    if (uart_set_pin(AUDIO_UART, BT_AUDIO_TX_PIN, BT_AUDIO_RX_PIN, UART_PIN_NO_CHANGE,
-                     UART_PIN_NO_CHANGE) != ESP_OK) {
-        return false;
-    }
-    return true;
+    return s_uart_ok;
 }
 
 static void uart_drain(void) {
@@ -114,20 +131,280 @@ static bool uart_expect(const char* want, int window_ms, bool* saw_error) {
     return found;
 }
 
+static bool at_mutex_ensure(void);
+
 static bool apply_mode(void) {
+    /* Share the AT mutex with the public API: a page could otherwise open the
+     * channel while the boot handshake is mid-sequence. */
+    const bool locked = at_mutex_ensure() && xSemaphoreTake(s_at_mutex, pdMS_TO_TICKS(3000)) == pdTRUE;
     uart_drain();
-    if (!uart_send("AT+RX=2\r\n")) return false;
-    vTaskDelay(pdMS_TO_TICKS(700));
-    bool error = false;
-    (void)uart_expect(NULL, 50, &error);
-    if (error) {
-        ESP_LOGW(TAG, "AT+RX=2 answered ERROR");
-        return false;
-    }
-    uart_drain();
-    if (!uart_send("AT+MODE=1\r\n")) return false;
-    return uart_expect("SET MODE 1", kAckTimeoutMs, NULL);
+    bool ok = false;
+    do {
+        if (!uart_send("AT+RX=2\r\n")) break;
+        vTaskDelay(pdMS_TO_TICKS(700));
+        bool error = false;
+        (void)uart_expect(NULL, 50, &error);
+        if (error) {
+            ESP_LOGW(TAG, "AT+RX=2 answered ERROR");
+            break;
+        }
+        uart_drain();
+        if (!uart_send("AT+MODE=1\r\n")) break;
+        ok = uart_expect("SET MODE 1", kAckTimeoutMs, NULL);
+    } while (false);
+    if (locked) xSemaphoreGive(s_at_mutex);
+    return ok;
 }
+
+/* ------------------------------------------------------------ AT channel -- */
+
+/* One command per line; the caller's string may or may not carry the CRLF. */
+static bool uart_send_line(const char* cmd) {
+    const size_t len = strlen(cmd);
+    if (uart_write_bytes(AUDIO_UART, cmd, len) != (int)len) return false;
+    const bool has_eol = len > 0 && (cmd[len - 1] == '\n');
+    if (has_eol) return true;
+    return uart_write_bytes(AUDIO_UART, "\r\n", 2) == 2;
+}
+
+/* Reply lines are accumulated into `out` separated by '\n'. Longer-than-buffer
+ * lines are truncated but still counted, which is enough for the vendor's
+ * "AT+BT:<12 hex><name>" records (name <= 64 bytes). */
+typedef struct {
+    char* out;
+    size_t cap;
+    size_t used;
+    int lines;
+    bool error;
+} at_sink_t;
+
+static void at_sink_line(at_sink_t* sink, char* line, size_t len) {
+    while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == ' ')) --len;
+    size_t start = 0;
+    while (start < len && line[start] == ' ') ++start;
+    if (start >= len) return; /* blank keep-alive line */
+    ++sink->lines;
+    if (strstr(line + start, "ERROR") != NULL || strstr(line + start, "FAIL") != NULL) {
+        sink->error = true;
+    }
+    if (sink->out == NULL || sink->cap < 2) return;
+    /* Always keep room for the separator and the terminator, so a tiny buffer
+     * degrades to "one short line" instead of writing past the end. */
+    if (sink->used + 2 > sink->cap) return;
+    const size_t room = sink->cap - sink->used - 2;
+    size_t n = len - start;
+    if (n > room) n = room;
+    if (n > 0) {
+        memcpy(sink->out + sink->used, line + start, n);
+        sink->used += n;
+    }
+    sink->out[sink->used++] = '\n';
+    sink->out[sink->used] = '\0';
+}
+
+/* A polling drain can land in the middle of a line; without carrying the tail the
+ * next sweep would parse a fragment ("me>") as if it were a whole reply. Only the
+ * drain path uses this: a command exchange always starts from a clean buffer. */
+static char s_at_partial[160];
+static size_t s_at_partial_len = 0;
+
+static void at_collect(int window_ms, at_sink_t* sink) {
+    char line[160];
+    size_t len = 0;
+    bool overflow = false;
+    const bool drain_only = window_ms <= 0;
+    if (!drain_only) s_at_partial_len = 0;
+    if (drain_only && s_at_partial_len > 0) {
+        memcpy(line, s_at_partial, s_at_partial_len);
+        len = s_at_partial_len;
+        s_at_partial_len = 0;
+    }
+    const TickType_t deadline = xTaskGetTickCount() + pdMS_TO_TICKS(drain_only ? 0 : window_ms);
+    for (;;) {
+        if (!drain_only && (int32_t)(deadline - xTaskGetTickCount()) <= 0) break;
+        uint8_t c = 0;
+        /* A zero wait is a single non-blocking sweep of whatever the ring holds,
+         * which is what the callers' polling drain wants. */
+        const int n = uart_read_bytes(AUDIO_UART, &c, 1, drain_only ? 0 : pdMS_TO_TICKS(20));
+        if (n != 1) {
+            if (drain_only) break;
+            continue;
+        }
+        if (c == '\r' || c == '\n') {
+            if (!overflow) {
+                at_sink_line(sink, line, len);
+            } else {
+                ESP_LOGW(TAG, "AT line longer than %u bytes, dropped", (unsigned)sizeof(line));
+            }
+            len = 0;
+            overflow = false;
+        } else if (c >= 32 && c < 127) {
+            if (len + 1 < sizeof(line)) {
+                line[len++] = (char)c;
+            } else {
+                overflow = true;
+            }
+        }
+    }
+    if (drain_only && !overflow && len > 0 && len < sizeof(s_at_partial)) {
+        memcpy(s_at_partial, line, len);
+        s_at_partial_len = len;
+    }
+}
+
+static bool at_mutex_ensure(void) {
+    if (s_at_mutex != NULL) return true;
+    s_at_mutex = xSemaphoreCreateMutex();
+    return s_at_mutex != NULL;
+}
+
+/* Caller holds s_at_mutex. */
+static esp_err_t at_locked(const char* cmd, char* out, size_t cap, int timeout_ms) {
+    /* The boot handshake owns the UART while it runs; interleaving a second
+     * command sequence with it is exactly what "SET MODE" retries can break. */
+    if (plus_audio_state() == PLUS_AUDIO_INITIALIZING) return ESP_ERR_INVALID_STATE;
+    if (!uart_open()) {
+        ESP_LOGE(TAG, "AT: UART unavailable");
+        return ESP_FAIL;
+    }
+    if (out != NULL && cap > 0) out[0] = '\0';
+    if (cmd != NULL) {
+        ESP_LOGI(TAG, "TX: %s", cmd);
+        if (!uart_send_line(cmd)) {
+            ESP_LOGE(TAG, "AT: write failed");
+            return ESP_FAIL;
+        }
+    }
+    at_sink_t sink = {.out = out, .cap = cap, .used = 0, .lines = 0, .error = false};
+    at_collect(timeout_ms, &sink);
+    if (sink.out != NULL && sink.cap > 0 && sink.used == 0) sink.out[0] = '\0';
+    if (sink.lines > 0) ESP_LOGI(TAG, "RX: %s", sink.out != NULL ? sink.out : "(lines)");
+    if (sink.error) return ESP_FAIL;
+    if (sink.lines == 0) return ESP_ERR_TIMEOUT;
+    return ESP_OK;
+}
+
+esp_err_t plus_audio_at(const char* cmd, char* out, size_t cap, int timeout_ms) {
+    if (!at_mutex_ensure()) return ESP_FAIL;
+    if (xSemaphoreTake(s_at_mutex, pdMS_TO_TICKS(3000)) != pdTRUE) {
+        ESP_LOGW(TAG, "AT: busy");
+        return ESP_ERR_TIMEOUT;
+    }
+    const esp_err_t err = at_locked(cmd, out, cap, timeout_ms);
+    xSemaphoreGive(s_at_mutex);
+    return err;
+}
+
+/* The three vendor mode sequences, in module order. */
+static const char* const kModePre[3] = {"AT+RX=2", "AT+TX=1", "AT+RX=1"};
+static const char* const kModeCmd[3] = {"AT+MODE=1", "AT+MODE=2", "AT+MODE=3"};
+static const char* const kModeAck[3] = {"SET MODE 1", "SET MODE 2", "SET MODE 3"};
+
+static void i2s_stream_stop(void);
+static bool i2s_stream_start(void);
+
+/* Waits (bounded) for an in-flight cue so the DMA never straddles the switch.
+ * Sound cues are well under a second; the cap is a safety net, not a budget. */
+static void stream_quiesce(int cap_ms) {
+    const TickType_t deadline = xTaskGetTickCount() + pdMS_TO_TICKS(cap_ms);
+    while (atomic_load(&s_stream_ops) > 0 && (int32_t)(deadline - xTaskGetTickCount()) > 0) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    if (atomic_load(&s_stream_ops) > 0) ESP_LOGW(TAG, "stream still busy; switching anyway");
+}
+
+esp_err_t plus_audio_bt_set_mode(int mode) {
+    if (mode < 1 || mode > 3) return ESP_ERR_INVALID_ARG;
+    const plus_audio_state_t st = plus_audio_state();
+    if (st == PLUS_AUDIO_INITIALIZING) return ESP_ERR_INVALID_STATE;
+    if (mode == 1 && st != PLUS_AUDIO_READY) {
+        /* Nothing to restore yet: the boot handshake has not run or it failed.
+         * Starting it leaves the module in mode 1 as a side effect. */
+        atomic_store(&s_bt_mode, 0);
+        plus_audio_retry();
+        return plus_audio_init();
+    }
+    if (!at_mutex_ensure()) return ESP_FAIL;
+    if (xSemaphoreTake(s_at_mutex, pdMS_TO_TICKS(3000)) != pdTRUE) return ESP_ERR_TIMEOUT;
+
+    /* Stop the audio path before touching the mode: the module stops clocking
+     * I2S in modes 2/3, and the vendor never switches while streaming. */
+    stream_quiesce(1000);
+    (void)plus_audio_pa(false);
+    i2s_stream_stop();
+    atomic_store(&s_bt_mode, 0);
+
+    esp_err_t err = at_locked(kModePre[mode - 1], NULL, 0, 200);
+    if (err == ESP_OK || err == ESP_ERR_TIMEOUT) {
+        vTaskDelay(pdMS_TO_TICKS(kModeGapMs));
+        char reply[128];
+        err = at_locked(kModeCmd[mode - 1], reply, sizeof(reply), kAckTimeoutMs);
+        if (err == ESP_OK && strstr(reply, kModeAck[mode - 1]) == NULL) {
+            ESP_LOGW(TAG, "%s: no \"%s\" ack", kModeCmd[mode - 1], kModeAck[mode - 1]);
+            err = ESP_ERR_TIMEOUT;
+        }
+    }
+    if (err == ESP_OK) {
+        atomic_store(&s_bt_mode, mode);
+        if (mode == 1) {
+            /* I2S clocks are back; re-enable the stream so sound feedback works
+             * again. A failure here leaves the module claim intact. */
+            if (!i2s_stream_start()) ESP_LOGE(TAG, "I2S restart failed after mode 1");
+        }
+        ESP_LOGI(TAG, "BH1098 mode %d", mode);
+    } else {
+        ESP_LOGE(TAG, "mode %d switch failed: %s", mode, esp_err_to_name(err));
+    }
+    xSemaphoreGive(s_at_mutex);
+    return err;
+}
+
+int plus_audio_bt_mode(void) { return atomic_load(&s_bt_mode); }
+
+esp_err_t plus_audio_bt_scan_start(void) {
+    if (atomic_load(&s_bt_mode) != 2) {
+        /* Vendor page refuses to scan outside mode 2 ("need mode 2"). */
+        ESP_LOGW(TAG, "scan refused: module is in mode %d", atomic_load(&s_bt_mode));
+        return ESP_ERR_INVALID_STATE;
+    }
+    atomic_store(&s_scan_active, true);
+    const esp_err_t err = plus_audio_at("AT+INQUIRING", NULL, 0, 300);
+    if (err == ESP_FAIL) atomic_store(&s_scan_active, false);
+    return err;
+}
+
+esp_err_t plus_audio_bt_scan_stop(void) {
+    if (!atomic_load(&s_scan_active)) return ESP_OK;
+    atomic_store(&s_scan_active, false);
+    /* No abort command exists in the vendor protocol: the module ends the
+     * inquiry on its own ("INQ COMPLETE"). Just drain what is still queued so a
+     * fresh scan does not inherit stale "AT+BT:" lines. */
+    plus_audio_at(NULL, NULL, 0, 100);
+    ESP_LOGI(TAG, "scan stopped locally (module ends the inquiry itself)");
+    return ESP_OK;
+}
+
+bool plus_audio_bt_scan_active(void) { return atomic_load(&s_scan_active); }
+
+esp_err_t plus_audio_bt_connect(const char* addr) {
+    if (addr == NULL) return ESP_ERR_INVALID_ARG;
+    size_t n = 0;
+    for (const char* p = addr; *p != '\0'; ++p, ++n) {
+        const bool hex = (*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f') || (*p >= 'A' && *p <= 'F');
+        if (!hex) return ESP_ERR_INVALID_ARG;
+        if (n >= 12) return ESP_ERR_INVALID_ARG; /* vendor address is exactly 12 digits */
+    }
+    if (n != 12) return ESP_ERR_INVALID_ARG;
+    char cmd[32];
+    snprintf(cmd, sizeof(cmd), "AT+CONNECT=%s", addr);
+    return plus_audio_at(cmd, NULL, 0, 400);
+}
+
+esp_err_t plus_audio_bt_sco(bool call) {
+    return plus_audio_at(call ? "AT+BTSCO=1" : "AT+BTSCO=0", NULL, 0, 400);
+}
+
+esp_err_t plus_audio_bt_play_pause(void) { return plus_audio_at("AT+PP=1", NULL, 0, 400); }
 
 static bool i2s_ensure(void);  /* defined below; the worker initialises it */
 
@@ -162,6 +439,9 @@ static void mode_worker(void* arg) {
         ok = i2s_ensure();
         if (!ok) ESP_LOGE(TAG, "I2S init failed after mode 1");
     }
+    /* Mode before state: plus_audio_write_pcm() gates on s_bt_mode, so a cue can
+     * never observe READY with an unknown mode in between. */
+    if (ok) atomic_store(&s_bt_mode, 1);
     atomic_store(&s_state, ok ? PLUS_AUDIO_READY : PLUS_AUDIO_FAILED);
     atomic_store(&s_worker_done, true);
     if (ok) {
@@ -313,6 +593,27 @@ static bool i2s_ensure(void) {
     return true;
 }
 
+/* Mode 2/3 stop the module clocking I2S; disable (not delete) the channels so a
+ * later mode 1 can re-enable them without paying a new driver allocation. */
+static void i2s_stream_stop(void) {
+    if (!s_i2s_ok) return;
+    if (s_tx) (void)i2s_channel_disable(s_tx);
+    if (s_rx) (void)i2s_channel_disable(s_rx);
+}
+
+static bool i2s_stream_start(void) {
+    if (!i2s_ensure()) return false;
+    if (s_tx && i2s_channel_enable(s_tx) != ESP_OK) {
+        ESP_LOGE(TAG, "I2S tx enable failed");
+        return false;
+    }
+    if (s_rx && i2s_channel_enable(s_rx) != ESP_OK) {
+        ESP_LOGE(TAG, "I2S rx enable failed");
+        return false;
+    }
+    return true;
+}
+
 static int32_t volume_factor(void) {
     const int v = atomic_load(&s_volume);
     const int pct = v < 0 ? 0 : (v > 100 ? 100 : v);
@@ -322,8 +623,12 @@ static int32_t volume_factor(void) {
 
 int plus_audio_write_pcm(const int16_t* mono, int samples) {
     if (mono == NULL || samples <= 0) return -1;
+    /* Only mode 1 clocks I2S. In mode 2/3 the module is a Bluetooth endpoint
+     * and the local I2S channels are disabled, so a cue must not be written. */
+    if (atomic_load(&s_bt_mode) != 1) return -1;
     if (!plus_audio_wait_ready(5000) || !i2s_ensure()) return -1;
 
+    atomic_fetch_add(&s_stream_ops, 1);
     int16_t block[128];
     int32_t out[2 * 128];
     const int32_t gain = volume_factor();
@@ -348,12 +653,16 @@ int plus_audio_write_pcm(const int16_t* mono, int samples) {
         }
         written += (int)(bytes / (2 * sizeof(int32_t)));
     }
+    atomic_fetch_sub(&s_stream_ops, 1);
     return written;
 }
 
 int plus_audio_read_mic(int16_t* interleaved, int frames) {
     if (interleaved == NULL || frames <= 0) return -1;
+    /* The microphone rides the same mode-1 I2S link; see plus_audio_write_pcm. */
+    if (atomic_load(&s_bt_mode) != 1) return -1;
     if (!plus_audio_wait_ready(5000) || !i2s_ensure()) return -1;
+    atomic_fetch_add(&s_stream_ops, 1);
     int32_t slot[2 * 256];
     int done = 0;
     while (done < frames) {
@@ -374,6 +683,7 @@ int plus_audio_read_mic(int16_t* interleaved, int frames) {
         done += got;
         if (got < n) break;
     }
+    atomic_fetch_sub(&s_stream_ops, 1);
     return done;
 }
 
@@ -392,4 +702,6 @@ void plus_audio_shutdown(void) {
     atomic_store(&s_state, PLUS_AUDIO_NOT_READY);
     atomic_store(&s_worker_started, false);
     atomic_store(&s_worker_done, false);
+    atomic_store(&s_bt_mode, 0);
+    atomic_store(&s_scan_active, false);
 }

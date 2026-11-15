@@ -28,7 +28,10 @@ enum class AppId : uint8_t {
   Jjwxc = 17,
   // Reading browser. Appended for the same reason: bit positions are persisted.
   WebBrowser = 18,
-  Count = 19,
+  // Still camera (Metalio E-INK4 Plus only; other builds have no such tile).
+  // Appended, never reordered: 0..18 keep their persisted bits.
+  Camera = 19,
+  Count = 20,
 };
 
 constexpr uint32_t appBit(const AppId id) { return uint32_t{1} << static_cast<uint8_t>(id); }

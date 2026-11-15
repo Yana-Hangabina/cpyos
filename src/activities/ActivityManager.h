@@ -181,6 +181,12 @@ class ActivityManager {
   void goToWebBrowser();
 #endif
 #endif
+#ifdef CROSSPOINT_PLUS_PORT
+  // Metalio E-INK4 Plus still camera (GC2145 DVP stills). Declaration and call
+  // site are both gated on the port macro because the activity itself lives in
+  // the Plus component; other targets never see the tile.
+  void goToCamera();
+#endif
   void goHome(HomeMenuItem initialMenuItem = HomeMenuItem::NONE);
   MainTabFocus getMainTabFocus() const { return mainTabFocus; }
 
