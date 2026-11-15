@@ -34,6 +34,7 @@
 #include "bmp_export.h"
 #include "form_fields.h"
 #include "multipart.h"
+#include "web_plugins.h"
 #include "webdav.h"
 #include "HalDisplay.h"
 #include "transfer_paths.h"
@@ -1253,11 +1254,18 @@ bool start() {
     // 2 + ctrl for the Calibre websocket. Leaving both at the default 7 made
     // the second httpd_start fail.
     config.max_open_sockets = 5;
-    config.max_uri_handlers = 48;
+    // 31 file/settings routes + 12 browser-plugin routes + 11 WebDAV methods.
+    // The plugins add a job queue, a streaming upload and two network helpers
+    // (see web_plugins.h); a full table would refuse the last registrations.
+    config.max_uri_handlers = 64;
     // WebDAV registers "/*" after the exact endpoints; wildcard matching lets
     // it see arbitrary file paths while exact URIs still win for their methods.
     config.uri_match_fn = httpd_uri_match_wildcard;
-    config.stack_size = 8192;
+    // /api/relay and /api/fetch run a TLS transfer inline on this task (the
+    // reference does the same on its web-server task). The transport keeps its
+    // body buffer and std::function plumbing on the stack, so 8 KiB — enough
+    // for the file pages — is not enough here.
+    config.stack_size = 16384;
     config.lru_purge_enable = true;
     if (httpd_start(&s_server, &config) != ESP_OK) {
         s_server = nullptr;
@@ -1327,6 +1335,12 @@ bool start() {
     httpd_register_uri_handler(s_server, &fontsDeleteUri);
     httpd_register_uri_handler(s_server, &jszipUri);
     httpd_register_uri_handler(s_server, &diagPageUri);
+    // Browser-side plugins. Must come before WebDAV: its "/*" handler matches
+    // every path, and the server serves the FIRST handler whose method
+    // matches, so a wildcard registered earlier would shadow these exact URIs.
+    if (!web_plugins::registerRoutes(s_server)) {
+        ESP_LOGW(TAG, "browser plugin routes not registered");
+    }
     if (!webdav::registerHandlers(s_server)) {
         ESP_LOGW(TAG, "WebDAV handlers not registered");
     }
