@@ -150,6 +150,12 @@ void plus_cellular_stop(void) {
 bool plus_cellular_ready(void) { return s_ready.load(); }
 bool plus_cellular_active(void) { return s_active.load(); }
 
+int plus_cellular_csq(void) {
+    std::unique_lock<std::mutex> lock(s_mutex, std::try_to_lock);
+    if (!lock.owns_lock() || !s_modem || !s_ready.load()) return 99;
+    return s_modem->GetSignalStrength();
+}
+
 const char* plus_cellular_ip(void) {
     static char text[16] = {};
     text[0] = '\0';

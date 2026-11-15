@@ -2200,6 +2200,14 @@ void consoleExec(char* line) {
     } else if (strcmp(command, "cellular") == 0) {
         printf("cellular: present=%u probed=%u\n", (unsigned)SETTINGS.cellularPresent,
                (unsigned)SETTINGS.cellularProbed);
+        if (SETTINGS.networkType == CrossPointSettings::NETWORK_CELLULAR && plus_cellular_active()) {
+            const int csq = plus_cellular_csq();
+            if (csq >= 0 && csq <= 31) {
+                printf("cellular: csq=%d (%d dBm)\n", csq, -113 + 2 * csq);
+            } else {
+                printf("cellular: csq=%d (unknown)\n", csq);
+            }
+        }
     } else if (strcmp(command, "haptic") == 0) {
         const int ms = args != nullptr ? atoi(args) : 120;
         gpio.pulseHaptic((uint16_t)(ms > 0 ? (ms > 2000 ? 2000 : ms) : 120));

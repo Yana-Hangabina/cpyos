@@ -24,6 +24,10 @@ bool plus_cellular_active(void);
 /* Dotted IPv4 of the modem netif, or an empty string. */
 const char* plus_cellular_ip(void);
 
+/* Last CSQ (0..31; 99 = unknown). Returns 99 immediately while the modem is
+ * starting/stopping, so a console probe can never race the data path. */
+int plus_cellular_csq(void);
+
 #ifdef __cplusplus
 }
 #endif
