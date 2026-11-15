@@ -123,6 +123,23 @@ machine and are summarized here by their key lines.
 | Diagnostics | Host gate (2026-11-15) | V | `bash scripts/run_host_tests.sh` **93 tests, all pass**: license/rc110 (uart_uhci + iot_eth attributed), packaging/flash/transfer/WebDAV/WS, feature presence on the current build (watchdog + writable-settings markers, `--allow-private` for the dev shell), display modes, gzip web pages, console help, **GC2145 table** (586 rows, pinned SHA-256, identical to the vendor header). WeRead 46+38+6 host tests; CFF parity 1.00; voice-frame, BT-parser and WAV-header suites. |
 | Camera | GC2145 still capture | U | Tools → Images (camera): vendor DVP driver + 586-entry GC2145 table + hardware JPEG q80, saved to `/photos/IMG_<epoch>.jpg`; LCD_CAM handed off with `bus_hold_low`/`bus_restore` + `waitForScanIdle`, panel re-pushed FULL. Needs hardware: exposure, first-frame ghosting, two captures, no-sensor path. |
 
+## Deliberately not ported (with reasons)
+
+These are the remaining vendor/CPYOS features that are **not** in this port. Each
+has a concrete blocker; none is silently missing.
+
+| Feature | Why not | What would unblock it |
+|---|---|---|
+| Full web plugin runner (`/api/plugins`, `/plugins-run`, job/relay/fetch/fs endpoints) | 11 additional routes on top of the 44 already registered (`CONFIG_HTTPD_MAX_URI_HANDLERS=48`), plus a new upload/relay security surface. The device-side plugin catalog exists; plugins can be installed and listed, but not executed from a browser | Raise the handler limit, port the job queue + RunnerPage asset, and audit `plugin-fs`/`fetch`/`relay` before exposing them |
+| Touch firmware upgrade (FT6336U v03) | The unit already runs v03 and the vendor checks the version; a wrong image can brick touch. The upgrade binary is not in this repository | A unit with older FW, the signed image and a recovery path |
+| Vendor-layout data packs | The stock `model`/`resources`/`font_data` partitions are vendor-owned; CPYOS loaders use offsets relative to the CPYOS spiffs base | A partition-aware pack layout for the stock table |
+| CPU DVFS (160/240/320) | This S31 build accepts `esp_pm_configure` but the clock never leaves 320 MHz (measured); no supported equivalent | A working PM transition on the SoC (not a code change we can make) |
+| CX25601N BATFET cutoff / charge parameters | Needs measured cell parameters; the software 3.1 V pulse is the current guard | A supervised battery session and the pack datasheet |
+| WeChat mini-program bind/push | Every endpoint/WSS host and the device token come from the vendor cloud; no offline subset | Vendor cloud account/activation |
+| Real-time translation / cloud voice beyond PTT | Needs the vendor cloud ASR/translation service; the local path is push-to-talk only | A user-supplied compatible server |
+| Vendor wallpapers / sys-mon / factory test / MCP server | CPYOS standby images already cover wallpapers; the others have no consumer in this UI and the MCP surface depends on the AI voice channel | Product decision + the corresponding server |
+| Audio and 4G at the same time | P14 is shared; the BH1098 reset cuts the modem, so audio refuses while 4G is active (safe) | The official P14-rising-edge modem recovery (restart/re-attach) with a 4G unit to validate |
+
 ## Next verification order
 
 1. The physical BLE page-turner (pairing + key mapping) — the only input path
