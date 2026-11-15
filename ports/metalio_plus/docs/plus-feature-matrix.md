@@ -152,10 +152,13 @@ has a concrete blocker; none is silently missing.
 3. `sdpark`, then standby light sleep over an open book (power key + timer
    wake), then a BT reset / AI voice start while 4G is attached (the
    `cell-recover` re-attach), then haptic feel at weak/medium/strong.
-4. OTA stays blocked on purpose: this port has no release channel (a Read Pico
+4. LAN browser pass: `/plugins-run` executes a test plugin job; Settings shows a
+   `mount:"settings"` plugin; `/api/opds` and `/api/wifi` add/edit/delete, and
+   the credential files stay unchanged when a request omits the password.
+5. OTA stays blocked on purpose: this port has no release channel (a Read Pico
    manifest would target the wrong SoC); power-off is a PMU handoff; see
    `docs/engineering/metalio-eink4-plus-gaps.md` §2/§2a.
-5. Battery-only operation stays gated on the UV-cutoff/power-off port (§2a).
+6. Battery-only operation stays gated on the UV-cutoff/power-off port (§2a).
 
 ## Bench console hooks (for scripted device tests)
 
