@@ -2,9 +2,11 @@
 """The generated FilesPage literal must inline its includes and stay stable."""
 
 import importlib.util
+import re
 import sys
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -29,8 +31,19 @@ class WebPagesTest(unittest.TestCase):
             self.assertIn("kHomePageZh[]", text)
             self.assertNotIn("<!--#include", text)
             self.assertGreater(len(text), 400_000)
-            self.assertIn("PLUS: { width: 1216, height: 684", text)
-            self.assertIn("cpyos_metalio_plus: 'PLUS'", text)
+
+            def page(name: str) -> str:
+                body = text.split(f"{name}[] = {{", 1)[1].split("};", 1)[0]
+                return zlib.decompress(bytes(int(v) for v in re.findall(r"\d+", body)), 16 + zlib.MAX_WBITS).decode("utf-8")
+
+            for name in ("kFilesPageEn", "kFilesPageZh", "kFontsPageEn", "kFontsPageZh", "kHomePageEn"):
+                self.assertTrue(page(name), name)
+            every_page = "\n".join(
+                page(n)
+                for n in ("kFilesPageEn", "kFilesPageZh", "kFontsPageEn", "kFontsPageZh", "kHomePageEn", "kHomePageZh")
+            )
+            self.assertIn("PLUS: { width: 1216, height: 684", every_page)
+            self.assertIn("cpyos_metalio_plus: 'PLUS'", every_page)
 
     def test_generation_is_deterministic(self):
         with tempfile.TemporaryDirectory() as tmp:

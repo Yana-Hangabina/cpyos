@@ -77,8 +77,10 @@ class LicenseScopeTest(unittest.TestCase):
             "expat_lib": "Expat",
             "freeink_font": "FreeType",
             "imgcodecs": "JPEGDEC",
+            "iot_eth": "iot_eth",
             "pubsubclient": "PubSubClient",
             "qrcode": "QRCode",
+            "uart_uhci": "uart_uhci",
             "uzlib_lib": "uzlib",
         }
         text = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")

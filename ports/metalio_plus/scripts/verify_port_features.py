@@ -33,7 +33,7 @@ PORT = HERE.parent
 
 # Markers are literal byte sequences that only exist when the feature is linked.
 SHELL_MARKERS = {
-    "area-refresh guard": b"displayWindow: area refresh disabled",
+    "area-refresh guard": b"windowed scan did not return in time",
     "http file api": b"/api/list",
     "http upload api": b"/api/upload",
     "http status api": b"/api/status",
@@ -44,7 +44,7 @@ SHELL_MARKERS = {
     "diagnostics page": b"/diag",
     "fonts api": b"/api/fonts",
     "official home page": b"/home/en",
-    "settings page": b"Device settings (read-only)",
+    "settings page": b"Device settings</h2>",
     "http screenshot api": b"/api/screenshot.bmp",
     "http frontlight api": b"/api/frontlight",
     "webdav methods": b"PROPFIND",
@@ -176,6 +176,8 @@ def main() -> int:
     parser.add_argument("--reader-bin", type=Path, default=None)
     parser.add_argument("--bsp-bin", type=Path, default=None)
     parser.add_argument("--elf", type=Path, default=None, help="built shell ELF (symbol checks)")
+    parser.add_argument("--allow-private", action="store_true",
+                        help="dev shell built with CPYOS_PLUS_JJWXC=1; keep the symbol check for CI")
     args = parser.parse_args()
 
     artifacts = args.artifacts or (PORT.parents[3] / "artifacts")
@@ -186,9 +188,11 @@ def main() -> int:
 
     print("port feature presence:")
     ok = True
+    shell_forbidden = ([] if args.allow_private
+                       else check_absent(shell_bin, FORBIDDEN_MARKERS)) if shell_bin.is_file() else []
     ok &= report("shell", shell_bin if shell_bin.is_file() else None,
                  check_markers(shell_bin, SHELL_MARKERS) if shell_bin.is_file() else [],
-                 check_absent(shell_bin, FORBIDDEN_MARKERS) if shell_bin.is_file() else [])
+                 shell_forbidden)
     ok &= report("reader", reader_bin if reader_bin and reader_bin.is_file() else None,
                  check_markers(reader_bin, READER_MARKERS) if reader_bin and reader_bin.is_file() else [],
                  check_absent(reader_bin, SHELL_ONLY_MARKERS) if reader_bin and reader_bin.is_file() else [])
@@ -203,13 +207,15 @@ def main() -> int:
         leaked = forbidden_symbols(symbols, FORBIDDEN_SYMBOLS)
         if nm_bin is None:
             print(f"  symbols  skipped (no riscv32-esp-elf-nm found; {elf.name})")
-        elif missing or leaked:
+        elif (missing or leaked) and not (leaked and not missing and args.allow_private):
             ok = False
             print(f"  symbols  {elf.name} FAIL")
             for name in missing:
                 print(f"           missing symbol: {name}")
             for name in leaked:
                 print(f"           closed-source symbol linked: {name}")
+        elif leaked:
+            print(f"  symbols  {elf.name} ok (private component allowed by --allow-private)")
         else:
             print(f"  symbols  {elf.name} ok (no closed-source component)")
     else:

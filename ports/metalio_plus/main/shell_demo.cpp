@@ -754,6 +754,11 @@ void consoleHelp() {
            "          wificonnect <ssid> <password> | selftest | touchraw | rtcset <epoch> | bt on|off|scan [seconds]\n"
            "          settings [tab] | my [tab] | stats | stab <tab> | saction <n> | slist\n"
            "          wipe <dir> | ota [check|url <u>|channel 0|1] | pageturn 0|1 | pwroff\n");
+    // Bench/debug hooks (kept on one line so `help` stays scannable).
+    printf("          act areatest audio boothang cat cellprobe cellular cellularforget clean confirm cpu dict embfont "
+           " fastturn fbclear fbink flpresent hash httpprobe imgtest logtest ls mkdir open orient part pwrdemo pwrhold "
+           " reboot retrysd ring rm sdformat sdhealth sdhealthfail sdremount sdrename sdstress sync tail textaa touchdown "
+           " touchup volume vtext wave wifisaved\n");
 }
 
 // Raw expander inputs: P0 is the control port (rails/motor), P1 carries the

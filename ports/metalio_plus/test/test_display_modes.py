@@ -13,16 +13,24 @@ class DisplayModesTest(unittest.TestCase):
         self.text = SOURCE.read_text(encoding="utf-8")
 
     def test_push_takes_the_requested_mode(self):
-        self.assertIn("void pushFrameBuffer(HalDisplay::RefreshMode mode)", self.text)
-        self.assertIn("void HalDisplay::refreshDisplay(RefreshMode mode, bool) { pushFrameBuffer(mode); }",
-                      self.text)
+        self.assertIn("void pushFrameBuffer(HalDisplay::RefreshMode mode, DisplayRefreshContext context)", self.text)
+        self.assertIn(
+            "void HalDisplay::refreshDisplay(RefreshMode mode, bool) { pushFrameBuffer(mode, "
+            "DisplayRefreshContext::Normal); }",
+            self.text,
+        )
 
-    def test_half_and_fast_use_the_differential_waveform(self):
-        self.assertIn("mode == HalDisplay::FULL_REFRESH ? MODE_GC16 : MODE_GL16", self.text)
+    def test_half_and_fast_use_a_differential_waveform(self):
+        # FULL is the only non-differential GC16 sweep; transient frames ride
+        # the DU table and everything else the differential GL16 one.
+        self.assertIn("MODE_GC16", self.text)
+        self.assertIn("MODE_DU", self.text)
+        self.assertIn("MODE_GL16", self.text)
+        self.assertNotIn("MODE_GC16 : MODE_GL16", self.text)
 
     def test_first_push_and_grayscale_stay_full(self):
         self.assertIn("epd_hl_update_screen_from_white(hl, MODE_GC16, 25)", self.text)
-        gray = self.text.split("void pushGrayBuffer()", 1)[1].split("void blitBwRect", 1)[0]
+        gray = self.text.split("void pushGrayBuffer(bool clean)", 1)[1].split("void blitBwRect", 1)[0]
         self.assertIn("MODE_GC16", gray)
 
 

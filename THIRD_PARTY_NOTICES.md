@@ -30,6 +30,8 @@ keep their own licenses. Full license texts are in [`LICENSES/`](./LICENSES/).
 | [ESP-IDF NimBLE](https://github.com/espressif/esp-nimble) | Apache-2.0 (ESP-IDF component) | BLE host/controller used by the Plus port's HID central (`ports/metalio_plus/components/cpyos_ui/ble_keyboard_host.cpp`). Not vendored; built from ESP-IDF. |
 | [ESP-IDF `esp_http_server`](https://docs.espressif.com/projects/esp-idf/) | Apache-2.0 (ESP-IDF component) | HTTP server used by the Plus port's SD file-transfer page (`ports/metalio_plus/main/web_transfer.cpp`). Not vendored. |
 | [mbedTLS / PSA Crypto](https://github.com/Mbed-TLS/mbedtls) | Apache-2.0 (ESP-IDF component) | Not vendored. The Plus port replaces the reference build's wolfSSL AES-GCM/SHA-256 calls with a small PSA-backed shim (`ports/metalio_plus/components/cpyos_ui/wolfcrypt_shim.cpp`); no wolfSSL code is linked into the Plus image. |
+| [78/uart-uhci](https://components.espressif.com/components/78/uart-uhci) | Apache-2.0 | UHCI DMA transport for the 4G modem, vendored at `ports/metalio_plus/components/uart_uhci` (copied from the official Metalio firmware's dependency set). |
+| [espressif/iot_eth](https://components.espressif.com/components/espressif/iot_eth) | Apache-2.0 | Ethernet-over-UART glue (`ETH_DEF` netif/DHCP) for the 4G modem, vendored at `ports/metalio_plus/components/iot_eth` with the version macros pinned locally. |
 
 The original MIT notice is preserved in [`LICENSES/MIT.txt`](./LICENSES/MIT.txt)
 and continues to apply to the MIT-derived portions of the code.

@@ -34,6 +34,12 @@ class DocsArtifactsTest(unittest.TestCase):
         bundle = ARTIFACTS / "cpyos-metalio-plus-0.0.0-untested.zip"
         if not bundle.is_file():
             self.skipTest("bundle not present")
+        # A historical bundle (from the 2026-11-09 bring-up session) is kept for
+        # reference; it cannot match artifacts that were rebuilt afterwards.
+        # Only fail when the bundle is at least as new as every member file.
+        newest = max(p.stat().st_mtime for p in ARTIFACTS.glob("cpyos_metalio_plus_*_20261109_untested.*"))
+        if bundle.stat().st_mtime < newest:
+            self.skipTest("bundle predates the current artifact files")
         with zipfile.ZipFile(bundle) as z:
             payload = [n for n in z.namelist() if n.endswith((".bin", ".dat"))]
             for name in payload:

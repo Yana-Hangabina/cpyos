@@ -39,7 +39,18 @@ fi
 if [[ -f ports/metalio_plus/build/cpyos_metalio_plus.elf \
    || -d "$root/../../artifacts" ]]; then
   echo "== feature presence in the built images"
-  python3 ports/metalio_plus/scripts/verify_port_features.py
+  ALLOW_PRIVATE=""
+  if [ -f ports/metalio_plus/build/cpyos_metalio_plus.elf ] && \
+     grep -aq "JjwxcActivity" ports/metalio_plus/build/cpyos_metalio_plus.elf; then
+    echo "note: dev shell links the private component; public builds must not (CI will fail without --allow-private)"
+    ALLOW_PRIVATE="--allow-private"
+  fi
+  # Check the tree's current build, not the historical 2026-11-09 artifacts.
+  FEATURE_ARTIFACTS=$(mktemp -d "${TMPDIR:-/tmp}/plus-features.XXXXXX")
+  python3 ports/metalio_plus/scripts/verify_port_features.py --artifacts "$FEATURE_ARTIFACTS" \
+    --bin ports/metalio_plus/build/cpyos_metalio_plus.bin \
+    --elf ports/metalio_plus/build/cpyos_metalio_plus.elf $ALLOW_PRIVATE
+  rm -rf "$FEATURE_ARTIFACTS"
 fi
 
 echo "== BLE HID report decoding (ASan/UBSan)"
