@@ -57,7 +57,6 @@ class PlusResourcesActivity final : public UiListActivity {
   void reapWorker();
   void releaseOwnedRadio();
   void setError(std::string message, Job retry_job = Job::None, int retry_index = -1);
-  Job retryJob() const { return retry_job_; }
   void retryLastJob();
   void drawWait();
   void drawErrorCard();
@@ -80,7 +79,6 @@ class PlusResourcesActivity final : public UiListActivity {
   plus_resources::BindResult bind_result_;
   plus_resources::FetchResult fetch_result_;
   plus_resources::TransferResult transfer_result_;
-  plus_resources::ItemState job_item_state_ = plus_resources::ItemState::Pending;
 
   std::string activation_code_;
   std::string bind_message_;

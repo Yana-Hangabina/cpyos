@@ -280,7 +280,9 @@ bool PlusResourcesActivity::ensureWifi() {
     NetworkStartup::suspendTimeSync();
     time_sync_suspended_ = true;
   }
-  if (WiFi.getMode() != WIFI_MODE_NULL && WiFi.status() == WL_CONNECTED) return true;
+  if (static_cast<int>(WiFi.getMode()) != static_cast<int>(WIFI_MODE_NULL) && WiFi.status() == WL_CONNECTED) {
+    return true;
+  }
 
   HalPowerManager::Lock power_lock(/*quiet=*/true);
   WIFI_STORE.loadFromFile();
@@ -460,7 +462,6 @@ void PlusResourcesActivity::pollWorker() {
       return;
     }
     if (index >= 0 && index < static_cast<int>(items_.size())) {
-      const plus_resources::ItemState item_state = job_item_.state;
       if (!transfer_result_.acked) {
         items_[index].state = plus_resources::ItemState::SavedNotAcknowledged;
       } else {
@@ -472,7 +473,6 @@ void PlusResourcesActivity::pollWorker() {
         }
         items_.erase(items_.begin() + index);
       }
-      (void)item_state;
     }
     state_ = State::List;
     rows_dirty_ = true;
