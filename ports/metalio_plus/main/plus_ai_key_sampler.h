@@ -2,6 +2,8 @@
 
 #include <cstdint>
 
+#include "plus_ai_key.h"
+
 // Pure short/long classifier for the Metalio Plus AI/BOOT key (GPIO61).
 //
 // Split out of plus_ai_key.cpp so the vendor/kiikoread timing rules can be
@@ -9,8 +11,6 @@
 // after a long hold never produces Short, and a key already held at boot is
 // ignored until it has been released once.
 namespace plus_ai_key {
-
-enum class Event : uint8_t { None, Short, Long };
 
 class Sampler {
  public:
