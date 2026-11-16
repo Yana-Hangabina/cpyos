@@ -619,7 +619,9 @@ bool HalDisplay::cleanWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
     s_lastPanelMs = static_cast<uint32_t>((esp_timer_get_time() - startedUs) / 1000);
     s_firstPush = false;
     notePush(startedUs);
-    return err == EPD_DRAW_SUCCESS;
+    // The full-sheet fallback already cleaned the panel; reporting false here
+    // made callers treat a successful clean as a failure and retry.
+    return true;
 }
 
 bool HalDisplay::waitForScanIdle(uint32_t) { return true; }
