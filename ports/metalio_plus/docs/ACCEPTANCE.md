@@ -100,6 +100,17 @@ against the bring-up image over USB.
       `no ACK at 0x3c` and an I2C scan lists no 0x3c. The page degrades to
       `Unavailable` and re-initializes the panel; capture needs a populated module
 - [ ] AI voice with a real xiaozhi URL/token; BT audio pairing with a headset
+- [x] AI voice without a link: `voiceprobe` with the radio off prints
+      `no network; connect Wi-Fi or 4G first` and the unit stays on Home. The
+      worker checks `WiFi.status()` before any socket, because the radio release
+      deinitializes lwIP; without the guard the first socket aborted in
+      `tcpip_send_msg_wait_sem` and rebooted the board (2026-11-16)
+- [x] AI key routing: an injected short key opens `PlusVoice` from Home,
+      Settings and `EpubReader`; Back pops to that same page (reader page kept)
+- [x] Microphone capture: `audio mic 30` -> `frames=30 rms=177` (ambient), mic
+      path live at 16 kHz after the BT/voice work
+- [x] Storage park: `sdpark: read1=40 pos=40 park=1 restore=1 read2=40
+      match=1 contiguous=1`
 - [x] Embedded CFF font: a 5.6 KB CFF-subset EPUB opened and rendered page 0
       (518 ms) with `Embedded EPUB font: font @16pt` on 2026-11-15
 
