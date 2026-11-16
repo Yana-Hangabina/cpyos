@@ -217,7 +217,7 @@ has a concrete blocker; none is silently missing.
 |---|---:|---|
 | Boot, after emoji/font setup | 110,843 / 63,488 B | before the activity stack takes its share |
 | Home (InxRecent), idle | 73,263 / 27,648 B | `[hb]` heartbeat and `slpdiag` |
-| Settings / My / BT-audio page | 69,383 / 27,648 B | page open, no network |
+| Settings / My / BT-audio page | ≈69–70 KB free / 27,648 B | page open, no network (Settings 69,383; BT audio 69,967) |
 | Wi-Fi scan / after `radiooff` | 49,111 → 73,023 B | `NetworkStartup::prepare()` reclaims font caches; no leak across a second cycle |
 | BLE host running / after stop | 34,739 / 27,648 B → 73,003 B | PSRAM host profile |
 | Voice worker | largest 27,648 B at start | 64 KiB PSRAM stack (~52 KiB high-water); refuses below 16 KiB largest |
