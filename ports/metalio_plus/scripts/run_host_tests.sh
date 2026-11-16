@@ -58,6 +58,9 @@ if [[ -f ports/metalio_plus/build/cpyos_metalio_plus.elf \
   rm -rf "$FEATURE_ARTIFACTS"
 fi
 
+echo "== AI/BOOT key short/long sampler (ASan/UBSan)"
+bash ports/metalio_plus/test/run_ai_key_sampler_test.sh
+
 echo "== BLE HID report decoding (ASan/UBSan)"
 bash ports/metalio_plus/test/run_ble_hid_decode_test.sh
 

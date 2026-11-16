@@ -3,30 +3,19 @@
 #include <Arduino.h>
 #include <driver/gpio.h>
 
+#include "plus_ai_key_sampler.h"
+
 namespace plus_ai_key {
 namespace {
 
 constexpr gpio_num_t kPin = GPIO_NUM_61;
-constexpr uint32_t kDebounceMs = 25;
-constexpr uint32_t kLongMs = 500;
 constexpr uint32_t kPollGapMs = 2000;
 
-bool s_rawDown = false;
-bool s_stableDown = false;
-bool s_longFired = false;
-bool s_armed = false;
-uint32_t s_rawSince = 0;
-uint32_t s_pressMs = 0;
-uint32_t s_lastPollMs = 0;
+Sampler s_sampler;
 Event s_injected = Event::None;
+uint32_t s_lastPollMs = 0;
 
-void reset(const bool down, const uint32_t nowMs) {
-    s_rawDown = down;
-    s_stableDown = down;
-    s_longFired = false;
-    s_rawSince = nowMs;
-    s_pressMs = down ? nowMs : 0;
-}
+bool rawPressed() { return gpio_get_level(kPin) == 0; }
 
 }  // namespace
 
@@ -40,22 +29,19 @@ void begin() {
     (void)gpio_config(&cfg);
 
     const uint32_t now = millis();
-    const bool down = gpio_get_level(kPin) == 0;
-    reset(down, now);
     // A key held at boot powered the unit on; do not turn that into a gesture.
-    s_armed = !down;
+    s_sampler.reset(rawPressed(), now, /*armed=*/!rawPressed());
     s_lastPollMs = now;
 }
 
 void clear() {
     const uint32_t now = millis();
-    const bool down = gpio_get_level(kPin) == 0;
-    reset(down, now);
-    s_armed = !down;
+    const bool down = rawPressed();
+    s_sampler.reset(down, now, /*armed=*/!down);
     s_lastPollMs = now;
 }
 
-bool down() { return s_stableDown; }
+bool down() { return s_sampler.stableDown(); }
 
 void debugInject(const Event event) { s_injected = event; }
 
@@ -74,45 +60,7 @@ Event poll(const uint32_t nowMs) {
         return Event::None;
     }
     s_lastPollMs = nowMs;
-
-    const bool raw = gpio_get_level(kPin) == 0;
-    if (raw != s_rawDown) {
-        s_rawDown = raw;
-        s_rawSince = nowMs;
-    }
-    if (!s_armed) {
-        if (!raw && nowMs - s_rawSince >= kDebounceMs) {
-            reset(false, nowMs);
-            s_armed = true;
-        }
-        return Event::None;
-    }
-    if (nowMs - s_rawSince < kDebounceMs) {
-        if (s_stableDown && !s_longFired && nowMs - s_pressMs >= kLongMs) {
-            s_longFired = true;
-            return Event::Long;
-        }
-        return Event::None;
-    }
-    if (raw == s_stableDown) {
-        if (s_stableDown && !s_longFired && nowMs - s_pressMs >= kLongMs) {
-            s_longFired = true;
-            return Event::Long;
-        }
-        return Event::None;
-    }
-
-    s_stableDown = raw;
-    if (raw) {
-        s_pressMs = nowMs;
-        s_longFired = false;
-        return Event::None;
-    }
-    if (s_longFired) {
-        s_longFired = false;
-        return Event::None;
-    }
-    return (nowMs - s_pressMs) >= kDebounceMs ? Event::Short : Event::None;
+    return s_sampler.update(rawPressed(), nowMs);
 }
 
 }  // namespace plus_ai_key
