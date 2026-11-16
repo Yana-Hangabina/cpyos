@@ -53,6 +53,7 @@ extern "C" bool plus_last_push_tps_ok();
 #include "epd_board_metalio_eink4_plus.h"
 #include "plus_battery.h"
 #include "plus_audio.h"
+#include "BackgroundWork.h"
 #include "plus_ai_key.h"
 #include "plus_voice_activity.h"
 #include "plus_voice_client.h"
@@ -2328,6 +2329,16 @@ void consoleExec(char* line) {
             printf("resolve: %s %s %u.%u.%u.%u in %u ms\n", args, ok ? "ok" : "fail", ip[0], ip[1],
                    ip[2], ip[3], (unsigned)(millis() - started));
         }
+    } else if (strcmp(command, "slpdiag") == 0) {
+        Activity* cur = activityManager.currentActivityPtr();
+        printf("slpdiag: activity=%s bg=%d wifiMode=%d usb=%d debugUsb=%d canStandby=%d sdPark=%d "
+               "internal=%u\n",
+               cur != nullptr ? cur->debugName() : "(none)", background_work::active() ? 1 : 0,
+               static_cast<int>(WiFi.getMode()), gpio.isUsbConnected() ? 1 : 0,
+               HalPowerManager::debugUsbSleepAllowed() ? 1 : 0,
+               powerManager.canStandbyLightSleep(gpio) ? 1 : 0,
+               Storage.canParkForLightSleep() ? 1 : 0,
+               static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
     } else if (strcmp(command, "standby") == 0) {
         activityManager.goToStandby();
     } else if (strcmp(command, "slpusb") == 0) {
