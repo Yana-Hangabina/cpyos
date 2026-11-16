@@ -221,6 +221,8 @@ has a concrete blocker; none is silently missing.
 | Wi-Fi scan / after `radiooff` | 49,111 → 73,023 B | `NetworkStartup::prepare()` reclaims font caches; no leak across a second cycle |
 | BLE host running / after stop | 34,739 / 27,648 B → 73,003 B | PSRAM host profile |
 | Voice worker | largest 27,648 B at start | 64 KiB PSRAM stack (~52 KiB high-water); refuses below 16 KiB largest |
+| After a transfer/network session | 56.6 KB free / 19.4 KB largest | one-time server/lwIP retention, not cumulative; reboot restores 73 KB / 27.6 KB |
+| After BLE start + stop | 56.5 KB free / **15.4 KB largest** | NimBLE teardown returns the bytes but leaves the heap fragmented; the voice page's 16 KiB guard then shows its low-memory message instead of starting (no crash). A reboot restores the block |
 | WeRead time-sync worker | 48 KiB PSRAM stack | `Operation` ~8 KB on that stack; no internal-flash writes |
 | Voice-memo worker | 8 KiB internal stack | It writes SD, so it must not run from PSRAM |
 

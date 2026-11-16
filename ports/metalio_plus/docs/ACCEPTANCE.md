@@ -114,6 +114,12 @@ against the bring-up image over USB.
 - [x] Radio memory cycle: internal free 49,111 B during a scan, 73,023 B after
       `radiooff` (`NetworkStartup::prepare()` reclaims the font caches); no
       leak across a second start/release cycle
+- [x] Page memory interactions (2026-11-16): a transfer/network session leaves
+      ~56.6 KB free / 19.4 KB largest (one-time, not cumulative); BLE start+stop
+      leaves ~56.5 KB / 15.4 KB largest because NimBLE teardown fragments the
+      heap. The voice worker's 16 KiB guard therefore shows its low-memory
+      message after a BLE session until reboot (graceful, no OOM); a fresh boot
+      restores 73 KB / 27.6 KB
 - [x] Storage park: `sdpark: read1=40 pos=40 park=1 restore=1 read2=40
       match=1 contiguous=1`
 - [x] Cable-out (second run, 2026-11-16): 48.7 minutes on battery, then
