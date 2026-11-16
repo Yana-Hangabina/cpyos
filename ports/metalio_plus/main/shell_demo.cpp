@@ -861,7 +861,7 @@ void consoleHelp() {
            "          settings [tab] | my [tab] | camera | slptest [s] | stats | stab <tab> | saction <n> | slist\n"
            "          wipe <dir> | ota [check|url <u>|channel 0|1] | pageturn 0|1 | pwroff\n");
     // Bench/debug hooks (kept on one line so `help` stays scannable).
-    printf("          act aikey areatest audio badge cleanrect vcom battlog boothang btaudio cat cellprobe cellular cellularforget clean "
+    printf("          act aikey areatest audio badge btmap cleanrect vcom battlog boothang btaudio cat cellprobe cellular cellularforget clean "
            " confirm cpu dict dns embfont fastturn fbclear fbink flpresent hash httpprobe imgtest logtest ls mkdir open orient "
            " part pwrdemo pwrhold reboot resolve retrysd ring rm sdformat sdhealth sdhealthfail sdremount sdpark sdrename "
            " sdstress slpdiag slpusb standby sync tail textaa touchdown touchup voiceprobe volume vtext wave wifisaved\n");
@@ -2903,6 +2903,14 @@ void consoleExec(char* line) {
         printf("reboot: restarting\n");
         fflush(stdout);
         esp_restart();
+    } else if (strcmp(command, "btmap") == 0) {
+        bleinput::Action action = bleinput::Action::Count;
+        const bool back = bleinput::lookup(SETTINGS.bleKeyMap, 0, 6, action) &&
+                          action == bleinput::Action::PageBack;
+        const bool forward = bleinput::lookup(SETTINGS.bleKeyMap, 0, 7, action) &&
+                             action == bleinput::Action::PageForward;
+        printf("btmap: default-left-back=%d default-right-forward=%d\n", back ? 1 : 0,
+               forward ? 1 : 0);
     } else if (strcmp(command, "bt") == 0) {
         consoleBt(args);
     } else {

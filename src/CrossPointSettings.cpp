@@ -312,6 +312,7 @@ void CrossPointSettings::toJson(JsonDocument& doc) const {
   doc["frontButtonRight"] = frontButtonRight;
   doc["bluetoothEnabled"] = bluetoothEnabled;
   JsonArray storedBleMap = doc["bleKeyMap"].to<JsonArray>();
+  doc["bleMapVersion"] = 1;
   for (const auto& entry : bleKeyMap) {
     if (bleinput::isEmpty(entry)) continue;
     JsonObject object = storedBleMap.add<JsonObject>();
@@ -647,12 +648,23 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc) {
   const JsonArrayConst storedBleMap = doc["bleKeyMap"];
   if (storedBleMap.isNull()) {
     // No saved map at all (fresh install / pre-BLE upgrade): seed the standard
-    // page-turn binds. An explicitly saved empty array stays empty.
+    // page-turn binds.
     bleKeyMap = bleinput::defaultMap();
   } else {
     for (const JsonObjectConst object : storedBleMap) {
       bleinput::appendValidated(bleKeyMap, object["k"] | static_cast<uint8_t>(0xFF),
                                 object["v"] | static_cast<uint8_t>(0), object["b"] | static_cast<uint8_t>(0xFF));
+    }
+    // Older builds always wrote the array, often empty even when the user never
+    // edited it. Without the version marker an empty map means "never
+    // configured", so seed the defaults; once bleMapVersion exists an empty
+    // map is an explicit user choice and stays empty.
+    bool haveEntry = false;
+    for (const auto& entry : bleKeyMap) {
+      if (!bleinput::isEmpty(entry)) { haveEntry = true; break; }
+    }
+    if (!haveEntry && doc["bleMapVersion"].isNull()) {
+      bleKeyMap = bleinput::defaultMap();
     }
   }
   hiddenAppsMask =
