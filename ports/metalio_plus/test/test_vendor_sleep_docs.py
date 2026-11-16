@@ -14,6 +14,7 @@ DOC = ROOT / "docs" / "engineering" / "metalio-eink4-plus.md"
 BSP_HEADER = (ROOT / "ports" / "metalio_plus" / "components" / "cpyos_metalio_bsp"
               / "vendor" / "board" / "display" / "epd_board_metalio_eink4_plus.h")
 VENDOR_TREES = [
+    ROOT.parents[1] / "repos" / "metalio-e-ink4-plus",
     ROOT.parents[1] / ".scratch" / "metalio-research" / "vendor",
     ROOT.parents[2] / ".scratch" / "metalio-research" / "vendor",
 ]

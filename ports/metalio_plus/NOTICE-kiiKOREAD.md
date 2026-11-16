@@ -4,8 +4,9 @@ Parts of the Metalio E-INK4 Plus display stack are derived from **kiikoread
 (read-pico-reader) release candidate 110**, an Apache-2.0 licensed e-reader
 firmware for the same E0470 panel family.
 
-* Upstream: `read-pico-reader` rc110 (local reference copy at
-  `.scratch/refs/kiikoread-rc110` in the development tree).
+* Upstream: `read-pico-reader` rc110 (local reference checkout at
+  `repos/kiikoread-rc110`; `.scratch/refs/kiikoread-rc110` is a compatibility
+  symlink in the development tree).
 * Copyright (c) 2026 mindreset / the kiikoread contributors.
 * Licensing is per file:
   * `boards/metalio47/src/main/display.c` is **Apache-2.0**

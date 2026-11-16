@@ -95,7 +95,8 @@ DISPOSITIONS: dict[str, tuple[str, str]] = {
 
 
 def default_tree() -> Path | None:
-    for candidate in (REPO.parents[1] / ".scratch" / "metalio-research" / "vendor",
+    for candidate in (REPO.parents[1] / "repos" / "metalio-e-ink4-plus",
+                      REPO.parents[1] / ".scratch" / "metalio-research" / "vendor",
                       REPO / ".scratch" / "metalio-research" / "vendor"):
         if (candidate / "main").is_dir():
             return candidate

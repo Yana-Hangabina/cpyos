@@ -1115,7 +1115,8 @@ Hardware driver audit against the vendor BSP and kiikoread rc110 metalio47 (2026
 Four read-only audits (SD, kiikoread board diff, peripherals, display) were run
 against: the CloudZao vendor board support vendored in this port, the vendor SDK
 copy, and kiikoread rc110 `boards/metalio47` (the only reference that runs on
-this exact S31 board; the `.scratch/rpr` copy is a pico-only rc92 snapshot).
+this exact S31 board; it lives at `repos/kiikoread-rc110`, and `.scratch/rpr`
+is a compatibility symlink to it).
 
 Fixed in this round (build + on-device evidence where noted):
 
@@ -1961,7 +1962,7 @@ not a baseline: see the next section.
 
 ### Frontlight: 5× vendor current corrected to the 10 % cap (2026-11-13)
 
-The vendor reference (`.scratch/refs/metalio-vendor/main/boards/metalio-e-ink4-plus/periph/frontlight.cc`)
+The vendor reference (`repos/metalio-e-ink4-plus/main/boards/metalio-e-ink4-plus/periph/frontlight.cc`;
 uses 10-bit PWM with `FL_DUTY_MAX 1023` and `FL_OUTPUT_MAX_PERCENT 10`, i.e.
 `duty = 1023 * brightness * 10 / 10000` — **UI 100 % is 10 % of the full scale
 (≈102)**. The port's `HalFrontlight::apply()` mapped 100 % to half scale

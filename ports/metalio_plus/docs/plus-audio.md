@@ -28,7 +28,8 @@ discharge the shared rail.
 
 The audio stack is ported from the official Metalio firmware source
 (`https://github.com/CloudZao/Metalio-E-INK4-Plus`, `main`, reference checkout
-`2b2c36ae`, kept locally under `.scratch/refs/metalio-vendor`):
+`2b2c36ae`, checked out at `repos/metalio-e-ink4-plus`; the old
+`.scratch/refs/metalio-vendor` path is a compatibility symlink):
 
 - `main/boards/metalio-e-ink4-plus/periph/metalio_audio.{h,cc}` — BT power reset,
   UART observer, `AT+RX=2` / `AT+MODE=1`, retries, 700 ms settle.

@@ -4,7 +4,8 @@ Reference for this document:
 
 * `kiikoread` rc110 (`boards/metalio47/src/main/display.c`, ~1439 lines) — the
   most complete driving policy for this exact panel family.
-* The vendor application shipped in `.scratch/refs/metalio-vendor` (author of the
+* The vendor application shipped in `repos/metalio-e-ink4-plus` (formerly
+  `.scratch/refs/metalio-vendor`, now a compatibility symlink; author of the
   waveform suite we build against).
 * Our port: `ports/metalio_plus/components/cpyos_ui/HalDisplay.cpp`.
 

@@ -14,8 +14,11 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 PORT = HERE.parent
 SOURCE = PORT / "components" / "cpyos_metalio_bsp" / "plus_camera.c"
-VENDOR = (PORT.parents[3] / ".scratch" / "refs" / "metalio-vendor" / "main" / "boards" / "common"
-          / "camera" / "gc2145_vga_settings.h")
+ROOT = PORT.parents[3]
+VENDOR_ROOT = ROOT / "repos" / "metalio-e-ink4-plus"
+if not VENDOR_ROOT.is_dir():
+    VENDOR_ROOT = ROOT / ".scratch" / "refs" / "metalio-vendor"
+VENDOR = (VENDOR_ROOT / "main" / "boards" / "common" / "camera" / "gc2145_vga_settings.h")
 
 ENTRY = re.compile(r"\{0x([0-9a-fA-F]{2})\s*,\s*0x([0-9a-fA-F]{2})\}")
 EXPECTED_COUNT = 586
