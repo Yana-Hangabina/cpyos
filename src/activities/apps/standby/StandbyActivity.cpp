@@ -571,8 +571,9 @@ void StandbyActivity::render(RenderLock&&) {
     UITheme::drawCenteredText(renderer, faceViewport, SMALL_FONT_ID, overlayTop, tr(STR_STANDBY_SYNCING));
   }
 
-  if ((phase_ == Phase::LightSleep || standby_debug::sleepBadgeShown()) &&
-      SETTINGS.sleepStateBadge != CrossPointSettings::SLEEP_BADGE_OFF) {
+  const bool debugBadge = standby_debug::sleepBadgeShown();
+  if (debugBadge ||
+      (phase_ == Phase::LightSleep && SETTINGS.sleepStateBadge != CrossPointSettings::SLEEP_BADGE_OFF)) {
     drawSleepStateBadge(renderer, tr(STR_LIGHT_SLEEP));
   }
   if (background_work::active()) {
