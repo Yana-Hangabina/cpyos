@@ -63,7 +63,9 @@ on Home.
 
 1. Unplug USB. The console disappears on purpose (`dev` note: no CDC).
 2. Leave the unit idle. With the saved timeout it enters Standby, then light
-   sleep after ~35 s (the Standby overlay keeps the panel image).
+   sleep after ~35 s (the Standby overlay keeps the panel image). When the park
+   really happened, the **浅睡 badge** appears at the bottom-right of that face
+   (`sleepStateBadge` defaults ON; `slpdiag` shows `badge=1`).
 3. 1–2 minutes later, short-press the power key. The clock page must redraw and
    the device must stay awake; a second short press returns to the previous
    page. Do **not** long-press (3 s powers the PMU off).
@@ -72,7 +74,14 @@ on Home.
 5. Optional discharge: leave it asleep for 30–60 minutes. The BQ27220 `ma`
    column and the `soc` slope give the average current; the first sample after
    wake is the post-sleep reading.
-6. Optional USB MSC: this is a separate path. From the transfer page choose
+6. Optional AI key (no cable needed): on Home, short-press the AI key — the
+   voice page opens; Back must return to Home (the key pushes the page on top
+   of whatever was showing: Home, a book, or Settings). Long-press it — the
+   page opens and starts the turn once the channel is up, if `voice.json` has a
+   server URL. Without Wi-Fi/4G the page now shows 未找到网络 and stays alive;
+   it must never reboot (`voiceprobe` with the radio off prints
+   `no network; connect Wi-Fi or 4G first`).
+7. Optional USB MSC: this is a separate path. From the transfer page choose
    USB drive on the Mac, copy a file, eject the volume, and confirm the unit
    reboots to Home. If the Mac eject leaves the unit silent, unplug/replug USB
    (there is no reset button).
