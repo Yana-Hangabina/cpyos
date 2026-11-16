@@ -68,6 +68,10 @@ public:
   // idle, no background worker, and SD quiescence possible (no card, or no
   // transaction in flight; open book files are parked and reopened).
   bool canStandbyLightSleep(const HalGPIO& gpio) const;
+  // Bench only: let Standby park even while USB is attached, so the caller
+  // path can be reproduced without unplugging. Product code never sets this.
+  static void setDebugAllowUsbSleep(bool allow);
+  static bool debugUsbSleepAllowed();
   const char* debugModeMutexHolderName() const { return "(none)"; }
   // Parks the hardware, sleeps for `seconds`, restores it, and reports why it
   // woke. Never sleeps when a park step fails: everything is restored first and
@@ -81,6 +85,14 @@ public:
   // evidence available after a USB-less wake.
   static uint32_t wakeEventSequence();
   static uint8_t lastWakeReason();
+  // Last park/sleep step reached. It lives in RTC no-init memory, so a panic
+  // reset keeps the number and the next boot can say which step died.
+  static uint32_t sleepStage();
+  static void clearSleepStage();
+  // Consumes the "a sleep returned successfully" record left in RTC memory.
+  // Returns false when the last boot happened before any sleep completion
+  // (including a panic inside the park).
+  static bool pendingWake(uint32_t* stage, uint8_t* reason);
   // No generic "sleep a bit" path exists on this board (the vendor always goes
   // through the full park sequence above), so this reports failure.
   bool lightSleep(const HalGPIO& gpio) const;

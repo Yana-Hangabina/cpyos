@@ -286,6 +286,9 @@ struct plus_open_file_link {
   // Light-sleep parking state: what to reopen and where to resume.
   bool parked = false;
   bool parkedDir = false;
+  // The fd was already closed before the park began (the registry outlived
+  // its file object). Such an entry is dead, not a reason to refuse sleep.
+  bool stale = false;
   int parkedFlags = 0;
   size_t parkedOffset = 0;
   plus_open_file_link *next = nullptr;
@@ -371,7 +374,21 @@ bool parkOpenHandles() {
   for (plus_open_file_link *it = s_openFilesHead; it != nullptr; it = it->next) {
     if (it->parked) continue;
     if (it->fd != nullptr && *it->fd >= 0) {
+      errno = 0;
       const off_t pos = lseek(*it->fd, 0, SEEK_CUR);
+      if (pos < 0 && errno == EBADF) {
+        // The descriptor was closed while this registry entry stayed linked
+        // (the log mirror's rotating file did exactly that). Nothing is open on
+        // the card, so sleeping is safe; refusing here used to disable light
+        // sleep for the rest of the session.
+        fprintf(stderr, "[SD] park: dropping already-closed handle (path=%s)\n",
+                it->path != nullptr ? it->path->c_str() : "?");
+        it->stale = true;
+        it->parked = true;
+        it->parkedDir = false;
+        *it->fd = -1;
+        continue;
+      }
       if (pos < 0) {
         // Unknown offset: still close (the sleep decision is about the card),
         // but report the loss and resume at 0 rather than seek to garbage.
@@ -381,11 +398,11 @@ bool parkOpenHandles() {
       // Only a writable handle has anything to flush; a read-only file object
       // must not turn a no-op fsync into a refused sleep.
       const bool writable = (it->flags != nullptr && (*it->flags & (O_WRONLY | O_RDWR)) != 0);
-      if (writable && fsync(*it->fd) != 0) {
+      if (writable && fsync(*it->fd) != 0 && errno != EBADF) {
         fprintf(stderr, "[SD] park: fsync failed (errno=%d)\n", errno);
         ok = false;
       }
-      if (::close(*it->fd) != 0) {
+      if (::close(*it->fd) != 0 && errno != EBADF) {
         fprintf(stderr, "[SD] park: close failed (errno=%d)\n", errno);
         ok = false;
       }
@@ -421,6 +438,10 @@ bool unparkOpenHandles() {
   if (mutex != nullptr) xSemaphoreTake(mutex, portMAX_DELAY);
   for (plus_open_file_link *it = s_openFilesHead; it != nullptr; it = it->next) {
     if (!it->parked) continue;
+    if (it->stale) {
+      it->parked = false;
+      continue;
+    }
     const char *path = it->path != nullptr ? it->path->c_str() : "";
     if (it->parkedDir) {
       DIR *dir = *path != '\0' ? ::opendir(path) : nullptr;

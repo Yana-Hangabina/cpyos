@@ -512,6 +512,14 @@ void consoleBattLog(const char* args) {
 
 void plusPowerTick() {
     const uint32_t now = millis();
+    static int lastUsb = -1;
+    const int usb = gpio.isUsbConnected() ? 1 : 0;
+    if (usb != lastUsb) {
+        lastUsb = usb;
+        // Records the unplug itself, so a panic reset that follows can be told
+        // apart from a panic inside the sleep park/restore.
+        plusPowerLogLine("usb=%d ms=%lu", usb, static_cast<unsigned long>(now));
+    }
     const uint32_t seq = powerManager.wakeEventSequence();
     const bool woke = seq != s_powerWakeSeq;
     const bool due = s_battLogUntil != 0 && static_cast<int32_t>(now - s_battLogNext) >= 0;
@@ -526,12 +534,10 @@ void plusPowerTick() {
     const bool have = PlusBattery_Read(&sample);
     const int wifi = WiFi.status() == WL_CONNECTED ? 1 : 0;
     if (woke) {
+        // HalPowerManager appends the wake line itself, right after the restore
+        // and before control returns here; only advance the counter so the
+        // battery sample below is not duplicated.
         s_powerWakeSeq = seq;
-        plusPowerLogLine("wake reason=%u ms=%lu mv=%d ma=%d soc=%d chg=%d usb=%d",
-                         static_cast<unsigned>(powerManager.lastWakeReason()),
-                         static_cast<unsigned long>(now), have ? sample.millivolts : 0,
-                         have ? sample.milliamps : 0, have ? sample.soc_percent : 0,
-                         PlusBattery_IsCharging() ? 1 : 0, gpio.isUsbConnected() ? 1 : 0);
     }
     if (due) {
         s_battLogNext = now + 60000u;
@@ -617,9 +623,26 @@ extern "C" void cpyos_shell_demo(void) {
         Storage.begin();
         // First line of this boot in the persistent power log: a cable replug
         // resets the SoC, so this is how the test session is delimited.
-        plusPowerLogLine("boot reset=%d cause=%d ms=%lu", static_cast<int>(esp_reset_reason()),
-                         static_cast<int>(plusFirstWakeupCause()),
+        uint32_t wakeStage = 0;
+        uint8_t wakeReason = 0;
+        if (HalPowerManager::pendingWake(&wakeStage, &wakeReason)) {
+            // Written from RTC memory: this line survives a panic in whatever
+            // activity ran after the wake, which is exactly the case a direct
+            // SD write at wake time cannot cover.
+            plusPowerLogLine("previous-wake reason=%u stage=%u", static_cast<unsigned>(wakeReason),
+                             static_cast<unsigned>(wakeStage));
+        }
+        const uint32_t sleepStage = HalPowerManager::sleepStage();
+        plusPowerLogLine("boot reset=%d cause=%d stage=%u ms=%lu", static_cast<int>(esp_reset_reason()),
+                         static_cast<int>(plusFirstWakeupCause()), static_cast<unsigned>(sleepStage),
                          static_cast<unsigned long>(millis()));
+        if (esp_reset_reason() == ESP_RST_PANIC && sleepStage >= 1 && sleepStage <= 14) {
+            // Park/sleep steps: 1 SD, 2 TPS, 3 bus hold, 4 EPD off, 5 expander,
+            // 6 wake pin, 7 INT high, 8 wake config, 9 timer, 10 rails,
+            // 11 sleeping, 12 woke, 13 restored, 14 returned.
+            plusPowerLogLine("panic stage=%u", static_cast<unsigned>(sleepStage));
+        }
+        HalPowerManager::clearSleepStage();
         const bool hadSettings = SETTINGS.loadFromFile();
 #if defined(CPYOS_DEV_SLEEP_DEFAULT_NEVER)
         // Development default only: the sleep timeout starts at "never" so
@@ -2305,6 +2328,12 @@ void consoleExec(char* line) {
             printf("resolve: %s %s %u.%u.%u.%u in %u ms\n", args, ok ? "ok" : "fail", ip[0], ip[1],
                    ip[2], ip[3], (unsigned)(millis() - started));
         }
+    } else if (strcmp(command, "standby") == 0) {
+        activityManager.goToStandby();
+    } else if (strcmp(command, "slpusb") == 0) {
+        const bool on = args != nullptr && atoi(args) != 0;
+        HalPowerManager::setDebugAllowUsbSleep(on);
+        printf("slpusb: %d\n", on ? 1 : 0);
     } else if (strcmp(command, "slptest") == 0) {
         int seconds = args != nullptr ? atoi(args) : 5;
         if (seconds < 1) seconds = 1;

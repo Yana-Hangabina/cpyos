@@ -395,7 +395,12 @@ bool StandbyActivity::canEnterLightSleep() const {
   if (background_work::active()) return false;
   const bool syncActive = syncState_ != SyncState::Idle;
   const bool wifiActive = WiFi.getMode() != WIFI_MODE_NULL;
-  return !syncActive && !wifiActive && !gpio.isUsbConnected() && powerManager.canStandbyLightSleep(gpio);
+#if defined(CROSSPOINT_PLUS_PORT)
+  const bool usbBlocks = gpio.isUsbConnected() && !HalPowerManager::debugUsbSleepAllowed();
+#else
+  const bool usbBlocks = gpio.isUsbConnected();
+#endif
+  return !syncActive && !wifiActive && !usbBlocks && powerManager.canStandbyLightSleep(gpio);
 #else
   return false;
 #endif
@@ -417,7 +422,12 @@ bool StandbyActivity::tryLightSleep(const uint32_t idleMs) {
   const bool syncActive = syncState_ != SyncState::Idle;
   const bool wifiActive = WiFi.getMode() != WIFI_MODE_NULL;
   const bool hardwareAllowed = powerManager.canStandbyLightSleep(gpio);
-  if (!standby_time::shouldLightSleep(idleMs, syncActive, wifiActive, gpio.isUsbConnected(), hardwareAllowed)) {
+#if defined(CROSSPOINT_PLUS_PORT)
+  const bool usbConnected = gpio.isUsbConnected() && !HalPowerManager::debugUsbSleepAllowed();
+#else
+  const bool usbConnected = gpio.isUsbConnected();
+#endif
+  if (!standby_time::shouldLightSleep(idleMs, syncActive, wifiActive, usbConnected, hardwareAllowed)) {
     return false;
   }
 

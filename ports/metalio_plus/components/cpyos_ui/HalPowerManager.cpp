@@ -1,6 +1,9 @@
 #include "HalPowerManager.h"
 
 #include <driver/gpio.h>
+#include <esp_attr.h>
+
+#include <cstdio>
 #include <esp_log.h>
 #include <esp_sleep.h>
 #include <freertos/FreeRTOS.h>
@@ -30,10 +33,51 @@ uint8_t s_lastFailure = static_cast<uint8_t>(HalPowerManager::LightSleepFailure:
 int s_lastError = 0;
 volatile uint32_t s_wakeSeq = 0;
 volatile uint8_t s_wakeReason = 0;
+bool s_debugAllowUsbSleep = false;
+
+// Survives a panic reset but not a power loss. The shell reads it on the next
+// boot: a stage number means the panic happened inside the park/sleep/restore
+// sequence, which is otherwise invisible because the USB console is parked.
+RTC_NOINIT_ATTR uint32_t s_sleepStage;
+// Set when lightSleepFor() returns through its success path. The next boot
+// turns it into a power.log line even if the activity panicked before any SD
+// write could happen; a panic inside the park leaves it 0 and the stage instead.
+RTC_NOINIT_ATTR uint32_t s_pendingWake;
+RTC_NOINIT_ATTR uint32_t s_pendingWakeReason;
+
+void setStage(const uint32_t stage) { s_sleepStage = stage; }
 
 void noteWake(const HalPowerManager::LightSleepWakeReason reason) {
     s_wakeReason = static_cast<uint8_t>(reason);
     s_wakeSeq = s_wakeSeq + 1;
+}
+
+// Appended from the UI task after the board is restored, before control returns
+// to the activity: a panic in that activity can no longer erase the evidence
+// that the sleep/wake itself completed.
+bool appendWakeLine(const HalPowerManager::LightSleepWakeReason reason) {
+    plus_battery_sample_t sample{};
+    const bool have = PlusBattery_Read(&sample);
+    char line[192];
+    const int n = snprintf(line, sizeof(line), "wake reason=%u stage=%u ms=%lu mv=%d ma=%d soc=%d chg=%d\n",
+                           static_cast<unsigned>(reason), static_cast<unsigned>(s_sleepStage),
+                           static_cast<unsigned long>(millis()), have ? sample.millivolts : 0,
+                           have ? sample.milliamps : 0, have ? sample.soc_percent : 0,
+                           PlusBattery_IsCharging() ? 1 : 0);
+    if (n <= 0) return false;
+    FILE* f = fopen("/sdcard/.crosspoint/power.log", "a");
+    if (f != nullptr) {
+        fwrite(line, 1, static_cast<size_t>(n), f);
+        fclose(f);
+        return true;
+    }
+    // stdio can be unavailable in this component's link order; the storage
+    // wrapper uses the same FAT volume and can append directly.
+    HalFile h = Storage.open("/.crosspoint/power.log", O_WRONLY | O_CREAT | O_APPEND);
+    if (!h) return false;
+    const bool ok = h.write(reinterpret_cast<const uint8_t*>(line), static_cast<size_t>(n)) == n;
+    h.close();
+    return ok;
 }
 
 void recordFailure(HalPowerManager::LightSleepFailure code, esp_err_t err) {
@@ -190,6 +234,22 @@ uint32_t HalPowerManager::wakeEventSequence() { return s_wakeSeq; }
 
 uint8_t HalPowerManager::lastWakeReason() { return s_wakeReason; }
 
+uint32_t HalPowerManager::sleepStage() { return s_sleepStage; }
+
+void HalPowerManager::clearSleepStage() { s_sleepStage = 0; }
+
+bool HalPowerManager::pendingWake(uint32_t* stage, uint8_t* reason) {
+    if (s_pendingWake == 0) return false;
+    if (stage != nullptr) *stage = s_sleepStage;
+    if (reason != nullptr) *reason = static_cast<uint8_t>(s_pendingWakeReason);
+    s_pendingWake = 0;
+    return true;
+}
+
+void HalPowerManager::setDebugAllowUsbSleep(const bool allow) { s_debugAllowUsbSleep = allow; }
+
+bool HalPowerManager::debugUsbSleepAllowed() { return s_debugAllowUsbSleep; }
+
 bool HalPowerManager::lightSleep(const HalGPIO& gpio) const {
     // There is no "nap for a few milliseconds" primitive on this board: the TCA
     // INT line is shared with the accelerometer, the panel PMIC must be parked,
@@ -209,7 +269,7 @@ bool HalPowerManager::canStandbyLightSleep(const HalGPIO& gpio) const {
     // SPI or the card while the expander and the bus are masked).
     if (!epd_board_metalio_eink4_plus_ioexp_ok()) return false;  // no wake source
     if (epd_current_board() == nullptr) return false;
-    if (gpio.isUsbConnected()) return false;
+    if (gpio.isUsbConnected() && !s_debugAllowUsbSleep) return false;
     if (g_portRadioBusy) return false;  // radio bring-up/teardown in flight
     if (background_work::active()) return false;  // cache/comment/download worker
     // SD: either there is no card (nothing to quiesce) or the storage lock must
@@ -229,6 +289,7 @@ HalPowerManager::LightSleepWakeReason HalPowerManager::lightSleepFor(uint32_t se
     return LightSleepWakeReason::Failed;
 #else
     recordFailure(LightSleepFailure::None, 0);
+    s_pendingWake = 0;
     if (seconds == 0) {
         recordFailure(LightSleepFailure::NotAllowed, 0);
         return LightSleepWakeReason::Failed;
@@ -247,6 +308,7 @@ HalPowerManager::LightSleepWakeReason HalPowerManager::lightSleepFor(uint32_t se
         restoreParkedHardware(applied, &restoreErr);
         recordFailure(code, err);
         noteWake(LightSleepWakeReason::Failed);
+        appendWakeLine(LightSleepWakeReason::Failed);
         ESP_LOGW(TAG, "light sleep refused at %u (err=%d, restore=%d)", static_cast<unsigned>(code),
                  static_cast<int>(err), static_cast<int>(restoreErr));
         return LightSleepWakeReason::Failed;
@@ -256,43 +318,52 @@ HalPowerManager::LightSleepWakeReason HalPowerManager::lightSleepFor(uint32_t se
     //    The handles are reopened at their saved offsets on the way back, so
     //    an open book no longer prevents sleep. Failing here means the card
     //    cannot be proven safe, so never sleep.
+    setStage(1);
     if (!HalStorage::getInstance().quiesceForLightSleep()) {
         return abortPark(LightSleepFailure::SdPark, ESP_FAIL);
     }
     applied |= kParkedSd;
 
     // 2. Panel PMIC to SLEEP, then park the parallel bus (vendor order).
+    setStage(2);
     esp_err_t err = epd_board_metalio_eink4_plus_tps_enter_sleep();
     if (err != ESP_OK) return abortPark(LightSleepFailure::TpsSleep, err);
     applied |= kParkedTps;
 
+    setStage(3);
     epd_board_metalio_eink4_plus_bus_hold_low();
     applied |= kParkedBus;
 
     // 3. The epdiy power-off the display driver itself uses at the end of every
     //    push: keeps VCOM/PWRUP de-asserted while the rails go away.
+    setStage(4);
     epd_poweroff();
     applied |= kParkedEpd;
 
     // 4. Expander: TPS pins low, keys idle high, P1.7 sampled as an input.
+    setStage(5);
     err = epd_board_metalio_eink4_plus_ioexp_mask_for_sleep();
     if (err != ESP_OK) return abortPark(LightSleepFailure::IoExpMask, err);
     applied |= kMaskedKeys;
 
+    setStage(6);
     if (!epd_board_metalio_eink4_plus_ioexp_enable_power_wake_pin()) {
         return abortPark(LightSleepFailure::PowerWakePin, ESP_ERR_INVALID_STATE);
     }
     applied |= kWakePin;
 
+    setStage(7);
     if (!waitIntLineHigh()) return abortPark(LightSleepFailure::IntLineLow, ESP_ERR_TIMEOUT);
 
     // 5. Wake sources: EXT1 ANY_LOW on the expander INT plus the timer.
+    setStage(8);
     esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
     if (!esp_sleep_is_valid_wakeup_gpio(IO_EXPANDER_INT_GPIO)) {
         return abortPark(LightSleepFailure::WakeConfig, ESP_ERR_INVALID_ARG);
     }
     err = esp_sleep_enable_ext1_wakeup_io(kIntLineMask, ESP_EXT1_WAKEUP_ANY_LOW);
     if (err != ESP_OK) return abortPark(LightSleepFailure::WakeConfig, err);
+    setStage(9);
     err = esp_sleep_enable_timer_wakeup(static_cast<uint64_t>(seconds) * 1000000ULL);
     if (err != ESP_OK) return abortPark(LightSleepFailure::TimerConfig, err);
     applied |= kArmedWake;
@@ -301,6 +372,7 @@ HalPowerManager::LightSleepWakeReason HalPowerManager::lightSleepFor(uint32_t se
     //    pads. Ordering and registration of the restore responsibility follow
     //    the vendor policy: mark first, then cut, because a failed write may
     //    already have changed some outputs.
+    setStage(10);
     applied |= kCutRails;
     err = epd_board_metalio_eink4_plus_sleep_cut_rails();
     if (err != ESP_OK) return abortPark(LightSleepFailure::RailCut, err);
@@ -309,7 +381,9 @@ HalPowerManager::LightSleepWakeReason HalPowerManager::lightSleepFor(uint32_t se
 
     // 7. Sleep. The UI task owns this call (never the render task): the park
     //    sequence drives I2C/GPIO directly.
+    setStage(11);
     const esp_err_t sleepErr = esp_light_sleep_start();
+    setStage(12);
     // Bitmap form: esp_sleep_get_wakeup_cause() is deprecated in IDF 6.x.
     const uint32_t causes = esp_sleep_get_wakeup_causes();
     const bool wokeOnExt1 = (causes & (1u << ESP_SLEEP_WAKEUP_EXT1)) != 0;
@@ -331,16 +405,19 @@ HalPowerManager::LightSleepWakeReason HalPowerManager::lightSleepFor(uint32_t se
     if (sleepErr != ESP_OK) {
         recordFailure(LightSleepFailure::SleepStart, sleepErr);
         noteWake(LightSleepWakeReason::Failed);
+        appendWakeLine(LightSleepWakeReason::Failed);
         ESP_LOGW(TAG, "light sleep returned %s", esp_err_to_name(sleepErr));
         return LightSleepWakeReason::Failed;
     }
     if (!restored) {
         recordFailure(LightSleepFailure::Restore, restoreErr);
         noteWake(LightSleepWakeReason::Failed);
+        appendWakeLine(LightSleepWakeReason::Failed);
         ESP_LOGE(TAG, "wake restore failed (%s); SD/rails may be incomplete",
                  esp_err_to_name(restoreErr));
         return LightSleepWakeReason::Failed;
     }
+    setStage(13);
 
     // A bare GPIO2 wake is NOT a power key: the accelerometer shares that line,
     // and a key released inside the wake latency reads high here. Only an EXT1
@@ -348,11 +425,17 @@ HalPowerManager::LightSleepWakeReason HalPowerManager::lightSleepFor(uint32_t se
     if (wokeOnExt1 && powerKeyLow) {
         recordFailure(LightSleepFailure::None, 0);
         noteWake(LightSleepWakeReason::PowerButton);
+        setStage(appendWakeLine(LightSleepWakeReason::PowerButton) ? 15 : 14);
+        s_pendingWake = 1;
+        s_pendingWakeReason = static_cast<uint32_t>(LightSleepWakeReason::PowerButton);
         ESP_LOGI(TAG, "light sleep woke on the power key");
         return LightSleepWakeReason::PowerButton;
     }
     recordFailure(LightSleepFailure::None, 0);
     noteWake(LightSleepWakeReason::Timer);
+    setStage(appendWakeLine(LightSleepWakeReason::Timer) ? 15 : 14);
+    s_pendingWake = 1;
+    s_pendingWakeReason = static_cast<uint32_t>(LightSleepWakeReason::Timer);
     ESP_LOGI(TAG, "light sleep woke on %s", wokeOnExt1 ? "GPIO2 (not the key)" : "timer");
     return LightSleepWakeReason::Timer;
 #endif
