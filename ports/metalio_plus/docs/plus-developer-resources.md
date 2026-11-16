@@ -22,6 +22,9 @@ The resource key is kept outside Git:
 - Injected by `components/cpyos_app/CMakeLists.txt` as `PLUS_RESOURCE_KEY`.
 - Never printed by the firmware. Logs contain only the key **source** and
   length (`RES ... key ... chars`), never the value.
+- Building with the key embeds it in the firmware image. Treat any image built
+  with `plus_resource_key.local` as a credential-bearing artifact; rotate the
+  key if it leaves your control.
 - For rotation without a rebuild, a valid `mpr_...` key can also be placed at
   `/.crosspoint/resource_key` on the card. The SD key is used only when the
   compiled key is absent or malformed.
