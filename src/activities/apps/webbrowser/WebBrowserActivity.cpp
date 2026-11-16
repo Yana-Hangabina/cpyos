@@ -1,5 +1,9 @@
 #include "WebBrowserActivity.h"
 
+#if defined(CROSSPOINT_PORT_STUCK_JOB_RESTART)
+#include <esp_system.h>
+#endif
+
 #include <Arduino.h>
 #include <FontCacheManager.h>
 #include <GfxRenderer.h>
@@ -309,8 +313,18 @@ void WebBrowserActivity::onExit() {
     // TLS connect cannot be interrupted from here; deleting a task mid-call is
     // the least-bad option, and it must match the creation call or the stack
     // leaks. The request timeout bounds how long this can take in practice.
+#if defined(CROSSPOINT_PORT_STUCK_JOB_RESTART)
+    // The fetch task may be inside a blocking TLS call and still touches this
+    // activity; deleting it mid-heap crashed with a Store access fault on the
+    // Plus. Persisted state is on SD, so restart instead (same policy as the
+    // comment activity).
+    LOG_ERR(kTag, "fetch did not stop in time; restarting instead of deleting it mid-heap");
+    fflush(stdout);
+    esp_restart();
+#else
     LOG_ERR(kTag, "fetch did not stop in time; deleting it");
     reapJob();
+#endif
   } else if (jobTask_ != nullptr) {
     reapJob();
   }

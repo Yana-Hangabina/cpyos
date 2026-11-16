@@ -2153,7 +2153,8 @@ bool Operation::beginTimeSync(const char* bookId, ProgressSyncInput input) {
   return true;
 }
 
-bool Operation::setChapterRange(const uint32_t first, const uint32_t last) {  if (phase_ != Phase::AwaitChapterRange || !validChapterRange(first, last, chapterCount_)) return false;
+bool Operation::setChapterRange(const uint32_t first, const uint32_t last) {
+  if (phase_ != Phase::AwaitChapterRange || !validChapterRange(first, last, chapterCount_)) return false;
   firstChapterIndex_ = first;
   lastChapterIndex_ = last;
   chapterIndex_ = first;

@@ -15,6 +15,7 @@
 #include <HalGPIO.h>
 #include <HalMemory.h>
 #include <HalOtaSlot.h>
+#include "network/OtaUpdater.h"
 #include <HalPowerManager.h>
 #include <HalStorage.h>
 #include <SDCardManager.h>
@@ -424,10 +425,18 @@ EpdFontFamily ui12FontFamily(&ui12RegularFont, &ui12BoldFont);
 // setupDisplay by SystemFontPack. The 8pt built-in subset stays as the
 // emergency fallback when the pack is absent (app-only OTA before the first
 // full install); the other placeholders are dropped and replaced at boot.
+static EpdFontData emptyCjk8Data;
 static EpdFontData emptyCjk10Data;
 static EpdFontData emptyCjk14Data;
 static EpdFontData emptyCjk16Data;
+// Embedded builds register the vector UI face at 8pt too (Compact density),
+// so the 3,500-glyph bitmap has no role left there. The C3/spiffs profile
+// keeps it: its pack can be absent after an app-only OTA.
+#if defined(CROSSPOINT_FONT_PACK_EMBEDDED)
+EpdFont cjk8Font(&emptyCjk8Data);
+#else
 EpdFont cjk8Font(&notosans_cjk_8);
+#endif
 EpdFont cjk10Font(&emptyCjk10Data);
 EpdFont cjk14Font(&emptyCjk14Data);
 EpdFont cjk16Font(&emptyCjk16Data);
@@ -2260,9 +2269,42 @@ void loop() {
         activityManager.goToSleep(true);
         SETTINGS.deepSleepStyle = savedStyle;
       } else if (cmd == "STANDBY") {
-        activityManager.goToStandby();
+        activityManager.goToReaderStandby();
       } else if (cmd == "WAKE") {
         activityManager.debugWakeStandby();
+      } else if (cmd == "OTAPROBE") {
+        // Diagnostics only: fetch the release manifest, then measure every OTA
+        // download route and print the winner. Requires an active Wi-Fi link.
+        auto updater = makeUniqueNoThrow<OtaUpdater>();
+        if (!updater) {
+          logSerial.printf("OTAPROBE_ERR oom\n");
+        } else {
+          const auto result = updater->checkForUpdate(OtaUpdater::Channel::Stable);
+          logSerial.printf("OTAPROBE check=%d\n", static_cast<int>(result));
+          if (result == OtaUpdater::OK) updater->debugProbeDownloadMirrors();
+        }
+      } else if (cmd == "OTAINSTALL") {
+        // Serial smoke test for the real device-OTA path: fetch the CPYOS
+        // manifest, download into the inactive slot and reboot. It needs an
+        // active Wi-Fi link; the updater probes the mirrors and verifies the
+        // image before switching slots.
+        if (WiFi.status() != WL_CONNECTED) {
+          logSerial.printf("OTAINSTALL no wifi\n");
+        } else {
+          auto updater = makeUniqueNoThrow<OtaUpdater>();
+          if (!updater) {
+            logSerial.printf("OTAINSTALL_ERR oom\n");
+          } else {
+            const auto check = updater->checkForUpdate(OtaUpdater::Channel::Stable);
+            logSerial.printf("OTAINSTALL check=%d latest=%s\n", static_cast<int>(check),
+                             updater->getLatestVersion().c_str());
+            if (check == OtaUpdater::OK) {
+              const auto result = updater->installUpdate(
+                  [](void*) { logSerial.printf("OTAINSTALL progress\n"); }, nullptr);
+              logSerial.printf("OTAINSTALL result=%d\n", static_cast<int>(result));
+            }
+          }
+        }
 #if defined(ENABLE_SERIAL_LOG) && defined(BOARD_HAS_PSRAM)
       } else if (cmd.startsWith("PUTFILE ")) {
         // Debug-only serial transfer: "CMD:PUTFILE <path> <size>" followed by

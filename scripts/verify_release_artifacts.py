@@ -54,6 +54,12 @@ APP_DESC_MAGIC = 0xABCD5432
 APP_DESC = struct.Struct('<II8s32s32s16s16s')
 ESP_IMAGE_MAGIC = 0xE9
 BOARD_TAG_PREFIX = b'CROSSPOINT-BOARD-V1:'
+# PlatformIO writes the project directory name into esp_app_desc.project_name.
+# A checkout of this fork is usually named cpyos while an upstream checkout is
+# crossmux; the local release workspace is cpyos-public. The guard exists to
+# catch Espressif's prebuilt core, whose name is arduino-lib-builder, so every
+# name this project is checked out under is valid.
+PROJECT_NAMES = ('crossmux', 'cpyos', 'cpyos-public')
 
 
 def fail(message):
@@ -113,9 +119,9 @@ def check_image(root, path, target, release):
     if desc is None:
         fail(f'{path.name} has no esp_app_desc (magic 0x{APP_DESC_MAGIC:08x} missing); '
              'that is not a firmware this project built')
-    if desc['project_name'] != 'crossmux':
+    if desc['project_name'] not in PROJECT_NAMES:
         fail(f'{path.name} was built against the wrong Arduino core: esp_app_desc.project_name is '
-             f'{desc["project_name"]!r}, not \'crossmux\'. custom_sdkconfig did not apply '
+             f'{desc["project_name"]!r}, not one of {PROJECT_NAMES}. custom_sdkconfig did not apply '
              '(AGENTS.md section 6) -- rebuild after clearing the framework cache')
     notes.append(f'app_desc project=crossmux version={desc["version"]} built {desc["date"]} {desc["time"]}')
 
@@ -220,8 +226,8 @@ def check_dist(dist, target_id, target, image_sha, image_blob):
     firmware_name = next(name for name in asset_sets[first_flavor] if name.endswith('-firmware.bin'))
     packaged = (dist / firmware_name).read_bytes()
     packaged_desc = parse_app_desc(packaged)
-    if packaged_desc is None or packaged_desc['project_name'] != 'crossmux':
-        fail(f'{firmware_name} in {dist} is not a crossmux image')
+    if packaged_desc is None or packaged_desc['project_name'] not in PROJECT_NAMES:
+        fail(f'{firmware_name} in {dist} is not a CrossMux/CPYOS image')
 
     version = manifests[first_flavor].get('version', '')
     if '+' in version and version.encode() not in packaged:

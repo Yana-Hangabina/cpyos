@@ -22,12 +22,13 @@
 #include "ReaderFontPreview.h"
 #include "ReaderPageCache.h"
 #include "ReaderToolbarUi.h"
-#include "activities/apps/weread/WeReadProgressSyncActivity.h"
+#ifdef ENABLE_CHINESE_VERSION
 #include "activities/apps/weread/WeReadTimeSync.h"
-#include "components/OptionPopup.h"
+#endif
 #if defined(CROSSPOINT_BOOKSOURCE_JJWXC)
 #include "JjwxcSignInReminderPopup.h"
 #endif
+#include "components/OptionPopup.h"
 #ifdef BOARD_HAS_PSRAM
 #include "booksource/PsramAllocator.h"
 #endif
@@ -72,12 +73,6 @@ class EpubReaderActivity final : public ReaderActivity {
   bool pendingPercentJump = false;
   float pendingSpineProgress = 0.0f;
   bool pendingScreenshot = false;
-#if defined(CROSSPOINT_BOOKSOURCE_JJWXC)
-  // Daily check-in reminder over the reading surface; checked once per reader
-  // entry, but the shared JSGN date gate is what limits it to once a day.
-  jjwxc_signin::ReminderPopup signInReminder_;
-  bool signInReminderChecked_ = false;
-#endif
   bool pendingSyncSaveError = false;
   bool pendingSyncLaunchError = false;
   uint8_t pageLoadRetryCount = 0;
@@ -142,10 +137,6 @@ class EpubReaderActivity final : public ReaderActivity {
   mutable int64_t lastClockMinute_ = -1;
   memory::ByteBuffer clockScratch_;
   void refreshStatusBarClockIfDue();
-#else
-  // The two-slot page cache is Read Pico only; other PSRAM boards still call
-  // this from the reader/JJWXC hand-off paths, where it is a no-op.
-  void freePageCache() {}
 #endif
 
   bool bookmarkRemoved = false;
@@ -730,6 +721,13 @@ class EpubReaderActivity final : public ReaderActivity {
   // Serial soak hook: press Confirm on the focused panel cell (the Text grid
   // uses this to open its value pickers without a touch panel).
   void debugConfirm() override;
+  void debugSync() override;
+#if defined(CROSSPOINT_BOOKSOURCE_JJWXC)
+  // Daily check-in reminder over the reading surface; checked once per reader
+  // entry, but the shared JSGN date gate is what limits it to once a day.
+  jjwxc_signin::ReminderPopup signInReminder_;
+  bool signInReminderChecked_ = false;
+#endif
   void debugDismissHint() override;
   void debugOpenJjwxcComment() override;
   void debugOpenFakeJjwxcComment() override;

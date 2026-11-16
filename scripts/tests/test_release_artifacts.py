@@ -60,6 +60,13 @@ class ImageCheckTest(unittest.TestCase):
         self.assertEqual(desc['project_name'], 'crossmux')
         self.assertTrue(any('fits app0' in note for note in notes))
 
+    def test_renamed_checkout_project_passes(self):
+        # PlatformIO writes the checkout directory name into esp_app_desc; a
+        # CPYOS clone is normally named cpyos or cpyos-public, not crossmux.
+        for project in ('cpyos', 'cpyos-public'):
+            _blob, desc, _notes = self.check(make_image(project=project))
+            self.assertEqual(desc['project_name'], project)
+
     def test_wrong_chip_is_rejected(self):
         with self.assertRaises(SystemExit):
             self.check(make_image(chip_id=0x0005))

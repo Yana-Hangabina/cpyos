@@ -51,6 +51,7 @@ inline const freeink::Icon* forSetting(const StrId id) {
       return &icon_clock_48;
     case StrId::STR_HIDE_BATTERY:
     case StrId::STR_BATTERY:
+    case StrId::STR_CHARGER:
       return &icon_battery_48;
     case StrId::STR_REFRESH_FREQ:
     case StrId::STR_PERIODIC_REFRESH:
@@ -134,7 +135,6 @@ inline const freeink::Icon* forSetting(const StrId id) {
     case StrId::STR_ENABLE_ACHIEVEMENTS:
       return &icon_trophy_48;
     case StrId::STR_ACHIEVEMENT_POPUPS:
-    case StrId::STR_JJWXC_REMIND_DAILY:
       return &icon_bell_48;
     // Reader tab: navigation rows and the runtime dictionary row. They sit in
     // the same list as the value rows above, so they need the same slot.
@@ -182,6 +182,9 @@ inline const freeink::Icon* forSetting(const StrId id) {
     // list is aligned on every board that shows them.
     case StrId::STR_BLUETOOTH:
       return &icon_bluetooth_48;
+    // Metalio E-INK4 Plus Bluetooth audio page (row only exists on that port).
+    case StrId::STR_BT_AUDIO:
+      return &icon_bluetooth_48;
     case StrId::STR_HOME_BUTTON:
       return &icon_house_48;
     case StrId::STR_REMAP_FRONT_BUTTONS:
@@ -226,6 +229,8 @@ inline const freeink::Icon* forSetting(const StrId id) {
     case StrId::STR_DATE_AND_TIME:
       return &icon_clock_48;
     case StrId::STR_WIFI_NETWORKS:
+    case StrId::STR_NETWORK_TYPE:
+    case StrId::STR_NETWORK_4G:
       return &icon_wifi_48;
     case StrId::STR_KOREADER_SYNC:
     case StrId::STR_OPDS_SERVERS:

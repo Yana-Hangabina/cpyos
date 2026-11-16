@@ -65,6 +65,14 @@ extern void disarmScanWatchdog();
 #include "EpubReaderBookmarksActivity.h"
 #include "EpubReaderChapterSelectionActivity.h"
 #include "EpubReaderFootnoteSelectActivity.h"
+
+#if defined(CROSSPOINT_PLUS_PORT)
+// Port bench entry point (CMD:embfont). Embedded CFF faces used to be skipped
+// here because the vendored FreeType scaled their outlines twice; the driver
+// now loads unhinted when no pshinter module is linked, so both outline kinds
+// are used.
+extern "C" bool plus_embedded_font_enabled();
+#endif
 #include "EpubReaderFootnotesActivity.h"
 #include "EpubReaderPercentSelectionActivity.h"
 #include "EpubReaderUtils.h"
@@ -131,7 +139,7 @@ bool xteinkClassPanel() {
 constexpr int PAGE_TURN_RATES[] = {1, 1, 3, 6, 12};
 constexpr float bookmarkProgressEpsilon = 0.0001f;
 
-// Pond v5 reader chrome (frame 04). The header uses the reader's status face
+// refreshed UI reader chrome (frame 04). The header uses the reader's status face
 // (a vector face on Read Pico, the small UI face elsewhere); the numeric face
 // is the same tabular one the old status bar used for clock and page counts.
 #if FREEINK_DEVICE_READPICO
@@ -460,6 +468,7 @@ class PsramGrowingSink final : public Print {
 
   bool overflowed() const { return overflowed_; }
   uint32_t size() const { return size_; }
+  const uint8_t* data() const { return buf_.get(); }
   memory::ByteBuffer take() {
     size_ = cap_ = 0;
     return std::move(buf_);
@@ -496,6 +505,8 @@ void EpubReaderActivity::loadEmbeddedFontIfPresent() {
   // after the first open on the device.
   epub->discoverEmbeddedFontsFromZip();
   if (epub->getEmbeddedFonts().empty()) return;
+#if defined(CROSSPOINT_PLUS_PORT)
+#endif
 
   const auto pointSize = SETTINGS.fontPointSize;
   const bool havePsram = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) > 0;
@@ -527,6 +538,19 @@ void EpubReaderActivity::loadEmbeddedFontIfPresent() {
     const int id = readerVectorFontId((family + "\x01epub").c_str(), static_cast<uint8_t>(pointSize));
     renderer.insertFont(id, face->family());
     renderer.registerTtfFont(id, face.get());
+#if defined(CROSSPOINT_PLUS_PORT)
+    // Facts for the CFF scale report: face metrics vs what the renderer measures
+    // for one glyph. TTF and CFF at the same point size should print the same.
+    {
+      const EpdFontData* fd = face->family().getData(EpdFontFamily::REGULAR);
+      if (fd != nullptr) {
+        LOG_DBG("ERS", "embedded face metrics: advY=%u asc=%d desc=%d", (unsigned)fd->advanceY, fd->ascender,
+                fd->descender);
+      }
+      LOG_DBG("ERS", "embedded face measure: line=%d A=%d", renderer.getLineHeight(id),
+              renderer.getTextWidth(id, "A"));
+    }
+#endif
     embeddedFontBytes_ = std::move(bytes);
     embeddedFont_ = face.release();
     embeddedFontId_ = id;
@@ -2119,8 +2143,11 @@ void EpubReaderActivity::exportAnnotations() {
   char stamp[16] = "";
   const time_t now = time(nullptr);
   if (now > 0) {
-    const tm* local = localtime(&now);
-    if (local != nullptr) strftime(stamp, sizeof(stamp), "%Y-%m-%d", local);
+    // localtime_r, not localtime: newlib's localtime() needs a 2.5 KB
+    // thread-local buffer, and on the RISC-V port that TLS block is placed in
+    // every task stack (the 1 KB IPC task overflows and corrupts the heap).
+    tm local{};
+    if (localtime_r(&now, &local) != nullptr) strftime(stamp, sizeof(stamp), "%Y-%m-%d", &local);
   }
   const std::string body = annotations::formatExport(epub->getTitle(), stamp, annotations_);
   const std::string path = epub->getCachePath() + "/annotations.txt";
@@ -3358,7 +3385,8 @@ void EpubReaderActivity::kickWeReadTimeSync() {
   const float chapterFraction =
       totalPages > 1 ? static_cast<float>(currentPage) / static_cast<float>(totalPages - 1) : 0.0f;
   const float localFraction = epub->calculateProgress(currentSpineIndex, chapterFraction);
-  const auto context = WeReadProgressSyncActivity::makeContext(*epub, wereadBookId_, localFraction, getCurrentPosition());
+  const auto context =
+      WeReadProgressSyncActivity::makeContext(*epub, wereadBookId_, localFraction, getCurrentPosition());
   WeReadClient::ProgressSyncInput input;
   input.localFraction = context.localFraction;
   input.localTocIndex = context.localTocIndex;
@@ -3717,7 +3745,7 @@ void EpubReaderActivity::renderBook() {
   orientedMarginLeft += SETTINGS.screenMargin;
   orientedMarginRight += SETTINGS.screenMargin;
 
-  // Pond v5 chrome (frame 04): the header sits above the body and the wave +
+  // refreshed UI chrome (frame 04): the header sits above the body and the wave +
   // page numbers below it, so the body reserves both bands instead of the old
   // bottom status strip.
   const ReaderChromeMetrics chrome = readerChromeMetrics();
@@ -4579,7 +4607,7 @@ void EpubReaderActivity::openContentsPanel(const int focusTocIndex) {
 }
 #endif
 
-// First-run page (Pond v5 frame 16): "body text lives in three zones, the
+// First-run page (refreshed UI frame 16): "body text lives in three zones, the
 // device only has three keys". It is a real page of its own -- white paper,
 // no wash over the body -- and still appears exactly once. Every label comes
 // from an existing StrId; the design's heading and its "no confirm key" line
@@ -5746,7 +5774,7 @@ void EpubReaderActivity::refreshStatusBarClockIfDue() {
 // ---------------------------------------------------------------------------
 
 namespace {
-// Pond v5 frame 05: the type panel is a strict 2x4 grid. Every cell maps to a
+// refreshed UI frame 05: the type panel is a strict 2x4 grid. Every cell maps to a
 // setting that already exists; "paragraph spacing" is the reader's extra
 // paragraph spacing, and "page margin" is screenMargin.
 constexpr StrId kTextRowNames[] = {StrId::STR_FONT,          StrId::STR_FONT_SIZE,      StrId::STR_LINE_SPACING,
@@ -6191,6 +6219,12 @@ void EpubReaderActivity::debugConfirm() {
   if (overlay == Overlay::Text && panelIndex >= 1 && panelIndex <= 4) {
     showTextRowPopup(panelIndex);
     requestUpdate();
+  }
+}
+
+void EpubReaderActivity::debugSync() {
+  if (!launchKOReaderSync()) {
+    LOG_ERR("KOSync", "debug sync ignored: no credentials configured");
   }
 }
 

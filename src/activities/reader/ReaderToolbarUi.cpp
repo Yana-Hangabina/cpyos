@@ -62,7 +62,7 @@ constexpr int kToolTabs = 4;
 // Contents tail badge/action and current-chapter bar. The placeholder below
 // reserves the slot inside the shared list without touching FreeInkUI's
 // ListItem layout. A row carries a 16 px state glyph + its label, then one
-// 56x56 rounded action button (Pond v5 frame 06).
+// 56x56 rounded action button (refreshed UI frame 06).
 constexpr jjwxc_toc::Density kContentsDensity =
     UiHighDpiProfile::enabled ? jjwxc_toc::Density::High : jjwxc_toc::Density::Low;
 constexpr int16_t kContentsButton = UiHighDpiProfile::enabled ? 56 : 44;
@@ -95,7 +95,7 @@ constexpr int16_t kContentsRowH = UiHighDpiProfile::enabled ? 88 : 56;
 constexpr char kTailPlaceholder[] =
     "MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM";  // 32 real-advance glyphs
 constexpr int16_t kPanelTabH = UiHighDpiProfile::enabled ? 64 : 44;
-// Type panel (Pond v5 frame 05): a 546 px card, a 48x4 grabber, four tabs and
+// Type panel (refreshed UI frame 05): a 546 px card, a 48x4 grabber, four tabs and
 // a strict 2x4 grid of 96 px cells. Every control is 56 px high and every step
 // button 56x56, so the two columns line up on one baseline.
 constexpr int16_t kTextSheetH = UiHighDpiProfile::enabled ? 546 : 414;
@@ -390,7 +390,7 @@ void ReaderToolbarUi::buildPanel(UiScreen& screen) {
   const bool textPanel = model_.activeTool == kTextTool;
   const bool contents = model_.panel && model_.activeTool == 0;
 
-  // Pond v5 frame 05: 20 px top corners, a 48x4 grabber 9 px below the free
+  // refreshed UI frame 05: 20 px top corners, a 48x4 grabber 9 px below the free
   // edge, and 9 px of air before the tab strip (22 px band in total).
   fui::SheetProps sheetProps;
   sheetProps.anchor = fui::SheetEdge::Bottom;
@@ -458,7 +458,7 @@ void ReaderToolbarUi::buildPanel(UiScreen& screen) {
   // (the 604 px content column), tighter on the low-density boards.
   const int16_t chromePad = UiHighDpiProfile::enabled ? 40 : 12;
   if (contents && model_.contentsFilters) {
-    // The filter strip doubles as the state legend (Pond v5 frame 06): plain
+    // The filter strip doubles as the state legend (refreshed UI frame 06): plain
     // words in a row, the active one bold with a 4 px rule under it. The three
     // filters the reader actually implements are the three words.
     const fui::Rect band = screen.takeTop(kBookmarkChipsH, tokens.spaceSm).inset(fui::Insets{0, chromePad, 0, chromePad});
@@ -579,7 +579,7 @@ void ReaderToolbarUi::buildPanel(UiScreen& screen) {
   }
 
   if (textPanel) {
-    // Pond v5 frame 05: a strict 2x4 grid. Each cell is a label plus one
+    // refreshed UI frame 05: a strict 2x4 grid. Each cell is a label plus one
     // 56 px control; both columns share one baseline, so nothing staggers.
     const fui::Rect body = screen.body();
     const fui::Paint ink = fui::Paint::solid(fui::Color::Black);

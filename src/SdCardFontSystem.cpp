@@ -1,6 +1,7 @@
 #include "SdCardFontSystem.h"
 
 #if defined(CROSSPOINT_SYSTEM_FONT_PACK)
+#include "SystemCoreFont.h"
 #include "SystemFontPack.h"
 #endif
 
@@ -18,6 +19,7 @@
 #include "CrossPointSettings.h"
 #include "FontExtras.h"
 #include "ReaderFontSizes.h"
+#include "Typography.h"
 #if defined(CROSSPOINT_SYSTEM_FONT_PACK)
 #include "SystemFontPack.h"
 #endif
@@ -112,6 +114,13 @@ static_assert(std::size(kReadPicoUiPointSizes) == std::size(kUiFontSizes));
 }  // namespace
 
 void SdCardFontSystem::begin(GfxRenderer& renderer) {
+#if defined(CROSSPOINT_FONT_PACK_EMBEDDED)
+  // Tier-1 reading face: release the compressed core from the data partition
+  // before the registry scan, so this pass discovers it. If there is no SD card
+  // (or no core carrier) this is a no-op and the reader stays on the UI subset;
+  // the missing-glyph prompt then offers the downloadable core pack.
+  system_core_font::releaseToSd();
+#endif
   registry_.discover();
 #if defined(CROSSPOINT_FONT_PACK_EMBEDDED)
   // Do this here, before the saved-family load, instead of relying only on
@@ -863,12 +872,22 @@ void SdCardFontSystem::unloadSupplementFonts(GfxRenderer& renderer) {
   freeSupplementSources();
   supplementFamilies_.clear();
   supplementPointSize_ = 0;
-  renderer.clearSupplementFonts();
+  // removeFont() above already pruned this set's ids from every chain. Do not
+  // clearSupplementFonts() here: it is global, and would also drop the
+  // small-language UI faces registered by UiScriptFont until the next scale
+  // change re-runs typography::apply().
 }
 
 bool SdCardFontSystem::loadSupplementFonts(GfxRenderer& renderer, uint8_t readerPointSize) {
   std::vector<std::string> families;
   if (!font_extras::installedFallbackFamilies(families)) families.clear();
+  // The core released from the data partition is not an installed font-extra,
+  // but it behaves exactly like one: reader-grade budgets, plus UI faces for
+  // titles/authors. Prefer it when no explicit reader family was selected.
+  if (system_core_font::ready() &&
+      std::find(families.begin(), families.end(), system_core_font::kFamilyName) == families.end()) {
+    families.insert(families.begin(), system_core_font::kFamilyName);
+  }
   if (readerPointSize == 0) readerPointSize = 12;
   if (families.empty()) {
     if (!supplementFamilies_.empty()) unloadSupplementFonts(renderer);
@@ -876,7 +895,8 @@ bool SdCardFontSystem::loadSupplementFonts(GfxRenderer& renderer, uint8_t reader
     return false;
   }
 
-  bool same = supplementPointSize_ == readerPointSize && families.size() == supplementFamilies_.size();
+  bool same = supplementPointSize_ == readerPointSize && families.size() == supplementFamilies_.size() &&
+              supplementUiScale_ == SETTINGS.uiFontScale;
   if (same) {
     for (size_t i = 0; i < families.size(); ++i) {
       if (families[i] != supplementFamilies_[i]->family) {
@@ -904,12 +924,17 @@ bool SdCardFontSystem::loadSupplementFonts(GfxRenderer& renderer, uint8_t reader
       continue;
     }
     set->family = name;
+    const bool isCore = name == system_core_font::kFamilyName;
     const auto* regular = family->findFile(0, 0);
     if (regular == nullptr) regular = &family->files.front();
-    // Supplements are rare-glyph faces, not page text: a 512 KB resident cap and
-    // a 256 KB stream prefix keep several script packs inside one PSRAM budget.
-    if (!openTtfSourceInto(set->sources, 0, regular->path, 512 * 1024, 2 * 1024 * 1024, 256 * 1024,
-                           512 * 1024)) {
+    // Rare-glyph packs get a 512 KB resident cap and a 256 KB prefix so several
+    // script packs fit in one PSRAM budget. The core is page text, not a rare
+    // fallback: give it the reader-family budget (4 MB resident cap, 1 MB
+    // prefix) so a 2.5 MB font stays hot and page turns do not fault SD.
+    const size_t residentMax = isCore ? 4u * 1024u * 1024u : 512u * 1024u;
+    const size_t familyMax = isCore ? 4u * 1024u * 1024u : 2u * 1024u * 1024u;
+    const size_t prefix = isCore ? 1024u * 1024u : 256u * 1024u;
+    if (!openTtfSourceInto(set->sources, 0, regular->path, residentMax, familyMax, prefix, 512 * 1024)) {
       LOG_ERR("SDFS", "font supplement %s: cannot open %s", name.c_str(), regular->path.c_str());
       continue;
     }
@@ -917,14 +942,22 @@ bool SdCardFontSystem::loadSupplementFonts(GfxRenderer& renderer, uint8_t reader
     auto reader = makeUniqueNoThrow<TtfEpdFont>();
     if (reader) {
       addTtfSourcesFrom(set->sources, *reader);
-      // Rare-glyph fallback: a smaller arena than the primary reader face is
-      // enough, and leaves room for several script packs.
-      if (reader->load(readerPointSize, true, 256 * 1024, 1024, fourBit)) {
+      // The core carries page text, so it gets the reader arena; rare-glyph
+      // packs keep the smaller one.
+      const size_t readerCache = isCore ? 1024u * 1024u : 256u * 1024u;
+      const uint16_t readerGlyphs = isCore ? 4096 : 1024;
+      if (reader->load(readerPointSize, true, readerCache, readerGlyphs, fourBit)) {
         const int id = computeTtfFontId((name + "\x01supp").c_str(), readerPointSize);
         renderer.insertFont(id, reader->family());
         renderer.registerTtfFont(id, reader.get());
         set->readerId = id;
         set->reader = std::move(reader);
+        if (isCore && SETTINGS.sdFontFamilyName[0] == '\0' && SETTINGS.readerFontOverrideId == 0) {
+          // No explicit reader family: make the core the reader face instead of
+          // resolving word-by-word between the UI subset and the supplement.
+          renderer.setPreferredFont(CJK_READER_SIZE_FONT_ID(readerPointSize), id);
+          LOG_INF("SDFS", "core font is the reader face at %upt", static_cast<unsigned>(readerPointSize));
+        }
         renderer.addSupplementFont(SETTINGS.getReaderFontId(), id);
         renderer.addSupplementFont(CJK_READER_SIZE_FONT_ID(readerPointSize), id);
       } else {
@@ -933,31 +966,38 @@ bool SdCardFontSystem::loadSupplementFonts(GfxRenderer& renderer, uint8_t reader
       }
     }
 
-    // Several UI slots share a point size on this panel (SMALL/READER_STATUS at
-    // 12pt, UI_10/READER_ESTIMATE at 14pt). One face per size is enough; a
-    // second insertFont() with the same id would be ignored and waste a face.
+    // Attach a size-matched face to every role id, not only to SMALL/UI_10/UI_12.
+    // Typography rebinds roles to the CJK faces, but an SD family load calls
+    // clearPreferredFonts(); after that a page asking NOTOSERIF_18 / CONTROL_18 /
+    // NOTOSANS_18 resolves to its own (Latin-only) face and boxed every Han run
+    // in the JJWXC app. Attaching to the role ids themselves makes the reach
+    // independent of the preferred bindings and of the current scale.
+    typography::RoleFont roles[16];
+    const size_t roleCount = typography::roleFontsFor(SETTINGS.uiFontScale, roles, std::size(roles));
     std::map<uint8_t, int> uiIdBySize;
-    for (const auto& ui : kUiFontSizes) {
-      const auto existing = uiIdBySize.find(ui.pointSize);
-      if (existing != uiIdBySize.end()) {
-        renderer.addSupplementFont(ui.fontId, existing->second);
-        continue;
+    for (size_t r = 0; r < roleCount; ++r) {
+      const uint8_t pt = roles[r].pointSize;
+      auto existing = uiIdBySize.find(pt);
+      if (existing == uiIdBySize.end()) {
+        auto face = makeUniqueNoThrow<TtfEpdFont>();
+        if (!face) break;
+        addTtfSourcesFrom(set->sources, *face);
+        if (!face->load(pt, true, 16 * 1024, 384, false)) {
+          LOG_ERR("SDFS", "font supplement %s: UI face failed at %upt", name.c_str(), static_cast<unsigned>(pt));
+          continue;
+        }
+        const int id = computeTtfFontId((name + "\x01suppui").c_str(), pt);
+        renderer.insertFont(id, face->family());
+        renderer.registerTtfFont(id, face.get());
+        set->uiIds.push_back(id);
+        set->ui.push_back(std::move(face));
+        existing = uiIdBySize.emplace(pt, id).first;
       }
-      auto face = makeUniqueNoThrow<TtfEpdFont>();
-      if (!face) break;
-      addTtfSourcesFrom(set->sources, *face);
-      if (!face->load(ui.pointSize, true, 16 * 1024, 384, false)) {
-        LOG_ERR("SDFS", "font supplement %s: UI face failed at %upt", name.c_str(),
-                static_cast<unsigned>(ui.pointSize));
-        continue;
-      }
-      const int id = computeTtfFontId((name + "\x01suppui").c_str(), ui.pointSize);
-      renderer.insertFont(id, face->family());
-      renderer.registerTtfFont(id, face.get());
-      set->uiIds.push_back(id);
-      set->ui.push_back(std::move(face));
-      uiIdBySize[ui.pointSize] = id;
-      renderer.addSupplementFont(ui.fontId, id);
+      renderer.addSupplementFont(roles[r].fontId, existing->second);
+    }
+    for (const auto& [pt, id] : uiIdBySize) {
+      const int cjkId = typography::cjkFontIdForPointSize(pt);
+      if (cjkId != 0) renderer.addSupplementFont(cjkId, id);
     }
 
     if (set->readerId == 0 && set->uiIds.empty()) {
@@ -974,6 +1014,7 @@ bool SdCardFontSystem::loadSupplementFonts(GfxRenderer& renderer, uint8_t reader
   }
 
   supplementPointSize_ = readerPointSize;
+  supplementUiScale_ = SETTINGS.uiFontScale;
   LOG_INF("SDFS", "font supplements: %zu families at %upt", supplementFamilies_.size(),
           static_cast<unsigned>(readerPointSize));
   return !supplementFamilies_.empty();

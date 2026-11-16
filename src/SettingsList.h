@@ -254,7 +254,7 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
 #if CROSSPOINT_CAP_BUZZER_FEEDBACK
                                   + 3
 #endif
-#if defined(CROSSPOINT_BOOKSOURCE_JJWXC)
+#if defined(CROSSPOINT_PLUS_PORT)
                                   + 1
 #endif
         ;
@@ -267,8 +267,10 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
                           "standbyStyle", StrId::STR_CAT_DISPLAY),
         SettingInfo::Enum(StrId::STR_LIGHT_SLEEP_STYLE, &CrossPointSettings::lightSleepStyle, lightSleepStyleValues,
                           "lightSleepStyle", StrId::STR_CAT_DISPLAY),
+#if !defined(CROSSPOINT_PORT_NO_DEEP_SLEEP_SCREENS)
         SettingInfo::Enum(StrId::STR_DEEP_SLEEP_STYLE, &CrossPointSettings::deepSleepStyle, deepSleepStyleValues,
                           "deepSleepStyle", StrId::STR_CAT_DISPLAY),
+#endif
         SettingInfo::Toggle(StrId::STR_SLEEP_STATE_BADGE, &CrossPointSettings::sleepStateBadge,
                             "sleepStateBadge", StrId::STR_CAT_DISPLAY),
     });
@@ -282,7 +284,9 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
     v.insert(v.end(), {
         SettingInfo::Action(StrId::STR_STANDBY_IMAGE, SettingAction::StandbyImage),
         SettingInfo::Action(StrId::STR_LIGHT_SLEEP_IMAGE, SettingAction::LightSleepImage),
+#if !defined(CROSSPOINT_PORT_NO_DEEP_SLEEP_SCREENS)
         SettingInfo::Action(StrId::STR_DEEP_SLEEP_IMAGE, SettingAction::DeepSleepImage),
+#endif
     });
     v.insert(v.end(), {
         SettingInfo::Toggle(StrId::STR_STANDBY_TITLE, &CrossPointSettings::standbyShortcutEnabled,
@@ -296,6 +300,9 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
         // "thin paper" level for 60 pages on hardware (2026-10-29).
         SettingInfo::Toggle(StrId::STR_PERIODIC_REFRESH, &CrossPointSettings::periodicFullRefresh,
                             "periodicFullRefresh", StrId::STR_CAT_DISPLAY),
+        SettingInfo::Enum(StrId::STR_NETWORK_TYPE, &CrossPointSettings::networkType,
+                          {StrId::STR_NETWORK_WIFI, StrId::STR_NETWORK_4G}, "networkType",
+                          StrId::STR_CAT_SYSTEM),
         SettingInfo::Value(StrId::STR_REFRESH_INTERVAL, &CrossPointSettings::readerRefreshPages, {5, 120, 5},
                            "readerRefreshPages", StrId::STR_CAT_DISPLAY),
     });
@@ -379,7 +386,7 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
                             StrId::STR_CAT_READER)
             .withTextSettings(),
     });
-#if FREEINK_DEVICE_READPICO
+#if FREEINK_DEVICE_READPICO && !defined(CROSSPOINT_PORT_NO_WATER_TURN)
     // 水波纹翻页是 Read Pico epdiy LCD 路径的能力（EpdiyLcd/src/e0470_page_turn）；
     // 其余面板没有这个引擎，条目整个不出现，避免"选了没反应"。
     // / The water-ripple turn is a capability of Read Pico's epdiy LCD path
@@ -536,6 +543,17 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
         SettingInfo::Toggle(StrId::STR_BACK_SHORT_TO_FILE_BROWSER, &CrossPointSettings::backShortToFileBrowser,
                             "backShortToFileBrowser", StrId::STR_CAT_CONTROLS),
     });
+#if defined(CROSSPOINT_PLUS_PORT)
+    v.insert(v.end(), {
+        // Metalio E-INK4 Plus only: the BH1098G Bluetooth audio module on UART1
+        // (AT-command scan / pair). The port's cpyos_ui component defines
+        // CROSSPOINT_PLUS_PORT, so Read Pico never sees this row. Like the
+        // standby-image actions it carries no category here: SettingsActivity
+        // appends the visible ACTION row to the Controls tab (the base entry
+        // keeps it in the shared list for the settings API).
+        SettingInfo::Action(StrId::STR_BT_AUDIO, SettingAction::BluetoothAudio),
+    });
+#endif
     v.insert(v.end(), {
         // --- System ---
         SettingInfo::Value(
@@ -614,6 +632,16 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
         SettingInfo::Value(StrId::STR_WARMTH, &CrossPointSettings::frontlightWarmth, {0, 100, 5}, "frontlightWarmth"),
 #endif
         SettingInfo::Toggle(StrId::STR_FRONTLIGHT, &CrossPointSettings::frontlightOn, "frontlightOn"),
+    });
+    v.insert(v.end(), {
+        // Hardware-variant probe results. No category: persisted and web-visible
+        // but never rendered as a setting row (detection is automatic).
+        SettingInfo::Toggle(StrId::STR_FRONTLIGHT, &CrossPointSettings::frontlightPresent, "frontlightPresent"),
+        SettingInfo::Toggle(StrId::STR_FRONTLIGHT, &CrossPointSettings::frontlightProbed, "frontlightProbed"),
+        // Speaker volume, changed from the side keys (no settings row).
+        SettingInfo::Value(StrId::STR_SOUND_FEEDBACK, &CrossPointSettings::audioVolume, {0, 100, 5}, "audioVolume"),
+        SettingInfo::Toggle(StrId::STR_FRONTLIGHT, &CrossPointSettings::cellularPresent, "cellularPresent"),
+        SettingInfo::Toggle(StrId::STR_FRONTLIGHT, &CrossPointSettings::cellularProbed, "cellularProbed"),
     });
     v.insert(v.end(), {
         // --- KOReader Sync (web-only, uses KOReaderCredentialStore) ---
@@ -739,6 +767,8 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
 }
 
 inline bool isSettingAvailableOnBoard(const SettingInfo& setting) {
+  // Network type only exists on units where the 4G modem was detected.
+  if (setting.valuePtr == &CrossPointSettings::networkType && SETTINGS.cellularPresent == 0) return false;
   if (!BoardConfig::hasTouch() && setting.nameId == StrId::STR_TOUCH_READER_CONTROLS) return false;
   if (!BoardConfig::hasHomeKey() && setting.nameId == StrId::STR_SHOW_READER_MENU) return false;
   const bool frontlightSetting = setting.valuePtr == &CrossPointSettings::frontlightBrightness ||

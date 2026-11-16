@@ -132,13 +132,17 @@ returns `0` for the public image.
 - Private repository: **https://github.com/Yana-Hangabina/cpyos-jjwxc** (private,
   branch `main`). Its tree is exactly the content of this repository's
   `src/jjwxc/`.
-- The public release workflow clones it with a read-only deploy key stored as
-  `secrets.JJWXC_DEPLOY_KEY`, then builds `pio run -e readpico_jjwxc`.
-- In this development tree `src/jjwxc` is checked out directly and
-  `[s3_ble_psram]` defines the component flags, so `pio run -e readpico` is the
-  full firmware here.
-- Public history was rewritten on 2026-11-04 to remove the JJWXC paths from
-  every commit; 0.1.0–0.2.3 tags and releases were deleted.
+- The release workflow clones it with a **read-only deploy key** stored as
+  `secrets.JJWXC_DEPLOY_KEY`, then builds `pio run -e readpico_jjwxc`. A missing
+  secret or a failed clone fails the release on purpose.
+- `pio run -e readpico` is the public/no-source target (the CI default), so a
+  plain clone builds with no private checkout.
+- Public history was rewritten on 2026-11-04 to remove `lib/JjwxcApi`,
+  `src/activities/apps/jjwxc`, `src/TlsProbe.*` and
+  `src/JjwxcCacheQueueTest.cpp` from every commit; the 0.1.0–0.2.3 tags and
+  their releases were deleted. Unreachable objects can remain in GitHub's
+  object storage and in the fork network until GitHub GC runs; only GitHub
+  Support can force that purge.
 
 ## Release pipeline note
 

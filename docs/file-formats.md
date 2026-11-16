@@ -999,6 +999,93 @@ initialized the display and physically rendered its startup verification page.
 Only after confirmation cancels rollback may the old firmware slot be erased
 and rebuilt as a font cache. If that copy is interrupted or fails, the
 uncommitted header remains invalid and the selected font loads from SD.
+## Font containers (CPFZ / CPFP / FEXT1)
+
+The tiered font system is described in
+[engineering/font-tiers.md](engineering/font-tiers.md). Three small binary
+containers are involved.
+
+### CPFZ — raw-deflate TrueType carrier
+
+Used by the app0 UI pack (`assets/fonts/cpyos_han_sans.def`), the small-language
+UI supplement (`assets/fonts/cpyos_ui_ext.def`) and the reading core
+(`build/cjk_core.dat`).
+
+| Offset | Field |
+|---:|---|
+| 0 | `char magic[4]` = `CPFZ` |
+| 4 | `uint16 version` = 1 |
+| 6 | `uint16 headerSize` = 32 |
+| 8 | `uint32 rawSize` |
+| 12 | `uint32 rawCrc` (zlib CRC-32 of the raw TTF) |
+| 16 | `uint32 compressedSize` |
+| 20 | `uint8 reserved[12]` |
+| 32 | raw-deflate stream (no zlib wrapper), `compressedSize` bytes |
+
+The embedded UI pack is inflated once into PSRAM and referenced through
+`Backend::Memory`; it is never written to or read from SD. The supplement and
+the core use the same container.
+
+A consumer that maps the carrier in flash must start the deflate input at
+`+32` and map `32 + compressedSize` bytes. Mapping from the header and feeding
+the header to the inflater fails silently; that was the 2026-11-14 core-release
+bug.
+
+**CRC convention:** `SystemFontPack.cpp`'s `crc32Update()` is the incremental
+form (no leading/trailing complement), so the embedded check is
+`crc32Update(UINT32_MAX, raw, rawSize) ^ UINT32_MAX`. `UiScriptFont` and
+`SystemCoreFont` have self-contained helpers that complement at both ends and
+are called with seed 0. A wrong convention rejects a perfectly valid font at
+boot; the 2026-11-14 e4plus tofu regression was exactly that (see the font-tiers
+doc).
+
+### CPFP — C3 spiffs pack
+
+| Offset | Field |
+|---:|---|
+| 0 | `char magic[4]` = `CPFP` |
+| 4 | `uint16 version` = 1 |
+| 6 | `uint16 headerSize` = 32 |
+| 8 | `uint32 payloadSize` |
+| 12 | `uint32 payloadCrc` |
+| 16 | `uint8 reserved[16]` |
+| 32 | raw TTF bytes |
+
+Written to the ESP32-C3 spiffs partition at offset 0 by
+`scripts/build_system_font_pack.py`; the firmware streams glyphs directly from
+the partition. Read Pico and the Plus use CPFZ instead.
+
+### Reading-core release layout
+
+`build/cjk_core.dat` (CPFZ) lives at **spiffs +0x180000** — raw flash
+`0xE50000` with the readpico/Plus OTA table, `0xB30000` with the Plus
+single-slot table. On the first boot after a full install,
+`SystemCoreFont::releaseToSd()` inflates it and writes:
+
+- `/fonts/CPYOSCJKCore/CPYOSCJKCore.ttf` — the raw 8,105-character TTF
+- `/fonts/CPYOSCJKCore/.core-crc` — the raw TTF CRC as `%08x\n`
+- `/fonts/CPYOSCJKCore/.cpyos-core` — empty marker that identifies the family
+
+The sidecar lets a later boot skip the 2.5 MB write. If the carrier is absent
+(app-only OTA that did not update the data partition) or the SD is missing, the
+release is skipped, the reader stays on the embedded UI subset, and the normal
+missing-glyph prompt offers the downloadable `cjk-core` font-extra.
+
+### FEXT1 — font-extra manifest
+
+`site/fonts/manifest-v1.txt` is a `FEXT1` text manifest:
+
+```
+FEXT1
+pack<TAB>id<TAB>kind<TAB>family<TAB>name<TAB>file<TAB>size<TAB>sha256<TAB>url
+```
+
+`kind` is `fallback` or `emoji`; `family` is `-` for emoji. Packs are raw
+`.ttf/.otf/.ttc` files. The device downloads them with the existing font-extra
+worker (Wi-Fi required, SHA-256 verified, atomic install). `cjk-core` is the
+2.55 MB fallback for devices whose data partition predates the core; `cjk-full`
+and `world-scripts` remain optional coverage extensions.
+
 ## CLX1 — library index (`.crosspoint/library.idx`)
 
 Written by `lib/LibraryIndex/LibraryBuilder.cpp`, read by `LibraryIndexFile`. One

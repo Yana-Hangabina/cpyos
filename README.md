@@ -1,146 +1,162 @@
-# CrossMux
+# 脆皮鸭 CPYOS
 
-**English** | [简体中文](./README.zh-CN.md)
+面向 **Read Pico（小纸 Pico，RDP-G01-W）** 墨水屏的阅读系统，基于 [CrossMux](https://github.com/0x1abin/crossmux) 开发。
 
-**CrossMux** is a community fork of [CrossPoint Reader](https://github.com/crosspoint-reader/crosspoint-reader) for ESP32 e-ink devices. Reading comes first, with lightweight apps, reading analytics, standby faces, and on-demand services alongside the reader.
+官网与网页刷机：<https://yana-hangabina.github.io/cpyos/><br>
+发布、完整安装包与校验和：<https://github.com/Yana-Hangabina/cpyos/releases>
 
-[Releases](https://github.com/0x1abin/crossmux/releases) · [User guide](./USER_GUIDE.md) · [Contributing](./docs/contributing/README.md)
+## 这是什么
 
-![CrossMux running on an Xteink device](./docs/images/cover.jpg)
+CPYOS 只面向 Read Pico，目标是让这块 4.7 英寸墨水屏能舒服地读中文网络小说、本地书和网页。
 
-## Features
+它在 CrossMux 的基础上做了这些事：
 
-- **Reading and library**: EPUB, TXT, XTC/XTCH and images; chapter navigation, bookmarks, dictionaries, custom fonts, reading backgrounds, and KOReader progress sync.
-- **Wireless workflows**: browser file transfer and settings, Calibre wireless, OPDS downloads, WebDAV, and device OTA updates.
-- **Apps**: lightweight games and tools including Sudoku, Gomoku, Chinese Chess, Minesweeper, 2048, Electronic Woodfish, and Ugly Avatar. [Apps guide](./src/activities/apps/README.md).
-- **AirPage**: scan to upload content, then display BMP/JPEG images with manual refresh or foreground live delivery; images can become a sleep screen. [Usage and network behavior](./src/activities/apps/README.md#airpage).
-- **WeRead**: QR login, bookshelf browsing, EPUB downloads for offline reading, and progress sync. Available in the China content profile. [WeRead guide (Chinese)](./src/activities/apps/weread/README.md).
-- **Reading analytics and standby**: reading statistics, heatmaps, profiles and achievements; clock and Chinese almanac faces. [Analytics guide](./src/activities/apps/reading-stats/README.md).
-- **Languages and development**: 33 UI languages in one firmware per hardware target, plus desktop simulators for UI development.
+- 重做界面，首页、书架、找书、我的和阅读器按墨水屏重新排版；
+- 内置晋江文学城客户端和网页阅读；
+- 统一中文字体、拼音输入、断词和 emoji 回退；
+- 针对这块面板做局部刷新、抗锯齿和翻页效果；
+- 提供设备内 OTA 与网页刷机。
 
-> **WeRead security:** this unofficial Web protocol may change. Device traffic is encrypted, but its client does not verify the server certificate or hostname; use it only on a trusted network. The native simulator verifies certificates through the host trust store. See the [transport details](./docs/engineering/chinese-build.md#weread-transport).
+> **Metalio E-INK4 Plus（4.7″，ESP32-S31，1216×684 并口墨水屏）是实验性移植：尚未实机验证，也没有预编译包。**
+> 独立的 ESP-IDF 6.1 工程在 `ports/metalio_plus/`：显示（E0470A14-AF / GC16）、
+> TPS65185/TCA9555、FT6336U、4-bit SD、BQ27220 电量计与 PCF8563 RTC 已链接；提供四种构建——
+> 纯 BSP、bring-up 状态页（`CPYOS_UI_PROBE=1`）、**端到端阅读 demo**（`CPYOS_READER_DEMO=1`：
+> SD 扫描 → EPUB 解析 → 排版 → 上屏，触摸/盖板键翻页与跨章），以及 **完整 CPYOS Activity 壳**
+> （`CPYOS_SHELL_DEMO=1`：首页/书架/设置/应用/阅读器/文件浏览/睡眠，主题、字体、i18n、
+> 真实 `esp_wifi` + `esp_tls`）。16 级文字与窗口局部刷新已实现，但**全部未经实机验证**。
+> 受 app0 7.19 MiB 限制，目前只编 EN+ZH、CJK 共用 12pt 字面，游戏/AirPage/PixelSwitch 与
+> 网页服务/Calibre 页面不编入；**OTA 发布通道、USB MSC、BLE 尚未移植**（受保护 EPUB 与字体扩展已接入）。
+> 它使用另一套 SoC 与显示/电源拓扑，不在本项目的预编译目标内。源码树中的 `metalio_eink4`
+> 环境对应的是 3.97″ 的 Metalio E-Ink 4（ESP32-S3 + SSD1677 SPI），与 Plus 不是同一台设备。
+> **请勿把 Read Pico 固件刷到 Plus 上。** 移植分析见
+> [`docs/engineering/metalio-eink4-plus.md`](docs/engineering/metalio-eink4-plus.md)。
 
-## Devices and release channels
+## 相对 CrossMux 上游的新增与改进
 
-| Device | Chip | Published channels |
-|---|---|---|
-| Xteink X3 / X4 (shared image) | ESP32-C3 | Stable, Nightly |
-| [Seeed Sticky](https://www.seeedstudio.com/sticky/?utm_source=partner&utm_medium=crossmux&utm_campaign=readme) | ESP32-S3 | Nightly |
-| Xteink X4 Pro | ESP32-S3 | Nightly |
-| M5Stack Paper Mono | ESP32-S3 | Nightly |
-| eego A4 | ESP32-S3 | Nightly |
-| Murphy M4 | ESP32-S3 | Nightly |
-| Waveshare ePaper 3.97 | ESP32-S3 | Nightly |
-| [Metalio E-Ink 4](./docs/engineering/metalio-eink4.md) | ESP32-S3 | Nightly |
-| [Read Pico (小纸 Pico)](./docs/engineering/read-pico.md) | ESP32-S3 | Nightly |
+### 界面与交互
 
-This table describes configured release targets, not a claim that every feature has passed hardware acceptance. Each S3 target needs its own image. X4 Classic has a build-only target and is absent from public release/OTA indexes. See [device variants](./docs/engineering/device-variants.md) for target-specific limitations.
+- 首页只保留上次读到、最近阅读、近 7 天阅读和晋江更新；书库、找书、我的共用底部导航。
+- 设置按分类子页组织；应用统一收进「我的 → 工具」，不再有单独的旧应用页。
+- 阅读器使用单行标题栏，进度百分比放在页脚波浪条上，正文多出一行高度。
+- 弹窗、等待卡、消息卡、Toast 和底部抽屉统一为同一套表面；弹窗打开时底层页面变淡，而不是压暗。
+- 书籍封面使用 8-bit 灰阶缩略图，主界面之间切换不再整屏闪烁。
 
-Use [Stable](https://github.com/0x1abin/crossmux/releases/tag/stable) for the stable X3/X4 channel, or [Nightly](https://github.com/0x1abin/crossmux/releases/tag/nightly) for development builds. The [target table](./scripts/nightly_targets.py) defines channels and artifact names; [release architecture](./docs/engineering/firmware-release.md) explains packaging and OTA. Current source version and build environments live in [platformio.ini](./platformio.ini).
+### 晋江文学城
 
-## Install firmware
+- 书架、发现与榜单、书籍 / 作者 / 高级搜索（中文关键词按 GBK 发送）、收藏夹管理。
+- 章节列表窗口化与跳章、章节购买（价格确认 + 6 位支付密码）、未购章占位与重试。
+- 免费章节和已购买的 VIP 章节都可以缓存、离线阅读并同步进度。
+- 段评与章评：读取、点赞、回复、发表段评；段评正文可离线缓存，并支持前台阅读时后台预取。
+- 「作者有话说」随正文缓存；阅读进度双向同步；书架追更快照；读到末页可继续下载新章。
+- 成品 EPUB 与章节缓存使用设备绑定密钥加密。
 
-1. Open [CrossMux Releases](https://github.com/0x1abin/crossmux/releases), choose the channel and exact device, and follow that release's asset links and installation notes. X3/X4 share an image; S3 images are board-specific.
-2. Back up your SD card data before changing firmware. Use the matching installation package; an application-only `firmware.bin` is not a complete first-install image.
-3. For an existing X3/X4 installation, the [upstream CrossPoint web flasher](https://crosspointreader.com/#flash-tools) offers a custom binary upload: select X3/X4 and upload the **CrossMux** application binary. Choosing an upstream release installs CrossPoint instead.
-4. For S3 installation and recovery, follow the matching [device documentation](./docs/engineering/device-variants.md) and release instructions. Do not reuse X3/X4 flash commands or offsets for another board.
+### 网页阅读
 
-To build and flash X3/X4 from source, use the [development commands](#development-quick-start) below. For an existing CrossMux installation, device OTA selects the model, content profile, and channel; S3 targets have no Stable channel.
+输入网址后抓取网页并提取正文，按当前阅读字号重新排版。支持页面内链接、翻页、页面菜单、书签和访问历史；中文页面自动识别 GBK / GB18030 / UTF-16，HTTPS 与明文 HTTP 都可打开。不支持 JavaScript、表单和图片。
 
-Metalio E-Ink 4 uses the `metalio-eink4` Nightly package and model/board tag `metalio_eink4`. Both language entries point to the same multilingual firmware. Follow the [Metalio guide](./docs/engineering/metalio-eink4.md) for first installation, wiring, and hardware validation status. The [global Web tool](https://crossmux.com) and [China Web tool](https://crossmux.cn) show its install option once Web support is deployed and a matching Nightly package is present in the release catalog.
+### 中文与字体
 
-### USB-locked Xteink devices
+- 一套覆盖 8,105 个通用规范汉字 + GB2312 的可缩放中文字体，界面、书名、晋江与正文共用。
+- 界面字号与阅读字号分开设置（阅读 10–34pt）；生僻字可放 SD 卡完整字体。
+- 离线拼音书名搜索与连续拼音输入；11 种语言断词按需加载。
+- 内置部分 emoji 字形；Wi-Fi 名称、书名和正文里的常见 emoji 不再显示方框。
+- 可选扩展字体包（完整 Emoji、扩展中文、多语言文字）按需下载到 SD 卡，缺字时自动提示；字体不占固件空间。
 
-Some devices may restrict USB flashing. The [upstream Xteink Unlocker](https://crosspointreader.com/#unlock-tool) is a separate tool; consult its current compatibility and recovery instructions before use. CrossMux compatibility with a locked device must not be inferred from CrossPoint compatibility. Flashing unsupported firmware may leave the device without a recovery path. If the serial device is missing, also check the data cable, port, and browser permissions.
+### 墨水屏显示与翻页
 
-## Chinese fonts and content profiles
+- 16 级文字与界面抗锯齿；列带局部刷新与局部残影清理。
+- 水波纹翻页（移植自 kiikoread，按本机内存调整）与 DU 快速翻页。
+- 异步推屏、前向预绘、整页扫描看门狗、状态栏时钟局部刷新、屏幕修复。
+- 倾斜 / 摇晃体感翻页。
 
-Every hardware target builds one language-unified firmware. Simplified Chinese selects the China content profile (`crossmux.cn`); other UI languages select Global (`crossmux.com`). Changing the UI language updates the profile and regional apps, including WeRead and Chinese Chess.
+### 系统与连接
 
-The UI includes compact 8/10/12pt Simplified-Chinese fallback fonts. Built-in reader font choices share a 12pt offline fallback; complete families, other sizes, style variants, and broader Unicode coverage use SD-card `.cpfont` files. Embedded fonts are a subset, so rare or Traditional Chinese characters may require an appropriate SD font.
+- 设备内 OTA（优先 GitHub、失败自动换镜像 + 双 app 槽升级清单）、SD 卡固件更新。
+- 数据分区按需加载：拼音、断词、语言包、网页资源、emoji。
+- 33 种界面语言；崩溃报告页记录重启原因与上次启动阶段。
+- 可选 U 盘模式、浏览器传书与设置、WebDAV、OPDS、Calibre 无线（沿用 CrossMux）。
 
-Download fonts from **Settings > Reader > Manage Fonts**, or copy converted fonts to the SD card. See [SD-card fonts](./docs/sd-card-fonts.md) for installation and conversion, and [Chinese support](./docs/engineering/chinese-build.md) for the embedded-font toolchain. Normal builds need no font regeneration.
+## 安装
 
-## Development quick start
-
-Install PlatformIO Core (`pio`) and Python 3; the repository pins its pioarduino platform. Full code checks also need clang-format 21+, CMake, and Ninja. See [Getting Started](./docs/contributing/getting-started.md) for setup.
+预编译包**只面向 Read Pico**。**不要**把这里的固件刷到 Metalio E-INK4 Plus 或其它 ESP32 设备上：Plus 使用 ESP32-S31，分区表、面板接口和电源拓扑都不同。第一次安装前先做整片 16 MiB 备份，并把备份放到另一台机器上：
 
 ```bash
-git clone --recursive https://github.com/0x1abin/crossmux.git
-cd crossmux
+python -m esptool --chip esp32s3 read_flash 0x0 0x1000000 readpico-backup.bin
+```
 
-# If submodules were not initialized:
+然后用桌面版 Chrome 或 Edge 打开[官网刷机页](https://yana-hangabina.github.io/cpyos/#install)：
+
+- **首次安装 / 恢复**：从出厂固件或 CrossMux 1.6.5 切换时使用，会重建分区表；
+- **从 CPYOS 升级**：已经在跑 CPYOS 的设备使用，保留设置和数据分区。
+
+设备内 OTA 在 **设置 → 系统 → 检查更新**。OTA 只写非活动的 app 槽和需要更新的数据包，不动 SD 卡、书库和设置。
+
+**0.2.1 及更早版本**的设备 OTA 清单在 GitHub Pages，部分网络无法访问，请先用官网网页刷机升级一次。
+
+设备 OTA 会同时更新 app 与数据包；只有分区表或包格式发生破坏性变化时，才需要完整安装或网页刷机。完整包的偏移量、校验和与手动命令见包内 `FLASH.md` 和 `SHA256SUMS`。
+
+## 从源码构建
+
+需要 PlatformIO Core、Python 3 和 Git。`freeink-sdk` 是固定提交的子模块，显示相关补丁放在 `patches/`：
+
+```bash
+git clone --recursive https://github.com/Yana-Hangabina/cpyos.git
+cd cpyos
 git submodule update --init --recursive
 
-# X3/X4 development build
-pio run -e default
+bash patches/freeink-sdk/apply.sh
+bash patches/freeink-sdk-cff/apply.sh
+python3 scripts/patch_pioarduino_cache.py --prepare-platform
 
-# X3/X4 unified-language stable build
-pio run -e gh_release
-
-# Build and flash that image to a connected X3/X4
-pio run -e gh_release -t upload
-```
-
-The application binary is `.pio/build/gh_release/firmware.bin`. For other boards, use the matching environment in [build-system.md](./docs/engineering/build-system.md).
-
-For Metalio E-Ink 4:
-
-```bash
-pio run -e metalio_eink4
-CROSSPOINT_RC_HASH=$(git rev-parse --short=7 HEAD) pio run -e metalio_eink4_nightly
-```
-
-The development application is `.pio/build/metalio_eink4/firmware.bin`; first installation also requires the matching bootloader and partition layout described in the [Metalio guide](./docs/engineering/metalio-eink4.md).
-
-For Read Pico (小纸 Pico):
-
-Until FreeInk SDK PR #35 is merged, first follow the temporary SDK checkout in the [Read Pico guide](./docs/engineering/read-pico.md#current-implementation--2026-09-30).
-
-```bash
+# 构建 Read Pico
 pio run -e readpico
+
+# 生成数据分区内容
+python3 scripts/gen_i18n.py lib/I18n/translations lib/I18n/ --strip-unused
+python3 scripts/build_web_pack.py
+python3 scripts/generate_hyphenation_db.py
+python3 scripts/generate_pinyin_db.py /path/to/pypinyin-0.55.0-py2.py3-none-any.whl
+python3 scripts/generate_data_manifest.py
 ```
 
-On Windows, set `PYTHONIOENCODING=utf-8` before running `pio`, otherwise the build can stall when PlatformIO prints the Arabic i18n language row.
+构建成功的判据是日志里出现 `[SUCCESS]`，并且镜像的 `esp_app_desc.project_name` 是 `crossmux` 或 `cpyos`（不是 `arduino-lib-builder`）。
 
-The application is `.pio/build/readpico/firmware.bin`. First installation is a **full-table flash** — `bootloader@0x0`, `partitions@0x8000`, `boot_app0@0xe000`, `app@0x10000` — after a verified full-chip (16 MiB) backup, because the repository partition table and the board's factory `partitions_16M.csv` disagree at `0xE000` and use different app-slot sizes. This target is **build-only in this round**: it is absent from the Nightly/OTA/Web release mappings, and no hardware acceptance has been recorded yet. See the [Read Pico guide](./docs/engineering/read-pico.md) for the pin map, the frozen build flags, and the pending acceptance checklist.
-
-### Desktop simulator
-
-Install SDL2 and curl (plus OpenSSL development headers on Linux), place EPUBs in `fs_/books/`, then run:
+桌面模拟器：
 
 ```bash
-pio run -e simulator -t run_simulator           # X4
-pio run -e simulator_x3 -t run_simulator        # X3
-pio run -e simulator_eego_a4 -t run_simulator   # eego A4
-pio run -e simulator_murphy_m4 -t run_simulator # Murphy M4
-pio run -e simulator_readpico -t run_simulator  # Read Pico, 684x1216 portrait
+pio run -e simulator_readpico -t run_simulator
 ```
 
-The [CrossMux simulator fork](https://github.com/0x1abin/crosspoint-simulator) is pinned in `platformio.ini`. It previews UI and input flows; it does not validate display waveforms, power consumption, or physical hardware timing.
+## 参与开发
 
-Read Pico fits its window to the desktop while retaining full-resolution BMP screenshots. Mouse input supports tap, hold and swipe; Up/Escape/Down represent the three capacitive keys, and only Power (`P`) wakes from sleep. Native sixteen-level images and SD UI fonts follow the Read Pico paths. See the [device guide](./docs/engineering/read-pico.md#desktop-simulator) for validation details.
+- 默认分支是 `cpyos`；`main` 只镜像上游，不放 CPYOS 提交。
+- 功能改动请从 `cpyos` 切分支，构建通过后再合并。
+- 不要提交账号 / Cookie / 抓包正文或设备截图。
+- 问题反馈请附设备型号、CPYOS 版本、复现步骤和脱敏后的串口日志。
 
-### Checks and debugging
+同步上游：
 
 ```bash
-./bin/ci-check       # Full code-change checks; does not rewrite sources
-pio device monitor  # Serial logs from a connected device
+git remote add upstream https://github.com/0x1abin/crossmux.git
+git fetch upstream
+git switch main
+git merge --ff-only upstream/main
+git switch cpyos
+git merge main
 ```
 
-Use [Testing and Debugging](./docs/contributing/testing-debugging.md) for focused checks and the enhanced serial monitor. Documentation-only changes need link, command, and whitespace checks rather than firmware builds.
+## 致谢
 
-## Documentation and contributing
+- **CrossMux**、**CrossPoint Reader**、**Inx**、**cpr-vcodex**、**diy-esp32-epub-reader**：上游固件、界面与 EPUB 阅读的早期探索。
+- **kiikoread（read-pico-reader）**：水波纹翻页、TEXTTURN 提前回浅、gamma 覆盖表、离线拼音搜索与输入、摇晃翻页判定。
+- Noto Sans CJK / Source Han Sans、FreeType、pypinyin、Lucide 与断词词典作者。
 
-- [User guide](./USER_GUIDE.md) · [Web transfer](./docs/webserver.md) · [Web API](./docs/webserver-endpoints.md)
-- [Project scope](./SCOPE.md) · [Governance](./GOVERNANCE.md) · [Contributor guide](./docs/contributing/README.md)
-- [Agent instructions](./AGENTS.md) · [Engineering reference](./docs/engineering/index.md) · [Touch and UI](./docs/contributing/touch-and-ui.md)
-- [Cache management](./docs/engineering/cache-management.md) · [File formats](./docs/file-formats.md)
+## 许可证
 
-Report bugs and propose changes in [CrossMux Issues](https://github.com/0x1abin/crossmux/issues). Contributions target **`0x1abin/crossmux:main`**; keep each PR focused and describe its verification. Existing CrossPoint class names and the `/.crosspoint` SD data directory remain compatibility details, not instructions to target the upstream repository. That directory also holds settings and progress; do not delete it merely to clear a book cache.
+CPYOS 原创代码与官方固件采用 [CPYOS Project License 1.0](./LICENSE)：源码可见、仅限个人非商业使用、禁止商用；晋江组件源码不公开，官方固件可包含其二进制。第三方组件保留各自许可（MIT / Apache-2.0 / LGPL-3.0 / OFL / AGPL 等），详见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。上游 MIT 代码（CrossMux / CrossPoint 等）仍可按其原始 MIT 许可使用；本许可不改变第三方组件的原有授权。晋江支持声明见 [NOTICE-JJWXC.md](./NOTICE-JJWXC.md)。
 
-## Credits
+此前已按 MIT 发布的版本仍按其发布时的许可；本许可适用于 2026-11-06 及之后发布的版本。
 
-Thanks to [CrossPoint Reader](https://github.com/crosspoint-reader/crosspoint-reader), [Inx](https://github.com/obijuankenobiii/inx), [cpr-vcodex](https://github.com/franssjz/cpr-vcodex), and their contributors, and to [diy-esp32-epub-reader](https://github.com/atomic14/diy-esp32-epub-reader) for the original inspiration.
+## 免责声明
 
-CrossMux is not affiliated with Xteink or any device manufacturer. Upstream tools and communities are independent of this fork. See [LICENSE](./LICENSE) for the repository license.
+这是**非官方固件**，与 MindReset、晋江文学城、微信读书均无隶属关系。晋江与微信读书使用的是非公开接口，可能随时变化。设备流量经过 TLS，但客户端不校验服务器证书与主机名，请只在可信网络中使用。刷机有风险，第一次安装前务必保留整片备份。

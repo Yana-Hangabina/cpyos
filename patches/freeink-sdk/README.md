@@ -19,16 +19,16 @@ So the local work travels as `96de1be-local.patch`, applied with `./apply.sh`
 
 ## What is in the patch
 
-Two ports from the **rpr** project (read-pico-reader / kiikoread, Apache-2.0; local copy
-under `.scratch/rpr/`), both display-side and both default-off or behaviour-preserving
+Two ports from the **kiikoread** project (read-pico-reader / kiikoread, Apache-2.0; local copy
+under `.scratch/kiikoread/`), both display-side and both default-off or behaviour-preserving
 unless asked for — plus one unrelated storage fix (3):
 
 1. **TEXTTURN white-to-mid-gray early settle.** `e0470_textturn_soft_settle()`, called
-   once at the end of `e0470_waveform_init()`, applies rpr's algorithm to the `from=15`
+   once at the end of `e0470_waveform_init()`, applies kiikoread's algorithm to the `from=15`
    column of the TEXTTURN table (swap phases only, never drop one; at most two phases).
    Revert on a panel that looks worse: delete that one call.
 2. **Water-ripple page turn.** New `libs/display/EpdiyLcd/src/e0470_page_turn/` (engine
-   ported from rpr, **not** verbatim: two local changes, both about memory),
+   ported from kiikoread, **not** verbatim: two local changes, both about memory),
    `E0470_APPLY_WAVEFORM` in the e0470 waveform module,
    four purely additive hooks in epdiy (`epdiy.h`, `render.c`, `render_context.h`,
    `render_lcd.c` — with no phase pointer attached they are exactly the old behaviour),
@@ -36,8 +36,8 @@ unless asked for — plus one unrelated storage fix (3):
    `PanelDriver.h`. The reader-facing half (settings entry, `EpubReaderActivity`, i18n
    keys) lives in this repository proper and is committed normally.
 
-   The two local deviations from rpr, both because internal RAM is the scarce resource on
-   this board and rpr's tree does not share that constraint:
+   The two local deviations from kiikoread, both because internal RAM is the scarce resource on
+   this board and kiikoread's tree does not share that constraint:
 
    - **Internal hot window.** The 40 KiB phase table stays in PSRAM, and each tick copies
      only the band rows it will actually read into an 8 KiB internal window
@@ -51,7 +51,7 @@ unless asked for — plus one unrelated storage fix (3):
      because the only other release point, `epdiyLcdEnd`, runs on the deep-sleep path and
      leaving the reader never reaches it.
 
-rpr's own frozen note applies to both: equal drive counts do not guarantee equal optical
+kiikoread's own frozen note applies to both: equal drive counts do not guarantee equal optical
 gray, so each needs on-panel comparison, not just a host test.
 
 3. **SDMMC bounce buffer aligned to the data cache line.** `SdmmcBlockDevice` kept its one
@@ -74,6 +74,14 @@ gray, so each needs on-panel comparison, not just a host test.
    and the bounce path was worth ~2% of the SD side. Worth doing because it removes a hidden
    allocation from a hot path and un-lying a comment, not because copies get faster.
 
+   The same file now carries the **run-time clock fallback** (docs/07 D6): Read Pico tries
+   40 MHz, then 20 MHz (plain default-speed, because `sdmmc_card_init()` skips HS mode at or
+   below `SDMMC_FREQ_DEFAULT`), then 10 MHz before failing the mount. A tired card or dirty
+   contacts previously turned one marginal high-speed negotiation into the whole "SD card
+   error" screen with no recovery; the ladder keeps the device usable at a lower clock.
+   Other SDMMC targets keep their single clock (the ladder has one step). A successful mount
+   prints `[SD] SDMMC mounted at <kHz> kHz (<n>-bit)` so a degraded card is visible in the log.
+
 4. **Windowed (area) refresh — `epdiyLcdUpdateArea`.** A fourth entry point on the EpdiyLcd
    C API that expands a 1bpp framebuffer into epdiy's front buffer and runs ONE differential
    push scoped to a rect, diffing and copying back nothing outside it. epdiy already had the
@@ -92,17 +100,16 @@ gray, so each needs on-panel comparison, not just a host test.
    therefore takes PHYSICAL coords too; the reader computes them by scanning the raw framebuffer
    for the changed-pixel bounding box after repainting only the status strip.
 
-5. **End-of-push pixel-drive release (rpr rc95), rails kept.** `EpdiyLcdPowerHooks` gains an
+5. **End-of-push pixel-drive release (kiikoread rc95), rails kept.** `EpdiyLcdPowerHooks` gains an
    optional `releaseDrive` hook; `ReadPicoPower.cpp` implements it as clearing XOE on the
    FCI9555 (keeping the SY7636A HV rails and VCOM up), and `epdPowerOn()` now re-asserts XOE
    from its "rails already up" branch so the next push re-enables the drive. `EpdiyLcd`
    calls it at the end of every successful push (full frame, water-ripple, and the area
    update), so a still/unchanged frame is not left driven. The panel image is bistable, so
    dropping the drive is not visible; a null hook keeps the old behaviour (drive held from
-   power-on). This is the faithful port of rpr's "release pixel drive even after
-   unchanged/failed output"; rpr additionally holds the rails for an 8 s burst, which this
-   board does not need (it already keeps them between pushes by design).
-   ★ **Needs an on-panel page-turn check** (rpr's frozen note applies): this is a board
+   power-on). This is the faithful port of kiikoread's "release pixel drive even after
+   unchanged/failed output".
+   ★ **Needs an on-panel page-turn check** (kiikoread's frozen note applies): this is a board
    power-sequence change and only a live scan can confirm the panel still drives. Revert =
    drop the `releaseDrive` hook from the config (or set it to nullptr).
 
@@ -179,55 +186,89 @@ gray, so each needs on-panel comparison, not just a host test.
    Verification: `test/host/transactions.cpp` carries the waveform stubs and the
    async-prefill expectation now matches the shipped 96-line cushion.
 
-8. **2026-10-28: gate-phase latch root cause — one frame must start once.**
-   The smear in `docs/engineering/read-pico-refresh-stability.md` is now traced to a
-   concrete code path, not to the area geometry:
-   - A feeder underrun sets `render_context.error = EPD_DRAW_EMPTY_LINE_QUEUE`.
-   - `lcd_calculate_frame()`'s error branch runs in **both** feeder tasks and each one
-     called `epd_lcd_start_frame()`. The two starts were ~50 µs apart; the second reset
-     the 693-cycle RMT CKV loop at the start of the first (`overlap ≈ 11 038 µs`). The
-     gate ring lost a frame's worth of clocks and stayed offset: framebuffer crisp, every
-     later refresh wrong, only a reboot restored it.
-   - Fix: `RenderContext_t.frame_started` (`atomic_bool`, reset in
-     `prepare_context_for_next_frame`) plus `claim_frame_start()` in both the error and
-     the normal trigger. Only one feeder starts a physical frame; the error path still
-     starts one blank frame so the panel completes its lap.
-   - Belt-and-suspenders: `ckv_wait_previous_loop()` at the top of
-     `epd_lcd_start_frame()` waits out the previous finite CKV loop (task context,
-     before the critical section). It logs and blocks only when an invariant is already
-     violated, so no other caller can truncate a lap.
-   - Underrun trigger and flash: the 32-line prefill (512 µs) was too small for the long
-     36/37-phase 16-level scans; the first underrun was exactly at line 32. The Read Pico
-     prefill is now **96 lines (1.5 ms)**. The cold Library entry had a second source:
-     `drawPopup()` pushes a multi-phase scan and `rebuildIndex()` / the Library render ran
-     concurrently; the feeder stalled at line 233. `LibraryListActivity::onEnter` now
-     rebuilds the index **before** the popup push.
-   - Verification: deterministic `EPD_DRAW_EMPTY_LINE_QUEUE` injection gave
-     `starts=256 early=0` (before: `early=64`, overlap 11 038 µs); a mixed
-     Library/Home/Settings/reader soak with natural underruns gave
-     `starts=1280 early=0`; after the Library reorder and prefill 96 a cold Library entry
-     produced zero underruns. Host `test_transactions.py` passes.
-   - The temporary CKV counters/tags, `CMD:INJECTERR`, `CMD:RM` and the `epd_test_error`
-     hook were stripped before regenerating this patch. The atomic claim, the CKV wait,
-     and prefill 96 are the permanent parts.
-   - Consequence for item 7's wording: the area API was a **trigger** (long multi-phase
-     scans + underruns), not the root cause. Keep the conservative full-page routing on
-     Read Pico until the fixed build has a long area/partial soak; do not treat
-     "partial-area scan" as intrinsically forbidden any more.
+8. **Idle HV-rail drop — kiikoread's `rails_idle_check`.** `EpdiyLcd` now arms an 8 s
+   deadline on every successful push/area/gray commit (`boardReleaseDrive` is the
+   common tail) and `epdiyLcdIdleTick(nowMs)` drops the SY7636A/VCOM rails when it
+   expires. The host calls it from `main.cpp` under the render lock; the next push
+   repowers the rails (20 ms settle + PGOOD) and raises XOE. This mirrors kiikoread's
+   `display.c` `RAILS_IDLE_TIMEOUT_MS = 8000` / `rails_keepalive()` /
+   `rails_idle_check()` exactly; it is what makes the panel stop drawing its
+   charge-pump current during long pauses and in clock standby. The image is
+   bistable and the existing `releaseDrive` still runs at the end of each frame.
+   ★ **Panel-latch risk**: items 7's smear history means this must be soaked on the
+   real panel (hundreds of page turns with idle gaps > 8 s, plus standby wake).
+   Revert by making `EpdiyLcdDriver::idlePowerTick()` a no-op or removing the
+   `renderer.idlePowerTick(millis())` call in `main.cpp`.
 
-9. **Cancel reaches the TLS handshake (2026-11-06).** `SecureClient::connectWithMethod()`
-   polls the caller's abort callback before the TCP connect, after it, and on every
-   handshake round trip, but the *failure* return skipped the post-connect poll: a cancel
-   that arrived while the blocking connect ran was forgotten, so `connect()` still spent
-   a second full timeout on its TLS-1.2 retry and the caller then walked the remaining
-   download routes. The failure path now calls `abortRequested()` once (two lines), which
-   latches `_aborted`, skips the retry and surfaces the transfer as aborted. Verified on
-   device: `CMD:FEXTCANCEL` during a black-hole connect logs `handshake aborted by caller`
-   within one poll and the caller returns to its list immediately.
+9. **PMU short-key wake (`BoardReadPico::pmuTakeKeyWakeup`).** The PMU keeps
+   KEY_DOWN / KEY_SHORT / KEY_LONG in its event FIFO until acknowledged. A short
+   press releases the FCA9555 INT# before the S3 is awake, so a level-only light
+   sleep can miss it and need a long hold. `pmuTakeKeyWakeup()` drains the FIFO,
+   acknowledges every event and reports key types (or a currently held key).
+   `HalPowerManager::lightSleepReadPico` now sleeps in 2 s slices (matching kiikoread's
+   `APP_LOCK_KEY_POLL_US`) and polls that function after each wake; a key event
+   returns `PowerButton` before the 60 s clock tick. The caller passes the last
+   event id seen before sleeping, so the press that opened standby cannot be
+   replayed as a wake; events in the first 4 s of light sleep are also ignored
+   and ACKed. A GPIO wake with no key event (AC-in, card detect/PGOOD, or a
+   non-key PMU event) is cleared and the loop keeps sleeping: returning either
+   made the reader's clock standby pop back to the reader by itself.
+
+10. **2026-10-28: gate-phase latch root cause — one frame must start once.**
+    The smear in `docs/engineering/read-pico-refresh-stability.md` is traced to a
+    concrete code path, not to the area geometry:
+    - A feeder underrun sets `render_context.error = EPD_DRAW_EMPTY_LINE_QUEUE`.
+    - `lcd_calculate_frame()`'s error branch runs in **both** feeder tasks and each one
+      called `epd_lcd_start_frame()`. The two starts were ~50 µs apart; the second reset
+      the 693-cycle RMT CKV loop at the start of the first (`overlap ≈ 11 038 µs`). The
+      gate ring lost a frame's worth of clocks and stayed offset: framebuffer crisp, every
+      later refresh wrong, only a reboot restored it.
+    - Fix: `RenderContext_t.frame_started` (`atomic_bool`, reset in
+      `prepare_context_for_next_frame`) plus `claim_frame_start()` in both the error and
+      the normal trigger. Only one feeder starts a physical frame; the error path still
+      starts one blank frame so the panel completes its lap.
+    - Belt-and-suspenders: `ckv_wait_previous_loop()` at the top of
+      `epd_lcd_start_frame()` waits out the previous finite CKV loop (task context,
+      before the critical section). It logs and blocks only when an invariant is already
+      violated, so no other caller can truncate a lap.
+    - Underrun: the 32-line prefill (512 µs) was too small for the long 36/37-phase
+      16-level scans; the first underrun was exactly at line 32. The Read Pico prefill is
+      now **96 lines (1.5 ms)**. The cold Library entry had a second source: the popup
+      push (a multi-phase scan) ran with the index rebuild / Library render and stalled
+      the feeder at line 233; `LibraryListActivity::onEnter` now rebuilds **before** the
+      popup push (that ordering fix is in the application tree, not this SDK patch).
+    - Verification: deterministic `EPD_DRAW_EMPTY_LINE_QUEUE` injection gave
+      `starts=256 early=0` (before: `early=64`, overlap 11 038 µs); a mixed
+      Library/Home/Settings/reader soak with natural underruns gave
+      `starts=1280 early=0`; after the Library reorder and prefill 96 a cold Library entry
+      produced zero underruns. Host `test_transactions.py` passes.
+    - The temporary CKV counters/tags, `CMD:INJECTERR`, `CMD:RM` and the
+      `epd_test_error` hook were stripped before regenerating this patch. The atomic
+      claim, the CKV wait, and prefill 96 are the permanent parts.
+    - Consequence for item 7's wording: the area API was a **trigger** (long multi-phase
+      scans + underruns), not the root cause. Keep the conservative full-page routing on
+      Read Pico until the fixed build has a long area/partial soak; do not treat
+      "partial-area scan" as intrinsically forbidden any more.
+
+11. **Band line-mask extraction (`output_common/line_mask.h`).** The per-pixel mapping in
+    `epd_populate_line_mask()` moved into a standalone header so the host can test it
+    without the LCD driver. Behaviour is unchanged; the only caller is still
+    `epd_populate_line_mask`. `src/line_mask/run_line_mask_test.sh` covers empty masks,
+    odd endpoints, all 15 non-zero nibbles, an independent random oracle and a deliberate
+    nibble-swap mutation. Two previously undocumented conventions are now pinned: a
+    `dirty_columns` byte covers two pixels with the low nibble first, and a mask byte
+    covers four pixels with the first pixel in the low two bits.
+
+12. **Abort poll after a failed TCP connect (`SecureClient`).** `connect()` already polls
+    the caller's abort hook before and during the TLS handshake, but the failure branch
+    returned before the first check. A cancel that arrived during the blocking TCP connect
+    was therefore forgotten, and a request that the user had already cancelled still spent
+    a second full timeout on the TLS 1.2 retry before the caller moved on. The failure path
+    now polls once and returns immediately when the request was aborted.
 
 ## Upgrading an older tree
 
-This patch grew from 20 to 31 files over items 6, 7, 8 and 9; the idempotence marker
+This patch grew from 20 to 31 files when items 6–12 landed; the idempotence marker
 moved from `e0470_textturn_soft_settle` to `epd_draw_base_start` when item 6 landed. A working tree that still
 carries the earlier version cannot be patched in place: `apply.sh` detects that state and
 refuses. Restore the tree to `96de1be` first (re-checkout in a scratch clone, then
@@ -247,12 +288,16 @@ git fetch --depth 1 https://github.com/0x1abin/freeink-sdk.git 96de1be6ce08eb732
 # check the fetch out as sdk_pristine, copy the working tree as sdk_work, then:
 diff -ruN --exclude=.git --exclude=.DS_Store --exclude=__pycache__ \
           --exclude=cff --exclude=psaux --exclude=ft_cff.c --exclude=ft_psaux.c \
-          --exclude=ftmodule.h --exclude=MetalioEInk4Board.h \
-          --exclude=BleKeyboardHost.cpp \
+          --exclude=ftmodule.h --exclude=MetalioEInk4Board.h --exclude=MetalioEink4Board.h \
+          --exclude=lucide \
           sdk_pristine sdk_work > raw.patch
+# ★ On a case-insensitive filesystem (macOS APFS) the SDK tracks BOTH
+#   MetalioEInk4Board.h and MetalioEink4Board.h as distinct paths resolving to one
+#   file. Exclude both spellings or the unrelated in-flight Metalio change leaks in
+#   as a 30th patch file. diff's --exclude is case-sensitive even there.
 # strip the mtime that diff appends after a TAB on every --- / +++ line, and normalise
 # the header back to the plain --exclude=.git form, so regenerating produces a
-# content-only diff instead of touching all 25 headers:
+# content-only diff instead of touching all 30 headers:
 sed -E 's/^(---|\+\+\+) (sdk_pristine|sdk_work)\/([^[:space:]]+)[[:space:]].*$/\1 \2\/\3/' raw.patch \
   | sed -E 's|^diff -ruN --exclude=[^ ]+( --exclude=[^ ]+)* sdk_pristine/|diff -ruN --exclude=.git sdk_pristine/|' \
   > 96de1be-local.patch
@@ -261,8 +306,8 @@ mkdir sdk_verify && tar -c -C sdk_pristine . | tar -x -C sdk_verify
 patch -p1 -d sdk_verify < 96de1be-local.patch
 diff -rq --exclude=.git --exclude=.DS_Store --exclude=__pycache__ \
          --exclude=cff --exclude=psaux --exclude=ft_cff.c --exclude=ft_psaux.c \
-         --exclude=ftmodule.h --exclude=MetalioEInk4Board.h \
-         --exclude=BleKeyboardHost.cpp \
+         --exclude=ftmodule.h --exclude=MetalioEInk4Board.h --exclude=MetalioEink4Board.h \
+         --exclude=lucide \
          sdk_verify sdk_work
 ```
 
@@ -276,9 +321,9 @@ to notice; the symptom is `grep -c '^--- ' 96de1be-local.patch` coming out far t
 | Excluded | Why |
 | --- | --- |
 | `.DS_Store`, `__pycache__` | macOS and Python artifacts. `libs/assets/Icons/tools/__pycache__/gen_icons.cpython-312.pyc` differs from pristine purely because the generator was run locally; a `Binary files … differ` line for it must never enter the patch. |
+| `lucide` | The icons tree is a **nested submodule**; `git archive 96de1be` does not contain its contents, so a plain diff against the working tree reports every icon as added. |
+| `MetalioEInk4Board.h` | Unrelated pre-existing working-tree change, not part of this patch (AGENTS §19). |
 | `cff`, `psaux`, `ft_cff.c`, `ft_psaux.c`, `ftmodule.h` | ★ **Carried by a sibling patch, not by this one.** On 2026-10-16 13:44 CFF/PSaux support was added to the vendored FreeType (upstream `96de1be` ships only autofit/base/gzip/psnames/raster/sfnt/smooth/truetype), gated behind `FREEINK_FONT_ENABLE_CFF`. That work travels as **`patches/freeink-sdk-cff/cff-otf.patch`** with its own `apply.sh` and README — apply both. Excluded here so that neither patch has to be regenerated when the other changes. |
-| `MetalioEInk4Board.h` | A pre-existing local board change not owned by this patch (AGENTS.md §19). Keep it out so regenerating this patch does not absorb another task's board work. |
-| `BleKeyboardHost.cpp` | An in-flight BLE-keyboard change in the working tree when the 2026-10-28 patch was generated; unrelated to the display/SD set. **Drop this exclude once that work becomes part of the tree's intended patch scope.** |
 
 The consequence to be honest about: **this patch is not a complete description of the
 working tree.** It is a complete description of the working tree *minus* the CFF work,
