@@ -55,6 +55,7 @@ extern "C" bool plus_last_push_tps_ok();
 #include "plus_audio.h"
 #include "BackgroundWork.h"
 #include "plus_ai_key.h"
+#include "plus_ai_key_routing.h"
 #include "plus_voice_activity.h"
 #include "plus_voice_client.h"
 #include "PlusCellular.h"
@@ -3217,14 +3218,7 @@ extern "C" void cpyos_shell_loop(void) {
         if (aiEvent != plus_ai_key::Event::None) {
             Activity* current = activityManager.currentActivityPtr();
             const char* name = current != nullptr ? current->debugName() : "";
-            const bool blocked = current == nullptr || activityManager.isSwitchPending() ||
-                                 std::strcmp(name, "Boot") == 0 || std::strcmp(name, "Sleep") == 0 ||
-                                 std::strcmp(name, "Standby") == 0 || std::strcmp(name, "WifiSelection") == 0 ||
-                                 std::strcmp(name, "KeyboardEntry") == 0 ||
-                                 std::strcmp(name, "OtaUpdate") == 0 || std::strcmp(name, "UsbDrive") == 0 ||
-                                 std::strcmp(name, "PlusTransfer") == 0 || std::strcmp(name, "PlusOta") == 0 ||
-                                 std::strcmp(name, "PlusCamera") == 0 || std::strcmp(name, "PowerOff") == 0 ||
-                                 std::strcmp(name, "PlusVoiceMemo") == 0 || std::strcmp(name, "PlusBtAudio") == 0;
+            const bool blocked = activityManager.isSwitchPending() || plus_ai_key::routingBlocked(name);
             if (!blocked) {
                 const bool longPress = aiEvent == plus_ai_key::Event::Long;
                 if (!current->onAiKey(longPress)) {
