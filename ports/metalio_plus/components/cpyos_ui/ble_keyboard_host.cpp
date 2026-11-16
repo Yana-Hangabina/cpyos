@@ -148,7 +148,9 @@ void emitUsage(uint8_t usage, uint8_t mods) {
     event.mods = mods;
     event.ch = ble_hid::asciiForUsage(usage, mods);
     event.special = ble_hid::specialForUsage(usage);
-    if (event.ch == 0 && event.special == SpecialKey::None) return;
+    // Unknown-but-standard HID usages still reach the capture page as a raw
+    // keycode; without this a pager whose buttons are not in the ASCII/special
+    // tables could never be learned. Unmapped keys are ignored downstream.
     queueKey(event);
 }
 
