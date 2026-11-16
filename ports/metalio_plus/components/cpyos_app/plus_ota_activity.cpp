@@ -45,14 +45,15 @@ void PlusOtaActivity::onExit() {
     vTaskDelay(pdMS_TO_TICKS(20));
   }
   if (worker_ != nullptr) {
-    /* The worker may still be inside a socket or a flash write. Deleting it
-     * corrupts those; releasing the radio would deinitialize lwIP under its
-     * socket (tcpip_send_msg_wait_sem asserts "Invalid mbox"). Leave both
-     * alone: the page is gone, and a reboot is the recovery. */
-    LOG_ERR("OTA", "worker did not stop; leaving it and the radio up");
-  } else {
-    NetworkStartup::releaseRadio();
+    /* The worker may still be inside a socket or a flash write, and it holds
+     * `this`: freeing the activity here is a use-after-free, deleting the task
+     * corrupts the socket/flash, and releasing the radio deinitializes lwIP
+     * under its socket. A reset is the only safe recovery; the boot slot has
+     * not been switched, so an interrupted inactive-slot write is harmless. */
+    LOG_ERR("OTA", "worker did not stop; restarting instead of freeing its owner");
+    esp_restart();
   }
+  NetworkStartup::releaseRadio();
   Activity::onExit();
 }
 
