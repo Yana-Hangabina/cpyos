@@ -117,8 +117,12 @@ Philosophy: Reading comes first. Lightweight apps, analytics, standby customizat
   `booksource::privateSource()`。`JjwxcReaderMethods.cpp` 承载原 `EpubReaderActivity` 的晋江方法与
   三个调试入口；`contentsFilterable`/`rebuildContentsRows`/`contentsTocOfRow` 等**通用**目录工具留在公共。
 - **开关**：dev 树 `[s3_ble_psram]` 定义 `-DCROSSPOINT_BOOKSOURCE_JJWXC=1` 并加
-  `-Isrc/jjwxc/app -Isrc/jjwxc/protocol/src`；public 树**不定义**该宏，并在 `[base]`
-  的 `build_src_filter` 里 `-<jjwxc/>`（目录也在 `.gitignore` 中）。
+  `-Isrc/jjwxc/app -Isrc/jjwxc/protocol/src`；public 树**不定义**该宏，`[base]` 的
+  `build_src_filter` 里 `-<jjwxc/>`，目录在 `.gitignore` 中。
+- **私有仓**：<https://github.com/Yana-Hangabina/cpyos-jjwxc>（private，`main`，内容即 `src/jjwxc/`）。
+  发布流水线用只读 deploy key（`secrets.JJWXC_DEPLOY_KEY`）把它 clone 到 `src/jjwxc`，
+  再 `pio run -e readpico_jjwxc`；缺 secret 或 clone 失败会让发布**故意失败**。
+  普通 `pio run -e readpico` 是公共/无源目标，CI 与普通 clone 都走它。
 - **构建判据**：两种目标都必须 SUCCESS——
   `readpico`（dev，带私有组件）与 `readpico_nosource`（dev，验证公共回退）；
   public 树只有 `readpico`（等于 nosource）。public 镜像里
@@ -127,9 +131,84 @@ Philosophy: Reading comes first. Lightweight apps, analytics, standby customizat
   helper 惰性、`rowTailFor` 全状态映射）必须绿；15 套协议/存储宿主测试（crypto/protocol/
   unpurchased/cookies/discover/favorites/progress/purchase/comments/devauth/bookcrypto/
   saybody/client/login/cachequeue）在 `src/jjwxc/protocol` 新路径下全部通过。
-- **私有仓**：<https://github.com/Yana-Hangabina/cpyos-jjwxc>（private，`main`，内容即 `src/jjwxc/`）。
-  public 发布流水线用只读 deploy key（`secrets.JJWXC_DEPLOY_KEY`）clone 到 `src/jjwxc`，
-  再 `pio run -e readpico_jjwxc`；缺 secret 会让发布故意失败。
 - **同步纪律**：dev 是唯一开发源；public 只提交公共侧，**绝不提交 `src/jjwxc`**。
   跨树改动拆成"公共接口/核心"与"私有实现"两半，公共侧必须能单独构建并通过契约测试。
   发布带晋江 App 的固件由 public 发布流水线（`readpico_jjwxc`）产出。
+- **历史清理（2026-11-04）**：public 的 `cpyos` 历史已重写，从每个提交中剔除
+  `lib/JjwxcApi`、`src/activities/apps/jjwxc`、`src/TlsProbe.*`、`src/JjwxcCacheQueueTest.cpp`；
+  0.1.0–0.2.3 的 tag 与 release 已删除，旧资产备份在 `artifacts/legacy-releases/`。
+  不可达对象可能仍留在 GitHub 存储与 fork network 中，直到 GitHub GC 或 Support 清理。
+
+## 53. 0.4.0：网页阅读、单一工具抽屉与褪色遮罩
+
+本地 dev 树（`feat/jjwxc`，`cacdf678`）在 0.3.0 之后新增了浏览器合并提交与两次弹窗表面修正。
+本次把它们同步进 public 并发布 **0.4.0**（tag `cpyos-0.4.0`，commit `43f519b4`）。
+
+### 同步范围
+
+- **网页阅读 App**：新增 `lib/WebBrowser/`（URL、HTML 扫描、正文提取、分页、编码、书签/历史）、
+  `src/activities/apps/webbrowser/`、`src/AppCatalog.{h,cpp}`、`test/webbrowser/`（176 项宿主检查 +
+  2 个变异步骤）、`docs/engineering/web-browser.md` 与产品设计文档。
+- **单一工具抽屉**：删除 `AppsMenuActivity`，`MyActivity` 改为 4 列应用网格，入口统一到
+  `AppCatalog`；`AppVisibility` 追加 `WebBrowser = 18`（持久化位不复用），
+  `AppVisibilitySettingsActivity` 改读目录。
+- **弹窗表面**：`GfxRenderer::fillRectScrim` 由加黑点改为**褪色**（保留四分之一墨迹），
+  `BaseTheme::drawModalCardFrame` + `CpyTheme` 的 2 px 实线描边；等待卡/消息卡/选项弹窗共用。
+- **`src/main.cpp` 手工合并**：加入浏览器串口钩子与 `APPS → MyActivity(...,1)`；
+  保留 public 独有的 `OTAPROBE`/`OTAINSTALL`、`STANDBY → goToReaderStandby`、`/BOOKS/test.*` 路径。
+- **i18n**：新增浏览器文案，pack **1672 键 / 334,397 B**；数据分区布局不变
+  （pinyin `0xe70000` / web `0xec6000` / hyphen `0xf00000` / i18n `0xf70000` / emoji `0xfd0000`）。
+  非中英界面必须完整安装或重刷数据分区。
+
+### 构建与发布
+
+- 本地 `readpico`：RAM **91,072 B (27.8%)**、Flash **7,051,026 / 7,536,640 (93.6%)**。
+- 本地 `readpico_jjwxc`：RAM **94,632 B (28.9%)**、Flash **7,342,778 / 7,536,640 (97.4%)**；
+  本地镜像的 `app_desc` 版本仍是共享 `libesp_app_format.a` 的旧串，以 CI 为准。
+- CI Release `41833061263` 成功：`app_desc project=crossmux version=cpyos-0.4.0`（无 `-dirty`），
+  `readpico-firmware.bin` = `readpico-app1.bin` = **7,348,416 B**，
+  sha256 `c4b920f2a8cacd9989320c39429dea0558c18f08539aa93fbf5fe8e97a666acb`，
+  app0 余量 188,224 B；18 个资产。
+- `manifest-upgrade.json` / `manifest-app.json` 同时写 app0 `0x10000` 与 app1 `0x740000`，
+  并写五个数据包；`manifest-install.json` 仍是完整安装语义（bootloader/partition/boot_app0/app0）。
+- **Pages 同 commit 去重**再次出现：release 的 deploy 与 branch Pages 都指向 `43f519b4`，
+  live `latest.json` 停在 0.3.0。按既有做法推送 site-only `a484c042`
+  （静态版本占位改为 0.4.0），Pages run `41838208992` 成功后 live `latest.json` /
+  `ota/readpico.json` 均为 0.4.0，下载清单与站点功能卡同步。
+- 用户明确要求**推送后不再做本地/真机验证**，因此本轮没有刷机；设备仍停留在用户手上的版本。
+
+## 54. 0.5.0：章评、单行阅读器标题栏与界面细节
+
+### 同步范围（dev → public）
+
+- **私有组件**：`src/jjwxc` 已更新并推到 `Yana-Hangabina/cpyos-jjwxc`（commit `aef2b17`，
+  章评与购买抽屉细节）。发布流水线从该仓 clone；公开树仍不包含 `src/jjwxc`。
+- **章评**：阅读器 More / 经典菜单 →「章评」；`paragraphId == 0` 复用 `JjwxcCommentActivity`
+  与 JJD1，缓存 `comments/<chapterId>-0.bin`，不提供写章评。
+- **阅读器**：单行标题栏，进度百分比移到页脚波浪条右端。
+- **工具抽屉**：三列，5 个汉字的「晋江文学城」不再截断。
+- **休眠**：超时休眠即使选了 Quick Resume 也显示正常睡眠画面；`goToSleep()` 会等待 Sleep
+  Activity 真正成为当前页，并在失败时直接画默认睡眠面，避免把旧页面留在屏上。
+- **其他界面**：Wi-Fi 信号格/锁图标在右边距内对齐；等待卡按内容收缩；emoji 子集扩到 250 个
+  码位且字号切换失败时保留旧面；设置选择器箭头、弹窗文字轴与底部留白、购买抽屉禁用按钮和
+  摘要字号修正。
+- **字体资源**：系统 TTF/def 增加 U+2039/U+203A 等箭头别名；emoji TTF 126,512 B；
+  `scripts/build_emoji_subset.py` 与 `scripts/tests/test_emoji_pack.py` 随仓库提交。
+- **README / 官网重写**：只说相对 CrossMux 上游的新增与改进，去掉许可证与设计理念段落；
+  官网只保留功能、界面、设备、刷机与致谢。
+- **i18n**：pack **1675 键 / 334,398 B**，数据分区尾部剩 4,528 B，布局不变；
+  非中英界面必须完整安装或重刷数据分区。
+
+### 构建与发布
+
+- 本地 `readpico`：RAM **91,072 B (27.8%)**、Flash **7,053,898 / 7,536,640**；
+  `readpico_jjwxc`：RAM **94,632 B (28.9%)**、Flash **7,347,550 / 7,536,640**。
+- CI Release `41975232407` 成功，18 个资产；`app_desc project=crossmux version=cpyos-0.5.0`
+  （无 `-dirty`），`readpico-firmware.bin` = `readpico-app1.bin` = **7,353,200 B**，
+  sha256 `d2aa38a5120bdc6e33978d810f21b3fa962653c328a9b70d0c8c0a1fb757eaef`，
+  app0 余 **183,440 B**。
+- `manifest-upgrade.json` / `manifest-app.json` 同时写 app0 `0x10000` 与 app1 `0x740000`，
+  并写五个数据包；`manifest-install.json` 仍是完整安装语义。
+- 分支 Pages 在同一 commit 先部署了 0.4.0，release 的 deploy 被去重；推送 site-only 提交
+  触发 Pages 后，live `latest.json` / `ota/readpico.json` 更新为 0.5.0。
+- 按既有要求，推送后不做本地/真机验证。
