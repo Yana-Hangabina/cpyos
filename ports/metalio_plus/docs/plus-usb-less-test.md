@@ -101,7 +101,7 @@ frame lines and is unit-tested by the host gate):
 
 ```
 python3 ports/metalio_plus/scripts/analyze_power_log.py /tmp/plus_power.log \
-    --last-session --strict
+    --last-session --strict --require-battery
 ```
 
 Replugging appends the final `boot` line, so `--last-session` selects exactly

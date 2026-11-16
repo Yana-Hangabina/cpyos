@@ -103,6 +103,30 @@ class AnalyzePowerLogTest(unittest.TestCase):
                 capture_output=True, text=True)
             self.assertEqual(short.returncode, 2)
 
+    def test_require_battery_exit_codes(self) -> None:
+        script = Path(analyze_power_log.__file__).resolve()
+        with tempfile.TemporaryDirectory() as tmp:
+            good = Path(tmp) / "good.log"
+            good.write_text(LOG, encoding="utf-8")
+            ok = subprocess.run([sys.executable, str(script), str(good), "--require-battery"],
+                                capture_output=True, text=True)
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+
+            plugged = Path(tmp) / "plugged.log"
+            plugged.write_text(LOG + "sample ms=240000 mv=4370 ma=0 soc=100 chg=1 usb=1\n",
+                               encoding="utf-8")
+            bad = subprocess.run([sys.executable, str(script), str(plugged), "--require-battery"],
+                                 capture_output=True, text=True)
+            self.assertEqual(bad.returncode, 1)
+            self.assertIn("usb=0 throughout", bad.stderr)
+
+            one = Path(tmp) / "one.log"
+            one.write_text("sample ms=1000 mv=4300 ma=-70 soc=90 chg=0 usb=0\n",
+                           encoding="utf-8")
+            none = subprocess.run([sys.executable, str(script), str(one), "--require-battery"],
+                                  capture_output=True, text=True)
+            self.assertEqual(none.returncode, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

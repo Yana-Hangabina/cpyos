@@ -192,6 +192,8 @@ def main() -> int:
                         help="exit 1 on a panic or a refused park")
     parser.add_argument("--last-session", action="store_true",
                         help="only the segment before the final boot line")
+    parser.add_argument("--require-battery", action="store_true",
+                        help="exit 1 unless two samples exist and every one has usb=0")
     args = parser.parse_args()
     data = args.log.read_bytes()
     if args.since > len(data):
@@ -205,6 +207,11 @@ def main() -> int:
     if args.strict and (summary.panics or summary.failed_wakes()):
         print("strict: panic or refused park present", file=sys.stderr)
         return 1
+    if args.require_battery:
+        curve = battery_curve(summary.samples)
+        if not curve or not curve["all_usb0"]:
+            print("require-battery: need two samples with usb=0 throughout", file=sys.stderr)
+            return 1
     return 0
 
 
