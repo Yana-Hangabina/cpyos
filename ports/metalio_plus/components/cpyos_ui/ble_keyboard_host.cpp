@@ -205,6 +205,14 @@ void applyReport(const uint8_t* data, size_t len) {
     } else {
         s_heldUsage = 0;
         s_lastConsumerCode = 0xFF;
+        // Some pagers send a one-byte vendor code instead of HID usages.
+        // Surface it as a raw keyboard usage so the capture page can bind it;
+        // unmapped codes do nothing.
+        if (len == 1 && data[0] != 0 && data[0] < 0x80) {
+            KeyEvent event;
+            event.keycode = data[0];
+            queueKey(event);
+        }
     }
 }
 
