@@ -861,7 +861,7 @@ void consoleHelp() {
            "          settings [tab] | my [tab] | camera | slptest [s] | stats | stab <tab> | saction <n> | slist\n"
            "          wipe <dir> | ota [check|url <u>|channel 0|1] | pageturn 0|1 | pwroff\n");
     // Bench/debug hooks (kept on one line so `help` stays scannable).
-    printf("          act aikey areatest audio badge vcom battlog boothang btaudio cat cellprobe cellular cellularforget clean "
+    printf("          act aikey areatest audio badge cleanrect vcom battlog boothang btaudio cat cellprobe cellular cellularforget clean "
            " confirm cpu dict dns embfont fastturn fbclear fbink flpresent hash httpprobe imgtest logtest ls mkdir open orient "
            " part pwrdemo pwrhold reboot resolve retrysd ring rm sdformat sdhealth sdhealthfail sdremount sdpark sdrename "
            " sdstress slpdiag slpusb standby sync tail textaa touchdown touchup voiceprobe volume vtext wave wifisaved\n");
@@ -2744,6 +2744,15 @@ void consoleExec(char* line) {
         }
     } else if (strcmp(command, "ls") == 0) {
         consoleList(args);
+    } else if (strcmp(command, "cleanrect") == 0) {
+        int x = 0, y = 0, w = 0, h = 0;
+        if (args == nullptr || sscanf(args, "%d %d %d %d", &x, &y, &w, &h) != 4) {
+            printf("usage: cleanrect <x> <y> <w> <h>\n");
+        } else {
+            const bool ok = display.cleanWindow(static_cast<uint16_t>(x), static_cast<uint16_t>(y),
+                                                static_cast<uint16_t>(w), static_cast<uint16_t>(h));
+            printf("cleanrect: %d,%d %dx%d ok=%d\n", x, y, w, h, ok ? 1 : 0);
+        }
     } else if (strcmp(command, "clean") == 0) {
         // Force one non-differential GC16 sweep of the whole panel. This is the
         // only thing that removes residue left by skipped/partial drives.
