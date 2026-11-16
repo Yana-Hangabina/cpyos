@@ -58,6 +58,9 @@ if [[ -f ports/metalio_plus/build/cpyos_metalio_plus.elf \
   rm -rf "$FEATURE_ARTIFACTS"
 fi
 
+echo "== voice-memo WAV header (ASan/UBSan)"
+bash ports/metalio_plus/test/run_wav_header_test.sh
+
 echo "== xiaozhi voice framing (ASan/UBSan)"
 bash ports/metalio_plus/test/run_voice_frames_test.sh
 
