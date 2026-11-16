@@ -23,9 +23,12 @@ class PlusVoiceActivity final : public Activity {
   // autoTalk is what the physical AI key's long press requests: open the page
   // and begin listening as soon as the channel is up, instead of asking the
   // user to hold a second control while TLS negotiates.
+  // fromKey marks a page the AI key pushed on top of the current one (Home,
+  // reader, settings, ...). Back then pops to that page; the tools-drawer entry
+  // replaces My instead, so its Back keeps going to the app grid.
   explicit PlusVoiceActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
-                             bool autoTalk = false)
-      : Activity("PlusVoice", renderer, mappedInput), autoTalk_(autoTalk) {}
+                             bool autoTalk = false, bool fromKey = false)
+      : Activity("PlusVoice", renderer, mappedInput), autoTalk_(autoTalk), fromKey_(fromKey) {}
 
   void onEnter() override;
   void onExit() override;
@@ -73,6 +76,7 @@ class PlusVoiceActivity final : public Activity {
   bool wifiOwned_ = false;     // we brought the radio up; release it on exit
   bool exiting_ = false;
   bool autoTalk_ = false;          // long-press entry: listen once connected
+  bool fromKey_ = false;           // pushed by the AI key: Back pops to the caller
   bool pendingAutoTalk_ = false;   // connect in flight, start the turn on open
   bool autoConnectPending_ = false;  // start the session on the first loop
   char output_[128] = {0};

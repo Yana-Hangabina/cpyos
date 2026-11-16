@@ -147,4 +147,6 @@ Physical pass:
    again to stop and wait for the reply.
 3. On a modal page (Wi-Fi password keyboard), the key does nothing.
 4. On the AI page, the same key toggles the turn; Back leaves and releases a
-   radio this page brought up.
+   radio this page brought up. **Back returns to the page the key was pressed
+   on** (Home, reader, settings, ...); only the tools-drawer entry replaces My,
+   so its Back still lands on the app grid.

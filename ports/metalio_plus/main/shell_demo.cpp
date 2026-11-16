@@ -3245,8 +3245,8 @@ extern "C" void cpyos_shell_loop(void) {
             if (!blocked) {
                 const bool longPress = aiEvent == plus_ai_key::Event::Long;
                 if (!current->onAiKey(longPress)) {
-                    activityManager.pushActivity(
-                        std::make_unique<PlusVoiceActivity>(renderer, mappedInputManager, longPress));
+                    activityManager.pushActivity(std::make_unique<PlusVoiceActivity>(
+                        renderer, mappedInputManager, longPress, /*fromKey=*/true));
                 }
             }
         }

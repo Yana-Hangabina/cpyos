@@ -148,7 +148,13 @@ bool PlusVoiceActivity::onAiKey(const bool /*longPress*/) {
 }
 
 void PlusVoiceActivity::debugConfirm() { activateRow(selected_); }
-void PlusVoiceActivity::debugCancel() { activityManager.goToApps(); }
+void PlusVoiceActivity::debugCancel() {
+  if (fromKey_) {
+    activityManager.popActivity();
+  } else {
+    activityManager.goToApps();
+  }
+}
 
 /* ----------------------------------------------------------------- input -- */
 
@@ -356,7 +362,11 @@ void PlusVoiceActivity::loop() {
   pollSession();
 
   if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-    activityManager.goToApps();
+    if (fromKey_) {
+      activityManager.popActivity();
+    } else {
+      activityManager.goToApps();
+    }
     return;
   }
 
