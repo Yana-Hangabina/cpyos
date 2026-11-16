@@ -66,6 +66,13 @@ CONFIG_BT_NIMBLE_MSYS_2_BLOCK_COUNT=6
 CONFIG_BT_NIMBLE_ACL_BUF_COUNT=6
 CONFIG_BT_NIMBLE_ATT_MAX_PREP_ENTRIES=4
 CONFIG_BT_CTRL_BLE_ADV_REPORT_FLOW_CTRL_NUM=50
+# kiikoread's metalio47 profile keeps NimBLE's host allocations in PSRAM and
+# gives the host an 8 KiB stack; the internal pool is already shared by Wi-Fi,
+# TLS and the AI-voice/4G workers. The runtime probe in BleInput rejects a host
+# whose allocator is not actually external.
+CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
+# CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_INTERNAL is not set
+CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=8192
 CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y
 
 # WebSocket upload server on port 81 (Calibre plugin / fast uploads).
