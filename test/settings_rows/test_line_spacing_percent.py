@@ -175,7 +175,7 @@ def check_sources(sources):
     )
     if "STR_LINE_SPACING_PERCENT" in order:
         want(
-            order.index("STR_LINE_SPACING_PERCENT") > order.index("STR_DICT_PHRASE_FALLBACK"),
+            order.index("STR_LINE_SPACING_PERCENT") > order.index("STR_WORD_SPACING"),
             "the new key must be appended after the existing order",
         )
 
