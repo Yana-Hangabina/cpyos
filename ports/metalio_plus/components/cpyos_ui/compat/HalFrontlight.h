@@ -5,10 +5,10 @@
 // Plus frontlight: a warm/cool LED pair on GPIO6 (cool) / GPIO7 (warm), PWM
 // through LEDC (10-bit, 20 kHz), driven with the reference firmware's power
 // limit. FrontlightManager is NOT used here: its perceptual curve maps 100 % to
-// full duty, while the reference clamps the total to half scale
-// (`brightness * 1023 / 200`, see kiikoread metalio_hw.c). Over-driving the
-// LEDs is the one thing this hardware must not do, so the port owns the duty
-// math.
+// full duty, while the vendor clamps UI 100 % to 10 % of the PWM full scale
+// (`duty = full * brightness * 10 / 10000`, metalio-vendor frontlight.cc).
+// Over-driving the LEDs is the one thing this hardware must not do, so the
+// port owns the duty math.
 class HalFrontlight {
  public:
   static HalFrontlight& getInstance();

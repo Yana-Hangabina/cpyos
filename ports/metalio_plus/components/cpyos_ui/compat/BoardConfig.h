@@ -253,8 +253,8 @@
 #ifndef FREEINK_CAP_FRONTLIGHT
 #if defined(CPYOS_PLUS_PORT)
 // The Metalio E-INK4 Plus has a warm/cool LED pair on GPIO6/GPIO7. The port's
-// compat/HalFrontlight drives it with the reference half-scale power limit, so
-// the shared FrontlightManager curve (100 % -> full duty) is not used.
+// compat/HalFrontlight drives it with the vendor 10 % power cap, so the shared
+// FrontlightManager curve (100 % -> full duty) is not used.
 #define FREEINK_CAP_FRONTLIGHT 1
 #else
 #define FREEINK_CAP_FRONTLIGHT                                                                        \
