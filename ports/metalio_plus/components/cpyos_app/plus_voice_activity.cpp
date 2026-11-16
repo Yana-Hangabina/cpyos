@@ -14,6 +14,7 @@
 
 #include "I18n.h"
 #include "MappedInputManager.h"
+#include "SdCardFontSystem.h"
 #include "NetworkStartup.h"
 #include "activities/network/WifiSelectionActivity.h"
 #include "activities/util/KeyboardEntryActivity.h"
@@ -78,6 +79,12 @@ void PlusVoiceActivity::onExit() {
       LOG_ERR(kTag, "worker still exiting; leaving the radio up");
     }
     wifiOwned_ = false;
+  }
+  /* beginConnect() hands render memory back before the TLS session, and the
+   * popped-to reader's onEnter() does not run again. Reload the face here so a
+   * key-launched session does not return to a book drawn in the 8 pt fallback. */
+  if (fromKey_ && activityManager.isReaderActivity()) {
+    sdFontSystem.ensureLoaded(renderer);
   }
   LOG_INF(kTag, "exit");
   Activity::onExit();

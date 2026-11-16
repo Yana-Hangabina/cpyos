@@ -149,4 +149,8 @@ Physical pass:
 4. On the AI page, the same key toggles the turn; Back leaves and releases a
    radio this page brought up. **Back returns to the page the key was pressed
    on** (Home, reader, settings, ...); only the tools-drawer entry replaces My,
-   so its Back still lands on the app grid.
+   so its Back still lands on the app grid. When the page underneath is the
+   reader, `onExit` reloads the SD reader face (`sdFontSystem.ensureLoaded`):
+   `beginConnect()` hands render memory back before the TLS session and a pop
+   does not re-run the reader's `onEnter`, so without this the book would come
+   back in the 8 pt fallback.
