@@ -45,9 +45,14 @@ void PlusOtaActivity::onExit() {
     vTaskDelay(pdMS_TO_TICKS(20));
   }
   if (worker_ != nullptr) {
-    LOG_ERR("OTA", "worker did not stop; leaving it on the heap rather than deleting mid-write");
+    /* The worker may still be inside a socket or a flash write. Deleting it
+     * corrupts those; releasing the radio would deinitialize lwIP under its
+     * socket (tcpip_send_msg_wait_sem asserts "Invalid mbox"). Leave both
+     * alone: the page is gone, and a reboot is the recovery. */
+    LOG_ERR("OTA", "worker did not stop; leaving it and the radio up");
+  } else {
+    NetworkStartup::releaseRadio();
   }
-  NetworkStartup::releaseRadio();
   Activity::onExit();
 }
 
