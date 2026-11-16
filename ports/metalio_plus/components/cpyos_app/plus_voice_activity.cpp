@@ -84,6 +84,7 @@ void PlusVoiceActivity::onExit() {
    * popped-to reader's onEnter() does not run again. Reload the face here so a
    * key-launched session does not return to a book drawn in the 8 pt fallback. */
   if (fromKey_ && activityManager.isReaderActivity()) {
+    LOG_INF(kTag, "restoring the reader face after the voice session");
     sdFontSystem.ensureLoaded(renderer);
   }
   LOG_INF(kTag, "exit");
