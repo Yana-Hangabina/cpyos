@@ -142,6 +142,19 @@ machine and are summarized here by their key lines.
 | Display | VCOM compare | U (needs eyes) | `CMD:vcom <900..4000>` writes the TPS65185 VCOM for the next power-on (reboot restores the 1200 mV default). The vendor default is 1200; kiikoread measured 3000 as its unit's optimum, so this is the bench to compare 1200/1600/2000/3000 on the glass before changing anything permanent. `measure_vcom` is still unimplemented (no readback) |
 | Power | USB-less evidence | U | `battlog <min>` samples the BQ27220 once a minute to `/.crosspoint/power.log`; every light-sleep attempt appends a `wake reason=<timer|power|failed>` line and every boot a `boot reset=...` line, so a cable replug can be read back automatically. Steps in `docs/plus-usb-less-test.md` |
 
+## Remaining hardware decisions (2026-11-16 audit vs vendor/kiikoread)
+
+| Item | Current state | Reference | Why it is not changed yet |
+|---|---|---|---|
+| VCOM / black level | 1200 mV (`EPD_VCOM_MV`); `CMD:vcom <mV>` compares live, reboot restores | Vendor 1200 with 1600/2000 presets; kiikoread measured 3000 on its unit | Needs the user's eyes on this glass; a blind default change would trade contrast for lifetime |
+| CX25601N charge control | Read-only VBUS/CHG_STAT; software 3.1 V guard + P1.3 pulse; no fast-charge UI | Vendor 0.5/1/1.5 A page; kiikoread 500↔1000 mA with IINDPM | Cell VREG is undocumented; writing it is a guess. A read-only monitor page is the safe next step |
+| BATFET cutoff | Not written; software guard is the safety net | Vendor/kiikoread 3.1 V register | Needs a supervised battery-only session |
+| Touch deep sleep | Not configured | kiikoread `0xA5=3`, reset + `0xA4=0` on wake | Touch is not a wake source; a wrong sequence can leave the panel without touch until reboot |
+| USB MSC eject | Every exit reboots (`restartToHomeAfterStorageHandoff`) | Vendor `ReclaimSdAfterUsbDown` reuses the volume | One known eject wedge; no-reboot reclaim is a separate storage-lifecycle task |
+| 4G SIM/status UI | IP + CSQ/dBm row; no SIM switch or signal bars | Vendor network tab has both | No modem unit; CSQ/CEREG probes already use try-lock so the UI never waits on a busy modem |
+| Haptics | 35/50/70 ms steady-on | Vendor 50 Hz soft PWM at 14/18/20 ms | Motor polarity/feel must be checked on hardware before changing the waveform |
+| Camera / 4G / BLE pager | Code present; no module/pager on this unit | Vendor/kiikoread | Hardware-blocked (B), listed in the batches above |
+
 ## Deliberately not ported (with reasons)
 
 These are the remaining vendor/CPYOS features that are **not** in this port. Each
