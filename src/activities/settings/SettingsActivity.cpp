@@ -1,4 +1,9 @@
 #include "SettingsActivity.h"
+
+#if defined(CROSSPOINT_PLUS_PORT)
+#include "plus_battery.h"
+#include "plus_charger.h"
+#endif
 #include "components/StatusCards.h"
 #if defined(CROSSPOINT_PLUS_PORT)
 #include <PlusCellular.h>
@@ -161,6 +166,7 @@ SettingsGroup groupForSetting(const SettingInfo& setting) {
       return {StrId::STR_SET_GROUP_SLEEP_STANDBY, 0};
     case SettingAction::BluetoothAudio:
     case SettingAction::CellularStatus:
+    case SettingAction::ChargingStatus:
       // Metalio Plus only; there is no dedicated group, so it lands with the
       // rest of the board-specific rows at the end of the Controls tab.
       return {StrId::STR_SET_GROUP_OTHER, 9};
@@ -519,6 +525,7 @@ void SettingsActivity::rebuildSettingsLists() {
   // SettingsList.h carries no category (like the standby-image actions), so the
   // visible row is appended here, at the end of the Controls tab.
   controlsSettings.push_back(SettingInfo::Action(StrId::STR_BT_AUDIO, SettingAction::BluetoothAudio));
+  controlsSettings.push_back(SettingInfo::Action(StrId::STR_CHARGER, SettingAction::ChargingStatus));
   if (SETTINGS.cellularPresent) {
     controlsSettings.push_back(SettingInfo::Action(StrId::STR_NETWORK_4G, SettingAction::CellularStatus));
   }
@@ -966,6 +973,12 @@ void SettingsActivity::toggleCurrentSetting() {
             if (valuePtr == &CrossPointSettings::uiFontScale) {
               RenderLock lock;
               typography::apply(renderer, idx);
+#if CROSSPOINT_VECTOR_FONTS
+              // The core/font-extra UI faces are built at the new role sizes;
+              // without this a title drawn at a size that did not exist before
+              // boxes until the next ensureLoaded (reader or app entry).
+              sdFontSystem.loadSupplementFonts(renderer, SETTINGS.fontPointSize);
+#endif
             }
 #if CROSSPOINT_CAP_BUZZER_FEEDBACK
             // Preview the sound the user just picked. The tap on the option row
@@ -1135,6 +1148,27 @@ void SettingsActivity::toggleCurrentSetting() {
       case SettingAction::SdFirmwareUpdate:
         startActivityForResultWith<SdFirmwareUpdateActivity>(resultHandler);
         break;
+      case SettingAction::ChargingStatus:
+#if defined(CROSSPOINT_PLUS_PORT)
+      {
+        plus_battery_sample_t battery{};
+        const bool haveBattery = PlusBattery_Read(&battery);
+        plus_charger_sample_t charger{};
+        const bool haveCharger = PlusCharger_Read(&charger) && charger.valid;
+        char body[128];
+        std::snprintf(body, sizeof(body), "%d mV %d mA %d%% | VBUS: %s CHG: %s",
+                      haveBattery ? battery.millivolts : 0, haveBattery ? battery.milliamps : 0,
+                      haveBattery ? battery.soc_percent : 0,
+                      haveCharger ? PlusCharger_VbusName(charger.vbus) : "?",
+                      haveCharger ? PlusCharger_ChargeName(charger.chg_stat) : "?");
+        {
+          RenderLock lock(*this);
+          status_card::showMessage(renderer, tr(STR_CHARGER), body);
+        }
+        requestUpdate();
+      }
+#endif
+      break;
       case SettingAction::CellularStatus:
 #if defined(CROSSPOINT_PLUS_PORT)
       {

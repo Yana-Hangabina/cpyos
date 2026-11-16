@@ -49,6 +49,8 @@ enum class SettingAction {
   BluetoothAudio,
   // Metalio E-INK4 Plus only: read-only 4G status (signal/IP).
   CellularStatus,
+  // Metalio E-INK4 Plus only: read-only charger/battery status.
+  ChargingStatus,
 };
 
 struct SettingInfo {

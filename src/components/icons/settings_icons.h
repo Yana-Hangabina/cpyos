@@ -51,6 +51,7 @@ inline const freeink::Icon* forSetting(const StrId id) {
       return &icon_clock_48;
     case StrId::STR_HIDE_BATTERY:
     case StrId::STR_BATTERY:
+    case StrId::STR_CHARGER:
       return &icon_battery_48;
     case StrId::STR_REFRESH_FREQ:
     case StrId::STR_PERIODIC_REFRESH:
