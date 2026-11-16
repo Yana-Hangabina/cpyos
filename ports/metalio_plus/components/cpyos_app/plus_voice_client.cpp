@@ -39,9 +39,11 @@ constexpr int kFrameMs = 60;
 constexpr int kFrameSamples = kSampleRate / 1000 * kFrameMs; /* 960 */
 constexpr int kChannels = 1;
 
-/* Internal stack: the worker feeds I2S and parses server JSON, and a PSRAM stack
- * may not be used for that on this board (see the port memory notes). 16 KiB
- * covers libopus' alloca-based encoder/decoder scratch plus cJSON. */
+/* PSRAM stack: only sockets and I2S run here, never an internal-flash write.
+ * xTaskCreatePinnedToCoreWithCaps counts StackType_t WORDS on this core, so
+ * 16K words = 64 KiB. The measured worker used ~52 KiB before exiting (stack
+ * free 13752 B); do not "correct" this to 16 KiB, the TLS/Opus frames live on
+ * this stack. */
 constexpr uint32_t kWorkerStackBytes = 16 * 1024;
 constexpr int kConnectWaitMs = 12000;
 constexpr int kHelloWaitMs = 10000;
@@ -550,6 +552,19 @@ void runWorker() {
   opus.reserve(MAX_OPUS_PACKET_SIZE);
   pcm.reserve(2 * kFrameSamples);
   packet.reserve(kAudioMax);
+
+  // Prove the encoder actually allocated before declaring the channel usable;
+  // libopus allocates lazily after hello, and a failure used to leave the page
+  // Connected with every Encode() silently false.
+  {
+    std::vector<int16_t> probe(static_cast<size_t>(kFrameSamples), 0);
+    std::vector<uint8_t> probeOpus;
+    if (!encoder.Encode(std::move(probe), probeOpus)) {
+      g_ctx.error.store(kErrMemory);
+      LOG_ERR(kTag, "opus encoder unavailable after hello");
+      return;
+    }
+  }
 
   g_ctx.phase.store(static_cast<int>(Phase::Connected));
   LOG_INF(kTag, "channel open: server %d Hz/%d ms, ptt ready", g_ctx.serverSampleRate, g_ctx.serverFrameMs);

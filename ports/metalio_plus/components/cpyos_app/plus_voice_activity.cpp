@@ -45,6 +45,7 @@ void PlusVoiceActivity::onEnter() {
   wifiOwned_ = false;
   pendingAutoTalk_ = false;
   autoConnectPending_ = false;
+  touchTalk_ = false;
   output_[0] = '\0';
 
   plus_voice::loadConfig(config_);
@@ -89,11 +90,28 @@ bool PlusVoiceActivity::preventAutoSleep() {
   return talkHeld_ || pendingAutoTalk_ || plus_voice::status().ptt;
 }
 
+void PlusVoiceActivity::prepareForSleep() {
+  // Standby does not call onExit; leaving a WebSocket/TLS session open across
+  // light sleep would cut the rails under a live socket. Stop it here, on the
+  // UI task, before the park sequence.
+  touchTalk_ = false;
+  pendingAutoTalk_ = false;
+  autoConnectPending_ = false;
+  setTalk(false);
+  plus_audio_pa(false);
+  (void)plus_voice::stop();
+  if (wifiOwned_) {
+    NetworkStartup::releaseRadio();
+    wifiOwned_ = false;
+  }
+}
+
 bool PlusVoiceActivity::onAiKey(const bool /*longPress*/) {
   const plus_voice::Phase phase = plus_voice::status().phase;
   if (phase == plus_voice::Phase::Connected) {
     // One press, one state change: the key is the hands-free talk toggle while
     // this page is in front.
+    if (talkHeld_) touchTalk_ = false;
     setTalk(!talkHeld_);
     return true;
   }
@@ -269,6 +287,7 @@ void PlusVoiceActivity::beginConnect() {
 }
 
 void PlusVoiceActivity::endSession() {
+  touchTalk_ = false;
   setTalk(false);
   plus_voice::stop();
   plus_audio_pa(false);
@@ -336,6 +355,7 @@ void PlusVoiceActivity::loop() {
       }
     } else if (confirmTalk_) {
       confirmTalk_ = false;
+      touchTalk_ = false;
       setTalk(false);
       return;
     }
@@ -350,7 +370,16 @@ void PlusVoiceActivity::loop() {
   const Rect talk = talkRect();
   const bool onCapsule = contact && tx >= talk.x && tx < talk.x + talk.width && ty >= talk.y &&
                          ty < talk.y + talk.height;
-  if (onCapsule != talkHeld_ && (onCapsule || talkHeld_)) setTalk(onCapsule);
+  // Touch owns only the turn it started. The old "no contact => stop" rule
+  // also fired for a turn started by the AI key or Confirm, stopping it one
+  // frame after it began.
+  if (onCapsule && !touchTalk_ && !talkHeld_) {
+    touchTalk_ = true;
+    setTalk(true);
+  } else if (!onCapsule && touchTalk_) {
+    touchTalk_ = false;
+    setTalk(false);
+  }
 #else
   (void)0;
 #endif

@@ -3223,7 +3223,8 @@ extern "C" void cpyos_shell_loop(void) {
                                  std::strcmp(name, "KeyboardEntry") == 0 ||
                                  std::strcmp(name, "OtaUpdate") == 0 || std::strcmp(name, "UsbDrive") == 0 ||
                                  std::strcmp(name, "PlusTransfer") == 0 || std::strcmp(name, "PlusOta") == 0 ||
-                                 std::strcmp(name, "PlusCamera") == 0 || std::strcmp(name, "PowerOff") == 0;
+                                 std::strcmp(name, "PlusCamera") == 0 || std::strcmp(name, "PowerOff") == 0 ||
+                                 std::strcmp(name, "PlusVoiceMemo") == 0 || std::strcmp(name, "PlusBtAudio") == 0;
             if (!blocked) {
                 const bool longPress = aiEvent == plus_ai_key::Event::Long;
                 if (!current->onAiKey(longPress)) {

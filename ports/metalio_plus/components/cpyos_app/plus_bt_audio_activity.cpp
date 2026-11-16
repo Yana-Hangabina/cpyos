@@ -30,11 +30,13 @@ constexpr uint32_t kWorkerStackBytes = 4 * 1024;
  * exists at a time and jobs never overlap, which is what startJob() enforces. */
 struct WorkerCtx {
   int job;          /* PlusBtAudioActivity::Job */
-  const char* address;
+  // Copied, not pointed at: the page may be destroyed while a timed-out worker
+  // is still inside the 700 ms UART gaps, and its device vector dies with it.
+  char address[64];
   std::atomic<bool> done{true};
   std::atomic<int> error{0};
 };
-WorkerCtx g_worker{0, nullptr};
+WorkerCtx g_worker{0, {0}};
 
 using plus_bt_audio::isConnectSuccess;
 using plus_bt_audio::isConnectTimeout;
@@ -139,7 +141,10 @@ void PlusBtAudioActivity::startJob(const Job job, const char* address) {
   if (workerBusy()) return;
   job_ = job;
   g_worker.job = static_cast<int>(job);
-  g_worker.address = address;
+  g_worker.address[0] = '\0';
+  if (address != nullptr) {
+    std::strncpy(g_worker.address, address, sizeof(g_worker.address) - 1);
+  }
   g_worker.error.store(0);
   g_worker.done.store(false);
 

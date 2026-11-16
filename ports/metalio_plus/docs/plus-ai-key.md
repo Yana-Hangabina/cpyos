@@ -51,7 +51,7 @@ were already in that pool (observed internal free ~35–50 KB, largest block
 
 | consumer | where | size | note |
 |---|---|---:|---|
-| voice worker task | **PSRAM** | 16 KiB stack | started/removed with the caps variants; only sockets + I2S calls run there, never internal flash |
+| voice worker task | **PSRAM** | 16K words = **64 KiB** stack | started/removed with the caps variants; only sockets + I2S calls run there, never internal flash |
 | opus encoder + decoder | internal heap | runtime, small | libopus state, freed when the worker exits |
 | audio slots | **PSRAM** | 8 × 1,026 B ≈ 8 KiB | queue between capture and the sender |
 | microphone frame | internal `.bss` | 3,840 B | `g_micStereo` (stereo 60 ms @16 kHz) |
@@ -120,13 +120,14 @@ Measured on 2026-11-16 with the saved AP associated (`internal largest=27,648`):
 ```
 voiceprobe: start=1 phase=1 err=0 largest=27648
 [VOICE] worker up: stack in PSRAM, internal largest=27648
-[VOICE] worker exited; stack free=13752        # 2.6 KiB high-water
+[VOICE] worker exited; stack free=13752        # ~52 KiB used of 64 KiB
 voiceprobe: stopped phase=3                    # refused local port, expected
 ```
 
 `voiceprobe` starts the real worker against `ws://127.0.0.1:9/` and stops it;
-it needs no xiaozhi server. The important part is that the 16 KiB stack no
-longer comes out of the 27,648-byte internal block.
+it needs no xiaozhi server. The important part is that the 64 KiB stack no
+longer comes out of the 27,648-byte internal block; the measured high-water is
+why it must not be shrunk to the advertised 16 KiB.
 
 Physical pass:
 

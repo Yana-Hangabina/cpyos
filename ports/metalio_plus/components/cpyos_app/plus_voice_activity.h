@@ -33,6 +33,7 @@ class PlusVoiceActivity final : public Activity {
   void render(RenderLock&&) override;
   bool preventAutoSleep() override;
   bool onAiKey(bool longPress) override;
+  void prepareForSleep() override;
 
   // Serial hooks (bench harness drives the page without touching the panel).
   void debugConfirm() override;
@@ -68,6 +69,7 @@ class PlusVoiceActivity final : public Activity {
   bool lastPtt_ = false;
   bool talkHeld_ = false;      // level state pushed to the worker
   bool confirmTalk_ = false;   // this Confirm press started a talk turn
+  bool touchTalk_ = false;     // the current turn was started by the capsule
   bool wifiOwned_ = false;     // we brought the radio up; release it on exit
   bool exiting_ = false;
   bool autoTalk_ = false;          // long-press entry: listen once connected
