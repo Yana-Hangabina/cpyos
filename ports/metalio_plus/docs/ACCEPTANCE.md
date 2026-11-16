@@ -108,7 +108,12 @@ against the bring-up image over USB.
 - [x] AI key routing: an injected short key opens `PlusVoice` from Home,
       Settings and `EpubReader`; Back pops to that same page (reader page kept)
 - [x] Microphone capture: `audio mic 30` -> `frames=30 rms=177` (ambient), mic
-      path live at 16 kHz after the BT/voice work
+      path live at 16 kHz after the BT/voice work; after a full Wi-Fi scan +
+      radio release, `audio tone 300` wrote 4800 frames and `audio mic 20`
+      returned `rms=243`
+- [x] Radio memory cycle: internal free 49,111 B during a scan, 73,023 B after
+      `radiooff` (`NetworkStartup::prepare()` reclaims the font caches); no
+      leak across a second start/release cycle
 - [x] Storage park: `sdpark: read1=40 pos=40 park=1 restore=1 read2=40
       match=1 contiguous=1`
 - [x] Embedded CFF font: a 5.6 KB CFF-subset EPUB opened and rendered page 0
