@@ -62,6 +62,9 @@ fi
 echo "== voice-memo WAV header (ASan/UBSan)"
 bash ports/metalio_plus/test/run_wav_header_test.sh
 
+echo "== byte-mode QR version table (ASan/UBSan)"
+bash ports/metalio_plus/test/run_qr_version_test.sh
+
 echo "== xiaozhi voice framing (ASan/UBSan)"
 bash ports/metalio_plus/test/run_voice_frames_test.sh
 
