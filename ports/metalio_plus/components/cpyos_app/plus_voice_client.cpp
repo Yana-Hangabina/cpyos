@@ -15,6 +15,7 @@
 #include <opus_decoder.h>
 #include <opus_encoder.h>
 #include <plus_audio.h>
+#include <PlusCellular.h>
 
 #include <cstdio>
 #include <cstring>
@@ -489,6 +490,7 @@ void runWorker() {
   g_ctx.serverSampleRate = 24000;
   g_ctx.serverFrameMs = kFrameMs;
 
+  const bool cellularWasActive = plus_cellular_active();
   if (!ensureMode1()) {
     g_ctx.error.store(kErrAudioReady);
     return;
@@ -519,6 +521,21 @@ void runWorker() {
   LOG_INF(kTag, "connecting %s (version %u, token=%d)", describeUrl(g_ctx.cfg.url).c_str(),
           static_cast<unsigned>(g_ctx.cfg.version), g_ctx.cfg.token[0] != '\0' ? 1 : 0);
 
+  // plus_audio's mode-1 handshake may cut P14 and stop the modem. The
+  // vendor recovers it asynchronously; do not race the socket against that
+  // recovery when 4G was the active link before the handshake.
+  if (cellularWasActive && !plus_cellular_active()) {
+    LOG_INF(kTag, "waiting for 4G recovery after the audio rail reset");
+    const uint32_t deadline = millis() + 20000;
+    while (!plus_cellular_active() && static_cast<int32_t>(deadline - millis()) > 0) {
+      vTaskDelay(pdMS_TO_TICKS(200));
+    }
+    if (!plus_cellular_active()) {
+      g_ctx.error.store(kErrConnect);
+      LOG_ERR(kTag, "4G did not recover after the audio rail reset");
+      return;
+    }
+  }
   bool opened = openSocket(wantsTls);
   if (!opened && wantsTls && !g_ctx.stop.load()) {
     /* Vendor-adjacent fallback: the port already builds with

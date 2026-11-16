@@ -131,7 +131,7 @@ endif()
 idf_component_register(
     SRCS ${APP_SOURCES}
     INCLUDE_DIRS ${APP_INCLUDES}
-    REQUIRES cpyos_ui cpyos_books freeink_font ArduinoJson pubsubclient qrcode esp_http_client
+    REQUIRES cpyos_ui cpyos_books cpyos_cellular freeink_font ArduinoJson pubsubclient qrcode esp_http_client
              # AI-voice client (plus_voice_client.cpp / plus_voice_activity.cpp).
              # Namespaced build names of the managed components declared in
              # main/idf_component.yml; esp-opus is listed explicitly because
