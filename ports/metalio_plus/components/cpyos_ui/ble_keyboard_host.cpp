@@ -317,6 +317,9 @@ int gapEvent(struct ble_gap_event* event, void* arg) {
             if (event->connect.status == 0) {
                 s_conn = event->connect.conn_handle;
                 host.connecting_ = false;
+                host.autoReconnect_ = true;
+                host.reconnectAttempts_ = 0;
+                host.reconnectAtMs_ = 0;
                 s_svcStart = s_svcEnd = s_reportVal = 0;
                 ble_gap_security_initiate(s_conn);
                 static const ble_uuid16_t hidUuid = BLE_UUID16_INIT(kHidService);
@@ -333,6 +336,14 @@ int gapEvent(struct ble_gap_event* event, void* arg) {
             s_conn = BLE_HS_CONN_HANDLE_NONE;
             host.connected_ = false;
             host.connecting_ = false;
+            if (host.autoReconnect_ && host.reconnectAttempts_ < BleKeyboardHost::kMaxReconnectAttempts &&
+                host.connAddr_[0] != '\0') {
+                host.reconnectAtMs_ = millis() + 4000;
+                host.reconnectAttempts_ = host.reconnectAttempts_ + 1;
+                ESP_LOGI(TAG, "link dropped; reconnect %u/%u in 4 s",
+                         static_cast<unsigned>(host.reconnectAttempts_),
+                         static_cast<unsigned>(BleKeyboardHost::kMaxReconnectAttempts));
+            }
             return 0;
         case BLE_GAP_EVENT_NOTIFY_RX: {
             uint8_t buffer[32] = {};
@@ -431,11 +442,22 @@ bool BleKeyboardHost::end(uint32_t) {
     begun_ = false;
     connected_ = false;
     connecting_ = false;
+    autoReconnect_ = false;
+    reconnectAtMs_ = 0;
+    reconnectAttempts_ = 0;
     s_synced = false;
     return true;
 }
 
 void BleKeyboardHost::poll() {
+    if (reconnectAtMs_ != 0 && !connected_ && !connecting_ &&
+        static_cast<int32_t>(millis() - reconnectAtMs_) >= 0) {
+        reconnectAtMs_ = 0;
+        if (!connect(connAddr_) && reconnectAttempts_ < kMaxReconnectAttempts) {
+            reconnectAttempts_ = reconnectAttempts_ + 1;
+            reconnectAtMs_ = millis() + 4000;
+        }
+    }
     if (scanning_ && scanDeadlineMs_ != 0 && millis() >= scanDeadlineMs_) {
         stopScan();
     }
@@ -510,6 +532,8 @@ bool BleKeyboardHost::connect(const char* addr) {
 }
 
 void BleKeyboardHost::disconnect() {
+    autoReconnect_ = false;
+    reconnectAtMs_ = 0;
     if (s_conn != BLE_HS_CONN_HANDLE_NONE) {
         ble_gap_terminate(s_conn, BLE_ERR_REM_USER_CONN_TERM);
     }
@@ -530,6 +554,10 @@ const PairedHidDevice& BleKeyboardHost::paired(uint8_t i) const {
 }
 
 void BleKeyboardHost::forget(const char* addr) {
+    if (addr != nullptr && std::strcmp(addr, connAddr_) == 0) {
+        autoReconnect_ = false;
+        reconnectAtMs_ = 0;
+    }
     uint8_t write = 0;
     for (uint8_t i = 0; i < bondCount_; ++i) {
         if (std::strcmp(bonds_[i].addr, addr) != 0) bonds_[write++] = bonds_[i];

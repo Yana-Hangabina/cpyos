@@ -140,6 +140,12 @@ class BleKeyboardHost {
   volatile bool scanning_ = false;
   bool begun_ = false;
   uint32_t scanDeadlineMs_ = 0;
+  // Reconnect the last selected pager after a link drop. Cleared by an
+  // explicit disconnect/forget/end; bounded so a pager left off cannot spin.
+  bool autoReconnect_ = false;
+  uint32_t reconnectAtMs_ = 0;
+  uint8_t reconnectAttempts_ = 0;
+  static constexpr uint8_t kMaxReconnectAttempts = 5;
 };
 
 }  // namespace freeink
