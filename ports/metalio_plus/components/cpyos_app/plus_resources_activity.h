@@ -43,13 +43,19 @@ class PlusResourcesActivity final : public UiListActivity {
  private:
   enum class State : uint8_t { List, Binding, Fetching, Downloading, Error };
   enum class Job : uint8_t { None, Bind, Fetch, Download };
+  enum class PendingAction : uint8_t { None, Bind, Fetch, Download };
 
   bool busy() const { return job_ != Job::None; }
   void rebuildRows();
   void startBind();
   void startFetch();
   void startDownload(int item_index);
-  bool ensureWifi();
+  void queueJob(PendingAction action, int item_index);
+  void beginBindJob();
+  void beginFetchJob();
+  void beginDownloadJob(int item_index);
+  void ensureWifi();
+  void onWifiSelectionComplete(bool success);
   bool startWorker(Job job, int item_index);
   static void workerTrampoline(void* param);
   void runWorker();
@@ -70,6 +76,8 @@ class PlusResourcesActivity final : public UiListActivity {
   Job retry_job_ = Job::None;
   int retry_index_ = -1;
   int job_index_ = -1;
+  PendingAction pending_action_ = PendingAction::None;
+  int pending_index_ = -1;
   bool fetched_ = false;
   bool wifi_owned_ = false;
   bool time_sync_suspended_ = false;

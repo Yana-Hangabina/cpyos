@@ -12,6 +12,7 @@
 #include <utility>
 
 #include "BackgroundWork.h"
+#include "activities/network/WifiSelectionActivity.h"
 #include "FontCacheManager.h"
 #include "LibraryBuilder.h"
 #include "Logging.h"
@@ -204,10 +205,108 @@ void PlusResourcesActivity::startBind() {
     setError(tr(STR_RESOURCE_KEY_MISSING));
     return;
   }
-  if (!ensureWifi()) {
+  queueJob(PendingAction::Bind, -1);
+}
+
+void PlusResourcesActivity::startFetch() {
+  if (busy()) return;
+  if (!plus_resources::configured()) {
+    setError(tr(STR_RESOURCE_KEY_MISSING));
+    return;
+  }
+  queueJob(PendingAction::Fetch, -1);
+}
+
+void PlusResourcesActivity::startDownload(const int item_index) {
+  if (busy()) return;
+  if (item_index < 0 || item_index >= static_cast<int>(items_.size())) return;
+  if (!items_[item_index].supported || items_[item_index].state == plus_resources::ItemState::Unsupported) {
+    setError(tr(STR_UNSUPPORTED_RESOURCE));
+    return;
+  }
+  queueJob(PendingAction::Download, item_index);
+}
+
+void PlusResourcesActivity::queueJob(const PendingAction action, const int item_index) {
+  pending_action_ = action;
+  pending_index_ = item_index;
+  ensureWifi();
+}
+
+void PlusResourcesActivity::ensureWifi() {
+  // Wi-Fi is required before the worker starts. Keep the time-sync pause for
+  // the whole session, then try the last saved AP silently. If that is not
+  // possible, hand the user the normal Wi-Fi picker instead of failing with a
+  // generic error: the resource action stays queued until the sheet returns.
+  if (!time_sync_suspended_) {
+    NetworkStartup::suspendTimeSync();
+    time_sync_suspended_ = true;
+  }
+  if (static_cast<int>(WiFi.getMode()) != static_cast<int>(WIFI_MODE_NULL) && WiFi.status() == WL_CONNECTED) {
+    onWifiSelectionComplete(true);
+    return;
+  }
+
+  bool connectedSilently = false;
+  {
+    HalPowerManager::Lock power_lock(/*quiet=*/true);
+    WIFI_STORE.loadFromFile();
+    const auto credential = WIFI_STORE.findCredential(WIFI_STORE.getLastConnectedSsid());
+    if (credential.has_value()) {
+      LOG_INF("RES", "connecting saved network %.32s", credential->ssid.c_str());
+      NetworkStartup::prepare(renderer);
+      if (NetworkStartup::setMode(renderer, WIFI_STA)) {
+        WiFi.begin(credential->ssid.c_str(), credential->password.c_str());
+        const uint32_t deadline = millis() + kConnectTimeoutMs;
+        while (WiFi.status() != WL_CONNECTED && static_cast<int32_t>(deadline - millis()) > 0) {
+          delay(100);
+        }
+        connectedSilently = WiFi.status() == WL_CONNECTED;
+        LOG_INF("RES", "saved network connect %s", connectedSilently ? "ok" : "failed");
+      }
+      if (!connectedSilently) NetworkStartup::releaseRadio();
+    } else {
+      LOG_INF("RES", "no saved network; opening the Wi-Fi picker");
+    }
+  }
+  if (connectedSilently) {
+    wifi_owned_ = true;
+    onWifiSelectionComplete(true);
+    return;
+  }
+
+  wifi_owned_ = true;
+  if (!startActivityForResultWith<WifiSelectionActivity>(
+          [this](const ActivityResult& result) { onWifiSelectionComplete(!result.isCancelled); })) {
+    wifi_owned_ = false;
+    pending_action_ = PendingAction::None;
+    pending_index_ = -1;
+    setError(tr(STR_FONT_EXTRAS_NEED_WIFI));
+  }
+}
+
+void PlusResourcesActivity::onWifiSelectionComplete(const bool success) {
+  if (!success) {
+    pending_action_ = PendingAction::None;
+    pending_index_ = -1;
     setError(tr(STR_FONT_EXTRAS_NEED_WIFI));
     return;
   }
+  const PendingAction action = pending_action_;
+  const int item_index = pending_index_;
+  pending_action_ = PendingAction::None;
+  pending_index_ = -1;
+  if (action == PendingAction::Bind) {
+    beginBindJob();
+  } else if (action == PendingAction::Fetch) {
+    beginFetchJob();
+  } else if (action == PendingAction::Download) {
+    beginDownloadJob(item_index);
+  }
+}
+
+void PlusResourcesActivity::beginBindJob() {
+  if (busy()) return;
   state_ = State::Binding;
   job_ = Job::Bind;
   job_index_ = -1;
@@ -224,16 +323,8 @@ void PlusResourcesActivity::startBind() {
   if (!startWorker(Job::Bind, -1)) setError(tr(STR_MEMORY_ERROR));
 }
 
-void PlusResourcesActivity::startFetch() {
+void PlusResourcesActivity::beginFetchJob() {
   if (busy()) return;
-  if (!plus_resources::configured()) {
-    setError(tr(STR_RESOURCE_KEY_MISSING));
-    return;
-  }
-  if (!ensureWifi()) {
-    setError(tr(STR_FONT_EXTRAS_NEED_WIFI));
-    return;
-  }
   state_ = State::Fetching;
   job_ = Job::Fetch;
   job_index_ = -1;
@@ -250,13 +341,9 @@ void PlusResourcesActivity::startFetch() {
   if (!startWorker(Job::Fetch, -1)) setError(tr(STR_MEMORY_ERROR));
 }
 
-void PlusResourcesActivity::startDownload(const int item_index) {
+void PlusResourcesActivity::beginDownloadJob(const int item_index) {
   if (busy()) return;
   if (item_index < 0 || item_index >= static_cast<int>(items_.size())) return;
-  if (!ensureWifi()) {
-    setError(tr(STR_FONT_EXTRAS_NEED_WIFI));
-    return;
-  }
   job_item_ = items_[item_index];
   download_title_ = job_item_.display_name.empty() ? std::string(job_item_.name.c_str()) : std::string(job_item_.display_name.c_str());
   state_ = State::Downloading;
@@ -273,40 +360,6 @@ void PlusResourcesActivity::startDownload(const int item_index) {
   last_paint_ms_ = job_started_ms_;
   requestUpdateAndWait();
   if (!startWorker(Job::Download, item_index)) setError(tr(STR_MEMORY_ERROR));
-}
-
-bool PlusResourcesActivity::ensureWifi() {
-  if (!time_sync_suspended_) {
-    NetworkStartup::suspendTimeSync();
-    time_sync_suspended_ = true;
-  }
-  if (static_cast<int>(WiFi.getMode()) != static_cast<int>(WIFI_MODE_NULL) && WiFi.status() == WL_CONNECTED) {
-    return true;
-  }
-
-  HalPowerManager::Lock power_lock(/*quiet=*/true);
-  WIFI_STORE.loadFromFile();
-  const auto credential = WIFI_STORE.findCredential(WIFI_STORE.getLastConnectedSsid());
-  if (!credential.has_value()) {
-    LOG_INF("RES", "no saved network to connect silently");
-    return false;
-  }
-  LOG_INF("RES", "connecting saved network %.32s", credential->ssid.c_str());
-  NetworkStartup::prepare(renderer);
-  if (!NetworkStartup::setMode(renderer, WIFI_STA)) return false;
-  WiFi.begin(credential->ssid.c_str(), credential->password.c_str());
-  const uint32_t deadline = millis() + kConnectTimeoutMs;
-  while (WiFi.status() != WL_CONNECTED && static_cast<int32_t>(deadline - millis()) > 0) {
-    delay(100);
-  }
-  const bool connected = WiFi.status() == WL_CONNECTED;
-  LOG_INF("RES", "saved network connect %s", connected ? "ok" : "failed");
-  if (connected) {
-    wifi_owned_ = true;
-  } else {
-    NetworkStartup::releaseRadio();
-  }
-  return connected;
 }
 
 bool PlusResourcesActivity::startWorker(const Job job, const int item_index) {
