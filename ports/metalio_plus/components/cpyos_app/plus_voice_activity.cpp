@@ -99,14 +99,29 @@ void PlusVoiceActivity::prepareForSleep() {
   autoConnectPending_ = false;
   setTalk(false);
   plus_audio_pa(false);
-  (void)plus_voice::stop();
+  const bool stopped = plus_voice::stop();
   if (wifiOwned_) {
-    NetworkStartup::releaseRadio();
+    // Same rule as onExit: never tear the radio down under a worker that is
+    // still inside TLS. A failed stop leaves the page flagged so Standby's
+    // sleep gate refuses the park instead of cutting a live socket.
+    if (stopped) {
+      NetworkStartup::releaseRadio();
+    } else {
+      LOG_ERR(kTag, "worker still exiting at sleep; leaving the radio up");
+    }
     wifiOwned_ = false;
   }
 }
 
 bool PlusVoiceActivity::onAiKey(const bool /*longPress*/) {
+  if (!config_.valid()) {
+    // Do not latch a pending turn against an unconfigured page: it would keep
+    // preventAutoSleep() true and auto-start later when a URL is entered.
+    pendingAutoTalk_ = false;
+    notice_ = StrId::STR_NO_SERVER_URL;
+    requestUpdate();
+    return true;
+  }
   const plus_voice::Phase phase = plus_voice::status().phase;
   if (phase == plus_voice::Phase::Connected) {
     // One press, one state change: the key is the hands-free talk toggle while

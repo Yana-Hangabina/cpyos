@@ -338,6 +338,17 @@ int gapEvent(struct ble_gap_event* event, void* arg) {
                 std::snprintf(host.connectFailure_, sizeof(host.connectFailure_), "connect failed (%d)",
                               event->connect.status);
                 s_conn = BLE_HS_CONN_HANDLE_NONE;
+                // The HCI result is asynchronous: poll()'s synchronous-failure
+                // branch never sees it, so reschedule here or only one retry
+                // would ever run.
+                if (host.autoReconnect_ && host.reconnectAttempts_ < BleKeyboardHost::kMaxReconnectAttempts &&
+                    host.connAddr_[0] != '\0') {
+                    host.reconnectAttempts_ = host.reconnectAttempts_ + 1;
+                    host.reconnectAtMs_ = millis() + 4000;
+                    ESP_LOGI(TAG, "connect failed; retry %u/%u in 4 s",
+                             static_cast<unsigned>(host.reconnectAttempts_),
+                             static_cast<unsigned>(BleKeyboardHost::kMaxReconnectAttempts));
+                }
             }
             return 0;
         case BLE_GAP_EVENT_DISCONNECT:

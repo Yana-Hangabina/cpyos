@@ -195,6 +195,7 @@ void pushFrameBuffer(HalDisplay::RefreshMode mode, DisplayRefreshContext context
     // The waveform is only swapped by experimental paths; keep the balanced
     // profile explicit so a stale selection cannot leak in.
     epd_hl_waveform(hl, &MY_WAVEFORM);
+    armScanWatchdog(3000);
     if (s_bootClean) {
         s_bootClean = false;
         s_firstPush = false;
@@ -262,6 +263,7 @@ void pushFrameBuffer(HalDisplay::RefreshMode mode, DisplayRefreshContext context
         }
         ESP_LOGI("PLUS", "wave %s", waveName);
     }
+    disarmScanWatchdog();
     epd_poweroff();
     s_railsOn = false;
     notePush(startedUs);
@@ -526,9 +528,9 @@ void HalDisplay::displayWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h, b
     if (x >= DISPLAY_WIDTH || y >= DISPLAY_HEIGHT) {
         return;
     }
-    // Reject empty/out-of-range windows. The rect itself is no longer passed to
-    // epd_hl_update_area (area refresh is disabled below), but the bounds check
-    // keeps the API contract and catches caller mistakes.
+    // Reject empty/out-of-range windows. The rect is passed to
+    // epd_hl_update_area below under the scan watchdog; the bounds check keeps
+    // the API contract and catches caller mistakes.
     int cx = x;
     int cy = y;
     int cw = w;
@@ -605,7 +607,9 @@ bool HalDisplay::cleanWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
     s_railsOn = true;
     epd_hl_waveform(hl, &MY_WAVEFORM);
     const EpdRect area{cx, cy, cw, ch};
+    armScanWatchdog(3000);
     enum EpdDrawError err = epd_hl_update_area_full(hl, MODE_GC16, 25, area);
+    disarmScanWatchdog();
     if (err != EPD_DRAW_SUCCESS) {
         ESP_LOGW("HAL", "area clean failed (%d); using a full GC16", static_cast<int>(err));
         epd_hl_update_screen_full(hl, MODE_GC16, 25);
