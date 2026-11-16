@@ -25,6 +25,27 @@ sample ms=... mv=... ma=... soc=... chg=... usb=0 wifi=0|1
 
 `boot.log` (the ESP log mirror) still holds the detailed driver/park lines.
 
+## Confirmed result (2026-11-16)
+
+A clean cable-out run produced:
+
+```
+usb=0 ms=94455
+sample ms=117854 mv=4355 ma=-75 soc=100 chg=0 usb=0 wifi=0
+previous-wake reason=1 stage=14
+```
+
+`reason=1` is the power key, `stage=14` means the park/sleep/restore returned
+normally. No `panic stage` appeared in this run; the `panic stage=14` seen
+during `slptest` exists only when USB is attached and the CDC is parked, which
+the product path never does.
+
+The clock disappearing on the light face is expected (`lightSleepStyle=0`,
+`LIGHT_SLEEP_DUCK_STATIC`, `showClock=false`). The **浅睡 badge** is a setting
+(`sleepStateBadge`, default ON); this unit had it persisted as OFF, so no badge
+was drawn. `CMD:badge 1` sets and saves it; a normal fresh settings file starts
+with it ON.
+
 ## Before unplugging
 
 With USB attached:

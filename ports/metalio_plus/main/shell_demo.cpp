@@ -2329,6 +2329,18 @@ void consoleExec(char* line) {
             printf("resolve: %s %s %u.%u.%u.%u in %u ms\n", args, ok ? "ok" : "fail", ip[0], ip[1],
                    ip[2], ip[3], (unsigned)(millis() - started));
         }
+    } else if (strcmp(command, "badge") == 0) {
+        // An empty argument is a read, not "set 0": `atoi("")` would silently
+        // turn the badge off during a diagnostic.
+        const bool readOnly = args == nullptr || *args == '\0';
+        const int want = readOnly ? -1 : atoi(args);
+        if (want < 0) {
+            printf("badge: %u\n", static_cast<unsigned>(SETTINGS.sleepStateBadge));
+        } else {
+            SETTINGS.sleepStateBadge = want != 0 ? 1 : 0;
+            const bool saved = SETTINGS.saveToFile();
+            printf("badge: %u saved=%d\n", static_cast<unsigned>(SETTINGS.sleepStateBadge), saved ? 1 : 0);
+        }
     } else if (strcmp(command, "slpdiag") == 0) {
         Activity* cur = activityManager.currentActivityPtr();
         printf("slpdiag: activity=%s bg=%d wifiMode=%d usb=%d debugUsb=%d canStandby=%d sdPark=%d "
