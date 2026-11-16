@@ -1894,9 +1894,11 @@ filter (`plus_battery_filter.h`, host test `src/plus_battery/run_plus_battery_fi
 jitter is ignored, ±2 updates, ≤3 and ≥99 snap immediately. Below 4 % the app
 logs `battery critical: N% (… mV); connect power` once per crossing.
 
-Deliberately NOT done: the vendor's 3.1 V BATFET cutoff and the P1.3 power-off
-pulse. Both write the charger/expander and need a measured battery session; the
-warning plus the documented "do not run on battery yet" rule stay until then.
+Deliberately NOT done: the vendor's CX25601N BATFET register cutoff (the cell
+parameters are not documented). The software guard is in place: at <= 3.1 V it
+logs one warning, gives a 10 s grace window, then pulses the expander's P1.3
+power-off line and restarts. The pulse train still needs a supervised
+battery-only session before the "do not run on battery yet" rule can be lifted.
 
 ### CPU frequency: why the port stays at 320 MHz (2026-11-12)
 

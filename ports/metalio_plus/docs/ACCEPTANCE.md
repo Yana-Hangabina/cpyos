@@ -86,8 +86,10 @@ against the bring-up image over USB.
 - [x] RTC clock seeded from PCF8563; battery 4368 mV / 100 % (2026-11-09)
 - [x] Protected EPUB opens (PSA backend) and book keys survive a reboot
 - [x] Screenshot: `screenshot` over serial and `/api/screenshot.bmp`
-- [ ] Light sleep: standby over Home and over an open book, wake by power key and
-      by timer; real sleep current still needs a battery-only pass
+- [x] Light sleep over Home and over an open book, wake by power key and timer
+      (2026-11-16: `usb=0` then `previous-wake reason=1 stage=14`; timer wake
+      `reason=0 stage=14`). Real sleep current still needs a longer battery-only
+      pass; the `浅睡` badge is the persisted `sleepStateBadge` setting
 - [x] **Not enabled:** the CX25601N BATFET cutoff register stays read-only; the
       software 3.1 V guard + P1.3 pulse train is in place and needs a supervised
       battery session
