@@ -159,6 +159,21 @@ machine and are summarized here by their key lines.
 | 4G SIM/status UI | IP + CSQ/dBm row; no SIM switch or signal bars | Vendor network tab has both | No modem unit; CSQ/CEREG probes already use try-lock so the UI never waits on a busy modem |
 | Haptics | 35/50/70 ms steady-on | Vendor 50 Hz soft PWM at 14/18/20 ms | Motor polarity/feel must be checked on hardware before changing the waveform |
 | Camera / 4G / BLE pager | Code present; no module/pager on this unit | Vendor/kiikoread | Hardware-blocked (B), listed in the batches above |
+| Light-sleep pickup wake | Not armed; light sleep wakes on the power key (EXT1 GPIO2) and the timer | kiikoread `main/sleep.h` + SC7A20H INT1 | The IMU is present, but enabling a motion wake needs the AOI1/HPIS1 register sequence and a measured false-wake/drain run; Do not enable it blind (2026-11-16 audit) |
+| Idle auto power-off | Only the explicit power card exists | Vendor power tab | Needs the supervised battery session (BATFET/UV holds) |
+
+
+## Reference-only kiikoread features (not CPYOS requirements)
+
+The e4plus reference (`kiikoread rc110`) has three product features the shared
+CPYOS activity layer never adopted. They are not vendor-Plus hardware paths and
+were not part of this port's scope; each is listed here so the gap is explicit:
+
+| Feature | Reference | Why not in this port |
+|---|---|---|
+| PIN screen lock + idle auto-lock | `main/lock_pin.c`, `lock_pin_flow.c`, `auto_lock.h` | Product decision: CPYOS uses the power-key standby overlay; a PIN would add a second unlock state machine and a new settings surface |
+| Settings/reading-history backup to SD | `main/settings.h`, `book_history_backup.c` | CPYOS has `RestoreSystemSettings`; a full backup/restore of settings, progress and stats is a separate product feature |
+| File-browser search | `main/apps/file_search.c` | The shared `FileBrowserActivity` has open/delete/rename/move; adding a keyboard-backed search is a shared-UI feature, not a Plus-specific gap |
 
 ## Deliberately not ported (with reasons)
 
