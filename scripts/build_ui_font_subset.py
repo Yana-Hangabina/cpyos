@@ -148,6 +148,19 @@ EXTERNAL_FILES = (
     "src/activities/apps/chinese-chess/",
 )
 
+# The port ships its own activities (power-off confirmation, OTA page, transfer
+# pages) with hard-coded Chinese copy. Their glyphs must be in the UI subset
+# too: without the reading core (no SD card, or a card that failed to mount)
+# those screens have no other face to fall back to, and "确定要关机吗？" boxed
+# the 吗 on the e4plus. Vendor/log trees are skipped, and managed components
+# only contain third-party fixtures.
+PORT_UI_SCAN = (
+    ROOT / "ports" / "metalio_plus" / "components" / "cpyos_app",
+    ROOT / "ports" / "metalio_plus" / "components" / "cpyos_ui",
+    ROOT / "ports" / "metalio_plus" / "main",
+)
+PORT_SKIP_MARKERS = ("/managed_components/", "/vendor/", "/build/", "/build_", "/__pycache__/")
+
 
 def is_external_glyph(cp: int) -> bool:
     return (
@@ -158,11 +171,12 @@ def is_external_glyph(cp: int) -> bool:
 
 
 def hardcoded_codepoints() -> set[int]:
-    """Non-ASCII codepoints inside C++ string literals in src/ and lib/."""
+    """Non-ASCII codepoints inside C++ string literals in src/, lib/ and the port UI."""
     cps: set[int] = set()
-    skipped = ("builtinFonts", "/I18n/", "\\I18n\\") + EXTERNAL_FILES
-    for base in ("src", "lib"):
-        for path in (ROOT / base).rglob("*"):
+    roots = [ROOT / "src", ROOT / "lib", *PORT_UI_SCAN]
+    skipped = ("builtinFonts", "/I18n/", "\\I18n\\") + EXTERNAL_FILES + PORT_SKIP_MARKERS
+    for root in roots:
+        for path in root.rglob("*"):
             if path.suffix not in (".cpp", ".h"):
                 continue
             text_path = str(path)

@@ -8,18 +8,29 @@ the Metalio E-INK4 Plus port, which share `src/SystemFontPack.cpp`,
 
 | Tier | Asset | Where | Size | Used by |
 |---|---|---|---:|---|
-| 0 | `CPYOSHanSansSC-UI.ttf` / `cpyos_han_sans.def` | app0, inflated to PSRAM | 291,424 B TTF / 190,306 B carrier | every system UI role, 8–18pt |
-| 0b | `CPYOSWorldScripts-UI.ttf` / `cpyos_ui_ext.def` | app0, inflated to PSRAM | 48,908 B TTF / 25,138 B carrier | UI supplements for Vietnamese, Czech/Polish/Turkish, Hebrew, Arabic, … |
+| 0 | `CPYOSHanSansSC-UI.ttf` / `cpyos_han_sans.def` | app0, inflated to PSRAM | 293,152 B TTF / 191,521 B carrier | every system UI role, 8–18pt |
+| 0b | `CPYOSWorldScripts-UI.ttf` / `cpyos_ui_ext.def` | app0, inflated to PSRAM | 49,152 B TTF / 25,333 B carrier | UI supplements for Vietnamese, Czech/Polish/Turkish, Hebrew, Arabic, … |
 | 1 | `CPYOSHanSansSC-Regular-8105.ttf` / `cjk_core.dat` | data/spiffs at `+0x180000`; released to `/fonts/CPYOSCJKCore/` | 2,553,580 B TTF / 1,638,942 B carrier | reader body text and book titles |
 | 2 | `CPYOSCJK.ttf` (font-extra) | SD | 10.4 MB | optional Ext-A/rare ideographs |
 | 3 | `CPYOSWorldScripts.ttf` (font-extra) | SD | 6.76 MB | optional full non-CJK book text |
 
 The CJK UI subset covers the 35 translation catalogs, hard-coded UI string
-literals, the lunar-calendar list and every non-Han glyph the source family
-already carried (kana, Cyrillic, Greek, punctuation, arrows, maths). That is
-1,416 UI codepoints (1,485 glyph slots in the CJK face); it is sized to the UI, not to book text. `chars_ui.txt` is
-the coverage contract and `scripts/tests/test_system_font_pack.py` fails when a
-new UI string introduces a codepoint no face can draw.
+literals in `src/`, `lib/` **and the port's own activities**
+(`ports/metalio_plus/main`, `components/cpyos_app`, `components/cpyos_ui`), the
+lunar-calendar list and every non-Han glyph the source family already carried
+(kana, Cyrillic, Greek, punctuation, arrows, maths). That is 1,424 UI
+codepoints (1,487 glyph slots in the CJK face); it is sized to the UI, not to
+book text. `chars_ui.txt` is the coverage contract and
+`scripts/tests/test_system_font_pack.py` fails when a new UI string introduces
+a codepoint no face can draw.
+
+The port scan was added on 2026-11-16: the power-off confirmation
+(“确定要关机吗？”) is hard-coded in `ports/metalio_plus/components/cpyos_app/
+power_off_activity.cpp`, outside the old `src/` + `lib/` corpus, so 吗 existed
+only in the reading core and boxed whenever the core was unavailable (no card,
+or a card that failed to mount). The same scan picked up 板/钮 (OTA page) and
+类/诊 (transfer page). **Any new hard-coded Chinese UI literal in a port must
+go through this scan** — or better, be moved into the translation catalogs.
 
 ## Why the UI face lives in PSRAM
 
@@ -153,6 +164,51 @@ The mmap path now maps `kHeaderSize + compressedSize` bytes and feeds
 stable-page prompt as Read Pico (`FontExtrasActivity(Purpose::ReaderPrompt)`,
 once per boot), so an unfixable codepoint offers `cjk-core` / `cjk-full`.
 
+### One role table for bindings and supplements (2026-11-16)
+
+The core and font-extra UI faces used to be attached only to the ids that walk
+through `typography::apply()`'s preferred bindings (`SMALL`, `UI_10`, `UI_12`,
+footer/estimate). Any page that asks a role id **directly** could still miss the
+core:
+
+- `NOTOSERIF_18` (book-detail hero title, library grid titles) resolves to
+  `CJK_UI_16` only while the preferred binding is intact;
+- `SdCardFontSystem::loadTtfFamily()` calls `renderer.clearPreferredFonts()`
+  when an SD vector family loads, so after that every `NOTOSERIF_*`,
+  `NOTOSANS_18` and `CONTROL_18` resolved to its own Latin-only face;
+- `NOTOSERIF_TITLE` was never bound.
+
+Result on the e4plus: system pages were fine, while the JJWXC book list and
+detail boxed every Han title. `Typography` now exposes
+
+```cpp
+struct RoleFont { int fontId; uint8_t pointSize; bool bindPreferred; };
+size_t roleFontsFor(uint8_t scaleIndex, RoleFont* out, size_t capacity);
+int cjkFontIdForPointSize(uint8_t pointSize);
+```
+
+`apply()` uses it for the preferred bindings and `SdCardFontSystem::
+loadSupplementFonts()` uses the same table to attach a **size-matched** core or
+font-extra face to every role id (plus the `CJK_UI_*` id for that size). The
+reach no longer depends on the preferred map or on the current scale, and each
+role gets a face of its own point size instead of the first zero-missing
+candidate. `NOTOSERIF_TITLE` is `bindPreferred = false`: it keeps its serif
+Latin design and receives the CJK face only for glyphs the design lacks.
+
+`unloadSupplementFonts()` no longer calls `clearSupplementFonts()`: it removes
+its own ids through `removeFont()` (which prunes every chain), and clearing the
+global map also dropped `UiScriptFont`'s small-language faces until the next
+scale change re-ran `apply()`.
+
+The core UI faces are built at exactly the role sizes of the current
+typography scale (`pointsFor(SETTINGS.uiFontScale)`): 12/14/16 at the default
+Large scale, 8/10/12/14 at Compact, 10/12/14/16 at Standard. Every role gets a
+face of its own size, so a title cannot silently shrink to the first
+zero-missing candidate. `SdCardFontSystem` remembers the scale that produced
+the loaded set; changing **UI font scale** in Settings re-runs
+`loadSupplementFonts()` so the new sizes exist immediately instead of boxing
+until the next reader/app entry.
+
 ## Small languages
 
 The CJK family never contained Vietnamese tone marks, Czech/Polish/Turkish
@@ -228,8 +284,8 @@ and that the committed files match a fresh generation.
   at `0x670000` and the USB log shows
 
   ```text
-  [INF] [SFP] ... EMBEDDED-V1 ready: 291424 bytes; faces load on demand (4-bit coverage)
-  [INF] [USF] UI script supplement ready: 48908 bytes
+  [INF] [SFP] ... EMBEDDED-V1 ready: 293152 bytes; faces load on demand (4-bit coverage)
+  [INF] [USF] UI script supplement ready: 49152 bytes
   [INF] [CORE] carrier present: 1638910 -> 2553580 bytes
   [INF] [PERF] InxRecent first frame: render=1080ms
   ```
@@ -250,3 +306,25 @@ and that the committed files match a fresh generation.
   2,553,580-byte TTF (8,105 characters)**; the 1.5 MB figure was its compressed
   carrier, not a reduced charset.
 
+
+## Validation (2026-11-16): unified role attachment and port UI literals
+
+* **Role attachment** (`typography::roleFontsFor()`): the core/font-extra UI
+  faces are attached to every role id at its own size, not only to
+  `SMALL`/`UI_10`/`UI_12`. Verified on the Plus: the JJWXC online shelf (30
+  book titles + authors), the book-detail hero title (`NOTOSERIF_18`), the font
+  extras pack list and the library grid titles (`亏成首富从…`) all render with
+  zero tofu. `loadSupplementFonts()` is re-run when **UI font scale** changes so
+  the newly sized role faces exist immediately.
+* **Port UI literals**: `build_ui_font_subset.py` now also scans
+  `ports/metalio_plus/{main,components/cpyos_app,components/cpyos_ui}`. The UI
+  subset grew to 293,152 B / 191,521 B carrier (1,424 UI codepoints, 1,487 glyph
+  slots) and covers `吗 板 钮 类 诊`, which previously existed only in the
+  reading core. The power-off dialog (`电源键已按住 3 秒 / 确定要关机吗？`) now
+  draws entirely from the embedded UI face; verified on the Plus with a
+  screenshot. This matters when the card is missing: the core is absent and
+  the UI subset is the only face.
+* **Builds**: `readpico`, `readpico_jjwxc` and the Plus `build_shell_jjwxc`
+  (JJWXC private component) all SUCCESS; the Plus image (6,252,848 B) was
+  flashed to app0+app1 and boots with `[SFP] ... 293152 bytes`,
+  `[CORE] ... 2553580 bytes`, one supplement family and the full SD emoji face.

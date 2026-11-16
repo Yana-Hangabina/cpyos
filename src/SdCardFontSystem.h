@@ -194,6 +194,10 @@ class SdCardFontSystem {
   };
   std::vector<std::unique_ptr<SupplementFamily>> supplementFamilies_;
   uint8_t supplementPointSize_ = 0;
+  // The UI faces are built at the current typography scale's role sizes.
+  // A scale change must rebuild them, or titles drawn at a new size fall back
+  // to the embedded UI subset and box.
+  uint8_t supplementUiScale_ = 0xFF;
 
   // Active TTF font (at most one reader-size vector family loaded at a time).
   std::unique_ptr<TtfEpdFont> ttf_;

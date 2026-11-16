@@ -29,9 +29,7 @@ Points pointsFor(const Scale scale) {
   }
 }
 
-namespace {
-
-int cjkIdFor(const uint8_t pointSize) {
+int cjkFontIdForPointSize(const uint8_t pointSize) {
   switch (pointSize) {
     case 8:
       return CJK_UI_8_FONT_ID;
@@ -41,10 +39,47 @@ int cjkIdFor(const uint8_t pointSize) {
       return CJK_UI_12_FONT_ID;
     case 14:
       return CJK_UI_14_FONT_ID;
-    default:
+    case 16:
       return CJK_UI_16_FONT_ID;
+    case 18:
+      return CJK_UI_18_FONT_ID;
+    default:
+      return 0;
   }
 }
+
+size_t roleFontsFor(const uint8_t scaleIndex, RoleFont* out, const size_t capacity) {
+  if (out == nullptr || capacity == 0) return 0;
+  const Scale scale =
+      scaleIndex < static_cast<uint8_t>(Scale::Count) ? static_cast<Scale>(scaleIndex) : Scale::Standard;
+  const Points p = pointsFor(scale);
+  // NOTOSERIF_TITLE keeps its built-in serif design (Latin titles); it is a
+  // supplement target only, so a Chinese title falls back to the reading core
+  // instead of switching the whole line to the CJK sans.
+  const RoleFont table[] = {
+      {SMALL_FONT_ID, p.caption, true},
+      {READER_STATUS_FONT_ID, p.caption, true},
+      {READER_ESTIMATE_FONT_ID, p.caption, true},
+      {BaseTheme::STATUS_NUMERIC_FONT_ID, p.caption, true},
+      {UI_10_FONT_ID, p.body, true},
+      {NOTOSERIF_12_FONT_ID, p.body, true},
+      {UI_12_FONT_ID, p.title, true},
+      {CONTROL_18_FONT_ID, p.title, true},
+      {NOTOSERIF_14_FONT_ID, p.title, true},
+      {NOTOSERIF_TITLE_FONT_ID, p.title, false},
+      {NOTOSANS_18_FONT_ID, p.display, true},
+      {NOTOSERIF_16_FONT_ID, p.display, true},
+      {NOTOSERIF_18_FONT_ID, p.display, true},
+  };
+  size_t count = 0;
+  for (const RoleFont& role : table) {
+    if (count >= capacity) break;
+    out[count++] = role;
+  }
+  return count;
+}
+
+namespace {
 
 bool hasFace(const GfxRenderer& renderer, const int fontId) {
   return renderer.getFontMap().find(fontId) != renderer.getFontMap().end();
@@ -98,37 +133,13 @@ void apply(GfxRenderer& renderer, const uint8_t scaleIndex) {
   ui_script_font::configure(renderer, sizes, sizeCount);
 
 #if defined(CROSSPOINT_FONT_PACK_EMBEDDED)
-  const auto bind = [&](const int uiId, const uint8_t pointSize) {
-    const int cjkId = cjkIdFor(pointSize);
-    if (hasFace(renderer, cjkId)) renderer.setPreferredFont(uiId, cjkId);
-  };
-
-  bind(SMALL_FONT_ID, points.caption);
-  bind(UI_10_FONT_ID, points.body);
-  bind(UI_12_FONT_ID, points.title);
-  bind(CONTROL_18_FONT_ID, points.title);
-  // Large UI values (stats, games, web cards) follow the display role. The
-  // reader's 18pt selection uses CJK_UI_18 instead, so it stays 18pt.
-  bind(NOTOSANS_18_FONT_ID, points.display);
-  // The NOTOSERIF ids are the book-title faces on Read Pico. This target ships
-  // a single family, and system_font_pack only registers the ids of the sizes
-  // Typography loads -- so a page that asks NOTOSERIF_18 directly (stats cards,
-  // end-of-book, library titles, gesture hint) logged "Font 840051567 not
-  // found" and drew nothing unless the reader size happened to be 18. Alias
-  // the serif ids onto the role faces instead.
-  bind(NOTOSERIF_18_FONT_ID, points.display);
-  bind(NOTOSERIF_16_FONT_ID, points.display);
-  bind(NOTOSERIF_14_FONT_ID, points.title);
-  bind(NOTOSERIF_12_FONT_ID, points.body);
-  // Status/estimate are single-line chrome; the caption size is what their
-  // fixed 48px bands were designed around. Using body/title here clipped the
-  // status row on Read Pico's high-DPI layout.
-  bind(READER_STATUS_FONT_ID, points.caption);
-  bind(READER_ESTIMATE_FONT_ID, points.caption);
-  // The reader clock asks BaseTheme::STATUS_NUMERIC_FONT_ID directly. Without
-  // this binding the port kept the 8pt emergency face registered in main and
-  // the clock rendered far smaller than the rest of the status bar.
-  bind(BaseTheme::STATUS_NUMERIC_FONT_ID, points.caption);
+  RoleFont roles[16];
+  const size_t roleCount = roleFontsFor(scaleIndex, roles, std::size(roles));
+  for (size_t i = 0; i < roleCount; ++i) {
+    if (!roles[i].bindPreferred) continue;
+    const int cjkId = cjkFontIdForPointSize(roles[i].pointSize);
+    if (cjkId != 0 && hasFace(renderer, cjkId)) renderer.setPreferredFont(roles[i].fontId, cjkId);
+  }
 #endif
   // removeFont() cleared the fallbacks that pointed at the placeholder ids.
   // Re-point every role at the 8pt built-in emergency face so an unusual
