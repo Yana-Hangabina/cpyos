@@ -208,9 +208,10 @@ def main() -> int:
         print("strict: panic or refused park present", file=sys.stderr)
         return 1
     if args.require_battery:
-        curve = battery_curve(summary.samples)
-        if not curve or not curve["all_usb0"]:
-            print("require-battery: need two samples with usb=0 throughout", file=sys.stderr)
+        samples = [s for s in summary.samples if s["usb"] is not None]
+        if not samples or any(s["usb"] != 0 for s in samples):
+            print("require-battery: need at least one sample with usb=0 and none with usb=1",
+                  file=sys.stderr)
             return 1
     return 0
 

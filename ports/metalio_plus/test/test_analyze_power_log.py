@@ -118,12 +118,18 @@ class AnalyzePowerLogTest(unittest.TestCase):
             bad = subprocess.run([sys.executable, str(script), str(plugged), "--require-battery"],
                                  capture_output=True, text=True)
             self.assertEqual(bad.returncode, 1)
-            self.assertIn("usb=0 throughout", bad.stderr)
+            self.assertIn("usb=1", bad.stderr)
 
             one = Path(tmp) / "one.log"
             one.write_text("sample ms=1000 mv=4300 ma=-70 soc=90 chg=0 usb=0\n",
                            encoding="utf-8")
-            none = subprocess.run([sys.executable, str(script), str(one), "--require-battery"],
+            single = subprocess.run([sys.executable, str(script), str(one), "--require-battery"],
+                                    capture_output=True, text=True)
+            self.assertEqual(single.returncode, 0, single.stderr)
+
+            empty = Path(tmp) / "empty.log"
+            empty.write_text("boot reset=3 cause=0 ms=700\n", encoding="utf-8")
+            none = subprocess.run([sys.executable, str(script), str(empty), "--require-battery"],
                                   capture_output=True, text=True)
             self.assertEqual(none.returncode, 1)
 

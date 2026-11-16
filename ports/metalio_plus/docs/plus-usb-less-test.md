@@ -109,7 +109,9 @@ Replugging appends the final `boot` line, so `--last-session` selects exactly
 the cable-out window; use `--since <bytes>` instead when several boots landed
 inside the window. It prints boots by reset reason, every wake attempt, USB
 transitions, panics, and the battery curve (mean mA, mAh, mV/SOC deltas);
-`--strict` exits 1 on a panic or a refused park. The checks are:
+`--strict` exits 1 on a panic or a refused park; `--require-battery` needs at
+least one sample and rejects any `usb=1` sample (a short cable-out run still
+passes, it just has no current curve). The checks are:
 
 - at least one `wake reason=power` or `wake reason=timer` after the `boot` line,
   and that the `sample` timestamps resume after it;
