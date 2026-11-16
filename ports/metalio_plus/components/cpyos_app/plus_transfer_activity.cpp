@@ -18,6 +18,7 @@
 #include "activities/ActivityResult.h"
 #include "activities/network/WifiSelectionActivity.h"
 #include "plus_transfer_hooks.h"
+#include "util/QrUtils.h"
 
 namespace {
 constexpr unsigned long kPollMs = 500;
@@ -239,7 +240,17 @@ void PlusTransferActivity::renderRunning() const {
                                       std::max(0, clipBottom - subHeaderBottom));
     const int line10 = renderer.getLineHeight(UI_10_FONT_ID);
     const int line12 = renderer.getLineHeight(UI_12_FONT_ID);
-    const int textWidth = pageWidth - metrics.contentSidePadding * 2;
+    /* STA mode: the same scan-to-open QR the shared web-server page draws. The
+     * hotspot path cannot start on this image (S31 SoftAP beacon pool), so an
+     * AP-join code would never be shown. */
+    const bool showUrlQr =
+        !hotspotOn && !ip.empty() && state == PlusTransferState::SERVER_RUNNING;
+    const int qrSize = 180;
+    const int qrGap = 16;
+    const int qrX = pageWidth - metrics.contentSidePadding - qrSize;
+    const int qrY = subHeaderBottom + kGap;
+    const int textWidth =
+        pageWidth - metrics.contentSidePadding * 2 - (showUrlQr ? qrSize + qrGap : 0);
     int y = subHeaderBottom + kGap;
 
     if (hotspotOn) {
@@ -255,7 +266,10 @@ void PlusTransferActivity::renderRunning() const {
     const char* instructions[] = {tr(STR_CALIBRE_INSTRUCTION_1), tr(STR_CALIBRE_INSTRUCTION_2),
                                   tr(STR_CALIBRE_INSTRUCTION_3), tr(STR_CALIBRE_INSTRUCTION_4)};
     for (const char* instruction : instructions) {
-      renderer.drawText(UI_10_FONT_ID, metrics.contentSidePadding, y, instruction);
+      const std::string line =
+          showUrlQr ? renderer.truncatedText(UI_10_FONT_ID, instruction, textWidth, EpdFontFamily::REGULAR)
+                    : std::string(instruction);
+      renderer.drawText(UI_10_FONT_ID, metrics.contentSidePadding, y, line.c_str());
       y += line10 + kGap;
     }
 
@@ -276,6 +290,15 @@ void PlusTransferActivity::renderRunning() const {
       std::string msg = tr(STR_CALIBRE_RECEIVED);
       msg = renderer.truncatedText(UI_10_FONT_ID, msg.c_str(), textWidth, EpdFontFamily::REGULAR);
       renderer.drawText(UI_10_FONT_ID, metrics.contentSidePadding, y, msg.c_str());
+    }
+
+    if (showUrlQr) {
+      const std::string webInfo = std::string("http://") + ip + "/";
+      QrUtils::drawQrCode(renderer, Rect{qrX, qrY, qrSize, qrSize}, webInfo);
+      const std::string hint =
+          renderer.truncatedText(UI_10_FONT_ID, tr(STR_SCAN_QR_HINT), qrSize + 24);
+      const int hintW = renderer.getTextWidth(UI_10_FONT_ID, hint.c_str());
+      renderer.drawText(UI_10_FONT_ID, qrX + (qrSize - hintW) / 2, qrY + qrSize + 6, hint.c_str());
     }
   }
 
