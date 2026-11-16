@@ -58,6 +58,12 @@ if [[ -f ports/metalio_plus/build/cpyos_metalio_plus.elf \
   rm -rf "$FEATURE_ARTIFACTS"
 fi
 
+echo "== xiaozhi voice framing (ASan/UBSan)"
+bash ports/metalio_plus/test/run_voice_frames_test.sh
+
+echo "== BH1098 inquiry parser (ASan/UBSan)"
+bash ports/metalio_plus/test/run_bt_audio_parse_test.sh
+
 echo "== AI/BOOT key page routing (ASan/UBSan)"
 bash ports/metalio_plus/test/run_ai_key_routing_test.sh
 
