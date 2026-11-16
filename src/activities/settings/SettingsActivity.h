@@ -30,6 +30,7 @@ enum class SettingAction {
   RestoreSystemSettings,
   CheckForUpdates,
   SdFirmwareUpdate,
+  PlusResources,
   ScreenRepair,
   Language,
   DownloadFonts,

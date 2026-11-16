@@ -50,6 +50,10 @@ set(APP_SOURCES
     "plus_transfer_hooks.cpp"
     "plus_ota.cpp"
     "plus_ota_activity.cpp"
+    "plus_resources.cpp"
+    "plus_resources_activity.cpp"
+    "${REPO_ROOT}/lib/BmpToBmpConverter/BmpToBmpConverter.cpp"
+    "${REPO_ROOT}/lib/HttpHeader/HttpHeader.cpp"
     "plus_voice_activity.cpp"
     "plus_voice_client.cpp"
     "plus_voice_memo_activity.cpp"
@@ -76,6 +80,7 @@ set(APP_INCLUDES
     "${REPO_ROOT}/src/activities"
     "${REPO_ROOT}/src/components"
     "${REPO_ROOT}/lib/AvatarGen"
+    "${REPO_ROOT}/lib/BmpToBmpConverter"
     "${REPO_ROOT}/lib/Epub"
     "${REPO_ROOT}/lib/Epub/Epub"
     "${REPO_ROOT}/lib/EpdFont"
@@ -90,6 +95,8 @@ set(APP_INCLUDES
     "${REPO_ROOT}/freeink-sdk/libs/hardware/Imu/include"
     "${REPO_ROOT}/freeink-sdk/libs/hardware/Rtc/include"
     "${REPO_ROOT}/freeink-sdk/libs/hardware/FrontlightManager/include"
+    "${REPO_ROOT}/lib/HttpHeader"
+    "${REPO_ROOT}/lib/AsciiText"
     "${REPO_ROOT}/lib/KOReaderSync"
     "${REPO_ROOT}/lib/WebBrowser/src"
     "${REPO_ROOT}/lib/WeReadWebApi/src"
@@ -149,6 +156,18 @@ if(EXISTS "${PLUS_OTA_KEY_FILE}")
     if(PLUS_OTA_KEY_VALUE)
         message(STATUS "CPYOS Plus: vendor OTA key loaded from plus_ota_key.local")
         target_compile_definitions(${COMPONENT_LIB} PRIVATE PLUS_OTA_KEY="${PLUS_OTA_KEY_VALUE}")
+    endif()
+endif()
+
+# Developer resource key (CloudZao push resources). Kept in a gitignored file
+# like the OTA key; the service key is independent from X-OTA-Key.
+set(PLUS_RESOURCE_KEY_FILE "${CMAKE_CURRENT_LIST_DIR}/plus_resource_key.local")
+if(EXISTS "${PLUS_RESOURCE_KEY_FILE}")
+    file(READ "${PLUS_RESOURCE_KEY_FILE}" PLUS_RESOURCE_KEY_VALUE)
+    string(STRIP "${PLUS_RESOURCE_KEY_VALUE}" PLUS_RESOURCE_KEY_VALUE)
+    if(PLUS_RESOURCE_KEY_VALUE)
+        message(STATUS "CPYOS Plus: developer resource key loaded from plus_resource_key.local")
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE PLUS_RESOURCE_KEY="${PLUS_RESOURCE_KEY_VALUE}")
     endif()
 endif()
 
