@@ -92,12 +92,11 @@ class ActivityManager {
   std::atomic<uint32_t> idleRenderGeneration{0};
 
  public:
-  explicit ActivityManager(GfxRenderer& renderer, MappedInputManager& mappedInput)
-      : renderer(renderer), mappedInput(mappedInput), renderingMutex(xSemaphoreCreateMutex()) {
-    assert(renderingMutex != nullptr && "Failed to create rendering mutex");
-    stackActivities.reserve(10);
-  }
-  ~ActivityManager() { assert(false); /* should never be called */ };
+  // Defined in the .cpp: the destructor instantiates unique_ptr<Activity>, which
+  // needs a complete Activity type, and Activity.h cannot be included here
+  // (Activity depends on GfxRenderer/MappedInputManager, not the reverse).
+  explicit ActivityManager(GfxRenderer& renderer, MappedInputManager& mappedInput);
+  ~ActivityManager();
 
   void begin();
   void loop();
@@ -221,6 +220,9 @@ class ActivityManager {
   bool isSleepActivity() const;
   bool keepsBluetoothAlive() const;
   bool deferBluetoothStart() const;
+  // True when an activity that owns BLE for its own sake (settings, key mapping)
+  // is on the stack, as opposed to a reader that merely keeps it alive.
+  bool hasExplicitBluetoothOwner() const;
   bool handleForcedRefresh();
   bool skipLoopDelay() const;
   ScreenshotInfo getScreenshotInfo() const;

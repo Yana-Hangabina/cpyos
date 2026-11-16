@@ -4,6 +4,7 @@
 #include <Print.h>
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -14,6 +15,18 @@
 class ZipFile;
 
 class Epub {
+ public:
+  // Bibliographic fields carried by the KOReader sync "extended metadata"
+  // payload (series / ISBN / ASIN). Only read on demand: the reader's metadata
+  // cache does not store them, so loadSyncMetadata() re-parses the OPF.
+  struct SyncMetadata {
+    std::string isbn;
+    std::string asin;
+    std::string series;
+    std::optional<float> seriesIndex;
+  };
+
+ private:
   // the ncx file (EPUB 2)
   std::string tocNcxItem;
   // the nav file (EPUB 3)
@@ -60,6 +73,7 @@ class Epub {
   std::string& getBasePath() { return contentBasePath; }
   bool load(bool buildIfMissing = true, bool skipLoadingCss = false);
   bool loadMetadata(std::string& title, std::string& author);
+  bool loadSyncMetadata(SyncMetadata& metadata);
   bool clearCache() const;
   void setupCacheDir() const;
   const std::string& getCachePath() const;
@@ -101,14 +115,27 @@ class Epub {
   BookMetadataCache::SpineEntry getSpineItem(int spineIndex) const;
   BookMetadataCache::TocEntry getTocItem(int tocIndex) const;
   int getSpineItemsCount() const;
+  // OPF linear flags: an auxiliary document is openable but is not a reading
+  // position and carries no progress weight.
+  bool isLinearSpineItem(int spineIndex) const;
+  int getLinearSpineItemsCount() const;
+  int getSpineIndexForLinearIndex(int linearIndex) const;
+  int getLinearIndexForSpineIndex(int spineIndex) const;
+  int getNextLinearSpineIndex(int spineIndex) const;
+  int getPreviousLinearSpineIndex(int spineIndex) const;
   int getTocItemsCount() const;
   int getSpineIndexForTocIndex(int tocIndex) const;
   int getTocIndexForSpineIndex(int spineIndex) const;
   size_t getCumulativeSpineItemSize(int spineIndex) const;
+  // First spine index whose cumulative size reaches `bytes`, or -1 when unknown
+  // (not loaded, past the end, or the size window could not be read).
+  int getSpineIndexForSize(size_t bytes) const;
   int getSpineIndexForTextReference() const;
 
   size_t getBookSize() const;
   float calculateProgress(int currentSpineIndex, float currentSpineRead) const;
+  // Percentage jumps select weighted linear content; the outputs are unchanged on failure.
+  bool findSpineForProgress(float fraction, int& spineIndex, float& chapterFraction) const;
   CssParser* getCssParser() const { return cssParser.get(); }
   int resolveHrefToSpineIndex(const std::string& href) const;
 };

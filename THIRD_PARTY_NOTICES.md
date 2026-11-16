@@ -54,7 +54,7 @@ newer files may be under the non-OSI `LicenseRef-Kiikoread-Personal-Study-1.0`.
 Metalio E-INK4 Plus board support added in upstream rc98 and later. Any future
 port of that board must use Apache-2.0/MIT sources or an independent implementation.
 
-The port is carried as `patches/freeink-sdk/96de1be-local.patch` (and the reader-side
+The port is carried as `patches/freeink-sdk/d9a1304c-local.patch` (and the reader-side
 code in this repository) and is licensed under Apache-2.0 where it is derived from
 kiikoread:
 

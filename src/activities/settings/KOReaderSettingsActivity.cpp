@@ -1,10 +1,12 @@
 #include "KOReaderSettingsActivity.h"
 
 #include <GfxRenderer.h>
+#include <HttpHeader.h>
 #include <I18n.h>
 
 #include <memory>
 #include <string>
+#include <utility>
 
 #include "KOReaderAuthActivity.h"
 #include "KOReaderCredentialStore.h"
@@ -15,9 +17,18 @@
 namespace fui = freeink::ui;
 
 namespace {
+// New rows are appended so the existing indices (and what users have learned)
+// stay put.
 const StrId menuNames[KOReaderSettingsActivity::MENU_ITEMS] = {
-    StrId::STR_USERNAME,      StrId::STR_PASSWORD,      StrId::STR_SYNC_SERVER_URL, StrId::STR_DOCUMENT_MATCHING,
-    StrId::STR_SEND_METADATA, StrId::STR_SYNC_BEHAVIOR, StrId::STR_SIGN_UP,         StrId::STR_AUTHENTICATE};
+    StrId::STR_USERNAME,        StrId::STR_PASSWORD,       StrId::STR_SYNC_SERVER_URL,   StrId::STR_DOCUMENT_MATCHING,
+    StrId::STR_SEND_METADATA,   StrId::STR_SYNC_BEHAVIOR,  StrId::STR_SIGN_UP,           StrId::STR_AUTHENTICATE,
+    StrId::STR_CUSTOM_HEADER_1, StrId::STR_CUSTOM_HEADER_2, StrId::STR_SERVER_TYPE};
+
+// Order matches KOReaderServerType (CROSSPOINT, KOSYNC, OTHER) so the popup
+// index is the stored value.
+constexpr int SERVER_TYPE_ITEMS = 3;
+constexpr StrId serverTypeNames[SERVER_TYPE_ITEMS] = {StrId::STR_SERVER_TYPE_CROSSPOINT, StrId::STR_SERVER_TYPE_KOSYNC,
+                                                      StrId::STR_SERVER_TYPE_OTHER};
 }  // namespace
 
 KOReaderSettingsActivity::KOReaderSettingsActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
@@ -34,7 +45,12 @@ int KOReaderSettingsActivity::listCount() const { return MENU_ITEMS; }
 
 const char* KOReaderSettingsActivity::headerTitle() const { return tr(STR_KOREADER_SYNC); }
 
+bool KOReaderSettingsActivity::handleCustomInput() {
+  return optionPopup.handleInput(mappedInput, [this] { requestUpdate(); });
+}
+
 void KOReaderSettingsActivity::activateIndex(const int index) {
+  if (optionPopup.isActive()) return;
   // Activation opens a keyboard/sub-activity or repaints a new value; a
   // lingering flash would gray an unrelated row.
   app.clearTapFlash();
@@ -74,6 +90,17 @@ void KOReaderSettingsActivity::activateIndex(const int index) {
           }
         },
         tr(STR_SYNC_SERVER_URL), prefillUrl, 128, InputType::Url);
+  } else if (index == 10) {
+    // Server Type - pick from a popup. The profile decides whether the rich
+    // position and the extended metadata are transmitted.
+    const auto current = KOREADER_STORE.getServerType();
+    optionPopup.show(StrId::STR_SERVER_TYPE, serverTypeNames, SERVER_TYPE_ITEMS, static_cast<int>(current),
+                     [](const int selected) {
+                       if (selected == static_cast<int>(KOREADER_STORE.getServerType())) return;
+                       KOREADER_STORE.setServerType(static_cast<KOReaderServerType>(selected));
+                       KOREADER_STORE.saveToFile();
+                     });
+    requestUpdate();
   } else if (index == 3) {
     // Document Matching - toggle between Filename and Binary
     const auto current = KOREADER_STORE.getMatchMethod();
@@ -108,6 +135,23 @@ void KOReaderSettingsActivity::activateIndex(const int index) {
       return;
     }
     startActivityForResultWith<KOReaderAuthActivity>([](const ActivityResult&) {});
+  } else if (index == 8 || index == 9) {
+    // Custom Header 1 or 2 - a single "Name: Value" line, parsed on save.
+    const size_t slot = static_cast<size_t>(index == 8 ? 0 : 1);
+    const StrId label = index == 8 ? StrId::STR_CUSTOM_HEADER_1 : StrId::STR_CUSTOM_HEADER_2;
+    const std::string prefill = formatHttpHeaderLine(KOREADER_STORE.getCustomHeaders()[slot]);
+    startActivityForResultWith<KeyboardEntryActivity>(
+        [this, slot](const ActivityResult& result) {
+          if (!result.isCancelled) {
+            const auto& kb = std::get<KeyboardResult>(result.data);
+            HttpHeader header;
+            parseHttpHeaderLine(kb.text, header);
+            KOREADER_STORE.setCustomHeader(slot, header.name, header.value);
+            KOREADER_STORE.saveToFile();
+            requestUpdate();
+          }
+        },
+        I18N.get(label), prefill, 160, InputType::Text);
   }
 }
 
@@ -147,12 +191,21 @@ void KOReaderSettingsActivity::buildScreen(UiScreen& screen) {
     } else if (i == 5) {
       rowValues_[i] =
           KOREADER_STORE.getSyncBehavior() == KOReaderSyncBehavior::SMART ? tr(STR_SMART_SYNC) : tr(STR_ASK_EVERY_TIME);
+    } else if (i == 10) {
+      const auto type = KOREADER_STORE.getServerType();
+      rowValues_[i] = type == KOReaderServerType::CROSSPOINT ? tr(STR_SERVER_TYPE_CROSSPOINT)
+                      : type == KOReaderServerType::KOSYNC   ? tr(STR_SERVER_TYPE_KOSYNC)
+                                                             : tr(STR_SERVER_TYPE_OTHER);
+    } else if (i == 8 || i == 9) {
+      const size_t slot = static_cast<size_t>(i == 8 ? 0 : 1);
+      rowValues_[i] = formatHttpHeaderLine(KOREADER_STORE.getCustomHeaders()[slot], true);
+      if (rowValues_[i].empty()) rowValues_[i] = tr(STR_NOT_SET);
     } else {
       rowValues_[i] = KOREADER_STORE.hasCredentials() ? "" : std::string("[") + tr(STR_SET_CREDENTIALS_FIRST) + "]";
     }
     rowItems_[i].value = rowValues_[i].empty() ? nullptr : rowValues_[i].c_str();
   }
-  GUI.setCheckboxRow(rowItems_[4], KOREADER_STORE.getSendMetadata());
+  GUI.setCheckboxRow(rowItems_[5], KOREADER_STORE.getSendMetadata());
 
   fui::ListProps props;
   props.items = rowItems_;
@@ -164,4 +217,9 @@ void KOReaderSettingsActivity::buildScreen(UiScreen& screen) {
   props.labelText.maxLines = 2;
   syncListViewport(screen, props);
   screen.list(props);
+}
+
+void KOReaderSettingsActivity::render(RenderLock&& lock) {
+  if (optionPopup.processRender(renderer, mappedInput)) return;
+  UiListActivity::render(std::move(lock));
 }

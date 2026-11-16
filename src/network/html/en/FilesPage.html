@@ -2075,8 +2075,16 @@
 
     // Close modals when clicking overlay - call proper cleanup functions
     document.querySelectorAll('.modal-overlay').forEach(function(overlay) {
+      // Selecting text inside a modal and releasing outside it fires a click
+      // whose target is the overlay. Only close when the press also started
+      // on the overlay, so a drag out of the modal does not discard its input.
+      let clickTarget = null;
+      overlay.addEventListener('mousedown', function(e) {
+        clickTarget = e.target;
+      });
+
       overlay.addEventListener('click', function(e) {
-        if (e.target === overlay) {
+        if (clickTarget === overlay && e.target === overlay) {
           // Call the appropriate close function for each modal to ensure cleanup
           if (overlay.id === 'uploadModal') return closeUploadModal();
           if (overlay.id === 'folderModal') return closeFolderModal();
@@ -2086,6 +2094,7 @@
           if (overlay.id === 'imagePreviewModal') return closeImagePreview();
           overlay.classList.remove('open');
         }
+        clickTarget = null;
       });
     });
 
@@ -3746,9 +3755,9 @@ function logSummary(originalSize, newSize, timeElapsed) {
       <div class="log-summary-title">📊 Conversion Summary</div>
       <table class="log-summary-table">
         <tr><td>Images found</td><td class="highlight">${totalImages}</td></tr>
-        <tr><td>Images processed</td><td>${totalOutput}${conversionStats.splitParts > conversionStats.splits ? ` (+${conversionStats.splitParts - conversionStats.splits} from splits)` : ''}</td></tr>
+        <tr><td>Images processed</td><td>${totalOutput}${conversionStats.splitParts > conversionStats.splits ? ' (+' + (conversionStats.splitParts - conversionStats.splits) + ' from splits)' : ''}</td></tr>
         <tr><td>EPUB repairs</td><td>${conversionStats.fixes > 0 ? conversionStats.fixes + ' fixes applied' : 'None needed'}</td></tr>
-        ${conversionStats.errors > 0 ? `<tr><td>Errors</td><td style="color:#e74c3c">${conversionStats.errors}</td></tr>` : ''}
+        ${conversionStats.errors > 0 ? '<tr><td>Errors</td><td style="color:#e74c3c">' + conversionStats.errors + '</td></tr>' : ''}
         <tr><td>Original size</td><td>${formatBytes(originalSize)}</td></tr>
         <tr><td>Optimized size</td><td>${formatBytes(newSize)}</td></tr>
         <tr><td>Saved</td><td class="${saved > 0 ? 'saved' : 'increased'}">${saved > 0 ? formatBytes(saved) + ' (' + savedPct + '%)' : '+' + formatBytes(-saved)}</td></tr>
@@ -3844,14 +3853,13 @@ function finalizeBatchLog() {
   const totalSavedPct = batchStats.totalOriginalSize > 0
     ? ((totalSaved / batchStats.totalOriginalSize) * 100).toFixed(1)
     : '0.0';
+  const totalSavedText = totalSaved > 0
+    ? `${formatBytes(totalSaved)} (${totalSavedPct}%)`
+    : `+${formatBytes(-totalSaved)}`;
   const sizeRowsHtml = batchStats.totalOriginalSize > 0 ? `
         <tr><td>Total original</td><td>${formatBytes(batchStats.totalOriginalSize)}</td></tr>
         <tr><td>Total optimised</td><td>${formatBytes(batchStats.totalNewSize)}</td></tr>
-        <tr><td>Total saved</td><td class="${totalSaved > 0 ? 'saved' : 'increased'}">${
-          totalSaved > 0
-            ? `${formatBytes(totalSaved)} (${totalSavedPct}%)`
-            : `+${formatBytes(-totalSaved)}`
-        }</td></tr>` : '';
+        <tr><td>Total saved</td><td class="${totalSaved > 0 ? 'saved' : 'increased'}">${totalSavedText}</td></tr>` : '';
 
   // Add batch summary
   const batchSummaryHtml = `
@@ -3864,7 +3872,7 @@ function finalizeBatchLog() {
         <tr><td>Total images processed</td><td>${batchStats.totalImages}</td></tr>
         <tr><td>Total splits</td><td>${batchStats.totalSplits}</td></tr>
         <tr><td>Total fixes applied</td><td>${batchStats.totalFixes}</td></tr>
-        ${batchStats.totalErrors > 0 ? `<tr><td>Total errors</td><td style="color:#e74c3c">${batchStats.totalErrors}</td></tr>` : ''}${sizeRowsHtml}
+        ${batchStats.totalErrors > 0 ? '<tr><td>Total errors</td><td style="color:#e74c3c">' + batchStats.totalErrors + '</td></tr>' : ''}${sizeRowsHtml}
         <tr><td>Total time</td><td>${batchTime.toFixed(1)}s</td></tr>
       </table>
     </div>
@@ -4096,7 +4104,15 @@ async function maybeRenameEbookFile(file) {
 }
 
 function reserveAvailableUploadFilename(fileName, usedFileNames) {
-  const normalize = name => name.toLowerCase();
+  // NFC filenames: macOS hands the browser NFD names, which the FAT card stores
+  // verbatim and Finder then does not show. Normalize before the upload so the
+  // card copy matches what a Finder drag-and-drop would have written.
+  const normalizedName = fileName.normalize('NFC');
+  if (normalizedName !== fileName) {
+    console.log(`[Upload] Normalized filename to NFC: ${fileName} -> ${normalizedName}`);
+    fileName = normalizedName;
+  }
+  const normalize = name => name.normalize('NFC').toLowerCase();
   if (!usedFileNames.has(normalize(fileName))) {
     usedFileNames.add(normalize(fileName));
     return fileName;
@@ -4124,7 +4140,7 @@ async function fetchExistingUploadNames() {
     throw new Error(response.status + ' ' + response.statusText);
   }
   const entries = await response.json();
-  return new Set(entries.map(entry => entry.name.toLowerCase()));
+  return new Set(entries.map(entry => entry.name.normalize('NFC').toLowerCase()));
 }
 
 /**

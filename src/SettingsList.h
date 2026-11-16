@@ -1,9 +1,11 @@
 #pragma once
 
 #include <BoardConfig.h>
+#include <HalClock.h>
 #include <HalFrontlight.h>
 #include <HalTiltSensor.h>
 #include <I18n.h>
+#include <Logging.h>
 #include <SdCardFontRegistry.h>
 
 #include <algorithm>
@@ -204,6 +206,30 @@ inline std::vector<StrId> buildLongPressMenuValues() {
 // Shared settings list used by both the device settings UI and the web settings API.
 // Each entry has a key (for JSON API) and category (for grouping).
 // ACTION-type entries and entries without a key are device-only.
+//
+// --- Table invariants (upstream c7996b9f / 35dccb87 / e9635421) ---------------
+// This is the one copy of the table that stays resident for the whole session, so
+// the vector below is reserved exactly: growing it would reallocate at double
+// capacity (a second ~16 KB block on the ESP32-C3, where SettingInfo is 144 B and
+// usable RAM is ~380 KB) and, because the firmware is built with -fno-exceptions,
+// an allocation failure there calls abort().
+//
+//  1. No append below may carry more than kMaxSettingsBatchRows entries. Four
+//     SettingInfo temporaries is the most the C3 stack may hold at once; recheck
+//     the ELF frames if SettingInfo grows. test/settings_api/test_settings_api_keys.py
+//     counts every batch and rejects one that is over the cap.
+//  2. entryCount below must equal the number of rows appended, capability guards
+//     included. SettingInfo holds std::function/vector members, so the rows cannot
+//     be evaluated in a constant expression and the count cannot be a
+//     static_assert over the rows themselves. It is pinned in two places instead:
+//     the SettingsApiKeys host test re-preprocesses this file for every capability
+//     combination and compiles static_assert(entryCount == <counted rows>), and the
+//     exactness tripwire after the last batch turns a mismatch into a boot-time
+//     error on any board the test matrix does not model. Add a row => move the
+//     count in the same edit, and say in the guard why the number moved.
+// -----------------------------------------------------------------------------
+inline constexpr size_t kMaxSettingsBatchRows = 4;
+
 inline const std::vector<SettingInfo>& getBaseSettingsList() {
   static const std::vector<SettingInfo> baseList = [] {
     // Enum settings are persisted as numeric values. Assign these labels by enum
@@ -228,6 +254,7 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
         StrId::STR_QUICK_RESUME,
         StrId::STR_TRANSPARENT,
         StrId::STR_NONE_OPT,
+        StrId::STR_COVER_TRANSPARENT,
     };
 
     std::vector<StrId> statusBarClockValues(CrossPointSettings::STATUS_BAR_CLOCK_MODE_COUNT);
@@ -236,9 +263,28 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
     statusBarClockValues[CrossPointSettings::STATUS_BAR_CLOCK_LEFT] = StrId::STR_DIR_LEFT;
 
     std::vector<SettingInfo> v;
-    // 94 is every unconditional row; guards add one row per row they enable.
-    constexpr size_t entryCount = 94
+    // Rows appended by the batches below (see invariant 2 above the function).
+    // 103 is every unconditional row; guards add one row per row they enable:
+    //   !CROSSPOINT_PORT_NO_DEEP_SLEEP_SCREENS  deep-sleep style + image rows
+    //   FREEINK_CAP_FRONTLIGHT          restore light on wake
+    //   CROSSPOINT_FONT_PACK_EMBEDDED   UI font scale
+    //   CROSSPOINT_CAP_SOUND_FEEDBACK   sound feedback
+    //   FREEINK_CAP_HAPTIC              haptic feedback
+    //   FREEINK_CAP_WARMLIGHT           frontlight warmth
+    //   FREEINK_DEVICE_READPICO         page turn effect + fast page turn
+    //   CROSSPOINT_CAP_BUZZER_FEEDBACK  buzzer source + pitch + strength
+    //   CROSSPOINT_PLUS_PORT            Bluetooth audio action
+    constexpr size_t entryCount = 103
+#if !defined(CROSSPOINT_PORT_NO_DEEP_SLEEP_SCREENS)
+                                  + 2
+#endif
+#if defined(CROSSPOINT_BOOKSOURCE_JJWXC)
+                                  + 1
+#endif
 #if FREEINK_CAP_FRONTLIGHT
+                                  + 1
+#endif
+#if defined(CROSSPOINT_FONT_PACK_EMBEDDED)
                                   + 1
 #endif
 #if CROSSPOINT_CAP_SOUND_FEEDBACK
@@ -250,7 +296,7 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
 #if FREEINK_CAP_WARMLIGHT
                                   + 1
 #endif
-#if FREEINK_DEVICE_READPICO
+#if FREEINK_DEVICE_READPICO && !defined(CROSSPOINT_PORT_NO_WATER_TURN)
                                   + 2
 #endif
 #if CROSSPOINT_CAP_BUZZER_FEEDBACK
@@ -260,7 +306,7 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
                                   + 1
 #endif
         ;
-    // ponytail: Four-entry batches bound C3 stack use; recheck ELF frames when SettingInfo grows.
+    // Four-entry batches bound C3 stack use; recheck ELF frames when SettingInfo grows.
     v.reserve(entryCount);
     // clang-format off
     v.insert(v.end(), {
@@ -302,6 +348,8 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
         // "thin paper" level for 60 pages on hardware (2026-10-29).
         SettingInfo::Toggle(StrId::STR_PERIODIC_REFRESH, &CrossPointSettings::periodicFullRefresh,
                             "periodicFullRefresh", StrId::STR_CAT_DISPLAY),
+    });
+    v.insert(v.end(), {
         SettingInfo::Enum(StrId::STR_NETWORK_TYPE, &CrossPointSettings::networkType,
                           {StrId::STR_NETWORK_WIFI, StrId::STR_NETWORK_4G}, "networkType",
                           StrId::STR_CAT_SYSTEM),
@@ -473,7 +521,8 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
     });
     v.insert(v.end(), {
         SettingInfo::Enum(StrId::STR_IMAGES, &CrossPointSettings::imageRendering,
-                          {StrId::STR_IMAGES_DISPLAY, StrId::STR_IMAGES_PLACEHOLDER, StrId::STR_IMAGES_SUPPRESS},
+                          {StrId::STR_IMAGES_DISPLAY, StrId::STR_IMAGES_PLACEHOLDER, StrId::STR_IMAGES_SUPPRESS,
+                           StrId::STR_IMAGES_DISPLAY_BW},
                           "imageRendering", StrId::STR_CAT_READER),
         SettingInfo::Enum(StrId::STR_IMAGE_SCALING, &CrossPointSettings::imageScaling,
                           {StrId::STR_IMAGE_SCALING_NEAREST, StrId::STR_IMAGE_SCALING_BILINEAR}, "imageScaling",
@@ -548,6 +597,8 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
                           {StrId::STR_STATE_OFF, StrId::STR_MOTION_TILT, StrId::STR_MOTION_TILT_REVERSED,
                            StrId::STR_MOTION_SHAKE, StrId::STR_MOTION_SHAKE_REVERSED},
                           "motionPageTurn", StrId::STR_CAT_CONTROLS),
+    });
+    v.insert(v.end(), {
         SettingInfo::Toggle(StrId::STR_PWR_BTN_FOOTNOTE_BACK, &CrossPointSettings::pwrBtnFootnoteBack,
                             "pwrBtnFootnoteBack", StrId::STR_CAT_CONTROLS),
     });
@@ -574,6 +625,8 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
             "sleepTimeoutMinutes", StrId::STR_CAT_SYSTEM),
         SettingInfo::Toggle(StrId::STR_SHOW_HIDDEN_FILES, &CrossPointSettings::showHiddenFiles, "showHiddenFiles",
                             StrId::STR_CAT_SYSTEM),
+    });
+    v.insert(v.end(), {
 #if defined(CROSSPOINT_BOOKSOURCE_JJWXC)
         // Home's once-a-day check-in reminder. The same field is the checkbox in
         // the app's dialog; this row is the way back after the user unchecks it.
@@ -592,7 +645,11 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
                            StrId::STR_SOUND_FEEDBACK_HIGH},
                           "hapticFeedbackLevel", StrId::STR_CAT_SYSTEM),
 #endif
+    });
+    // Separate batch: with all three capabilities enabled this group plus the one
+    // above was a single seven-row append, over kMaxSettingsBatchRows.
 #if CROSSPOINT_CAP_BUZZER_FEEDBACK
+    v.insert(v.end(), {
         SettingInfo::Enum(StrId::STR_BUZZER_FEEDBACK, &CrossPointSettings::buzzerFeedbackSource,
                           {StrId::STR_STATE_OFF, StrId::STR_BUZZER_SOURCE_KEYS, StrId::STR_BUZZER_SOURCE_SCREEN,
                            StrId::STR_BUZZER_SOURCE_BOTH},
@@ -602,8 +659,8 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
                           "buzzerPitch", StrId::STR_CAT_SYSTEM),
         SettingInfo::Value(StrId::STR_BUZZER_STRENGTH, &CrossPointSettings::buzzerStrength, {0, 100, 1},
                            "buzzerStrength", StrId::STR_CAT_SYSTEM),
-#endif
     });
+#endif
     v.insert(v.end(), {
         SettingInfo::Toggle(StrId::STR_LIBRARY_USE_METADATA, &CrossPointSettings::libraryUseMetadata,
                             "libraryUseMetadata", StrId::STR_CAT_SYSTEM),
@@ -652,6 +709,8 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
         SettingInfo::Toggle(StrId::STR_FRONTLIGHT, &CrossPointSettings::frontlightProbed, "frontlightProbed"),
         // Speaker volume, changed from the side keys (no settings row).
         SettingInfo::Value(StrId::STR_SOUND_FEEDBACK, &CrossPointSettings::audioVolume, {0, 100, 5}, "audioVolume"),
+    });
+    v.insert(v.end(), {
         SettingInfo::Toggle(StrId::STR_FRONTLIGHT, &CrossPointSettings::cellularPresent, "cellularPresent"),
         SettingInfo::Toggle(StrId::STR_FRONTLIGHT, &CrossPointSettings::cellularProbed, "cellularProbed"),
     });
@@ -705,6 +764,17 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
               KOREADER_STORE.saveToFile();
             },
             "koSyncBehavior", StrId::STR_KOREADER_SYNC),
+        // Protocol profile of the sync server (appended: existing rows keep
+        // their order so stored per-key values and muscle memory survive).
+        SettingInfo::DynamicEnum(
+            StrId::STR_SERVER_TYPE,
+            {StrId::STR_SERVER_TYPE_CROSSPOINT, StrId::STR_SERVER_TYPE_KOSYNC, StrId::STR_SERVER_TYPE_OTHER},
+            [] { return static_cast<uint8_t>(KOREADER_STORE.getServerType()); },
+            [](uint8_t v) {
+              KOREADER_STORE.setServerType(static_cast<KOReaderServerType>(v));
+              KOREADER_STORE.saveToFile();
+            },
+            "koServerType", StrId::STR_KOREADER_SYNC),
     });
     v.insert(v.end(), {
         // --- Status Bar Settings (web-only, uses StatusBarSettingsActivity) ---
@@ -713,6 +783,8 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
         SettingInfo::Enum(StrId::STR_CLOCK_UPDATE, &CrossPointSettings::statusBarClockUpdate,
                           {StrId::STR_CLOCK_UPDATE_PAGE_TURN, StrId::STR_CLOCK_UPDATE_MINUTE}, "statusBarClockUpdate",
                           StrId::STR_CUSTOMISE_STATUS_BAR),
+    });
+    v.insert(v.end(), {
         SettingInfo::Toggle(StrId::STR_BOOK_PROGRESS_PERCENTAGE, &CrossPointSettings::statusBarBookProgressPercentage,
                             "statusBarBookProgressPercentage", StrId::STR_CUSTOMISE_STATUS_BAR),
         SettingInfo::Enum(StrId::STR_PROGRESS_BAR, &CrossPointSettings::statusBarProgressBar,
@@ -759,7 +831,59 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
         SettingInfo::Toggle(StrId::STR_CLOCK_SYNCED, &CrossPointSettings::clockHasBeenSynced, "clockHasBeenSynced",
                             StrId::STR_CUSTOMISE_STATUS_BAR),
     });
+    v.insert(v.end(), {
+        // Master Plugin System switch. Category-less: the System -> Plugins row
+        // owns the popup, and the generic web API must not toggle it behind a
+        // running plugin session.
+        SettingInfo::Toggle(StrId::STR_PLUGINS, &CrossPointSettings::pluginsEnabled, "pluginsEnabled").withWebHidden(),
+    });
+    v.insert(v.end(), {
+        // KOReader sync custom headers. Category-less: edited on the device's
+        // KOReader Sync screen and, for the generic API, as plain rows.
+        SettingInfo::DynamicString(
+            StrId::STR_KOREADER_CUSTOM_HEADER_1_NAME, [] { return KOREADER_STORE.getCustomHeaders()[0].name; },
+            [](const std::string& v) {
+              KOREADER_STORE.setCustomHeader(0, v, KOREADER_STORE.getCustomHeaders()[0].value);
+              KOREADER_STORE.saveToFile();
+            },
+            "koHeader1Name", StrId::STR_KOREADER_SYNC),
+        SettingInfo::DynamicString(
+            StrId::STR_KOREADER_CUSTOM_HEADER_1_VALUE, [] { return KOREADER_STORE.getCustomHeaders()[0].value; },
+            [](const std::string& v) {
+              KOREADER_STORE.setCustomHeader(0, KOREADER_STORE.getCustomHeaders()[0].name, v);
+              KOREADER_STORE.saveToFile();
+            },
+            "koHeader1Value", StrId::STR_KOREADER_SYNC)
+            .withObfuscated(),
+    });
+    v.insert(v.end(), {
+        SettingInfo::DynamicString(
+            StrId::STR_KOREADER_CUSTOM_HEADER_2_NAME, [] { return KOREADER_STORE.getCustomHeaders()[1].name; },
+            [](const std::string& v) {
+              KOREADER_STORE.setCustomHeader(1, v, KOREADER_STORE.getCustomHeaders()[1].value);
+              KOREADER_STORE.saveToFile();
+            },
+            "koHeader2Name", StrId::STR_KOREADER_SYNC),
+        SettingInfo::DynamicString(
+            StrId::STR_KOREADER_CUSTOM_HEADER_2_VALUE, [] { return KOREADER_STORE.getCustomHeaders()[1].value; },
+            [](const std::string& v) {
+              KOREADER_STORE.setCustomHeader(1, KOREADER_STORE.getCustomHeaders()[1].name, v);
+              KOREADER_STORE.saveToFile();
+            },
+            "koHeader2Value", StrId::STR_KOREADER_SYNC)
+            .withObfuscated(),
+    });
     // clang-format on
+    // Exactness tripwire for invariant 2 above: reserve() was exact, so a matching
+    // row count leaves capacity == size here. A mismatch means a row was added or
+    // removed without moving entryCount — the vector then either grew (double
+    // capacity) or carries slack. Log it rather than fail: the reservation is a
+    // memory optimization, and the compile-time half of the check in
+    // test/settings_api/test_settings_api_keys.py is what keeps CI green.
+    if (v.size() != entryCount) {
+      LOG_ERR("SETTINGS", "base settings has %u rows but entryCount reserves %u", static_cast<unsigned>(v.size()),
+              static_cast<unsigned>(entryCount));
+    }
     // Erasing keeps the list at its initial allocation; inserting into a full
     // vector would reallocate it at double capacity for the process lifetime.
     const auto eraseEntry = [&v](const StrId nameId) {
@@ -783,6 +907,28 @@ inline bool isSettingAvailableOnBoard(const SettingInfo& setting) {
   if (setting.valuePtr == &CrossPointSettings::networkType && SETTINGS.cellularPresent == 0) return false;
   if (!BoardConfig::hasTouch() && setting.nameId == StrId::STR_TOUCH_READER_CONTROLS) return false;
   if (!BoardConfig::hasHomeKey() && setting.nameId == StrId::STR_SHOW_READER_MENU) return false;
+  // The Home key carries the remaining reading shortcuts on this board, so the
+  // long-press menu picker would be a dead row. UI-only: the value stays
+  // persisted (and reachable from the web API) for other boards.
+  if (BoardConfig::hasHomeKey() && setting.valuePtr == &CrossPointSettings::longPressMenuFunction) return false;
+  // Clock rows need the RTC, exactly like ClockSettingsActivity. UI-only: the
+  // saved offset/format/timezone survive a board (or a boot) without one.
+  if (!halClock.isAvailable()) {
+    switch (setting.nameId) {
+      case StrId::STR_CLOCK:
+      case StrId::STR_CLOCK_UPDATE:
+      case StrId::STR_CLOCK_UTC_OFFSET:
+      case StrId::STR_CLOCK_FORMAT:
+      case StrId::STR_AUTO_TIME:
+      case StrId::STR_TIMEZONE:
+      case StrId::STR_CLOCK_DST:
+      case StrId::STR_CLOCK_IN_HEADER:
+      case StrId::STR_CLOCK_SYNCED:
+        return false;
+      default:
+        break;
+    }
+  }
   const bool frontlightSetting = setting.valuePtr == &CrossPointSettings::frontlightBrightness ||
                                  setting.valuePtr == &CrossPointSettings::frontlightOn ||
                                  setting.valuePtr == &CrossPointSettings::frontlightRestoreOnWake

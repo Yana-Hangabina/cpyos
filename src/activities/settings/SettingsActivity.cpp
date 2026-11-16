@@ -74,13 +74,13 @@
 #include "Typography.h"
 #include "activities/home/FileBrowserActivity.h"
 #include "activities/network/WifiSelectionActivity.h"
-#include "activities/plugins/PluginCatalogActivity.h"
 #include "activities/util/ConfirmationActivity.h"
 #include "activities/util/IntervalSelectionActivity.h"
 #include "components/SubpageLayout.h"
 #include "components/UITheme.h"
 #include "components/UIThemeTokens.h"
 #include "components/UiAppHelpers.h"
+#include "util/PluginEvents.h"
 #include "fontIds.h"
 #include "util/ButtonNavigator.h"
 #include "util/ReadingBackground.h"
@@ -492,7 +492,6 @@ void SettingsActivity::rebuildSettingsLists() {
       if (setting.inTextSettings || setting.inReadingStatsSettings) continue;
       readerSettings.push_back(setting);
     } else if (setting.category == StrId::STR_CAT_CONTROLS) {
-      if (BoardConfig::hasHomeKey() && setting.valuePtr == &CrossPointSettings::longPressMenuFunction) continue;
       if (setting.valuePtr == &CrossPointSettings::pwrBtnFootnoteBack &&
           SETTINGS.shortPwrBtn != CrossPointSettings::SHORT_PWRBTN::FOOTNOTES) {
         continue;
@@ -957,6 +956,38 @@ void SettingsActivity::toggleCurrentSetting() {
     // Toggle the boolean value using the member pointer
     const bool currentValue = SETTINGS.*(setting.valuePtr);
     SETTINGS.*(setting.valuePtr) = !currentValue;
+  } else if (setting.type == SettingType::ENUM && setting.valueGetter && setting.valueSetter) {
+    // A DynamicEnum owns the mapping between the stored value and the rows it
+    // shows, so it wins over the raw field: the stored value is not a row index
+    // there. Checking the getter/setter pair first keeps that mapping authoritative
+    // for every future row that sets both.
+    const uint8_t totalValues = setting.enumStringValues.empty()
+                                    ? static_cast<uint8_t>(setting.enumLabels().size())
+                                    : static_cast<uint8_t>(setting.enumStringValues.size());
+    const uint8_t cur = setting.valueGetter();
+    if (totalValues > 2 || setting.managedEnumPicker) {
+      const auto valueSetter = setting.valueSetter;
+      const bool managedPicker = setting.managedEnumPicker;
+      auto onSelect = [this, valueSetter, sleepScreenChanged, quickResumeTimeoutChanged, managedPicker,
+                       cur](const int idx) {
+        if (idx == cur) return;
+        valueSetter(static_cast<uint8_t>(idx));
+        if (managedPicker) return;
+        syncQuickResumeTimeoutForSleepScreen(sleepScreenChanged, quickResumeTimeoutChanged);
+        SETTINGS.saveToFile();
+        rebuildSettingsLists();
+      };
+      if (!setting.enumStringValues.empty()) {
+        optionPopup.show(setting.nameId, setting.enumStringValues, cur, std::move(onSelect));
+      } else {
+        const auto enumLabels = setting.enumLabels();
+        optionPopup.show(setting.nameId, enumLabels.data(), static_cast<int>(enumLabels.size()), cur,
+                         std::move(onSelect));
+      }
+      requestUpdate();
+      return;
+    }
+    setting.valueSetter((cur + 1) % totalValues);
   } else if (setting.type == SettingType::ENUM && setting.valuePtr != nullptr) {
     const uint8_t currentValue = SETTINGS.*(setting.valuePtr);
     const auto enumLabels = setting.enumLabels();
@@ -1011,34 +1042,6 @@ void SettingsActivity::toggleCurrentSetting() {
     if (setting.valuePtr == &CrossPointSettings::uiDensity) {
       applyUiCjkFallbacks(renderer, SETTINGS.uiDensity != 0);
     }
-  } else if (setting.type == SettingType::ENUM && setting.valueGetter && setting.valueSetter) {
-    const uint8_t totalValues = setting.enumStringValues.empty()
-                                    ? static_cast<uint8_t>(setting.enumLabels().size())
-                                    : static_cast<uint8_t>(setting.enumStringValues.size());
-    const uint8_t cur = setting.valueGetter();
-    if (totalValues > 2 || setting.managedEnumPicker) {
-      const auto valueSetter = setting.valueSetter;
-      const bool managedPicker = setting.managedEnumPicker;
-      auto onSelect = [this, valueSetter, sleepScreenChanged, quickResumeTimeoutChanged, managedPicker,
-                       cur](const int idx) {
-        if (idx == cur) return;
-        valueSetter(static_cast<uint8_t>(idx));
-        if (managedPicker) return;
-        syncQuickResumeTimeoutForSleepScreen(sleepScreenChanged, quickResumeTimeoutChanged);
-        SETTINGS.saveToFile();
-        rebuildSettingsLists();
-      };
-      if (!setting.enumStringValues.empty()) {
-        optionPopup.show(setting.nameId, setting.enumStringValues, cur, std::move(onSelect));
-      } else {
-        const auto enumLabels = setting.enumLabels();
-        optionPopup.show(setting.nameId, enumLabels.data(), static_cast<int>(enumLabels.size()), cur,
-                         std::move(onSelect));
-      }
-      requestUpdate();
-      return;
-    }
-    setting.valueSetter((cur + 1) % totalValues);
   } else if (setting.type == SettingType::VALUE && setting.valuePtr != nullptr) {
     const int8_t currentValue = SETTINGS.*(setting.valuePtr);
     if (currentValue + setting.valueRange.step > setting.valueRange.max) {
@@ -1238,9 +1241,24 @@ void SettingsActivity::toggleCurrentSetting() {
       case SettingAction::About:
         startActivityForResultWith<AboutActivity>(resultHandler);
         break;
-      case SettingAction::Plugins:
-        startActivityForResultWith<PluginCatalogActivity>(resultHandler);
-        break;
+      case SettingAction::Plugins: {
+        // The Plugins row is the global on/off switch for the SD plugin
+        // system; the catalog itself is opened from the home menu once
+        // enabled.
+        static constexpr StrId OPTIONS[] = {StrId::STR_ENABLED, StrId::STR_DISABLED, StrId::STR_CANCEL};
+        optionPopup.show(StrId::STR_PLUGINS, OPTIONS, static_cast<int>(std::size(OPTIONS)),
+                         SETTINGS.pluginsEnabled ? 0 : 1, [this](const int idx) {
+                           if (idx == 2) return;
+                           SETTINGS.pluginsEnabled = idx == 0 ? 1 : 0;
+                           SETTINGS.saveToFile();
+                           // Applies to event delivery now, not after a reboot.
+                           pluginevents::refreshSubscriptions();
+                           rebuildSettingsLists();
+                           requestUpdate();
+                         });
+        requestUpdate();
+        return;
+      }
       case SettingAction::KeyboardLayouts:
         if (auto activity = makeUniqueNoThrow<KeyboardLayoutsActivity>(renderer, mappedInput)) {
           startActivityForResult(std::move(activity), nullptr);
@@ -1489,17 +1507,9 @@ std::string SettingsActivity::settingValueText(const SettingInfo& setting) {
     return SETTINGS.readingBackgroundEnabled ? tr(STR_CUSTOM_IMAGE) : tr(STR_STATE_OFF);
   }
   if (setting.action == SettingAction::HomeButton) return tr(STR_CONFIGURE);
-  if (setting.type == SettingType::ENUM && setting.valuePtr != nullptr) {
-    // Guard like the valueGetter branch below: a corrupt/migrated settings
-    // byte must not index past the enum table.
-    uint8_t value = SETTINGS.*(setting.valuePtr);
-    if (setting.valuePtr == &CrossPointSettings::uiTheme && value >= CrossPointSettings::UI_THEME_COUNT) {
-      value = CrossPointSettings::CPY;
-    }
-    const auto enumLabels = setting.enumLabels();
-    if (value >= enumLabels.size()) return "";
-    return I18N.get(enumLabels[value]);
-  }
+  if (setting.action == SettingAction::Plugins) return SETTINGS.pluginsEnabled ? tr(STR_ENABLED) : tr(STR_DISABLED);
+  // The getter/setter pair owns its stored-value -> row mapping, so it is read
+  // before the raw field; see toggleSetting().
   if (setting.type == SettingType::ENUM && setting.valueGetter) {
     const uint8_t value = setting.valueGetter();
     if (!setting.enumStringValues.empty() && value < setting.enumStringValues.size()) {
@@ -1510,6 +1520,17 @@ std::string SettingsActivity::settingValueText(const SettingInfo& setting) {
       return I18N.get(enumLabels[value]);
     }
     return "";
+  }
+  if (setting.type == SettingType::ENUM && setting.valuePtr != nullptr) {
+    // Guard like the valueGetter branch above: a corrupt/migrated settings
+    // byte must not index past the enum table.
+    uint8_t value = SETTINGS.*(setting.valuePtr);
+    if (setting.valuePtr == &CrossPointSettings::uiTheme && value >= CrossPointSettings::UI_THEME_COUNT) {
+      value = CrossPointSettings::CPY;
+    }
+    const auto enumLabels = setting.enumLabels();
+    if (value >= enumLabels.size()) return "";
+    return I18N.get(enumLabels[value]);
   }
   if (setting.type == SettingType::VALUE && setting.valuePtr != nullptr) {
     if (setting.nameId == StrId::STR_TIME_TO_SLEEP) {

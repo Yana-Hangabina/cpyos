@@ -29,6 +29,7 @@
 #include <VectorFontSupport.h>
 #include <WiFi.h>
 #include <esp_wifi.h>
+#include <time.h>
 #include <XteinkDetect.h>
 #if FREEINK_CAP_TOUCH
 #include <esp_sntp.h>
@@ -39,6 +40,7 @@
 
 #include "AchievementsStore.h"
 #include "BleInput.h"
+#include "BleRemotePolicy.h"
 #include "BootTimings.h"
 #include "BackgroundWork.h"
 #include "CrossPointSettings.h"
@@ -298,7 +300,18 @@ static_assert(HalGPIO::BTN_BACK == SoundFeedback::BUTTON_BACK &&
 
 void updateBluetoothLifecycle() {
 #if FREEINK_CAP_BLE_HID_HOST
-  static unsigned long nextStartAttemptAt = 0;
+  // Reader visit state: each visit gets its own start budget and idle window, so a
+  // starved visit stops asking instead of dropping its SD font caches every pass for
+  // the whole session (upstream fecee610: 5 s apart, six per visit).
+  static bool readerVisit = false;
+  static bleinput::ReaderStartBudget readerStartBudget;
+  const bool inReader = activityManager.isReaderActivity();
+  if (inReader != readerVisit) {
+    readerVisit = inReader;
+    readerStartBudget.reset();
+    if (inReader) bleinput::armIdleClock();
+  }
+
   const auto wanted = [] {
     return SETTINGS.bluetoothEnabled && activityManager.keepsBluetoothAlive() &&
            !activityManager.requiresExclusiveStorageLoop() && WiFi.getMode() == WIFI_MODE_NULL;
@@ -307,12 +320,31 @@ void updateBluetoothLifecycle() {
     bleinput::stop();
     return;
   }
+  // A book keeps the radio only for a remote that has already been paired: the HID
+  // host is central-role, so with no bond it can only scan, never link, and leaving
+  // it up drains the battery for the whole session. The pages that own BLE for its
+  // own sake (Bluetooth settings, key mapping) still run it so a remote can be
+  // paired from there.
+  if (!activityManager.hasExplicitBluetoothOwner() && !bleinput::readerRadioAllowed()) {
+    bleinput::stop();
+    return;
+  }
+  // A bonded remote that is switched off or left at home must not hold the radio (and
+  // the CPU at full speed) for the reading session: 30 s with no link stops it, and
+  // that decision holds until the reader is re-entered. Only readers are covered; the
+  // pages that own BLE explicitly keep their radio.
+  if (inReader && bleinput::isRunning() && bleinput::tickIdle()) return;
   // Preparation blocks new starts; C3 and PSRAM readers keep existing links
   // through chapter construction and book indexing.
-  if (bleinput::isRunning() || activityManager.deferBluetoothStart() || millis() < nextStartAttemptAt) return;
+  if (bleinput::isRunning() || activityManager.deferBluetoothStart() ||
+      !readerStartBudget.allowed(static_cast<uint32_t>(millis()))) {
+    return;
+  }
   // Non-reader pages that keep an existing link alive own their explicit start
   // attempts; only readers use the automatic reader-memory gate and retry loop.
-  if (!activityManager.isReaderActivity()) return;
+  if (!inReader) return;
+  // Stopped for idleness in this visit: do not undo the decision automatically.
+  if (bleinput::idleStopped()) return;
   RenderLock lock(RenderLock::Mode::Try);
   if (!lock.ownsLock()) return;
   // Rendering may have started a chapter build while we were acquiring the lock.
@@ -320,8 +352,29 @@ void updateBluetoothLifecycle() {
       bleinput::isRunning())
     return;
   const auto result = bleinput::ensureStarted(renderer, bleinput::StartContext::Reader);
-  if (result == bleinput::StartResult::LowMemory || result == bleinput::StartResult::Failed) {
-    nextStartAttemptAt = millis() + 2000;
+  switch (result) {
+    case bleinput::StartResult::Started:
+    case bleinput::StartResult::AlreadyRunning:
+      readerStartBudget.reset();
+      break;
+    case bleinput::StartResult::Stopping: {
+      // A teardown that did not finish: end() is resumable, so nudge it — but at most
+      // once a second, because it waits for the connection task and must not stall the
+      // UI on every pass — and do not spend the start budget on it.
+      static uint32_t nextStopNudgeAt = 0;
+      const uint32_t now = static_cast<uint32_t>(millis());
+      if (now - nextStopNudgeAt >= 1000) {
+        nextStopNudgeAt = now + 1000;
+        bleinput::stop();
+      }
+      break;
+    }
+    case bleinput::StartResult::LowMemory:
+    case bleinput::StartResult::Failed:
+      readerStartBudget.refusedAt(static_cast<uint32_t>(millis()));
+      break;
+    case bleinput::StartResult::Unavailable:
+      break;
   }
 #endif
 }
@@ -697,14 +750,17 @@ static void deliverSleepPluginEvents() {
   // reader.exit only fires later, inside goToSleep() — after this drain. Carry
   // the book and progress on sleep.enter itself so a sync handler bound to it
   // pushes current progress on THIS connection, not the next one.
-  pluginevents::Var vars[2];
+  pluginevents::Var vars[3];
   size_t varCount = 0;
   char percent[8];
+  char endPercent[8];
   const ScreenshotInfo info = activityManager.getScreenshotInfo();
   if (info.readerType != ScreenshotInfo::ReaderType::None && !APP_STATE.openEpubPath.empty()) {
     snprintf(percent, sizeof(percent), "%d", info.progressPercent);
+    snprintf(endPercent, sizeof(endPercent), "%d", info.endProgressPercent);
     vars[varCount++] = {"book", APP_STATE.openEpubPath.c_str()};
     vars[varCount++] = {"percent", percent};
+    vars[varCount++] = {"end_percent", endPercent};
   }
   pluginevents::emit(pluginevents::Event::SleepEnter, vars, varCount);
   if (WiFi.status() == WL_CONNECTED) {
@@ -1220,7 +1276,9 @@ void setup() {
   // click-to-wake is a setting, and an X4 battery power-off cuts all power, so
   // only SD state survives to the next boot.
 #if !FREEINK_DEVICE_EEGO_A4
-  const bool wakeHoldVerified = wakeupReason != HalGPIO::WakeupReason::PowerButton || gpio.verifyPowerButtonWakeup();
+  // The Metalio boots after the button is released, so it skips the check.
+  const bool wakeHoldVerified = wakeupReason != HalGPIO::WakeupReason::PowerButton || BoardConfig::isMetalioEInk4() ||
+                                gpio.verifyPowerButtonWakeup();
 #endif
 
   // IMU bring-up on every target. Read Pico's SC7A20H is an accelerometer with no
@@ -1328,6 +1386,18 @@ void setup() {
   UITheme::getInstance().reload();
   ButtonNavigator::setMappedInputManager(mappedInputManager);
   pluginevents::refreshSubscriptions();
+  // Seed the system clock from the battery-backed RTC: on RTC boards it is the
+  // only real clock across power-off, and time() is what plugin event
+  // timestamps, TLS and file dates read. Placed before trustedtime::init(),
+  // whose floor restore vetoes a lagging RTC and restores the floor instead.
+  struct tm rtcLocal;
+  if (halClock.localTime(rtcLocal)) {
+    // localTime() renders the RTC's UTC epoch under the TZ rule applied above,
+    // so mktime() inverts it exactly (tm_isdst included).
+    trustedtime::adopt(static_cast<int64_t>(mktime(&rtcLocal)));
+    LOG_INF("CLK", "RTC clock read: %04d-%02d-%02d %02d:%02d", rtcLocal.tm_year + 1900, rtcLocal.tm_mon + 1,
+            rtcLocal.tm_mday, rtcLocal.tm_hour, rtcLocal.tm_min);
+  }
   // Restore the monotonic clock floor before anything reads time() (event
   // timestamps, loan-expiry checks).
   trustedtime::init();
@@ -1343,7 +1413,11 @@ void setup() {
 
   switch (wakeupReason) {
     case HalGPIO::WakeupReason::PowerButton:
-#if FREEINK_DEVICE_EEGO_A4
+      // The two-argument verifyPowerButtonWakeup() is an EEGO-only HAL method, and
+      // the simulator's EEGO profile no longer declares it (the HAL contracts the
+      // simulator restores dropped it). Simulated EEGO therefore takes the generic
+      // path; every real target keeps its own branch untouched.
+#if FREEINK_DEVICE_EEGO_A4 && !defined(SIMULATOR)
       LOG_DBG("MAIN", "Verifying power button press duration");
       if (!gpio.verifyPowerButtonWakeup(SETTINGS.getPowerButtonDuration(),
                                         SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::SLEEP)) {
@@ -2440,6 +2514,10 @@ void loop() {
         if (auto* activity = activityManager.currentActivityPtr()) activity->debugPageTurn(false);
       } else if (cmd == "PAGEDUMP") {
         if (auto* activity = activityManager.currentActivityPtr()) activity->debugDumpPage();
+      } else if (cmd == "PHRASE") {
+        // Serial hook for the reader's three-chip selection bar (look up /
+        // highlight / note), which otherwise needs a 650 ms long press.
+        if (auto* activity = activityManager.currentActivityPtr()) activity->debugOpenPhraseSelection();
       } else if (cmd == "STRESSCOMMENT") {
         if (auto* activity = activityManager.currentActivityPtr()) activity->debugOpenStressComment();
       } else if (cmd == "MESSAGEDEMO") {

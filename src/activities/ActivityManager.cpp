@@ -13,6 +13,8 @@
 #include <algorithm>
 #include <cstring>
 
+#include "Activity.h"
+#include "BleInput.h"
 #include "BootTimings.h"
 #include "CrossPointSettings.h"
 #include "OpdsServerStore.h"
@@ -100,6 +102,16 @@
 #include "util/UserGuide.h"
 
 static portMUX_TYPE activityManagerSpinlock = portMUX_INITIALIZER_UNLOCKED;
+
+ActivityManager::ActivityManager(GfxRenderer& renderer, MappedInputManager& mappedInput)
+    : renderer(renderer), mappedInput(mappedInput), renderingMutex(xSemaphoreCreateMutex()) {
+  assert(renderingMutex != nullptr && "Failed to create rendering mutex");
+  stackActivities.reserve(10);
+}
+
+// Out of line so unique_ptr<Activity>'s deleter is instantiated where Activity
+// is complete; main holds the single instance for the firmware's lifetime.
+ActivityManager::~ActivityManager() { assert(false); /* should never be called */ }
 
 extern HalGPIO gpio;
 
@@ -387,6 +399,11 @@ void ActivityManager::loop() {
         }
         break;
       }
+      // The incoming screen is about to allocate for real (Home cover scan, library
+      // index, page build). A page that does not keep Bluetooth alive gets the radio's
+      // tens of KB back first: end() is idempotent and bounded, and stopping here is
+      // the only point that runs before onEnter() allocates (upstream fecee610).
+      if (!pendingActivity->keepsBluetoothAlive()) bleinput::stop();
       RenderLock lock;
 
       if (pendingAction.load() == PendingAction::Replace) {
@@ -755,6 +772,9 @@ void ActivityManager::goToReader(std::string path, const bool allowFastInitialRe
 }
 
 void ActivityManager::goToSleep(bool fromTimeout) {
+  // The sleep screen allocates before it is queued; drop the BLE host first so its
+  // tens of KB are available for that allocation (upstream fecee610's beforeSleep()).
+  bleinput::stop();
   if (!replaceActivityWith<SleepActivity>(fromTimeout)) return;
   // replaceActivity() queues the switch; loop() normally applies it in one
   // pass. It can defer while the render task holds the lock (or return early on
@@ -801,7 +821,7 @@ void ActivityManager::goHome(HomeMenuItem initialMenuItem) {
       initialMenuItem = HomeMenuItem::FILE_BROWSER;
     } else if (activityName == "Library") {
       initialMenuItem = HomeMenuItem::LIBRARY;
-    } else if (activityName == "OpdsBookBrowser") {
+    } else if (activityName == "OpdsBookBrowser" || activityName == "PluginCatalog") {
       initialMenuItem = HomeMenuItem::OPDS_BROWSER;
     } else if (activityName == "CrossPointWebServer") {
       initialMenuItem = HomeMenuItem::FILE_TRANSFER;
@@ -1017,6 +1037,16 @@ bool ActivityManager::deferBluetoothStart() const {
   return std::any_of(stackActivities.begin(), stackActivities.end(),
                      [](const auto& activity) { return activity->deferBluetoothStart(); }) ||
          (currentActivity && currentActivity->deferBluetoothStart());
+}
+
+bool ActivityManager::hasExplicitBluetoothOwner() const {
+  // "Explicit" = an activity that keeps BLE up for its own sake (Bluetooth
+  // settings, key mapping) rather than because a reader sits under it.
+  const auto explicitOwner = [](const auto& activity) {
+    return activity->keepsBluetoothAlive() && !activity->isReaderActivity();
+  };
+  return std::any_of(stackActivities.begin(), stackActivities.end(), explicitOwner) ||
+         (currentActivity && explicitOwner(currentActivity));
 }
 
 bool ActivityManager::handleForcedRefresh() {

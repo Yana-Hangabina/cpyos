@@ -128,8 +128,10 @@ plus the full `scripts/run_host_tests.sh`.
   metrics" symptom. The earlier 2048/1000 hypothesis was wrong. The fix is a
   guard in `cffgload.c` that clears `hinting` when no hinter is available;
   host test `test/otf_support/CffSizeHostTest.c` now hard-fails if hinted and
-  unhinted loads disagree, and CFF vs glyf ink is 1.00. Carried by
-  `patches/freeink-sdk-cff/cff-otf.patch` (regenerated, reverse dry-run clean).
+  unhinted loads disagree, and CFF vs glyf ink is 1.00. Upstream
+  `freeink-sdk` `d9a1304c` ships CFF/psaux/pshinter and the
+  `cffgload.c` no-hinter guard, so the former
+  `patches/freeink-sdk-cff/cff-otf.patch` is no longer needed (deleted).
   The Plus-only SD/embedded CFF skips are removed.
 - **CFF outlines were contained, not fixed (2026-11-13, superseded)**: every
   CFF surface previously drew at ~2× the nominal ink size with nominal line

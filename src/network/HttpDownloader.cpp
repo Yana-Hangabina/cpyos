@@ -20,6 +20,13 @@ namespace {
 // slow servers room.
 constexpr int HTTP_TIMEOUT_MS = 60000;
 
+// Written after every request and read by the UI right after a failure, so a
+// failed feed can name its cause. One fetch runs at a time, so no locking.
+int g_lastStatus = 0;
+// Whether the last answer came from another origin than the request started at
+// (credentials are withheld across such a hop).
+bool g_lastRedirected = false;
+
 // All HTTP(S) fetches go through wolfSSL (the firmware's only TLS stack: it
 // speaks TLS 1.3 and reads large bodies reliably). Plain-http URLs still use a
 // WiFiClient here, so this is safe for non-TLS targets too. A body cut short
@@ -47,9 +54,11 @@ HttpDownloader::DownloadError runGetSecure(const std::string& url, const std::st
 #endif
   freeink::FetchOptions options;
   options.redirectToHttp = downgradeRedirectsToHttp;
+  bool answeredBySameOrigin = true;
   const freeink::FetchResult result = freeink::fetchResumable(
       url, options,
       [&](freeink::SecureHttpClient& http, const bool sameOrigin) {
+        answeredBySameOrigin = sameOrigin;
         http.setTimeout(timeoutMs);
         http.setInsecure();
         // setUserAgent replaces SecureHttpClient's built-in UA; addHeader would
@@ -67,6 +76,9 @@ HttpDownloader::DownloadError runGetSecure(const std::string& url, const std::st
       },
       sink, [cancelFlag] { return cancelFlag && *cancelFlag; });
   if (bytesOut) *bytesOut = result.bytes;
+  // FetchResult::status is -1 when no response arrived (bad URL, DNS, connect, TLS).
+  g_lastStatus = result.status < 0 ? 0 : result.status;
+  g_lastRedirected = !answeredBySameOrigin;
 
   if (result.aborted) return HttpDownloader::ABORTED;
   if (result.stopped) return HttpDownloader::FILE_ERROR;
@@ -87,6 +99,10 @@ HttpDownloader::DownloadError runGetSecure(const std::string& url, const std::st
 
 }  // namespace
 
+int HttpDownloader::lastStatus() { return g_lastStatus; }
+
+bool HttpDownloader::lastAnswerRedirected() { return g_lastRedirected; }
+
 bool HttpDownloader::hasMemoryForTls() {
   const auto available = HalMemory::getDefaultHeap();
   if (available.freeBytes >= MIN_TLS_FREE_HEAP && available.largestBlockBytes >= MIN_TLS_MAX_ALLOC) return true;
@@ -102,19 +118,19 @@ bool HttpDownloader::hasMemoryForTls() {
 }
 
 bool HttpDownloader::fetchUrl(const std::string& url, Stream& outContent, const std::string& username,
-                              const std::string& password, const int timeoutMs) {
+                              const std::string& password, const std::vector<Header>& headers, const int timeoutMs) {
   return fetchUrl(
       url, [&outContent](const uint8_t* data, size_t len) { return outContent.write(data, len) == len; }, username,
-      password, timeoutMs);
+      password, headers, timeoutMs);
 }
 
 bool HttpDownloader::fetchUrl(const std::string& url, const DataCallback& onData, const std::string& username,
-                              const std::string& password, const int timeoutMs, const bool* cancelFlag,
-                              DownloadError* error) {
+                              const std::string& password, const std::vector<Header>& headers, const int timeoutMs,
+                              const bool* cancelFlag, DownloadError* error) {
   LOG_DBG("HTTP", "Fetching: %s", url.c_str());
   freeink::FetchSink sink;
   sink.write = onData;
-  const DownloadError result = runGetSecure(url, username, password, {}, sink, cancelFlag, nullptr, false,
+  const DownloadError result = runGetSecure(url, username, password, headers, sink, cancelFlag, nullptr, false,
                                             timeoutMs > 0 ? timeoutMs : HTTP_TIMEOUT_MS);
   if (error != nullptr) *error = result;
   return result == OK;

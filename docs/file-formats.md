@@ -11,7 +11,7 @@ bytes invalidates the cache; the output value is left unchanged.
 
 ## `book.bin`
 
-### Version 11
+### Version 12
 
 `book.bin` stores EPUB metadata plus lookup tables for spine and TOC entries.
 The current firmware writes this version from `BookMetadataCache`.
@@ -19,7 +19,9 @@ The current firmware writes this version from `BookMetadataCache`.
 > Version 9 forced a one-time rebuild after upstream began NFC-composing titles.
 > Upstream version 10 ignores ambiguous EPUB guide text references. CrossMux uses
 > 11 to include both changes while remaining above every shipped value from
-> either lineage. `BookMetadataCache.cpp` is the source of truth.
+> either lineage. Version 12 adds the OPF `linear` flag per spine entry, so an
+> auxiliary document (linear="no") keeps zero progress weight and is never chosen
+> by a percentage jump. `BookMetadataCache.cpp` is the source of truth.
 
 ImHex pattern:
 
@@ -28,7 +30,7 @@ import std.mem;
 import std.string;
 import std.core;
 
-#define EXPECTED_VERSION 11
+#define EXPECTED_VERSION 12
 #define MAX_STRING_LENGTH 65535
 
 struct String {
@@ -53,8 +55,9 @@ struct Metadata {
 
 struct SpineEntry {
     String href [[comment("Resource path")]];
-    u32 cumulativeSize [[comment("Cumulative uncompressed spine size through this entry")]];
+    u32 cumulativeSize [[comment("Cumulative uncompressed size of the linear spine items through this entry")]];
     s16 tocIndex [[comment("Index into TOC, or inherited/previous TOC index when no direct entry exists")]];
+    u8 linear [[comment("1 = a reading position; 0 = OPF linear=\"no\" auxiliary document (no progress weight)")]];
 };
 
 struct TocEntry {
@@ -99,6 +102,41 @@ if (parsedSize != fileSize) {
 ```
 
 ## `section.bin`
+
+### Versions 88 / 89
+
+The byte layout is unchanged; pagination is rebuilt because the CSS cascade now
+resolves compound (`p.a.b`), `#id`, descendant (`div.chapter p`) and child
+(`blockquote > p`) selectors in specificity order, and `<pre>` /
+`white-space: pre` text is tokenized with preserved indentation and hard line
+breaks (upstream `0305aaa6`, layout milestone M1). Books whose styling lives in
+those selectors paginate differently after the upgrade; books without them do
+not.
+
+The CSS rules cache (`css_rules.cache`) moves to version 14 in the same release:
+its selector keys are now the canonical subject compound plus an optional
+context part. Section caches carry no CSS version, which is why both move
+together.
+
+Version 88 is the Latin counter, 89 the CJK-capable one; the partial-build
+sentinels are derived (`0xFE - (version - 28)`), so suspended sections rebuild
+too. Progress and book metadata are untouched.
+
+### Versions 87 / 88
+
+The byte layout is unchanged; pagination is rebuilt because hyphenated layout
+changed. With hyphenation on, the greedy line breaker now reserves the ruby
+overhang at the start of a line (`calculateRubyExtraStartOffset`, nothing before
+the first word absorbs it), refuses a line end whose trailing ruby group would
+overflow to the right (`calculateRubyExtraEndOffset`), and lets a closing
+sentence mark hang half an em into the right margin (`LineBreakRules::
+hangableAllowance`). Those three rules already applied to the DP-based
+non-hyphenated breaker, so a hyphenated paragraph could wrap differently from
+the same text with hyphenation off — and could push ruby past the page edge.
+
+Version 87 is the Latin counter, 88 the CJK-capable one; the partial-build
+sentinels are derived (`0xFE - (version - 28)`), so suspended sections rebuild
+too. Progress and book metadata are untouched.
 
 ### Versions 76 / 77
 
@@ -539,6 +577,8 @@ count as their decoded visible Unicode codepoint. Source offsets inside a multib
 character resolve to that character. Lookup binary-searches records on disk. The inverse lookup searches visible
 offsets, then resolves the source position through `chapters.bin` for the current
 TOC title and chapter navigation, without retaining chapter tables.
+Chapter lookup treats visible offset 0 (the generated leading body newline) as
+position 1, the first source-mapped visible position, including any dropped BOM.
 Maps publish from `.tmp` only after successful conversion and flush. Books at or
 above 4GiB and chapter counts exceeding the existing 16-bit TOC budget fail safely.
 

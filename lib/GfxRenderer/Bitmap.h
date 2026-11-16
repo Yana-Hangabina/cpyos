@@ -92,11 +92,15 @@ class Bitmap {
   BmpReaderError readNextRow(uint8_t* data, uint8_t* rowBuffer, uint8_t* opacityRow = nullptr,
                              RowOutput output = RowOutput::PackedGray2) const;
   BmpReaderError rewindToData() const;
+  // Unprocessed luminance of display-order row y (0 = top); leaves readNextRow()'s dither state alone.
+  // File-source only (memory-backed bitmaps are not used by the scaling converter).
+  BmpReaderError readRowGray(int y, uint8_t* gray, uint8_t* rowBuffer) const;
   int getWidth() const { return width; }
   int getHeight() const { return height; }
   bool isTopDown() const { return topDown; }
   bool hasGreyscale() const { return bpp > 1; }
   int getRowBytes() const { return rowBytes; }
+  uint32_t getPixelDataOffset() const { return bfOffBits; }
   bool is1Bit() const { return bpp == 1; }
   uint16_t getBpp() const { return bpp; }
   bool hasTransparency() const { return transparentOverlay; }

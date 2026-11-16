@@ -9,7 +9,7 @@ the design and the 8pt analysis.
 | `cpyos_han_sans.def` | CPFZ carrier linked into Read Pico / Plus app0 and kept in PSRAM (system UI never reads SD) |
 | `CPYOSWorldScripts-UI.ttf` | Tier-0b non-CJK UI vocabulary (Vietnamese, Czech/Polish/Turkish, Hebrew, Arabic, …) |
 | `cpyos_ui_ext.def` | CPFZ carrier for the UI-script supplement (~25 KB) |
-| `chars_ui.txt` | UI coverage contract (1,416 UI codepoints) |
+| `chars_ui.txt` | UI coverage contract (1,509 UI codepoints) |
 | `CPYOSHanSansSC-Regular-8105.ttf` | Full 8,105-character reading family; source of the C3 spiffs pack and `build/cjk_core.dat` |
 | `chars_8105.txt` | Reading coverage contract (2013 通用规范汉字表) |
 | `OFL.txt` | SIL Open Font License 1.1 notice |
@@ -35,6 +35,24 @@ and `build/system_font.dat` (the C3 spiffs wrapper) are generated, not committed
   8,105 TTF from Noto Sans Regular with
   `python3 scripts/add_pack_codepoints.py --source lib/EpdFont/builtinFonts/source/NotoSans/NotoSans-Regular.ttf`;
   the UI subset then picks them up automatically.
+
+### Locale letters (`chars_extra.txt`)
+
+The Han subset has no Latin-1 Supplement, Latin Extended-A or Latin Extended-B
+letters, so the Azerbaijani UI (`az`) and Turkish UI (`tr`) need
+`Ə/ə ÇÖÜçöğİıŞş`. One absent codepoint sends the whole line to the 8pt
+emergency face, so these are real letterforms, not a cosmetic gap.
+
+They are **not** cmap aliases: `scripts/add_pack_codepoints.py` copies the
+outlines from [Noto Sans Regular](https://github.com/notofonts/noto-fonts)
+(SIL OFL 1.1, not the vendor UI brand face; download
+`hinted/ttf/NotoSans/NotoSans-Regular.ttf` from `notofonts/noto-fonts@main`,
+SHA-256 `b85c38ecea8a7cfb39c24e395a4007474fa5a4fc864f6ee33309eb4948d232d5`)
+and appends them to the pack. Both faces share unitsPerEm 1000, so the outlines
+land on the pack's baseline unchanged; the script refuses to proceed if the em
+size differs. 13 glyphs cost +1,972 B raw and +1,260 B in the carrier.
+`chars_8105.txt` stays at exactly 8,105 entries - `test_system_font_pack.py`
+asserts that count and the extra coverage separately.
 
 ## Regeneration
 

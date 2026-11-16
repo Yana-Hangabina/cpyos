@@ -1,5 +1,6 @@
 // From
 // https://github.com/vroland/epdiy/blob/c61e9e923ce2418150d54f88cea5d196cdc40c54/src/epd_internals.h
+// Layouts are LGPL-3.0; provenance and notice: LICENSES/PROVENANCE.md.
 
 #pragma once
 #include <cstdint>
@@ -277,3 +278,10 @@ typedef struct {
   /// TtfEpdFont are unaffected too.
   bool is4Bit = false;
 } EpdFontData;
+
+// Solid Unicode symbols can be drawn as rectangles when the font lacks them.
+namespace syntheticGlyph {
+constexpr uint32_t FULL_BLOCK = 0x2588;
+constexpr uint32_t BLACK_SQUARE = 0x25A0;
+constexpr bool isSolid(uint32_t cp) { return cp == FULL_BLOCK || cp == BLACK_SQUARE; }
+}  // namespace syntheticGlyph

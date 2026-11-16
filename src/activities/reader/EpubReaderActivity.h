@@ -40,6 +40,11 @@ class EpubReaderActivity final : public ReaderActivity {
   std::unique_ptr<Section> section = nullptr;
   int currentSpineIndex = 0;
   int nextPageNumber = 0;
+  // Memo for currentTocIndex()'s sub-chapter lookup, which reads the section's
+  // anchor map. Same key as the answer, so it can never go stale in between.
+  mutable int tocMemoSpine = -1;
+  mutable int tocMemoPage = -1;
+  mutable int tocMemoValue = -1;
   std::optional<uint16_t> pendingPageJump;
   std::string pendingAnchor;
   int cachedSpineIndex = 0;
@@ -282,6 +287,8 @@ class EpubReaderActivity final : public ReaderActivity {
     uint32_t start;
     uint32_t end;
     const char* text;
+    uint16_t paragraph;  // TextBlock::getParagraphIndex(); paragraphs are separated by newlines
+    bool gapBefore;      // the source had whitespace/a line break before this word
   };
   bool selectionActive = false;
   // Self-timed long press + drag selection. The SDK's long-press event is gated
@@ -329,13 +336,31 @@ class EpubReaderActivity final : public ReaderActivity {
   // the shared popup: that one routes its input through the overlay path, which
   // never runs on the reading surface — the menu could be shown but not answered.
   bool selectionMenuActive = false;
-  int selectionMenuChoice = 0;  // 0 = highlight, 1 = note
-  int16_t selectionMenuHitX[2] = {0, 0};
-  int16_t selectionMenuHitY[2] = {0, 0};
-  int16_t selectionMenuHitW[2] = {0, 0};
-  int16_t selectionMenuHitH[2] = {0, 0};
+  // New selection: 0 = look up, 1 = highlight, 2 = note. Editing an existing
+  // annotation: 0 = delete, 1 = note (no lookup — the stored quote is truncated).
+  int selectionMenuChoice = 0;
+  int16_t selectionMenuHitX[3] = {0, 0, 0};
+  int16_t selectionMenuHitY[3] = {0, 0, 0};
+  int16_t selectionMenuHitW[3] = {0, 0, 0};
+  int16_t selectionMenuHitH[3] = {0, 0, 0};
   void drawSelectionMenu();
   void activateSelectionMenuChoice(int choice);
+  // The word the long press landed on. It does not slide when the range is
+  // extended, so a CJK lookup ladder can start its windows at that character.
+  uint16_t selectionAnchorLine = 0;
+  uint16_t selectionAnchorWord = 0;
+  // One pass over the page for both consumers of the selection text: the
+  // highlight quote and the dictionary phrase (src/util/SelectionText.h).
+  struct SelectionSnapshot {
+    std::unique_ptr<Page> page;    // owns the word text `phrase` was built from
+    std::string phrase;            // joined selection, not yet normalized
+    uint32_t start = 0;
+    uint32_t end = 0;
+    bool haveRange = false;
+    size_t anchorPrefixBytes = 0;  // bytes of `phrase` before the anchor word
+  };
+  bool snapshotSelection(SelectionSnapshot& out);
+  void startPhraseLookup();
   void extendSelectionTo(const AnnoWordRect& word);
   uint16_t selectionStartLine = 0;
   uint16_t selectionStartWord = 0;
@@ -387,6 +412,10 @@ class EpubReaderActivity final : public ReaderActivity {
   // overlay, letting panel->toolbar steps restore the page without a full
   // re-render. Discarded on close / whenever the page under the overlay changes.
   bool overlayPageStored = false;
+  // A background build step lent the framebuffer (image probes / extraction): it came back
+  // white while the panel still shows the page. Until renderBook() redraws, nothing may be
+  // painted straight onto it. Set by the UI task, cleared by the render task.
+  std::atomic<bool> pageBufferStale{false};
   // True while a deferred overlay chrome refresh (pushOverlayRefresh) may still
   // be running on the panel. settleOverlayRefresh() must run before the
   // framebuffer is touched or another differential refresh is pushed.
@@ -399,6 +428,9 @@ class EpubReaderActivity final : public ReaderActivity {
   bool imageScalingDirty = false;
   int autoTurnOption = 0;  // current auto page-turn rate index (More panel)
   std::vector<EpubReaderMenuActivity::MenuItem> moreItems;
+  // Row the classic list menu reopens on, remembered for this reading session.
+  // Closing the book drops it with the activity.
+  EpubReaderMenuActivity::MenuAction selectedMenuAction = EpubReaderMenuActivity::MenuAction::SELECT_CHAPTER;
 
   // Footnote support
   FootnoteList currentPageFootnotes;
@@ -620,6 +652,15 @@ class EpubReaderActivity final : public ReaderActivity {
   void handleOverlayInput();
   void renderOverlay();
   int currentTocIndex() const;
+  // Index of the chapter being read: the TOC index for TXT/MD (whose named
+  // chapters are anchors inside one spine) and the spine index otherwise.
+  int currentChapterIndex() const;
+  // Chapter navigation shared by the toolbar and the tap zones. TXT/MD books
+  // keep every named chapter in one spine, so a spine step would clamp back to
+  // the same offset and do nothing; this routes them through the TOC anchor
+  // instead. Returns whether the chapter actually changed, so a no-op tap can
+  // skip the repaint.
+  bool gotoChapterIndex(int target);
   std::string currentChapterTitle() const;
   // Text panel cells (Pond v5 frame 05, strict 2x4 grid): font, size, line
   // spacing, paragraph spacing, page margin, fast page turn, water ripple,
@@ -722,6 +763,7 @@ class EpubReaderActivity final : public ReaderActivity {
   // uses this to open its value pickers without a touch panel).
   void debugConfirm() override;
   void debugSync() override;
+  void debugOpenPhraseSelection() override;
 #if defined(CROSSPOINT_BOOKSOURCE_JJWXC)
   // Daily check-in reminder over the reading surface; checked once per reader
   // entry, but the shared JSGN date gate is what limits it to once a day.

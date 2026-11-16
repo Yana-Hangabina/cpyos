@@ -43,11 +43,16 @@ constexpr size_t HEAP_HEADROOM = 8 * 1024;
 
 constexpr unsigned long MESSAGE_DURATION_MS = 1500;
 
+// Space between the phrase-lookup hint line and the body it introduces.
+constexpr int HINT_GAP = 4;
+
 }  // namespace
 
-bool DictionaryDefinitionActivity::enableLookup(Dictionary& dictionary, const DictLocation location) {
-  lookup = makeUniqueNoThrow<LookupState>(dictionary, location);
+// cppcheck-suppress constParameterReference // the lookup state holds the dictionary by non-const reference
+bool DictionaryDefinitionActivity::enableLookup(Dictionary& dictionary, std::string&& query) {
+  lookup = makeUniqueNoThrow<LookupState>(dictionary);
   if (!lookup) LOG_ERR("DICT", "OOM: lookup history (%u bytes)", static_cast<unsigned>(sizeof(LookupState)));
+  if (lookup) lookup->query = std::move(query);
   return lookup != nullptr;
 }
 
@@ -75,7 +80,7 @@ bool DictionaryDefinitionActivity::prepareDefinition(Definition& next, const boo
       LOG_ERR("DICT", "Low heap for plain definition (%u bytes)", static_cast<unsigned>(next.text.size() + 1));
       return false;
     }
-    next.text = htmlToPlainText(next.text);
+    next.text = htmlToPlainText(next.text, DICTIONARY_PLAIN_HEADWORD_MARKER);
   }
   return wrapText(next);
 }
@@ -97,7 +102,10 @@ DictionaryDefinitionActivity::BodyArea DictionaryDefinitionActivity::bodyArea() 
   const int contentX = orientation == GfxRenderer::Orientation::LandscapeClockwise ? hintGutterWidth : 0;
   const int contentWidth = renderer.getScreenWidth() - hintGutterWidth;
   const int contentY = isInverted ? metrics.buttonHintsHeight : 0;
-  const int topArea = contentY + metrics.topPadding + metrics.headerHeight;
+  int topArea = contentY + metrics.topPadding + metrics.headerHeight;
+  // A phrase-lookup fallback hint takes one line above the definition, so the
+  // body (and the HTML layout that is measured against it) starts that much lower.
+  if (!hint.empty()) topArea += renderer.getLineHeight(SETTINGS.getReaderFontId()) + HINT_GAP;
   const int bottomArea = metrics.buttonHintsHeight + metrics.verticalSpacing;
   return {contentX + SIDE_PADDING, topArea, contentWidth - 2 * SIDE_PADDING,
           renderer.getScreenHeight() - topArea - bottomArea};
@@ -119,12 +127,13 @@ bool DictionaryDefinitionActivity::layoutHtmlPages(Definition& next) {
   return true;
 }
 
-int DictionaryDefinitionActivity::measureSpan(const int fontId, const char* text, size_t len) const {
+int DictionaryDefinitionActivity::measureSpan(const int fontId, const char* text, size_t len,
+                                              const EpdFontFamily::Style family) const {
   char buf[MAX_LINE_BYTES + 1];
   len = std::min(len, MAX_LINE_BYTES);
   memcpy(buf, text, len);
   buf[len] = '\0';
-  return renderer.getTextAdvanceX(fontId, buf, EpdFontFamily::REGULAR);
+  return renderer.getTextAdvanceX(fontId, buf, family);
 }
 
 // Greedy word-wrap of `text` into byte spans. '\n' breaks lines (blank lines
@@ -141,7 +150,7 @@ bool DictionaryDefinitionActivity::wrapText(Definition& next) {
   // SD-card fonts: merge every definition codepoint into the persistent
   // advance table up front. Otherwise each unseen codepoint measured below
   // falls back to an on-demand glyph load from SD (8-slot overflow ring).
-  renderer.ensureSdCardFontReady(fontId, definition.c_str(), 0x01 /* REGULAR */);
+  renderer.ensureSdCardFontReady(fontId, definition.c_str(), 0x03 /* REGULAR + BOLD */);
 
   const BodyArea body = bodyArea();
   const int maxWidth = body.width;
@@ -154,16 +163,27 @@ bool DictionaryDefinitionActivity::wrapText(Definition& next) {
   uint32_t lineStart = 0;
   uint32_t lineEnd = 0;  // one past the last token byte on the current line
   int lineWidth = 0;
+  bool lineBold = false;
 
   const auto flushLine = [&](uint32_t nextStart) {
-    lines.push_back({lineStart, static_cast<uint16_t>(lineEnd - lineStart)});
+    lines.push_back({lineStart, static_cast<uint16_t>(lineEnd - lineStart), lineBold});
     lineStart = nextStart;
     lineEnd = nextStart;
     lineWidth = 0;
+    lineBold = false;
   };
 
   uint32_t i = 0;
   while (i < n) {
+    // A marker at the start of a line makes that whole line bold. It stands
+    // for a <h2> in the HTML path, and for a synonym's headword label in the
+    // plain-text path.
+    if (lineEnd == lineStart && i == lineStart && text[i] == DICTIONARY_PLAIN_HEADWORD_MARKER) {
+      lineStart = ++i;
+      lineEnd = lineStart;
+      lineBold = true;
+      continue;
+    }
     const char c = text[i];
     if (c == '\n' || c == '\0') {
       flushLine(i + 1);
@@ -187,7 +207,8 @@ bool DictionaryDefinitionActivity::wrapText(Definition& next) {
     // continuation byte, so this is a no-op there.
     while (i - tokenStart > 1 && (text[i] & 0xC0) == 0x80) i--;
     const uint32_t tokenLen = i - tokenStart;
-    const int tokenWidth = measureSpan(fontId, text + tokenStart, tokenLen);
+    const int tokenWidth =
+        measureSpan(fontId, text + tokenStart, tokenLen, lineBold ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
 
     if (lineEnd == lineStart) {
       lineStart = tokenStart;
@@ -211,7 +232,9 @@ bool DictionaryDefinitionActivity::wrapText(Definition& next) {
       uint32_t lastFit = 0;
       for (uint32_t f = 1; f <= len; f++) {
         if (f == len || (text[lineStart + f] & 0xC0) != 0x80) {  // codepoint boundary
-          if (measureSpan(fontId, text + lineStart, f) > maxWidth) break;
+          if (measureSpan(fontId, text + lineStart, f, lineBold ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR) >
+              maxWidth)
+            break;
           lastFit = f;
         }
       }
@@ -225,7 +248,8 @@ bool DictionaryDefinitionActivity::wrapText(Definition& next) {
       lineEnd = rest;
       flushLine(rest);
       lineEnd = rest + (len - lastFit);
-      lineWidth = measureSpan(fontId, text + lineStart, lineEnd - lineStart);
+      lineWidth = measureSpan(fontId, text + lineStart, lineEnd - lineStart,
+                              lineBold ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
     }
   }
   if (lineEnd > lineStart) flushLine(n);
@@ -266,6 +290,9 @@ bool DictionaryDefinitionActivity::buildPlainSelectionPage() {
     if (line.len == 0) continue;
     const size_t length = std::min(static_cast<size_t>(line.len), MAX_LINE_BYTES);
     const char* base = content.text.c_str() + line.start;
+    // A label line starts with the control marker, which draws as no glyph:
+    // measure from the text after it so the first word's box lands on it.
+    const char* measureBase = base + (line.bold && length > 0 ? 1 : 0);
     tokenizePlainTextLine(base, length, tokens);
     if (tokens.empty()) continue;
 
@@ -281,7 +308,7 @@ bool DictionaryDefinitionActivity::buildPlainSelectionPage() {
       words.emplace_back(buf);
       // Measure the full prefix so repeated interior whitespace in the source
       // span still lands the box where drawText paints the word.
-      xpos.push_back(static_cast<int16_t>(measureSpan(fontId, base, token.start)));
+      xpos.push_back(static_cast<int16_t>(measureSpan(fontId, measureBase, token.start)));
       styles.push_back(EpdFontFamily::REGULAR);
     }
     auto block = makeUniqueNoThrow<TextBlock>(words, xpos, styles, std::vector<uint8_t>{},
@@ -352,7 +379,7 @@ void DictionaryDefinitionActivity::showMessage(const StrId nextMessage) {
 bool DictionaryDefinitionActivity::restoreCurrentDefinition(const bool styled) {
   const int page = content.currentPage;
   auto result = Dictionary::LookupResult::Found;
-  if (!lookup->dictionary.readDefinition(lookup->location, content.text, &result) ||
+  if (!lookup->dictionary.lookup(lookup->query.c_str(), content.text, content.headword, &result) ||
       !prepareDefinition(content, !styled) || styled != !content.pages.empty() || page >= content.totalPages) {
     LOG_ERR("DICT", "Cannot recover current definition after failed lookup");
     finish();
@@ -377,13 +404,11 @@ void DictionaryDefinitionActivity::navigateDefinition(const bool back) {
   if (auto* fcm = renderer.getFontCacheManager()) fcm->releaseSdFontCaches();
 
   Definition next;
-  DictLocation location;
   auto result = Dictionary::LookupResult::Found;
-  const bool found =
-      back ? lookup->dictionary.readDefinition(lookup->history[lookup->depth - 1].location, next.text, &result)
-           : lookup->dictionary.lookup(lookup->pendingWord.c_str(), next.text, next.headword, &result, &location);
-  lookup->pendingWord.clear();
+  const char* word = back ? lookup->history[lookup->depth - 1].query.c_str() : lookup->pendingWord.c_str();
+  const bool found = lookup->dictionary.lookup(word, next.text, next.headword, &result);
   const auto recover = [this, back, styled, &next](const StrId error) {
+    lookup->pendingWord.clear();
     next.releasePayload();
     std::string{}.swap(next.headword);
     if (auto* fcm = renderer.getFontCacheManager()) fcm->releaseSdFontCaches();
@@ -412,6 +437,10 @@ void DictionaryDefinitionActivity::navigateDefinition(const bool back) {
     }
     return;
   }
+  // The phrase-lookup hint describes the entry this screen was opened with, not
+  // wherever the user navigates next; dropping it also restores the extra line
+  // to the body, so the layout measured here matches what render() will draw.
+  hint.clear();
   const bool forcePlain = back && !lookup->history[lookup->depth - 1].styled;
   if (!prepareDefinition(next, forcePlain)) {
     recover(StrId::STR_DICT_LOW_MEMORY);
@@ -424,18 +453,17 @@ void DictionaryDefinitionActivity::navigateDefinition(const bool back) {
       recover(StrId::STR_DICT_RESTORE_FAILED);
       return;
     }
-    next.headword = std::move(previous.headword);
+    lookup->query = std::move(previous.query);
     next.currentPage = previous.page;
-    lookup->location = previous.location;
     --lookup->depth;
   } else {
     auto& previous = lookup->history[lookup->depth++];
-    previous.headword = std::move(content.headword);
-    previous.location = lookup->location;
+    previous.query = std::move(lookup->query);
+    lookup->query = std::move(lookup->pendingWord);
     previous.page = content.currentPage;
     previous.styled = styled;
-    lookup->location = location;
   }
+  lookup->pendingWord.clear();
   content = std::move(next);
   requestUpdate();
 }
@@ -508,6 +536,13 @@ void DictionaryDefinitionActivity::loop() {
   });
 }
 
+// One line above the body; drawn inside both prewarm passes so its glyphs come
+// from the same batched SD read as the definition itself.
+void DictionaryDefinitionActivity::drawHintLine(const int fontId, const int x, const int y) const {
+  if (hint.empty()) return;
+  renderer.drawText(fontId, x, y, hint.c_str(), true);
+}
+
 // Draws the current page: a styled Page when the HTML layout succeeded,
 // otherwise the wrapped line spans (copied into a stack buffer for NUL
 // termination). Called twice per render: once in font-cache scan mode, once
@@ -529,7 +564,8 @@ void DictionaryDefinitionActivity::drawBody(const int fontId, const int x, const
     const size_t len = std::min(static_cast<size_t>(lines[i].len), MAX_LINE_BYTES);
     memcpy(buf, content.text.c_str() + lines[i].start, len);
     buf[len] = '\0';
-    renderer.drawText(fontId, x, startY + (i - firstLine) * lineHeight, buf);
+    renderer.drawText(fontId, x, startY + (i - firstLine) * lineHeight, buf, true,
+                      lines[i].bold ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
   }
 }
 
@@ -561,10 +597,13 @@ void DictionaryDefinitionActivity::render(RenderLock&&) {
   // of one on-demand overflow read per character on every page turn.
   const int fontId = SETTINGS.getReaderFontId();
   const BodyArea body = bodyArea();
+  const int hintY = body.y - renderer.getLineHeight(fontId) - HINT_GAP;
   auto* fcm = renderer.getFontCacheManager();
   auto scope = fcm->createPrewarmScope();
+  drawHintLine(fontId, body.x, hintY);
   drawBody(fontId, body.x, body.y, content.currentPage);  // scan pass: records codepoints only
   scope.endScanAndPrewarm();
+  drawHintLine(fontId, body.x, hintY);
   drawBody(fontId, body.x, body.y, content.currentPage);
 
   const auto labels =

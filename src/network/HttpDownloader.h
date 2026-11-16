@@ -37,6 +37,17 @@ class HttpDownloader {
   static constexpr uint32_t MIN_TLS_MAX_ALLOC = 20000;
   static bool hasMemoryForTls();
 
+  // HTTP status of the last request, or 0 when it never got a response (DNS,
+  // connect, TLS, timeout). fetchUrl() says only success or failure; this lets a
+  // caller tell a dead server from a catalog that wants a password.
+  // Not thread-safe by design: one fetch runs at a time.
+  static int lastStatus();
+
+  // True when the last answer came from a different origin (scheme, host or
+  // port) than the URL asked for, after a redirect. Credentials are withheld
+  // from such a hop, so a 401 there is not a wrong password.
+  static bool lastAnswerRedirected();
+
   // Measures how fast a URL delivers the first `maxBytes`. Used to pick an OTA
   // mirror: the body is aborted as soon as the sample is complete, so the
   // probe costs a few dozen KB rather than the whole file.
@@ -51,11 +62,15 @@ class HttpDownloader {
   };
   static ProbeResult probeUrl(const std::string& url, size_t maxBytes = 32768, int timeoutMs = 8000);
 
+  using Header = std::pair<std::string, std::string>;
+
   /**
-   * Fetch text content from a URL with optional credentials.
+   * Fetch text content from a URL with optional credentials. `headers` are
+   * added to the request, as for downloadToFile().
    */
   static bool fetchUrl(const std::string& url, Stream& stream, const std::string& username = "",
-                       const std::string& password = "", int timeoutMs = 0);
+                       const std::string& password = "", const std::vector<Header>& headers = {},
+                       int timeoutMs = 0);
 
   /**
    * Stream the response body to onData as it arrives, without buffering it.
@@ -64,10 +79,8 @@ class HttpDownloader {
    * timeout expires.
    */
   static bool fetchUrl(const std::string& url, const DataCallback& onData, const std::string& username = "",
-                       const std::string& password = "", int timeoutMs = 0, const bool* cancelFlag = nullptr,
-                       DownloadError* error = nullptr);
-
-  using Header = std::pair<std::string, std::string>;
+                       const std::string& password = "", const std::vector<Header>& headers = {},
+                       int timeoutMs = 0, const bool* cancelFlag = nullptr, DownloadError* error = nullptr);
 
   /**
    * Download a file to the SD card with optional credentials. `headers` are

@@ -90,6 +90,10 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
     DEEP_SLEEP_QUICK_RESUME = 3,
     DEEP_SLEEP_TRANSPARENT = 4,
     DEEP_SLEEP_BLANK = 5,
+    // The book cover with the transparent sleep overlay composited on top, so a
+    // contact banner ("if found, please return") sits on the cover the reader
+    // was reading. Overlay files and lookup order are the Current Screen ones.
+    DEEP_SLEEP_COVER_TRANSPARENT = 6,
     DEEP_SLEEP_STYLE_COUNT
   };
   enum SLEEP_STATE_BADGE { SLEEP_BADGE_OFF = 0, SLEEP_BADGE_ON = 1, SLEEP_STATE_BADGE_COUNT };
@@ -316,7 +320,17 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   enum INX_TAB_POSITION { INX_TAB_TOP = 0, INX_TAB_BOTTOM = 1, INX_TAB_POSITION_COUNT };
 
   // Image rendering in EPUB reader
-  enum IMAGE_RENDERING { IMAGES_DISPLAY = 0, IMAGES_PLACEHOLDER = 1, IMAGES_SUPPRESS = 2, IMAGE_RENDERING_COUNT };
+  // Image rendering in EPUB reader. IMAGES_DISPLAY_BW lays images out like
+  // IMAGES_DISPLAY and keeps the same section cache, but draws them as a B/W
+  // dither in the base pass, so an image page turns like a text page instead of
+  // paying the extra grayscale refresh.
+  enum IMAGE_RENDERING {
+    IMAGES_DISPLAY = 0,
+    IMAGES_PLACEHOLDER = 1,
+    IMAGES_SUPPRESS = 2,
+    IMAGES_DISPLAY_BW = 3,
+    IMAGE_RENDERING_COUNT
+  };
 
   // How Select opens the reader menu: the classic full-screen list, or a toolbar
   // overlay (top/bottom bars with Contents / Text / More bottom-sheet panels)
@@ -616,6 +630,11 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t sdFontFlashPreload = 0;
   // Dictionary folder name under /dictionaries (empty = no dictionary)
   char dictionaryName[32] = "";
+  // Master switch for SD-card plugin discovery/execution. Clean installs keep
+  // it disabled; the settings migration enables it once for users who already
+  // have plugin folders on the card so a firmware update never silently
+  // disables an existing setup.
+  uint8_t pluginsEnabled = 0;
   // Show hidden files/directories (starting with '.') in the file browser (0 = hidden, 1 = show)
   uint8_t showHiddenFiles = 0;
   // Physical-button audio feedback level. Surfaced only by capable builds.

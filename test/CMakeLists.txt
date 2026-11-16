@@ -20,7 +20,7 @@ FetchContent_Declare(
 FetchContent_Declare(
   crosspoint_simulator
   GIT_REPOSITORY https://github.com/0x1abin/crosspoint-simulator.git
-  GIT_TAG 58b6694dab19a626f36486a0c5f1616110deab7f
+  GIT_TAG 5a199a0e682529150c261375ef724f3c4b4ffff7
 )
 
 set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
@@ -144,6 +144,8 @@ add_test(NAME WifiFontRecovery
   COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/scripts/tests/test_wifi_font_recovery.py)
 add_test(NAME HalClockSntp
   COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/scripts/tests/test_hal_clock_sntp.py)
+add_test(NAME HalPowerSources
+  COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/test/test_hal_power_sources.py)
 add_test(NAME InxStyleCompatibility
   COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/test/inx_navigation/test_inx_style_compat.py)
 add_test(NAME InxRecentThumbnails
@@ -157,12 +159,14 @@ add_subdirectory(home_button)
 add_subdirectory(button_press_navigation)
 
 add_subdirectory(inflate_stream)
+add_subdirectory(inflate_reader)
 add_subdirectory(fs_helpers)
 add_subdirectory(txt_to_html)
 
 add_subdirectory(absolute_grayscale)
 
 add_subdirectory(sd_card_font)
+add_subdirectory(sd_font_registry)
 add_subdirectory(glyph_bitmap)
 
 add_test(NAME VectorGrayFallback
@@ -178,6 +182,7 @@ add_test(NAME ThemeCheckboxRows COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/test/
 add_test(NAME LegacyThemeListGeometry COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/test/inx_navigation/test_legacy_list_adapter.py)
 
 add_test(NAME InxSettingControls COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/test/inx_navigation/test_inx_setting_controls.py)
+add_test(NAME TapZoneChapter COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/test/inx_navigation/test_tap_zone_chapter.py)
 
 add_test(NAME SettingsApiKeys COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/test/settings_api/test_settings_api_keys.py)
 
@@ -197,9 +202,13 @@ add_test(NAME FileBrowserImages
 
 add_test(NAME ArduinoBootstrapLto COMMAND ${Python3_EXECUTABLE} -m unittest discover -s ${REPO_ROOT}/scripts/tests -p test_pioarduino_cache.py)
 add_subdirectory(reader_session)
+add_subdirectory(opds_feed_error)
+add_subdirectory(plugin_catalog_paging)
 add_subdirectory(plugin_catalog_stack)
 add_subdirectory(plugin_manifest_classification)
+add_subdirectory(plugin_picker_layout)
 add_subdirectory(protected_paths)
+add_subdirectory(http_header)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 add_test(NAME TrustedTimeTimezone COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_trusted_time.py)
@@ -233,3 +242,12 @@ add_test(NAME RealImageDecoderCancellation
 
 add_test(NAME TextSettingsFontExit
   COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/scripts/tests/test_text_settings_font_exit.py)
+
+# Standalone UI regressions that drive the header-only layout helpers. Only the
+# scripts this fork carries are registered: upstream also lists selection_buttons
+# and the two clipping suites, which CPYOS does not have (AnnotationStore instead).
+add_test(NAME list_viewport
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_list_viewport.py)
+
+add_test(NAME TxtCoverCopy
+  COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/scripts/tests/test_txt_cover_copy.py)

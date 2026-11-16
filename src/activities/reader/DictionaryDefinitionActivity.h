@@ -19,7 +19,7 @@
 // page renders spans of the original string, so no per-line copies are held.
 //
 // Recursive lookup: when armed with enableLookup() (the word-select screen
-// passes the entry's DictLocation), Confirm or a long press selects a word in
+// passes the query word), Confirm or a long press selects a word in
 // the displayed definition and looks it up without leaving this activity.
 // Definitions are replaced one at a time — the current payload is released
 // before the next entry is read — and a fixed-size back stack keeps the
@@ -27,16 +27,22 @@
 // Back jumps straight back to book word selection.
 class DictionaryDefinitionActivity final : public Activity {
  public:
+  // `hint` (optional) is a one-line note drawn above the definition body — the
+  // phrase lookup uses it to say which headword actually answered a fallback
+  // candidate ("phrase not found; looked up: X").
   explicit DictionaryDefinitionActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, std::string headword,
-                                        std::string definition, bool htmlDefinition = false)
+                                        std::string definition, bool htmlDefinition = false,
+                                        std::string hint = {})
       : Activity("DictionaryDefinition", renderer, mappedInput),
         content{.headword = std::move(headword), .text = std::move(definition)},
-        htmlDefinition(htmlDefinition) {}
+        htmlDefinition(htmlDefinition),
+        hint(std::move(hint)) {}
 
   // Arm recursive lookup. The dictionary must outlive this activity (it is the
-  // parent word-select screen's member) and location must address the entry
-  // this activity was constructed with.
-  bool enableLookup(Dictionary& dictionary, DictLocation location);
+  // parent word-select screen's member). The query is the word this activity was
+  // constructed from: an entry is addressed by word, not by location, because
+  // one word can map to several .idx entries.
+  bool enableLookup(Dictionary& dictionary, std::string&& query);
 
   void onEnter() override;
   void onExit() override;
@@ -49,6 +55,7 @@ class DictionaryDefinitionActivity final : public Activity {
   struct Line {
     uint32_t start;
     uint16_t len;
+    bool bold;  // a headword label line (DICTIONARY_PLAIN_HEADWORD_MARKER)
   };
 
   // Usable body-text area between the header and the button hints.
@@ -80,11 +87,10 @@ class DictionaryDefinitionActivity final : public Activity {
   };
 
   // Navigation metadata kept while a definition's payload is released. The
-  // entry is re-read from the SD card on Back, which is why only the location
+  // entry is re-read from the SD card on Back, which is why only the query
   // (not the text) is stored.
   struct HistoryEntry {
-    std::string headword;
-    DictLocation location;
+    std::string query;
     int page = 0;
     bool styled = false;
   };
@@ -92,9 +98,9 @@ class DictionaryDefinitionActivity final : public Activity {
   static constexpr size_t MAX_HISTORY = 16;
 
   struct LookupState {
-    LookupState(Dictionary& dictionary, DictLocation location) : dictionary(dictionary), location(location) {}
+    explicit LookupState(Dictionary& dictionary) : dictionary(dictionary) {}
     Dictionary& dictionary;  // owned by the retained DictionaryWordSelectActivity parent
-    DictLocation location;   // exact entry currently displayed
+    std::string query;       // word currently displayed (replayed to re-read it)
     std::array<HistoryEntry, MAX_HISTORY> history;
     size_t depth = 0;
     std::string pendingWord;
@@ -104,8 +110,9 @@ class DictionaryDefinitionActivity final : public Activity {
   bool prepareDefinition(Definition& next, bool forcePlain = false);
   bool layoutHtmlPages(Definition& next);
   bool wrapText(Definition& next);
-  int measureSpan(int fontId, const char* text, size_t len) const;
+  int measureSpan(int fontId, const char* text, size_t len, EpdFontFamily::Style family = EpdFontFamily::REGULAR) const;
   void drawBody(int fontId, int x, int startY, int currentPage) const;
+  void drawHintLine(int fontId, int x, int y) const;
   // Plain-text page packed into a Page only while the selection screen runs.
   bool buildPlainSelectionPage();
   void startSelection();
@@ -115,6 +122,9 @@ class DictionaryDefinitionActivity final : public Activity {
 
   Definition content;
   const bool htmlDefinition;
+  // Empty for every entry except the phrase-lookup fallback hit this screen was
+  // opened for; cleared once the user navigates to another entry.
+  std::string hint;
   std::unique_ptr<LookupState> lookup;
   // Plain-mode selection page: the child borrows it, so it lives only while
   // the selection screen is on top.

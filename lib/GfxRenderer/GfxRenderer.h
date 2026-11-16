@@ -90,11 +90,13 @@ class GfxRenderer {
   mutable uint8_t* grayscale16Buffer = nullptr;
   RenderMode renderMode;
   mutable bool absoluteGrayPlanes = false;
+  bool ditherImagesInBw = false;
   Orientation orientation;
   // The loop updates this flag while the render task reads refresh policy.
   std::atomic<bool> fadingFix;
   mutable uint8_t syntheticBoldPixels = 0;
   uint8_t* frameBuffer = nullptr;
+  uint32_t frameBufferLoans = 0;
   // Band-update snapshot: the framebuffer as last pushed to the panel.
   bool bandUpdates_ = false;
   uint8_t* bandSnapshot_ = nullptr;
@@ -375,11 +377,13 @@ class GfxRenderer {
     nextRefreshOverrideFromGray = false;
   }
   void requestNextFullRefresh() const { requestNextRefresh(HalDisplay::FULL_REFRESH); }
-  // One-shot: the next displayBuffer()/displayBufferAsync() call uses `mode`
-  // instead of what its caller asked for, then the override clears itself.
-  // Lets a closing overlay (the control center's refresh tile) hand a
-  // ghost-cleanup waveform to the repaint of whatever screen is underneath,
-  // which it cannot reach directly.
+  // One-shot: the next displayBuffer(), displayBufferAsync(), displayGrayscaleBase()
+  // or commitGrayscale16() call uses `mode` instead of what its caller asked for
+  // (a gray commit turns it into a GC16 clean sweep), then the override clears
+  // itself. Lets a closing overlay (the control center's refresh tile) or a
+  // tap-zone refresh hand a ghost-cleanup waveform to the repaint of whatever
+  // screen is underneath, which it cannot reach directly -- including
+  // anti-aliased 16-level pages.
   void promoteNextRefresh(const HalDisplay::RefreshMode mode) const { requestNextRefresh(mode); }
   // Non-blocking refresh: starts the waveform and returns so CPU work (e.g.
   // grayscale strip rendering) can overlap the panel's refresh time. The
@@ -781,6 +785,12 @@ class GfxRenderer {
   void displayGrayBuffer() const;
   // Active input encoding, used when drawing monochrome overlays into planes.
   bool grayPlanesAreAbsolute() const { return absoluteGrayPlanes; }
+  // BW pass: draw 2-bit image pixels as a 2x2 ordered dither instead of "any ink
+  // is black". Only for pages that get no image grayscale pass (the reader's
+  // Black & White image mode), because the gray planes expect every gray image
+  // pixel black in the base.
+  void setDitherImagesInBw(const bool enabled) { ditherImagesInBw = enabled; }
+  bool imagesDitheredInBw() const { return ditherImagesInBw; }
 
   // Tiled grayscale (X4): stream one band of a plane straight to controller RAM
   // from `scratch` (panelWidthBytes * numRows, physical rows [yStart, yStart+
@@ -824,6 +834,9 @@ class GfxRenderer {
   void releaseFrameBufferForBuild();
   bool restoreFrameBufferAfterBuild();
   bool hasFrameBuffer() const { return frameBuffer != nullptr; }
+  // Bumped by every loan. A loan returns the buffer white, so a caller that ran code which may lend
+  // (e.g. a background chapter-build step) compares this to know the page it drew is gone.
+  uint32_t frameBufferLoanCount() const { return frameBufferLoans; }
 
   // RAII form of the loan above, for blocking build regions with early-return
   // error paths: restores on scope exit (or explicitly via end()). Display the

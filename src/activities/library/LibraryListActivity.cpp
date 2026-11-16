@@ -11,6 +11,7 @@
 #include <LibraryText.h>
 #include <Logging.h>
 #include <Memory.h>
+#include <PanelInsets.h>
 #include <PinyinDb.h>
 #include <Utf8.h>
 
@@ -639,7 +640,7 @@ void LibraryListActivity::promptDeleteBook(const int entry) {
 }
 
 void LibraryListActivity::promptDeleteBookByPath(const std::string& path, const std::string& title) {
-  confirm_.ask((tr(STR_DELETE) + std::string("? ")).c_str(), title.c_str(), tr(STR_DELETE), [this, path] {
+  confirm_.ask(tr(STR_DELETE_ITEM_CONFIRM), title.c_str(), tr(STR_DELETE), [this, path] {
     swallowHeldReleases();
     // Same busy pass as promptRebuildIndex: the card rides the grid's own
     // grayscale frame instead of pushing a 1-bit card over it.
@@ -1279,7 +1280,6 @@ bool LibraryListActivity::handleButtons() {
 
 void LibraryListActivity::navigateButtons() {
   const int count = listCount();
-  auto& nav = activeNav();
   if (mappedInput.wasPressed(MappedInputManager::Button::NavNext) ||
       mappedInput.wasPressed(MappedInputManager::Button::NavPrevious)) {
     navigationStartedOnTabs = tabsFocused();
@@ -1299,20 +1299,20 @@ void LibraryListActivity::navigateButtons() {
   // A held button steps tabs while the strip has focus (the base behaviour
   // Settings keeps) and page-jumps once the selection is down in the rows,
   // where fast travel through a long shelf is what a hold means.
-  buttonNavigator.onNextContinuous([this, count, &nav] {
+  buttonNavigator.onNextContinuous([this, count] {
     if (navigationStartedOnTabs) {
       activeNav().selected = 0;
       stepTab(1);
     } else if (count > 0) {
-      moveRingTo(ButtonNavigator::nextPageIndex(selectedEntry(), count, nav.pageRows()) + 1);
+      moveRingTo(ButtonNavigator::nextPageIndex(selectedEntry(), count, activeNav().pageRows()) + 1);
     }
   });
-  buttonNavigator.onPreviousContinuous([this, count, &nav] {
+  buttonNavigator.onPreviousContinuous([this, count] {
     if (navigationStartedOnTabs) {
       activeNav().selected = 0;
       stepTab(-1);
     } else if (count > 0) {
-      moveRingTo(ButtonNavigator::previousPageIndex(selectedEntry(), count, nav.pageRows()) + 1);
+      moveRingTo(ButtonNavigator::previousPageIndex(selectedEntry(), count, activeNav().pageRows()) + 1);
     }
   });
 }
@@ -1409,6 +1409,9 @@ void LibraryListActivity::buildRows(UiScreen& screen) {
   props.itemsWindowCount = static_cast<uint16_t>(winItems.size());
   configureSwipeDelete(screen, props);
   screen.list(props);
+  // Pagination diagnostics only: keeping them behind the debug-log switch stops
+  // release builds from preparing (and warning about) values they never print.
+#if defined(ENABLE_SERIAL_LOG) && LOG_LEVEL >= 2
   const int next = nav.drawnRows;
   const auto body = screen.body();
   LOG_DBG("LIB", "page tab=%d top=%d full=%d loaded=%d body=%d..%d next=%d title=%s", activeTabIndex, windowStart,
@@ -1417,6 +1420,7 @@ void LibraryListActivity::buildRows(UiScreen& screen) {
           next < rows ? winItems[static_cast<size_t>(next)].label : "<none>");
   LOG_DBG("LIB", "page first=%d title=%s", rows > 0 ? winItems[0].actionValue : -1,
           rows > 0 ? winItems[0].label : "<none>");
+#endif
 }
 
 void LibraryListActivity::formatInitialHeading(uint32_t initial, std::string& out) {
@@ -1470,6 +1474,9 @@ void LibraryListActivity::buildHeader(UiScreen& screen) {
   // Same battery/clock band as every GUI.drawHeader screen; the header
   // heights are unified across themes, so the buttons derive from the band.
   GUI.applyHeaderStatus(renderer, header);
+  // Same corner clearance GUI.drawHeader applies (BaseTheme::headerBand); this
+  // CPY band is drawn inline, so it takes it directly. 0 on a square panel.
+  GUI.applyStatusCornerClearance(header, headerTop);
   if (mappedInput.hasTouch()) {
     header.leadingIcon = fui::bitmapFromIcon(icon_header_back_32);
     header.leadingAction = ACTION_BACK;
@@ -2239,14 +2246,20 @@ void LibraryListActivity::drawPositionReadout() const {
   // In the CPY footer band the right edge belongs to the sort entry, so the
   // readout anchors to the grid's left margin there (design footer strip).
   const bool cpyFooter = UITheme::getInstance().usesCpyLayout() && usesCoverGrid() && bookRowCount() > 0;
-  const int x = cpyFooter ? pageContentRect().x + kGridSidePad
-                          : renderer.getScreenWidth() - width - SIDE_PADDING;
+  int x = cpyFooter ? pageContentRect().x + kGridSidePad
+                    : renderer.getScreenWidth() - width - SIDE_PADDING;
   // CPY: the tab bar owns the screen bottom, so the readout moves up into
   // the line the content margins reserve above it.
   const Rect page = pageContentRect();
   const int y = UITheme::getInstance().usesCpyLayout()
                     ? page.y + page.height - renderer.getLineHeight(SMALL_FONT_ID) * 2 - metrics.verticalSpacing
                     : renderer.getScreenHeight() - metrics.buttonHintsHeight - renderer.getLineHeight(SMALL_FONT_ID);
+  // Classic mode puts this readout in the bottom-right corner, the row a
+  // rounded aperture clips; pull its right edge out of the arc. On a square
+  // panel the cut is 0 and this clamp never fires.
+  const int readoutDepth = std::max(0, renderer.getScreenHeight() - (y + renderer.getLineHeight(SMALL_FONT_ID)));
+  const int readoutCut = panel_insets::cornerCut(UITheme::getInstance().getBottomCornerRadius(), readoutDepth);
+  x = std::min(x, renderer.getScreenWidth() - width - readoutCut);
   renderer.drawText(SMALL_FONT_ID, x, y, buf, true);
 }
 
@@ -2445,7 +2458,7 @@ void LibraryListActivity::openEmptyPath(const int index) {
 }
 
 void LibraryListActivity::debugShowConfirmDemo() {
-  confirm_.ask((tr(STR_DELETE) + std::string("? ")).c_str(), "\u957f\u591c\u5c06\u660e.epub", tr(STR_DELETE), [] {});
+  confirm_.ask(tr(STR_DELETE_ITEM_CONFIRM), "\u957f\u591c\u5c06\u660e.epub", tr(STR_DELETE), [] {});
   requestUpdate();
 }
 

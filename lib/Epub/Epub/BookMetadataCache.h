@@ -21,10 +21,13 @@ class BookMetadataCache {
     std::string href;
     uint32_t cumulativeSize;
     int16_t tocIndex;
+    // OPF linear="no": an auxiliary document with no place in chapter order or
+    // progress weights (notes, cover pages, ad pages).
+    bool linear;
 
-    SpineEntry() : cumulativeSize(0), tocIndex(-1) {}
-    SpineEntry(std::string href, const uint32_t cumulativeSize, const int16_t tocIndex)
-        : href(std::move(href)), cumulativeSize(cumulativeSize), tocIndex(tocIndex) {}
+    SpineEntry() : cumulativeSize(0), tocIndex(-1), linear(true) {}
+    SpineEntry(std::string href, const uint32_t cumulativeSize, const int16_t tocIndex, const bool linear = true)
+        : href(std::move(href)), cumulativeSize(cumulativeSize), tocIndex(tocIndex), linear(linear) {}
   };
 
   struct TocEntry {
@@ -62,10 +65,25 @@ class BookMetadataCache {
   // wrapper serves whichever pass is active (spine, then toc).
   std::unique_ptr<serialization::BufferedFileWriter> passOut;
 
-  // Cumulative spine sizes, cached in RAM at load() so progress/percent lookups avoid
-  // two seeks and a heap-allocating SpineEntry read. The cache is bounded to 4KB.
-  std::unique_ptr<uint32_t[]> cumulativeSizes;
-  uint16_t cumulativeSizeCount = 0;
+  // Cumulative spine sizes stay in book.bin: RAM holds only the total before every
+  // SIZE_WINDOW-th item plus one decoded window. The old array cost 4 B per spine item
+  // (capped at 1024 items); this costs 4 B per 32 items, so a 6000-chapter book drops
+  // from 4 KB to 752 B, and a lookup reads at most one 32-entry window from the card.
+  // A failed window read is reported as "not cached" so Epub falls back to the exact
+  // getSpineEntry() read rather than answering an approximate size.
+  static constexpr int SIZE_WINDOW = 32;
+  std::unique_ptr<uint32_t[]> windowStarts;  // total before item w * SIZE_WINDOW
+  uint16_t windowStartCount = 0;
+  uint32_t bookSize = 0;
+  mutable int windowFirst = -1;
+  mutable uint32_t window[SIZE_WINDOW] = {};
+  bool fillWindow(int first) const;  // caller holds the size window lock
+
+  // One linear bit per spine item: auxiliary documents (linear="no") stay openable
+  // but carry no progress weight. 6000 chapters cost 750 B, still far below a
+  // full per-item cumulative-size array.
+  std::unique_ptr<uint32_t[]> linearBits;
+  uint16_t linearBitCount = 0;
 
   // Index for fast href→spineIndex lookup. Exists only during a large EPUB's
   // TOC pass; a member container would hold its storage for every open book,
@@ -83,8 +101,6 @@ class BookMetadataCache {
   std::unique_ptr<SpineHrefIndexEntry[]> spineHrefIndex;
 
   static constexpr uint16_t LARGE_SPINE_THRESHOLD = 400;
-  // ponytail: cap the optimization; larger books fall back to SD reads.
-  static constexpr uint16_t MAX_CUMULATIVE_SIZE_CACHE_ITEMS = 1024;
 
   // FNV-1a 64-bit hash function
   static uint64_t fnvHash64(const std::string& s) {
@@ -112,7 +128,7 @@ class BookMetadataCache {
   // Building phase (stream to disk immediately)
   bool beginWrite();
   bool beginContentOpfPass();
-  void createSpineEntry(const std::string& href);
+  void createSpineEntry(const std::string& href, bool linear = true);
   bool endContentOpfPass();
   bool beginTocPass();
   void createTocEntry(const std::string& title, const std::string& href, const std::string& anchor, uint8_t level);
@@ -127,8 +143,14 @@ class BookMetadataCache {
   bool load();
   SpineEntry getSpineEntry(int index);
   TocEntry getTocEntry(int index);
-  // Returns whether the in-RAM cache contains the requested cumulative byte size.
+  // Returns whether the size window answered with the cumulative byte size up to
+  // and including `index`. False means "not cached", never "zero".
   bool getCumulativeSize(int index, uint32_t& size) const;
+  // First spine index whose cumulative size reaches `size`; -1 past the end, not
+  // loaded, or when the window holding the answer cannot be read.
+  int getSpineIndexForSize(uint32_t size) const;
+  // Whether the in-RAM cache holds the linear flag for this spine item.
+  bool getLinear(int index, bool& linear) const;
   int getSpineCount() const { return spineCount; }
   int getTocCount() const { return tocCount; }
   bool isLoaded() const { return loaded; }
