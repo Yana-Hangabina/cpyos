@@ -2332,12 +2332,13 @@ void consoleExec(char* line) {
     } else if (strcmp(command, "slpdiag") == 0) {
         Activity* cur = activityManager.currentActivityPtr();
         printf("slpdiag: activity=%s bg=%d wifiMode=%d usb=%d debugUsb=%d canStandby=%d sdPark=%d "
-               "internal=%u\n",
+               "badge=%u lightStyle=%u internal=%u\n",
                cur != nullptr ? cur->debugName() : "(none)", background_work::active() ? 1 : 0,
                static_cast<int>(WiFi.getMode()), gpio.isUsbConnected() ? 1 : 0,
                HalPowerManager::debugUsbSleepAllowed() ? 1 : 0,
                powerManager.canStandbyLightSleep(gpio) ? 1 : 0,
-               Storage.canParkForLightSleep() ? 1 : 0,
+               Storage.canParkForLightSleep() ? 1 : 0, static_cast<unsigned>(SETTINGS.sleepStateBadge),
+               static_cast<unsigned>(SETTINGS.lightSleepStyle),
                static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
     } else if (strcmp(command, "standby") == 0) {
         activityManager.goToStandby();
