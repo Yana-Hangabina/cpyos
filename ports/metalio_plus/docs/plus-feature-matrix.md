@@ -86,6 +86,7 @@ machine and are summarized here by their key lines.
 | Network | JJWXC idle keep-alive reuse | V (fixed) | sessions idle >5 s are reset before reuse; a stale socket otherwise stalled the next request |
 | Network | WeRead online | V | logged-in session: shelf loads (5 books + cover over CDN), book detail (rating 8.7/10, intro), online chapter list, range cache 1–3 -> packaged 3-spine EPUB -> reader shows page 5/17 at 12% (2026-11-12) |
 | Network | Font extras manifest + download | V | manifest served by pages (3 packs), `完整 Emoji` 825 KB downloaded, SHA verified, row shows 已安装 (2026-11-12) |
+| Network | CloudZao developer resources (binding, BOOK/BADGE/FONT push, download ack) | U (code/build) | Settings → System → Device resources; `X-Resource-Key` from the ignored `plus_resource_key.local` (or `/.crosspoint/resource_key`), separate from `X-OTA-Key`. Binding code, list, size+SHA download, atomic install, ack. Books → `/books`, badges → `/badges`, fonts → `/.fonts`/`/fonts`. `.ebook` and `.ef` are shown unsupported and not acked. The shell image builds; a real account/mini-program push is the missing device pass. See `docs/plus-developer-resources.md` |
 | Network | JJWXC chapter purchase | B (account risk) | purchase path is private-code parity; not exercised on this account (risk-controlled; the maintainer asked not to spend) |
 | Network | OTA update check | V | page and Wi-Fi path work; the port answers `OTA is disabled on this port (no release channel before hardware validation)` by design. A worker that outlives the page now forces a reset instead of freeing its owner (use-after-free) or tearing lwIP down under its socket (2026-11-16) |
 | Network | Web transfer (HTTP upload/download/delete, settings/frontlight/screenshot APIs) | V | 17 B / 4 KiB / 128 KiB uploads 201, download sha256 equal, delete 200 (LAN session 2026-11-12). The transfer page draws the shared `http://<ip>/` scan QR in STA mode. Live 2026-11-16: the device joined `yyyyyyyhb` (192.168.101.18), the QR decoded with OpenCV to exactly `http://192.168.101.18/`, and the host on the same subnet got HTTP 200; `/`, `/files`, `/settings`, `/api/status`, `/api/files`, `/api/fonts`, `/files/en`, `/files/zh`, `/js/jszip.min.js` and `/api/screenshot.bmp` all returned 200 with expected types/sizes (screenshot 104,030 B). Hotspot path cannot run on this image (SoftAP row) |
@@ -126,6 +127,12 @@ machine and are summarized here by their key lines.
 | Camera | GC2145 still capture | B | Code and the 586-entry table are in the image; the `camera` bench page runs the LCD_CAM hand-off and reports `no ACK at 0x3c` on this unit. An I2C scan lists 0x19/0x20/0x38/0x51/0x55/0x6B and **no 0x3c**, so this unit has no camera module populated. The activity degrades to its `Unavailable` card and re-initializes the panel; no capture or exposure pass is possible without the module. |
 | Audio/4G | P14 rail sharing during a BT reset | U | `plus_audio` no longer refuses while 4G is active: a weak `plus_audio_prepare_rail_cycle()` stops the modem, the reset cuts P14, and `plus_audio_rail_cycle_done()` starts the vendor's `cell-recover` re-init after 1 s (Nt26Board order). Needs a 4G unit to confirm re-attach while the BT handshake finishes. |
 | Haptics | Vendor pulse widths | V (host/build) | Weak/medium/strong are now the vendor's 35/50/70 ms on TCA P0.3 (was 20/35/60). The vendor's 70 % soft-PWM is not ported yet; steady-on is kept until motor polarity/feel is checked on hardware. |
+
+## 2026-11-17 batch (implemented, build-verified, device pending)
+
+| Area | Feature | Status | Notes |
+|---|---|---|---|
+| Network | CloudZao developer resources | U | Settings → System → Device resources + `resources` console hook. Existing `X-OTA-Key` path is independent and stays disabled until the community OTA key and a Plus manifest exist. Build: shell image `0x5cc590` B (6,079,888), 9% free in the 0x660000 slot. |
 
 ## 2026-11-16 batch (implemented, build-verified, device pending)
 
@@ -188,7 +195,7 @@ has a concrete blocker; none is silently missing.
 | Vendor-layout data packs | The stock `model`/`resources`/`font_data` partitions are vendor-owned; CPYOS loaders use offsets relative to the CPYOS spiffs base | A partition-aware pack layout for the stock table |
 | CPU DVFS (160/240/320) | This S31 build accepts `esp_pm_configure` but the clock never leaves 320 MHz (measured); no supported equivalent | A working PM transition on the SoC (not a code change we can make) |
 | CX25601N BATFET cutoff / charge parameters | Needs measured cell parameters; the software 3.1 V pulse is the current guard | A supervised battery session and the pack datasheet |
-| WeChat mini-program bind/push | Every endpoint/WSS host and the device token come from the vendor cloud; no offline subset | Vendor cloud account/activation |
+| WeChat mini-program bind/push | **Developer resource subset implemented** (binding code + BOOK/BADGE/FONT push + download ack) through the documented `X-Resource-Key` API; the vendor cloud screen/WorkBuddy/assistant services remain out of scope | Device test with a real account and a mini-program push; `.ebook`/`.ef` remain unsupported |
 | Real-time translation / cloud voice beyond PTT | Needs the vendor cloud ASR/translation service; the local path is push-to-talk only | A user-supplied compatible server |
 | Vendor wallpapers / sys-mon / factory test / MCP server | CPYOS standby images already cover wallpapers; the others have no consumer in this UI and the MCP surface depends on the AI voice channel | Product decision + the corresponding server |
 

@@ -163,6 +163,7 @@ extern "C" void plus_boot_hang_request(void);
 #include "activities/home/MyActivity.h"
 #include "activities/apps/standby/StandbyActivity.h"
 #include "plus_ota_activity.h"
+#include "plus_resources_activity.h"
 #include "power_off_activity.h"
 #include "cpyos_sd.h"
 
@@ -902,7 +903,7 @@ void consoleHelp() {
            "          ap <ssid> [pass] | apoff | radiooff | web [ssid] [pass] | weboff | usbmsc on|off\n"
            "          wificonnect <ssid> <password> | selftest | touchraw | rtcset <epoch> | bt on|off|scan [seconds]\n"
            "          settings [tab] | my [tab] | camera | slptest [s] | stats | stab <tab> | saction <n> | slist\n"
-           "          wipe <dir> | ota [check|url <u>|channel 0|1] | pageturn 0|1 | pwroff\n");
+           "          wipe <dir> | ota [check|url <u>|channel 0|1] | resources | pageturn 0|1 | pwroff\n");
     // Bench/debug hooks (kept on one line so `help` stays scannable).
     printf("          act aikey areatest audio badge btmap cleanrect vcom battlog boothang btaudio cat cellprobe cellular cellularforget clean "
            " confirm cpu dict dns embfont fastturn fbclear fbink flpresent hash httpprobe imgtest logtest ls mkdir open orient "
@@ -1020,9 +1021,8 @@ void consoleDict(const char* args) {
     }
     std::string def;
     std::string head;
-    DictLocation loc;
     Dictionary::LookupResult lr = Dictionary::LookupResult::NotFound;
-    const bool ok = dict.lookup(args != nullptr ? args : "", def, head, &lr, &loc);
+    const bool ok = dict.lookup(args != nullptr ? args : "", def, head, &lr);
     printf("dict: ok=%d result=%d head='%s' bytes=%u\n", ok ? 1 : 0, static_cast<int>(lr), head.c_str(),
            static_cast<unsigned>(def.size()));
     if (ok && !def.empty()) printf("dict def: %.80s\n", def.c_str());
@@ -2462,6 +2462,9 @@ void consoleExec(char* line) {
         consoleWipe(args);
     } else if (strcmp(command, "ota") == 0) {
         consoleOta(args);
+    } else if (strcmp(command, "resources") == 0) {
+        activityManager.replaceActivityWith<PlusResourcesActivity>();
+        printf("resources: page opened\n");
     } else if (strcmp(command, "pa") == 0) {
         const bool on = args != nullptr && atoi(args) != 0;
         printf("pa: %d -> %d\n", on ? 1 : 0, (int)epd_board_metalio_eink4_plus_pa_set(on));

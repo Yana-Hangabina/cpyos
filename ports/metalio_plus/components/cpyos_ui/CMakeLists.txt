@@ -119,6 +119,10 @@ idf_component_register(
         "${REPO_ROOT}/freeink-sdk/libs/network/JsonSax/include"
         "${REPO_ROOT}/freeink-sdk/libs/network/JsonSax/src"
         "${REPO_ROOT}/freeink-sdk/libs/hardware/Imu/include"
+        # Imu.cpp includes <I2cBusLock.h> from the SDK's BoardConfig component;
+        # this port uses the compat/BoardConfig.h profile, so the real header
+        # still has to be on the include path.
+        "${REPO_ROOT}/freeink-sdk/libs/hardware/BoardConfig/include"
         "${REPO_ROOT}/freeink-sdk/libs/hardware/Rtc/include"
         "${REPO_ROOT}/freeink-sdk/libs/hardware/FrontlightManager/include"
         "${REPO_ROOT}/freeink-sdk/libs/display/FreeInkDisplay/include"
@@ -145,6 +149,7 @@ idf_component_register(
         "${REPO_ROOT}/freeink-sdk/libs/network/BleKeyboardHost/include"
         "${REPO_ROOT}/lib/Epub"
         "${REPO_ROOT}/lib/KOReaderSync"
+        "${REPO_ROOT}/lib/HttpHeader"
         "${REPO_ROOT}/freeink-sdk/libs/ui/FreeInkUI/include"
         "${REPO_ROOT}/freeink-sdk/libs/ui/FreeInkUI/src"
         "${REPO_ROOT}/src"

@@ -54,6 +54,7 @@
 #include "OpdsServerListActivity.h"
 #if defined(CPYOS_PLUS_VENDOR_OTA)
 #include "plus_ota_activity.h"
+#include "plus_resources_activity.h"
 #else
 #include "OtaUpdateActivity.h"
 #endif
@@ -562,6 +563,9 @@ void SettingsActivity::rebuildSettingsLists() {
   // Keep the existing CrossMux OTA proxy flow. Build-only boards compile this
   // UI but are intentionally absent from release assets in this sync.
   systemSettings.push_back(SettingInfo::Action(StrId::STR_CHECK_UPDATES, SettingAction::CheckForUpdates));
+#if defined(CPYOS_PLUS_VENDOR_OTA)
+  systemSettings.push_back(SettingInfo::Action(StrId::STR_DEVICE_RESOURCES, SettingAction::PlusResources));
+#endif
   systemSettings.push_back(SettingInfo::Action(StrId::STR_SD_FIRMWARE_UPDATE, SettingAction::SdFirmwareUpdate));
   systemSettings.push_back(SettingInfo::Action(StrId::STR_SCREEN_REPAIR, SettingAction::ScreenRepair));
   systemSettings.push_back(SettingInfo::Action(StrId::STR_PLUGINS, SettingAction::Plugins));
@@ -1149,6 +1153,18 @@ void SettingsActivity::toggleCurrentSetting() {
       case SettingAction::CheckForUpdates:
         openOtaUpdate();
         break;
+#if defined(CPYOS_PLUS_VENDOR_OTA)
+      case SettingAction::PlusResources:
+        releaseListsForMemoryHungryChild();
+        if (startActivityForResultWith<PlusResourcesActivity>([this](const ActivityResult&) {
+              rebuildSettingsLists();
+            })) {
+          return;
+        }
+        rebuildSettingsLists();
+        requestUpdate();
+        break;
+#endif
       case SettingAction::SdFirmwareUpdate:
         startActivityForResultWith<SdFirmwareUpdateActivity>(resultHandler);
         break;
