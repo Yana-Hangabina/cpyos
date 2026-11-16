@@ -1161,10 +1161,8 @@ void SettingsActivity::toggleCurrentSetting() {
                       haveBattery ? battery.soc_percent : 0,
                       haveCharger ? PlusCharger_VbusName(charger.vbus) : "?",
                       haveCharger ? PlusCharger_ChargeName(charger.chg_stat) : "?");
-        {
-          RenderLock lock(*this);
-          status_card::showMessage(renderer, tr(STR_CHARGER), body);
-        }
+        const char* okButton[1] = {tr(STR_OK_BUTTON)};
+        optionPopup.showMessage(tr(STR_CHARGER), body, okButton, 1, 0, [](int) {});
         requestUpdate();
       }
 #endif
@@ -1184,10 +1182,8 @@ void SettingsActivity::toggleCurrentSetting() {
         } else {
           std::snprintf(body, sizeof(body), "%s", tr(STR_NOT_AVAILABLE));
         }
-        {
-          RenderLock lock(*this);
-          status_card::showMessage(renderer, tr(STR_NETWORK_4G), body);
-        }
+        const char* okButton[1] = {tr(STR_OK_BUTTON)};
+        optionPopup.showMessage(tr(STR_NETWORK_4G), body, okButton, 1, 0, [](int) {});
         requestUpdate();
       }
 #endif
