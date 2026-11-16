@@ -30,6 +30,11 @@ and `build/system_font.dat` (the C3 spiffs wrapper) are generated, not committed
 * U+00B7 MIDDLE DOT, U+00AB/U+00BB and U+2039/U+203A GUILLEMETS, and U+2212
   MINUS are cmap-aliased into the UI subset. Without them bylines, navigation
   labels and every settings-picker chevron fell back to a different face.
+* `chars_extra.txt` carries the Azerbaijani/Turkish letters (`Ə ə Ğ ğ İ ı Ş ş
+  Ç ç Ö ö Ü ü`) that the Han subset lacks. They are merged into the full
+  8,105 TTF from Noto Sans Regular with
+  `python3 scripts/add_pack_codepoints.py --source lib/EpdFont/builtinFonts/source/NotoSans/NotoSans-Regular.ttf`;
+  the UI subset then picks them up automatically.
 
 ## Regeneration
 
