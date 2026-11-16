@@ -129,6 +129,17 @@ it needs no xiaozhi server. The important part is that the 64 KiB stack no
 longer comes out of the 27,648-byte internal block; the measured high-water is
 why it must not be shrunk to the advertised 16 KiB.
 
+★ **It needs an active link.** Releasing the radio (`NetworkStartup::releaseRadio`)
+tears lwIP down, so the first socket call afterwards aborts inside
+`tcpip_send_msg_wait_sem` (`assert: Invalid mbox`) and reboots the device. This
+was reproduced live on 2026-11-16 by running `voiceprobe` with Wi-Fi off. The
+worker now checks `WiFi.status()` **before** the audio rail and the WebSocket
+task and ends in `Failed` with `err=1005` (`kErrorNoNetwork`); the page maps
+that to `STR_NO_NETWORKS` instead of a generic connection failure, and
+`voiceprobe` refuses with `voiceprobe: no network; connect Wi-Fi or 4G first`.
+`WiFi.status()` already reports the 4G link when the network type is cellular,
+so the same guard covers both transports.
+
 Physical pass:
 
 1. Short-press the AI key on Home -> AI Voice opens, idle.

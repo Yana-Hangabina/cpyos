@@ -2293,6 +2293,12 @@ void consoleExec(char* line) {
         // Memory-only probe: start the real voice worker against a refused
         // local port and stop it. Proves the PSRAM stack + internal guard with
         // Wi-Fi resident, without needing a xiaozhi server.
+        // A released radio tears lwIP down, so the worker must never open a
+        // socket here; the same guard protects the product path.
+        if (WiFi.status() != WL_CONNECTED) {
+            printf("voiceprobe: no network; connect Wi-Fi or 4G first (start=0)\n");
+            return;
+        }
         plus_voice::Config cfg{};
         std::strncpy(cfg.url, "ws://127.0.0.1:9/", sizeof(cfg.url) - 1);
         cfg.version = 1;

@@ -427,7 +427,7 @@ const char* PlusVoiceActivity::statusText() const {
     case plus_voice::Phase::Connected:
       return tr(STR_CONNECTED);
     case plus_voice::Phase::Failed:
-      return tr(STR_CONNECTION_FAILED);
+      return st.error == plus_voice::kErrorNoNetwork ? tr(STR_NO_NETWORKS) : tr(STR_CONNECTION_FAILED);
     case plus_voice::Phase::Idle:
     default:
       if (notice_ != StrId::STR_NONE_OPT) return I18N.get(notice_);

@@ -7,6 +7,7 @@
 #include <HalStorage.h>
 #include <Logging.h>
 #include <ObfuscationUtils.h>
+#include <WiFi.h>
 #include <cJSON.h>
 #include <esp_crt_bundle.h>
 #include <esp_heap_caps.h>
@@ -63,6 +64,7 @@ enum WorkerError : int {
   kErrSocket = 1002,      // WebSocket init/start failed
   kErrConnect = 1003,     // no CONNECTED event within the timeout
   kErrHello = 1004,       // server hello missing or rejected
+  kErrNoNetwork = kErrorNoNetwork,  // no link; refused before touching lwIP
 };
 
 struct Slot {
@@ -489,6 +491,18 @@ void runWorker() {
   g_ctx.sessionId[0] = '\0';
   g_ctx.serverSampleRate = 24000;
   g_ctx.serverFrameMs = kFrameMs;
+
+  /* Releasing the radio deinitializes lwIP, so the first socket call after
+   * that aborts inside tcpip_send_msg_wait_sem ("Invalid mbox"). The page
+   * normally joins Wi-Fi before start(), but a dead link (or the bench probe)
+   * must end as a visible state, never as a reboot. Checked before the audio
+   * rail and the WebSocket task are touched. */
+  if (WiFi.status() != WL_CONNECTED) {
+    LOG_ERR(kTag, "no network link; refusing to open a socket");
+    g_ctx.error.store(kErrNoNetwork);
+    g_ctx.phase.store(static_cast<int>(Phase::Failed));
+    return;
+  }
 
   const bool cellularWasActive = plus_cellular_active();
   if (!ensureMode1()) {

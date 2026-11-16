@@ -53,6 +53,11 @@ enum class Phase : uint8_t {
   Failed,      // last attempt failed; error holds the reason
 };
 
+/* Status.error value for "no link was up, so the worker never opened a socket".
+ * Public because the page maps it to a network hint instead of a generic
+ * connection failure. */
+constexpr int kErrorNoNetwork = 1005;
+
 struct Status {
   Phase phase = Phase::Idle;
   int error = 0;  // esp_err_t or esp_websocket error code of the last failure
