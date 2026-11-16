@@ -489,6 +489,36 @@ extern "C" void plus_boot_done();
 static uint32_t s_battLogUntil = 0;
 static uint32_t s_battLogNext = 0;
 static uint32_t s_powerWakeSeq = 0;
+// A reboot during a cable-out run used to drop the in-RAM deadline, leaving the
+// 48-minute battery session without samples. Persist the remaining minutes and
+// resume on the next boot once the card is mounted.
+static bool s_battLogLoaded = false;
+constexpr const char* kBattLogStatePath = "/sdcard/.crosspoint/battlog";
+constexpr uint32_t kBattLogMaxMinutes = 1440;
+
+void battLogSave(const uint32_t minutes) {
+    FILE* f = fopen(kBattLogStatePath, "w");
+    if (f == nullptr) return;
+    std::fprintf(f, "%u\n", static_cast<unsigned>(minutes));
+    fclose(f);
+}
+
+void battLogClear() { std::remove(kBattLogStatePath); }
+
+void battLogResumeOnce() {
+    if (s_battLogLoaded) return;
+    s_battLogLoaded = true;
+    FILE* f = fopen(kBattLogStatePath, "r");
+    if (f == nullptr) return;
+    unsigned minutes = 0;
+    if (std::fscanf(f, "%u", &minutes) != 1) minutes = 0;
+    fclose(f);
+    if (minutes == 0) return;
+    if (minutes > kBattLogMaxMinutes) minutes = kBattLogMaxMinutes;
+    s_battLogUntil = millis() + static_cast<uint32_t>(minutes) * 60000u;
+    s_battLogNext = millis();
+    printf("battlog: resumed %u min\n", minutes);
+}
 
 void plusPowerLogLine(const char* fmt, ...) {
     FILE* f = fopen("/sdcard/.crosspoint/power.log", "a");
@@ -505,12 +535,18 @@ void consoleBattLog(const char* args) {
     const int minutes = args != nullptr ? atoi(args) : 0;
     if (minutes <= 0) {
         s_battLogUntil = 0;
+        s_battLogLoaded = true;
+        battLogClear();
         printf("battlog: off\n");
         return;
     }
-    s_battLogUntil = millis() + static_cast<uint32_t>(minutes) * 60000u;
+    const uint32_t stored = minutes > static_cast<int>(kBattLogMaxMinutes) ? kBattLogMaxMinutes
+                                                                          : static_cast<uint32_t>(minutes);
+    s_battLogUntil = millis() + stored * 60000u;
     s_battLogNext = millis();
-    printf("battlog: %d min -> /.crosspoint/power.log\n", minutes);
+    s_battLogLoaded = true;
+    battLogSave(stored);
+    printf("battlog: %u min -> /.crosspoint/power.log\n", static_cast<unsigned>(stored));
 }
 
 void plusPowerTick() {
@@ -526,9 +562,11 @@ void plusPowerTick() {
     const uint32_t seq = powerManager.wakeEventSequence();
     const bool woke = seq != s_powerWakeSeq;
     const bool due = s_battLogUntil != 0 && static_cast<int32_t>(now - s_battLogNext) >= 0;
+    if (!s_battLogLoaded && cpyos_sd_is_mounted()) battLogResumeOnce();
     if (!woke && !due) return;
     if (s_battLogUntil != 0 && static_cast<int32_t>(now - s_battLogUntil) >= 0) {
         s_battLogUntil = 0;
+        battLogClear();
         printf("battlog: done\n");
         return;
     }
@@ -548,6 +586,10 @@ void plusPowerTick() {
                          static_cast<unsigned long>(now), have ? sample.millivolts : 0,
                          have ? sample.milliamps : 0, have ? sample.soc_percent : 0,
                          PlusBattery_IsCharging() ? 1 : 0, gpio.isUsbConnected() ? 1 : 0, wifi);
+        const int32_t left = static_cast<int32_t>(s_battLogUntil - now);
+        const uint32_t remaining =
+            left > 0 ? (static_cast<uint32_t>(left) + 59999u) / 60000u : 0u;
+        battLogSave(remaining);
     }
 }
 

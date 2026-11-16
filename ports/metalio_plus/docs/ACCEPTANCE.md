@@ -116,6 +116,13 @@ against the bring-up image over USB.
       leak across a second start/release cycle
 - [x] Storage park: `sdpark: read1=40 pos=40 park=1 restore=1 read2=40
       match=1 contiguous=1`
+- [x] Cable-out (second run, 2026-11-16): 48.7 minutes on battery, then
+      `previous-wake reason=power stage=14` (clean park/restore, power-key wake)
+      and no panic. The 浅睡 badge was screenshotted through `CMD:SLEEPBADGE 1`
+      (`artifacts/plus_light_sleep_badge_20261116.png`): the box draws at the
+      bottom-right. The battery curve was not sampled because that run rebooted;
+      `battlog` now persists `/.crosspoint/battlog` and resumed after a test
+      reboot (`battlog: resumed 2 min`)
 - [x] Embedded CFF font: a 5.6 KB CFF-subset EPUB opened and rendered page 0
       (518 ms) with `Embedded EPUB font: font @16pt` on 2026-11-15
 

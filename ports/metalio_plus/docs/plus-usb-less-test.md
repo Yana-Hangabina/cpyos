@@ -19,7 +19,10 @@ sample ms=... mv=... ma=... soc=... chg=... usb=0 wifi=0|1
   the CPU (including a refused park, `reason=2`).
 - `battlog <minutes>` starts one `sample` per minute; `battlog 0` stops it.
   Sampling lives on the UI loop, so a sleeping device naturally writes nothing
-  until it wakes.
+  until it wakes. The remaining minutes are kept in `/.crosspoint/battlog` and
+  resumed after a reboot or a cable replug, so a power cycle in the middle of a
+  cable-out run no longer loses the battery curve (verified 2026-11-16:
+  `battlog 2` -> reboot -> `battlog: resumed 2 min`).
 - `boot` delimits the session: replugging USB resets the chip and produces a
   new line.
 
@@ -27,7 +30,16 @@ sample ms=... mv=... ma=... soc=... chg=... usb=0 wifi=0|1
 
 ## Confirmed result (2026-11-16)
 
-A clean cable-out run produced:
+The second cable-out run (48.7 minutes on battery) recorded
+`previous-wake reason=power stage=14`: light sleep parked and restored cleanly
+and the power key woke it, with no `panic` in the window. The badge render was
+then captured over USB with `CMD:SLEEPBADGE 1`
+(`artifacts/plus_light_sleep_badge_20261116.png`): the 浅睡 box draws at the
+bottom-right of the standby face. The earlier run had shown the same frame
+after a power-key wake; it had no samples because that run rebooted before the
+in-RAM `battlog` deadline was started.
+
+The first clean cable-out run produced:
 
 ```
 usb=0 ms=94455
