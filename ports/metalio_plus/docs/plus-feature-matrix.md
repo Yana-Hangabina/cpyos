@@ -152,7 +152,7 @@ machine and are summarized here by their key lines.
 | Item | Current state | Reference | Why it is not changed yet |
 |---|---|---|---|
 | VCOM / black level | 1200 mV (`EPD_VCOM_MV`); `CMD:vcom <mV>` compares live, reboot restores | Vendor 1200 with 1600/2000 presets; kiikoread measured 3000 on its unit | Needs the user's eyes on this glass; a blind default change would trade contrast for lifetime |
-| CX25601N charge control | Read-only VBUS/CHG_STAT; software 3.1 V guard + P1.3 pulse; no fast-charge UI | Vendor 0.5/1/1.5 A page; kiikoread 500↔1000 mA with IINDPM | Cell VREG is undocumented; writing it is a guess. A read-only monitor page is the safe next step |
+| CX25601N charge control | Read-only monitor in Settings → Controls → Charging (persistent dialog: `mV mA SOC | VBUS CHG`, screenshot-verified 2026-11-16); software 3.1 V guard + P1.3 pulse; no fast-charge UI | Vendor 0.5/1/1.5 A page; kiikoread 500↔1000 mA with IINDPM | Cell VREG is undocumented; writing it is a guess. The monitor is the safe half; current-limit writes still need the pack datasheet |
 | BATFET cutoff | Not written; software guard is the safety net | Vendor/kiikoread 3.1 V register | Needs a supervised battery-only session |
 | Touch deep sleep | Not configured | kiikoread `0xA5=3`, reset + `0xA4=0` on wake | Touch is not a wake source; a wrong sequence can leave the panel without touch until reboot |
 | USB MSC eject | Every exit reboots (`restartToHomeAfterStorageHandoff`) | Vendor `ReclaimSdAfterUsbDown` reuses the volume | One known eject wedge; no-reboot reclaim is a separate storage-lifecycle task |
@@ -184,9 +184,10 @@ has a concrete blocker; none is silently missing.
    used for the scan.
 2. Water-ripple look on the glass: enable 设置 → 阅读 → 翻页效果 → 水波纹 and
    turn a few pages; `CMD:WIPE 1|-1` is the no-settings A/B.
-3. `sdpark`, then standby light sleep over an open book (power key + timer
-   wake), then a BT reset / AI voice start while 4G is attached (the
-   `cell-recover` re-attach), then haptic feel at weak/medium/strong.
+3. `sdpark` is verified (`read1=40 … match=1 contiguous=1`, 2026-11-16); next is
+   standby light sleep over an open book (power key + timer wake), then a BT
+   reset / AI voice start while 4G is attached (the `cell-recover` re-attach),
+   then haptic feel at weak/medium/strong.
 4. LAN browser pass: `/plugins-run` executes a test plugin job; Settings shows a
    `mount:"settings"` plugin; `/api/opds` and `/api/wifi` add/edit/delete, and
    the credential files stay unchanged when a request omits the password.
