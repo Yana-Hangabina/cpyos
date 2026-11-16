@@ -211,6 +211,25 @@ has a concrete blocker; none is silently missing.
    `docs/engineering/metalio-eink4-plus-gaps.md` §2/§2a.
 6. Battery-only operation stays gated on the UV-cutoff/power-off port (§2a).
 
+## Memory budget (measured 2026-11-16, shell image)
+
+| Point | Internal free / largest | Note |
+|---|---:|---|
+| Boot, after emoji/font setup | 110,843 / 63,488 B | before the activity stack takes its share |
+| Home (InxRecent), idle | 73,263 / 27,648 B | `[hb]` heartbeat and `slpdiag` |
+| Settings / My / BT-audio page | 69,383 / 27,648 B | page open, no network |
+| Wi-Fi scan / after `radiooff` | 49,111 → 73,023 B | `NetworkStartup::prepare()` reclaims font caches; no leak across a second cycle |
+| BLE host running / after stop | 34,739 / 27,648 B → 73,003 B | PSRAM host profile |
+| Voice worker | largest 27,648 B at start | 64 KiB PSRAM stack (~52 KiB high-water); refuses below 16 KiB largest |
+| WeRead time-sync worker | 48 KiB PSRAM stack | `Operation` ~8 KB on that stack; no internal-flash writes |
+| Voice-memo worker | 8 KiB internal stack | It writes SD, so it must not run from PSRAM |
+
+No page needs a contiguous internal block for TLS: `src/main.cpp:1110` points the
+wolfSSL allocators at PSRAM, so the handshake no longer depends on the ~27 KB
+largest block the panel/audio queues leave behind. Large containers (JJWXC,
+WeRead, browser) live in PSRAM. The two remaining hard floors are the voice
+worker (16 KiB largest) and BLE (48/16 KB reader, 40/12 KB explicit start).
+
 ## Bench console hooks (for scripted device tests)
 
 `act` prints the current activity name, `ring <n>` moves an activity's selection,
