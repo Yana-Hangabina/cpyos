@@ -68,7 +68,7 @@ constexpr int16_t kGridTitleGapTop = 8;
 constexpr int16_t kGridRowGapBottom = 22;
 
 // CJK-aware greedy wrap for the coverless placeholder. GfxRenderer's
-// wrappedText only breaks on spaces, and a title like "CrossMux用户手册" is a
+// wrappedText only breaks on spaces, and a title like "CPYOS用户手册" is a
 // single word to it — it truncated to "CrossM…" in the grid (sim review,
 // 2026-10-16). Breaks per grapheme, trimming trailing spaces; when the line
 // budget runs out the remainder gets the usual ellipsis.
