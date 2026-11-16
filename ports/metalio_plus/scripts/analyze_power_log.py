@@ -73,6 +73,19 @@ class Summary:
         return [w for w in self.wakes if w["reason"] == 0]
 
 
+def last_session(text: str) -> str:
+    """Everything between the second-to-last and the last boot line.
+
+    Replugging USB resets the SoC and appends a boot line, so the cable-out
+    window is exactly the segment before that final boot.
+    """
+    lines = text.splitlines()
+    boots = [index for index, line in enumerate(lines) if line.strip().startswith("boot ")]
+    if len(boots) < 2:
+        return text
+    return "\n".join(lines[boots[-2]:boots[-1]])
+
+
 def analyze(text: str) -> Summary:
     summary = Summary()
     for raw in text.splitlines():
@@ -177,12 +190,16 @@ def main() -> int:
                         help="ignore the first N bytes (a test-window marker)")
     parser.add_argument("--strict", action="store_true",
                         help="exit 1 on a panic or a refused park")
+    parser.add_argument("--last-session", action="store_true",
+                        help="only the segment before the final boot line")
     args = parser.parse_args()
     data = args.log.read_bytes()
     if args.since > len(data):
         print(f"{args.log}: only {len(data)} bytes, --since {args.since}", file=sys.stderr)
         return 2
     text = data[args.since:].decode("utf-8", "replace")
+    if args.last_session:
+        text = last_session(text)
     print(report(text))
     summary = analyze(text)
     if args.strict and (summary.panics or summary.failed_wakes()):

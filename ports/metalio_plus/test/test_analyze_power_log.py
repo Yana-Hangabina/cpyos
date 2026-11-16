@@ -63,6 +63,17 @@ class AnalyzePowerLogTest(unittest.TestCase):
         self.assertIn("mean current -75.2 mA", text)
         self.assertIn("all usb=0: yes", text)
 
+    def test_last_session_is_the_cable_out_window(self) -> None:
+        text = ("boot reset=1 cause=0 ms=700\n"
+                + LOG
+                + "boot reset=1 cause=0 ms=710\n")
+        window = analyze_power_log.last_session(text)
+        self.assertTrue(window.startswith("boot reset=4"))
+        self.assertNotIn("boot reset=1 cause=0 ms=710", window)
+        summary = analyze_power_log.analyze(window)
+        self.assertEqual(len(summary.boots), 1)
+        self.assertEqual(len(summary.wakes), 2)
+
     def test_since_skips_the_old_window(self) -> None:
         prefix = "boot reset=1 cause=0 ms=700\n"
         text = prefix + LOG
