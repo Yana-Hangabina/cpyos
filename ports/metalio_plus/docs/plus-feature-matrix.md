@@ -159,7 +159,7 @@ machine and are summarized here by their key lines.
 | 4G SIM/status UI | IP + CSQ/dBm row; no SIM switch or signal bars | Vendor network tab has both | No modem unit; CSQ/CEREG probes already use try-lock so the UI never waits on a busy modem |
 | Haptics | 35/50/70 ms steady-on | Vendor 50 Hz soft PWM at 14/18/20 ms | Motor polarity/feel must be checked on hardware before changing the waveform |
 | Camera / 4G / BLE pager | Code present; no module/pager on this unit | Vendor/kiikoread | Hardware-blocked (B), listed in the batches above |
-| Light-sleep pickup wake | Not armed; light sleep wakes on the power key (EXT1 GPIO2) and the timer | kiikoread `main/sleep.h` + SC7A20H INT1 | The IMU is present, but enabling a motion wake needs the AOI1/HPIS1 register sequence and a measured false-wake/drain run; Do not enable it blind (2026-11-16 audit) |
+| Light-sleep pickup wake | Not armed; light sleep wakes on the power key (EXT1 GPIO2) and the timer | kiikoread `main/sleep.h`; vendor `power_policy_standby_lp.cc:132-148` | The vendor Plus shares SC7A20H INT1 with the TCA INT on GPIO2 and its policy **stays standby unless POWER evidence is present**, so pickup wake is a kiikoread-only enhancement. Enabling it needs the AOI1/HPIS1 sequence and a measured false-wake/drain run; not enabled blind (2026-11-16 audit) |
 | Idle auto power-off | Only the explicit power card exists | Vendor power tab | Needs the supervised battery session (BATFET/UV holds) |
 
 
