@@ -130,6 +130,34 @@ against the bring-up image over USB.
 - Light/deep sleep: vendor S31 wake code relies on MPLL/PMU backports; do not
   guess it without a unit.
 
+## 7. Hardware-gated acceptance (cannot run on this unit)
+
+### 4G module
+1. Insert a SIM, boot, run `cellprobe`; expect `present=1`, then Settings →
+   Network → 4G and let it restart (the vendor saves then reboots).
+2. `cellular` must print the IP, CSQ/dBm and `REG`; open the browser and WeRead
+   over it. `WifiSelection` must not scan in 4G mode.
+3. Play a sound cue (the BH1098 reset cuts P14) and confirm the `cell-recover`
+   task re-initialises the modem; then start AI voice over 4G (needs a server).
+
+### BLE page-turner
+1. Enable the Bluetooth row, scan, pair the pager; the bond must persist across
+   a reboot (`ready: 1 bonded`).
+2. In the reader, the default map must turn pages (Left/Right/PageUp/PageDown);
+   `btmap` shows the mapping, and the capture page shows raw codes.
+3. Power the pager off and on: reconnect within 5 attempts (4 s apart); an
+   explicit disconnect/forget must stop the retries.
+
+### Eyes / measurement
+- VCOM: `CMD:vcom 1200|1600|2000|3000`, reboot, compare black level; the
+  default stays 1200 until a choice is made.
+- Water ripple: Settings → Reader → page-turn effect → 水波纹, or `CMD:WIPE 1`;
+  check the look on the glass.
+- Haptics: weak/medium/strong feel (35/50/70 ms); the vendor 70 % soft-PWM is
+  not ported.
+- Battery-only: the cable-out run plus `analyze_power_log.py` gives the current
+  curve; a supervised low-voltage/shutdown run still needs the pack datasheet.
+
 A release is only "supported" when sections 1–4 are green **and** section 5 is
 fully checked on the target hardware; until then every artifact keeps the
 `0.0.0-untested` label.
