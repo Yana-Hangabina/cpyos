@@ -370,14 +370,6 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
     });
     v.insert(v.end(), {
         // Advanced override for the four levels above: an exact percentage of
-        // the font's natural line height. 0 keeps the level and family factors.
-        SettingInfo::Value(StrId::STR_LINE_SPACING_PERCENT, &CrossPointSettings::readerLineSpacingPercent,
-                           {reader_line_spacing::PERCENT_MIN, reader_line_spacing::PERCENT_MAX,
-                            reader_line_spacing::PERCENT_STEP},
-                           "readerLineSpacingPercent", StrId::STR_CAT_READER),
-    });
-    v.insert(v.end(), {
-        // Advanced override for the four levels above: an exact percentage of
         // the font's natural line height. 0 (the default) keeps the level and
         // per-family factors, so this row is inert until the user opts in.
         // It also appears in the in-reader Text sheet (Layout tab).
