@@ -860,7 +860,7 @@ void consoleHelp() {
            "          settings [tab] | my [tab] | camera | slptest [s] | stats | stab <tab> | saction <n> | slist\n"
            "          wipe <dir> | ota [check|url <u>|channel 0|1] | pageturn 0|1 | pwroff\n");
     // Bench/debug hooks (kept on one line so `help` stays scannable).
-    printf("          act aikey areatest audio badge battlog boothang btaudio cat cellprobe cellular cellularforget clean "
+    printf("          act aikey areatest audio badge vcom battlog boothang btaudio cat cellprobe cellular cellularforget clean "
            " confirm cpu dict dns embfont fastturn fbclear fbink flpresent hash httpprobe imgtest logtest ls mkdir open orient "
            " part pwrdemo pwrhold reboot resolve retrysd ring rm sdformat sdhealth sdhealthfail sdremount sdpark sdrename "
            " sdstress slpdiag slpusb standby sync tail textaa touchdown touchup voiceprobe volume vtext wave wifisaved\n");
@@ -1528,6 +1528,22 @@ void consoleBattery() {
     printf("charger: %s vbus=%s chg=%s\n", haveCharger ? "ok" : "no answer",
            haveCharger ? PlusCharger_VbusName(charger.vbus) : "?",
            haveCharger ? PlusCharger_ChargeName(charger.chg_stat) : "?");
+}
+
+extern "C" void epd_set_vcom(uint16_t vcom);
+
+// Bench-only VCOM compare: 1200 is the vendor default, kiikoread measured a
+// darker optimum on its unit. The value lives in the TPS65185 and is re-written
+// on every power-on, so a reboot restores the firmware default.
+void consoleVcom(const char* args) {
+    const int mv = args != nullptr && *args != '\0' ? atoi(args) : -1;
+    if (mv < 900 || mv > 4000) {
+        printf("vcom: usage vcom <900..4000> (current default 1200)\n");
+        return;
+    }
+    epd_set_vcom(static_cast<uint16_t>(mv));
+    activityManager.requestUpdate(true);
+    printf("vcom: %d mV (applied on the next panel power-on)\n", mv);
 }
 
 void consoleRtc() {
@@ -2329,6 +2345,8 @@ void consoleExec(char* line) {
             printf("resolve: %s %s %u.%u.%u.%u in %u ms\n", args, ok ? "ok" : "fail", ip[0], ip[1],
                    ip[2], ip[3], (unsigned)(millis() - started));
         }
+    } else if (strcmp(command, "vcom") == 0) {
+        consoleVcom(args);
     } else if (strcmp(command, "badge") == 0) {
         // An empty argument is a read, not "set 0": `atoi("")` would silently
         // turn the badge off during a diagnostic.
