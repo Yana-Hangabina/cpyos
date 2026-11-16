@@ -540,6 +540,13 @@ void runWorker() {
     return;
   }
 
+  // The encoder/decoder are fixed at 60 ms; a server asking for another frame
+  // length would otherwise report Connected and then emit unplayable audio.
+  if (g_ctx.serverFrameMs != kFrameMs) {
+    g_ctx.error.store(kErrHello);
+    LOG_ERR(kTag, "server frame %d ms unsupported (this build uses %d ms)", g_ctx.serverFrameMs, kFrameMs);
+    return;
+  }
   OpusEncoderWrapper encoder(kSampleRate, kChannels, kFrameMs);
   /* Decode straight to 16 kHz: our speaker clock is fixed and libopus performs
    * the rate conversion inside opus_decode(). The vendor decodes at the server
