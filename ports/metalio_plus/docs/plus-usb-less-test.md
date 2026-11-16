@@ -96,10 +96,20 @@ Plug USB back in, then run (one port open, no manual typing):
     "c:batt" "w:2" "c:cat /boot.log 4000" --boot-wait 20
 ```
 
-The assistant reads `.crosspoint/power.log` from that log and checks:
+Then summarise the saved file (the parser ignores the `CAT_START`/`CAT_END`
+frame lines and is unit-tested by the host gate):
 
-- at least one `wake reason=1` (power) after the `boot` line, and that the
-  `sample` timestamps resume after it;
+```
+python3 ports/metalio_plus/scripts/analyze_power_log.py /tmp/plus_power.log \
+    --since <bytes cat reported before unplugging> --strict
+```
+
+It prints boots by reset reason, every wake attempt, USB transitions, panics,
+and the battery curve (mean mA, mAh, mV/SOC deltas); `--strict` exits 1 on a
+panic or a refused park. The checks are:
+
+- at least one `wake reason=power` or `wake reason=timer` after the `boot` line,
+  and that the `sample` timestamps resume after it;
 - `reason=2` lines mean the park was refused: the following `boot`/serial log
   carries `light sleep refused at <code> (err=...)`, which names the step
   (SD park, TPS, expander, INT line, rail cut, ...);
