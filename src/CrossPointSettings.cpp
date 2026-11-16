@@ -645,7 +645,11 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc) {
   bluetoothEnabled = clamp(doc["bluetoothEnabled"] | static_cast<uint8_t>(0), static_cast<uint8_t>(2), 0);
   bleKeyMap = {};
   const JsonArrayConst storedBleMap = doc["bleKeyMap"];
-  if (!storedBleMap.isNull()) {
+  if (storedBleMap.isNull()) {
+    // No saved map at all (fresh install / pre-BLE upgrade): seed the standard
+    // page-turn binds. An explicitly saved empty array stays empty.
+    bleKeyMap = bleinput::defaultMap();
+  } else {
     for (const JsonObjectConst object : storedBleMap) {
       bleinput::appendValidated(bleKeyMap, object["k"] | static_cast<uint8_t>(0xFF),
                                 object["v"] | static_cast<uint8_t>(0), object["b"] | static_cast<uint8_t>(0xFF));

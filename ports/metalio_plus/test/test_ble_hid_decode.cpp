@@ -1,6 +1,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "BleKeyMapping.h"
 #include "ble_hid_decode.h"
 
 namespace {
@@ -69,6 +70,17 @@ int main() {
         expect(len == 2 && decodeConsumer(data, len, &edge) && edge.usage == 1, "consumer report id skipped");
     }
 
+    // A reordered report with the same set of keys is not a new press.
+    {
+        uint8_t prev[6] = {0x04, 0x05, 0, 0, 0, 0};
+        Edge out[6];
+        const uint8_t reordered[8] = {0, 0, 0x05, 0x04, 0, 0, 0, 0};
+        expect(decodeKeyboard(reordered, 8, prev, out, 6) == 0, "reordered set has no edge");
+        const uint8_t added[8] = {0, 0, 0x06, 0x04, 0x05, 0, 0, 0};
+        expect(decodeKeyboard(added, 8, prev, out, 6) == 1 && out[0].usage == 0x06,
+               "only the new usage is an edge");
+    }
+
     // Consumer page-turn usages
     {
         Edge edge;
@@ -76,6 +88,22 @@ int main() {
         expect(decodeConsumer(reinterpret_cast<const uint8_t*>("\xB6\x00"), 2, &edge) && edge.usage == 1, "scan next");
         expect(decodeConsumer(reinterpret_cast<const uint8_t*>("\xCD\x00"), 2, &edge) && edge.usage == 2, "play/pause");
         expect(!decodeConsumer(reinterpret_cast<const uint8_t*>("\x00\x00"), 2, &edge), "release");
+    }
+
+    // A fresh device pages with the standard arrow/media keys without a
+    // learn step; the values mirror freeink::SpecialKey (Left/Right/PageUp/PageDown).
+    {
+        const bleinput::KeyMap map = bleinput::defaultMap();
+        bleinput::Action action = bleinput::Action::Count;
+        expect(bleinput::lookup(map, 0, 6, action) && action == bleinput::Action::PageBack,
+               "default Left -> PageBack");
+        expect(bleinput::lookup(map, 0, 7, action) && action == bleinput::Action::PageForward,
+               "default Right -> PageForward");
+        expect(bleinput::lookup(map, 0, 11, action) && action == bleinput::Action::PageBack,
+               "default PageUp -> PageBack");
+        expect(bleinput::lookup(map, 0, 12, action) && action == bleinput::Action::PageForward,
+               "default PageDown -> PageForward");
+        expect(!bleinput::lookup(map, 0, 1, action), "Enter is not a page turn");
     }
 
     if (failures != 0) {

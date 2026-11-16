@@ -579,10 +579,12 @@ void HalDisplay::displayWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h, b
     }
 }
 
-// epdiy's area path only drives pixels whose value changed, so a rect GC16
-// would leave the ghosting this call is meant to remove. The vendor epdiy has
-// no "force-drive this rect" primitive, so clean the whole sheet with a GC16
-// that keeps same-colour conditioning pulses. Slower, but it really cleans.
+// Force-drive one rectangle with GC16. epd_hl_update_area() skips unchanged
+// pixels (a differential clean leaves exactly the ghosting this call removes),
+// but the vendor port also carries epd_hl_update_area_full(), which masks every
+// pixel of the rect as dirty while still scanning the same full lines. That is
+// what a local clean needs: no whole-sheet flash, and same-colour conditioning
+// pulses are kept. If the area path refuses, fall back to the old full clean.
 bool HalDisplay::cleanWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
     EpdiyHighlevelState* hl = MetalioEpd_Hl();
     if (hl == nullptr || s_frameBuffer == nullptr) {
@@ -602,13 +604,18 @@ bool HalDisplay::cleanWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
     s_lastPushTpsOk = epd_board_metalio_eink4_plus_tps_ok();
     s_railsOn = true;
     epd_hl_waveform(hl, &MY_WAVEFORM);
-    epd_hl_update_screen_full(hl, MODE_GC16, 25);
+    const EpdRect area{cx, cy, cw, ch};
+    enum EpdDrawError err = epd_hl_update_area_full(hl, MODE_GC16, 25, area);
+    if (err != EPD_DRAW_SUCCESS) {
+        ESP_LOGW("HAL", "area clean failed (%d); using a full GC16", static_cast<int>(err));
+        epd_hl_update_screen_full(hl, MODE_GC16, 25);
+    }
     epd_poweroff();
     s_railsOn = false;
     s_lastPanelMs = static_cast<uint32_t>((esp_timer_get_time() - startedUs) / 1000);
     s_firstPush = false;
     notePush(startedUs);
-    return true;
+    return err == EPD_DRAW_SUCCESS;
 }
 
 bool HalDisplay::waitForScanIdle(uint32_t) { return true; }

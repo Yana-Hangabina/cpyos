@@ -89,7 +89,13 @@ inline size_t decodeKeyboard(const uint8_t* data, size_t len, uint8_t prev[6], E
     size_t count = 0;
     for (size_t i = 0; i < 6; ++i) {
         const uint8_t usage = data[2 + i];
-        if (usage == 0 || usage == prev[i]) continue;
+        if (usage == 0) continue;
+        // Compare the SET of usages, not the slot: a pager may reorder its
+        // report while a different key is pressed, which used to look like a
+        // fresh press of the moved key.
+        bool wasDown = false;
+        for (size_t j = 0; j < 6; ++j) wasDown = wasDown || prev[j] == usage;
+        if (wasDown) continue;
         bool duplicate = false;
         for (size_t j = 0; j < i; ++j) duplicate = duplicate || data[2 + j] == usage;
         if (!duplicate && count < cap) {

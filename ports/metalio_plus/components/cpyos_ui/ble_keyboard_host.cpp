@@ -45,6 +45,8 @@ uint8_t s_prevKeys[6] = {0};
 uint8_t s_heldUsage = 0;
 uint32_t s_heldSinceMs = 0;
 uint32_t s_lastRepeatMs = 0;
+uint8_t s_lastConsumerCode = 0xFF;
+uint32_t s_lastConsumerMs = 0;
 BleKeyboardHost* s_host = nullptr;
 
 void persistBonds(const BleKeyboardHost& host);
@@ -96,9 +98,13 @@ void loadBonds(BleKeyboardHost& host) {
         PairedHidDevice entry{};
         uint8_t type = 0;
         size_t len = sizeof(entry.addr);
-        if (nvs_get_blob(handle, key, entry.addr, &len) == ESP_OK) {
+        if (nvs_get_blob(handle, key, entry.addr, &len) == ESP_OK && len == sizeof(entry.addr)) {
+            // Older builds wrote addr and name under the SAME key, so the name
+            // replaced the address. Such a record has a 48-byte blob and is
+            // dropped here instead of exposing a bogus peer.
+            char nameKey[4] = {'n', static_cast<char>('0' + i), 0, 0};
             len = sizeof(entry.name);
-            nvs_get_blob(handle, key, entry.name, &len);
+            nvs_get_blob(handle, nameKey, entry.name, &len);
             char typeKey[5] = {'t', static_cast<char>('0' + i), 0, 0};
             len = sizeof(type);
             nvs_get_u8(handle, typeKey, &type);
@@ -117,8 +123,9 @@ void persistBonds(const BleKeyboardHost& host) {
     nvs_erase_all(handle);
     for (uint8_t i = 0; i < host.bondCount_; ++i) {
         char key[4] = {'b', static_cast<char>('0' + i), 0, 0};
+        char nameKey[4] = {'n', static_cast<char>('0' + i), 0, 0};
         nvs_set_blob(handle, key, host.bonds_[i].addr, sizeof(host.bonds_[i].addr));
-        nvs_set_blob(handle, key, host.bonds_[i].name, sizeof(host.bonds_[i].name));
+        nvs_set_blob(handle, nameKey, host.bonds_[i].name, sizeof(host.bonds_[i].name));
         char typeKey[5] = {'t', static_cast<char>('0' + i), 0, 0};
         nvs_set_u8(handle, typeKey, host.bonds_[i].addrType);
     }
@@ -148,6 +155,7 @@ void emitUsage(uint8_t usage, uint8_t mods) {
 void applyReport(const uint8_t* data, size_t len) {
     if (len == 0) {
         s_heldUsage = 0;
+        s_lastConsumerCode = 0xFF;
         return;
     }
     ble_hid::stripReportId(data, len, 8, 2);
@@ -175,6 +183,13 @@ void applyReport(const uint8_t* data, size_t len) {
     }
     ble_hid::Edge edge;
     if (ble_hid::decodeConsumer(data, len, &edge)) {
+        // A pager may repeat the consumer report while the button is held. One
+        // page per 500 ms, and never through the keyboard repeat path (which
+        // would pass the 0x80 marker to emitUsage and silently drop it).
+        const uint32_t now = millis();
+        if (edge.usage == s_lastConsumerCode && now - s_lastConsumerMs < 500) return;
+        s_lastConsumerCode = edge.usage;
+        s_lastConsumerMs = now;
         KeyEvent event;
         event.keycode = edge.usage;
         switch (edge.usage) {
@@ -184,11 +199,10 @@ void applyReport(const uint8_t* data, size_t len) {
             default: return;
         }
         queueKey(event);
-        s_heldUsage = static_cast<uint8_t>(0x80 | edge.usage);
-        s_heldSinceMs = millis();
-        s_lastRepeatMs = s_heldSinceMs;
+        s_heldUsage = 0;
     } else {
         s_heldUsage = 0;
+        s_lastConsumerCode = 0xFF;
     }
 }
 
@@ -436,8 +450,10 @@ void BleKeyboardHost::startScan(uint32_t ms) {
     if (!begun_) return;
     deviceCount_ = 0;
     struct ble_gap_disc_params params = {};
-    params.passive = 1;
-    params.filter_duplicates = 1;
+    // Active scan: passive/filtered reports omit the scan response, so the
+    // list showed bare addresses. The reference host scans actively as well.
+    params.passive = 0;
+    params.filter_duplicates = 0;
     const int rc = ble_gap_disc(s_ownAddrType, static_cast<int32_t>(ms), &params, gapEvent, this);
     if (rc != 0) {
         ESP_LOGW(TAG, "scan failed rc=%d", rc);
