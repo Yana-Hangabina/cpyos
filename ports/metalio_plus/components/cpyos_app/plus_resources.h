@@ -54,6 +54,7 @@ struct BindResult {
   int http = 0;
   std::string code;     // six digits, string on purpose (leading zero)
   std::string message;  // activation.message, may contain a URL/newlines
+  std::string bind_url; // first http(s):// line of message; never logged
   std::string error;    // human readable; never contains the key
 };
 

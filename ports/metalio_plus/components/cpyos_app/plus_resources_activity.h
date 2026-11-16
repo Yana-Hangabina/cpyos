@@ -42,7 +42,7 @@ class PlusResourcesActivity final : public UiListActivity {
 
  private:
   enum class State : uint8_t { List, Binding, Fetching, Downloading, Error };
-  enum class Job : uint8_t { None, Bind, Fetch, Download };
+  enum class Job : uint8_t { None, Bind, Fetch, Download, Probe };
   enum class PendingAction : uint8_t { None, Bind, Fetch, Download };
 
   bool busy() const { return job_ != Job::None; }
@@ -54,6 +54,10 @@ class PlusResourcesActivity final : public UiListActivity {
   void beginBindJob();
   void beginFetchJob();
   void beginDownloadJob(int item_index);
+  void startProbe();
+  void scheduleProbe();
+  void drawBindGuide();
+  bool handleBindGuideInput();
   void ensureWifi();
   void onWifiSelectionComplete(bool success);
   bool startWorker(Job job, int item_index);
@@ -79,6 +83,12 @@ class PlusResourcesActivity final : public UiListActivity {
   PendingAction pending_action_ = PendingAction::None;
   int pending_index_ = -1;
   bool fetched_ = false;
+  bool bound_ = false;
+  bool bind_guide_ = false;
+  std::string bind_url_;
+  uint32_t next_probe_ms_ = 0;
+  uint32_t probe_deadline_ms_ = 0;
+  int probe_attempts_ = 0;
   bool wifi_owned_ = false;
   bool time_sync_suspended_ = false;
 
@@ -111,4 +121,7 @@ class PlusResourcesActivity final : public UiListActivity {
   Rect wait_cancel_rect_{};
   Rect error_retry_rect_{};
   Rect error_back_rect_{};
+  Rect bind_check_rect_{};
+  Rect bind_retry_rect_{};
+  Rect bind_back_rect_{};
 };

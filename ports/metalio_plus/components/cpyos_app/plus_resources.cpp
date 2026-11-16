@@ -7,6 +7,7 @@
 #include <SecureHttpClient.h>
 #include <mbedtls/sha256.h>
 
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
@@ -446,8 +447,21 @@ BindResult bindDevice() {
     if (code[0] != '\0') {
       result.code = code;
       result.message = message;
+      // The documented activation.message is the binding entry (often a URL
+      // line followed by the same code). Keep only the URL for the QR, never
+      // the code, and never log the value.
+      const std::string text(message);
+      const size_t http = text.find("http://");
+      const size_t https = text.find("https://");
+      const size_t start = http == std::string::npos ? https : (https == std::string::npos ? http : std::min(http, https));
+      if (start != std::string::npos) {
+        size_t end = start;
+        while (end < text.size() && text[end] != '\r' && text[end] != '\n' && text[end] != ' ' && text[end] != '\t') ++end;
+        result.bind_url = text.substr(start, end - start);
+      }
       result.ok = true;
-      LOG_INF("RES", "binding code received (%u chars)", static_cast<unsigned>(result.code.size()));
+      LOG_INF("RES", "binding code received (%u chars, url=%d)", static_cast<unsigned>(result.code.size()),
+              result.bind_url.empty() ? 0 : 1);
       return result;
     }
   }

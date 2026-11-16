@@ -132,7 +132,7 @@ machine and are summarized here by their key lines.
 
 | Area | Feature | Status | Notes |
 |---|---|---|---|
-| Network | CloudZao developer resources | U | Settings → System → Device resources + `resources` console hook. Existing `X-OTA-Key` path is independent and stays disabled until the community OTA key and a Plus manifest exist. Build: shell image `0x5cc8d0` B (6,080,720), 9% free in the 0x660000 slot. |
+| Network | CloudZao developer resources | U | Settings → System → Device resources + `resources` console hook. Existing `X-OTA-Key` path is independent and stays disabled until the community OTA key and a Plus manifest exist. Build: shell image `0x5cd780` B (6,084,480), 9% free in the 0x660000 slot. |
 
 ## 2026-11-16 batch (implemented, build-verified, device pending)
 

@@ -235,6 +235,7 @@ inline const freeink::Icon* forSetting(const StrId id) {
       return &icon_wifi_48;
     case StrId::STR_KOREADER_SYNC:
     case StrId::STR_OPDS_SERVERS:
+    case StrId::STR_DEVICE_RESOURCES:
       return &icon_radio_tower_48;
     case StrId::STR_CLEAR_READING_CACHE:
       return &icon_eraser_48;

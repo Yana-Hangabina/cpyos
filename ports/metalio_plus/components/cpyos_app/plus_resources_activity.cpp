@@ -22,6 +22,7 @@
 #include "components/StatusCards.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/QrUtils.h"
 
 namespace fui = freeink::ui;
 
@@ -82,6 +83,7 @@ int PlusResourcesActivity::listCount() const { return 2 + static_cast<int>(items
 const char* PlusResourcesActivity::headerTitle() const { return tr(STR_DEVICE_RESOURCES); }
 
 void PlusResourcesActivity::drawFooter() {
+  if (bind_guide_) return;
   if (state_ == State::Binding || state_ == State::Fetching || state_ == State::Downloading) {
     const auto labels = mappedInput.mapLabels(tr(STR_CANCEL), "", "", "");
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
@@ -102,8 +104,11 @@ void PlusResourcesActivity::rebuildRows() {
   row_values_.reserve(kActionRows + items_.size());
   row_items_.reserve(kActionRows + items_.size());
 
-  row_labels_.push_back(tr(STR_BIND_DEVICE));
-  if (!activation_code_.empty()) {
+  row_labels_.push_back(bound_ ? tr(STR_DEVICE_BOUND) : tr(STR_BIND_DEVICE));
+  if (bound_) {
+    row_subtitles_.push_back(tr(STR_CONNECTED));
+    row_values_.push_back(tr(STR_DONE));
+  } else if (!activation_code_.empty()) {
     row_subtitles_.push_back(tr(STR_ACTIVATION_CODE));
     row_values_.push_back(activation_code_);
   } else {
@@ -362,6 +367,27 @@ void PlusResourcesActivity::beginDownloadJob(const int item_index) {
   if (!startWorker(Job::Download, item_index)) setError(tr(STR_MEMORY_ERROR));
 }
 
+void PlusResourcesActivity::scheduleProbe() {
+  if (probe_deadline_ms_ == 0 || !bind_guide_) {
+    probe_deadline_ms_ = millis() + 120000;
+    probe_attempts_ = 0;
+  }
+  next_probe_ms_ = millis() + 4000;
+}
+
+void PlusResourcesActivity::startProbe() {
+  if (worker_ != nullptr || job_ != Job::None) return;
+  if (probe_attempts_ >= 30 || static_cast<int32_t>(millis() - probe_deadline_ms_) >= 0) return;
+  ++probe_attempts_;
+  job_ = Job::Probe;
+  job_index_ = -1;
+  cancel_requested_ = false;
+  worker_done_.store(false, std::memory_order_relaxed);
+  stage_.store(1);
+  job_started_ms_ = millis();
+  if (!startWorker(Job::Probe, -1)) setError(tr(STR_MEMORY_ERROR));
+}
+
 bool PlusResourcesActivity::startWorker(const Job job, const int item_index) {
   (void)item_index;
   if (worker_ != nullptr) return false;
@@ -427,7 +453,7 @@ void PlusResourcesActivity::runWorker() {
   stage_.store(1);
   if (job_ == Job::Bind) {
     bind_result_ = plus_resources::bindDevice();
-  } else if (job_ == Job::Fetch) {
+  } else if (job_ == Job::Fetch || job_ == Job::Probe) {
     fetch_result_ = plus_resources::fetchResources();
   } else if (job_ == Job::Download) {
     transfer_result_ = plus_resources::downloadAndAck(job_item_, &PlusResourcesActivity::progressThunk, this,
@@ -461,7 +487,8 @@ void PlusResourcesActivity::releaseOwnedRadio() {
 void PlusResourcesActivity::pollWorker() {
   if (worker_ == nullptr || !worker_done_.load(std::memory_order_acquire)) return;
   reapWorker();
-  releaseOwnedRadio();
+  // Keep the STA link while the binding guide is open; the probe loop would
+  // otherwise pay a full reconnect for every check. onExit() releases it.
   const Job finished = job_;
   job_ = Job::None;
   job_index_ = -1;
@@ -480,17 +507,40 @@ void PlusResourcesActivity::pollWorker() {
       return;
     }
     activation_code_ = bind_result_.code;
-    bind_message_ = bind_result_.message;
+    bind_message_.clear();
+    bind_url_ = bind_result_.bind_url;
+    bound_ = false;
+    bind_guide_ = true;
     state_ = State::List;
     rows_dirty_ = true;
+    scheduleProbe();
     requestUpdate(true);
     return;
   }
-  if (finished == Job::Fetch) {
+  if (finished == Job::Fetch || finished == Job::Probe) {
     if (!fetch_result_.ok) {
-      setError(fetch_result_.error.empty() ? tr(STR_ERROR_GENERAL_FAILURE) : fetch_result_.error, Job::Fetch);
+      if (fetch_result_.business_code == 500) {
+        // A normal "not bound yet" answer from the resource service, not a
+        // transport error. Keep the guide open and let the user finish in the
+        // mini-program; the automatic probe retries shortly.
+        bound_ = false;
+        bind_guide_ = true;
+        bind_message_ = tr(STR_NOT_BOUND);
+        state_ = State::List;
+        rows_dirty_ = true;
+        scheduleProbe();
+        requestUpdate(true);
+        return;
+      }
+      setError(fetch_result_.error.empty() ? tr(STR_ERROR_GENERAL_FAILURE) : fetch_result_.error,
+               finished == Job::Probe ? Job::Probe : Job::Fetch);
       return;
     }
+    bound_ = true;
+    bind_guide_ = false;
+    activation_code_.clear();
+    bind_url_.clear();
+    bind_message_.clear();
     items_ = std::move(fetch_result_.items);
     fetched_ = true;
     state_ = State::List;
@@ -617,6 +667,112 @@ void PlusResourcesActivity::drawWait() {
       status_card::paintWait(renderer, title, subtitle, detail.c_str(), permille, /*withCancel=*/true, elapsed).cancel;
 }
 
+void PlusResourcesActivity::drawBindGuide() {
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, true);
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const int cardW = std::min(600, safe.width - 32);
+  const int cardH = std::min(540, safe.height - 40);
+  const int cardX = safe.x + (safe.width - cardW) / 2;
+  const int cardY = safe.y + (safe.height - cardH) / 2;
+  GUI.drawModalScrim(renderer);
+  GUI.drawModalCardFrame(renderer, Rect{cardX, cardY, cardW, cardH});
+
+  const int pad = 24;
+  int x = cardX + pad;
+  int y = cardY + 18;
+  const int line12 = renderer.getLineHeight(UI_12_FONT_ID);
+  const int line10 = renderer.getLineHeight(UI_10_FONT_ID);
+  renderer.drawText(UI_12_FONT_ID, x, y, tr(STR_BIND_DEVICE), true, EpdFontFamily::BOLD);
+  y += line12 + 8;
+
+  const int qrSize = std::min(240, cardH - 150);
+  const Rect qrRect{x, y, qrSize, qrSize};
+  if (!bind_url_.empty()) {
+    QrUtils::drawQrCode(renderer, qrRect, bind_url_);
+  } else {
+    renderer.drawRoundedRect(qrRect.x, qrRect.y, qrRect.width, qrRect.height, 2, 12, true);
+    renderer.drawCenteredText(UI_10_FONT_ID, qrRect.y + qrRect.height / 2 - line10 / 2, tr(STR_NOT_BOUND), true);
+  }
+
+  const int rightX = x + qrSize + 20;
+  const int rightW = cardX + cardW - pad - rightX;
+  int ry = y;
+  const auto qrHint = renderer.wrappedText(UI_10_FONT_ID, tr(STR_SCAN_QR_HINT), rightW, 3);
+  for (const auto& line : qrHint) {
+    renderer.drawText(UI_10_FONT_ID, rightX, ry, line.c_str());
+    ry += line10 + 2;
+  }
+  ry += 10;
+  renderer.drawText(UI_10_FONT_ID, rightX, ry, tr(STR_ACTIVATION_CODE));
+  ry += line10 + 4;
+  std::string codeLine;
+  for (const char c : activation_code_) {
+    if (!codeLine.empty()) codeLine.push_back(' ');
+    codeLine.push_back(c);
+  }
+  renderer.drawText(UI_12_FONT_ID, rightX, ry, codeLine.empty() ? "-" : codeLine.c_str(), true,
+                    EpdFontFamily::BOLD);
+  ry += line12 + 12;
+
+  const char* status = busy() ? tr(STR_LOADING)
+                       : bound_ ? tr(STR_DEVICE_BOUND)
+                                : (bind_message_.empty() ? tr(STR_NOT_BOUND) : bind_message_.c_str());
+  const auto statusLines = renderer.wrappedText(UI_10_FONT_ID, status, rightW, 4);
+  for (const auto& line : statusLines) {
+    renderer.drawText(UI_10_FONT_ID, rightX, ry, line.c_str());
+    ry += line10 + 2;
+  }
+
+  constexpr int kButtonH = 54;
+  constexpr int kGap = 10;
+  constexpr int kCheckW = 190;
+  constexpr int kRetryW = 150;
+  constexpr int kBackW = 96;
+  const int rowW = kCheckW + kRetryW + kBackW + 2 * kGap;
+  const int rowX = cardX + (cardW - rowW) / 2;
+  const int rowY = cardY + cardH - kButtonH - 18;
+  bind_check_rect_ = Rect{rowX, rowY, kCheckW, kButtonH};
+  bind_retry_rect_ = Rect{rowX + kCheckW + kGap, rowY, kRetryW, kButtonH};
+  bind_back_rect_ = Rect{rowX + kCheckW + kRetryW + 2 * kGap, rowY, kBackW, kButtonH};
+  GUI.drawActionButton(renderer, bind_check_rect_, tr(STR_CHECK_BINDING), true);
+  GUI.drawActionButton(renderer, bind_retry_rect_, tr(STR_RETRY), false);
+  GUI.drawActionButton(renderer, bind_back_rect_, tr(STR_BACK), false);
+  const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_CHECK_BINDING), nullptr, nullptr);
+  GUI.drawButtonHintsWithStyle(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4, false);
+}
+
+bool PlusResourcesActivity::handleBindGuideInput() {
+  int tapX = 0;
+  int tapY = 0;
+  const bool tapped = mappedInput.wasScreenTapped(tapX, tapY);
+  if (tapped && hit(bind_check_rect_, tapX, tapY)) {
+    startProbe();
+    return true;
+  }
+  if (tapped && hit(bind_retry_rect_, tapX, tapY)) {
+    bind_guide_ = false;
+    startBind();
+    return true;
+  }
+  if (tapped && hit(bind_back_rect_, tapX, tapY)) {
+    bind_guide_ = false;
+    releaseOwnedRadio();
+    requestUpdate();
+    return true;
+  }
+  if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+    bind_guide_ = false;
+    releaseOwnedRadio();
+    requestUpdate();
+    return true;
+  }
+  if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+    startProbe();
+    return true;
+  }
+  return true;
+}
+
 void PlusResourcesActivity::drawErrorCard() {
   status_card::paintMessage(renderer, tr(STR_DEVICE_RESOURCES), error_message_.c_str());
   const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, true);
@@ -673,17 +829,22 @@ bool PlusResourcesActivity::handleCustomInput() {
     }
     return handleErrorActions() || tapped;
   }
+  if (bind_guide_) return handleBindGuideInput();
   if (busy_now) return true;
   return false;
 }
 
 bool PlusResourcesActivity::paintOverlayBeforePresent() {
-  if (state_ == State::Binding || state_ == State::Fetching || state_ == State::Downloading) {
-    drawWait();
-    return true;
-  }
   if (state_ == State::Error) {
     drawErrorCard();
+    return true;
+  }
+  if (bind_guide_) {
+    drawBindGuide();
+    return true;
+  }
+  if (state_ == State::Binding || state_ == State::Fetching || state_ == State::Downloading) {
+    drawWait();
     return true;
   }
   return false;
@@ -691,6 +852,10 @@ bool PlusResourcesActivity::paintOverlayBeforePresent() {
 
 void PlusResourcesActivity::loop() {
   pollWorker();
+  if (bind_guide_ && !busy() && static_cast<int32_t>(millis() - next_probe_ms_) >= 0 &&
+      static_cast<int32_t>(millis() - probe_deadline_ms_) < 0) {
+    startProbe();
+  }
   const bool busy_now = state_ == State::Binding || state_ == State::Fetching || state_ == State::Downloading;
   if (busy_now) {
     pollCancelInput();
@@ -709,10 +874,20 @@ void PlusResourcesActivity::debugConfirm() {
     retryLastJob();
     return;
   }
+  if (bind_guide_) {
+    startProbe();
+    return;
+  }
   if (state_ == State::List) activateIndex(nav.selected);
 }
 
 void PlusResourcesActivity::debugCancel() {
+  if (bind_guide_) {
+    bind_guide_ = false;
+    releaseOwnedRadio();
+    requestUpdate();
+    return;
+  }
   if (state_ == State::Binding || state_ == State::Fetching || state_ == State::Downloading) {
     cancel_requested_ = true;
     return;

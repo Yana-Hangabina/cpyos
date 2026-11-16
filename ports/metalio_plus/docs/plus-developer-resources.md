@@ -71,9 +71,16 @@ the client caps the retained list at 48 entries and the response body at 32 KiB.
 ## UI and test path
 
 - Settings → System → **Device resources** (Plus shell builds only).
-- Row 1 **Bind device** calls the binding endpoint. The six-digit code is shown
-  as the row value; enter it through the platform's existing mini-program
-  binding flow, then use **Fetch resources**.
+- Row 1 is the binding status row. **Bind device** calls the binding endpoint.
+  The guide card shows a QR for the first URL in `activation.message` (the
+  documented binding entry) and the six-digit code as the fallback. The provider
+  does not expose a separate mini-program QR asset, so the QR is not claimed to
+  be the vendor app's own code.
+- After the guide appears, the page probes `/push-resources/next` every four
+  seconds for up to two minutes (plus the **Check binding** button). Only a
+  successful resource response marks the device **Bound**; a provider
+  `code=500` "not bound" response keeps the guide open and shows **Not bound**.
+  This distinguishes a real backend binding from a mere code display.
 - Row 2 **Fetch resources** refreshes the pending list. Each resource row shows
   type and file size; tapping downloads/verifies/acks it.
 - Bench: `resources` in the Plus serial console opens the same page.
