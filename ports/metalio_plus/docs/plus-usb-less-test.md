@@ -44,7 +44,8 @@ The clock disappearing on the light face is expected (`lightSleepStyle=0`,
 `LIGHT_SLEEP_DUCK_STATIC`, `showClock=false`). The **浅睡 badge** is a setting
 (`sleepStateBadge`, default ON); this unit had it persisted as OFF, so no badge
 was drawn. `CMD:badge 1` sets and saves it; a normal fresh settings file starts
-with it ON.
+with it ON. `CMD:SLEEPBADGE 1` paints the badge on the standby face without
+parking the CPU (screenshot it over USB), `0` clears it.
 
 ## Before unplugging
 

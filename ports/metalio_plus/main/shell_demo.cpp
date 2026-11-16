@@ -161,6 +161,7 @@ extern "C" void plus_boot_hang_request(void);
 #include "activities/Activity.h"
 #include "activities/ActivityManager.h"
 #include "activities/home/MyActivity.h"
+#include "activities/apps/standby/StandbyActivity.h"
 #include "plus_ota_activity.h"
 #include "power_off_activity.h"
 #include "cpyos_sd.h"
@@ -864,7 +865,7 @@ void consoleHelp() {
     printf("          act aikey areatest audio badge btmap cleanrect vcom battlog boothang btaudio cat cellprobe cellular cellularforget clean "
            " confirm cpu dict dns embfont fastturn fbclear fbink flpresent hash httpprobe imgtest logtest ls mkdir open orient "
            " part pwrdemo pwrhold reboot resolve retrysd ring rm sdformat sdhealth sdhealthfail sdremount sdpark sdrename "
-           " sdstress slpdiag slpusb standby sync tail textaa touchdown touchup voiceprobe volume vtext wave wifisaved\n");
+           " sdstress sleepbadge slpdiag slpusb standby sync tail textaa touchdown touchup voiceprobe volume vtext wave wifisaved\n");
 }
 
 // Raw expander inputs: P0 is the control port (rails/motor), P1 carries the
@@ -2379,6 +2380,19 @@ void consoleExec(char* line) {
                static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
     } else if (strcmp(command, "standby") == 0) {
         activityManager.goToStandby();
+    } else if (strcmp(command, "sleepbadge") == 0) {
+        // Render the light-sleep badge on the standby face without parking the
+        // CPU, so its text and placement can be screenshotted over USB.
+        const bool on = args != nullptr && atoi(args) != 0;
+        standby_debug::showSleepBadge(on);
+        Activity* current = activityManager.currentActivityPtr();
+        if (on && (current == nullptr || strcmp(current->debugName(), "Standby") != 0)) {
+            activityManager.goToStandby();
+        } else {
+            activityManager.requestUpdate();
+        }
+        printf("sleepbadge: %d setting=%u\n", on ? 1 : 0,
+               static_cast<unsigned>(SETTINGS.sleepStateBadge));
     } else if (strcmp(command, "slpusb") == 0) {
         const bool on = args != nullptr && atoi(args) != 0;
         HalPowerManager::setDebugAllowUsbSleep(on);

@@ -39,6 +39,14 @@
 #include "DuckSleepFace.h"
 #include "SloppyClockFace.h"
 
+namespace standby_debug {
+namespace {
+bool g_showBadge = false;
+}
+void showSleepBadge(bool on) { g_showBadge = on; }
+bool sleepBadgeShown() { return g_showBadge; }
+}  // namespace standby_debug
+
 namespace {
 
 constexpr uint32_t kWifiTimeoutMs = 15000u;  // Same as WifiSelectionActivity
@@ -563,7 +571,8 @@ void StandbyActivity::render(RenderLock&&) {
     UITheme::drawCenteredText(renderer, faceViewport, SMALL_FONT_ID, overlayTop, tr(STR_STANDBY_SYNCING));
   }
 
-  if (phase_ == Phase::LightSleep && SETTINGS.sleepStateBadge != CrossPointSettings::SLEEP_BADGE_OFF) {
+  if ((phase_ == Phase::LightSleep || standby_debug::sleepBadgeShown()) &&
+      SETTINGS.sleepStateBadge != CrossPointSettings::SLEEP_BADGE_OFF) {
     drawSleepStateBadge(renderer, tr(STR_LIGHT_SLEEP));
   }
   if (background_work::active()) {
