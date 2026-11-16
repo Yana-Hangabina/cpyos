@@ -726,6 +726,11 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // Achievement tracking + unlock popups (1 = enabled, 0 = disabled).
   uint8_t achievementsEnabled = 1;
   uint8_t achievementPopups = 0;
+  // JJWXC daily check-in reminder (private book source only; the Settings row is
+  // gated by CROSSPOINT_BOOKSOURCE_JJWXC). OFF by default: the user turns it on
+  // from the sign-in dialog/calendar, and only then does the global popup appear.
+  // The popup checkbox writes this same field, so every control agrees.
+  uint8_t jjwxcSignInReminder = 0;
 
   static constexpr uint8_t MIN_SLEEP_TIMEOUT_MINUTES = 1;
   static constexpr uint8_t SLEEP_TIMEOUT_NEVER_MINUTES = 31;

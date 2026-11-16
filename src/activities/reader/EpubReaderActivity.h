@@ -22,7 +22,12 @@
 #include "ReaderFontPreview.h"
 #include "ReaderPageCache.h"
 #include "ReaderToolbarUi.h"
+#include "activities/apps/weread/WeReadProgressSyncActivity.h"
+#include "activities/apps/weread/WeReadTimeSync.h"
 #include "components/OptionPopup.h"
+#if defined(CROSSPOINT_BOOKSOURCE_JJWXC)
+#include "JjwxcSignInReminderPopup.h"
+#endif
 #ifdef BOARD_HAS_PSRAM
 #include "booksource/PsramAllocator.h"
 #endif
@@ -67,6 +72,12 @@ class EpubReaderActivity final : public ReaderActivity {
   bool pendingPercentJump = false;
   float pendingSpineProgress = 0.0f;
   bool pendingScreenshot = false;
+#if defined(CROSSPOINT_BOOKSOURCE_JJWXC)
+  // Daily check-in reminder over the reading surface; checked once per reader
+  // entry, but the shared JSGN date gate is what limits it to once a day.
+  jjwxc_signin::ReminderPopup signInReminder_;
+  bool signInReminderChecked_ = false;
+#endif
   bool pendingSyncSaveError = false;
   bool pendingSyncLaunchError = false;
   uint8_t pageLoadRetryCount = 0;
@@ -131,6 +142,10 @@ class EpubReaderActivity final : public ReaderActivity {
   mutable int64_t lastClockMinute_ = -1;
   memory::ByteBuffer clockScratch_;
   void refreshStatusBarClockIfDue();
+#else
+  // The two-slot page cache is Read Pico only; other PSRAM boards still call
+  // this from the reader/JJWXC hand-off paths, where it is a no-op.
+  void freePageCache() {}
 #endif
 
   bool bookmarkRemoved = false;
@@ -144,6 +159,15 @@ class EpubReaderActivity final : public ReaderActivity {
   char wereadBookId_[64] = {};
   bool clearInitialProgressAfterSave_ = false;
   bool maybeOfferCompleteChineseFont();
+  // Effective reading-time accounting for WeRead progress sync. The clock only
+  // accumulates; whole seconds are flushed to the per-book ledger on a 30 s
+  // cadence and on exit, which keeps the upload idempotent across sessions.
+  weread_time_sync::ReadingClock weReadClock_;
+  uint64_t weReadLastSampleMs_ = 0;
+  bool weReadTracking_ = false;
+  void trackWeReadTime();
+  void flushWeReadPendingSeconds();
+  void kickWeReadTimeSync();
 #endif
 
   // Toolbar reader menu (SETTINGS.readerMenuStyle == READER_MENU_TOOLBAR): drawn

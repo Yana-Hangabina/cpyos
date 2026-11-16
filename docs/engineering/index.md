@@ -35,6 +35,7 @@ that matches your task — don't load everything at once.
 | [async-push.md](async-push.md) | Deferred panel scans on Read Pico: the start/wait contract across epdiy, EpdiyLcd and FreeInkDisplay, what stays synchronous, overlap pacing, costs, and how to revert. |
 | [read-pico-refresh-stability.md](read-pico-refresh-stability.md) | Full-screen horizontal smear investigation: framebuffer-vs-glass evidence, the rejected experiments (DU, partial scans, complement baseline, 48-phase FULL, TextTurn, async), the final blocking-36-phase-GL16 configuration, and remaining optimization space. |
 | [high-dpi-ui-profile.md](high-dpi-ui-profile.md) | High-density UI preset, currently validated on ReadPico and Nightly, fixed fonts, resource budget and validation. |
+| [small-screen-targets.md](small-screen-targets.md) | EEGO A4 / Metalio E-Ink 4: compact UI contract, home dashboard geometry, host tests, untested-hardware boundary. |
 
 ## Related docs outside this directory
 

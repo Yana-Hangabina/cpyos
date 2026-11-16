@@ -140,7 +140,17 @@ void MyActivity::onEnter() {
   initialTab_ = -1;
   toolSelected_ = 0;
   storageKnown_ = HalStorage::getInstance().getSpace(storageTotalBytes_, storageFreeBytes_);
+#if defined(CROSSPOINT_BOOKSOURCE_JJWXC)
+  signInReminder_.maybeShow(renderer, mappedInput);
+#endif
   requestUpdate();
+}
+
+void MyActivity::onExit() {
+#if defined(CROSSPOINT_BOOKSOURCE_JJWXC)
+  signInReminder_.dismiss();
+#endif
+  Activity::onExit();
 }
 
 Rect MyActivity::tabRect(const int index) const {
@@ -786,6 +796,9 @@ void MyActivity::debugMoveRing(const int delta) {
 }
 
 void MyActivity::loop() {
+#if defined(CROSSPOINT_BOOKSOURCE_JJWXC)
+  if (signInReminder_.handleInput(mappedInput, [this] { requestUpdate(); })) return;
+#endif
   int x = 0;
   int y = 0;
   if (mappedInput.wasScreenTapped(x, y)) {
@@ -848,4 +861,7 @@ void MyActivity::render(RenderLock&&) {
   } else {
     renderer.displayBuffer();
   }
+#if defined(CROSSPOINT_BOOKSOURCE_JJWXC)
+  if (signInReminder_.processRender(renderer, mappedInput)) return;
+#endif
 }

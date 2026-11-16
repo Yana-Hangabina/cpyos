@@ -215,9 +215,19 @@ gray, so each needs on-panel comparison, not just a host test.
      Read Pico until the fixed build has a long area/partial soak; do not treat
      "partial-area scan" as intrinsically forbidden any more.
 
+9. **Cancel reaches the TLS handshake (2026-11-06).** `SecureClient::connectWithMethod()`
+   polls the caller's abort callback before the TCP connect, after it, and on every
+   handshake round trip, but the *failure* return skipped the post-connect poll: a cancel
+   that arrived while the blocking connect ran was forgotten, so `connect()` still spent
+   a second full timeout on its TLS-1.2 retry and the caller then walked the remaining
+   download routes. The failure path now calls `abortRequested()` once (two lines), which
+   latches `_aborted`, skips the retry and surfaces the transfer as aborted. Verified on
+   device: `CMD:FEXTCANCEL` during a black-hole connect logs `handshake aborted by caller`
+   within one poll and the caller returns to its list immediately.
+
 ## Upgrading an older tree
 
-This patch grew from 20 to 28 files when items 6, 7 and 8 landed; the idempotence marker
+This patch grew from 20 to 31 files over items 6, 7, 8 and 9; the idempotence marker
 moved from `e0470_textturn_soft_settle` to `epd_draw_base_start` when item 6 landed. A working tree that still
 carries the earlier version cannot be patched in place: `apply.sh` detects that state and
 refuses. Restore the tree to `96de1be` first (re-checkout in a scratch clone, then

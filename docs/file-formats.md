@@ -592,6 +592,11 @@ location is not migrated or read.
   HTTPS image URL in `url[512]`; both are NUL-terminated. TXT chapters have a
   valid zero-record index. Images that pass download and JPEG/PNG validation
   are stored below `<bookId>/images/` and embedded into the generated EPUB.
+- A chapter the account cannot read (paid preview, locked, or a server notice)
+  is stored as a normal chapter XHTML with an empty `WRI2` index. Its `<head>`
+  contains `<!--wr-unavailable-->`; the downloader uses that marker to re-fetch
+  the chapter on the next run (for example after purchasing it) instead of
+  reusing the placeholder forever.
 - `WIP1` records contain one `WRI2` record followed by `uint8 state`,
   `uint8 attempts`, `uint8 redirects`, and one reserved byte. They schedule
   pending images by HTTPS host so one TLS connection can serve a host batch.
@@ -713,6 +718,40 @@ between its visible-text offsets and WeRead's native offsets. Old chapters have
 no marker and remain compatible through the approximate fallback.
 Manual progress sync refreshes only an old or invalid TOC; an existing
 `/WeRead/*.epub` is retained.
+
+### WeRead effective-reading ledger (`WST1` / `WSTB`)
+
+Reading-time reporting keeps two small binary records next to the WeRead cache.
+Both are written with a `.part` file plus atomic replace, so a power loss leaves
+either the previous or the new record, never a torn one.
+
+`.crosspoint/weread/timesync.bin` (`WST1`, 16 bytes, little endian):
+
+| offset | size | field |
+|---|---|---|
+| 0 | 4 | magic `0x31545357` |
+| 4 | 2 | version `1` |
+| 6 | 1 | `enabled` (0/1) |
+| 7 | 1 | `consent` (0/1, one-time confirmation) |
+| 8 | 4 | `lastUploadSeconds` (last confirmed delta) |
+| 12 | 4 | `lastUploadEpoch` (UTC seconds, 0 when the clock was invalid) |
+
+`.crosspoint/weread/<bookId>/timesync.bin` (`WSTB`, 20 bytes):
+
+| offset | size | field |
+|---|---|---|
+| 0 | 4 | magic `0x31545342` |
+| 4 | 2 | version `1` |
+| 6 | 2 | reserved |
+| 8 | 4 | `pendingSeconds` (effective seconds not yet confirmed) |
+| 12 | 4 | `uploadedSeconds` (monotonic total confirmed) |
+| 16 | 4 | `lastUploadEpoch` |
+
+`pendingSeconds` is a ledger, not a cache of a session: the reader appends whole
+seconds on a 30 s cadence, an upload subtracts only what the cloud `readingTime`
+read-back confirms, and an ambiguous report drops its seconds instead of leaving
+them to be replayed. Duplicate or truncated records are rejected and treated as
+an empty ledger, which at worst loses unconfirmed seconds.
 
 ## JJWXC cache
 

@@ -33,6 +33,12 @@
 #include <Txt.h>
 #include <WiFi.h>
 
+#ifdef ENABLE_CHINESE_VERSION
+namespace {
+uint64_t readerMonotonicMs();
+}  // namespace
+#endif
+
 // The windowed-push watchdog lives in main.cpp: the area path has no bounded
 // wait inside epdiy, so callers arm a deadline and a stuck scan restarts instead
 // of hanging the device (this board has no reset button).
@@ -90,6 +96,7 @@ extern void disarmScanWatchdog();
 
 #include "activities/apps/weread/WeReadProgressSyncActivity.h"
 #include "activities/settings/FontDownloadActivity.h"
+#include "activities/settings/FontExtrasActivity.h"
 #endif
 #include "components/UITheme.h"
 #include "components/icons/listIcons.h"
@@ -366,6 +373,9 @@ EpubReaderActivity::~EpubReaderActivity() {
 }
 
 void EpubReaderActivity::onExit() {
+#if defined(CROSSPOINT_BOOKSOURCE_JJWXC)
+  signInReminder_.dismiss();
+#endif
   // If the reader was closed before loop() got a chance to consume the
   // show-time hint write, persist it here (onExit runs on the UI task too).
   if (hintPersistPending_.exchange(false)) {
@@ -382,6 +392,17 @@ void EpubReaderActivity::onExit() {
     const SavedPosition& origin = savedPositions[0];
     saveProgress(origin.spineIndex, origin.pageNumber, 0);
   }
+
+#ifdef ENABLE_CHINESE_VERSION
+  if (weReadTracking_) {
+    flushWeReadPendingSeconds();
+    // Leaving the book is a natural settle point: if Wi-Fi is already up the
+    // remainder is handed to the background worker before the reader dies.
+    kickWeReadTimeSync();
+    weReadTracking_ = false;
+    weReadClock_.stop();
+  }
+#endif
 
   READING_STATS.endSession();
   ACHIEVEMENTS.recordSessionEnded(READING_STATS.getLastSessionSnapshot());
@@ -674,6 +695,15 @@ bool EpubReaderActivity::loadBook() {
     } else {
       WeReadStore::clearInitialProgress(wereadBookId_);
     }
+    // Effective reading time starts counting only for WeRead books with the
+    // opt-in enabled; the ledger itself lives on the card.
+    weread_time_sync::begin();
+    if (weread_time_sync::enabled()) {
+      const uint64_t nowMs = readerMonotonicMs();
+      weReadClock_.begin(nowMs);
+      weReadLastSampleMs_ = nowMs;
+      weReadTracking_ = true;
+    }
   }
 #endif
 
@@ -853,16 +883,33 @@ void EpubReaderActivity::openDictionaryWordSelect() {
 
 #ifdef ENABLE_CHINESE_VERSION
 bool EpubReaderActivity::maybeOfferCompleteChineseFont() {
-  if (SETTINGS.sdFontFamilyName[0] != '\0') {
-    pendingMissingChineseCodepoint_.store(0, std::memory_order_relaxed);
+  const uint32_t codepoint = pendingMissingChineseCodepoint_.exchange(0, std::memory_order_relaxed);
+  if (codepoint == 0 || FontExtrasActivity::wasPromptShownThisBoot()) return false;
+
+#if defined(CROSSPOINT_SYSTEM_FONT_PACK) && defined(BOARD_HAS_PSRAM)
+  // The embedded vector pack already covers the common 8,105 characters. A
+  // missing glyph now means an extension is needed (rare CJK, another script,
+  // or an emoji outside the bundled subset). Offer the downloadable packs
+  // instead of switching to the old 2-bit NotoSansSC .cpfont: that path is
+  // cleared by SdCardFontSystem::begin() on the next boot and hides 16-level AA.
+  LOG_INF("FONT", "Missing glyph U+%04X; offering the Font Extras download", static_cast<unsigned>(codepoint));
+  auto extras =
+      makeUniqueNoThrow<FontExtrasActivity>(renderer, mappedInput, FontExtrasActivity::Purpose::ReaderPrompt);
+  if (!extras) {
+    LOG_ERR("FONT", "OOM allocating FontExtrasActivity (%zu bytes)", sizeof(FontExtrasActivity));
     return false;
   }
-
-  const uint32_t codepoint = pendingMissingChineseCodepoint_.exchange(0, std::memory_order_relaxed);
-  if (codepoint == 0 || FontDownloadActivity::wasChineseFontPromptShownThisBoot()) return false;
+  startActivityForResult(std::move(extras), [this](const ActivityResult&) {
+    READING_STATS.resumeSession();
+    requestUpdate();
+  });
+  return true;
+#else
+  if (SETTINGS.sdFontFamilyName[0] != '\0') return false;
 
   LOG_INF("FONT", "Missing built-in Chinese glyph U+%04X; offering automatic NotoSansSC install",
           static_cast<unsigned>(codepoint));
+  if (FontDownloadActivity::wasChineseFontPromptShownThisBoot()) return false;
   auto downloader =
       makeUniqueNoThrow<FontDownloadActivity>(renderer, mappedInput, FontDownloadActivity::Purpose::ReaderAutoInstall);
   if (!downloader) {
@@ -874,6 +921,7 @@ bool EpubReaderActivity::maybeOfferCompleteChineseFont() {
     requestUpdate();
   });
   return true;
+#endif
 }
 #endif
 namespace {
@@ -2289,6 +2337,10 @@ void EpubReaderActivity::loop() {
     return;
   }
 
+#ifdef ENABLE_CHINESE_VERSION
+  trackWeReadTime();
+#endif
+
   // renderContents() marked the one-shot hint as seen on the render task; the
   // settings write has to happen here, on the UI task. Exactly one write per
   // device: the flag is consumed with exchange().
@@ -2351,6 +2403,17 @@ void EpubReaderActivity::loop() {
     finishFontPreview();
     return;
   }
+
+#if defined(CROSSPOINT_BOOKSOURCE_JJWXC)
+  // The shared gate is off by default and records today's prompt itself, so this
+  // is safe to try once per reader entry. Menus, font prompts and the first-run
+  // hint have already returned above; a popup must not fight them.
+  if (!signInReminderChecked_ && overlay == Overlay::None) {
+    signInReminderChecked_ = true;
+    signInReminder_.maybeShow(renderer, mappedInput);
+  }
+  if (signInReminder_.handleInput(mappedInput, [this] { requestUpdate(); })) return;
+#endif
 
   if (handleSelectionInput()) return;
   if (overlay == Overlay::None && handleSelectionTouch()) return;
@@ -3245,6 +3308,68 @@ bool EpubReaderActivity::launchKOReaderSync() {
 }
 
 #ifdef ENABLE_CHINESE_VERSION
+namespace {
+// Monotonic milliseconds for the reading clock. millis() wraps after ~49 days;
+// the session counter is extended so a wrap cannot look like a huge gap.
+uint64_t readerMonotonicMs() {
+  static uint32_t last = 0;
+  static uint64_t base = 0;
+  const uint32_t now = millis();
+  if (now < last) base += 0x100000000ULL;
+  last = now;
+  return base + now;
+}
+}  // namespace
+
+void EpubReaderActivity::flushWeReadPendingSeconds() {
+  if (!weReadTracking_ || !wereadBookId_[0]) return;
+  const uint32_t seconds = weReadClock_.takeSeconds();
+  if (seconds > 0) weread_time_sync::addPending(wereadBookId_, seconds);
+}
+
+void EpubReaderActivity::trackWeReadTime() {
+  if (!weReadTracking_ || !wereadBookId_[0]) return;
+  const uint64_t nowMs = readerMonotonicMs();
+  if (nowMs - weReadLastSampleMs_ < 1000ULL) return;
+  weReadLastSampleMs_ = nowMs;
+  // Menus and the first-run map are not reading; move the cursor instead of
+  // counting that gap as effective time.
+  const bool reading = overlay == Overlay::None && !gestureHintVisible;
+  if (reading) {
+    weReadClock_.sample(nowMs);
+  } else {
+    weReadClock_.skipTo(nowMs);
+  }
+  if (!weReadClock_.tickDue(nowMs)) return;
+  weReadClock_.markTick(nowMs);
+  flushWeReadPendingSeconds();
+  kickWeReadTimeSync();
+}
+
+void EpubReaderActivity::kickWeReadTimeSync() {
+  if (!weReadTracking_ || !wereadBookId_[0] || !epub) return;
+  if (WiFi.status() != WL_CONNECTED) return;
+  if (weread_time_sync::busy()) return;
+  const uint32_t pending = weread_time_sync::pendingSeconds(wereadBookId_);
+  if (pending < weread_time_sync::kMinUploadSeconds) return;
+
+  const int currentPage = section ? section->currentPage : nextPageNumber;
+  const int totalPages = section ? section->estimatedTotalPages() : cachedChapterTotalPageCount;
+  const float chapterFraction =
+      totalPages > 1 ? static_cast<float>(currentPage) / static_cast<float>(totalPages - 1) : 0.0f;
+  const float localFraction = epub->calculateProgress(currentSpineIndex, chapterFraction);
+  const auto context = WeReadProgressSyncActivity::makeContext(*epub, wereadBookId_, localFraction, getCurrentPosition());
+  WeReadClient::ProgressSyncInput input;
+  input.localFraction = context.localFraction;
+  input.localTocIndex = context.localTocIndex;
+  input.localOffset = context.localOffset;
+  input.localOffsetBasis = context.localOffsetBasis;
+  input.readingSeconds = pending > 3600 ? 3600 : pending;
+  if (weread_time_sync::kick(wereadBookId_, input)) {
+    LOG_INF("WRSync", "time sync queued: %u second(s)", static_cast<unsigned>(input.readingSeconds));
+  }
+}
+
 bool EpubReaderActivity::launchWeReadSync() {
   if (!wereadBookId_[0]) return false;
 
@@ -3255,6 +3380,9 @@ bool EpubReaderActivity::launchWeReadSync() {
   const float localFraction = epub->calculateProgress(currentSpineIndex, chapterFraction);
   const CrossPointPosition localPosition = getCurrentPosition();
   std::string savedEpubPath = epub->getSourcePath();
+
+  // Flush accumulated seconds first so the sync request can carry them.
+  flushWeReadPendingSeconds();
 
   if (!saveProgress(currentSpineIndex, currentPage, totalPages)) {
     LOG_ERR("WRSync", "Aborting sync because current progress could not be saved");
@@ -3513,6 +3641,9 @@ void EpubReaderActivity::render(RenderLock&& lock) {
   if (fontPromptState != FontPromptState::Idle) {
     overlayPopup.processRender(renderer, mappedInput);
   }
+#if defined(CROSSPOINT_BOOKSOURCE_JJWXC)
+  if (signInReminder_.processRender(renderer, mappedInput)) return;
+#endif
 }
 
 bool EpubReaderActivity::skipLoopDelay() {
@@ -4327,35 +4458,7 @@ bool EpubReaderActivity::buildPageCacheSlot(const int slot, const ReaderPageCach
 }
 #endif
 
-#ifndef BOARD_HAS_PSRAM
-// The contents helpers are generic (they only walk the EPUB TOC), but their
-// definitions live in the PSRAM-only JJWXC block below. C3 still builds the
-// toolbar Contents panel, so provide the non-filtered definitions here.
-bool EpubReaderActivity::contentsFilterable() const { return false; }
-
-void EpubReaderActivity::rebuildContentsRows() {
-  contentsRows_.clear();
-  if (!epub) return;
-  const int n = epub->getTocItemsCount();
-  if (n <= 0) return;
-  contentsRows_.reserve(static_cast<size_t>(n));
-  for (int i = 0; i < n && i < 32000; ++i) contentsRows_.push_back(static_cast<int16_t>(i));
-}
-
-int EpubReaderActivity::contentsTocForRow(const int row) const {
-  if (row < 0 || static_cast<size_t>(row) >= contentsRows_.size()) return -1;
-  return contentsRows_[static_cast<size_t>(row)];
-}
-
-int EpubReaderActivity::contentsRowForToc(const int toc) const {
-  for (size_t i = 0; i < contentsRows_.size(); ++i) {
-    if (contentsRows_[i] == toc) return static_cast<int>(i);
-  }
-  return -1;
-}
-#endif
-
-
+#ifdef BOARD_HAS_PSRAM
 bool EpubReaderActivity::reopenBookAfterExternalChange() {
   if (!epub) return false;
 
@@ -4424,6 +4527,7 @@ bool EpubReaderActivity::reopenBookAfterExternalChange() {
   loadJjwxcTocMeta();
   return true;
 }
+#endif
 
 bool EpubReaderActivity::contentsFilterable() const {
 #ifdef BOARD_HAS_PSRAM
@@ -4468,10 +4572,12 @@ int EpubReaderActivity::contentsRowForToc(const int toc) const {
   return -1;
 }
 
+#ifdef BOARD_HAS_PSRAM
 void EpubReaderActivity::openContentsPanel(const int focusTocIndex) {
   pendingContentsFocus_ = focusTocIndex;
   openOverlay(Overlay::Contents);
 }
+#endif
 
 // First-run page (Pond v5 frame 16): "body text lives in three zones, the
 // device only has three keys". It is a real page of its own -- white paper,
@@ -5010,6 +5116,21 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
       renderPageWithGuideLines();
     }
 #ifdef ENABLE_CHINESE_VERSION
+#if defined(CROSSPOINT_SYSTEM_FONT_PACK) && defined(BOARD_HAS_PSRAM)
+    uint32_t missingCodepoints[4] = {};
+    uint8_t missingCount = 0;
+    if (pageCacheHit) {
+      missingCodepoints[0] = pageCacheMissingCodepoint_[pageCacheLiveSlot_];
+      missingCount = missingCodepoints[0] != 0 ? 1 : 0;
+    } else {
+      missingCount = fcm->consumeMissingCodepoints(missingCodepoints, 4);
+    }
+    if (missingCount != 0 && !FontExtrasActivity::wasPromptShownThisBoot()) {
+      uint32_t expected = 0;
+      pendingMissingChineseCodepoint_.compare_exchange_strong(expected, missingCodepoints[0],
+                                                              std::memory_order_relaxed);
+    }
+#else
 #if FREEINK_DEVICE_READPICO
     const uint32_t missingCodepoint =
         pageCacheHit ? pageCacheMissingCodepoint_[pageCacheLiveSlot_] : fcm->consumeMissingChineseCodepoint();
@@ -5020,6 +5141,7 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
       uint32_t expected = 0;
       pendingMissingChineseCodepoint_.compare_exchange_strong(expected, missingCodepoint, std::memory_order_relaxed);
     }
+#endif
 #endif
     renderStatusBar();
     drawBookmarkCorner(orientedMarginTop, orientedMarginRight);
@@ -7521,6 +7643,16 @@ void EpubReaderActivity::openJjwxcBookDetail() {}
 void EpubReaderActivity::activateJjwxcChapterChip(int) {}
 void EpubReaderActivity::openJjwxcChapterAction(uint32_t, bool, int) {}
 void EpubReaderActivity::prepareForJjwxcChild() {}
+void EpubReaderActivity::debugOpenFakeJjwxcComment() {}
+void EpubReaderActivity::debugOpenJjwxcComment() {}
+void EpubReaderActivity::debugOpenJjwxcChapterComments() {}
+void EpubReaderActivity::debugOpenStressComment() {}
+#endif
+
+#if !defined(BOARD_HAS_PSRAM)
+// These virtual debug hooks are declared unconditionally (main.cpp dispatches
+// them from the serial console). The JJWXC implementation is PSRAM-only, so the
+// no-PSRAM target needs inert definitions or the link fails.
 void EpubReaderActivity::debugOpenFakeJjwxcComment() {}
 void EpubReaderActivity::debugOpenJjwxcComment() {}
 void EpubReaderActivity::debugOpenJjwxcChapterComments() {}

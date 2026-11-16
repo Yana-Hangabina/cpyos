@@ -254,6 +254,9 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
 #if CROSSPOINT_CAP_BUZZER_FEEDBACK
                                   + 3
 #endif
+#if defined(CROSSPOINT_BOOKSOURCE_JJWXC)
+                                  + 1
+#endif
         ;
     // ponytail: Four-entry batches bound C3 stack use; recheck ELF frames when SettingInfo grows.
     v.reserve(entryCount);
@@ -541,6 +544,12 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
             "sleepTimeoutMinutes", StrId::STR_CAT_SYSTEM),
         SettingInfo::Toggle(StrId::STR_SHOW_HIDDEN_FILES, &CrossPointSettings::showHiddenFiles, "showHiddenFiles",
                             StrId::STR_CAT_SYSTEM),
+#if defined(CROSSPOINT_BOOKSOURCE_JJWXC)
+        // Home's once-a-day check-in reminder. The same field is the checkbox in
+        // the app's dialog; this row is the way back after the user unchecks it.
+        SettingInfo::Toggle(StrId::STR_JJWXC_REMIND_DAILY, &CrossPointSettings::jjwxcSignInReminder,
+                            "jjwxcSignInReminder", StrId::STR_CAT_SYSTEM),
+#endif
 #if CROSSPOINT_CAP_SOUND_FEEDBACK
         SettingInfo::Enum(StrId::STR_SOUND_FEEDBACK, &CrossPointSettings::soundFeedbackLevel,
                           {StrId::STR_STATE_OFF, StrId::STR_SOUND_FEEDBACK_LOW, StrId::STR_SOUND_FEEDBACK_MEDIUM,

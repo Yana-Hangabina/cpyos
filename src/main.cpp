@@ -17,6 +17,7 @@
 #include <HalOtaSlot.h>
 #include <HalPowerManager.h>
 #include <HalStorage.h>
+#include <SDCardManager.h>
 #include <HalSystem.h>
 #include <HalTiltSensor.h>
 #include <I18n.h>
@@ -64,6 +65,10 @@
 #include "Typography.h"
 #endif
 #include "WifiCredentialStore.h"
+#if defined(BOARD_HAS_PSRAM) && !defined(SIMULATOR)
+#include <esp_heap_caps.h>
+#include <wolfssl/wolfcrypt/memory.h>
+#endif
 #include "activities/Activity.h"
 #include "activities/ActivityManager.h"
 #include "activities/home/FindBooksActivity.h"
@@ -87,7 +92,9 @@
 #endif
 #include "activities/network/WifiSelectionActivity.h"
 #ifdef ENABLE_CHINESE_VERSION
+#include "FontExtras.h"
 #include "activities/settings/FontDownloadActivity.h"
+#include "activities/settings/FontExtrasActivity.h"
 #include "activities/settings/SettingsActivity.h"
 #include "activities/settings/SettingsSearchActivity.h"
 #include "activities/settings/TextSettingsActivity.h"
@@ -952,6 +959,58 @@ bool setupDisplayAndFonts(bool seamless = false, bool logSdFontLoadHeap = false)
   return fontDecompressorReady;
 }
 
+#if defined(ENABLE_CHINESE_VERSION) && defined(BOARD_HAS_PSRAM)
+// The reader has its own prompt. Everywhere else (Wi-Fi SSIDs, book titles,
+// lists) a missing glyph used to be silently rendered as tofu because nothing
+// consumed FontCacheManager's list. Offer the downloadable packs once per boot
+// as soon as the UI actually needs a glyph that no registered face covers.
+void maybeOfferFontExtrasForMissingUiGlyph() {
+  if (activityManager.isReaderActivity() || activityManager.isStandbyActivity()) return;
+  if (FontExtrasActivity::wasPromptShownThisBoot()) return;
+  auto* current = activityManager.currentActivityPtr();
+  if (current == nullptr) return;
+  // Do not stack this prompt over Wi-Fi selection (or another network/child
+  // activity): only the top activity's loop runs, so covering WifiSelection
+  // freezes its auto-connect timeout/fallback at status=6 forever. The missing
+  // codepoints stay queued; the prompt fires after the user is back on a stable
+  // page.
+  const char* currentName = current->debugName();
+  const bool stablePage = strcmp(currentName, "InxRecent") == 0 || strcmp(currentName, "LibraryList") == 0 ||
+                          strcmp(currentName, "My") == 0 || strcmp(currentName, "Settings") == 0 ||
+                          strcmp(currentName, "FindBooks") == 0;
+  if (!stablePage) return;
+  auto* fcm = renderer.getFontCacheManager();
+  if (fcm == nullptr || !fcm->hasMissingCodepoint()) return;
+
+  uint32_t codepoints[4] = {};
+  const uint8_t count = fcm->consumeMissingCodepoints(codepoints, 4);
+  if (count == 0) return;
+
+  std::vector<std::string> families;
+  font_extras::installedFallbackFamilies(families);
+  const bool emojiReady = font_extras::emojiInstalled();
+  bool fixable = false;
+  for (uint8_t i = 0; i < count; ++i) {
+    const uint32_t cp = codepoints[i];
+    const bool emojiLike = (cp >= 0x1F000 && cp <= 0x1FAFF) || (cp >= 0x2600 && cp <= 0x27BF);
+    // An emoji pack can fix an emoji codepoint; a fallback family can fix text.
+    // Already-installed packs must not suppress the other kind, and an
+    // unfixable codepoint (e.g. a regional indicator) must not cause a prompt
+    // on every boot after the emoji pack is installed.
+    if ((emojiLike && !emojiReady) || (!emojiLike && families.empty())) {
+      fixable = true;
+      break;
+    }
+  }
+  if (!fixable) return;
+
+  LOG_INF("FEXT", "missing UI glyph U+%04X; offering font extras", static_cast<unsigned>(codepoints[0]));
+  FontExtrasActivity::suppressPromptThisBoot();
+  activityManager.pushActivity(std::make_unique<FontExtrasActivity>(
+      renderer, mappedInputManager, FontExtrasActivity::Purpose::ReaderPrompt));
+}
+#endif
+
 #ifdef ENABLE_CHINESE_VERSION
 void continueChineseFontInstall(const uint8_t expectedPointSize) {
   if (APP_STATE.openEpubPath.empty() || !Storage.exists(APP_STATE.openEpubPath.c_str())) {
@@ -1016,9 +1075,37 @@ void continueChineseFontInstall(const uint8_t expectedPointSize) {
 }
 #endif
 
+#if defined(BOARD_HAS_PSRAM) && !defined(SIMULATOR)
+namespace {
+// wolfSSL's per-session allocations (CTX, session, handshake buffers) were the
+// last thing that needed a contiguous INTERNAL block on this board: after
+// Wi-Fi init fragments the 32 KB region, only ~7 KB is left and every
+// handshake times out (measured; the same request succeeds when 13 KB is
+// available). PSRAM has megabytes free and is CPU-accessible, and TLS never
+// DMAs these buffers, so move the whole allocator to PSRAM. Failures surface
+// as a normal handshake MEMORY_E, never as a crash.
+void* wcAllocPsram(const size_t size) {
+  // malloc(0) is legal in C and wolfSSL does it; aligned_alloc(0) returns null.
+  return heap_caps_aligned_alloc(8, size == 0 ? 1 : size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+}
+void wcFreePsram(void* ptr) { heap_caps_free(ptr); }
+void* wcReallocPsram(void* ptr, const size_t size) {
+  if (ptr == nullptr) return wcAllocPsram(size);
+  return heap_caps_realloc(ptr, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+}
+}  // namespace
+#endif
+
 void setup() {
   // Stage timing starts before the board bring-up it is meant to measure.
   boottimings::begin();
+#if defined(BOARD_HAS_PSRAM) && !defined(SIMULATOR)
+  if (wolfSSL_SetAllocators(wcAllocPsram, wcFreePsram, wcReallocPsram) != 0) {
+    LOG_ERR("TLS", "wolfSSL rejected the PSRAM allocators; using the default heap");
+  } else {
+    LOG_INF("TLS", "wolfSSL allocations: PSRAM (8-byte aligned)");
+  }
+#endif
   BoardConfig::holdPowerRails();
 
   // --- Read Pico boot order (read-pico.md 1.4) ------------------------------
@@ -1895,6 +1982,8 @@ void loop() {
         logSerial.printf("DARK=%u\n", (unsigned)SETTINGS.screenInverted);
       } else if (cmd == "CONFIRM") {
         if (auto* activity = activityManager.currentActivityPtr()) activity->debugConfirm();
+      } else if (cmd == "FEXTCANCEL") {
+        if (auto* activity = activityManager.currentActivityPtr()) activity->debugCancel();
       } else if (cmd == "ROWDOWN" || cmd == "ROWUP") {
         if (auto* activity = activityManager.currentActivityPtr())
           activity->debugMoveRing(cmd == "ROWDOWN" ? 1 : -1);
@@ -2001,6 +2090,29 @@ void loop() {
         JjwxcActivity::requestDeepLink(id.c_str(), JjwxcActivity::DeepLinkAction::OpenBookDetail);
         activityManager.goToJjwxc();
 #endif
+      } else if (cmd == "JJSIGNIN") {
+#if defined(BOARD_HAS_PSRAM) && defined(CROSSPOINT_BOOKSOURCE_JJWXC)
+        JjwxcActivity::requestDeepLink("", JjwxcActivity::DeepLinkAction::SignIn);
+        activityManager.goToJjwxc();
+#endif
+      } else if (cmd.startsWith("JJSIGNUPGO ")) {
+#if defined(BOARD_HAS_PSRAM) && defined(CROSSPOINT_BOOKSOURCE_JJWXC)
+        // Bench only: quotes nothing, performs the paid make-up immediately.
+        if (auto* activity = activityManager.currentActivityPtr()) {
+          String date = cmd.substring(11);
+          date.trim();
+          activity->debugJjwxcSignInSupplementary(date.c_str(), true);
+        }
+#endif
+      } else if (cmd.startsWith("JJSIGNUP ")) {
+#if defined(BOARD_HAS_PSRAM) && defined(CROSSPOINT_BOOKSOURCE_JJWXC)
+        // Quotes the cost and opens the app's cancel/confirm dialog.
+        if (auto* activity = activityManager.currentActivityPtr()) {
+          String date = cmd.substring(9);
+          date.trim();
+          activity->debugJjwxcSignInSupplementary(date.c_str(), false);
+        }
+#endif
       } else if (cmd == "JJSEARCH") {
 #if defined(BOARD_HAS_PSRAM) && defined(CROSSPOINT_BOOKSOURCE_JJWXC)
         JjwxcActivity::requestSearchDeepLink("\xE6\x88\x91");
@@ -2010,6 +2122,13 @@ void loop() {
         // Radio state probe for the power experiments (mode, status, CPU, USB).
         logSerial.printf("NET mode=%d status=%d cpu=%u\n", static_cast<int>(WiFi.getMode()),
                          static_cast<int>(WiFi.status()), static_cast<unsigned>(getCpuFrequencyMhz()));
+      } else if (cmd == "HEAPINFO") {
+        // Full internal-heap region/block map; tells fragmentation apart from
+        // "not enough RAM" when a TLS handshake fails at a low largest block.
+        logSerial.printf("HEAPINFO internal free=%u largest=%u psram=%u\n", (unsigned)ESP.getFreeHeap(),
+                         (unsigned)ESP.getMaxAllocHeap(), (unsigned)ESP.getFreePsram());
+        heap_caps_print_heap_info(MALLOC_CAP_INTERNAL);
+        logSerial.flush();
 #if defined(BOARD_HAS_PSRAM) && defined(CROSSPOINT_BOOKSOURCE_JJWXC)
       } else if (cmd.startsWith("TLSPROBE")) {
         // Diagnostic-only: handshake probe, plus an optional HTTP/1.1 exchange.
@@ -2052,6 +2171,82 @@ void loop() {
 #endif
       } else if (cmd == "WIFI") {
         activityManager.pushActivity(std::make_unique<WifiSelectionActivity>(renderer, mappedInputManager, false, false));
+#if defined(BOARD_HAS_PSRAM)
+      } else if (cmd == "FEXTDEMO") {
+        activityManager.pushActivity(std::make_unique<FontExtrasActivity>(renderer, mappedInputManager));
+      } else if (cmd.startsWith("FEXTURL")) {
+        const int space = cmd.indexOf(' ');
+        const String url = space > 0 ? cmd.substring(space + 1) : String();
+        font_extras::setManifestUrlOverride(url.length() > 0 ? url.c_str() : nullptr);
+        LOG_INF("FEXT", "manifest URL override: %s", font_extras::manifestUrl());
+      } else if (cmd == "FEXTCHECK") {
+        std::vector<font_extras::Pack> packs;
+        bool fromCache = false;
+        std::string error;
+        if (font_extras::debugCheck(packs, fromCache, error)) {
+          LOG_INF("FEXT", "check ok: %zu packs (cache=%d)", packs.size(), fromCache ? 1 : 0);
+          for (const auto& pack : packs) {
+            LOG_INF("FEXT", "  %s kind=%s family=%s size=%llu", pack.id, font_extras::kindName(pack.kind), pack.family,
+                    static_cast<unsigned long long>(pack.size));
+          }
+        } else {
+          LOG_ERR("FEXT", "check failed: %s", error.c_str());
+        }
+      } else if (cmd.startsWith("FEXTINSTALL")) {
+        const int space = cmd.indexOf(' ');
+        const String id = space > 0 ? cmd.substring(space + 1) : String();
+        std::string error;
+        if (id.length() == 0 || !font_extras::debugInstallById(id.c_str(), error)) {
+          LOG_ERR("FEXT", "install failed: %s", error.empty() ? "missing id" : error.c_str());
+        } else {
+          sdFontSystem.markRegistryDirty();
+          sdFontSystem.refreshIfDirty();
+          sdFontSystem.loadSupplementFonts(renderer, SETTINGS.fontPointSize);
+          emoji_font::reload(renderer, SETTINGS.fontPointSize);
+          renderer.requestNextFullRefresh();
+          LOG_INF("FEXT", "installed and activated %s", id.c_str());
+        }
+      } else if (cmd == "FEXTSTATUS") {
+        font_extras::debugPrintStatus();
+      } else if (cmd.startsWith("FEXTADDLOCAL ")) {
+        String rest = cmd.substring(12);
+        rest.trim();
+        const int a = rest.indexOf(' ');
+        const int b = a > 0 ? rest.indexOf(' ', a + 1) : -1;
+        const int c = b > 0 ? rest.indexOf(' ', b + 1) : -1;
+        if (a < 0 || b < 0 || c < 0) {
+          LOG_ERR("FEXT", "usage: FEXTADDLOCAL <id> <kind> <family> <path>");
+        } else {
+          const String id = rest.substring(0, a);
+          const String kind = rest.substring(a + 1, b);
+          const String family = rest.substring(b + 1, c);
+          String path = rest.substring(c + 1);
+          path.trim();
+          std::string error;
+          if (!font_extras::installLocalFile(id.c_str(), kind.c_str(), family.c_str(), path.c_str(), error)) {
+            LOG_ERR("FEXT", "local install failed: %s", error.c_str());
+          } else {
+            sdFontSystem.markRegistryDirty();
+            sdFontSystem.refreshIfDirty();
+            sdFontSystem.loadSupplementFonts(renderer, SETTINGS.fontPointSize);
+            emoji_font::reload(renderer, SETTINGS.fontPointSize);
+            renderer.requestNextFullRefresh();
+          }
+        }
+      } else if (cmd.startsWith("FEXTREMOVE ")) {
+        String id = cmd.substring(11);
+        id.trim();
+        std::string error;
+        if (!font_extras::removeById(id.c_str(), error)) {
+          LOG_ERR("FEXT", "remove failed: %s", error.c_str());
+        } else {
+          sdFontSystem.markRegistryDirty();
+          sdFontSystem.refreshIfDirty();
+          sdFontSystem.loadSupplementFonts(renderer, SETTINGS.fontPointSize);
+          emoji_font::reload(renderer, SETTINGS.fontPointSize);
+          renderer.requestNextFullRefresh();
+        }
+#endif
       } else if (cmd == "WIFIDEMO") {
         if (auto* activity = activityManager.currentActivityPtr()) activity->debugWifiDemo();
       } else if (cmd == "SLEEP") {
@@ -2068,6 +2263,107 @@ void loop() {
         activityManager.goToStandby();
       } else if (cmd == "WAKE") {
         activityManager.debugWakeStandby();
+#if defined(ENABLE_SERIAL_LOG) && defined(BOARD_HAS_PSRAM)
+      } else if (cmd.startsWith("PUTFILE ")) {
+        // Debug-only serial transfer: "CMD:PUTFILE <path> <size>" followed by
+        // exactly <size> raw bytes. Used to put a published font pack on the SD
+        // card on a bench with no Wi-Fi; the normal path is Font Extras.
+        String rest = cmd.substring(8);
+        rest.trim();
+        const int space = rest.indexOf(' ');
+        const String path = space > 0 ? rest.substring(0, space) : String();
+        const size_t expected = space > 0 ? rest.substring(space + 1).toInt() : 0;
+        if (path.length() == 0 || path[0] != '/' || expected == 0 || expected > 2 * 1024 * 1024) {
+          LOG_ERR("DBG", "usage: PUTFILE <path> <size>");
+        } else {
+          HalFile file;
+          if (!Storage.openFileForWrite("DBG", path.c_str(), file)) {
+            LOG_ERR("DBG", "PUTFILE open failed: %s", path.c_str());
+          } else {
+            uint8_t buffer[4096];
+            size_t received = 0;
+            size_t lastAck = 0;
+            uint16_t idle = 0;
+            logSerial.printf("PUTFILE_READY %u\n", static_cast<unsigned>(expected));
+            logSerial.flush();
+            while (received < expected) {
+              const size_t want = std::min(sizeof(buffer), expected - received);
+              const int got = logSerial.readBytes(buffer, want);
+              if (got <= 0) {
+                // A slow host may pause between ACKed chunks; do not give up
+                // until the link has been idle for ~2 s.
+                if (++idle >= 400) break;
+                delay(5);
+                continue;
+              }
+              idle = 0;
+              if (file.write(buffer, static_cast<size_t>(got)) != static_cast<size_t>(got)) {
+                LOG_ERR("DBG", "PUTFILE write failed at %u", static_cast<unsigned>(received));
+                break;
+              }
+              received += static_cast<size_t>(got);
+              if (received == expected || received - lastAck >= 16 * 1024) {
+                lastAck = received;
+                logSerial.printf("PUTFILE_ACK %u\n", static_cast<unsigned>(received));
+                logSerial.flush();
+              }
+              delay(1);
+            }
+            file.close();
+            logSerial.printf("PUTFILE_DONE %u/%u\n", static_cast<unsigned>(received),
+                             static_cast<unsigned>(expected));
+            logSerial.flush();
+          }
+        }
+#endif
+      } else if (cmd.startsWith("RM ")) {
+        String path = cmd.substring(3);
+        path.trim();
+        if (path.length() < 2 || path[0] != '/') {
+          LOG_ERR("DBG", "usage: RM <absolute path>");
+        } else {
+          LOG_INF("DBG", "RM %s %s", path.c_str(), Storage.remove(path.c_str()) ? "ok" : "failed");
+        }
+      } else if (cmd.startsWith("MOVE ")) {
+        // Serial-only recovery: rename without touching the cluster chain. The one
+        // case this exists for is a file whose chain was damaged by an interrupted
+        // write -- it still opens for read, but freeChain() fails, so O_TRUNC and
+        // remove() both refuse. Moving it aside frees the name for a fresh copy.
+        String rest = cmd.substring(5);
+        rest.trim();
+        const int space = rest.indexOf(' ');
+        if (space <= 0) {
+          LOG_ERR("DBG", "usage: MOVE <old> <new>");
+        } else {
+          String from = rest.substring(0, space);
+          String to = rest.substring(space + 1);
+          from.trim();
+          to.trim();
+          LOG_INF("DBG", "MOVE %s -> %s %s", from.c_str(), to.c_str(),
+                  Storage.rename(from.c_str(), to.c_str()) ? "ok" : "failed");
+        }
+      } else if (cmd.startsWith("UNLOCK ")) {
+        // Serial-only recovery: clear the FAT read-only attribute on one file.
+        // A write opened with O_RDWR/O_WRONLY is refused outright while that bit
+        // is set, and vol().remove() opens O_WRONLY, so such a file can be read
+        // but never rewritten or deleted from code. SdFat exposes the attribute
+        // mutator only on an open handle, hence open-for-read then attrib().
+        String path = cmd.substring(7);
+        path.trim();
+        if (path.length() < 2 || path[0] != '/') {
+          LOG_ERR("DBG", "usage: UNLOCK <absolute path>");
+        } else {
+          FsFile file = SDCardManager::getInstance().open(path.c_str(), O_RDONLY);
+          if (!file) {
+            LOG_ERR("DBG", "UNLOCK open failed: %s", path.c_str());
+          } else {
+            const int before = file.attrib();
+            const bool ok = file.attrib(FS_ATTRIB_ARCHIVE);
+            file.close();
+            LOG_INF("DBG", "UNLOCK %s attrib=0x%02x -> %s", path.c_str(), (unsigned)(before & 0xFF),
+                    ok ? "rw" : "failed");
+          }
+        }
       } else if (cmd.startsWith("CAT ")) {
         String path = cmd.substring(4);
         path.trim();
@@ -2157,6 +2453,11 @@ void loop() {
         if (auto* activity = activityManager.currentActivityPtr()) activity->debugRefreshJjwxcComment();
       } else if (cmd == "COMMENTLIKE") {
         if (auto* activity = activityManager.currentActivityPtr()) activity->debugLikeJjwxcComment();
+      } else if (cmd == "JJWXCIMPORT") {
+        // Bench hook for the browser-session import page (Option A). It is hidden
+        // from the account list while a session is valid, but the page itself must
+        // be testable without signing out.
+        if (auto* activity = activityManager.currentActivityPtr()) activity->debugOpenJjwxcImport();
       } else if (cmd == "COMMENT") {
         if (auto* activity = activityManager.currentActivityPtr()) activity->debugOpenJjwxcComment();
       } else if (cmd == "CHCOMMENT") {
@@ -2486,6 +2787,9 @@ void loop() {
   const unsigned long activityStartTime = millis();
   const bool readerWasActive = activityManager.isReaderActivity();
   activityManager.loop();
+#if defined(ENABLE_CHINESE_VERSION) && defined(BOARD_HAS_PSRAM)
+  maybeOfferFontExtrasForMissingUiGlyph();
+#endif
   updateBluetoothLifecycle();
   const bool readerIsActive = activityManager.isReaderActivity();
   const unsigned long activityDuration = millis() - activityStartTime;
