@@ -51,6 +51,9 @@ void invalidatePlugins();
 bool pluginsDirty();
 // Persist the per-plugin hidden ids (deferred until the visibility page exits).
 void flushVisibility();
+// Localized name for a known built-in game package, or nullptr for an unknown
+// package (callers fall back to the manifest name).
+const char* pluginTitle(const char* id);
 #endif
 
 }  // namespace app_catalog

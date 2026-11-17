@@ -256,6 +256,12 @@ void invalidatePlugins() { gDirty = true; }
 
 bool pluginsDirty() { return gDirty; }
 
+const char* pluginTitle(const char* id) {
+  if (id == nullptr) return nullptr;
+  const StrId titleId = pluginTitleId(id);
+  return titleId == StrId::STR_NONE_OPT ? nullptr : I18N.get(titleId);
+}
+
 void flushVisibility() {
   if (!gHiddenDirty) return;
   std::string content = kVisibilityMagic;

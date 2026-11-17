@@ -153,7 +153,8 @@ void PluginsActivity::rebuildRows() {
       }
       if (plugin.crashed) subtitle += "  ·  [crashed last run]";
     }
-    labels_.push_back(plugin.name.empty() ? plugin.dirName : plugin.name);
+    const char* localized = app_catalog::pluginTitle(plugin.id.c_str());
+    labels_.push_back(localized != nullptr ? localized : (plugin.name.empty() ? plugin.dirName : plugin.name));
     subtitles_.push_back(std::move(subtitle));
     values_.push_back(std::move(value));
     rows_.push_back(fui::ListItem{});
@@ -182,7 +183,8 @@ void PluginsActivity::rebuildRows() {
     char meta[96];
     std::snprintf(meta, sizeof(meta), "%s  ·  %u KB  ·  %s", entry.version.c_str(),
                   static_cast<unsigned>((entry.size + 1023) / 1024), entry.arch.c_str());
-    addRow(RowKind::Catalog, static_cast<int>(i), entry.name.c_str(), meta,
+    const char* localized = app_catalog::pluginTitle(entry.id.c_str());
+    addRow(RowKind::Catalog, static_cast<int>(i), localized != nullptr ? localized : entry.name.c_str(), meta,
            tr(STR_FONT_EXTRAS_NOT_INSTALLED), listIconFor(UIIcon::Plugins, 32), true);
   }
 }
