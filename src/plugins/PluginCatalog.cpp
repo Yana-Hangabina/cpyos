@@ -153,6 +153,7 @@ bool loadLocalCatalog(std::vector<CatalogEntry>& out, std::string& error) {
   out.clear();
   error.clear();
   std::string text;
+  if (!Storage.exists(kLocalCatalogPath)) return false;
   if (!Storage.readFileToString("PLUG", kLocalCatalogPath, kCatalogCap + 1, text)) return false;
   return parseCatalog(text.data(), text.size(), out, error);
 }
@@ -161,6 +162,7 @@ bool loadCachedCatalog(std::vector<CatalogEntry>& out, std::string& error) {
   out.clear();
   error.clear();
   std::string text;
+  if (!Storage.exists(kCatalogCachePath)) return false;
   if (!Storage.readFileToString("PLUG", kCatalogCachePath, kCatalogCap + 1, text)) return false;
   return parseCatalog(text.data(), text.size(), out, error);
 }
