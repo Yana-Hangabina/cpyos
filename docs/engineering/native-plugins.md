@@ -185,8 +185,8 @@ lists `2048`. The first launch exposed a real loader bug, not a plugin bug:
 ### Post-merge build check
 
 After the Phase 2 merge, `readpico_plugins` also builds clean:
-RAM **90,004 / 327,680 B (27.5%)**, Flash **5,499,643 / 6,684,672 B
-(82.3%)**, `firmware.bin` **5,504,912 B**, `crossmux` / `0.7.0-rp`.
+RAM **90,004 / 327,680 B (27.5%)**, Flash **5,511,259 / 6,684,672 B
+(82.4%)**, `firmware.bin` **5,516,528 B**, `crossmux` / `0.7.0-rp`.
 The merged shared runtime therefore compiles for both Xtensa and RISC-V; only
 the Plus was reflashed and exercised in this round.
 
