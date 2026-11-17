@@ -80,8 +80,12 @@ def main() -> int:
     finally:
         dev.close()
     text = log.decode("utf-8", "replace")
-    ok = ("Entering activity: Plugin" in text and "Exiting activity: Plugin" in text and
-          "Exiting activity: Plugins" not in text)
+    launch = text.find("Entering activity: Plugin")
+    after_launch = text[launch:] if launch >= 0 else ""
+    ok = (launch >= 0 and "Exiting activity: Plugin" in after_launch and
+          "Exiting activity: Plugins" not in after_launch)
+    print(f"debug launch={launch} child_exit={'Exiting activity: Plugin' in after_launch} "
+          f"parent_exit={'Exiting activity: Plugins' in after_launch}")
     print(text[-2500:])
     print(f"plugin Back smoke: {'PASS' if ok else 'FAIL'}")
     return 0 if ok else 1
