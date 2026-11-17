@@ -9,6 +9,7 @@
 #include <cstring>
 
 #include "HalStorage.h"
+#include "PluginHash.h"
 #include "cpyos_plugin_api.h"
 
 namespace native_plugins {
@@ -25,7 +26,9 @@ bool isSimpleFileName(const std::string& name) {
   return true;
 }
 
-bool validateElf(const std::string& path, size_t& sizeOut, std::string& error) {
+}  // namespace
+
+bool validateElfFile(const std::string& path, size_t& sizeOut, std::string& error) {
   HalFile file = Storage.open(path.c_str(), O_RDONLY);
   if (!file.isOpen()) {
     error = "cannot open plugin.elf";
@@ -73,8 +76,6 @@ bool validateElf(const std::string& path, size_t& sizeOut, std::string& error) {
   sizeOut = size;
   return true;
 }
-
-}  // namespace
 
 const char* expectedArch() {
 #if defined(__riscv)
@@ -168,8 +169,16 @@ bool loadPlugin(const std::string& dirName, PluginInfo& out) {
   out.crashed = Storage.exists((dir + "/" + kCrashMarkerName).c_str());
 
   size_t elfSize = 0;
-  if (!validateElf(out.elfPath, elfSize, out.error)) {
+  if (!validateElfFile(out.elfPath, elfSize, out.error)) {
     return false;
+  }
+  const char* expectedSha = doc["sha256"] | "";
+  if (*expectedSha != '\0') {
+    const std::string actual = sha256FileHex(out.elfPath.c_str());
+    if (actual.empty() || actual != expectedSha) {
+      out.error = "sha256 mismatch";
+      return false;
+    }
   }
   out.elfSize = elfSize;
   out.error.clear();

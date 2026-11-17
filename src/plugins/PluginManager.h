@@ -34,6 +34,9 @@ constexpr const char* kCrashMarkerName = ".running";
 constexpr size_t kManifestCap = 4096;
 constexpr size_t kElfCap = 2u * 1024u * 1024u;
 
+// Structural ELF validation shared by the scanner and the catalog installer.
+bool validateElfFile(const std::string& path, size_t& sizeOut, std::string& error);
+
 // Expected architecture string in manifest.json for this firmware.
 const char* expectedArch();
 

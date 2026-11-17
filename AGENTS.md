@@ -404,3 +404,22 @@ e4plus 必须 `esp32s31` + `partitions_plus_ota.csv`（两 6.375 MiB 槽），re
 - **合并后构建**：readpico_plugins 也通过：RAM 27.5%、Flash 5,499,643 / 6,684,672
   (82.3%)、bin 5,504,912 B、`crossmux/0.7.0-rp`。Plus 镜像 6,111,360 B，两槽已刷；
   readpico 设备本轮未再刷（上一轮 Phase1 镜像仍可运行，Phase2 共享代码已编译验证）。
+
+### 67.8 Phase 2 收口：目录/安装、完整性、限额、SDK（2026-11-17）
+
+- **目录**：`src/plugins/PluginCatalog.{h,cpp}` 解析 `PEXT1` TSV；设备优先读
+  `/.crosspoint/plugins/catalog.txt`（可 `file://`，离线可用），否则走
+  `CPYOS_PLUGIN_CATALOG_URL`（默认 Pages）。`PluginsActivity` 合并已装/目录条目：
+  同版本“已安装”、旧版本“更新”、仅目录“未安装”并可点装。
+- **安装**：`plugin.part` → 校验 size + SHA-256 + ELF 架构 → 替换 `plugin.elf` 并写含
+  sha256 的 manifest；失败保留旧包。旧的 `replaceFile` 在已有文件上失败，已加
+  remove+rename 回退（实测 1.0.0→1.0.1 更新成功）。本地 file:// 安装不联网。
+- **网络**：16 KiB PSRAM worker（8 KiB 内部回退），只用最后保存的 Wi-Fi；共享
+  `status_card` 等待卡 + 进度/取消。远端 HTTPS 路径已编译，本轮无可用 Wi-Fi，未实测。
+- **完整性/限额**：SHA-256 仅校验完整性，不是签名/沙箱；`PluginHost` 给单插件
+  **2 MiB PSRAM / 32 个活跃分配**上限，插件返回时统一回收；输入队列有界，绘制由
+  renderer 裁剪。两个 loader 都使用 `.text` 真实未对齐 size。
+- **SDK**：`plugins/sdk/`（模板、双架构 manifest、`build_xtensa.sh` / `build_e4p.sh`），
+  两个模板均无 UND；`scripts/build_plugin_catalog.py` + `plugins/catalog/README.md`。
+- **真机（Plus）**：本地目录安装 Demo 2,808 B，更新 1.0.0→1.0.1，启动日志
+  `plugin[demo]: 2048 starting`；测试包已删除，2048 保留。

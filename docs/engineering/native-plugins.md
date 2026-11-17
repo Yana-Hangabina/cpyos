@@ -189,3 +189,49 @@ RAM **90,004 / 327,680 B (27.5%)**, Flash **5,499,643 / 6,684,672 B
 (82.3%)**, `firmware.bin` **5,504,912 B**, `crossmux` / `0.7.0-rp`.
 The merged shared runtime therefore compiles for both Xtensa and RISC-V; only
 the Plus was reflashed and exercised in this round.
+
+## Phase 2 completion: catalog, integrity, limits, SDK
+
+### Catalog and installation
+
+- `PluginCatalog` reads the same `PEXT1` TSV from a card file
+  (`/.crosspoint/plugins/catalog.txt`) or the URL in
+  `CPYOS_PLUGIN_CATALOG_URL` (default GitHub Pages). File URLs
+  (`file:///...`) are accepted for offline testing.
+- Rows merge installed packages and catalog entries:
+  - installed same version → `Installed`;
+  - installed older version → `Update`;
+  - catalog-only → `Not installed` and tap-to-install.
+- Network work runs on a 16 KiB PSRAM worker (8 KiB internal fallback); the
+  shared wait card shows progress and Cancel. It uses only the last saved
+  network, like the browser's silent path. Local `file://` installs skip Wi-Fi.
+- Installation downloads/copies to `plugin.part`, checks declared size and
+  SHA-256, validates the ELF architecture, then replaces `plugin.elf` and writes
+  a manifest containing `sha256`. A failed update leaves the old package.
+- A malformed catalog or package is rejected; the card catalog is not
+  overwritten by the remote cache (`catalog.cache` is separate).
+
+### Integrity and limits
+
+- SHA-256 is an **integrity** check, not authenticity/signing. There is no
+  public-key signature or sandbox in this phase.
+- `PluginHost` enforces a 2 MiB PSRAM budget and at most 32 live allocations
+  per plugin; allocations are reclaimed when the plugin returns. Input is a
+  bounded queue; drawing is clipped by the renderer.
+- The ELF `.text` real size is used for symbol lookup on both loaders, with a
+  separate padded executable allocation.
+
+### SDK
+
+`plugins/sdk/` contains a minimal plugin, manifests for both architectures, and
+`build_xtensa.sh` / `build_e4p.sh`. Both templates build without undefined
+symbols. `scripts/build_plugin_catalog.py` generates the TSV from packaged ELFs;
+`plugins/catalog/README.md` documents publishing the manifest and assets.
+
+### On-device check (Plus)
+
+Local catalog test installed `demo` (2,808 B), updated it from 1.0.0 to 1.0.1
+with replace-over-existing, and launched it (`plugin[demo]: 2048 starting` /
+finished). The test catalog/package were removed afterwards; `2048` remains.
+The remote HTTPS path was compiled but not exercised in this session because no
+reachable saved Wi-Fi was available.

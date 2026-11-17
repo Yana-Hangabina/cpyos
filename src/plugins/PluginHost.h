@@ -35,6 +35,7 @@ class PluginHost {
   static void taskTrampoline(void* arg);
   void taskMain();
   void fail(const char* message);
+  void freeAllocations();
 
   static void apiLog(const char* message);
   static void apiRequestExit();
@@ -52,6 +53,9 @@ class PluginHost {
 
   native_plugins::PluginInfo info_{};
   CpyosPluginApi api_{};
+  size_t allocatedBytes_ = 0;
+  static constexpr size_t kMaxAllocations = 32;
+  void* allocations_[kMaxAllocations] = {};
   std::atomic<State> state_{State::Idle};
   std::atomic<bool> exitRequested_{false};
   TaskHandle_t task_ = nullptr;

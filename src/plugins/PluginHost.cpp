@@ -32,6 +32,14 @@ constexpr uint32_t kPluginTaskStackBytes = 24576;
 constexpr UBaseType_t kPluginTaskPriority = 5;
 constexpr size_t kEventQueueDepth = 16;
 constexpr uint32_t kStopTimeoutMs = 4000;
+constexpr size_t kPluginAllocBudget = 2u * 1024u * 1024u;
+constexpr size_t kAllocHeaderBytes = 16;
+struct AllocHeader {
+  uint32_t magic;
+  uint32_t size;
+};
+constexpr uint32_t kAllocMagic = 0x504C5547;  // 'PLUG'
+
 
 portMUX_TYPE s_eventMux = portMUX_INITIALIZER_UNLOCKED;
 CpyosPluginEvent s_events[kEventQueueDepth];
@@ -98,6 +106,7 @@ bool PluginHost::start(const native_plugins::PluginInfo& info) {
   info_ = info;
   exitRequested_.store(false, std::memory_order_release);
   lastError_ = "";
+  allocatedBytes_ = 0;
   resetEvents();
 
   api_ = CpyosPluginApi{};
@@ -208,6 +217,7 @@ void PluginHost::taskMain() {
   esp_elf_request(&elf, 0, 2, argv);
   const int64_t runEnd = esp_timer_get_time();
 
+  freeAllocations();
   esp_elf_deinit(&elf);
   file.file.close();
   Storage.remove(marker.c_str());
@@ -280,9 +290,52 @@ void PluginHost::apiPresent() {
 }
 
 void* PluginHost::apiAlloc(uint32_t bytes) {
-  return heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  PluginHost& host = instance();
+  size_t slot = kMaxAllocations;
+  for (size_t i = 0; i < kMaxAllocations; ++i) {
+    if (host.allocations_[i] == nullptr) {
+      slot = i;
+      break;
+    }
+  }
+  if (bytes == 0 || slot == kMaxAllocations || bytes > kPluginAllocBudget ||
+      host.allocatedBytes_ > kPluginAllocBudget - bytes) {
+    printf("plugin[%s]: allocation refused (%u bytes)\n", host.info_.id.c_str(), static_cast<unsigned>(bytes));
+    return nullptr;
+  }
+  auto* raw = static_cast<uint8_t*>(
+      heap_caps_malloc(bytes + kAllocHeaderBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (raw == nullptr) return nullptr;
+  auto* header = reinterpret_cast<AllocHeader*>(raw);
+  header->magic = kAllocMagic;
+  header->size = bytes;
+  host.allocatedBytes_ += bytes;
+  host.allocations_[slot] = raw;
+  return raw + kAllocHeaderBytes;
 }
 
-void PluginHost::apiRelease(void* pointer) { free(pointer); }
+void PluginHost::apiRelease(void* pointer) {
+  if (pointer == nullptr) return;
+  auto* raw = static_cast<uint8_t*>(pointer) - kAllocHeaderBytes;
+  auto* header = reinterpret_cast<AllocHeader*>(raw);
+  if (header->magic != kAllocMagic) return;
+  PluginHost& host = instance();
+  host.allocatedBytes_ -= header->size;
+  for (size_t i = 0; i < kMaxAllocations; ++i) {
+    if (host.allocations_[i] == raw) host.allocations_[i] = nullptr;
+  }
+  header->magic = 0;
+  free(raw);
+}
+
+void PluginHost::freeAllocations() {
+  for (size_t i = 0; i < kMaxAllocations; ++i) {
+    if (allocations_[i] != nullptr) {
+      free(allocations_[i]);
+      allocations_[i] = nullptr;
+    }
+  }
+  allocatedBytes_ = 0;
+}
 
 #endif  // CROSSPOINT_PLUGIN_RUNTIME
