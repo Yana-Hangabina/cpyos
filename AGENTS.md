@@ -504,5 +504,5 @@ e4plus 必须 `esp32s31` + `partitions_plus_ota.csv`（两 6.375 MiB 槽），re
 - readpico 最终镜像 **5,425,616 B**、Flash **5,420,355 / 6,684,672 (81.1%)**、
   RAM **90,204 / 327,680 (27.5%)**，sha256
   `4373d57d91b5a2d8ad8a207a85f313f3566f884f37313e074046227d445e7643`。
-  e4plus 构建通过（**6,021,344 B**），但本轮设备是 readpico，**未刷 e4plus**；
+  e4plus 构建通过（**6,021,504 B**），但本轮设备是 readpico，**未刷 e4plus**；
   其 SD 上的 RISC-V 六包仍是旧文案，连接后需重新安装 `plugins/native/*/dist` 或在插件页安装更新。
