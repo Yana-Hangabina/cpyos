@@ -497,12 +497,12 @@ e4plus 必须 `esp32s31` + `partitions_plus_ota.csv`（两 6.375 MiB 槽），re
   `STR_SOKOBAN_*`、`STR_SUDOKU_*`、`STR_PIXEL_SWITCH_INTRO_MOVE` 等），
   **没有新增 i18n 键，因此不需要重刷语言包**。
 - 六个游戏已改用该服务显示标题、分数、胜负、重开和操作提示；棋盘符号、棋子名和数字不走翻译。
-  插件包与 `site/plugins` 12 个 ELF + manifest 已重新生成。
+  插件管理列表的已安装/可安装行也显示本地化游戏名。插件包与 `site/plugins` 12 个 ELF + manifest 已重新生成。
 - readpico 真机验证：工具页出现六个插件瓦片并可启动；隐藏应用页可把 2048 设为关，
   返回工具页后瓦片消失；重新开启后恢复。2048 显示「得分 0 / 方向键：移动」，数独显示
   「数独 / 方向键：移动 · 落子」。
-- readpico 最终镜像 **5,425,376 B**、Flash **5,420,107 / 6,684,672 (81.1%)**、
+- readpico 最终镜像 **5,425,616 B**、Flash **5,420,355 / 6,684,672 (81.1%)**、
   RAM **90,204 / 327,680 (27.5%)**，sha256
-  `b8e0cf07ffa6ac6e8b4d1ab5e44fc80289ba9f21cdcca4c63f2d909fcf5b34b8`。
+  `4373d57d91b5a2d8ad8a207a85f313f3566f884f37313e074046227d445e7643`。
   e4plus 构建通过（**6,021,344 B**），但本轮设备是 readpico，**未刷 e4plus**；
   其 SD 上的 RISC-V 六包仍是旧文案，连接后需重新安装 `plugins/native/*/dist` 或在插件页安装更新。
