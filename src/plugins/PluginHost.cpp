@@ -128,6 +128,8 @@ bool PluginHost::start(const native_plugins::PluginInfo& info) {
   api_.present = &apiPresent;
   api_.alloc = &apiAlloc;
   api_.release = &apiRelease;
+  api_.data_read = &apiDataRead;
+  api_.data_write = &apiDataWrite;
 
   state_.store(State::Running, std::memory_order_release);
   BaseType_t created = pdFAIL;
@@ -335,6 +337,24 @@ void* PluginHost::apiAlloc(uint32_t bytes) {
   return raw + kAllocHeaderBytes;
 }
 
+namespace {
+bool safeDataName(const char* name) {
+  if (name == nullptr || *name == '\0') return false;
+  size_t length = 0;
+  for (const char* p = name; *p != '\0'; ++p) {
+    const char c = *p;
+    const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' ||
+                    c == '_' || c == '.';
+    if (!ok || ++length > 48) return false;
+  }
+  return name[0] != '.';
+}
+
+std::string dataPath(const std::string& id, const char* name) {
+  return std::string("/.crosspoint/plugin_data/") + id + "/" + name;
+}
+}  // namespace
+
 void PluginHost::apiRelease(void* pointer) {
   if (pointer == nullptr) return;
   auto* raw = static_cast<uint8_t*>(pointer) - kAllocHeaderBytes;
@@ -347,6 +367,36 @@ void PluginHost::apiRelease(void* pointer) {
   }
   header->magic = 0;
   free(raw);
+}
+
+int32_t PluginHost::apiDataRead(const char* name, uint8_t* buffer, int32_t capacity) {
+  if (!safeDataName(name) || buffer == nullptr || capacity <= 0) return -1;
+  PluginHost& host = instance();
+  const std::string path = dataPath(host.info_.id, name);
+  HalFile file;
+  if (!Storage.openFileForRead("PLUG", path.c_str(), file)) return -1;
+  const size_t size = file.fileSize();
+  if (size > static_cast<size_t>(capacity)) {
+    file.close();
+    return -1;
+  }
+  const int read = file.read(buffer, size);
+  file.close();
+  return read == static_cast<int>(size) ? static_cast<int32_t>(size) : -1;
+}
+
+int32_t PluginHost::apiDataWrite(const char* name, const uint8_t* data, int32_t length) {
+  if (!safeDataName(name) || data == nullptr || length <= 0 || length > 64 * 1024) return -1;
+  PluginHost& host = instance();
+  const std::string dir = std::string("/.crosspoint/plugin_data/") + host.info_.id;
+  Storage.ensureDirectoryExists("/.crosspoint");
+  Storage.ensureDirectoryExists("/.crosspoint/plugin_data");
+  Storage.ensureDirectoryExists(dir.c_str());
+  HalFile file;
+  if (!Storage.openFileForWrite("PLUG", dataPath(host.info_.id, name), file)) return -1;
+  const size_t written = file.write(data, static_cast<size_t>(length));
+  file.close();
+  return written == static_cast<size_t>(length) ? 0 : -1;
 }
 
 void PluginHost::freeAllocations() {

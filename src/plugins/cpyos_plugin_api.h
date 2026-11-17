@@ -92,6 +92,13 @@ typedef struct CpyosPluginApi {
   // Optional PSRAM allocator; returns NULL on failure. Release with free().
   void* (*alloc)(uint32_t bytes);
   void (*release)(void* pointer);
+
+  // Scoped persistent storage in /.crosspoint/plugin_data/<id>/. Names are
+  // simple file names ([A-Za-z0-9._-], <=48 chars); data_read returns bytes or
+  // -1, data_write returns 0 or -1. Appended to ABI v1; older plugins ignore
+  // these fields via struct_size.
+  int32_t (*data_read)(const char* name, uint8_t* buffer, int32_t capacity);
+  int32_t (*data_write)(const char* name, const uint8_t* data, int32_t length);
 } CpyosPluginApi;
 
 // The loader calls this symbol. argv[0] is a `const CpyosPluginApi*`; argv[1]

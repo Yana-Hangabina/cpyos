@@ -171,6 +171,41 @@ static void draw_board(const CpyosPluginApi* api) {
   api->present();
 }
 
+static void save_state(const CpyosPluginApi* api) {
+  if (api->data_write == 0) return;
+  uint8_t data[29];
+  data[0] = '2';
+  data[1] = '0';
+  data[2] = '4';
+  data[3] = '8';
+  for (int i = 0; i < 16; ++i) data[4 + i] = s_board[i];
+  const uint32_t score = (uint32_t)s_score;
+  data[20] = (uint8_t)(score & 0xFF);
+  data[21] = (uint8_t)((score >> 8) & 0xFF);
+  data[22] = (uint8_t)((score >> 16) & 0xFF);
+  data[23] = (uint8_t)((score >> 24) & 0xFF);
+  data[24] = (uint8_t)(s_rng & 0xFF);
+  data[25] = (uint8_t)((s_rng >> 8) & 0xFF);
+  data[26] = (uint8_t)((s_rng >> 16) & 0xFF);
+  data[27] = (uint8_t)((s_rng >> 24) & 0xFF);
+  data[28] = (uint8_t)(s_over != 0);
+  api->data_write("save.bin", data, (int32_t)sizeof(data));
+}
+
+static int load_state(const CpyosPluginApi* api) {
+  if (api->data_read == 0) return 0;
+  uint8_t data[29];
+  const int32_t got = api->data_read("save.bin", data, (int32_t)sizeof(data));
+  if (got != (int32_t)sizeof(data) || data[0] != '2' || data[1] != '0' || data[2] != '4' || data[3] != '8') {
+    return 0;
+  }
+  for (int i = 0; i < 16; ++i) s_board[i] = data[4 + i];
+  s_score = (int)(data[20] | ((uint32_t)data[21] << 8) | ((uint32_t)data[22] << 16) | ((uint32_t)data[23] << 24));
+  s_rng = (uint32_t)data[24] | ((uint32_t)data[25] << 8) | ((uint32_t)data[26] << 16) | ((uint32_t)data[27] << 24);
+  s_over = data[28] != 0;
+  return 1;
+}
+
 static void new_game(const CpyosPluginApi* api) {
   zero_board();
   s_rng = (uint32_t)api->now_ms() | 1u;
@@ -187,7 +222,7 @@ int app_main(int argc, char** argv) {
     return 2;
   }
   api->log("2048 starting");
-  new_game(api);
+  if (!load_state(api)) new_game(api);
   draw_board(api);
 
   while (!api->exit_requested()) {
@@ -217,6 +252,7 @@ int app_main(int argc, char** argv) {
     }
     api->delay_ms(30);
   }
+  save_state(api);
   api->log("2048 exiting");
   return 0;
 }

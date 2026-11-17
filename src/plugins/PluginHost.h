@@ -50,6 +50,8 @@ class PluginHost {
   static void apiPresent();
   static void* apiAlloc(uint32_t bytes);
   static void apiRelease(void* pointer);
+  static int32_t apiDataRead(const char* name, uint8_t* buffer, int32_t capacity);
+  static int32_t apiDataWrite(const char* name, const uint8_t* data, int32_t length);
 
   native_plugins::PluginInfo info_{};
   CpyosPluginApi api_{};
