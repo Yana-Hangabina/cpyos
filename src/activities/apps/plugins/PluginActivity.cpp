@@ -33,6 +33,14 @@ void PluginActivity::loop() {
     return;
   }
   if (!host.active()) {
+    if (host.state() == PluginHost::State::Failed && !startFailed_) {
+      // Relocation/open failures happen on the loader task, after start()
+      // already returned true. Show them instead of silently returning.
+      startFailed_ = true;
+      firstFrame_ = true;
+      LOG_ERR("PLUG", "plugin %s failed: %s", info_.id.c_str(), host.lastError());
+      requestUpdate(true);
+    }
     if (!startFailed_) {
       finish();
       return;
