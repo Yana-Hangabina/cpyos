@@ -153,3 +153,31 @@ lists `2048`. The first launch exposed a real loader bug, not a plugin bug:
   `readpico_plugins` final image **5,502,880 B**, `crossmux` / `0.7.0-rp`.
 - Back is the same host path as e4plus but was not pressed physically in this
   session; `HOME` verified task teardown and the parent activity transition.
+
+## Phase 2: management surface and per-target loader parity (2026-11-17)
+
+- **One runtime, two targets.** `work/plugin-runtime` (Read Pico) and
+  `work/plugin-runtime-e4p` (Plus) were merged into one integration commit;
+  the shared runtime uses the readpico fixes and each port keeps its own build
+  integration.
+- **Plugin manager UI** follows the CPYOS list grammar:
+  - Rescan row (`重试`, refresh icon, package root, package count; the empty
+    state is the existing `No plugins with device screens installed` copy).
+  - One row per package with the plugin/Blocks icon, name, `version · size ·
+    arch`, and `Installed` / `Error` status.
+  - Touch: swipe-left or long-press opens the standard inline delete
+    confirmation. Deletion removes the package directory and rescans.
+  - The path stays visible in the rescan subtitle; there is no separate folder
+    row (the child FileBrowser's Back/up-directory semantics did not fit a
+    one-level package picker).
+- **Failure surface**: plugin start/relocation failures now use the shared
+  `status_card::paintMessage` card instead of a bespoke text bar.
+- **Loader parity**: the unaligned `.text` size fix from Read Pico was applied
+  to the Plus `components/elf_loader` as well, so both targets handle plugins
+  whose `.text` is not word-aligned.
+- **Back automation**: `Activity::debugBack()` + `CMD:BACK` exercise the same
+  `PluginActivity::beginExit()` path as a physical Back; the Plus also has the
+  shell `key back` injection. Verified on Plus: Back returns to the manager,
+  manager remains on screen.
+- **Not yet**: online catalog/download, signing/permissions, per-plugin
+  resource limits, and a plugin SDK package.

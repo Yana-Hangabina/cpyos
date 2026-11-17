@@ -7,6 +7,8 @@
 #include "Logging.h"
 #include "MappedInputManager.h"
 #include "fontIds.h"
+#include "I18n.h"
+#include "components/StatusCards.h"
 #include "plugins/PluginHost.h"
 
 void PluginActivity::onEnter() {
@@ -53,14 +55,20 @@ void PluginActivity::loop() {
   }
 
   if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
-    host.requestExit();
-    exitPending_ = true;
+    beginExit();
     return;
   }
 
   forwardButtons();
   forwardTouch();
 }
+
+void PluginActivity::beginExit() {
+  if (PluginHost::instance().active()) PluginHost::instance().requestExit();
+  exitPending_ = true;
+}
+
+void PluginActivity::debugBack() { beginExit(); }
 
 void PluginActivity::debugMoveRing(int delta) {
   CpyosPluginEvent event{};
@@ -147,13 +155,11 @@ void PluginActivity::forwardTouch() {
 void PluginActivity::render(RenderLock&&) {
   if (!startFailed_ || !firstFrame_) return;
   firstFrame_ = false;
-  renderer.clearScreen(0xFF);
-  renderer.fillRect(20, 28, renderer.getScreenWidth() - 40, 96, true);
-  renderer.drawText(UI_12_FONT_ID, 32, 44, info_.name.empty() ? info_.dirName.c_str() : info_.name.c_str(), false);
   const char* error = PluginHost::instance().lastError();
-  renderer.drawText(UI_10_FONT_ID, 32, 82, error == nullptr || *error == '\0' ? "Plugin failed to start" : error,
-                    false);
-  renderer.drawText(UI_10_FONT_ID, 32, renderer.getScreenHeight() - 40, "Back to return", true);
+  status_card::paintMessage(renderer, tr(STR_ERROR_MSG),
+                            error == nullptr || *error == '\0' ? "Plugin failed to start" : error);
+  const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
+  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   renderer.displayBuffer(HalDisplay::FULL_REFRESH);
 }
 

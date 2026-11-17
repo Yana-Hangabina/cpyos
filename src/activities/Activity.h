@@ -105,6 +105,9 @@ class Activity {
   virtual bool presentsGrayscale() const { return false; }
   // Serial-only soak hook: moves the list ring like a NavNext/NavPrevious press.
   virtual void debugMoveRing(int) {}
+  // Serial-only Back path for screens whose Back handling is otherwise only
+  // reachable through the physical key (e.g. the native plugin host).
+  virtual void debugBack() {}
   // Absolute selection for scripted device tests (ring moves are relative).
   virtual void debugSelect(int) {}
   // Serial-only soak hook: performs the Confirm action at the current ring position.

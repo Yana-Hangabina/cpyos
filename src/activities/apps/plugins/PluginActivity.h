@@ -23,8 +23,10 @@ class PluginActivity final : public Activity {
   // Bench hooks: replay a d-pad press through the same plugin event queue.
   void debugMoveRing(int delta) override;
   void debugConfirm() override;
+  void debugBack() override;
 
  private:
+  void beginExit();
   void forwardButtons();
   void forwardTouch();
 

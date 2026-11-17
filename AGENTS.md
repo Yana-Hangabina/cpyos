@@ -379,3 +379,24 @@ e4plus 必须 `esp32s31` + `partitions_plus_ota.csv`（两 6.375 MiB 槽），re
   旧实现只看到 Retry 行；e4plus 的 listFiles 恰好返回目录，所以此前没暴露。
 - 串口安装用 raw termios（不碰 DTR/RTS）的 `RawPort`；pyserial 打开/关闭会把 readpico
   USB-Serial/JTAG 弄死，只能拔插恢复。
+
+### 67.7 Phase 2：跨目标合并 + 插件管理 UIUX（2026-11-17）
+
+- **跨目标合并**：`work/plugin-runtime` 合入 `work/plugin-runtime-e4p`，合并提交
+  `131f1a67`；共享运行时采用 readpico 的 loader/扫描/调试修复，e4plus 保留
+  `ports/metalio_plus` 构建与串口命令。随后 readpico 分支 fast-forward 到同一提交。
+- **Plus loader 同步**：`ports/metalio_plus/components/elf_loader/src/esp_elf.c`
+  也采用“`.text` 保留真实未对齐 size、分配单独对齐”的修法，两个 target 对非字对齐
+  `.text` 的插件行为一致。
+- **插件管理页**：CPYOS 列表语法（图标 + 名称 + 版本/大小/架构 + 已安装/错误），
+  重试行（刷新图标、路径、包数），触屏左滑/长按进入标准内联删除确认；删除后重扫。
+  空包时重试行副标题复用 `STR_NO_PLUGINS_INSTALLED`。没有单独的“打开目录”行：
+  FileBrowser 的 Back 会先上溯目录，单层插件选择器不该保持这个语义。
+- **错误面**：`PluginActivity` 启动/重定位失败改用 `status_card::paintMessage`，
+  与全系统等待/消息卡统一。
+- **Back 自动化**：`Activity::debugBack()` + readpico `CMD:BACK` 走
+  `PluginActivity::beginExit()`；e4plus 用 shell `key back` 验证 Back 回到管理页。
+- **构建/真机**：Plus shell `build_shell` SUCCESS，镜像 6,111,360 B；两槽刷入并
+  `Hash of data verified.`；插件页/2048/Back 截图在
+  `artifacts/phase1_plugin_runtime/e4plus/`。
+- **仍待**：在线插件目录/下载、签名与权限、单插件资源限额、插件 SDK 包。
