@@ -61,6 +61,9 @@
 #include "apps/reading-stats/ReadingStatsActivity.h"
 #include "apps/reading-stats/ReadingStatsMenuActivity.h"
 #include "apps/standby/StandbyActivity.h"
+#if defined(CROSSPOINT_PLUGIN_RUNTIME)
+#include "apps/plugins/PluginsActivity.h"
+#endif
 #if defined(CROSSPOINT_PLUS_PORT)
 // Port-local page: the file lives in the Plus component (cpyos_app), which is
 // also what compiles this translation unit.
@@ -757,6 +760,10 @@ void ActivityManager::debugWakeStandby() { StandbyActivity::debugWakeNow(); }
 void ActivityManager::goToPlugins(bool showOpds) {
   replaceActivityWith<PluginCatalogActivity>(showOpds, /*rootMode=*/true);
 }
+
+#if defined(CROSSPOINT_PLUGIN_RUNTIME)
+void ActivityManager::goToNativePlugins() { replaceActivityWith<PluginsActivity>(); }
+#endif
 
 void ActivityManager::goToReader(std::string path, const bool allowFastInitialRefresh) {
   if (path.empty()) {

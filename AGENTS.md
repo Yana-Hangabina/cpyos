@@ -271,3 +271,95 @@ Philosophy: Reading comes first. Lightweight apps, analytics, standby customizat
   但每个镜像的 `app_desc.version` 必须带自己的设备标签。
 - 如果以后需要“纯数字也互不重合”，必须先和用户讨论再改为按设备分配独立 MAJOR/MINOR
   版本线；不要私自把共享基版本拆成多条数字线。
+
+## 67. 原生 ELF 插件运行时 Phase 1（2026-11-17，e4plus 已上机）
+
+目标：把游戏/浏览器等可执行内容做成 SD 卡外置 ELF，缓解 app0 压力。Phase 0（readpico 内嵌 /
+e4plus 从 SD 加载 POC）已提交；本节是 **e4plus（ESP32-S31）Phase 1 产品化**，工作在独立
+worktree `work/plugin-runtime-e4p`（基于 Phase 0 `5014a32b`），**不要与 readpico 构建混用**。
+
+### 67.1 已完成
+
+- **包格式**：`/.crosspoint/plugins/<id>/manifest.json + plugin.elf`；扫描时校验
+  id/目录一致、`api==1`、`arch`（Plus=`riscv32`，ReadPico=`xtensa`）、`entry==app_main`、
+  ELF32/LE/可执行/e_machine/≤2 MiB。坏包保留在列表里并显示原因，不静默消失。
+- **ABI v1**：`src/plugins/cpyos_plugin_api.h`，纯 C、append-only。`argv[0]` 传
+  `CpyosPluginApi*`；提供宽高、draw（clear/fill/text/measure/present）、输入事件队列、
+  时间/延时、日志、退出请求、PSRAM alloc/free。**插件不得 import libc/PLT**；2048 参考包
+  无 `UND`、无 relocation。
+- **宿主**：`PluginManager`（扫描/校验）、`PluginHost`（单任务、24 KiB 内部栈、ELF 在 PSRAM、
+  RenderLock、`.running` 崩溃标记、最长 4 s 协作退出后强删）、`PluginActivity`（输入转发、
+  Back 退出；退出前推进一次输入快照，避免父列表被同一次 Back 连带弹出）、`PluginsActivity`
+  （Retry 重扫 + 每包一行）。
+- **入口**：`AppId::NativePlugins=22`、`goToNativePlugins()`、AppCatalog tile（现有
+  `STR_PLUGINS` + `UIIcon::Apps`，避免新增英文 i18n 键撞 15-bit blob 上限）。全部由
+  `CROSSPOINT_PLUGIN_RUNTIME` 门控（e4plus `cpyos_app`/`main` 定义；readpico_plugins 环境已定义）。
+- **e4plus 构建**：`cpyos_app` 增加 `src/plugins/*.cpp`、`elf_loader` REQUIRES 和宏；
+  `main` 增加 `plugins` 串口命令。`ports/metalio_plus/CMakeLists.txt` 在 configure 期断言
+  `IDF_TARGET==esp32s31`。
+- **参考插件**：`plugins/native/2048/`（C + API，4×4 2048，d-pad/滑动、游戏结束、Back 退出），
+  `build.sh` 用 ESP-IDF 6.1 `project_elf` 产出 ~2.8 KB ELF；`manifest.json` 为 riscv32。
+
+### 67.2 真机验证（e4plus，2026-11-17）
+
+- shell 镜像 `0.3.1-plus-test1-e4p`，两 app 槽均写入并 `Hash of data verified.`。
+- 串口 `plugins` 打开列表，`ring 1` + `confirm` 打开 2048；日志
+  `ELF loader version: 2.1.0`、`elf->entry=0x...`、`plugin[2048]: 2048 starting`。
+- 屏幕：4×4 棋盘、两个 2、分数 0；两次 Down 后分数 4（合并成功）。
+- Back 回到「插件」列表且列表保持（单次回退）；再按 Back 才回首页。
+- 首次实现用 `fopen` 失败（`/.crosspoint` 不是 FatFS VFS 根）→ 改为 `Storage.open` + HalFile
+  `seek/read` 的 `elf_source_t`；这是 Plus SD 路径的硬约束。
+
+### 67.3 构建 / 安装
+
+```bash
+cd ports/metalio_plus
+. /Users/hongbin/Documents/projects/cpyos/.scratch/esp-idf-6.1/export.sh
+CPYOS_SHELL_DEMO=1 CPYOS_ACTIVITY_PROBE=1 CPYOS_UI_PROBE=1 idf.py --preview -B build_shell reconfigure build
+python3 scripts/flash_metalio_plus.py --layout port-ota --firmware build_shell/cpyos_metalio_plus.bin \
+  --no-data --slot both --allow-versioned \
+  --reuse-backup /Users/hongbin/Documents/projects/cpyos/device/plus_full_backup_20261117_pre_plugin_p0.bin
+bash plugins/native/2048/build.sh
+```
+
+上传（一次会话、64 B ACK、无重启）：
+`exp/plus_session.py <log> --plan <plan>`，plan 里 `c:mkdir ...` 三次 + 两行
+`u:<local>:/.crosspoint/plugins/2048/<file>`。
+
+### 67.4 隔离规则
+
+`docs/engineering/target-isolation.md` + `scripts/check_target_isolation.py`：
+e4plus 必须 `esp32s31` + `partitions_plus_ota.csv`（两 6.375 MiB 槽），readpico 必须
+`partitions_readpico.csv`（同尺寸槽），设备探测按芯片族拒绝错刷；Plus CMake 在 configure 期
+直接拒绝非 `esp32s31`。**readpico 与 e4plus 永远使用各自 worktree/build 目录/缓存，不共享
+`.pio`、`build*`、`sdkconfig`。**
+
+### 67.5 未做
+
+真实安装/更新 UI（现在靠文件传输/串口拷贝）、包签名/权限、MMU 级隔离（插件崩溃仍会重启
+设备，但 `.running` 会标记）、readpico 真机与 `xtensa` 包、插件目录自动下载。
+
+### 67.6 Read Pico Phase 1（2026-11-17）
+
+- **代码同步**：把 e4plus Phase 1 的共享部分（`src/plugins/`、插件活动、
+  AppCatalog/AppVisibility/ActivityManager、2048 源、隔离脚本/文档）应用到 readpico
+  worktree `work/plugin-runtime`；**不复制 `ports/metalio_plus` 的构建改动**。readpico
+  `readpico_plugins` env 已有 `CROSSPOINT_PLUGIN_RUNTIME=1`，Phase 1 宿主直接编译。
+- **Xtensa 插件**：`plugins/native/2048/build_xtensa.sh` → 2,668 B；
+  `-ffreestanding -fno-builtin` 是必须的（否则编译器引入 `memset` UND）。只保留
+  `R_XTENSA_RELATIVE`，无 libc/PLT。manifest 用 `manifest-xtensa.json`（arch=xtensa）。
+- **栈**：Xtensa 用 **20 KiB** 内部栈（32 KiB 在 Phase 0 分配失败）；e4plus 仍 24 KiB。
+- **6.375 MiB 对齐**：`readpico_plugins` 按 `partitions_readpico.csv` 构建
+  Flash **5,417,243 / 6,684,672 B (81.0%)**、RAM **89,980 B (27.5%)**、bin
+  **5,422,720 B**，app_desc `crossmux` / `0.7.0-rp`（共享
+  `libesp_app_format.a` 的元数据已用 `artifacts/platformio-recovery/` 恢复并把
+  project/version 字段改为正确值；CI 干净构建不需要这一步）。
+- **已写设备**：新分区表、app0(0x10000)、app1(0x670000)、pinyin@0xCD0000、
+  web@0xD26000、hyphen@0xD60000、i18n@0xDD0000、emoji@0xE30000、core@0xE50000；
+  每段 `Hash of data verified.`。**写完后设备 USB-Serial/JTAG 不再应答，需要物理
+  拔插 USB/断电重启**后才能继续；不要在这之前反复 esptool 重试。
+- **调试入口**：`CMD:PLUGINS` 打开插件列表，`CMD:MKDIR <path>` 建包目录；
+  2.7 KB 的插件可用 `exp/putfile.py`（64 B 节流）上传到
+  `/.crosspoint/plugins/2048/`。
+- **未完成**：readpico 上的插件列表/启动/输入/Back 与截图；恢复 USB 后先确认
+  启动版本 `0.7.0-rp`、I18N/数据分区正常，再传包测试。

@@ -1764,7 +1764,18 @@ void loop() {
         logSerial.printf("SCREENSHOT_END\n");
       }
 #if defined(CROSSPOINT_PLUGIN_RUNTIME)
-      else if (cmd == "PLUGIN" || cmd.startsWith("PLUGIN ")) {
+      else if (cmd == "PLUGINS") {
+        activityManager.goToNativePlugins();
+        LOG_INF("PLUG", "opening the native plugin picker");
+      } else if (cmd.startsWith("MKDIR ")) {
+        String path = cmd.substring(6);
+        path.trim();
+        if (path.length() < 2 || path[0] != '/') {
+          LOG_ERR("DBG", "usage: MKDIR <absolute path>");
+        } else {
+          LOG_INF("DBG", "MKDIR %s %s", path.c_str(), Storage.mkdir(path.c_str(), true) ? "ok" : "failed");
+        }
+      } else if (cmd == "PLUGIN" || cmd.startsWith("PLUGIN ")) {
         const int space = cmd.indexOf(' ');
         const String arg = space > 0 ? cmd.substring(space + 1) : String();
         consolePlugin(arg.length() > 0 ? arg.c_str() : nullptr);

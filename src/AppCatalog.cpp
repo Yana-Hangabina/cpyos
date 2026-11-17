@@ -30,6 +30,9 @@ void openCamera() { activityManager.goToCamera(); }
 void openVoiceMemo() { activityManager.goToVoiceMemo(); }
 void openVoiceClient() { activityManager.goToVoiceClient(); }
 #endif
+#if defined(CROSSPOINT_PLUGIN_RUNTIME)
+void openNativePlugins() { activityManager.goToNativePlugins(); }
+#endif
 #ifdef ENABLE_CHINESE_VERSION
 void openWeRead() { activityManager.goToWeRead(); }
 void openChineseChess() { activityManager.goToChineseChess(); }
@@ -83,6 +86,12 @@ constexpr app_catalog::Entry kEntries[] = {
     // AI voice client (push-to-talk over a xiaozhi WebSocket). Like the memo
     // tile it has no UIIcon glyph; MyActivity substitutes the Lucide speaker.
     {AppId::VoiceClient, StrId::STR_VOICE_CLIENT, UIIcon::Text, &openVoiceClient},
+#endif
+#if defined(CROSSPOINT_PLUGIN_RUNTIME)
+    // Out-of-tree native ELF packages on the SD card. The tile reuses the
+    // existing plugins label and the generic app-grid glyph; no new i18n key
+    // fits the 15-bit English blob.
+    {AppId::NativePlugins, StrId::STR_PLUGINS, UIIcon::Apps, &openNativePlugins},
 #endif
 };
 
