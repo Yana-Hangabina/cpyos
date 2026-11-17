@@ -23,9 +23,10 @@ extern GfxRenderer renderer;
 namespace {
 
 #if defined(__XTENSA__)
-// Phase 0 on Read Pico: 32 KiB internal stacks failed to allocate, 20 KiB held
-// the loader plus the embedded plugin. The plugin image itself is in PSRAM.
-constexpr uint32_t kPluginTaskStackBytes = 20480;
+// The plugin body is in PSRAM; on Read Pico the internal heap is already
+// fragmented by Wi-Fi/fonts, so the loader task stack lives in PSRAM too
+// (the task never writes internal flash; only SD/renderer are touched).
+constexpr uint32_t kPluginTaskStackBytes = 32 * 1024;
 #else
 constexpr uint32_t kPluginTaskStackBytes = 24576;
 #endif
@@ -129,8 +130,23 @@ bool PluginHost::start(const native_plugins::PluginInfo& info) {
   api_.release = &apiRelease;
 
   state_.store(State::Running, std::memory_order_release);
-  if (xTaskCreate(taskTrampoline, "native-plugin", kPluginTaskStackBytes / sizeof(StackType_t), this,
-                  kPluginTaskPriority, &task_) != pdPASS) {
+  BaseType_t created = pdFAIL;
+#if defined(__XTENSA__) && defined(BOARD_HAS_PSRAM)
+  created = xTaskCreatePinnedToCoreWithCaps(taskTrampoline, "native-plugin",
+                                            kPluginTaskStackBytes / sizeof(StackType_t), this, kPluginTaskPriority,
+                                            &task_, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  taskStackInPsram_ = created == pdPASS;
+  if (created != pdPASS) {
+    LOG_ERR("PLUG", "PSRAM plugin stack refused (%d); trying internal RAM", static_cast<int>(created));
+    task_ = nullptr;
+  }
+#endif
+  if (created != pdPASS) {
+    taskStackInPsram_ = false;
+    created = xTaskCreate(taskTrampoline, "native-plugin", kPluginTaskStackBytes / sizeof(StackType_t), this,
+                          kPluginTaskPriority, &task_);
+  }
+  if (created != pdPASS) {
     task_ = nullptr;
     lastError_ = "cannot create the plugin task";
     state_.store(State::Failed, std::memory_order_release);
@@ -152,7 +168,12 @@ void PluginHost::stop() {
     // The plugin ignored the cooperative exit. Deleting it is the last resort;
     // it must not hold the render lock while waiting on a panel scan here.
     LOG_ERR("PLUG", "plugin did not stop in %u ms; deleting its task", static_cast<unsigned>(kStopTimeoutMs));
-    vTaskDelete(task_);
+    if (taskStackInPsram_) {
+      vTaskDeleteWithCaps(task_);
+    } else {
+      vTaskDelete(task_);
+    }
+    taskStackInPsram_ = false;
     state_.store(State::Idle, std::memory_order_release);
   }
   task_ = nullptr;
@@ -190,7 +211,7 @@ void PluginHost::taskMain() {
     fail("cannot open plugin.elf");
     Storage.remove(marker.c_str());
     state_.store(State::Failed, std::memory_order_release);
-    vTaskDelete(nullptr);
+    if (taskStackInPsram_) vTaskDeleteWithCaps(nullptr); else vTaskDelete(nullptr);
     return;
   }
   const elf_source_t source = {pluginFileSize, pluginFileRead, pluginFileClose, &file};
@@ -208,7 +229,7 @@ void PluginHost::taskMain() {
     file.file.close();
     Storage.remove(marker.c_str());
     state_.store(State::Failed, std::memory_order_release);
-    vTaskDelete(nullptr);
+    if (taskStackInPsram_) vTaskDeleteWithCaps(nullptr); else vTaskDelete(nullptr);
     return;
   }
 
@@ -225,7 +246,7 @@ void PluginHost::taskMain() {
 
   state_.store(State::Finished, std::memory_order_release);
   task_ = nullptr;
-  vTaskDelete(nullptr);
+  if (taskStackInPsram_) vTaskDeleteWithCaps(nullptr); else vTaskDelete(nullptr);
 }
 
 void PluginHost::apiLog(const char* message) {

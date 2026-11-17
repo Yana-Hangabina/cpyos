@@ -59,6 +59,7 @@ class PluginHost {
   std::atomic<State> state_{State::Idle};
   std::atomic<bool> exitRequested_{false};
   TaskHandle_t task_ = nullptr;
+  bool taskStackInPsram_ = false;
   const char* lastError_ = "";
 };
 
