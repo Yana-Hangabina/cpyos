@@ -400,3 +400,7 @@ e4plus 必须 `esp32s31` + `partitions_plus_ota.csv`（两 6.375 MiB 槽），re
   `Hash of data verified.`；插件页/2048/Back 截图在
   `artifacts/phase1_plugin_runtime/e4plus/`。
 - **仍待**：在线插件目录/下载、签名与权限、单插件资源限额、插件 SDK 包。
+
+- **合并后构建**：readpico_plugins 也通过：RAM 27.5%、Flash 5,499,643 / 6,684,672
+  (82.3%)、bin 5,504,912 B、`crossmux/0.7.0-rp`。Plus 镜像 6,111,360 B，两槽已刷；
+  readpico 设备本轮未再刷（上一轮 Phase1 镜像仍可运行，Phase2 共享代码已编译验证）。
