@@ -446,3 +446,20 @@ e4plus 必须 `esp32s31` + `partitions_plus_ota.csv`（两 6.375 MiB 槽），re
   `site/plugins` 中的 2048 资源已更新为 1.1.0（持久化版本）。最终 readpico 镜像
   **5,518,432 B**、Flash 5,513,163 / 6,684,672 (82.5%)；e4plus 构建并已刷入
   **6,125,568 B**；2048 1.1.0 已上传，Back smoke PASS，存档前后帧逐字节相同。
+
+### 67.10 Phase 4：全部小游戏插件化（2026-11-17）
+
+- `plugins/native/build_games.sh` 一次构建 6 个游戏 × 2 架构：`2048`、`sokoban`、
+  `gomoku`、`minesweeper`、`sudoku`、`chinese-chess`。全部 freestanding，无 libc/PLT/UND；
+  `game_common.h` 只使用 host API 和整数绘制。
+- 包尺寸（RISC-V / Xtensa）：2048 2708/2956、Sokoban 3236/3392、Gomoku 2400/2712、
+  Minesweeper 2460/2676、Sudoku 2308/2564、Chinese Chess 3324/3752 B。
+- `site/plugins` 目录已包含 12 个 ELF + `manifest-v1.txt`，可随 Pages 发布成远程目录。
+- e4plus 实测：6 个包全部安装、`pluginlaunch` 启动/Back 退出无 panic；每个游戏做了一次
+  输入动作（Sokoban 移动、Gomoku 落子、Minesweeper 挖格、Sudoku 填数、Chinese Chess 走子）。
+  截图在 `artifacts/phase1_plugin_runtime/e4plus/games/`。
+- 这批是**可玩外置版**，不是内置版的完整功能对齐：Gomoku/Chinese Chess 为双人本地，
+  Sudoku 固定题目、Minesweeper 无插旗、Sokoban 3 关；内置游戏保留作为回退，待后续补齐
+  难度/AI/存档/菜单后再移除。
+- `pluginlaunch <id>` 是 bench 命令，用 replace 而非 push，避免前一局插件仍留在栈上。
+- e4plus 最终镜像 **6,126,144 B**，两槽已刷；readpico 的 Xtensa 包已构建但本轮未切换设备安装。

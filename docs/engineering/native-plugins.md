@@ -299,3 +299,11 @@ These are playable externalized versions, not yet full parity with the built-in
 menus/AI/persistence (Gomoku and Xiangqi are local two-player; Sudoku uses a
 fixed puzzle; Minesweeper has no flag action; Sokoban has three levels). The
 in-app games remain in non-plugin builds until parity/removal is approved.
+
+### Phase 4 image and verification
+
+The final Plus shell with the game-launch bench hook is **6,126,144 B**. All six
+game packages were installed and launched; screenshots are under
+`artifacts/phase1_plugin_runtime/e4plus/games/`. The Xtensa packages are built
+and catalogued but were not re-installed/tested on the currently disconnected
+Read Pico in this round.
