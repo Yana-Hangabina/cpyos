@@ -160,3 +160,29 @@ The verification harness is `/tmp/pdf_verify_all.sh` (not in the repo): reset th
 board, open the book at page N, read its verdict, write one line, next page. It
 is deliberately independent per page, because every faster scheme lost serial
 lines or exhausted PSRAM by stacking activities.
+
+## SD code-paging feasibility probe (2026-11-17): gate failed
+
+Goal: keep MuPDF out of app0 and load its code from SD at runtime. A minimal
+probe was built (`src/pdf/PdfPagingProbe.cpp`, env `readpico_paging_probe`,
+serial `CMD:PGPROBE`) to test ESP32-S3 MMU executable mappings and an
+ITLB-miss/instruction-fetch exception handler.
+
+Measured on Read Pico:
+
+- `heap_caps_aligned_alloc(SPIRAM)` + `esp_mmu_map(..., MMU_MEM_CAP_EXEC)`
+  returns an executable IROM virtual address; a tiny Xtensa function in the
+  mapped PSRAM page executes correctly (`result=42`).
+- `mmu_hal_unmap_region` does not invalidate the cached ITLB entry: the same
+  function still executes after unmapping.
+- Calling a never-mapped IROM address does **not** reach an installed
+  `xt_set_exception_handler` for `EXCCAUSE_ITLB_MISS`, `INSTR_ERROR`,
+  `INSTR_ADDR_ERROR` or `LOAD_STORE_ADDR_ERROR`; it panics and reboots.
+
+Conclusion: MMU demand paging on this IDF/Xtensa port is not a usable path;
+the exception table cannot recover code-page misses. The remaining SD option
+is a module/GOT trampoline overlay (plan B), which requires splitting MuPDF
+into pageable modules and indirect calls. That is a research project and does
+not yet meet the full-page acceptance gate. Full MuPDF still needs flash XIP
+(app or a dedicated capability partition); no PDF feature was enabled by this
+probe. The probe is opt-in only and is not linked into normal `readpico` builds.
