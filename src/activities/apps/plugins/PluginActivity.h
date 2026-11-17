@@ -20,6 +20,9 @@ class PluginActivity final : public Activity {
   void onExit() override;
   void loop() override;
   void render(RenderLock&&) override;
+  // Bench hooks: replay a d-pad press through the same plugin event queue.
+  void debugMoveRing(int delta) override;
+  void debugConfirm() override;
 
  private:
   void forwardButtons();

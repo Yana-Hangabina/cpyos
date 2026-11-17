@@ -17,7 +17,7 @@ mkdir -p "$(dirname "$OUT")"
   -fPIC -shared -nostdlib -nostartfiles -ffreestanding -fno-builtin \
   -fvisibility=hidden -fdata-sections -ffunction-sections \
   -Wl,--gc-sections -Wl,--strip-all \
-  -mlongcalls -e app_main \
+  -mlongcalls -mno-text-section-literals -e app_main \
   -I "$repo/src/plugins" \
   -o "$OUT" "$here/main/plugin.c"
 

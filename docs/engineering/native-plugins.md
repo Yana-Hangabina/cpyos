@@ -131,3 +131,25 @@ Debug firmware is **5,502,384 B**. Opening the port with pyserial (DTR/RTS
 toggled) wedged the USB-Serial/JTAG unit twice; use the raw termios session from
 `exp/plus_session.py` (`RawPort`) or `exp/mon_device.py` instead. A physical USB
 replug restores the chip; do not chain esptool retries while it is wedged.
+
+### Read Pico on-device result (2026-11-17, after USB replug)
+
+The device recovered after a physical USB replug. The 6.375 MiB table and both
+app slots boot (`0.7.0-rp`), the SD data partition mounts, and the plugin picker
+lists `2048`. The first launch exposed a real loader bug, not a plugin bug:
+
+- **Symptom**: `Guru Meditation (LoadStoreError)` in `GfxRenderer::drawText`,
+  `EXCVADDR` pointing at plugin `.text` alias; `draw_text text=0x42...af2`.
+- **Root cause**: `.text` was 0x536 bytes. The loader rounded
+  `sec[text].size` up to 0x538, which made the first two bytes of `.rodata`
+  (starting at vaddr 0x6f2) look like `.text`. Xtensa `l32r` literals pointing
+  at `.rodata` were remapped to the instruction alias; the first data read from
+  that address faulted.
+- **Fix**: keep the real (unaligned) `.text` size in `sec[text].size` for
+  symbol lookups; the executable allocation is still padded separately
+  (`text_alloc_span`). See `native_plugins/ElfLoader/src/esp_elf.c`.
+- **After fix**: 2048 renders, d-pad events move tiles (bench `ROWDOWN` maps to
+  Down), `HOME` exits cleanly (`2048 exiting` / `finished`), no panic.
+  `readpico_plugins` final image **5,502,880 B**, `crossmux` / `0.7.0-rp`.
+- Back is the same host path as e4plus but was not pressed physically in this
+  session; `HOME` verified task teardown and the parent activity transition.

@@ -62,6 +62,20 @@ void PluginActivity::loop() {
   forwardTouch();
 }
 
+void PluginActivity::debugMoveRing(int delta) {
+  CpyosPluginEvent event{};
+  event.type = CPYOS_EVENT_BUTTON_DOWN;
+  event.button = delta > 0 ? CPYOS_BUTTON_DOWN : CPYOS_BUTTON_UP;
+  PluginHost::instance().pushEvent(event);
+}
+
+void PluginActivity::debugConfirm() {
+  CpyosPluginEvent event{};
+  event.type = CPYOS_EVENT_BUTTON_DOWN;
+  event.button = CPYOS_BUTTON_CONFIRM;
+  PluginHost::instance().pushEvent(event);
+}
+
 void PluginActivity::forwardButtons() {
   struct Binding {
     MappedInputManager::Button button;

@@ -331,7 +331,12 @@ static int esp_elf_load_section(esp_elf_t *elf, const elf_source_t *src,
 
                 elf->sec[ELF_SEC_TEXT].v_addr  = shdr[i].addr;
                 text_size = shdr[i].size;
-                elf->sec[ELF_SEC_TEXT].size    = ELF_ALIGN(text_size, 4);
+                /* Keep the real section size for symbol lookups. The
+                 * executable allocation is padded separately below; rounding
+                 * this field up can make the first .rodata bytes look like
+                 * .text, so Xtensa l32r pointers to them get remapped to the
+                 * instruction alias and panic on the first data read. */
+                elf->sec[ELF_SEC_TEXT].size    = text_size;
                 elf->sec[ELF_SEC_TEXT].offset  = shdr[i].offset;
 
                 ESP_LOGD(TAG, ".text   offset is 0x%lx size is 0x%x",
