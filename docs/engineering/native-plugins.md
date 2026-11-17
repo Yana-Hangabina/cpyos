@@ -358,3 +358,4 @@ are required. Older plugins ignore the field through `struct_size`; the
 `cpyos_plugin_text()` helper returns an empty string when the host predates it.
 The six game packages now use it for titles, score, wins/clears, restart and
 input hints. Board glyphs, piece characters and digits remain language-neutral.
+The plugin manager also uses the localized game titles for installed/catalog rows.
