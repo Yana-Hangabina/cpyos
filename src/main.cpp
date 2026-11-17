@@ -98,6 +98,7 @@
 #include "FontExtras.h"
 #include "activities/settings/FontDownloadActivity.h"
 #include "activities/settings/FontExtrasActivity.h"
+#include "pdf/PdfPagingProbe.h"
 #include "activities/settings/AppVisibilitySettingsActivity.h"
 #include "activities/settings/SettingsActivity.h"
 #include "activities/settings/SettingsSearchActivity.h"
@@ -1772,6 +1773,11 @@ void loop() {
         logSerial.printf("SCREENSHOT_END\n");
       }
 #if defined(CROSSPOINT_PLUGIN_RUNTIME)
+#if defined(CROSSPOINT_PAGING_PROBE)
+      else if (cmd == "PGPROBE") {
+        pdf_paging_probe::run();
+      }
+#endif
       else if (cmd == "APPVIS") {
         activityManager.pushActivity(
             std::make_unique<AppVisibilitySettingsActivity>(renderer, mappedInputManager));
