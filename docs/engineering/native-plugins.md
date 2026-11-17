@@ -307,3 +307,31 @@ game packages were installed and launched; screenshots are under
 `artifacts/phase1_plugin_runtime/e4plus/games/`. The Xtensa packages are built
 and catalogued but were not re-installed/tested on the currently disconnected
 Read Pico in this round.
+
+### Full migration: built-ins removed from plugin-runtime images
+
+Plugin-runtime builds (`readpico_plugins`; Plus with `CPYOS_SHELL_DEMO=1`) no
+longer compile the six built-in games:
+
+- `ActivityManager` includes and `goTo*` definitions, and `AppCatalog` rows and
+  open callbacks, are gated on `CROSSPOINT_PLUGIN_RUNTIME`.
+- The Plus app CMakeLists excludes
+  `apps/{2048,sokoban,gomoku,minesweeper,sudoku,chinese-chess}` via
+  `list(FILTER ... EXCLUDE)`; `readpico_plugins` uses the equivalent
+  `build_src_filter` entries.
+- Read Pico's `MINES` / `SOKOBAN` / `2048` bench hooks are disabled in the same
+  configuration.
+- Do **not** exclude `GameUi.cpp`: reading-stats and avatar still use
+  `gameTouchActionRect` and the other shared helpers.
+
+Verified after removal: e4plus image dropped from 6,126,144 B to **6,015,328 B**
+(-110,816 B), all six built-in Activity symbols are absent, and
+`pluginlaunch` + Back still launches/exits all six packages
+(`scripts/plugin_back_smoke.py` PASS). `readpico_plugins` binary is
+**5,419,456 B**, Flash **5,414,195 / 6,684,672 (81.0%)**, RAM
+**90,164 / 327,680 (27.5%)**, i.e. 98,968 B less Flash than before the removal;
+the six symbols are absent. The Xtensa packages still need installation on a
+connected Read Pico.
+
+Non-plugin builds keep the built-in games as a rollback path until the plugin
+versions reach feature parity and the plugin runtime becomes the default.
