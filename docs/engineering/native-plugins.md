@@ -122,3 +122,12 @@ size/author/description, and an error or crash status.
   creates the package directory. The normal install path remains file transfer;
   the 2.7 KiB ELF can be pushed with `exp/putfile.py` (64-byte paced) once the
   console is back.
+
+### Read Pico bench console note
+
+`readpico_plugins` now defines `ENABLE_SERIAL_LOG` + `LOG_LEVEL=2` so the debug
+`CMD:PUTFILE`/`CMD:MKDIR` commands exist (they are compiled out of release).
+Debug firmware is **5,502,384 B**. Opening the port with pyserial (DTR/RTS
+toggled) wedged the USB-Serial/JTAG unit twice; use the raw termios session from
+`exp/plus_session.py` (`RawPort`) or `exp/mon_device.py` instead. A physical USB
+replug restores the chip; do not chain esptool retries while it is wedged.
