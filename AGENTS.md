@@ -479,3 +479,30 @@ e4plus 必须 `esp32s31` + `partitions_plus_ota.csv`（两 6.375 MiB 槽），re
   符号均为 0。Xtensa 包仍需在设备连上后安装并逐项验收。
 - 非插件构型（普通 `readpico`、Plus 非 shell 构型）**仍保留内置游戏**作为回滚路径；等插件版
   功能对齐、插件运行时成为默认后再删除源码。远端目录仍等待 `site/plugins` 的 Pages 部署。
+
+### 67.12 插件进入工具页/隐藏应用与插件 i18n（2026-11-17）
+
+- **工具页直接启动已安装插件**：`AppCatalog` 在插件构型下把 `native_plugins::scan()` 的
+  可加载包追加到内置应用之后，每个包一枚瓦片（内置六个游戏复用原游戏图标与本地化标题）；
+  “插件目录”瓦片仍保留，用于安装/更新/卸载。工具页点击直接 `goToNativePlugin(id)`，
+  不再必须先进入插件列表。
+- **接入“隐藏应用”**：`AppVisibilitySettingsActivity` 同样列出已安装插件；插件可见性按
+  **插件 id** 持久化到 `/.crosspoint/plugins/.visibility`（`PXHV1` + 每行 id），而不是挤占
+  `hiddenAppsMask` 的固定位。切换时立即写盘，进入工具页时重读文件；卸载/重装同名插件会保留
+  隐藏选择。`PluginsActivity::rescan()` 会 `invalidatePlugins()`，返回工具页后自动刷新。
+- **插件 i18n ABI**：`CpyosPluginApi` 追加只读 `const char* (*text)(int32_t id)`；
+  `CpyosPluginText` 的 id 稳定且只增不改，旧插件通过 `struct_size` 忽略该字段，
+  `cpyos_plugin_text()` 对旧宿主/未知 id 返回空串。宿主把 id 映射到**既有游戏翻译键**
+  （`STR_*_TITLE`、`STR_2048_SCORE`、`STR_GOMOKU_*`、`STR_MINESWEEPER_*`、
+  `STR_SOKOBAN_*`、`STR_SUDOKU_*`、`STR_PIXEL_SWITCH_INTRO_MOVE` 等），
+  **没有新增 i18n 键，因此不需要重刷语言包**。
+- 六个游戏已改用该服务显示标题、分数、胜负、重开和操作提示；棋盘符号、棋子名和数字不走翻译。
+  插件包与 `site/plugins` 12 个 ELF + manifest 已重新生成。
+- readpico 真机验证：工具页出现六个插件瓦片并可启动；隐藏应用页可把 2048 设为关，
+  返回工具页后瓦片消失；重新开启后恢复。2048 显示「得分 0 / 方向键：移动」，数独显示
+  「数独 / 方向键：移动 · 落子」。
+- readpico 最终镜像 **5,425,376 B**、Flash **5,420,107 / 6,684,672 (81.1%)**、
+  RAM **90,204 / 327,680 (27.5%)**，sha256
+  `b8e0cf07ffa6ac6e8b4d1ab5e44fc80289ba9f21cdcca4c63f2d909fcf5b34b8`。
+  e4plus 构建通过（**6,021,344 B**），但本轮设备是 readpico，**未刷 e4plus**；
+  其 SD 上的 RISC-V 六包仍是旧文案，连接后需重新安装 `plugins/native/*/dist` 或在插件页安装更新。
