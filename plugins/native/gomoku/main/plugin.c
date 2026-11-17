@@ -50,7 +50,7 @@ static void place_stone(void) {
 
 static void draw(const CpyosPluginApi* api) {
   api->clear(0);
-  g_text_center(api, 14, CPYOS_FONT_TITLE, "Gomoku 15x15", 1);
+  g_text_center(api, 14, CPYOS_FONT_TITLE, cpyos_plugin_text(api, CPYOS_TEXT_TITLE_GOMOKU), 1);
   const int top = 68;
   const int availW = api->width - 32;
   const int availH = api->height - top - 54;
@@ -85,20 +85,15 @@ static void draw(const CpyosPluginApi* api) {
   api->fill_rect(x0 + cc * cell + 1, y0 + cr * cell + cell - 3, cell - 1, 2, 1);
   api->fill_rect(x0 + cc * cell + 1, y0 + cr * cell + 1, 2, cell - 1, 1);
   api->fill_rect(x0 + cc * cell + cell - 3, y0 + cr * cell + 1, 2, cell - 1, 1);
-  char status[40];
+  char status[80];
+  int n = 0;
   if (s_winner != 0) {
-    int n = 0;
-    status[n++] = (s_winner == 1) ? 'B' : 'W';
-    const char* tail = " wins - Confirm restarts";
-    for (int i = 0; tail[i] != '\0' && n < 38; ++i) status[n++] = tail[i];
-    status[n] = '\0';
+    n = g_append_text(status, n, (int)sizeof(status), api,
+                      s_winner == 1 ? CPYOS_TEXT_BLACK_WINS : CPYOS_TEXT_WHITE_WINS);
   } else {
-    const char* head = (s_turn == 1) ? "Black" : "White";
-    int n = 0;
-    for (int i = 0; head[i] != '\0'; ++i) status[n++] = head[i];
-    const char* tail = " to move - Confirm places";
-    for (int i = 0; tail[i] != '\0' && n < 38; ++i) status[n++] = tail[i];
-    status[n] = '\0';
+    n = g_append_text(status, n, (int)sizeof(status), api, s_turn == 1 ? CPYOS_TEXT_BLACK : CPYOS_TEXT_WHITE);
+    n = g_append(status, n, (int)sizeof(status), "  \xC2\xB7  ");
+    g_append_text(status, n, (int)sizeof(status), api, CPYOS_TEXT_PLACE);
   }
   g_text_center(api, api->height - 48, CPYOS_FONT_SMALL, status, 1);
   api->present();

@@ -60,7 +60,7 @@ static void check_solved(void) {
 
 static void draw(const CpyosPluginApi* api) {
   api->clear(0);
-  g_text_center(api, 14, CPYOS_FONT_TITLE, "Sudoku", 1);
+  g_text_center(api, 14, CPYOS_FONT_TITLE, cpyos_plugin_text(api, CPYOS_TEXT_TITLE_SUDOKU), 1);
   const int top = 68;
   const int avail = api->height - top - 56;
   int cell = g_min((api->width - 60) / 9, avail / 9);
@@ -96,11 +96,18 @@ static void draw(const CpyosPluginApi* api) {
     api->fill_rect(x0, y0 + i * cell, board, thickness, 1);
   }
   g_cell_frame(api, x0, y0, board, 1);
+  char status[80];
+  int n = 0;
   if (s_solved) {
-    g_text_center(api, api->height - 46, CPYOS_FONT_MEDIUM, "Solved! Confirm resets", 1);
+    n = g_append_text(status, n, (int)sizeof(status), api, CPYOS_TEXT_SOLVED);
+    n = g_append(status, n, (int)sizeof(status), "  \xC2\xB7  ");
+    g_append_text(status, n, (int)sizeof(status), api, CPYOS_TEXT_RESTART);
   } else {
-    g_text_center(api, api->height - 46, CPYOS_FONT_SMALL, "D-pad moves, Confirm changes digit", 1);
+    n = g_append_text(status, n, (int)sizeof(status), api, CPYOS_TEXT_HINT_MOVE);
+    n = g_append(status, n, (int)sizeof(status), "  \xC2\xB7  ");
+    g_append_text(status, n, (int)sizeof(status), api, CPYOS_TEXT_PLACE);
   }
+  g_text_center(api, api->height - 46, CPYOS_FONT_SMALL, status, 1);
   api->present();
 }
 

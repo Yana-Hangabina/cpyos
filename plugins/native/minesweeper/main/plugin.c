@@ -97,7 +97,7 @@ static void dig(int index) {
 
 static void draw(const CpyosPluginApi* api) {
   api->clear(0);
-  g_text_center(api, 14, CPYOS_FONT_TITLE, "Minesweeper", 1);
+  g_text_center(api, 14, CPYOS_FONT_TITLE, cpyos_plugin_text(api, CPYOS_TEXT_TITLE_MINESWEEPER), 1);
   const int top = 70;
   const int availW = api->width - 40;
   const int availH = api->height - top - 58;
@@ -131,13 +131,22 @@ static void draw(const CpyosPluginApi* api) {
       }
     }
   }
+  char status[80];
+  int n = 0;
   if (s_won) {
-    g_text_center(api, api->height - 48, CPYOS_FONT_MEDIUM, "Cleared! Confirm restarts", 1);
+    n = g_append_text(status, n, (int)sizeof(status), api, CPYOS_TEXT_CLEARED);
+    n = g_append(status, n, (int)sizeof(status), "  \xC2\xB7  ");
+    g_append_text(status, n, (int)sizeof(status), api, CPYOS_TEXT_RESTART);
   } else if (s_over) {
-    g_text_center(api, api->height - 48, CPYOS_FONT_MEDIUM, "Boom! Confirm restarts", 1);
+    n = g_append_text(status, n, (int)sizeof(status), api, CPYOS_TEXT_BOOM);
+    n = g_append(status, n, (int)sizeof(status), "  \xC2\xB7  ");
+    g_append_text(status, n, (int)sizeof(status), api, CPYOS_TEXT_RESTART);
   } else {
-    g_text_center(api, api->height - 48, CPYOS_FONT_SMALL, "D-pad moves, Confirm digs", 1);
+    n = g_append_text(status, n, (int)sizeof(status), api, CPYOS_TEXT_HINT_MOVE);
+    n = g_append(status, n, (int)sizeof(status), "  \xC2\xB7  ");
+    g_append_text(status, n, (int)sizeof(status), api, CPYOS_TEXT_DIG);
   }
+  g_text_center(api, api->height - 48, CPYOS_FONT_SMALL, status, 1);
   api->present();
 }
 
