@@ -1,0 +1,3 @@
+PEXT1
+2048	2048	1.1.0	1	riscv32	2708	a1f9355e7b07762fb7914c85959fc3f5574fc10f652ac3786a5d48b08a9f7123	https://yana-hangabina.github.io/cpyos/plugins/2048-riscv32.elf	
+2048	2048	1.1.0	1	xtensa	2956	5e79293d3621284f83136a8af3244e8bbda3a73a239ef3d9fcda23be47c177f2	https://yana-hangabina.github.io/cpyos/plugins/2048-xtensa.elf	

@@ -51,8 +51,10 @@ separate `manifest-xtensa.json` with `arch: xtensa` for Read Pico.
 
 ## Runtime limits
 
-The host gives one plugin a 20 KiB (Xtensa) or 24 KiB (RISC-V) internal stack
-and a 2 MiB PSRAM allocation budget with at most 32 live allocations. Drawing
-is clipped by the renderer; input is a bounded queue. Back is the host's exit
-gesture; `api->request_exit()` is for a plugin's own quit action. The host
-reclaims allocations when the plugin returns.
+The host gives one plugin a 32 KiB PSRAM stack on Read Pico (24 KiB internal on
+the Plus) and a 2 MiB PSRAM allocation budget with at most 32 live allocations.
+`api->data_read()` / `data_write()` persist small files in
+`/.crosspoint/plugin_data/<id>/` (64 KiB per write). Drawing is clipped by the
+renderer; input is a bounded queue. Back is the host's exit gesture;
+`api->request_exit()` is for a plugin's own quit action. The host reclaims
+allocations when the plugin returns.

@@ -423,3 +423,21 @@ e4plus 必须 `esp32s31` + `partitions_plus_ota.csv`（两 6.375 MiB 槽），re
   两个模板均无 UND；`scripts/build_plugin_catalog.py` + `plugins/catalog/README.md`。
 - **真机（Plus）**：本地目录安装 Demo 2,808 B，更新 1.0.0→1.0.1，启动日志
   `plugin[demo]: 2048 starting`；测试包已删除，2048 保留。
+
+### 67.9 Phase 3：插件持久化、Read Pico 验收（2026-11-17）
+
+- **ABI 追加**：`cpyos_plugin_api.h` 末尾新增 `data_read/data_write`，作用域
+  `/.crosspoint/plugin_data/<id>/`，文件名 `[A-Za-z0-9._-]{1,48}`，单次写入 ≤64 KiB；
+  旧插件按 `struct_size` 忽略。无跨插件/任意文件访问。
+- **2048 存档**：棋盘/分数/RNG/结束标志写 `save.bin`（退出时），下次启动恢复；
+  Read Pico 实测“移动→Back→重开”帧缓冲逐字节相同（cmp 0）。
+- **Read Pico 栈修复**：Xtensa 插件任务栈改 **32 KiB PSRAM**（`xTaskCreatePinnedToCoreWithCaps`，
+  删除用 `vTaskDeleteWithCaps`）。Wi-Fi + 目录 UI 下有 20 KiB 内部栈时 `cannot create the plugin task`；
+  PSRAM 后启动正常，运行期内部 Free 约 57 KiB。
+- **站点资产**：`site/plugins/manifest-v1.txt` + `2048-riscv32.elf`/`2048-xtensa.elf`
+  由 `scripts/build_plugin_catalog.py` 生成；Pages 发布后默认远程目录才可用。
+- **验收**：`scripts/plugin_back_smoke.py --target readpico` **PASS**；本地目录安装
+  `Demo 2048`（Xtensa 2,668 B）并显示已安装；最终 readpico RAM 27.5%、
+  Flash 5,512,983 / 6,684,672 (82.5%)、bin 5,518,240 B、`crossmux/0.7.0-rp`。
+- **远端目录未实测**：设备连到的 AP 是 10.229.51.21，Mac 在 30.128.92.189，不同子网，
+  `status -1`；本地 `file://` 目录、安装、更新、持久化均已实测。
