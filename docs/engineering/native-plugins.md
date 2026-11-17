@@ -235,3 +235,11 @@ with replace-over-existing, and launched it (`plugin[demo]: 2048 starting` /
 finished). The test catalog/package were removed afterwards; `2048` remains.
 The remote HTTPS path was compiled but not exercised in this session because no
 reachable saved Wi-Fi was available.
+
+### Back smoke automation
+
+`scripts/plugin_back_smoke.py --target e4plus|readpico` opens the picker,
+selects the first plugin row, launches it, presses Back and asserts that the
+plugin exited while `Plugins` stayed on screen. It uses raw termios for both
+targets (no DTR/RTS) and is the reproducible acceptance hook for the Plus and
+Read Pico.
