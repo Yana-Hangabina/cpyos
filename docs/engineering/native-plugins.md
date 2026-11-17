@@ -232,7 +232,7 @@ symbols. `scripts/build_plugin_catalog.py` generates the TSV from packaged ELFs;
 
 Local catalog test installed `demo` (2,808 B), updated it from 1.0.0 to 1.0.1
 with replace-over-existing, and launched it (`plugin[demo]: 2048 starting` /
-finished). The test catalog/package were removed afterwards; `2048` remains.
+finished). Both targets now pass the Back smoke; the Plus also restored the 2048 board byte-identically after relaunch. The test catalog/package were removed afterwards; `2048` remains.
 The remote HTTPS path was compiled but not exercised in this session because no
 reachable saved Wi-Fi was available.
 
