@@ -154,6 +154,8 @@ class ActivityManager {
   // SD-installed native ELF plugin picker. Only linked when the target builds
   // the plugin host (Plus port and the readpico_plugins bench environment).
   void goToNativePlugins();
+  // Launch one installed package by id (tool-drawer plugin tiles).
+  void goToNativePlugin(const std::string& id);
 #endif
   void goToReader(std::string path, bool allowFastInitialRefresh = false);
   void goToSleep(bool fromTimeout = false);

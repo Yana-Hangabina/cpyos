@@ -47,6 +47,24 @@ static void g_text_right(const CpyosPluginApi* api, int right, int y, int font, 
   api->draw_text(right - w, y, font, text, black);
 }
 
+// Small bounded string builder for localized status lines. No libc is linked
+// into plugins, so these mirror g_itoa rather than calling strcat/snprintf.
+static int g_append(char* out, int n, int cap, const char* text) {
+  while (*text != '\0' && n < cap - 1) out[n++] = *text++;
+  out[n] = '\0';
+  return n;
+}
+
+static int g_append_int(char* out, int n, int cap, int value) {
+  char digits[12];
+  g_itoa(value, digits);
+  return g_append(out, n, cap, digits);
+}
+
+static int g_append_text(char* out, int n, int cap, const CpyosPluginApi* api, int32_t id) {
+  return g_append(out, n, cap, cpyos_plugin_text(api, id));
+}
+
 static int g_next_button(const CpyosPluginEvent* e) {
   return e->type == CPYOS_EVENT_BUTTON_DOWN ? (int)e->button : 0;
 }

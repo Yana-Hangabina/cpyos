@@ -62,7 +62,9 @@
 #include "apps/reading-stats/ReadingStatsMenuActivity.h"
 #include "apps/standby/StandbyActivity.h"
 #if defined(CROSSPOINT_PLUGIN_RUNTIME)
+#include "apps/plugins/PluginActivity.h"
 #include "apps/plugins/PluginsActivity.h"
+#include "plugins/PluginManager.h"
 #endif
 #if defined(CROSSPOINT_PLUS_PORT)
 // Port-local page: the file lives in the Plus component (cpyos_app), which is
@@ -763,6 +765,17 @@ void ActivityManager::goToPlugins(bool showOpds) {
 
 #if defined(CROSSPOINT_PLUGIN_RUNTIME)
 void ActivityManager::goToNativePlugins() { replaceActivityWith<PluginsActivity>(); }
+
+void ActivityManager::goToNativePlugin(const std::string& id) {
+  // Resolve by id instead of holding a scanned PluginInfo in the app catalog:
+  // the package may have been replaced or removed since the tile was drawn.
+  for (auto& info : native_plugins::scan()) {
+    if (info.id != id || !info.error.empty()) continue;
+    replaceActivityWith<PluginActivity>(std::move(info));
+    return;
+  }
+  goToFullScreenMessage("This plugin is no longer installed.");
+}
 #endif
 
 void ActivityManager::goToReader(std::string path, const bool allowFastInitialRefresh) {

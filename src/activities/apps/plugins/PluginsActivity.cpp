@@ -19,6 +19,7 @@
 #include "NetworkStartup.h"
 #include "WifiCredentialStore.h"
 #include "activities/ActivityManager.h"
+#include "AppCatalog.h"
 #include "activities/apps/plugins/PluginActivity.h"
 #include "components/UiAppHelpers.h"
 #include "components/UITheme.h"
@@ -64,6 +65,10 @@ void PluginsActivity::onExit() {
 
 void PluginsActivity::rescan() {
   plugins_ = native_plugins::scan();
+  // The tool drawer mirrors the installed packages. Mark it stale after any
+  // rescan: this also covers the external file-transfer copy path, not only
+  // installs and removals performed by this screen.
+  app_catalog::invalidatePlugins();
   rebuildRows();
 }
 

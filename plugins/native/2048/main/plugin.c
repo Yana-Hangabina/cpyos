@@ -135,12 +135,17 @@ static void draw_board(const CpyosPluginApi* api) {
   const int x0 = (api->width - boardW) / 2;
 
   api->clear(0);
-  api->draw_text(margin, 22, CPYOS_FONT_TITLE, "2048", 1);
+  api->draw_text(margin, 22, CPYOS_FONT_TITLE, cpyos_plugin_text(api, CPYOS_TEXT_TITLE_2048), 1);
 
   char scoreText[20];
   number_text((unsigned)s_score, scoreText);
-  api->draw_text(api->width - margin - api->text_width(CPYOS_FONT_MEDIUM, scoreText), 32, CPYOS_FONT_MEDIUM,
-                 scoreText, 1);
+  const char* scoreLabel = cpyos_plugin_text(api, CPYOS_TEXT_SCORE);
+  const int scoreLabelW = api->text_width(CPYOS_FONT_MEDIUM, scoreLabel);
+  const int scoreValueX = api->width - margin - api->text_width(CPYOS_FONT_MEDIUM, scoreText);
+  if (scoreLabelW > 0) {
+    api->draw_text(scoreValueX - scoreLabelW - 8, 32, CPYOS_FONT_MEDIUM, scoreLabel, 1);
+  }
+  api->draw_text(scoreValueX, 32, CPYOS_FONT_MEDIUM, scoreText, 1);
 
   for (int r = 0; r < 4; ++r) {
     for (int c = 0; c < 4; ++c) {
@@ -164,9 +169,10 @@ static void draw_board(const CpyosPluginApi* api) {
 
   const int footer = api->height - 56;
   if (s_over) {
-    api->draw_text(margin, footer - 24, CPYOS_FONT_MEDIUM, "No moves left. Confirm to restart.", 1);
+    api->draw_text(margin, footer - 24, CPYOS_FONT_MEDIUM, cpyos_plugin_text(api, CPYOS_TEXT_GAME_OVER), 1);
+    api->draw_text(margin, footer - 4, CPYOS_FONT_SMALL, cpyos_plugin_text(api, CPYOS_TEXT_RESTART_HINT), 1);
   } else {
-    api->draw_text(margin, footer - 24, CPYOS_FONT_SMALL, "Swipe or use the d-pad. Back exits.", 1);
+    api->draw_text(margin, footer - 24, CPYOS_FONT_SMALL, cpyos_plugin_text(api, CPYOS_TEXT_HINT_MOVE), 1);
   }
   api->present();
 }

@@ -98,6 +98,7 @@
 #include "FontExtras.h"
 #include "activities/settings/FontDownloadActivity.h"
 #include "activities/settings/FontExtrasActivity.h"
+#include "activities/settings/AppVisibilitySettingsActivity.h"
 #include "activities/settings/SettingsActivity.h"
 #include "activities/settings/SettingsSearchActivity.h"
 #include "activities/settings/TextSettingsActivity.h"
@@ -1771,7 +1772,10 @@ void loop() {
         logSerial.printf("SCREENSHOT_END\n");
       }
 #if defined(CROSSPOINT_PLUGIN_RUNTIME)
-      else if (cmd == "PLUGINS") {
+      else if (cmd == "APPVIS") {
+        activityManager.pushActivity(
+            std::make_unique<AppVisibilitySettingsActivity>(renderer, mappedInputManager));
+      } else if (cmd == "PLUGINS") {
         activityManager.goToNativePlugins();
         LOG_INF("PLUG", "opening the native plugin picker");
       } else if (cmd.startsWith("PLUGINCATALOG ")) {

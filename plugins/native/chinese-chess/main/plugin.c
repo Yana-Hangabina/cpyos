@@ -123,7 +123,7 @@ static int can_move(int from, int to) {
 
 static void draw(const CpyosPluginApi* api) {
   api->clear(0);
-  g_text_center(api, 12, CPYOS_FONT_TITLE, "Chinese Chess", 1);
+  g_text_center(api, 12, CPYOS_FONT_TITLE, cpyos_plugin_text(api, CPYOS_TEXT_TITLE_CHINESE_CHESS), 1);
   const int top = 64;
   const int availH = api->height - top - 52;
   int cell = g_min((api->width - 50) / FILES, availH / RANKS);
@@ -160,13 +160,21 @@ static void draw(const CpyosPluginApi* api) {
   api->fill_rect(x0, y0 + boardH - 2, boardW, 2, 1);
   api->fill_rect(x0, y0, 2, boardH, 1);
   api->fill_rect(x0 + boardW - 2, y0, 2, boardH, 1);
+  char status[80];
+  int n = 0;
   if (s_winner >= 0) {
-    g_text_center(api, api->height - 46, CPYOS_FONT_MEDIUM, s_winner == 0 ? "Red wins! Confirm resets" : "Black wins! Confirm resets", 1);
+    n = g_append_text(status, n, (int)sizeof(status), api,
+                      s_winner == 0 ? CPYOS_TEXT_RED_WINS : CPYOS_TEXT_BLACK_WINS);
   } else if (s_selected >= 0) {
-    g_text_center(api, api->height - 46, CPYOS_FONT_SMALL, "Move confirmed? D-pad then Confirm", 1);
+    n = g_append_text(status, n, (int)sizeof(status), api, CPYOS_TEXT_SELECT);
+    n = g_append(status, n, (int)sizeof(status), "  \xC2\xB7  ");
+    g_append_text(status, n, (int)sizeof(status), api, CPYOS_TEXT_MOVE);
   } else {
-    g_text_center(api, api->height - 46, CPYOS_FONT_SMALL, s_turn == 0 ? "Red to move - Confirm selects" : "Black to move - Confirm selects", 1);
+    n = g_append_text(status, n, (int)sizeof(status), api, s_turn == 0 ? CPYOS_TEXT_RED : CPYOS_TEXT_BLACK);
+    n = g_append(status, n, (int)sizeof(status), "  \xC2\xB7  ");
+    g_append_text(status, n, (int)sizeof(status), api, CPYOS_TEXT_MOVE);
   }
+  g_text_center(api, api->height - 46, CPYOS_FONT_SMALL, status, 1);
   api->present();
 }
 

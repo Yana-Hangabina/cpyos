@@ -14,6 +14,7 @@
 #include "GfxRenderer.h"
 #include "HalDisplay.h"
 #include "HalStorage.h"
+#include "I18n.h"
 #include "Logging.h"
 #include "activities/RenderLock.h"
 #include "fontIds.h"
@@ -52,6 +53,41 @@ void resetEvents() {
   s_eventHead = 0;
   s_eventCount = 0;
   taskEXIT_CRITICAL(&s_eventMux);
+}
+
+const char* apiText(const int32_t id) {
+  switch (id) {
+    case CPYOS_TEXT_TITLE_2048: return I18N.get(StrId::STR_2048_TITLE);
+    case CPYOS_TEXT_TITLE_SOKOBAN: return I18N.get(StrId::STR_SOKOBAN_TITLE);
+    case CPYOS_TEXT_TITLE_GOMOKU: return I18N.get(StrId::STR_GOMOKU_TITLE);
+    case CPYOS_TEXT_TITLE_MINESWEEPER: return I18N.get(StrId::STR_MINESWEEPER_TITLE);
+    case CPYOS_TEXT_TITLE_SUDOKU: return I18N.get(StrId::STR_SUDOKU_TITLE);
+    case CPYOS_TEXT_TITLE_CHINESE_CHESS: return I18N.get(StrId::STR_CHINESE_CHESS_TITLE);
+    case CPYOS_TEXT_SCORE: return I18N.get(StrId::STR_2048_SCORE);
+    case CPYOS_TEXT_GAME_OVER: return I18N.get(StrId::STR_2048_GAME_OVER);
+    case CPYOS_TEXT_RESTART_HINT: return I18N.get(StrId::STR_2048_HINT_RESTART);
+    case CPYOS_TEXT_NEW_GAME: return I18N.get(StrId::STR_GAME_NEW_GAME);
+    case CPYOS_TEXT_RESTART: return I18N.get(StrId::STR_MINESWEEPER_RESTART);
+    case CPYOS_TEXT_MOVES: return I18N.get(StrId::STR_SOKOBAN_MOVES);
+    case CPYOS_TEXT_LEVEL: return I18N.get(StrId::STR_SOKOBAN_LEVEL);
+    case CPYOS_TEXT_BLACK: return I18N.get(StrId::STR_GOMOKU_BLACK);
+    case CPYOS_TEXT_WHITE: return I18N.get(StrId::STR_GOMOKU_WHITE);
+    case CPYOS_TEXT_RED: return I18N.get(StrId::STR_CHINESE_CHESS_RED);
+    case CPYOS_TEXT_BLACK_WINS: return I18N.get(StrId::STR_GOMOKU_BLACK_WINS);
+    case CPYOS_TEXT_WHITE_WINS: return I18N.get(StrId::STR_GOMOKU_WHITE_WINS);
+    case CPYOS_TEXT_RED_WINS: return I18N.get(StrId::STR_CHINESE_CHESS_RED_WINS);
+    case CPYOS_TEXT_CLEARED: return I18N.get(StrId::STR_MINESWEEPER_CLEARED);
+    case CPYOS_TEXT_BOOM: return I18N.get(StrId::STR_MINESWEEPER_BOOM);
+    case CPYOS_TEXT_SOLVED: return I18N.get(StrId::STR_SUDOKU_SOLVED);
+    case CPYOS_TEXT_DIG: return I18N.get(StrId::STR_MINESWEEPER_MODE_DIG);
+    case CPYOS_TEXT_PLACE: return I18N.get(StrId::STR_GOMOKU_PLACE);
+    case CPYOS_TEXT_MOVE: return I18N.get(StrId::STR_CHINESE_CHESS_MOVE);
+    case CPYOS_TEXT_SELECT: return I18N.get(StrId::STR_CHINESE_CHESS_SELECT);
+    case CPYOS_TEXT_WIN_HINT: return I18N.get(StrId::STR_SOKOBAN_WIN_HINT);
+    case CPYOS_TEXT_HINT_MOVE: return I18N.get(StrId::STR_PIXEL_SWITCH_INTRO_MOVE);
+    case CPYOS_TEXT_WIN: return I18N.get(StrId::STR_SOKOBAN_WIN);
+    default: return "";
+  }
 }
 
 int fontIdFor(const int32_t font) {
@@ -130,6 +166,7 @@ bool PluginHost::start(const native_plugins::PluginInfo& info) {
   api_.release = &apiRelease;
   api_.data_read = &apiDataRead;
   api_.data_write = &apiDataWrite;
+  api_.text = &apiText;
 
   state_.store(State::Running, std::memory_order_release);
   BaseType_t created = pdFAIL;

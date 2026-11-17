@@ -77,14 +77,12 @@ static void move_player(int dr, int dc) {
 
 static void draw(const CpyosPluginApi* api) {
   api->clear(0);
-  static const char kPrefix[] = "Sokoban ";
-  char title[24];
-  int n = 0;
-  while (kPrefix[n] != '\0') { title[n] = kPrefix[n]; ++n; }
-  n += g_itoa(s_level + 1, title + n);
-  title[n++] = '/';
-  title[n] = '\0';
-  g_itoa(kLevelCount, title + n);
+  char title[64];
+  int n = g_append_text(title, 0, (int)sizeof(title), api, CPYOS_TEXT_TITLE_SOKOBAN);
+  n = g_append(title, n, (int)sizeof(title), " ");
+  n = g_append_int(title, n, (int)sizeof(title), s_level + 1);
+  n = g_append(title, n, (int)sizeof(title), "/");
+  g_append_int(title, n, (int)sizeof(title), kLevelCount);
   g_text_center(api, 16, CPYOS_FONT_TITLE, title, 1);
   const int top = 76;
   const int availW = api->width - 32;
@@ -115,9 +113,9 @@ static void draw(const CpyosPluginApi* api) {
     }
   }
   if (s_won) {
-    g_text_center(api, api->height - 54, CPYOS_FONT_MEDIUM, "Solved! Confirm for next level", 1);
+    g_text_center(api, api->height - 54, CPYOS_FONT_MEDIUM, cpyos_plugin_text(api, CPYOS_TEXT_WIN), 1);
   } else {
-    g_text_center(api, api->height - 54, CPYOS_FONT_SMALL, "D-pad moves. Back exits.", 1);
+    g_text_center(api, api->height - 54, CPYOS_FONT_SMALL, cpyos_plugin_text(api, CPYOS_TEXT_HINT_MOVE), 1);
   }
   api->present();
 }
