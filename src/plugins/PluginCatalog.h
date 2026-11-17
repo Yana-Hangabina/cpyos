@@ -35,6 +35,7 @@ constexpr size_t kCatalogCap = 16384;
 constexpr size_t kMaxCatalogEntries = 16;
 
 const char* catalogUrl();
+void setCatalogUrlOverride(const char* url);
 bool parseCatalog(const char* text, size_t length, std::vector<CatalogEntry>& out, std::string& error);
 bool loadLocalCatalog(std::vector<CatalogEntry>& out, std::string& error);
 bool loadCachedCatalog(std::vector<CatalogEntry>& out, std::string& error);

@@ -124,6 +124,7 @@
 
 #if defined(CROSSPOINT_PLUGIN_RUNTIME)
 #include "plugin_demo.h"
+#include "plugins/PluginCatalog.h"
 #endif
 
 #if CROSSPOINT_VECTOR_FONTS
@@ -1769,6 +1770,11 @@ void loop() {
       else if (cmd == "PLUGINS") {
         activityManager.goToNativePlugins();
         LOG_INF("PLUG", "opening the native plugin picker");
+      } else if (cmd.startsWith("PLUGINCATALOG ")) {
+        String url = cmd.substring(14);
+        url.trim();
+        native_plugins::setCatalogUrlOverride(url.length() > 0 ? url.c_str() : nullptr);
+        LOG_INF("PLUG", "catalog URL override: %s", native_plugins::catalogUrl());
       } else if (cmd.startsWith("MKDIR ")) {
         String path = cmd.substring(6);
         path.trim();
@@ -2280,6 +2286,19 @@ void loop() {
           runTlsProbe(host, ballastKb);
         }
 #endif
+      } else if (cmd == "WIFICONNECT") {
+        WIFI_STORE.loadFromFile();
+        const auto cred = WIFI_STORE.findCredential(WIFI_STORE.getLastConnectedSsid());
+        if (!cred.has_value()) {
+          logSerial.printf("WIFICONNECT no saved network\n");
+        } else {
+          WiFi.mode(WIFI_STA);
+          WiFi.begin(cred->ssid.c_str(), cred->password.c_str());
+          const uint32_t deadline = millis() + 15000;
+          while (WiFi.status() != WL_CONNECTED && static_cast<int32_t>(deadline - millis()) > 0) delay(100);
+          logSerial.printf("WIFICONNECT ssid=%.32s status=%d ip=%s\n", cred->ssid.c_str(), static_cast<int>(WiFi.status()),
+                           WiFi.localIP().toString().c_str());
+        }
       } else if (cmd == "WIFI") {
         activityManager.pushActivity(std::make_unique<WifiSelectionActivity>(renderer, mappedInputManager, false, false));
 #if defined(BOARD_HAS_PSRAM)

@@ -16,6 +16,8 @@
 
 namespace native_plugins {
 namespace {
+std::string g_catalogOverride;
+
 
 bool safeEntryId(const std::string& id) { return isSafePluginId(id); }
 
@@ -73,11 +75,16 @@ bool writeManifest(const std::string& dir, const CatalogEntry& entry) {
 }  // namespace
 
 const char* catalogUrl() {
+  if (!g_catalogOverride.empty()) return g_catalogOverride.c_str();
 #if defined(CPYOS_PLUGIN_CATALOG_URL)
   return CPYOS_PLUGIN_CATALOG_URL;
 #else
   return "https://yana-hangabina.github.io/cpyos/plugins/manifest-v1.txt";
 #endif
+}
+
+void setCatalogUrlOverride(const char* url) {
+  g_catalogOverride = url != nullptr ? url : "";
 }
 
 bool parseCatalog(const char* text, const size_t length, std::vector<CatalogEntry>& out, std::string& error) {
