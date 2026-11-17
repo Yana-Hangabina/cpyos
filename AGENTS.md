@@ -463,3 +463,19 @@ e4plus 必须 `esp32s31` + `partitions_plus_ota.csv`（两 6.375 MiB 槽），re
   难度/AI/存档/菜单后再移除。
 - `pluginlaunch <id>` 是 bench 命令，用 replace 而非 push，避免前一局插件仍留在栈上。
 - e4plus 最终镜像 **6,126,144 B**，两槽已刷；readpico 的 Xtensa 包已构建但本轮未切换设备安装。
+
+### 67.11 完整迁移：插件构型移除内置游戏（2026-11-17）
+
+- `CROSSPOINT_PLUGIN_RUNTIME` 构型（`readpico_plugins`、Plus `CPYOS_SHELL_DEMO=1`）现在
+  **不再编译内置游戏**：`ActivityManager` 的 include/`goTo*` 与 `AppCatalog` 的入口全部按该宏
+  门控；Plus 的 `cpyos_app/CMakeLists.txt` 用 `list(FILTER ... EXCLUDE)` 去掉六个游戏目录，
+  `readpico_plugins` 用 `build_src_filter` 做同样排除；readpico 的 `MINES`/`SOKOBAN`/`2048`
+  bench 钩子也在该构型下关掉（`src/main.cpp`）。
+- **`GameUi.cpp` 不能排除**：`reading-stats` 与 `avatar` 仍共用 `gameTouchActionRect` 等辅助函数。
+- e4plus：镜像 **6,015,328 B**（较迁移前 6,126,144 B **−110,816 B**），6 个内置 Activity
+  符号均为 0；重刷后 `pluginlaunch` 六个包全部启动、Back 退出、`plugin_back_smoke.py` PASS。
+- readpico：`readpico_plugins` bin **5,419,456 B**、Flash **5,414,195 / 6,684,672 (81.0%)**、
+  RAM **90,164 / 327,680 (27.5%)**，Flash 较迁移前 5,513,163 **−98,968 B**；六个内置 Activity
+  符号均为 0。Xtensa 包仍需在设备连上后安装并逐项验收。
+- 非插件构型（普通 `readpico`、Plus 非 shell 构型）**仍保留内置游戏**作为回滚路径；等插件版
+  功能对齐、插件运行时成为默认后再删除源码。远端目录仍等待 `site/plugins` 的 Pages 部署。
