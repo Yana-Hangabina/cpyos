@@ -335,3 +335,26 @@ connected Read Pico.
 
 Non-plugin builds keep the built-in games as a rollback path until the plugin
 versions reach feature parity and the plugin runtime becomes the default.
+
+
+### Tool drawer, app visibility and plugin i18n
+
+Installed packages are first-class apps: the tool drawer appends one tile per
+loadable package after the built-in entries, and the existing plugin catalog
+tile remains for install/update/remove. Tapping a tile resolves the package id
+and launches `PluginActivity` directly, so the plugin list is a management
+surface rather than the only launcher.
+
+The app-visibility page lists the same entries. Plugin visibility is stored by
+plugin id in `/.crosspoint/plugins/.visibility` (`PXHV1`, one id per line),
+not by taking bits from the 32-bit `hiddenAppsMask`. A toggle writes the file
+immediately and the tool drawer reloads it on entry, so installing/removing or
+reordering packages never moves another package's hidden state.
+
+Plugins can localize their UI through the appended ABI field
+`const char* (*text)(int32_t id)` (`CpyosPluginText`). The host maps those ids
+to existing game translation keys, so no new i18n keys or data-partition flash
+are required. Older plugins ignore the field through `struct_size`; the
+`cpyos_plugin_text()` helper returns an empty string when the host predates it.
+The six game packages now use it for titles, score, wins/clears, restart and
+input hints. Board glyphs, piece characters and digits remain language-neutral.
