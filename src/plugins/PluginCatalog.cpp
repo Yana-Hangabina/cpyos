@@ -157,6 +157,14 @@ bool loadLocalCatalog(std::vector<CatalogEntry>& out, std::string& error) {
   return parseCatalog(text.data(), text.size(), out, error);
 }
 
+bool loadCachedCatalog(std::vector<CatalogEntry>& out, std::string& error) {
+  out.clear();
+  error.clear();
+  std::string text;
+  if (!Storage.readFileToString("PLUG", kCatalogCachePath, kCatalogCap + 1, text)) return false;
+  return parseCatalog(text.data(), text.size(), out, error);
+}
+
 bool saveCatalogCache(const char* text, const size_t length) {
   const std::string temp = std::string(kCatalogCachePath) + ".part";
   if (!writeTextFile(temp.c_str(), text, length)) return false;

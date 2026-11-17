@@ -37,6 +37,7 @@ constexpr size_t kMaxCatalogEntries = 16;
 const char* catalogUrl();
 bool parseCatalog(const char* text, size_t length, std::vector<CatalogEntry>& out, std::string& error);
 bool loadLocalCatalog(std::vector<CatalogEntry>& out, std::string& error);
+bool loadCachedCatalog(std::vector<CatalogEntry>& out, std::string& error);
 bool saveCatalogCache(const char* text, size_t length);
 
 // Download one package into /.crosspoint/plugins/<id>/ and write its local

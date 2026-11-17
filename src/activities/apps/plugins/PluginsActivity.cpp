@@ -30,9 +30,10 @@ namespace fui = freeink::ui;
 void PluginsActivity::onEnter() {
   UiListActivity::onEnter();
   std::string error;
-  if (native_plugins::loadLocalCatalog(catalog_, error)) {
+  if (native_plugins::loadLocalCatalog(catalog_, error) ||
+      native_plugins::loadCachedCatalog(catalog_, error)) {
     catalogLoaded_ = true;
-    LOG_INF("PLUG", "local catalog: %u entries", static_cast<unsigned>(catalog_.size()));
+    LOG_INF("PLUG", "catalog: %u entries", static_cast<unsigned>(catalog_.size()));
   } else {
     catalog_.clear();
     catalogLoaded_ = false;
