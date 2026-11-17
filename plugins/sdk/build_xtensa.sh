@@ -10,7 +10,7 @@ TC="${TC:-$HOME/.platformio/packages/toolchain-xtensa-esp-elf/bin/xtensa-esp32s3
 STRIP="${STRIP:-${TC%gcc}strip}"
 mkdir -p "$(dirname "$out")"
 "$TC" -std=gnu17 -Os \
-  -fPIC -shared -nostdlib -nostartfiles -ffreestanding -fno-builtin \
+  -fPIC -shared -nostdlib -nostartfiles -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns \
   -fvisibility=hidden -fdata-sections -ffunction-sections \
   -Wl,--gc-sections -Wl,--strip-all \
   -mlongcalls -mno-text-section-literals -e app_main \

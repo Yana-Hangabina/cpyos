@@ -277,3 +277,25 @@ Read Pico.
 
 - Uninstalling a package now removes its scoped data directory as well; updates
   keep it. `site/plugins` carries the 1.1.0 persistence builds.
+
+## Phase 4: all mini-games as plugin packages
+
+`plugins/native/build_games.sh` builds six packages for both targets:
+`2048`, `sokoban`, `gomoku`, `minesweeper`, `sudoku`, `chinese-chess`.
+Every ELF is linked freestanding with no undefined imports (no libc/PLT); the
+shared `game_common.h` only uses the host API and integer drawing helpers.
+
+The packages are installed under `/.crosspoint/plugins/<id>/` by copying
+`dist/{manifest.json,plugin.elf}` (RISC-V) or `dist-xtensa/...` (Xtensa).
+`site/plugins` carries both architecture assets and the catalog manifest, so
+the same six games are available through the plugin installer.
+
+On the Plus, all six packages were launched and exited with Back without a
+panic, and one input action per game was exercised (Sokoban move, Gomoku stone,
+Minesweeper dig, Sudoku digit, Chinese Chess king move). Screenshots are in
+`artifacts/phase1_plugin_runtime/e4plus/` after the next archive update.
+
+These are playable externalized versions, not yet full parity with the built-in
+menus/AI/persistence (Gomoku and Xiangqi are local two-player; Sudoku uses a
+fixed puzzle; Minesweeper has no flag action; Sokoban has three levels). The
+in-app games remain in non-plugin builds until parity/removal is approved.

@@ -10,7 +10,7 @@ TC="${TC:-$HOME/.espressif/tools/riscv32-esp-elf/esp-15.2.0_20251204/riscv32-esp
 STRIP="${STRIP:-${TC%gcc}strip}"
 mkdir -p "$(dirname "$out")"
 "$TC" -std=gnu17 -Os \
-  -fPIC -shared -nostdlib -nostartfiles -ffreestanding -fno-builtin \
+  -fPIC -shared -nostdlib -nostartfiles -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns \
   -fvisibility=hidden -fdata-sections -ffunction-sections \
   -Wl,--gc-sections -Wl,--strip-all -Wl,--strip-discarded -e app_main \
   -I "$repo/src/plugins" \

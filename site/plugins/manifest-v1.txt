@@ -1,3 +1,13 @@
 PEXT1
 2048	2048	1.1.0	1	riscv32	2708	a1f9355e7b07762fb7914c85959fc3f5574fc10f652ac3786a5d48b08a9f7123	https://yana-hangabina.github.io/cpyos/plugins/2048-riscv32.elf	CPYOS native plugin
 2048	2048	1.1.0	1	xtensa	2956	5e79293d3621284f83136a8af3244e8bbda3a73a239ef3d9fcda23be47c177f2	https://yana-hangabina.github.io/cpyos/plugins/2048-xtensa.elf	CPYOS native plugin
+sokoban	Sokoban	1.0.0	1	riscv32	3236	2b9af08dd1e35ddf5f4956e990bdc04fcd6b085e86873ad4a8caae2a3ed33d78	https://yana-hangabina.github.io/cpyos/plugins/sokoban-riscv32.elf	CPYOS native plugin
+sokoban	Sokoban	1.0.0	1	xtensa	3392	eeb189e81884cf5447d8f8a4fbeba26493453a9d4b2a58a346f50aa56407ac02	https://yana-hangabina.github.io/cpyos/plugins/sokoban-xtensa.elf	CPYOS native plugin
+gomoku	Gomoku	1.0.0	1	riscv32	2400	676790575341f35d5fa350a5952a3c348b34394fe6f74ac52fbe71bea473164d	https://yana-hangabina.github.io/cpyos/plugins/gomoku-riscv32.elf	CPYOS native plugin
+gomoku	Gomoku	1.0.0	1	xtensa	2712	07cd56682680b4d216b3aa807b941fe7c5aad7e5d46f088d059cabde9aeb3482	https://yana-hangabina.github.io/cpyos/plugins/gomoku-xtensa.elf	CPYOS native plugin
+minesweeper	Minesweeper	1.0.0	1	riscv32	2460	d33ae2f7073765e92b9569b3b670454997e68e8ba00ae21022a773f335250c93	https://yana-hangabina.github.io/cpyos/plugins/minesweeper-riscv32.elf	CPYOS native plugin
+minesweeper	Minesweeper	1.0.0	1	xtensa	2676	af80d5f4cf805a37d59691be524bfc7b85867268f32b91997c06b7ab99395eaf	https://yana-hangabina.github.io/cpyos/plugins/minesweeper-xtensa.elf	CPYOS native plugin
+sudoku	Sudoku	1.0.0	1	riscv32	2308	0a0b001721cfba4ad6513bac7b9dad8371c28a256fe4325e295b88bb46764bb7	https://yana-hangabina.github.io/cpyos/plugins/sudoku-riscv32.elf	CPYOS native plugin
+sudoku	Sudoku	1.0.0	1	xtensa	2564	e6c03b2f6220734316e34a220b46802bcf077f0bb602cd3b5af2b4ab9d68382e	https://yana-hangabina.github.io/cpyos/plugins/sudoku-xtensa.elf	CPYOS native plugin
+chinese-chess	Chinese Chess	1.0.0	1	riscv32	3324	484c986dee4182412929d16416512348543adf964631bcbd04738a44dd4eabf6	https://yana-hangabina.github.io/cpyos/plugins/chinese-chess-riscv32.elf	CPYOS native plugin
+chinese-chess	Chinese Chess	1.0.0	1	xtensa	3752	7544aac0edc092ab01fc1b7ab3b36b244861a7d08871e2992bad95aeefdc81e1	https://yana-hangabina.github.io/cpyos/plugins/chinese-chess-xtensa.elf	CPYOS native plugin

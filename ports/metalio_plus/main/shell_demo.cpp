@@ -161,6 +161,11 @@ extern "C" void plus_boot_hang_request(void);
 #include "EmojiFont.h"
 #include "activities/Activity.h"
 #include "activities/ActivityManager.h"
+#if defined(CROSSPOINT_PLUGIN_RUNTIME)
+#include "Memory.h"
+#include "activities/apps/plugins/PluginActivity.h"
+#include "plugins/PluginManager.h"
+#endif
 #include "activities/home/MyActivity.h"
 #include "activities/apps/standby/StandbyActivity.h"
 #include "plus_ota_activity.h"
@@ -2793,6 +2798,29 @@ void consoleExec(char* line) {
         printf("plugins: opened\n");
 #else
         printf("plugins: runtime not built\n");
+#endif
+    } else if (strcmp(command, "pluginlaunch") == 0) {
+#if defined(CROSSPOINT_PLUGIN_RUNTIME)
+        char id[40] = {};
+        if (args == nullptr || sscanf(args, "%39s", id) != 1) {
+            printf("usage: pluginlaunch <id>\n");
+        } else {
+            auto plugins = native_plugins::scan();
+            for (const auto& info : plugins) {
+                if (info.id == id && info.error.empty()) {
+                    if (activityManager.replaceActivityWith<PluginActivity>(info)) {
+                        printf("pluginlaunch: %s\n", id);
+                    } else {
+                        printf("pluginlaunch: OOM\n");
+                    }
+                    id[0] = '\0';
+                    break;
+                }
+            }
+            if (id[0] != '\0') printf("pluginlaunch: not found or invalid: %s\n", id);
+        }
+#else
+        printf("pluginlaunch: runtime not built\n");
 #endif
     } else if (strcmp(command, "httpprobe") == 0) {
         consoleHttpProbe(args);
