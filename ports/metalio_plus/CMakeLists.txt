@@ -13,3 +13,13 @@ endif()
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(cpyos_metalio_plus)
+
+# Target isolation (docs/engineering/target-isolation.md): this tree only
+# builds the RISC-V ESP32-S31. A stale sdkconfig from a readpico/S3 checkout
+# would otherwise configure a different chip and silently produce an image the
+# Plus cannot boot.
+if(NOT IDF_TARGET STREQUAL "esp32s31")
+    message(FATAL_ERROR
+        "Metalio E-INK4 Plus must be built for esp32s31 (current IDF_TARGET=${IDF_TARGET}). "
+        "Run: idf.py --preview set-target esp32s31, or keep readpico builds in their own tree.")
+endif()

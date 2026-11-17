@@ -24,6 +24,7 @@ file(GLOB KOREADER_SRCS "${REPO_ROOT}/lib/KOReaderSync/*.cpp")
 file(GLOB WEREAD_SRCS "${REPO_ROOT}/lib/WeReadWebApi/src/*.cpp")
 file(GLOB PINYIN_SRCS "${REPO_ROOT}/lib/Pinyin/*.cpp")
 file(GLOB DEVICE_SECRET_SRCS "${REPO_ROOT}/lib/DeviceSecret/*.cpp")
+file(GLOB NATIVE_PLUGIN_SRCS "${REPO_ROOT}/src/plugins/*.cpp")
 
 # Already compiled by cpyos_ui/cpyos_books, or not portable yet.
 list(FILTER ACTIVITY_SRCS EXCLUDE REGEX "/network/CrossPointWebServerActivity\\.cpp$")
@@ -71,7 +72,8 @@ set(APP_SOURCES
     ${AVATAR_SRCS}
     ${WEBBROWSER_SRCS}
     ${OPDS_SRCS}
-    ${CATALOG_SRCS})
+    ${CATALOG_SRCS}
+    ${NATIVE_PLUGIN_SRCS})
 
 set(APP_INCLUDES
     "${CMAKE_CURRENT_LIST_DIR}"
@@ -79,6 +81,7 @@ set(APP_INCLUDES
     "${REPO_ROOT}/src"
     "${REPO_ROOT}/src/activities"
     "${REPO_ROOT}/src/components"
+    "${REPO_ROOT}/src/plugins"
     "${REPO_ROOT}/lib/AvatarGen"
     "${REPO_ROOT}/lib/BmpToBmpConverter"
     "${REPO_ROOT}/lib/Epub"
@@ -139,6 +142,9 @@ idf_component_register(
     SRCS ${APP_SOURCES}
     INCLUDE_DIRS ${APP_INCLUDES}
     REQUIRES cpyos_ui cpyos_books cpyos_cellular freeink_font ArduinoJson pubsubclient qrcode esp_http_client
+             # Native ELF plugin loader (components/elf_loader). The plugin host
+             # only exists when CROSSPOINT_PLUGIN_RUNTIME is defined below.
+             elf_loader
              # AI-voice client (plus_voice_client.cpp / plus_voice_activity.cpp).
              # Namespaced build names of the managed components declared in
              # main/idf_component.yml; esp-opus is listed explicitly because
@@ -188,6 +194,9 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
     DESTRUCTOR_CLOSES_FILE=1
     CROSSPOINT_VERSION="0.3.1-plus-test1"
     CROSSPOINT_PORT_NO_NETWORK_SHELL=1
+    # Native ELF plugin runtime: SD packages, PluginHost, and the plugin tile.
+    # The loader component must also be enabled in sdkconfig (ELF_LOADER=y).
+    CROSSPOINT_PLUGIN_RUNTIME=1
     CPYOS_OTA_DISABLED=1
     CPYOS_FONT_EXTRAS_MANIFEST_URL="https://yana-hangabina.github.io/cpyos/fonts/manifest-v1.txt"
     CPYOS_FONT_EXTRAS_MANIFEST_RAW_URL="https://raw.githubusercontent.com/Yana-Hangabina/cpyos/cpyos/site/fonts/manifest-v1.txt")

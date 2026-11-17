@@ -1,0 +1,98 @@
+# Native ELF plugins (Phase 1)
+
+Status: **e4plus (ESP32-S31) implemented, built, flashed and on-device tested
+2026-11-17.** Read Pico has the Phase 0 host (`readpico_plugins`); the shared
+Phase 1 host/activities are compiled there too but have not been run on that
+board.
+
+## Package
+
+```
+/.crosspoint/plugins/<id>/manifest.json
+/.crosspoint/plugins/<id>/plugin.elf
+```
+
+The scanner validates:
+
+- safe directory/id (`[A-Za-z0-9._-]`, 1..32 chars, id == directory);
+- `api == CPYOS_PLUGIN_API_VERSION` (1);
+- `arch` equals the running SoC (`riscv32` on the Plus, `xtensa` on Read Pico);
+- `entry == app_main`, `elf` is a simple `.elf` name, ELF ≤ 2 MiB;
+- ELF32, little-endian, executable, and the matching `e_machine`.
+
+`manifest.json` is ≤ 4 KiB. Invalid packages stay in the picker with an error
+line instead of disappearing.
+
+## ABI
+
+`src/plugins/cpyos_plugin_api.h` is the complete contract. The loader calls
+`app_main(argc, argv)`; `argv[0]` is a `const CpyosPluginApi*` and `argv[1]` is
+the installed id. Fields (v1, append-only):
+
+- `width`, `height`;
+- `log`, `request_exit`, `exit_requested`;
+- `now_ms`, `delay_ms`;
+- `poll_event` (button down/up, tap, swipe);
+- `clear`, `fill_rect`, `draw_text`, `text_width`, `present`;
+- PSRAM `alloc`/`release`.
+
+Drawing and presentation take the render lock internally. Back is the host's
+exit gesture; plugins can also ask to close with `request_exit()`.
+
+**Do not import libc.** Plugins are linked with `-nostdlib -fPIC -shared
+-e app_main` and must resolve services through the table. The reference 2048
+plugin has no `UND` symbols and no relocations at all (2,808 B on the Plus).
+
+## Host behavior
+
+- One `PluginHost` slot; the ELF task uses a 24 KiB **internal** stack (the
+  loader/core touches flash/cache), while the image itself is relocated into
+  PSRAM.
+- Input is a bounded 16-event queue filled by `PluginActivity` from
+  `MappedInputManager`; no MappedInput object crosses into the plugin.
+- The activity is pushed from the plugin picker; Back closes the child and the
+  input snapshot is advanced before the parent list resumes, so one Back does
+  not pop both screens.
+- A `.running` marker is written before relocation and removed after a clean
+  `app_main` return. A crash/reboot leaves it in place; the next scan shows
+  `[crashed last run]`.
+
+## Build / install (Plus)
+
+```bash
+CPYOS_IDF_PATH=/Users/hongbin/Documents/projects/cpyos/.scratch/esp-idf-6.1 \
+  bash plugins/native/2048/build.sh
+```
+
+Output `plugins/native/2048/dist/{manifest.json,plugin.elf}`. Install over the
+serial console (64-byte ACK-paced `putfile`, no reboot needed if the console is
+opened with `exp/plus_session.py`) into `/.crosspoint/plugins/2048/`.
+
+## Host UI
+
+`AppId::NativePlugins` (22) adds a `Plugins` tile (generic `Apps` glyph, existing
+`STR_PLUGINS` label) under `CROSSPOINT_PLUGIN_RUNTIME`. The picker has a Retry
+row that rescans the SD directory, then one row per package with version,
+size/author/description, and an error or crash status.
+
+## Verified on e4plus
+
+- Shell build `0.3.1-plus-test1-e4p`, RAM/Flash from the `build_shell` log.
+- Picker opens (`plugins` console hook), selection via `ring 1`, Confirm opens
+  `Plugin`.
+- Loader log: `ELF loader version 2.1.0`, `elf->entry=0x...`, plugin prints
+  `2048 starting`; board renders the 4×4 grid.
+- D-pad input moves/merges tiles (observed score 4 after two Down presses).
+- Back returns to the picker, which stays on screen (no double-pop with the
+  Phase 1 snapshot fix).
+- App list can be reached from the tool drawer; the tile uses the normal
+  app-visibility mask.
+
+## Not done
+
+- Install/update UI (copying packages is out of band).
+- Per-plugin isolation beyond crash-marker reporting (a fault still reboots the
+  device; no MMU sandbox).
+- Read Pico on-device run and a `readpico`-arch package (build the same source
+  with `arch: xtensa`).
+- Plugin permission metadata, signing, and automatic catalog/download.

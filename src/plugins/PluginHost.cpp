@@ -1,0 +1,282 @@
+#include "PluginHost.h"
+
+#if defined(CROSSPOINT_PLUGIN_RUNTIME)
+
+#include <esp_elf.h>
+#include <esp_heap_caps.h>
+#include <esp_timer.h>
+
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+#include "GfxRenderer.h"
+#include "HalDisplay.h"
+#include "HalStorage.h"
+#include "Logging.h"
+#include "activities/RenderLock.h"
+#include "fontIds.h"
+
+extern GfxRenderer renderer;
+
+namespace {
+
+constexpr uint32_t kPluginTaskStackBytes = 24576;
+constexpr UBaseType_t kPluginTaskPriority = 5;
+constexpr size_t kEventQueueDepth = 16;
+constexpr uint32_t kStopTimeoutMs = 4000;
+
+portMUX_TYPE s_eventMux = portMUX_INITIALIZER_UNLOCKED;
+CpyosPluginEvent s_events[kEventQueueDepth];
+size_t s_eventHead = 0;
+size_t s_eventCount = 0;
+
+void resetEvents() {
+  taskENTER_CRITICAL(&s_eventMux);
+  s_eventHead = 0;
+  s_eventCount = 0;
+  taskEXIT_CRITICAL(&s_eventMux);
+}
+
+int fontIdFor(const int32_t font) {
+  switch (font) {
+    case CPYOS_FONT_SMALL:
+      return UI_10_FONT_ID;
+    case CPYOS_FONT_MEDIUM:
+      return UI_12_FONT_ID;
+    case CPYOS_FONT_LARGE:
+      return NOTOSANS_18_FONT_ID;
+    case CPYOS_FONT_TITLE:
+      return NOTOSERIF_TITLE_FONT_ID;
+    default:
+      return UI_12_FONT_ID;
+  }
+}
+
+struct PluginFile {
+  HalFile file;
+  size_t size = 0;
+};
+
+size_t pluginFileSize(void* ctx) { return static_cast<PluginFile*>(ctx)->size; }
+
+int pluginFileRead(void* ctx, size_t off, void* buf, size_t len) {
+  auto* source = static_cast<PluginFile*>(ctx);
+  if (!source->file.isOpen()) return -EIO;
+  if (!source->file.seekSet(off)) return -EIO;
+  const size_t got = source->file.read(buf, len);
+  return got == len ? 0 : -EIO;
+}
+
+void pluginFileClose(void* ctx) {
+  auto* source = static_cast<PluginFile*>(ctx);
+  source->file.close();
+}
+
+}  // namespace
+
+PluginHost& PluginHost::instance() {
+  static PluginHost host;
+  return host;
+}
+
+bool PluginHost::start(const native_plugins::PluginInfo& info) {
+  if (state_.load(std::memory_order_acquire) == State::Running) return false;
+  if (!info.error.empty()) {
+    lastError_ = "package is not loadable";
+    state_.store(State::Failed, std::memory_order_release);
+    return false;
+  }
+
+  info_ = info;
+  exitRequested_.store(false, std::memory_order_release);
+  lastError_ = "";
+  resetEvents();
+
+  api_ = CpyosPluginApi{};
+  api_.struct_size = sizeof(CpyosPluginApi);
+  api_.api_version = CPYOS_PLUGIN_API_VERSION;
+  api_.width = renderer.getScreenWidth();
+  api_.height = renderer.getScreenHeight();
+  api_.log = &apiLog;
+  api_.request_exit = &apiRequestExit;
+  api_.exit_requested = &apiExitRequested;
+  api_.now_ms = &apiNowMs;
+  api_.delay_ms = &apiDelay;
+  api_.poll_event = &apiPollEvent;
+  api_.clear = &apiClear;
+  api_.fill_rect = &apiFillRect;
+  api_.draw_text = &apiDrawText;
+  api_.text_width = &apiTextWidth;
+  api_.present = &apiPresent;
+  api_.alloc = &apiAlloc;
+  api_.release = &apiRelease;
+
+  state_.store(State::Running, std::memory_order_release);
+  if (xTaskCreate(taskTrampoline, "native-plugin", kPluginTaskStackBytes / sizeof(StackType_t), this,
+                  kPluginTaskPriority, &task_) != pdPASS) {
+    task_ = nullptr;
+    lastError_ = "cannot create the plugin task";
+    state_.store(State::Failed, std::memory_order_release);
+    return false;
+  }
+  return true;
+}
+
+void PluginHost::requestExit() { exitRequested_.store(true, std::memory_order_release); }
+
+void PluginHost::stop() {
+  requestExit();
+  const uint32_t startMs = static_cast<uint32_t>(esp_timer_get_time() / 1000);
+  while (state_.load(std::memory_order_acquire) == State::Running) {
+    if (static_cast<uint32_t>(esp_timer_get_time() / 1000) - startMs > kStopTimeoutMs) break;
+    vTaskDelay(pdMS_TO_TICKS(10));
+  }
+  if (state_.load(std::memory_order_acquire) == State::Running && task_ != nullptr) {
+    // The plugin ignored the cooperative exit. Deleting it is the last resort;
+    // it must not hold the render lock while waiting on a panel scan here.
+    LOG_ERR("PLUG", "plugin did not stop in %u ms; deleting its task", static_cast<unsigned>(kStopTimeoutMs));
+    vTaskDelete(task_);
+    state_.store(State::Idle, std::memory_order_release);
+  }
+  task_ = nullptr;
+  resetEvents();
+}
+
+void PluginHost::pushEvent(const CpyosPluginEvent& event) {
+  taskENTER_CRITICAL(&s_eventMux);
+  if (s_eventCount < kEventQueueDepth) {
+    s_events[(s_eventHead + s_eventCount) % kEventQueueDepth] = event;
+    ++s_eventCount;
+  }
+  taskEXIT_CRITICAL(&s_eventMux);
+}
+
+void PluginHost::taskTrampoline(void* arg) { static_cast<PluginHost*>(arg)->taskMain(); }
+
+void PluginHost::fail(const char* message) {
+  lastError_ = message;
+  LOG_ERR("PLUG", "%s: %s", info_.id.c_str(), message);
+  printf("plugin: %s failed: %s\n", info_.id.c_str(), message);
+}
+
+void PluginHost::taskMain() {
+  const std::string marker = std::string(native_plugins::kPluginRoot) + "/" + info_.dirName + "/" +
+                             native_plugins::kCrashMarkerName;
+  Storage.writeFile(marker.c_str(), "running");
+
+  printf("plugin: load %s (%u bytes)\n", info_.id.c_str(), static_cast<unsigned>(info_.elfSize));
+
+  PluginFile file;
+  file.file = Storage.open(info_.elfPath.c_str(), O_RDONLY);
+  file.size = info_.elfSize;
+  if (!file.file.isOpen()) {
+    fail("cannot open plugin.elf");
+    Storage.remove(marker.c_str());
+    state_.store(State::Failed, std::memory_order_release);
+    vTaskDelete(nullptr);
+    return;
+  }
+  const elf_source_t source = {pluginFileSize, pluginFileRead, pluginFileClose, &file};
+
+  esp_elf_t elf{};
+  const int initRc = esp_elf_init(&elf);
+  int rc = initRc;
+  if (rc == 0) {
+    rc = esp_elf_relocate_source(&elf, &source);
+  }
+  if (rc != 0) {
+    fail("ELF relocation failed");
+    printf("plugin: relocate rc=%d\n", rc);
+    if (initRc == 0) esp_elf_deinit(&elf);
+    file.file.close();
+    Storage.remove(marker.c_str());
+    state_.store(State::Failed, std::memory_order_release);
+    vTaskDelete(nullptr);
+    return;
+  }
+
+  char* argv[2] = {reinterpret_cast<char*>(&api_), const_cast<char*>(info_.id.c_str())};
+  const int64_t runStart = esp_timer_get_time();
+  esp_elf_request(&elf, 0, 2, argv);
+  const int64_t runEnd = esp_timer_get_time();
+
+  esp_elf_deinit(&elf);
+  file.file.close();
+  Storage.remove(marker.c_str());
+  printf("plugin: %s finished exec=%lldus\n", info_.id.c_str(), static_cast<long long>(runEnd - runStart));
+
+  state_.store(State::Finished, std::memory_order_release);
+  task_ = nullptr;
+  vTaskDelete(nullptr);
+}
+
+void PluginHost::apiLog(const char* message) {
+  PluginHost& host = instance();
+  printf("plugin[%s]: %s\n", host.info_.id.c_str(), message == nullptr ? "(null)" : message);
+}
+
+void PluginHost::apiRequestExit() { instance().requestExit(); }
+
+int32_t PluginHost::apiExitRequested() {
+  return instance().exitRequested_.load(std::memory_order_acquire) ? 1 : 0;
+}
+
+uint32_t PluginHost::apiNowMs() { return static_cast<uint32_t>(esp_timer_get_time() / 1000); }
+
+void PluginHost::apiDelay(uint32_t ms) {
+  if (ms == 0) {
+    vTaskDelay(1);
+    return;
+  }
+  vTaskDelay(pdMS_TO_TICKS(ms));
+}
+
+int32_t PluginHost::apiPollEvent(CpyosPluginEvent* out) {
+  if (out == nullptr) return 0;
+  taskENTER_CRITICAL(&s_eventMux);
+  const bool have = s_eventCount > 0;
+  if (have) {
+    *out = s_events[s_eventHead];
+    s_eventHead = (s_eventHead + 1) % kEventQueueDepth;
+    --s_eventCount;
+  }
+  taskEXIT_CRITICAL(&s_eventMux);
+  return have ? 1 : 0;
+}
+
+void PluginHost::apiClear(int32_t black) {
+  RenderLock lock;
+  renderer.clearScreen(black ? 0x00 : 0xFF);
+}
+
+void PluginHost::apiFillRect(int32_t x, int32_t y, int32_t w, int32_t h, int32_t black) {
+  RenderLock lock;
+  renderer.fillRect(x, y, w, h, black != 0);
+}
+
+void PluginHost::apiDrawText(int32_t x, int32_t y, int32_t font, const char* text, int32_t black) {
+  if (text == nullptr) return;
+  RenderLock lock;
+  renderer.drawText(fontIdFor(font), x, y, text, black != 0);
+}
+
+int32_t PluginHost::apiTextWidth(int32_t font, const char* text) {
+  if (text == nullptr) return 0;
+  RenderLock lock;
+  return renderer.getTextWidth(fontIdFor(font), text);
+}
+
+void PluginHost::apiPresent() {
+  RenderLock lock;
+  renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+}
+
+void* PluginHost::apiAlloc(uint32_t bytes) {
+  return heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+}
+
+void PluginHost::apiRelease(void* pointer) { free(pointer); }
+
+#endif  // CROSSPOINT_PLUGIN_RUNTIME

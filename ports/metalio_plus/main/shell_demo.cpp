@@ -2787,6 +2787,13 @@ void consoleExec(char* line) {
         consoleFbClear();
     } else if (strcmp(command, "browser") == 0) {
         consoleBrowser(args);
+    } else if (strcmp(command, "plugins") == 0) {
+#if defined(CROSSPOINT_PLUGIN_RUNTIME)
+        activityManager.goToNativePlugins();
+        printf("plugins: opened\n");
+#else
+        printf("plugins: runtime not built\n");
+#endif
     } else if (strcmp(command, "httpprobe") == 0) {
         consoleHttpProbe(args);
     } else if (strcmp(command, "tlsprobe") == 0) {

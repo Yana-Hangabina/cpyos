@@ -150,6 +150,11 @@ class ActivityManager {
   void goToRecentBooks();
   void goToBrowser();
   void goToPlugins(bool showOpds);
+#if defined(CROSSPOINT_PLUGIN_RUNTIME)
+  // SD-installed native ELF plugin picker. Only linked when the target builds
+  // the plugin host (Plus port and the readpico_plugins bench environment).
+  void goToNativePlugins();
+#endif
   void goToReader(std::string path, bool allowFastInitialRefresh = false);
   void goToSleep(bool fromTimeout = false);
   void goToBoot();
