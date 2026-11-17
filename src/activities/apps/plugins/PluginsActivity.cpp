@@ -238,11 +238,13 @@ void PluginsActivity::promptRemove(const int row) {
   const auto& plugin = plugins_[pluginIndex];
   const std::string name = plugin.name.empty() ? plugin.dirName : plugin.name;
   const std::string dir = std::string(native_plugins::kPluginRoot) + "/" + plugin.dirName;
+  const std::string dataDir = std::string("/.crosspoint/plugin_data/") + plugin.dirName;
   app.clearTapFlash();
-  confirm_.ask(tr(STR_DELETE_ITEM_CONFIRM), name.c_str(), tr(STR_DELETE), [this, dir] {
+  confirm_.ask(tr(STR_DELETE_ITEM_CONFIRM), name.c_str(), tr(STR_DELETE), [this, dir, dataDir] {
     closeSwipeDelete();
     const bool ok = Storage.removeDir(dir.c_str());
-    LOG_INF("PLUG", "remove %s: %s", dir.c_str(), ok ? "ok" : "failed");
+    Storage.removeDir(dataDir.c_str());
+    LOG_INF("PLUG", "remove %s: %s (data included)", dir.c_str(), ok ? "ok" : "failed");
     rescan();
     nav.follow(listCount());
     requestUpdate(true);
