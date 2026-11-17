@@ -396,13 +396,13 @@ e4plus 必须 `esp32s31` + `partitions_plus_ota.csv`（两 6.375 MiB 槽），re
   与全系统等待/消息卡统一。
 - **Back 自动化**：`Activity::debugBack()` + readpico `CMD:BACK` 走
   `PluginActivity::beginExit()`；e4plus 用 shell `key back` 验证 Back 回到管理页。
-- **构建/真机**：Plus shell `build_shell` SUCCESS，镜像 6,124,464 B；两槽刷入并
+- **构建/真机**：Plus shell `build_shell` SUCCESS，镜像 6,124,512 B；两槽刷入并
   `Hash of data verified.`；插件页/2048/Back 截图在
   `artifacts/phase1_plugin_runtime/e4plus/`。
 - **仍待**：在线插件目录/下载、签名与权限、单插件资源限额、插件 SDK 包。
 
-- **合并后构建**：readpico_plugins 也通过：RAM 27.5%、Flash 5,511,259 / 6,684,672
-  (82.4%)、bin 5,516,528 B、`crossmux/0.7.0-rp`。Plus 镜像 6,124,464 B，两槽已刷；
+- **合并后构建**：readpico_plugins 也通过：RAM 27.5%、Flash 5,511,291 / 6,684,672
+  (82.4%)、bin 5,516,560 B、`crossmux/0.7.0-rp`。Plus 镜像 6,124,512 B，两槽已刷；
   readpico 设备本轮未再刷（上一轮 Phase1 镜像仍可运行，Phase2 共享代码已编译验证）。
 
 ### 67.8 Phase 2 收口：目录/安装、完整性、限额、SDK（2026-11-17）
