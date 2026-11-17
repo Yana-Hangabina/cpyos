@@ -27,6 +27,9 @@ file(GLOB DEVICE_SECRET_SRCS "${REPO_ROOT}/lib/DeviceSecret/*.cpp")
 file(GLOB NATIVE_PLUGIN_SRCS "${REPO_ROOT}/src/plugins/*.cpp")
 
 # Already compiled by cpyos_ui/cpyos_books, or not portable yet.
+# Native plugin builds ship the games as ELF packages; exclude the in-tree
+# game activities so the firmware image actually shrinks.
+list(FILTER ACTIVITY_SRCS EXCLUDE REGEX "/apps/(2048|sokoban|gomoku|minesweeper|sudoku|chinese-chess)/")
 list(FILTER ACTIVITY_SRCS EXCLUDE REGEX "/network/CrossPointWebServerActivity\\.cpp$")
 list(FILTER ACTIVITY_SRCS EXCLUDE REGEX "/network/CalibreConnectActivity\\.cpp$")
 list(FILTER THEME_SRCS EXCLUDE REGEX "/UITheme\\.cpp$")

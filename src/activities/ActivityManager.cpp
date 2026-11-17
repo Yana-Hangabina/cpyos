@@ -18,7 +18,7 @@
 #include "BootTimings.h"
 #include "CrossPointSettings.h"
 #include "OpdsServerStore.h"
-#if !defined(CROSSPOINT_PORT_MINIMAL_APPS)
+#if !defined(CROSSPOINT_PORT_MINIMAL_APPS) && !defined(CROSSPOINT_PLUGIN_RUNTIME)
 #include "apps/2048/Game2048Activity.h"
 #endif
 #if !defined(CROSSPOINT_PORT_MINIMAL_APPS)
@@ -33,12 +33,12 @@
 #if !defined(CROSSPOINT_PORT_MINIMAL_APPS)
 #include "apps/calculator/CalculatorActivity.h"
 #endif
-#if !defined(CROSSPOINT_PORT_MINIMAL_APPS)
+#if !defined(CROSSPOINT_PORT_MINIMAL_APPS) && !defined(CROSSPOINT_PLUGIN_RUNTIME)
 #include "apps/sokoban/SokobanGameActivity.h"
 #endif
 #include "components/SubpageLayout.h"
 #ifdef ENABLE_CHINESE_VERSION
-#if !defined(CROSSPOINT_PORT_MINIMAL_APPS)
+#if !defined(CROSSPOINT_PORT_MINIMAL_APPS) && !defined(CROSSPOINT_PLUGIN_RUNTIME)
 #include "apps/chinese-chess/ChineseChessMenuActivity.h"
 #endif
 #endif
@@ -49,10 +49,10 @@
 #endif
 #include "apps/weread/WeReadActivity.h"
 #endif
-#if !defined(CROSSPOINT_PORT_MINIMAL_APPS)
+#if !defined(CROSSPOINT_PORT_MINIMAL_APPS) && !defined(CROSSPOINT_PLUGIN_RUNTIME)
 #include "apps/gomoku/GomokuMenuActivity.h"
 #endif
-#if !defined(CROSSPOINT_PORT_MINIMAL_APPS)
+#if !defined(CROSSPOINT_PORT_MINIMAL_APPS) && !defined(CROSSPOINT_PLUGIN_RUNTIME)
 #include "apps/minesweeper/MinesweeperMenuActivity.h"
 #endif
 #if !defined(CROSSPOINT_PORT_MINIMAL_APPS)
@@ -71,7 +71,7 @@
 #include "plus_voice_activity.h"
 #include "plus_voice_memo_activity.h"
 #endif
-#if !defined(CROSSPOINT_PORT_MINIMAL_APPS)
+#if !defined(CROSSPOINT_PORT_MINIMAL_APPS) && !defined(CROSSPOINT_PLUGIN_RUNTIME)
 #include "apps/sudoku/SudokuMenuActivity.h"
 #endif
 #if !defined(CROSSPOINT_PORT_MINIMAL_APPS)
@@ -848,6 +848,7 @@ void ActivityManager::goToReadingStatsMenu() { replaceActivityWith<ReadingStatsM
 
 void ActivityManager::goToReadingStats() { replaceActivityWith<ReadingStatsActivity>(); }
 
+#if !defined(CROSSPOINT_PLUGIN_RUNTIME)
 void ActivityManager::goToSudoku() {
 #if defined(CROSSPOINT_PORT_MINIMAL_APPS)
   goToFullScreenMessage("This app is not ported to this hardware target yet.");
@@ -879,6 +880,7 @@ void ActivityManager::goToMinesweeper() {
   replaceActivityWith<MinesweeperMenuActivity>();
 #endif
 }
+#endif  // !CROSSPOINT_PLUGIN_RUNTIME
 
 void ActivityManager::goToPixelSwitch() {
 #if defined(CROSSPOINT_PORT_MINIMAL_APPS)
@@ -910,6 +912,7 @@ void ActivityManager::goToWoodfish() {
 #endif
 }
 
+#if !defined(CROSSPOINT_PLUGIN_RUNTIME)
 void ActivityManager::goToGame2048() {
 #if defined(CROSSPOINT_PORT_MINIMAL_APPS)
   goToFullScreenMessage("This app is not ported to this hardware target yet.");
@@ -917,6 +920,7 @@ void ActivityManager::goToGame2048() {
   replaceActivityWith<Game2048Activity>();
 #endif
 }
+#endif  // !CROSSPOINT_PLUGIN_RUNTIME
 
 void ActivityManager::goToAirPage() {
 #if defined(CROSSPOINT_PORT_MINIMAL_APPS)
@@ -953,6 +957,7 @@ void ActivityManager::goToStandby() {
 }
 
 #ifdef ENABLE_CHINESE_VERSION
+#if !defined(CROSSPOINT_PLUGIN_RUNTIME)
 void ActivityManager::goToChineseChess() {
 #if defined(CROSSPOINT_PORT_MINIMAL_APPS)
   goToFullScreenMessage("This app is not ported to this hardware target yet.");
@@ -960,6 +965,7 @@ void ActivityManager::goToChineseChess() {
   replaceActivityWith<ChineseChessMenuActivity>();
 #endif
 }
+#endif  // !CROSSPOINT_PLUGIN_RUNTIME
 #endif
 
 #ifdef ENABLE_CHINESE_VERSION
