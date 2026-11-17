@@ -36,7 +36,7 @@ def main() -> int:
         data = path.read_bytes()
         digest = hashlib.sha256(data).hexdigest()
         url = f"{args.base_url.rstrip('/')}/{pid}-{arch}.elf"
-        lines.append("\t".join([pid, name, version, "1", arch, str(len(data)), digest, url, ""]))
+        lines.append("\t".join([pid, name, version, "1", arch, str(len(data)), digest, url, "CPYOS native plugin"]))
     if len(lines) == 1:
         raise SystemExit("at least one --artifact is required")
     args.out.parent.mkdir(parents=True, exist_ok=True)
