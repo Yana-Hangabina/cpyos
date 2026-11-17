@@ -13,11 +13,13 @@ using appVisibility::appBit;
 void openFileTransfer() { activityManager.goToFileTransfer(); }
 void openOpdsBrowser() { activityManager.goToBrowser(); }
 void openReadingStats() { activityManager.goToReadingStatsMenu(); }
+#if !defined(CROSSPOINT_PLUGIN_RUNTIME)
 void openSudoku() { activityManager.goToSudoku(); }
 void openGomoku() { activityManager.goToGomoku(); }
 void openSokoban() { activityManager.goToSokoban(); }
 void openMinesweeper() { activityManager.goToMinesweeper(); }
 void openGame2048() { activityManager.goToGame2048(); }
+#endif
 void openUglyAvatar() { activityManager.goToUglyAvatar(); }
 void openStandby() { activityManager.goToStandby(); }
 void openAirPage() { activityManager.goToAirPage(); }
@@ -35,7 +37,9 @@ void openNativePlugins() { activityManager.goToNativePlugins(); }
 #endif
 #ifdef ENABLE_CHINESE_VERSION
 void openWeRead() { activityManager.goToWeRead(); }
+#if !defined(CROSSPOINT_PLUGIN_RUNTIME)
 void openChineseChess() { activityManager.goToChineseChess(); }
+#endif
 #ifdef BOARD_HAS_PSRAM
 void openJjwxc() { activityManager.goToJjwxc(); }
 void openWebBrowser() { activityManager.goToWebBrowser(); }
@@ -59,14 +63,20 @@ constexpr app_catalog::Entry kEntries[] = {
 #endif
     {AppId::AirPage, StrId::STR_AIRPAGE_TITLE, UIIcon::AirPage, &openAirPage},
     {AppId::ReadingStats, StrId::STR_READING_STATS, UIIcon::ReadingStats, &openReadingStats},
+#if !defined(CROSSPOINT_PLUGIN_RUNTIME)
     {AppId::Sudoku, StrId::STR_SUDOKU_TITLE, UIIcon::Sudoku, &openSudoku},
     {AppId::Gomoku, StrId::STR_GOMOKU_TITLE, UIIcon::Gomoku, &openGomoku},
     {AppId::Sokoban, StrId::STR_SOKOBAN_TITLE, UIIcon::Sokoban, &openSokoban},
+#endif
 #ifdef ENABLE_CHINESE_VERSION
+#if !defined(CROSSPOINT_PLUGIN_RUNTIME)
     {AppId::ChineseChess, StrId::STR_CHINESE_CHESS_TITLE, UIIcon::ChineseChess, &openChineseChess},
 #endif
+#endif
+#if !defined(CROSSPOINT_PLUGIN_RUNTIME)
     {AppId::Minesweeper, StrId::STR_MINESWEEPER_TITLE, UIIcon::Minesweeper, &openMinesweeper},
     {AppId::Game2048, StrId::STR_2048_TITLE, UIIcon::Game2048, &openGame2048},
+#endif
     {AppId::UglyAvatar, StrId::STR_UGLY_AVATAR, UIIcon::Avatar, &openUglyAvatar},
     {AppId::Buddy, StrId::STR_BUDDY_TITLE, UIIcon::Buddy, &openBuddy},
     {AppId::PixelSwitch, StrId::STR_PIXEL_SWITCH_TITLE, UIIcon::PixelSwitch, &openPixelSwitch},
