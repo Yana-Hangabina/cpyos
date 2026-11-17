@@ -96,3 +96,60 @@ size/author/description, and an error or crash status.
 - Read Pico on-device run and a `readpico`-arch package (build the same source
   with `arch: xtensa`).
 - Plugin permission metadata, signing, and automatic catalog/download.
+
+## Read Pico Phase 1 status (2026-11-17)
+
+- Shared Phase 1 host/UI is compiled for `readpico_plugins` (CROSSPOINT_PLUGIN_RUNTIME
+  already defined by that env). The ELF task stack is 20 KiB on Xtensa (Phase 0:
+  32 KiB failed to allocate, 20 KiB held).
+- Xtensa pilot: `bash plugins/native/2048/build_xtensa.sh` →
+  `dist-xtensa/plugin.elf` **2,668 B**, no `UND` symbols, only
+  `R_XTENSA_RELATIVE` relocations (`-ffreestanding -fno-builtin` removes the
+  compiler's `memset` import).
+- Firmware built with the new 6.375 MiB table:
+  `readpico_plugins` Flash **5,417,243 / 6,684,672 B (81.0%)**, RAM
+  **89,980 B (27.5%)**, `firmware.bin` **5,422,720 B**, app descriptor
+  `crossmux` / `0.7.0-rp`.
+  The shared `libesp_app_format.a` had stale metadata from another worktree;
+  the local archive was restored from `artifacts/platformio-recovery/` and its
+  32-byte project/version fields were corrected to `crossmux` / `0.7.0-rp`.
+  CI rebuilds this library from a clean tree.
+- Partition table + both app slots + pinyin/web/hyphen/i18n/emoji/core were
+  written; every segment reported `Hash of data verified.` The device did not
+  reboot into the app (USB-Serial/JTAG stopped answering after the write) and
+  needs a physical USB replug/power cycle before the on-device run.
+- Read Pico debug hooks: `CMD:PLUGINS` opens the picker, `CMD:MKDIR <path>`
+  creates the package directory. The normal install path remains file transfer;
+  the 2.7 KiB ELF can be pushed with `exp/putfile.py` (64-byte paced) once the
+  console is back.
+
+### Read Pico bench console note
+
+`readpico_plugins` now defines `ENABLE_SERIAL_LOG` + `LOG_LEVEL=2` so the debug
+`CMD:PUTFILE`/`CMD:MKDIR` commands exist (they are compiled out of release).
+Debug firmware is **5,502,384 B**. Opening the port with pyserial (DTR/RTS
+toggled) wedged the USB-Serial/JTAG unit twice; use the raw termios session from
+`exp/plus_session.py` (`RawPort`) or `exp/mon_device.py` instead. A physical USB
+replug restores the chip; do not chain esptool retries while it is wedged.
+
+### Read Pico on-device result (2026-11-17, after USB replug)
+
+The device recovered after a physical USB replug. The 6.375 MiB table and both
+app slots boot (`0.7.0-rp`), the SD data partition mounts, and the plugin picker
+lists `2048`. The first launch exposed a real loader bug, not a plugin bug:
+
+- **Symptom**: `Guru Meditation (LoadStoreError)` in `GfxRenderer::drawText`,
+  `EXCVADDR` pointing at plugin `.text` alias; `draw_text text=0x42...af2`.
+- **Root cause**: `.text` was 0x536 bytes. The loader rounded
+  `sec[text].size` up to 0x538, which made the first two bytes of `.rodata`
+  (starting at vaddr 0x6f2) look like `.text`. Xtensa `l32r` literals pointing
+  at `.rodata` were remapped to the instruction alias; the first data read from
+  that address faulted.
+- **Fix**: keep the real (unaligned) `.text` size in `sec[text].size` for
+  symbol lookups; the executable allocation is still padded separately
+  (`text_alloc_span`). See `native_plugins/ElfLoader/src/esp_elf.c`.
+- **After fix**: 2048 renders, d-pad events move tiles (bench `ROWDOWN` maps to
+  Down), `HOME` exits cleanly (`2048 exiting` / `finished`), no panic.
+  `readpico_plugins` final image **5,502,880 B**, `crossmux` / `0.7.0-rp`.
+- Back is the same host path as e4plus but was not pressed physically in this
+  session; `HOME` verified task teardown and the parent activity transition.

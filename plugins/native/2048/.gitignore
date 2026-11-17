@@ -2,3 +2,4 @@ build/
 dist/
 sdkconfig
 sdkconfig.old
+dist-xtensa/

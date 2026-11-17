@@ -338,3 +338,44 @@ e4plus 必须 `esp32s31` + `partitions_plus_ota.csv`（两 6.375 MiB 槽），re
 
 真实安装/更新 UI（现在靠文件传输/串口拷贝）、包签名/权限、MMU 级隔离（插件崩溃仍会重启
 设备，但 `.running` 会标记）、readpico 真机与 `xtensa` 包、插件目录自动下载。
+
+### 67.6 Read Pico Phase 1（2026-11-17）
+
+- **代码同步**：把 e4plus Phase 1 的共享部分（`src/plugins/`、插件活动、
+  AppCatalog/AppVisibility/ActivityManager、2048 源、隔离脚本/文档）应用到 readpico
+  worktree `work/plugin-runtime`；**不复制 `ports/metalio_plus` 的构建改动**。readpico
+  `readpico_plugins` env 已有 `CROSSPOINT_PLUGIN_RUNTIME=1`，Phase 1 宿主直接编译。
+- **Xtensa 插件**：`plugins/native/2048/build_xtensa.sh` → 2,668 B；
+  `-ffreestanding -fno-builtin` 是必须的（否则编译器引入 `memset` UND）。只保留
+  `R_XTENSA_RELATIVE`，无 libc/PLT。manifest 用 `manifest-xtensa.json`（arch=xtensa）。
+- **栈**：Xtensa 用 **20 KiB** 内部栈（32 KiB 在 Phase 0 分配失败）；e4plus 仍 24 KiB。
+- **6.375 MiB 对齐**：`readpico_plugins` 按 `partitions_readpico.csv` 构建
+  Flash **5,417,243 / 6,684,672 B (81.0%)**、RAM **89,980 B (27.5%)**、bin
+  **5,422,720 B**，app_desc `crossmux` / `0.7.0-rp`（共享
+  `libesp_app_format.a` 的元数据已用 `artifacts/platformio-recovery/` 恢复并把
+  project/version 字段改为正确值；CI 干净构建不需要这一步）。
+- **已写设备**：新分区表、app0(0x10000)、app1(0x670000)、pinyin@0xCD0000、
+  web@0xD26000、hyphen@0xD60000、i18n@0xDD0000、emoji@0xE30000、core@0xE50000；
+  每段 `Hash of data verified.`。**写完后设备 USB-Serial/JTAG 不再应答，需要物理
+  拔插 USB/断电重启**后才能继续；不要在这之前反复 esptool 重试。
+- **调试入口**：`CMD:PLUGINS` 打开插件列表，`CMD:MKDIR <path>` 建包目录；
+  2.7 KB 的插件可用 `exp/putfile.py`（64 B 节流）上传到
+  `/.crosspoint/plugins/2048/`。
+- **未完成**：readpico 上的插件列表/启动/输入/Back 与截图；恢复 USB 后先确认
+  启动版本 `0.7.0-rp`、I18N/数据分区正常，再传包测试。
+
+#### 67.6a Read Pico 复测结果（2026-11-17）
+
+- 新 6.375 MiB 表 + app0/app1 + 数据分区已刷入；设备启动 `0.7.0-rp`，SD 数据分区正常，
+  `CMD:PLUGINS` 列表出现 `2048`。
+- 首次启动插件崩溃：`GfxRenderer::drawText` LoadStoreError，插件 `.text` alias 被当字符串读。
+  根因是 **`.text` 大小 0x536 被 loader 向上对齐到 0x538，吞掉了 `.rodata` 起始 0x6f2 的前两字节**；
+  `l32r` 的 rodata 指针因此被 `elf_remap_text` 映射到 I-bus alias。
+  修法：`sec[TEXT].size` 保留真实未对齐大小，分配时仍单独对齐（`text_alloc_span`）；
+  改动在 `native_plugins/ElfLoader/src/esp_elf.c`。
+- 修复后 2048 正常渲染；`CMD:ROWDOWN`（bench 映射 Down）移动合并；`CMD:HOME` 退出时
+  `2048 exiting`/`finished`，任务干净结束，无 panic。最终镜像 **5,502,880 B**、`crossmux/0.7.0-rp`。
+- 插件扫描改用 `HalFile` 目录迭代：readpico 的 `SDCardManager::listFiles` **跳过目录**，
+  旧实现只看到 Retry 行；e4plus 的 listFiles 恰好返回目录，所以此前没暴露。
+- 串口安装用 raw termios（不碰 DTR/RTS）的 `RawPort`；pyserial 打开/关闭会把 readpico
+  USB-Serial/JTAG 弄死，只能拔插恢复。

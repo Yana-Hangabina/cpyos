@@ -22,7 +22,13 @@ extern GfxRenderer renderer;
 
 namespace {
 
+#if defined(__XTENSA__)
+// Phase 0 on Read Pico: 32 KiB internal stacks failed to allocate, 20 KiB held
+// the loader plus the embedded plugin. The plugin image itself is in PSRAM.
+constexpr uint32_t kPluginTaskStackBytes = 20480;
+#else
 constexpr uint32_t kPluginTaskStackBytes = 24576;
+#endif
 constexpr UBaseType_t kPluginTaskPriority = 5;
 constexpr size_t kEventQueueDepth = 16;
 constexpr uint32_t kStopTimeoutMs = 4000;

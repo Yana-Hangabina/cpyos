@@ -177,12 +177,30 @@ bool loadPlugin(const std::string& dirName, PluginInfo& out) {
 }
 
 std::vector<PluginInfo> scan() {
+  std::vector<std::string> dirs;
+  HalFile root = Storage.open(kPluginRoot, O_RDONLY);
+  if (root.isOpen() && root.isDirectory()) {
+    root.rewindDirectory();
+    for (HalFile entry = root.openNextFile(); entry; entry = root.openNextFile()) {
+      if (!entry.isDirectory()) {
+        entry.close();
+        continue;
+      }
+      char name[64] = {};
+      entry.getName(name, sizeof(name));
+      entry.close();
+      if (name[0] != '\0' && name[0] != '.' && isSafePluginId(name) && dirs.size() < 64) {
+        dirs.emplace_back(name);
+      }
+    }
+    root.close();
+  } else {
+    LOG_INF("PLUG", "plugin root missing: %s", kPluginRoot);
+  }
+
   std::vector<PluginInfo> plugins;
-  const std::vector<String> entries = Storage.listFiles(kPluginRoot, 64);
-  plugins.reserve(entries.size());
-  for (const auto& entry : entries) {
-    const std::string dirName(entry.c_str());
-    if (dirName.empty() || dirName[0] == '.') continue;
+  plugins.reserve(dirs.size());
+  for (const auto& dirName : dirs) {
     const std::string manifestPath = std::string(kPluginRoot) + "/" + dirName + "/" + kManifestName;
     if (!Storage.exists(manifestPath.c_str())) continue;
     PluginInfo info;

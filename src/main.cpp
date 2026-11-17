@@ -122,6 +122,10 @@
 #include "util/Timezones.h"
 #include "util/UserGuide.h"
 
+#if defined(CROSSPOINT_PLUGIN_RUNTIME)
+#include "plugin_demo.h"
+#endif
+
 #if CROSSPOINT_VECTOR_FONTS
 // Rendering (incl. FreeType TTF rasterization) runs on the Arduino loop task.
 // The default 8 KB stack overflows inside FreeType's FT_Open_Face / variable-font
@@ -1759,6 +1763,28 @@ void loop() {
         logSerial.write(buf, bufferSize);
         logSerial.printf("SCREENSHOT_END\n");
       }
+#if defined(CROSSPOINT_PLUGIN_RUNTIME)
+      else if (cmd == "PLUGINS") {
+        activityManager.goToNativePlugins();
+        LOG_INF("PLUG", "opening the native plugin picker");
+      } else if (cmd.startsWith("MKDIR ")) {
+        String path = cmd.substring(6);
+        path.trim();
+        if (path.length() < 2 || path[0] != '/') {
+          LOG_ERR("DBG", "usage: MKDIR <absolute path>");
+        } else {
+          LOG_INF("DBG", "MKDIR %s %s", path.c_str(), Storage.mkdir(path.c_str(), true) ? "ok" : "failed");
+        }
+      } else if (cmd == "PLUGIN" || cmd.startsWith("PLUGIN ")) {
+        const int space = cmd.indexOf(' ');
+        const String arg = space > 0 ? cmd.substring(space + 1) : String();
+        consolePlugin(arg.length() > 0 ? arg.c_str() : nullptr);
+      } else if (cmd == "PLUGINLOOP" || cmd.startsWith("PLUGINLOOP ")) {
+        const int space = cmd.indexOf(' ');
+        const String arg = space > 0 ? cmd.substring(space + 1) : String();
+        consolePluginLoop(arg.length() > 0 ? arg.c_str() : nullptr);
+      }
+#endif
 #if defined(ENABLE_CHINESE_VERSION) && defined(BOARD_HAS_PSRAM)
       else if (cmd == "BROWSER" || cmd.startsWith("BROWSER ")) {
         const int space = cmd.indexOf(' ');
