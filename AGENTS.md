@@ -396,13 +396,13 @@ e4plus 必须 `esp32s31` + `partitions_plus_ota.csv`（两 6.375 MiB 槽），re
   与全系统等待/消息卡统一。
 - **Back 自动化**：`Activity::debugBack()` + readpico `CMD:BACK` 走
   `PluginActivity::beginExit()`；e4plus 用 shell `key back` 验证 Back 回到管理页。
-- **构建/真机**：Plus shell `build_shell` SUCCESS，镜像 6,124,512 B；两槽刷入并
+- **构建/真机**：Plus shell `build_shell` SUCCESS，镜像 6,125,568 B；两槽刷入并
   `Hash of data verified.`；插件页/2048/Back 截图在
   `artifacts/phase1_plugin_runtime/e4plus/`。
 - **仍待**：在线插件目录/下载、签名与权限、单插件资源限额、插件 SDK 包。
 
 - **合并后构建**：readpico_plugins 也通过：RAM 27.5%、Flash 5,511,291 / 6,684,672
-  (82.4%)、bin 5,516,560 B、`crossmux/0.7.0-rp`。Plus 镜像 6,124,512 B，两槽已刷；
+  (82.4%)、bin 5,516,560 B、`crossmux/0.7.0-rp`。Plus 镜像 6,125,568 B，两槽已刷；
   readpico 设备本轮未再刷（上一轮 Phase1 镜像仍可运行，Phase2 共享代码已编译验证）。
 
 ### 67.8 Phase 2 收口：目录/安装、完整性、限额、SDK（2026-11-17）
@@ -438,6 +438,11 @@ e4plus 必须 `esp32s31` + `partitions_plus_ota.csv`（两 6.375 MiB 槽），re
   由 `scripts/build_plugin_catalog.py` 生成；Pages 发布后默认远程目录才可用。
 - **验收**：`scripts/plugin_back_smoke.py --target readpico` **PASS**；本地目录安装
   `Demo 2048`（Xtensa 2,668 B）并显示已安装；最终 readpico RAM 27.5%、
-  Flash 5,512,983 / 6,684,672 (82.5%)、bin 5,518,240 B、`crossmux/0.7.0-rp`。
+  Flash 5,513,163 / 6,684,672 (82.5%)、bin 5,518,432 B、`crossmux/0.7.0-rp`。
 - **远端目录未实测**：设备连到的 AP 是 10.229.51.21，Mac 在 30.128.92.189，不同子网，
   `status -1`；本地 `file://` 目录、安装、更新、持久化均已实测。
+
+- **卸载**：删除插件包时同时删除 `/.crosspoint/plugin_data/<id>`；更新保留数据。
+  `site/plugins` 中的 2048 资源已更新为 1.1.0（持久化版本）。最终 readpico 镜像
+  **5,518,432 B**、Flash 5,513,163 / 6,684,672 (82.5%)；e4plus 构建
+  **6,125,568 B**（设备未连接，未刷入）。

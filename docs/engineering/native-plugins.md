@@ -267,10 +267,13 @@ Read Pico.
   - Local SD catalog installed `Demo 2048` (Xtensa, 2,668 B) and listed it as
     installed alongside 2048.
   - Firmware final: RAM **90,164 / 327,680 (27.5%)**, Flash
-    **5,512,983 / 6,684,672 (82.5%)**, bin **5,518,240 B**,
+    **5,513,163 / 6,684,672 (82.5%)**, bin **5,518,432 B**,
     `crossmux / 0.7.0-rp`.
   - Remote catalog: the device connected to the AP (`10.229.51.21`) but the Mac
     was on a different subnet (`30.128.92.189`), so the local HTTPS/HTTP
     harness was unreachable; the fetch path returned `status -1`. The local
     catalog path and installer are verified; remote publication is ready but
     still needs a reachable host/Pages deployment.
+
+- Uninstalling a package now removes its scoped data directory as well; updates
+  keep it. `site/plugins` carries the 1.1.0 persistence builds.
