@@ -1,5 +1,5 @@
 set(MAIN_SRCS "main.c")
-set(MAIN_REQUIRES cpyos_metalio_bsp spi_flash esp_tinyusb bt app_update nvs_flash esp_partition)
+set(MAIN_REQUIRES cpyos_metalio_bsp spi_flash esp_tinyusb bt app_update nvs_flash esp_partition elf_loader)
 if(DEFINED ENV{CPYOS_UI_PROBE})
     list(APPEND MAIN_SRCS "ui_probe.cpp")
     list(APPEND MAIN_REQUIRES cpyos_ui cpyos_books)
@@ -18,7 +18,7 @@ if(DEFINED ENV{CPYOS_SHELL_DEMO})
     if(NOT web_pages_result EQUAL 0)
         message(FATAL_ERROR "gen_web_pages.py failed (${web_pages_result})")
     endif()
-    list(APPEND MAIN_SRCS "shell_demo.cpp" "plus_ai_key.cpp" "plus_ai_key_sampler.cpp" "plus_ai_key_routing.cpp" "plus_log_mirror.cpp" "web_transfer.cpp" "web_plugins.cpp" "web_stores.cpp" "ws_upload.cpp" "webdav.cpp" "usb_msc.cpp")
+    list(APPEND MAIN_SRCS "shell_demo.cpp" "plugin_demo.cpp" "plus_ai_key.cpp" "plus_ai_key_sampler.cpp" "plus_ai_key_routing.cpp" "plus_log_mirror.cpp" "web_transfer.cpp" "web_plugins.cpp" "web_stores.cpp" "ws_upload.cpp" "webdav.cpp" "usb_msc.cpp")
     # esp_driver_usb_serial_jtag: the bench console disables the VFS CR->LF
     # translation so binary uploads survive (see shell_demo.cpp).
     list(APPEND MAIN_REQUIRES cpyos_ui cpyos_books cpyos_app esp_http_server esp_driver_usb_serial_jtag esp_driver_uart )

@@ -59,6 +59,7 @@ extern "C" bool plus_last_push_tps_ok();
 #include "plus_voice_activity.h"
 #include "plus_voice_client.h"
 #include "PlusCellular.h"
+#include "plugin_demo.h"
 #include <SoundFeedback.h>
 
 
@@ -907,7 +908,7 @@ void consoleHelp() {
     // Bench/debug hooks (kept on one line so `help` stays scannable).
     printf("          act aikey areatest audio badge btmap cleanrect vcom battlog boothang btaudio cat cellprobe cellular cellularforget clean "
            " confirm cpu dict dns embfont fastturn fbclear fbink flpresent hash httpprobe imgtest logtest ls mkdir open orient "
-           " part pwrdemo pwrhold reboot resolve retrysd ring rm sdformat sdhealth sdhealthfail sdremount sdpark sdrename "
+           " part plugindemo [path] pluginloop <n> [path] pwrdemo pwrhold reboot resolve retrysd ring rm sdformat sdhealth sdhealthfail sdremount sdpark sdrename "
            " sdstress sleepbadge slpdiag slpusb standby sync tail textaa touchdown touchup voiceprobe volume vtext wave wifisaved\n");
 }
 
@@ -2307,7 +2308,11 @@ void consoleExec(char* line) {
     while (*args != '\0' && *args != ' ') ++args;
     if (*args == ' ') *args++ = '\0';
     if (*command == '\0') return;
-    if (strcmp(command, "help") == 0) {
+    if (strcmp(command, "plugindemo") == 0) {
+        consolePlugin(args);
+    } else if (strcmp(command, "pluginloop") == 0) {
+        consolePluginLoop(args);
+    } else if (strcmp(command, "help") == 0) {
         consoleHelp();
     } else if (strcmp(command, "flash") == 0) {
         consoleFlash(args);

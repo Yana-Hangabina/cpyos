@@ -6,7 +6,9 @@ cmake_minimum_required(VERSION 3.16)
 # The local test script stamps bring-up images with -DPROJECT_VER=...-untested;
 # normal builds keep the product version.
 if(NOT DEFINED PROJECT_VER)
-    set(PROJECT_VER "0.3.1-plus-test1")
+    # AGENTS §66.4: every device image carries its own tag so a version string
+    # identifies the hardware without the About/crash pages lying.
+    set(PROJECT_VER "0.3.1-plus-test1-e4p")
 endif()
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
