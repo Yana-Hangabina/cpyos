@@ -103,13 +103,17 @@
 #include "activities/settings/TextSettingsActivity.h"
 #include "activities/util/ConfirmationActivity.h"
 #include "activities/util/KeyboardEntryActivity.h"
+#if !defined(CROSSPOINT_PLUGIN_RUNTIME)
 #include "activities/apps/2048/Game2048Activity.h"
+#endif
 #if defined(CROSSPOINT_SYSTEM_FONT_PACK)
 #include "activities/util/FontCompareActivity.h"
 #endif
 #include "activities/util/PhotoDemoActivity.h"
+#if !defined(CROSSPOINT_PLUGIN_RUNTIME)
 #include "activities/apps/sokoban/SokobanGameActivity.h"
 #include "activities/apps/minesweeper/MinesweeperGameActivity.h"
+#endif
 #endif
 #include "activities/settings/LanguageSelectActivity.h"
 #include "activities/settings/SdFirmwareUpdateActivity.h"
@@ -1912,9 +1916,11 @@ void loop() {
           const int space = cmd.indexOf(' ');
           activity->debugSetContentsFilter(space > 0 ? cmd.substring(space + 1).toInt() : 1);
         }
+#if !defined(CROSSPOINT_PLUGIN_RUNTIME)
       } else if (cmd == "MINES") {
         activityManager.pushActivity(makeUniqueNoThrow<MinesweeperGameActivity>(
             renderer, mappedInputManager, MinesweeperBoard::Difficulty::Easy));
+#endif
       } else if (cmd == "GRAYSTATS") {
         // Grayscale/16-level scan entry points since the last take (the paths that
         // bypass displayBuffer, e.g. the Home dashboard and image pages).
@@ -2049,11 +2055,13 @@ void loop() {
 #endif
       } else if (cmd == "APPS") {
         activityManager.pushActivity(makeUniqueNoThrow<MyActivity>(renderer, mappedInputManager, 1));
+#if !defined(CROSSPOINT_PLUGIN_RUNTIME)
       } else if (cmd == "SOKOBAN") {
         activityManager.pushActivity(makeUniqueNoThrow<SokobanGameActivity>(renderer, mappedInputManager));
       } else if (cmd == "2048") {
         activityManager.pushActivity(
             makeUniqueNoThrow<Game2048Activity>(renderer, mappedInputManager));
+#endif
       } else if (cmd.startsWith("GAMEMOVE")) {
         if (auto* activity = activityManager.currentActivityPtr()) {
           const int space = cmd.indexOf(' ');
