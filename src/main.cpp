@@ -100,6 +100,7 @@
 #include "pdf/PdfEngineUpdate.h"
 #endif
 #include "activities/network/WifiSelectionActivity.h"
+#include "NetworkStartup.h"
 #ifdef ENABLE_CHINESE_VERSION
 #include "FontExtras.h"
 #include "activities/settings/FontDownloadActivity.h"
@@ -2354,7 +2355,11 @@ void loop() {
         if (!cred.has_value()) {
           logSerial.printf("WIFICONNECT no saved network\n");
         } else {
-          WiFi.mode(WIFI_STA);
+          // Route through NetworkStartup, not WiFi.mode: a raw mode call while a
+          // connect attempt is in flight returns ESP_ERR_WIFI_STATE ("sta is
+          // connecting, cannot set config") and dropped a working association on
+          // 2026-11-20.  setMode is the project rule (AGENTS.md section 60).
+          NetworkStartup::setMode(renderer, WIFI_STA);
           WiFi.begin(cred->ssid.c_str(), cred->password.c_str());
           const uint32_t deadline = millis() + 15000;
           while (WiFi.status() != WL_CONNECTED && static_cast<int32_t>(deadline - millis()) > 0) delay(100);
