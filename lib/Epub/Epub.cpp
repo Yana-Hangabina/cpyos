@@ -4,6 +4,7 @@
 #include <GifImageLayout.h>
 #include <GifLimitedWriter.h>
 #include <GifToBmpConverter.h>
+#include <BookCachePrune.h>
 #include <HalStorage.h>
 #include <JpegToBmpConverter.h>
 #include <Logging.h>
@@ -910,18 +911,13 @@ bool Epub::loadSyncMetadata(SyncMetadata& metadata) {
 }
 
 bool Epub::clearCache() const {
-  if (!Storage.exists(cachePath.c_str())) {
-    LOG_DBG("EPB", "Cache does not exist, no action needed");
-    return true;
+  // Prune, do not rmtree: this directory also holds annotations.bin, bookmarks.bin and
+  // progress.bin, which are the reader's data and cannot be rebuilt.
+  const bool cleared = book_cache::pruneRegenerable(cachePath);
+  if (cleared) {
+    LOG_DBG("EPB", "Cache cleared successfully");
   }
-
-  if (!Storage.removeDir(cachePath.c_str())) {
-    LOG_ERR("EPB", "Failed to clear cache");
-    return false;
-  }
-
-  LOG_DBG("EPB", "Cache cleared successfully");
-  return true;
+  return cleared;
 }
 
 void Epub::setupCacheDir() const {
