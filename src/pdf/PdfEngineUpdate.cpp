@@ -189,12 +189,15 @@ Failure fetchRelease(Release& release, std::string& detail, const bool* cancelFl
   }
 
   if (!got) {
-    if (!readCache(text)) {
-      detail = "manifest unreachable and no cache";
-      return Failure::Manifest;
-    }
-    // Cached manifest: still valid only if it matches this firmware (checked below).
-  } else {
+    // Never answer a failed fetch from the cache.  The cache holds the previous
+    // release, so its tag describes a different appTag -- and reporting that as
+    // "engine build does not match this firmware" turned a plain network failure
+    // into a misleading verdict (device log 2026-11-20: status -1, then a tag
+    // check against ec59.. while the running image was 7892..).
+    detail = "manifest fetch failed";
+    return Failure::Network;
+  }
+  {
     writeCache(text);
   }
 

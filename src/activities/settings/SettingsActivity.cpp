@@ -574,9 +574,12 @@ void SettingsActivity::rebuildSettingsLists() {
   systemSettings.push_back(SettingInfo::Action(StrId::STR_SD_FIRMWARE_UPDATE, SettingAction::SdFirmwareUpdate));
   systemSettings.push_back(SettingInfo::Action(StrId::STR_SCREEN_REPAIR, SettingAction::ScreenRepair));
 #if defined(CROSSPOINT_PDF_XIP)
-  systemSettings.push_back(SettingInfo::Action(StrId::STR_PDF_ENGINE_UPDATE, SettingAction::PdfEngine));
 #endif
   systemSettings.push_back(SettingInfo::Action(StrId::STR_PLUGINS, SettingAction::Plugins));
+#if defined(CROSSPOINT_PDF_XIP)
+  // Maintenance for a plugin-like component: updated from the network, never from a card.
+  systemSettings.push_back(SettingInfo::Action(StrId::STR_PDF_ENGINE_UPDATE, SettingAction::PdfEngine));
+#endif
   systemSettings.push_back(SettingInfo::Action(StrId::STR_KEYBOARD_LAYOUTS, SettingAction::KeyboardLayouts));
   systemSettings.push_back(SettingInfo::Action(StrId::STR_ABOUT, SettingAction::About));
   systemSettings.push_back(SettingInfo::Action(StrId::STR_LANGUAGE, SettingAction::Language));
@@ -1250,17 +1253,10 @@ void SettingsActivity::toggleCurrentSetting() {
         };
         // Rebuilt per open, not static: tr() resolves against the current
         // language, which the user can change on this very screen.
-        const char* kEngineOptions[3] = {tr(STR_CHECK_UPDATES), tr(STR_PDF_ENGINE_INSTALL), tr(STR_CANCEL)};
-        optionPopup.showMessage(tr(STR_PDF_ENGINE_UPDATE), "", kEngineOptions, 3, 0,
+        const char* kEngineOptions[2] = {tr(STR_CHECK_UPDATES), tr(STR_CANCEL)};
+        optionPopup.showMessage(tr(STR_PDF_ENGINE_UPDATE), "", kEngineOptions, 2, 0,
                                 [&](const int idx) {
-                                  if (idx == 1) {
-                                    installFromCard();
-                                    return;
-                                  }
-                                  if (idx != 0) {
-                                    requestUpdate();
-                                    return;
-                                  }
+                                  if (idx != 0) return;
                                   // Fetch + verify happen in a PSRAM-stack worker;
                                   // the activity installs from its own internal
                                   // stack once the download lands.

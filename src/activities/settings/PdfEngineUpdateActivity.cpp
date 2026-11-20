@@ -17,6 +17,8 @@
 #include "WifiCredentialStore.h"
 #include "pdf/PdfModuleRuntime.h"
 
+#include <esp_heap_caps.h>
+
 namespace {
 
 constexpr uint32_t kConnectTimeoutMs = 15000;
@@ -81,6 +83,18 @@ void PdfEngineUpdateActivity::onEnter() {
 }
 
 void PdfEngineUpdateActivity::connectAndStart() {
+  // Wi-Fi needs a contiguous internal block; with a PDF open the reader holds
+  // enough of that heap to make esp_wifi_init fail with ESP_ERR_NO_MEM (seen
+  // 2026-11-20: largest internal block 7,668 B).  Say so before painting a
+  // connection that cannot happen.
+  constexpr size_t kMinInternalBlock = 12 * 1024;
+  if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < kMinInternalBlock) {
+    LOG_ERR("PDFENG", "engine update needs %u B of internal heap; largest is %u B",
+            static_cast<unsigned>(kMinInternalBlock),
+            static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
+    showResult(tr(STR_UPDATE_FAILED), tr(STR_DICT_LOW_MEMORY), false);
+    return;
+  }
   // Reuse the live session when there is one (Settings > Wi-Fi, the browser);
   // otherwise associate with the last saved network, silently -- the user
   // already chose it once, and a second sheet here would just be a wall.
