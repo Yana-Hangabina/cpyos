@@ -55,7 +55,17 @@ if(DEFINED ENV{CPYOS_SHELL_DEMO})
     # Bench/demo images: fresh settings start at sleep=never. The feature is
     # still usable from Settings; release packaging must NOT define this.
     target_compile_definitions(${COMPONENT_LIB} PRIVATE CPYOS_DEV_SLEEP_DEFAULT_NEVER=1)
+    # Keep the shell's privateSource anchor in sync with the two component
+    # CMake files: an existing src/jjwxc checkout is enabled automatically.
+    set(_cpyos_main_jjwxc 0)
     if(DEFINED ENV{CPYOS_PLUS_JJWXC})
+        if(NOT "$ENV{CPYOS_PLUS_JJWXC}" STREQUAL "0")
+            set(_cpyos_main_jjwxc 1)
+        endif()
+    elseif(IS_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}/../../../src/jjwxc")
+        set(_cpyos_main_jjwxc 1)
+    endif()
+    if(_cpyos_main_jjwxc)
         # The shell anchors the private booksource adapter (see shell_demo).
         target_compile_definitions(${COMPONENT_LIB} PRIVATE CROSSPOINT_BOOKSOURCE_JJWXC=1)
     endif()

@@ -41,9 +41,9 @@ class PlusResourcesActivity final : public UiListActivity {
   bool paintOverlayBeforePresent() override;
 
  private:
-  enum class State : uint8_t { List, Binding, Fetching, Downloading, Error };
+  enum class State : uint8_t { List, Connecting, Binding, Fetching, Downloading, Error };
   enum class Job : uint8_t { None, Bind, Fetch, Download, Probe };
-  enum class PendingAction : uint8_t { None, Bind, Fetch, Download };
+  enum class PendingAction : uint8_t { None, Bind, Fetch, Download, Probe };
 
   bool busy() const { return job_ != Job::None; }
   void rebuildRows();
@@ -54,11 +54,12 @@ class PlusResourcesActivity final : public UiListActivity {
   void beginBindJob();
   void beginFetchJob();
   void beginDownloadJob(int item_index);
-  void startProbe();
+  void beginProbeJob();
+  void startProbe(bool user_initiated = true, bool from_enter = false);
   void scheduleProbe();
   void drawBindGuide();
   bool handleBindGuideInput();
-  void ensureWifi();
+  bool ensureWifi(bool allow_picker);
   void onWifiSelectionComplete(bool success);
   bool startWorker(Job job, int item_index);
   static void workerTrampoline(void* param);
@@ -85,6 +86,8 @@ class PlusResourcesActivity final : public UiListActivity {
   bool fetched_ = false;
   bool bound_ = false;
   bool bind_guide_ = false;
+  bool auto_probe_pending_ = false;
+  bool probe_from_enter_ = false;
   std::string bind_url_;
   uint32_t next_probe_ms_ = 0;
   uint32_t probe_deadline_ms_ = 0;

@@ -9,16 +9,17 @@
 
 // CloudZao third-party firmware resource API for the Metalio E-INK4 Plus.
 //
-// The four endpoints and their wire contract are documented at
-// https://burner.cloudzao.com/zh/ota-docs (protocol 1.0, 2026-11-16):
+// The endpoints and their wire contract are documented at
+// https://burner.cloudzao.com/zh/ota-docs (protocol 1.1, 2026-11-18):
 //   POST   /xiaozhi/api/firmware-resources/ota
 //   POST   /xiaozhi/api/firmware-resources/push-resources/next
 //   DELETE /xiaozhi/api/firmware-resources/push-resources
+//   POST   /xiaozhi/api/firmware-ota/check  (plus_ota.cpp)
 // The developer key is sent as X-Resource-Key; it is never logged. The key is
 // read from PLUS_RESOURCE_KEY (injected from the gitignored
 // plus_resource_key.local) or, when that is absent, from
-// /.crosspoint/resource_key on the SD card. The OTA key is a different header
-// (X-OTA-Key) and is deliberately not reused here.
+// /.crosspoint/resource_key on the SD card. The same key now authenticates the
+// community firmware OTA query; there is no separate X-OTA-Key.
 
 namespace plus_resources {
 
@@ -35,7 +36,8 @@ struct Item {
   PsramString name;          // filename from the service
   PsramString display_name;  // resourceName when present
   PsramString content_type;
-  PsramString download_url;  // signed URL: never log it
+  PsramString community_type;  // wallpaper / badge / book_cover / reading_background
+  PsramString download_url;    // signed URL: never log it
   PsramString format;
   PsramString font_style;
   PsramString sha256;
@@ -79,6 +81,8 @@ using ProgressFn = void (*)(size_t done, size_t total, void* ctx);
 // prints its value; only the source and length are logged.
 bool configured();
 const char* keySource();
+// Internal: the same secret used as X-Resource-Key (never log or display it).
+const char* keyValue();
 
 const char* deviceId();
 const char* currentVersion();

@@ -391,6 +391,7 @@ std::string listError(const std::string& body, int status) {
 
 bool configured() { return activeKey()[0] != '\0'; }
 const char* keySource() { activeKey(); return g_key_source.c_str(); }
+const char* keyValue() { return activeKey(); }
 const char* deviceId() { return plus_ota::deviceId(); }
 const char* currentVersion() { return plus_ota::currentVersion(); }
 
@@ -401,12 +402,17 @@ BindResult bindDevice() {
     return result;
   }
 
+  // The resource and OTA services register this board under different strings.
+  // Keep the resource payload here instead of borrowing the OTA display names.
+  constexpr const char* kResourceBoard = "metalio-e-ink4-plus";
+  constexpr const char* kResourceChip = "esp32s31";
+  constexpr const char* kResourceApp = "cpyos";
   JsonDocument request;
-  request["application"]["name"] = plus_ota::appName();
+  request["application"]["name"] = kResourceApp;
   request["application"]["version"] = plus_ota::currentVersion();
-  request["board"]["type"] = plus_ota::boardName();
+  request["board"]["type"] = kResourceBoard;
   request["board"]["mac"] = plus_ota::deviceId();
-  request["chip_model_name"] = plus_ota::chipName();
+  request["chip_model_name"] = kResourceChip;
   std::string payload;
   serializeJson(request, payload);
 
@@ -551,6 +557,7 @@ FetchResult fetchResources() {
     const char* display = object["resourceName"] | "";
     item.display_name = display[0] != '\0' ? display : name;
     item.content_type = object["contentType"] | "";
+    item.community_type = object["communityResourceType"] | "";
     item.download_url = url;
     item.format = object["format"] | "";
     item.font_style = object["fontStyle"] | "";
