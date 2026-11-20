@@ -52,6 +52,7 @@ void openNativePlugins() { activityManager.goToNativePlugins(); }
 void openWeRead() { activityManager.goToWeRead(); }
 #if !defined(CROSSPOINT_PLUGIN_RUNTIME)
 void openChineseChess() { activityManager.goToChineseChess(); }
+#endif
 #if defined(BOARD_HAS_PSRAM) && defined(CROSSPOINT_BOOKSOURCE_JJWXC)
 void openJjwxc() { activityManager.goToJjwxc(); }
 #endif
