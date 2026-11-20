@@ -2,6 +2,8 @@
 
 #include "PdfReaderActivity.h"
 
+#include <BookCachePrune.h>
+#include <Utf8.h>
 #include <Bitmap.h>
 #include <GfxRenderer.h>
 #include <HalStorage.h>
@@ -289,9 +291,12 @@ bool PdfReaderActivity::ensureCacheValid() {
   }
   if (valid) return true;
 
-  // The PDF changed (or this is the first open): drop old page BMPs and
-  // progress together rather than mixing pages from two files.
-  Storage.removeDir(cachePath_.c_str());
+  // The PDF changed (or this is the first open): drop the page BMPs and every other
+  // derived blob, but keep annotations/bookmarks/progress -- they are the reader's work,
+  // and a PDF that gained or lost a page cannot invalidate a quoted highlight anyway
+  // (the quote is re-matched against the CURRENT lines and simply stops drawing when the
+  // text is gone).  Progress is clamped to pageCount() on load.
+  book_cache::pruneRegenerable(cachePath_);
   Storage.mkdir(cachePath_.c_str(), true);
   cachedPages_.clear();
   fullCacheComplete_ = false;
@@ -1226,7 +1231,11 @@ void PdfReaderActivity::buildReflow(const int usableWidth, const int pageHeight,
   // a first-line indent when the reader is configured to indent paragraphs.
   const bool indent = SETTINGS.firstLineIndent == FirstLineIndent::Indent;
   for (const auto& para : paragraphs) {
-    if (para.empty()) continue;
+    // utf8IsBlankText, not para.empty(): OCR'd PDFs fill the gaps between passages with
+    // U+3000 / NBSP / zero-width characters, which are invisible on paper yet non-empty as
+    // bytes -- laid out, each one becomes a blank line (the "多段连续空行" a reader reports
+    // seeing). Malformed bytes stay content, so a bad block is never silently dropped.
+    if (utf8IsBlankText(para)) continue;
     // U+3000 twice: the same two-character indent the EPUB reader applies.
     std::string line = indent ? std::string("\xE3\x80\x80\xE3\x80\x80") : std::string();
     size_t i = 0;
