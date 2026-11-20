@@ -1,6 +1,13 @@
-#if defined(CROSSPOINT_MUPDF)
+// The in-app engine and the XIP engine are mutually exclusive: under
+// CROSSPOINT_PDF_XIP the code lives in the `pdfmod` partition and this
+// translation unit must compile to nothing (same contract as
+// PdfModuleEntry.cpp).  Without the XIP term here, a clean `readpico_pdf`
+// build links this file against libmupdf, which that env deliberately does
+// not link -- so the env only ever built by reusing a stale object file.
+#if defined(CROSSPOINT_MUPDF) && !defined(CROSSPOINT_PDF_XIP)
 
 #include "PdfDocument.h"
+#include "PdfLineJoin.h"
 
 #include "mupdf/fitz/glyph-cache.h"
 
@@ -528,7 +535,13 @@ static bool renderTiles(fz_context* ctx, fz_page* page, fz_matrix ctm, fz_irect 
     // The previous version only set ok=false, so the reader showed "page load
     // error" while MuPDF's actual reason (allocation failure, broken image,
     // unsupported filter) never reached the serial log.  Always report it.
-    LOG_ERR("PDF", "tile render failed at tile %d/%d code=%d free=%u largest=%u", tilesDone + 1, fz_caught(ctx),
+    // Four conversions, four arguments.  The previous format asked for a tile
+    // total that this function never computed ("%d/%d"), so every field after
+    // it was shifted: the MuPDF error code printed as "tile 1/2", PSRAM free as
+    // "code=", the largest block as "free=" and an uninitialized vararg register
+    // as "largest=0".  It cost a crash hunt its real numbers -- see
+    // docs/engineering/pdf-xip-psram-init-incident-20261119.md section 8.
+    LOG_ERR("PDF", "tile render failed at tile %d code=%d free=%u largest=%u", tilesDone + 1, fz_caught(ctx),
             static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)),
             static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM)));
     logSerial.printf("[PDF] tile render reason: %s\n", fz_caught_message(ctx) ? fz_caught_message(ctx) : "(null)");
@@ -803,6 +816,13 @@ bool PdfDocument::extractText(int pageNo, std::vector<std::string>& paragraphs, 
   fz_var(page);
   fz_var(text);
   fz_var(ok);
+  // How many text blocks produced a paragraph, so the summary line states the extraction
+  // shape without the option's opinion folded into it.  With the option OFF this must read
+  // "N blocks -> N paragraphs" on every page: the device-side proof that the setting reached
+  // the engine.  That claim used to live only in a comment while the bench hook wrote
+  // SETTINGS and stopped, so the engine kept splitting behind a switched-off option.
+  // Function scope because the summary prints after the try/catch.
+  size_t blocksEmitted = 0;
   fz_try(ctx_) {
     page = fz_load_page(ctx_, doc_, pageNo);
     text = fz_new_stext_page_from_page(ctx_, page, nullptr);
@@ -812,6 +832,8 @@ bool PdfDocument::extractText(int pageNo, std::vector<std::string>& paragraphs, 
 
   if (ok && text) {
     size_t total = 0;
+    // Reused across the blocks of this page so the walk allocates once, not per block.
+    std::vector<pdf_join::LineRecord> records;
     for (fz_stext_block* block = text->first_block; block && total < kMaxReflowChars; block = block->next) {
       if (block->type == FZ_STEXT_BLOCK_IMAGE) {
         // A single figure or table means the bitmap path wins: reflowing would
@@ -820,11 +842,44 @@ bool PdfDocument::extractText(int pageNo, std::vector<std::string>& paragraphs, 
         continue;
       }
       if (block->type != FZ_STEXT_BLOCK_TEXT) continue;
-      std::string para;
+      // MuPDF groups evenly-spaced hard-wrapped lines into ONE block -- measured on a
+      // Chinese page built for this: four separately inserted 16-character lines came
+      // back as one block with four lines.  Gluing such a block without looking at the
+      // line boxes therefore merges two adjacent paragraphs into a single run, and once
+      // the break is gone no app-side rule (`pdf_merge`) can restore it.  So ask the
+      // geometry where the paragraphs of this block begin, and honour that.
+      //
+      // One record per line, in MuPDF's order, because `paragraphStarts()` indexes into
+      // the same sequence twice below.  `records` is declared outside the block loop so a
+      // page holds one buffer that grows once, rather than allocating per block.
+      records.clear();
+      const size_t paragraphsBeforeBlock = paragraphs.size();
       for (fz_stext_line* line = block->u.t.first_line; line; line = line->next) {
+        pdf_join::LineRecord record;
+        record.box = pdf_join::LineBox{line->bbox.x0, line->bbox.y0, line->bbox.x1, line->bbox.y1};
+        // A line whose only characters are blanks is invisible on the page but has a
+        // small box: as text it is nothing, as geometry it reads as a colossal shortfall.
+        // Both would be wrong, so it is reported as a break and contributes no characters.
+        for (fz_stext_char* ch = line->first_char; ch && !record.printable; ch = ch->next) {
+          record.printable = !pdf_join::isBlankCp(ch->c);
+        }
+        records.push_back(record);
+      }
+      const std::vector<int> starts = pdf_join::paragraphStarts(records, splitParagraphs_);
+      size_t startAt = 0;
+      std::string para;
+      size_t index = 0;
+      for (fz_stext_line* line = block->u.t.first_line; line; line = line->next, ++index) {
+        if (!records[index].printable) continue;
         std::string lineText;
         for (fz_stext_char* ch = line->first_char; ch; ch = ch->next) appendUtf8(lineText, ch->c);
-        if (lineText.empty()) continue;
+        while (startAt < starts.size() && starts[startAt] < static_cast<int>(index)) ++startAt;
+        if (!para.empty() && startAt < starts.size() && starts[startAt] == static_cast<int>(index)) {
+          // The geometry says this line begins a paragraph: close the current one, which
+          // is what the app then lays out as a new <p>.
+          paragraphs.push_back(std::move(para));
+          para.clear();
+        }
         if (!para.empty()) {
           if (para.back() == '-') {
             para.pop_back();  // hyphenated line break
@@ -838,10 +893,17 @@ bool PdfDocument::extractText(int pageNo, std::vector<std::string>& paragraphs, 
         if (total >= kMaxReflowChars) break;
       }
       if (!para.empty()) paragraphs.push_back(std::move(para));
+      if (paragraphs.size() > paragraphsBeforeBlock) ++blocksEmitted;
       if (paragraphs.size() >= 400) break;
     }
   }
 
+  // One line per extraction, printed by the engine itself: the paragraphing it produced and
+  // whether the reader's option was in force.  The app-side `reflow merge:` line only appears
+  // when the option is on, so without this there was no observable off-state.
+  LOG_INF("PDF", "reflow engine: %u blocks -> %u paragraphs split=%s",
+          static_cast<unsigned>(blocksEmitted), static_cast<unsigned>(paragraphs.size()),
+          splitParagraphs_ ? "on" : "off");
   fz_drop_stext_page(ctx_, text);
   fz_drop_page(ctx_, page);
   fz_purge_glyph_cache(ctx_);
@@ -849,6 +911,8 @@ bool PdfDocument::extractText(int pageNo, std::vector<std::string>& paragraphs, 
   fz_shrink_store(ctx_, 0);
   return ok && !paragraphs.empty();
 }
+
+void PdfDocument::setParagraphSplit(bool enabled) { splitParagraphs_ = enabled; }
 
 bool PdfDocument::writeBlankBmp(const std::string& bmpPath, int maxWidth, int maxHeight) {
   if (maxWidth <= 0 || maxHeight <= 0) return false;

@@ -9,10 +9,19 @@
 #include <vector>
 
 #include "EpubReaderMenuActivity.h"
+
 #include "ReaderActivity.h"
+#include "components/Toast.h"
 #include "ReaderToolbarUi.h"
 #include "Epub/AnnotationStore.h"
+#include "SelectionActionBar.h"
+#include "SelectionGeometry.h"
+#include "SelectionHold.h"
+#if defined(CROSSPOINT_PDF_XIP)
+#include "pdf/PdfDocumentXip.h"
+#else
 #include "pdf/PdfDocument.h"
+#endif
 
 class PdfReaderActivity final : public ReaderActivity {
   static constexpr size_t kMaxCachedPages = 16;
@@ -32,6 +41,107 @@ class PdfReaderActivity final : public ReaderActivity {
   bool toolbarOpen = false;
   bool toolbarPanel = false;
   int focusedTool = 0;
+  // Clean page snapshot under the toolbar. Without it every panel key stroke
+  // re-rendered the PDF page and pushed twice, which is the flicker/lag the
+  // EPUB toolbar avoids with the same snapshot pattern.
+  bool toolbarPageStored_ = false;
+  int toolbarStoredPage_ = -1;
+  void discardToolbarPage();
+  void openTextSettings();
+  void invalidatePageCache();
+
+  // Long-press word selection on reflowed PDF pages. The interaction model is
+  // the EPUB reader's: a (line, word) range over word rectangles, two draggable
+  // endpoint handles, and a Lookup/Highlight/Note action bar. The geometry and
+  // drag rules come from SelectionGeometry.h so both readers behave alike; the
+  // only PDF-specific piece is that the word rectangles are produced by the
+  // reflow layout itself (layoutReflowWords), so what you select is exactly
+  // what was drawn.
+  struct ReflowWord {
+    int16_t x = 0;
+    int16_t y = 0;
+    int16_t w = 0;
+    int16_t h = 0;
+    uint16_t line = 0;
+    uint16_t word = 0;
+    uint32_t start = 0;  // byte offset into reflowLines_[line]
+    uint32_t end = 0;
+    bool gapBefore = false;  // a space or line break preceded this word
+  };
+  std::vector<ReflowWord> reflowWords_;  // current screen only
+  bool selectionMenuActive_ = false;
+  int selectionMenuChoice_ = 0;
+  // >= 0 while the bar is editing an existing annotation: the first chip then
+  // means Delete, exactly as in the EPUB reader, and the chip count drops to 2.
+  int selectionEditingIndex_ = -1;
+  selection_bar::Hits selectionBars_{};
+  // The press-and-hold gesture itself is the shared tracker (SelectionHold.h), so
+  // the PDF reader cannot drift from the EPUB reader's timing again.
+  selection_hold::Tracker selectionHold_;
+  bool selectionActive_ = false;
+  selection_geom::Range selectionRange_{};
+  uint16_t selectionAnchorLine_ = 0;
+  uint16_t selectionAnchorWord_ = 0;
+  // Column the vertical key step tries to keep (shared rule: selection_geom::stepWord).
+  int16_t selectionAnchorX_ = 0;
+  // When the action bar came up, for the shared opening-press window (kBarOpenSwallowMs).
+  uint32_t selectionMenuOpenedMs_ = 0;
+  bool selectionDragging_ = false;
+  int selectionDragHandle_ = 0;  // 0 none, 1 start, 2 end
+  uint32_t selectionLastRedrawMs_ = 0;
+  uint32_t selectionClosedMs_ = 0;
+  int16_t selectionHandleX_[2] = {0, 0};
+  int16_t selectionHandleY_[2] = {0, 0};
+  int16_t selectionHandleW_[2] = {0, 0};
+  int16_t selectionHandleH_[2] = {0, 0};
+  // Action bar anchor: the first/last covered word's box, in page coordinates.
+  int16_t selectionFirstTopY_ = 0;
+  int16_t selectionLastBottomY_ = 0;
+  int16_t selectionFirstX_ = 0;
+  int16_t selectionLastX_ = 0;
+  int16_t selectionLastW_ = 0;
+  bool handleSelectionTouch();
+  bool handleSelectionHandles();
+  void beginSelection(int x, int y);
+  // Widen by one word with the keys, leaving the anchored end fixed (EPUB parity).
+  void widenSelectionTo(uint16_t line, uint16_t word, int centerX);
+  void updateSelectionDragTo(int x, int y);
+  void clearSelection();
+  void showSelectionMenu();
+  void activateSelectionChoice(int choice);
+  std::string selectionQuote(size_t* anchorPrefixBytesOut = nullptr) const;
+  void commitSelection(bool asNote);
+  void promptSelectionNote();
+  void startPhraseLookup();
+  void debugOpenPanel(int tool) override;
+  void debugMoveRing(int direction) override;
+  void debugConfirm() override;
+  // CMD:BACK while the end-of-book notice is up performs exactly the menu's
+  // short-Back action (return to the last page). Outside the notice it does
+  // nothing.
+  void debugBack() override;
+
+ public:
+  // CMD:PDFSEL <x> <y> bench hook: runs the shared selection geometry on the
+  // real reflow words and logs the resolved range + captured quote, so the
+  // word-range/quote path is verifiable from the serial console without a
+  // finger.  Selection/drag visuals themselves still need on-screen check.
+  // dragHandle 1 = start handle, 2 = end handle: both endpoint paths (and the
+  // shared clamp that keeps the start from crossing the end) are drivable without a
+  // finger, not just the end one.
+  void debugSelectionAt(int x, int y, int dragX = -1, int dragY = -1, int dragHandle = 2);
+  // CMD:PDFSELACTION <chip>: drive one chip of the selection action bar.  The
+  // bar was otherwise pressable only with a finger, which left the highlight
+  // create / re-select / delete round trip -- the thing that proves the EPUB
+  // parity editing state -- unverifiable in a bench run.
+  void debugSelectionAction(int choice);
+  /// The 智能合并断行 option, in one place: menu row 6 and the serial A/B hook both call
+  /// this, so a bench run exercises the same path a finger does.
+  void applySmartLineMerge(bool on);
+  /// One line that makes the app<->engine pairing observable on the device (CMD:PDFENGINE).
+  void debugEngineStatus();
+
+ private:
 
   // Reflow path: text-only pages are laid out with the reader font instead of
   // being rasterised, which is what makes PDF text crisp on a 674-px panel.
@@ -39,8 +149,15 @@ class PdfReaderActivity final : public ReaderActivity {
   int reflowPage_ = -1;
   int reflowScreen_ = 0;
   int reflowScreens_ = 0;
-  int reflowLinesPerScreen_ = 0;
   std::vector<std::string> reflowLines_;
+  std::vector<int16_t> reflowLineIndent_;
+  std::vector<int16_t> reflowLineExtra_;
+  std::vector<uint8_t> reflowLineParaEnd_;
+  std::vector<int> reflowLineFont_;
+  std::vector<int> reflowScreenStarts_;
+  // Returning from the end-of-book notice must land on the screen the reader
+  // left (the last one), not the top of the page.
+  bool reflowEndScreenPending_ = false;
 
   void buildReflow(int usableWidth, int pageHeight, bool allowMixed = false);
   bool renderReflow(int usableWidth, int pageTop, int marginLeft, bool showStatus);
@@ -64,6 +181,24 @@ class PdfReaderActivity final : public ReaderActivity {
   void editPageNote();
   void toggleScreenHighlight();
   bool pageHasLineHighlight(int line) const;
+  bool lineHighlightSpan(int line, int& startByte, int& endByte, bool* isNoteOut = nullptr) const;
+  bool annotationSpanOnLine(size_t index, int line, int& startByte, int& endByte,
+                              bool* isNoteOut = nullptr) const;
+  // The annotation covering the given word, if any, plus the first/last word
+  // indices that make up its whole range -- the PDF equivalent of the EPUB
+  // reader's "long-press inside an annotation re-selects it" rule.  Index-based
+  // because a selection-made PDF highlight carries no offsets at all (a PDF page
+  // has no stable text coordinate across re-renders), so it could otherwise
+  // never be found again to be deleted.
+  int annotationCoveringWord(size_t wordIndex, int& firstWordOut, int& lastWordOut) const;
+  void deleteSelectionAnnotation(size_t index);
+  bool findQuoteLineRange(const std::string& quote, int& firstLine, int& lastLine) const;
+  // The (start,end) line-index pair to persist for `quote`, following this file's
+  // convention that PDF annotation offsets are LINE INDICES.  Falls back to the
+  // page-marker range (0,1) when the quote no longer resolves -- which is what
+  // `endOffset > startOffset` in annotations::normalize() also needs in order to
+  // clamp the stored quote/note/title at all.
+  bool annotationLineRange(const std::string& quote, uint32_t& start, uint32_t& end) const;
   bool saveBookmarks();
   void toggleBookmark(int page);
   bool isPageBookmarked(int page) const;
@@ -72,6 +207,8 @@ class PdfReaderActivity final : public ReaderActivity {
   struct BookmarkRow {
     int page;
     bool note;
+    size_t noteIndex = static_cast<size_t>(-1);
+    uint8_t kind = 0;
   };
   std::vector<BookmarkRow> bookmarkRows() const;
   int currentBookmarkIndex() const;
@@ -90,7 +227,29 @@ class PdfReaderActivity final : public ReaderActivity {
   mutable bool grayLogged = false;
 
   bool loadBook() override;
+  uint8_t engineProblem_ = 0;  ///< pdf_module::Refusal + 1; 0 = no engine problem
+  Toast toast_;  ///< EPUB parity: declines are capsules, not blocking cards
+  bool handleLoadFailure() override;
+  /// Body text for the engine-refused card. Existing keys only: the EN i18n
+  /// blob sits at its 15-bit offset ceiling.
+  const char* engineProblemText() const;
+  /// True when the refusal is one a download can fix (no engine, or an engine
+  /// bound to another firmware) as opposed to this boot's memory state (MMU
+  /// window reserved failed / no PSRAM heap), whose remedy is a power cycle.
+  /// Sending those users to fetch an engine they already have is worse than
+  /// telling them to restart.
+  bool engineProblemIsDownloadable() const;
+  /// Opens the in-reader engine update page and re-tries the open afterwards.
+  void openEngineUpdate();
+  void promptPdfPassword();
+  std::string pdfPassword_;
+  bool pdfPasswordRequired_ = false;
+  bool pdfPasswordWrong_ = false;
   std::string getBookTitle() const override;
+  // EPUB parity: write the reader's own highlights/notes to <cache>/annotations.txt.
+  // The body, the file name and the date stamp all come from annotation_export, so the two
+  // readers cannot drift apart.
+  void exportAnnotations();
   bool handleFormatInput() override;
   void renderBook() override;
   void loop() override;
@@ -121,9 +280,14 @@ class PdfReaderActivity final : public ReaderActivity {
   void runSelfTestStep();
   /// Reflow is a per-document decision: some PDFs (subset fonts without
   /// Unicode mappings) only expose headers and page numbers, and reflowing
-  /// those would drop the whole body.  Sampled once when the book opens.
+  /// those would drop the whole body.  Sampled once, asynchronously: the first
+  /// page must appear before the probe spends seconds in MuPDF.
   bool reflowBookEnabled_ = false;
-  void probeReflowSupport();
+  bool reflowProbeStarted_ = false;
+  bool reflowProbePending_ = false;
+  bool firstPagePresented_ = false;
+  void startReflowProbe();
+  void pollReflowProbe();
 
   void onExit() override;
   bool pageTurn(bool isForward) override;

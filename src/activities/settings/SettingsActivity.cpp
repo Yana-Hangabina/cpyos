@@ -5,6 +5,10 @@
 #include "plus_charger.h"
 #endif
 #include "components/StatusCards.h"
+#if defined(CROSSPOINT_PDF_XIP)
+#include "PdfEngineUpdateActivity.h"
+#include "pdf/PdfModuleRuntime.h"
+#endif
 #if defined(CROSSPOINT_PLUS_PORT)
 #include <PlusCellular.h>
 #endif
@@ -153,6 +157,7 @@ SettingsGroup groupForSetting(const SettingInfo& setting) {
     case SettingAction::CheckForUpdates:
     case SettingAction::SdFirmwareUpdate:
     case SettingAction::ScreenRepair:
+    case SettingAction::PdfEngine:
     case SettingAction::Plugins:
     case SettingAction::KeyboardLayouts:
       return {StrId::STR_SET_GROUP_APPS_MAINTENANCE, 3};
@@ -568,6 +573,9 @@ void SettingsActivity::rebuildSettingsLists() {
 #endif
   systemSettings.push_back(SettingInfo::Action(StrId::STR_SD_FIRMWARE_UPDATE, SettingAction::SdFirmwareUpdate));
   systemSettings.push_back(SettingInfo::Action(StrId::STR_SCREEN_REPAIR, SettingAction::ScreenRepair));
+#if defined(CROSSPOINT_PDF_XIP)
+  systemSettings.push_back(SettingInfo::Action(StrId::STR_PDF_ENGINE_UPDATE, SettingAction::PdfEngine));
+#endif
   systemSettings.push_back(SettingInfo::Action(StrId::STR_PLUGINS, SettingAction::Plugins));
   systemSettings.push_back(SettingInfo::Action(StrId::STR_KEYBOARD_LAYOUTS, SettingAction::KeyboardLayouts));
   systemSettings.push_back(SettingInfo::Action(StrId::STR_ABOUT, SettingAction::About));
@@ -1211,6 +1219,64 @@ void SettingsActivity::toggleCurrentSetting() {
       case SettingAction::ScreenRepair:
         startActivityForResultWith<ScreenRepairActivity>(resultHandler);
         break;
+#if defined(CROSSPOINT_PDF_XIP)
+      case SettingAction::PdfEngine: {
+        // The MuPDF engine lives in its own partition, so it can be replaced
+        // without re-flashing the device.  Two doors, one pairing rule: the
+        // image must have been built against *this* firmware ELF (its appTag is
+        // the ELF's SHA-256), and a mismatch is refused before the working
+        // engine on the partition is erased.
+        const auto installFromCard = [this] {
+          // Runs on the UI task (internal stack).  Whether a PDF document is
+          // still open is no longer a promise in a comment: installFromSdFile
+          // counts live handles and returns Busy before it erases anything.
+          const char* result = nullptr;
+          switch (pdf_module::installFromSdFile(pdf_module::defaultSdImagePath())) {
+            case pdf_module::InstallStatus::Ok:
+              result = tr(STR_DONE);
+              break;
+            case pdf_module::InstallStatus::Mismatch:
+              result = tr(STR_PDF_ENGINE_MISMATCH);
+              break;
+            case pdf_module::InstallStatus::NotFound:
+              result = tr(STR_PDF_ENGINE_NOT_FOUND);
+              break;
+            case pdf_module::InstallStatus::Busy:
+              result = tr(STR_TAP_TO_RETRY);
+              break;
+            case pdf_module::InstallStatus::BadHeader:
+            case pdf_module::InstallStatus::IoError:
+              result = tr(STR_UPDATE_FAILED);
+              break;
+          }
+          const char* kDoneOptions[1] = {tr(STR_OK_BUTTON)};
+          optionPopup.showMessage(tr(STR_PDF_ENGINE_UPDATE), result, kDoneOptions, 1, 0, [](int) {});
+          requestUpdate();
+        };
+        // Rebuilt per open, not static: tr() resolves against the current
+        // language, which the user can change on this very screen.
+        const char* kEngineOptions[3] = {tr(STR_CHECK_UPDATES), tr(STR_PDF_ENGINE_INSTALL), tr(STR_CANCEL)};
+        optionPopup.showMessage(tr(STR_PDF_ENGINE_UPDATE), "", kEngineOptions, 3, 0,
+                                [&](const int idx) {
+                                  if (idx == 1) {
+                                    installFromCard();
+                                    return;
+                                  }
+                                  if (idx != 0) {
+                                    requestUpdate();
+                                    return;
+                                  }
+                                  // Fetch + verify happen in a PSRAM-stack worker;
+                                  // the activity installs from its own internal
+                                  // stack once the download lands.
+                                  releaseListsForMemoryHungryChild();
+                                  if (!startActivityForResultWith<PdfEngineUpdateActivity>(resultHandler)) {
+                                    rebuildSettingsLists();
+                                    requestUpdate();
+                                  }
+                                });
+      } break;
+#endif
       case SettingAction::DownloadFonts:
         releaseListsForMemoryHungryChild();
         if (!startActivityForResultWith<FontDownloadActivity>(resultHandler)) {

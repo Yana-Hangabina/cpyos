@@ -1,0 +1,474 @@
+#!/usr/bin/env python3
+"""One-shot on-device verification matrix for the PDF reader round.
+
+Every assertion here is pinned to a log line the firmware actually emits, and
+the commands are the real bench hooks (CMD:PDF, CMD:PDFMERGE, CMD:PDFSEL,
+CMD:PDFMODINSTALL, CMD:PDFENGUPDATE, and CMD:PDFSELACTION 100..103 for key
+widening).  Optical questions are not asserted; they need a framebuffer capture and eyes.
+The only judgement this script cannot supply is what a merged paragraph looks like.
+
+★ Run this against a **readpico_pdf** image only.  Most assertions parse LOG_INF
+lines (reflow merge / sel probe / engine loaded / PDFMODINSTALL status), and
+env:readpico_pdf sets -DLOG_LEVEL=2; a nightly or release build compiled at a
+lower level prints nothing and every parse would fail for that reason alone,
+which is not a feature failure.
+
+    pkill -f mon_device.py            # the port cannot be shared
+    python3 exp/pdf_verify_matrix.py [path.pdf] [--sweep N]
+
+``--sweep N`` additionally walks N reflowed pages with the merge on and prints one
+row per page (blocks -> paragraphs, plus the ratio).  That is the quantitative half
+of the "unexpected line breaks" report: ``blocks`` IS the paragraph count the reader
+shows with the option off, so a page whose ratio is ~1.0 was already well formed and
+a page at 0.1 was a wall of one-line paragraphs.  Optical quality still needs eyes
+and a photo; this only says whether the rule fired and by how much.
+
+Exit code is the number of failed assertions (capped at 127).
+"""
+from __future__ import annotations
+
+import glob
+import re
+import sys
+import time
+
+import serial
+
+DEFAULT_BOOK = "/BOOKS/test.pdf"
+# A point inside the text column of a reflowed page, and a drag target well to
+# its right on a later line.  The probe reports what it actually resolved, so
+# these do not need to be page-exact to be meaningful.
+TAP = (200, 300)
+DRAG = (500, 700)
+
+
+def find_port() -> str:
+    ports = sorted(glob.glob("/dev/cu.usbmodem*"))
+    if not ports:
+        raise SystemExit("no /dev/cu.usbmodem* found; power the device on and replug USB")
+    return ports[0]
+
+
+class Device:
+    def __init__(self, port: str) -> None:
+        self.ser = serial.Serial(port, 115200, timeout=0.2)
+        self.lines: list[str] = []
+        self.t0 = time.time()
+
+    def pump(self, seconds: float, stop: str | None = None) -> None:
+        end = time.time() + seconds
+        while time.time() < end:
+            raw = self.ser.readline()
+            if not raw:
+                continue
+            text = raw.decode("utf-8", "replace").rstrip("\r\n")
+            self.lines.append(text)
+            print(f"[{time.time() - self.t0:7.2f}] {text}", flush=True)
+            if stop and stop in text:
+                return
+
+    def cmd(self, line: str, wait: float = 4.0, stop: str | None = None) -> list[str]:
+        """Send one command and return only the lines its reply produced."""
+        mark = len(self.lines)
+        self.ser.write((line + "\n").encode())
+        self.ser.flush()
+        self.pump(wait, stop)
+        return self.lines[mark:]
+
+
+class Checks:
+    def __init__(self) -> None:
+        self.failed: list[str] = []
+        self.passed = 0
+
+    def ok(self, name: str, condition: bool, detail: str = "") -> None:
+        if condition:
+            self.passed += 1
+            print(f"ok   {name}")
+        else:
+            self.failed.append(name)
+            print(f"FAIL {name}  {detail}", file=sys.stderr)
+
+    def result(self) -> int:
+        print(f"\npdf verify matrix: {self.passed} passed, {len(self.failed)} failed")
+        for name in self.failed:
+            print(f"  - {name}", file=sys.stderr)
+        return min(127, len(self.failed))
+
+
+MERGE_RE = re.compile(r"reflow merge: (\d+) blocks -> (\d+) paragraphs")
+SEL_RE = re.compile(r"sel probe: words=(\d+) range=\[(\d+):(\d+)\.\.(\d+):(\d+)\] anchorBytes=(\d+)")
+
+
+def parse_merge(lines: list[str]):
+    for line in lines:
+        if match := MERGE_RE.search(line):
+            return int(match.group(1)), int(match.group(2))
+    return None
+
+
+def parse_sel(lines: list[str]):
+    for line in lines:
+        if match := SEL_RE.search(line):
+            words, sl, sw, el, ew, anchor = (int(g) for g in match.groups())
+            return {"words": words, "start": (sl, sw), "end": (el, ew), "anchor": anchor}
+    return None
+
+
+WIDEN_RE = re.compile(
+    r"sel widen: step=(\d+) focus=(-?\d+) next=(-?\d+) range=\[(\d+):(\d+)\.\.(\d+):(\d+)\] words=(\d+)")
+WIDENED_RE = re.compile(r"selection: widen to line (\d+) word (\d+)")
+
+
+def parse_widen(lines: list[str]):
+    """The last `sel widen` verdict plus the range end the firmware moved to."""
+    found = None
+    for line in lines:
+        if (m := WIDEN_RE.search(line)):
+            step, focus, nxt, sl, sw, el, ew, words = (int(g) for g in m.groups())
+            found = {"step": step, "focus": focus, "next": nxt, "start": (sl, sw), "end": (el, ew),
+                     "words": words}
+    if found is None:
+        return None
+    for line in lines:
+        if (m := WIDENED_RE.search(line)):
+            found["movedTo"] = (int(m.group(1)), int(m.group(2)))
+    return found
+
+
+ENGINE_SHAPE_RE = re.compile(
+    r"reflow engine: (\d+) blocks -> (\d+) paragraphs split=(on|off)")
+ENGINE_STATUS_RE = re.compile(
+    r"engine status: loaded=(\d) abi=(\d+) runningTag=([0-9a-f]{12}|\(none\)) open=(\d+)")
+
+
+def parse_engine_shape(lines):
+    """The engine's own report of the extraction, independent of the app-side merge."""
+    for line in reversed(lines):
+        if (m := ENGINE_SHAPE_RE.search(line)):
+            return int(m.group(1)), int(m.group(2)), m.group(3)
+    return None
+
+
+def parse_engine_status(lines):
+    for line in reversed(lines):
+        if (m := ENGINE_STATUS_RE.search(line)):
+            return {"loaded": m.group(1) == "1", "abi": int(m.group(2)),
+                    "tag": m.group(3), "open": int(m.group(4))}
+    return None
+
+
+def local_expectations():
+    """ABI from the same header the app compiles; staged manifest appTag if published here."""
+    import pathlib
+    root = pathlib.Path(__file__).resolve().parents[1]
+    abi = None
+    try:
+        text = (root / "src/pdf/PdfModuleApi.h").read_text()
+        abi = int(re.search(r"kPdfModuleAbiVersion\s*=\s*(\d+)", text).group(1))
+    except (OSError, AttributeError):
+        pass
+    tag = None
+    try:
+        fields = (root / "site/pdf-engine/manifest-v1.txt").read_text().strip().split("\t")
+        if len(fields) == 4:
+            tag = fields[3].lower()[:12]
+    except OSError:
+        pass
+    return abi, tag
+
+
+EDIT_RE = re.compile(r"editing=(-?\d+)")
+
+
+def parse_edit(lines: list[str]):
+    for line in lines:
+        if (match := EDIT_RE.search(line)) and "sel probe" in line:
+            return int(match.group(1))
+    return None
+
+
+def main() -> int:
+    argv = [a for a in sys.argv[1:]]
+    sweep_pages = 0
+    if "--sweep" in argv:
+        at = argv.index("--sweep")
+        if at + 1 >= len(argv) or not argv[at + 1].isdigit():
+            raise SystemExit("--sweep needs a page count, e.g. --sweep 12")
+        sweep_pages = int(argv.pop(at + 1))
+        argv.pop(at)
+    book = argv[0] if argv else DEFAULT_BOOK
+    dev = Device(find_port())
+    checks = Checks()
+
+    # 0. Boot health -- the check that used to be missing, and the reason the
+    #    last session reported a successful flash on a device that never booted.
+    dev.pump(8.0)
+    checks.ok("reaches a first frame", any("[BOOT] boot" in line for line in dev.lines),
+              "(no [BOOT] line: the app never got there)")
+    checks.ok("PSRAM heap is present", not any("no PSRAM" in line for line in dev.lines))
+    checks.ok("engine loads", any("engine loaded" in line for line in dev.lines))
+
+    # 1. D2: the merge option must change the paragraph count, and only when on.
+    dev.cmd(f"CMD:PDFMERGE 0", wait=3.0)
+    dev.cmd(f"CMD:PDF {book}", wait=15.0)
+    checks.ok("pdf reader opened", any("Entering activity: PdfReader" in line for line in dev.lines))
+    off_dump = dev.cmd("CMD:PDFNEXT", wait=8.0)
+    dev.cmd("CMD:PDFMERGE 1", wait=3.0)
+    on_dump = dev.cmd("CMD:PDFNEXT", wait=8.0)
+    merge_on = parse_merge(on_dump)
+    checks.ok("merge logs blocks -> paragraphs when on", merge_on is not None,
+              f"(no merge line in {[l for l in on_dump if 'reflow' in l][:3]})")
+    checks.ok("merge actually reduces paragraphs", bool(merge_on) and merge_on[1] < merge_on[0],
+              f"(got {merge_on})")
+    checks.ok("merge stays quiet when off", parse_merge(off_dump) is None,
+              "(the merge log appeared with the option disabled)")
+
+    # 1b. The option must reach the ENGINE, not only the app-side merge.  The engine now
+    #     reports its own extraction shape, so the off-state is observable: with the option
+    #     off it emits one paragraph per text block, because nothing was split.  Before this
+    #     assertion existed, "off" was only proved by the ABSENCE of a log line the app writes
+    #     for itself -- the engine kept splitting regardless, and CMD:PDFMERGE did not even
+    #     reset the reflow.  That is a silent half-applied setting, and it also made the
+    #     sweep's "blocks is what the reader shows with the option off" note untrue.
+    off_shape = parse_engine_shape(off_dump)
+    on_shape = parse_engine_shape(on_dump)
+    checks.ok("engine reports its extraction shape", off_shape is not None and on_shape is not None,
+              "(no 'reflow engine:' line: the module was not rebuilt with the log)")
+    if off_shape:
+        blocks, paras, split = off_shape
+        checks.ok("option off reaches the engine (split=off)", split == "off",
+                  f"(engine said split={split} with the option off)")
+        checks.ok("option off yields one paragraph per block", blocks == paras,
+                  f"({blocks} blocks -> {paras} paragraphs; the engine split while switched off)")
+    if on_shape:
+        checks.ok("option on is in force in the engine (split=on)", on_shape[2] == "on",
+                  f"(engine said split={on_shape[2]})")
+
+    # 1c. D3's pairing rule, read off the device: the running app's ELF digest and the
+    #     engine ABI are what the loader compares, and the staged manifest names the firmware
+    #     its engine was built for.  Three strings that must agree, checked instead of assumed.
+    want_abi, want_tag = local_expectations()
+    status = parse_engine_status(dev.cmd("CMD:PDFENGINE", wait=4.0))
+    checks.ok("engine status is readable", status is not None,
+              "(no 'engine status:' line: add CMD:PDFENGINE to this build)")
+    if status:
+        checks.ok("engine loaded on the device", status["loaded"], "(loaded=0: no usable engine)")
+        if want_abi is not None:
+            checks.ok("engine ABI matches this tree", status["abi"] == want_abi,
+                      f"(device abi={status['abi']}, header says {want_abi})")
+        if want_tag:
+            checks.ok("running firmware matches the staged manifest", status["tag"] == want_tag,
+                      f"(device tag={status['tag']}, manifest says {want_tag})")
+
+    # 1a. The read-only bench form must not mutate.  It used to fall through with
+    #     on==false, so merely looking at the option persisted "off".
+    val = re.compile(r"pdfSmartLineMerge=(\d+)")
+    def read_val(lines):
+        found = None
+        for line in lines:
+            if (mm := val.search(line)):
+                found = int(mm.group(1))
+        return found
+
+    dev.cmd("CMD:PDFMERGE 1", wait=3.0)
+    probe_a = read_val(dev.cmd("CMD:PDFMERGE", wait=3.0))
+    probe_b = read_val(dev.cmd("CMD:PDFMERGE", wait=3.0))
+    checks.ok("PDFMERGE with no argument reports without clearing",
+              probe_a == 1 and probe_b == 1, f"({probe_a}, {probe_b})")
+
+    # 1b. Optional multi-page quantification (see the docstring).  Pages are walked
+    #     with the merge ON because the firmware only logs the merge in that mode,
+    #     and `blocks` in that same line is what the OFF mode lays out.
+    if sweep_pages:
+        dev.cmd("CMD:PDFMERGE 1", wait=3.0)
+        rows = []
+        for index in range(sweep_pages):
+            page = parse_merge(dev.cmd("CMD:PDFNEXT", wait=8.0))
+            if page is None:
+                print(f"sweep page {index + 1:3d}: no reflow line (bitmap page or end of document)")
+                continue
+            blocks, paragraphs = page
+            rows.append((index + 1, blocks, paragraphs))
+            ratio = paragraphs / blocks if blocks else 0.0
+            print(f"sweep page {index + 1:3d}: {blocks:3d} blocks -> {paragraphs:3d} paragraphs  ({ratio:.2f})")
+        checks.ok("sweep produced merge rows", len(rows) > 0,
+                  f"(no reflow merge line in {sweep_pages} pages: is this a scanned PDF?)")
+        checks.ok("no page gains paragraphs from the merge",
+                  all(p <= b for _, b, p in rows), f"{[r for r in rows if r[2] > r[1]][:4]}")
+        if rows:
+            reduced = sum(1 for _, b, p in rows if p < b)
+            worst = min(rows, key=lambda r: r[2] / max(1, r[1]))
+            print(f"sweep summary: {reduced}/{len(rows)} pages merged, "
+                  f"strongest reduction page {worst[0]} ({worst[1]} -> {worst[2]})")
+
+    # 2. D1: selection, drag-extend and the lookup anchor on the reflow page.
+    plain = parse_sel(dev.cmd(f"CMD:PDFSEL {TAP[0]} {TAP[1]}", wait=5.0))
+    checks.ok("tap resolves a selection", plain is not None and plain["words"] > 0,
+              "(sel probe reported none: is this page reflowed?)")
+    dragged = parse_sel(dev.cmd(f"CMD:PDFSEL {TAP[0]} {TAP[1]} {DRAG[0]} {DRAG[1]}", wait=5.0))
+    checks.ok("drag extends the range", bool(dragged) and dragged["end"] > dragged["start"],
+              f"(start {plain and plain['start']} -> end {dragged and dragged['end']})")
+    checks.ok("drag has a lookup anchor", bool(dragged) and dragged["anchor"] > 0,
+              "(anchorBytes=0 would break the EPUB-parity dictionary lookup)")
+    clamped = parse_sel(dev.cmd(f"CMD:PDFSEL {TAP[0]} {TAP[1]} 1 1", wait=5.0))
+    checks.ok("drag cannot cross the start", bool(clamped) and clamped["end"] >= clamped["start"],
+              "(shared geometry clamp failed)")
+
+    # 2a. The START handle, against real reflow words.  Only the end handle used to
+    # be drivable from the console, so moveStartTo()'s clamp was pinned in the host
+    # suite but never once against an actual word list on the panel.
+    def drag_field(lines):
+        for line in lines:
+            if (m := re.search(r"drag=(\d+)", line)):
+                return int(m.group(1))
+        return None
+
+    start_back = dev.cmd(f"CMD:PDFSEL {TAP[0]} {TAP[1]} {DRAG[0]} {DRAG[1]} 1", wait=5.0)
+    start_sel = parse_sel(start_back)
+    checks.ok("the start handle is the one that moved", drag_field(start_back) == 1,
+              f"(drag={drag_field(start_back)}; the 5th argument is not reaching the reader)")
+    checks.ok("start handle cannot cross the end",
+              bool(start_sel) and start_sel["end"] >= start_sel["start"], f"({start_sel})")
+    checks.ok("start handle reports which end moved, so the two paths stay distinct",
+              drag_field(dev.cmd(f"CMD:PDFSEL {TAP[0]} {TAP[1]} {DRAG[0]} {DRAG[1]} 2", wait=5.0)) == 2,
+              "(both handles report the same id)")
+
+    # 2b. The EPUB-parity editing state: a highlight made from the bar must be
+    # re-selectable by pressing inside it again, and deletable.  A PDF highlight
+    # carries no offsets, so before this existed the only delete path (line-range
+    # matching) could never remove one made from the selection bar.
+    dev.cmd(f"CMD:PDFSEL {TAP[0]} {TAP[1]}", wait=4.0)
+    first_press = parse_edit(dev.cmd(f"CMD:PDFSELACTION 1", wait=6.0))  # chip 1 = Highlight
+    checks.ok("fresh selection reports no annotation under it", first_press in (-1, None),
+              f"(editing={first_press})")
+    again = dev.cmd(f"CMD:PDFSEL {TAP[0]} {TAP[1]}", wait=5.0)
+    editing = parse_edit(again)
+    checks.ok("pressing inside the new highlight enters edit mode", editing is not None and editing >= 0,
+              f"(editing={editing}; the quote-based match did not find it)")
+    widened = parse_sel(again)
+    checks.ok("edit mode re-selects the whole annotation range",
+              bool(widened) and widened["end"] >= widened["start"], f"({widened})")
+    dev.cmd("CMD:PDFSELACTION 0", wait=6.0)  # chip 0 = Delete while editing
+    after_delete = parse_edit(dev.cmd(f"CMD:PDFSEL {TAP[0]} {TAP[1]}", wait=5.0))
+    checks.ok("delete removes it and the next press is a fresh selection",
+              after_delete in (-1, None), f"(editing={after_delete})")
+
+    # 2e. Widening with the keys, which is the state a dictionary lookup leaves the
+    #     EPUB reader in and used not to exist at all on the PDF page.  Everything here
+    #     goes through the shared selection_geom::indexOf()/stepWord() rule.
+    dev.cmd(f"CMD:PDFSEL {TAP[0]} {TAP[1]}", wait=4.0)
+    w1 = dev.cmd("CMD:PDFSELACTION 101", wait=5.0)  # Right
+    widen_first = parse_widen(w1)
+    checks.ok("the widen hook reaches the reader",
+              widen_first is not None, "(no `sel widen` line: is CMD:PDFSELACTION forwarding 100..103?)")
+    checks.ok("a right press reports a resolved target word",
+              bool(widen_first) and widen_first["next"] >= 0,
+              f"({widen_first}; next=-1 means the page has no word to the right)")
+    w2 = dev.cmd("CMD:PDFSELACTION 101", wait=5.0)
+    widen_second = parse_widen(w2)
+    # Everything below reads only the INFO `sel widen` line, so a build that filters
+    # LOG_DBG cannot fail for the wrong reason.
+    # `focus` is indexOf(range end), so after a successful widen the NEXT press must
+    # report its focus as the index this press moved to. That is the statefulness
+    # proof (a no-op widen would repeat the same focus), and it is a plain index
+    # comparison -- no dependence on the debug-level line or the word list.
+    checks.ok("widening is stateful: the next press's focus is where the last one landed",
+              bool(widen_second) and bool(widen_first) and widen_first["next"] >= 0
+              and widen_second["focus"] == widen_first["next"]
+              and widen_second["end"] != widen_first["end"],
+              f"(first {widen_first}, second {widen_second})")
+    # A down press moves exactly one line, landing on the nearest column (the column
+    # rule itself is pinned by the host suite; this proves the reader reaches it).
+    # The target line is read back with one more press, because the next press's
+    # `range` end IS the word the previous press moved to -- no debug line needed.
+    w3 = dev.cmd("CMD:PDFSELACTION 103", wait=5.0)  # Down
+    widen_down = parse_widen(w3)
+    probe = parse_widen(dev.cmd("CMD:PDFSELACTION 100", wait=5.0))  # Left, to read the range back
+    checks.ok("a down press moves exactly one line down, or reports that there is none",
+              bool(widen_down) and bool(probe) and
+              (widen_down["next"] == -1 or probe["end"][0] == widen_down["end"][0] + 1),
+              f"(down {widen_down}, read back {probe})")
+    checks.ok("the widen codes never fall through to a chip action",
+              not any("sel action: chip=" in line for line in w1 + w2 + w3),
+              "(a 100..103 code reached the chip path)")
+
+    # 2c. Two different highlights on one page must both persist.  This is the
+    # regression pin for a real data-loss bug: the PDF selection paths wrote
+    # (startOffset,endOffset)=(0,0), and annotations::normalize() deduped on
+    # (page,range) alone, so the second highlight silently deleted the first.
+    persist = re.compile(r"annotations persisted: total=(\d+) onPage=(\d+)")
+
+    def counts(lines):
+        found = None
+        for line in lines:
+            if (m := persist.search(line)):
+                found = (int(m.group(1)), int(m.group(2)))
+        return found
+
+    dev.cmd(f"CMD:PDFSEL {TAP[0]} {TAP[1]}", wait=4.0)
+    first_only = counts(dev.cmd("CMD:PDFSELACTION 1", wait=6.0))
+    dev.cmd(f"CMD:PDFSEL {TAP[0]} {TAP[1]} {DRAG[0]} {DRAG[1]}", wait=5.0)
+    second = counts(dev.cmd("CMD:PDFSELACTION 1", wait=6.0))
+    checks.ok("first highlight persists", bool(first_only) and first_only[1] == 1, f"({first_only})")
+    checks.ok("a second highlight on the same page is not swallowed",
+              bool(second) and second[1] == 2, f"({second}; onPage==1 means the range-only dedupe is back)")
+
+    # 2c-bis. A selection NOTE must be visible and pressable.  annotationSpanOnLine()
+    # used to reject Kind::Note outright, so a note drew nothing at all and could not be
+    # re-opened or deleted from the page -- only from the annotations list.
+    dev.cmd(f"CMD:PDFSEL {TAP[0]} {TAP[1]}", wait=4.0)
+    noted = dev.cmd("CMD:PDFSELACTION 2", wait=6.0)  # chip 2 = Note on a fresh selection
+    checks.ok("note persists", any("annotations persisted" in line for line in noted),
+              "(no persist line after the Note chip)")
+    reopened = parse_edit(dev.cmd(f"CMD:PDFSEL {TAP[0]} {TAP[1]}", wait=5.0))
+    checks.ok("pressing inside the note enters edit mode",
+              reopened is not None and reopened >= 0,
+              f"(editing={reopened}; notes were once filtered out of span matching)")
+
+    # 2d. D1 x D2 interaction: a highlight made under one merge setting must survive
+    #     toggling it.  Merging CJK lines removes the space the stored quote contains,
+    #     so without the whitespace-insensitive pass the match fails and the reader
+    #     falls back to line numbers describing the PREVIOUS layout (one line longer).
+    dev.cmd("CMD:PDFMERGE 1", wait=3.0)
+    dev.cmd(f"CMD:PDFSEL {TAP[0]} {TAP[1]} {DRAG[0]} {DRAG[1]}", wait=5.0)
+    made = dev.cmd("CMD:PDFSELACTION 1", wait=6.0)
+    checks.ok("highlight created for the toggle test",
+              any("annotations persisted" in line for line in made), "(no persist line)")
+    dev.cmd("CMD:PDFMERGE 0", wait=3.0)
+    after_toggle = dev.cmd(f"CMD:PDFSEL {TAP[0]} {TAP[1]}", wait=6.0)
+    re_found = parse_edit(after_toggle)
+    checks.ok("toggling the merge does not orphan the highlight",
+              re_found is not None and re_found >= 0,
+              f"(editing={re_found}; the quote stopped matching after the re-layout)")
+    if any("annotation re-anchored without spaces" in line for line in after_toggle):
+        print("   note: matched via the whitespace-insensitive pass (expected after a toggle)")
+
+    # 3. D3 guard: an engine install must refuse while this document is open,
+    #    and refuse BEFORE erasing -- so the running engine stays intact.
+    busy = dev.cmd("CMD:PDFMODINSTALL /pdfmod.bin", wait=8.0)
+    checks.ok("install refuses with Busy while a PDF is open", any("status=5" in line for line in busy),
+              f"(got {[l for l in busy if 'PDFMODINSTALL' in l][:2]})")
+    checks.ok("refusal happened before any erase", not any("engine installed" in line for line in busy))
+
+    # 4. The same command after closing the reader must be allowed to proceed.
+    dev.cmd("CMD:HOME", wait=5.0)
+    allowed = dev.cmd("CMD:PDFMODINSTALL /pdfmod.bin", wait=12.0)
+    checks.ok("no Busy once the document is closed", not any("status=5" in line for line in allowed),
+              "(handle counter did not return to zero: unbalanced open/close)")
+
+    # 5. D3 network path: entering the production updater must classify, never
+    #    hang.  Without a usable AP the expected outcome is a named failure.
+    eng = dev.cmd("CMD:PDFENGUPDATE", wait=30.0)
+    checks.ok("engine updater starts", any("engine update requested" in line for line in eng),
+              "(no manifest line: the activity did not run)")
+    checks.ok("engine updater settles", any(
+        token in line for line in eng for token in
+        ("manifest served", "connect failed", "radio released", "install", "Failure")),
+              "(still unresolved after 30 s: check whether it hung on association)")
+
+    return checks.result()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -307,6 +307,7 @@ void CrossPointSettings::toJson(JsonDocument& doc) const {
   // a toggle survives a reboot on the other panels too (measured on the Plus:
   // the switch read back 否 after `reboot` because nothing ever wrote the key).
   doc["fastPageTurn"] = fastPageTurn;
+  doc["pdfSmartLineMerge"] = pdfSmartLineMerge;
   doc["pageTurnEffect"] = pageTurnEffect;
   doc["frontButtonBack"] = frontButtonBack;
   doc["frontButtonConfirm"] = frontButtonConfirm;
@@ -645,6 +646,10 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc) {
   // returned after every reboot.
   readerGestureHintSeen = storedBoolFlag(doc["readerGestureHintSeen"] | static_cast<uint8_t>(0));
   fastPageTurn = storedBoolFlag(doc["fastPageTurn"] | static_cast<uint8_t>(0));
+  // Absent key means the DEFAULT, which is on -- see the field comment. Writing a
+  // literal 0 here would quietly make the feature opt-in again for every existing
+  // settings.json written before the key existed.
+  pdfSmartLineMerge = storedBoolFlag(doc["pdfSmartLineMerge"] | kPdfSmartLineMergeDefault);
   pageTurnEffect = storedBoolFlag(doc["pageTurnEffect"] | static_cast<uint8_t>(0));
   frontButtonBack = clamp(doc["frontButtonBack"] | (uint8_t)FRONT_HW_BACK, FRONT_BUTTON_HARDWARE_COUNT, FRONT_HW_BACK);
   frontButtonConfirm =

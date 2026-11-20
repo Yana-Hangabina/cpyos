@@ -557,6 +557,24 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // more ghosting (the scheduled GC16 clean still runs).
   uint8_t fastPageTurn = 0;
   uint8_t hyphenationEnabled = 0;
+  // PDF reader only: rejoin hard-wrapped OCR lines and collapse blank runs
+  // before reflow (src/pdf/PdfLineMerge.h). Default off; it is a per-book
+  // readability toggle, not a global typographic preference.
+  // PDF reflow only. Default ON: the reported symptom is pages of ragged
+  // one-line "paragraphs" and runs of blanks, and an option that is off leaves
+  // that in place for every reader until they find the switch. Safe because the
+  // merge is conservative where it matters -- a short line (poetry, table of
+  // contents) still counts as a break, a sentence-final 。/.?! still stops the
+  // merge, and a one-block-per-paragraph extraction comes out byte-identical
+  // (test/pdf_line_merge pins all three, with mutation runs).  De-hyphenation is
+  // separately OFF in pdf_merge::Options, which is what makes this default safe:
+  // joining lines cannot fabricate a word, whereas gluing `and-` + `extraordinarily`
+  // did (docs/engineering/pdf-xip.md). The reader turns the option off per book from
+  // the PDF typography panel, row "智能合并断行".
+  // The fromJson fallback uses this same constant: a key that is simply absent
+  // from an older settings.json must mean "default", not "off".
+  static constexpr uint8_t kPdfSmartLineMergeDefault = 1;
+  uint8_t pdfSmartLineMerge = kPdfSmartLineMergeDefault;
 
   // Reader screen margin settings
   static constexpr uint8_t SCREEN_MARGIN_MIN = 5;

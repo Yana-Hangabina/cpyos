@@ -1555,6 +1555,8 @@ void KeyboardEntryActivity::debugTypeChar() {
   requestUpdate();
 }
 
+void KeyboardEntryActivity::debugConfirm() { onComplete(text); }
+
 void KeyboardEntryActivity::onComplete(std::string text) {
   setResult(KeyboardResult{std::move(text)});
   finish();

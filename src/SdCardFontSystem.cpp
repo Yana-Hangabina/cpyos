@@ -329,6 +329,13 @@ void SdCardFontSystem::releaseLoadedFont(GfxRenderer& renderer) {
 #endif
 }
 
+void SdCardFontSystem::releaseSdFamilies(GfxRenderer& renderer) {
+  manager_.unloadAll(renderer);
+#if CROSSPOINT_VECTOR_FONTS
+  unloadSupplementFonts(renderer);
+#endif
+}
+
 bool SdCardFontSystem::adoptCompleteChineseNotoSans() {
 #ifdef ENABLE_CHINESE_VERSION
 #if defined(CROSSPOINT_FONT_PACK_EMBEDDED)
