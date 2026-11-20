@@ -128,7 +128,8 @@ void CpyTheme::drawBatteryPill(const GfxRenderer& renderer, const int right, con
   const int width = CpyMetrics::values.batteryWidth;
   const int height = CpyMetrics::values.batteryHeight;
   const int x = right - width;
-  const uint16_t percentage = powerManager.getBatteryPercentage();
+  const bool known = powerManager.batteryPercentageKnown();
+  const uint16_t percentage = known ? powerManager.getBatteryPercentage() : 0;
 
   renderer.drawRoundedRect(x, top, width, height, 2, height / 2, true);
 
@@ -139,14 +140,21 @@ void CpyTheme::drawBatteryPill(const GfxRenderer& renderer, const int right, con
   const int cavityHeight = height - inset * 2;
   const int filledWidth =
       std::clamp(static_cast<int>(percentage) * cavityWidth / 100, 0, cavityWidth);
-  if (filledWidth > 0) {
+  if (known && filledWidth > 0) {
     renderer.fillRoundedRect(cavityX, cavityY, filledWidth, cavityHeight, cavityHeight / 2, Color::Black);
   }
 
-  const bool charging = gpio.isUsbConnected();
+  const bool charging = powerManager.isBatteryCharging();
   if (showPercent) {
     char text[8];
-    std::snprintf(text, sizeof(text), "%u", static_cast<unsigned>(percentage));
+    if (known) {
+      std::snprintf(text, sizeof(text), "%u", static_cast<unsigned>(percentage));
+    } else {
+      // No valid reading yet (or the gauge cannot answer): say so instead of
+      // printing a fabricated level. The numeric face carries '-' for the
+      // clock's "--:--", so this needs no new glyph.
+      std::snprintf(text, sizeof(text), "--");
+    }
     // The numeric face only: the UI text faces render ~27px ink at high DPI,
     // taller than the whole 26px pill (device feedback 2026-10-17: digits and
     // pill out of proportion). The legacy numeric bitmap sits at ~17px.
@@ -155,10 +163,14 @@ void CpyTheme::drawBatteryPill(const GfxRenderer& renderer, const int right, con
     const int textY = top + (height - renderer.getLineHeight(fontId)) / 2;
     if (textWidth + 10 <= cavityWidth) {
       // Centered in the pill; the part over the fill redraws white at the
-      // fill boundary (two passes, second one clipped to the cavity).
+      // fill boundary (two passes, second one clipped to the cavity). Do not
+      // snap that boundary to the digit run: the digits are centred, so the
+      // black-on-white and white-on-black halves always meet at the glyph, and
+      // moving the bar instead would misreport the level by up to a digit
+      // width (~a quarter of the cavity).
       const int textX = x + (width - textWidth) / 2;
       renderer.drawText(fontId, textX, textY, text, true);
-      if (filledWidth > 0) {
+      if (known && filledWidth > 0) {
         const GfxRenderer::ClipScope clip(renderer, cavityX, cavityY, filledWidth, cavityHeight);
         renderer.drawText(fontId, textX, textY, text, false);
       }
@@ -179,6 +191,17 @@ int CpyTheme::drawStatusBarBattery(const GfxRenderer& renderer, const int x, con
   return CpyMetrics::values.batteryWidth;
 }
 
+void CpyTheme::drawHeaderBatteryCapsule(const GfxRenderer& renderer, const Rect band, const bool showPercent) const {
+  // The band may be short (the control center's 56px strip) or tall (the reader
+  // menu's 112px title band); centring matches CpyTheme::drawHeader, which is
+  // what the settings sub-pages paint, so every header shows one capsule in one
+  // place. Wrong on purpose would be anchoring to the old FreeInkUI status
+  // strip: that sits on the band's top row and would misalign the shorter band.
+  const int right = band.x + band.width - CpyMetrics::values.headerSidePadding;
+  const int top = band.y + (band.height - CpyMetrics::values.batteryHeight) / 2;
+  drawBatteryPill(renderer, right, top, showPercent);
+}
+
 void CpyTheme::fillBatteryIcon(const GfxRenderer& renderer, const Rect rect, const uint16_t percentage) const {
   // Rounded capsule fill for the bands that still compose their own battery
   // (reader status). The shell battery re-draws through drawBatteryPill.
@@ -187,7 +210,7 @@ void CpyTheme::fillBatteryIcon(const GfxRenderer& renderer, const Rect rect, con
   if (maxWidth <= 0 || height <= 0) return;
   const int filledWidth = std::clamp(static_cast<int>(percentage) * maxWidth / 100, 2, maxWidth);
   renderer.fillRoundedRect(rect.x + 2, rect.y + 2, filledWidth, height, height / 2, Color::Black);
-  if (gpio.isUsbConnected()) drawBatteryLightningBolt(renderer, rect.x + 4, rect.y + 2);
+  if (powerManager.isBatteryCharging()) drawBatteryLightningBolt(renderer, rect.x + 4, rect.y + 2);
 }
 
 void CpyTheme::applyCompactDensity(ThemeMetrics& metrics) const {

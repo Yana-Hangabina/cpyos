@@ -1047,7 +1047,9 @@ void SettingsActivity::toggleCurrentSetting() {
       applyUiCjkFallbacks(renderer, SETTINGS.uiDensity != 0);
     }
   } else if (setting.type == SettingType::VALUE && setting.valuePtr != nullptr) {
-    const int8_t currentValue = SETTINGS.*(setting.valuePtr);
+    // Some value ranges exceed int8_t (Wi-Fi idle 0..240); keep the arithmetic
+    // in int so 240 does not wrap negative.
+    const int currentValue = SETTINGS.*(setting.valuePtr);
     if (currentValue + setting.valueRange.step > setting.valueRange.max) {
       SETTINGS.*(setting.valuePtr) = setting.valueRange.min;
     } else {
@@ -1122,24 +1124,17 @@ void SettingsActivity::toggleCurrentSetting() {
         startActivityForResultWith<OpdsServerListActivity>(resultHandler);
         break;
       case SettingAction::Network: {
-        auto activity = makeUniqueNoThrow<WifiSelectionActivity>(renderer, mappedInput, false, false);
+        auto activity = makeUniqueNoThrow<WifiSelectionActivity>(renderer, mappedInput, false, true);
         if (!activity) {
           LOG_ERR("SETTINGS", "OOM: WifiSelectionActivity");
           return;
         }
-        startActivityForResult(std::move(activity), [](const ActivityResult&) {
+        startActivityForResult(std::move(activity), [this](const ActivityResult&) {
           SETTINGS.saveToFile();
-          // Every other WiFi consumer hands the radio to a session it owns;
-          // these rows only save credentials, so nothing here would ever
-          // release the driver's heap. The scan alone brings it up, so tear
-          // down whether or not the user joined a network.
-          if (WiFi.getMode() == WIFI_MODE_NULL) return;
-          WiFi.disconnect(false);
-          delay(30);
-          // Unlike the onExit() teardowns, this runs from the loop task with
-          // no lock held; the restart popup paints straight to the panel.
-          RenderLock lock;
-          silentRestartToSettings();
+          // Keep the connection for the idle timeout instead of restarting to
+          // reclaim the driver heap; My/Settings both use this same policy.
+          rebuildSettingsLists();
+          requestUpdate();
         });
 
         break;
@@ -1549,6 +1544,11 @@ std::string SettingsActivity::settingValueText(const SettingInfo& setting) {
     return I18N.get(enumLabels[value]);
   }
   if (setting.type == SettingType::VALUE && setting.valuePtr != nullptr) {
+    if (setting.valuePtr == &CrossPointSettings::wifiIdleTimeoutSeconds) {
+      const uint8_t seconds = SETTINGS.wifiIdleTimeoutSeconds;
+      if (seconds == 0) return tr(STR_SLEEP_NEVER);
+      return std::to_string(seconds) + " s";
+    }
     if (setting.nameId == StrId::STR_TIME_TO_SLEEP) {
       if (SETTINGS.sleepTimeoutMinutes >= CrossPointSettings::SLEEP_TIMEOUT_NEVER_MINUTES) {
         return tr(STR_SLEEP_NEVER);
