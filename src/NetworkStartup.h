@@ -2,9 +2,32 @@
 
 #include <WiFi.h>
 
+#include <cstdint>
+
 class GfxRenderer;
 
 namespace NetworkStartup {
+
+// Hold the radio for the lifetime of a network operation (TLS request, download,
+// upload, web-server work). While a hold is active the idle timer cannot tear
+// the radio down; the reference count makes nested transport guards safe.
+void hold();
+void releaseHold();
+
+class ActivityGuard {
+ public:
+  ActivityGuard() { hold(); }
+  ~ActivityGuard() { releaseHold(); }
+  ActivityGuard(const ActivityGuard&) = delete;
+  ActivityGuard& operator=(const ActivityGuard&) = delete;
+};
+
+// Renew the idle deadline. Safe from any task; cheap (two relaxed stores).
+void noteActivity();
+
+// Main-loop idle check. Releases a connected STA after the configured quiet
+// period when no hold, background job, or web server is using it.
+void pollIdle(uint32_t nowMs);
 
 // One snapshot per network lifecycle transition; no persistent buffers.
 void logMemory(const char* stage);
@@ -17,10 +40,10 @@ void prepare(GfxRenderer& renderer);
 bool setMode(GfxRenderer& renderer, wifi_mode_t mode);
 
 // Drop the radio entirely (disconnect, WIFI_OFF, driver deinit). Idempotent.
-// A connected STA keeps drawing power and blocks the power manager from
-// downclocking, so screens that only "connect and leave" (Home Wi-Fi chip, the
-// settings Wi-Fi page) call this on exit. Activities that own the session
-// (JJWXC, WeRead) already tear it down themselves.
+// This is the immediate path: sleep/standby and screens that explicitly must
+// not keep the radio use it. Normal "connect and leave" screens leave the STA
+// up; pollIdle() releases it after SETTINGS.wifiIdleTimeoutSeconds of no
+// network activity.
 void releaseRadio();
 
 // Nested-safe SNTP suspension for a radio session. setMode() takes one hold and
