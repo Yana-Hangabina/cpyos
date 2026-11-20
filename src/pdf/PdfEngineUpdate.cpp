@@ -129,6 +129,15 @@ std::atomic<size_t> g_downloaded{0};
 std::atomic<size_t> g_total{0};
 }  // namespace
 
+// The running-image digest lives in the app partition, and reading it goes
+// through esp_flash_read(), which disables the flash cache.  Doing that on the
+// worker is fatal: the worker's stack is in PSRAM, so idf asserts
+// esp_task_stack_is_sane_cache_disabled() and panics (device backtrace
+// 2026-11-20: workerTrampoline -> fetchRelease -> runningAppTag -> esp_partition_read).
+// startUpdate() therefore resolves it once on the caller's internal-RAM stack.
+std::array<uint8_t, 32> g_runningTag{};
+bool g_haveRunningTag = false;
+
 Failure fetchRelease(Release& release, std::string& detail, const bool* cancelFlag) {
   detail.clear();
   g_stage.store(static_cast<uint8_t>(Stage::Manifest), std::memory_order_relaxed);
@@ -191,14 +200,9 @@ Failure fetchRelease(Release& release, std::string& detail, const bool* cancelFl
     detail = "manifest parse failed";
     return Failure::Manifest;
   }
-  uint8_t running[32];
-  if (pdf_module::runningAppTag(running)) {
-    std::array<uint8_t, 32> rt{};
-    std::memcpy(rt.data(), running, 32);
-    if (!isForRunningImage(release, rt)) {
-      detail = "engine build does not match this firmware";
-      return Failure::WrongImage;
-    }
+  if (g_haveRunningTag && !isForRunningImage(release, g_runningTag)) {
+    detail = "engine build does not match this firmware";
+    return Failure::WrongImage;
   }
   return Failure::None;
 }
@@ -307,6 +311,8 @@ void reapTask() {
 
 bool startUpdate() {
   if (g_task != nullptr) return false;
+  // Internal-RAM stack here (loopTask), so the cache-disabling flash read is safe.
+  g_haveRunningTag = pdf_module::runningAppTag(g_runningTag.data());
   g_cancel = false;
   g_stage.store(static_cast<uint8_t>(Stage::Manifest), std::memory_order_relaxed);
   g_downloaded.store(0, std::memory_order_relaxed);
