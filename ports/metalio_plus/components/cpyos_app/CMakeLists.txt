@@ -115,16 +115,27 @@ set(APP_INCLUDES
     "${CMAKE_CURRENT_LIST_DIR}/../pubsubclient/src"
     "${CMAKE_CURRENT_LIST_DIR}/../qrcode/src")
 
-# Private JJWXC component: never part of the public tree. Opt in with
-# CPYOS_PLUS_JJWXC=1 after cloning the private repository into src/jjwxc (the
-# same contract as the public readpico_jjwxc environment). Without the flag this
-# component builds exactly as before, with the booksource stubs.
+# Private JJWXC component: never part of the public tree. A dev checkout at
+# src/jjwxc is enabled automatically so a normal local shell build is not a
+# build with a visible-but-dead JJWXC tile. Set CPYOS_PLUS_JJWXC=0 to opt out,
+# or =1 to require it (the build then fails loudly if the checkout is missing).
 set(CPYOS_JJWXC_DIR "${REPO_ROOT}/src/jjwxc")
 set(CPYOS_JJWXC_ENABLED 0)
+set(CPYOS_JJWXC_REQUESTED 0)
 if(DEFINED ENV{CPYOS_PLUS_JJWXC})
+    if("$ENV{CPYOS_PLUS_JJWXC}" STREQUAL "0")
+        set(CPYOS_JJWXC_REQUESTED 0)
+    else()
+        set(CPYOS_JJWXC_REQUESTED 1)
+    endif()
+elseif(IS_DIRECTORY "${CPYOS_JJWXC_DIR}")
+    set(CPYOS_JJWXC_REQUESTED 1)
+    message(STATUS "CPYOS Plus: private JJWXC checkout found; enabling it automatically")
+endif()
+if(CPYOS_JJWXC_REQUESTED)
     if(NOT IS_DIRECTORY "${CPYOS_JJWXC_DIR}")
         message(FATAL_ERROR
-            "CPYOS_PLUS_JJWXC=1 but ${CPYOS_JJWXC_DIR} is missing; clone "
+            "CPYOS_PLUS_JJWXC is enabled but ${CPYOS_JJWXC_DIR} is missing; clone "
             "Yana-Hangabina/cpyos-jjwxc there (it must never be committed)")
     endif()
     # JjwxcSource.cpp is the ISource adapter the public BookSource registry
@@ -133,7 +144,7 @@ if(DEFINED ENV{CPYOS_PLUS_JJWXC})
          "${CPYOS_JJWXC_DIR}/JjwxcSource.cpp")
     list(LENGTH JJWXC_SRCS JJWXC_SRC_COUNT)
     if(JJWXC_SRC_COUNT EQUAL 0)
-        message(FATAL_ERROR "CPYOS_PLUS_JJWXC=1 but no sources were found under ${CPYOS_JJWXC_DIR}")
+        message(FATAL_ERROR "CPYOS Plus: private JJWXC component has no sources under ${CPYOS_JJWXC_DIR}")
     endif()
     list(APPEND APP_SOURCES ${JJWXC_SRCS})
     list(APPEND APP_INCLUDES "${CPYOS_JJWXC_DIR}/app" "${CPYOS_JJWXC_DIR}/protocol/src")
@@ -155,21 +166,10 @@ idf_component_register(
              espressif__esp_websocket_client espressif__cjson 78__esp-opus-encoder 78__esp-opus
              esp_psram nvs_flash esp_hw_support)
 
-# Vendor OTA (CloudZao Burner). The personal key lives in a gitignored file so
-# it is never committed or logged; without it the page says this build has no
-# credentials instead of failing an authenticated request.
-set(PLUS_OTA_KEY_FILE "${CMAKE_CURRENT_LIST_DIR}/plus_ota_key.local")
-if(EXISTS "${PLUS_OTA_KEY_FILE}")
-    file(READ "${PLUS_OTA_KEY_FILE}" PLUS_OTA_KEY_VALUE)
-    string(STRIP "${PLUS_OTA_KEY_VALUE}" PLUS_OTA_KEY_VALUE)
-    if(PLUS_OTA_KEY_VALUE)
-        message(STATUS "CPYOS Plus: vendor OTA key loaded from plus_ota_key.local")
-        target_compile_definitions(${COMPONENT_LIB} PRIVATE PLUS_OTA_KEY="${PLUS_OTA_KEY_VALUE}")
-    endif()
-endif()
-
-# Developer resource key (CloudZao push resources). Kept in a gitignored file
-# like the OTA key; the service key is independent from X-OTA-Key.
+# Developer resource key (CloudZao). Protocol 1.1 uses this one credential for
+# the resource popup and the community firmware OTA check (X-Resource-Key); there
+# is no separate X-OTA-Key on the Plus. Kept in a gitignored file so it is never
+# committed or logged.
 set(PLUS_RESOURCE_KEY_FILE "${CMAKE_CURRENT_LIST_DIR}/plus_resource_key.local")
 if(EXISTS "${PLUS_RESOURCE_KEY_FILE}")
     file(READ "${PLUS_RESOURCE_KEY_FILE}" PLUS_RESOURCE_KEY_VALUE)
@@ -195,11 +195,10 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
     ENABLE_CHINESE_VERSION=1
     USE_UTF8_LONG_NAMES=1
     DESTRUCTOR_CLOSES_FILE=1
-    CROSSPOINT_VERSION="0.3.1-plus-test1"
+    CROSSPOINT_VERSION="${PROJECT_VER}"
     CROSSPOINT_PORT_NO_NETWORK_SHELL=1
-    # Native ELF plugin runtime: SD packages, PluginHost, and the plugin tile.
-    # The loader component must also be enabled in sdkconfig (ELF_LOADER=y).
-    CROSSPOINT_PLUGIN_RUNTIME=1
+    # Shared CrossMux OTA manifests are Read Pico only. The Plus uses plus_ota
+    # (CloudZao protocol 1.1) and must not consume those manifests.
     CPYOS_OTA_DISABLED=1
     CPYOS_FONT_EXTRAS_MANIFEST_URL="https://yana-hangabina.github.io/cpyos/fonts/manifest-v1.txt"
     CPYOS_FONT_EXTRAS_MANIFEST_RAW_URL="https://raw.githubusercontent.com/Yana-Hangabina/cpyos/cpyos/site/fonts/manifest-v1.txt")

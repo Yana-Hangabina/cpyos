@@ -7,6 +7,7 @@
 #include <SecureHttpClient.h>
 #include <mbedtls/sha256.h>
 
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
@@ -390,6 +391,7 @@ std::string listError(const std::string& body, int status) {
 
 bool configured() { return activeKey()[0] != '\0'; }
 const char* keySource() { activeKey(); return g_key_source.c_str(); }
+const char* keyValue() { return activeKey(); }
 const char* deviceId() { return plus_ota::deviceId(); }
 const char* currentVersion() { return plus_ota::currentVersion(); }
 
@@ -400,12 +402,17 @@ BindResult bindDevice() {
     return result;
   }
 
+  // The resource and OTA services register this board under different strings.
+  // Keep the resource payload here instead of borrowing the OTA display names.
+  constexpr const char* kResourceBoard = "metalio-e-ink4-plus";
+  constexpr const char* kResourceChip = "esp32s31";
+  constexpr const char* kResourceApp = "cpyos";
   JsonDocument request;
-  request["application"]["name"] = plus_ota::appName();
+  request["application"]["name"] = kResourceApp;
   request["application"]["version"] = plus_ota::currentVersion();
-  request["board"]["type"] = plus_ota::boardName();
+  request["board"]["type"] = kResourceBoard;
   request["board"]["mac"] = plus_ota::deviceId();
-  request["chip_model_name"] = plus_ota::chipName();
+  request["chip_model_name"] = kResourceChip;
   std::string payload;
   serializeJson(request, payload);
 
@@ -446,8 +453,21 @@ BindResult bindDevice() {
     if (code[0] != '\0') {
       result.code = code;
       result.message = message;
+      // The documented activation.message is the binding entry (often a URL
+      // line followed by the same code). Keep only the URL for the QR, never
+      // the code, and never log the value.
+      const std::string text(message);
+      const size_t http = text.find("http://");
+      const size_t https = text.find("https://");
+      const size_t start = http == std::string::npos ? https : (https == std::string::npos ? http : std::min(http, https));
+      if (start != std::string::npos) {
+        size_t end = start;
+        while (end < text.size() && text[end] != '\r' && text[end] != '\n' && text[end] != ' ' && text[end] != '\t') ++end;
+        result.bind_url = text.substr(start, end - start);
+      }
       result.ok = true;
-      LOG_INF("RES", "binding code received (%u chars)", static_cast<unsigned>(result.code.size()));
+      LOG_INF("RES", "binding code received (%u chars, url=%d)", static_cast<unsigned>(result.code.size()),
+              result.bind_url.empty() ? 0 : 1);
       return result;
     }
   }
@@ -537,6 +557,7 @@ FetchResult fetchResources() {
     const char* display = object["resourceName"] | "";
     item.display_name = display[0] != '\0' ? display : name;
     item.content_type = object["contentType"] | "";
+    item.community_type = object["communityResourceType"] | "";
     item.download_url = url;
     item.format = object["format"] | "";
     item.font_style = object["fontStyle"] | "";

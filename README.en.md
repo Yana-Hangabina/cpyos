@@ -58,7 +58,7 @@ Enter a URL and the page is fetched and re-typeset as text at the current readin
 ### Chinese text and fonts
 
 - One scalable CJK family covering the 8,105 standard Chinese characters plus GB2312, shared by the UI, titles, JJWXC and body text.
-- Separate UI and reading sizes (reading 10–34pt); richer SD-card fonts fill in rarer characters.
+- Separate UI and reading sizes (reading 10–40pt, narrowed automatically by panel size; fixed .cpfont files list their own sizes plus built-in min/max endpoints); richer SD-card fonts fill in rarer characters.
 - Offline pinyin search and continuous pinyin input; 11 hyphenation languages loaded on demand.
 - Bundled emoji glyphs for common names and titles.
 - Optional font-extension packs (full emoji, extended CJK, more scripts) download to the SD card on demand; missing glyphs prompt for the right pack, and the firmware size is unchanged.

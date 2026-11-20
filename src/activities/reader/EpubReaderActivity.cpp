@@ -1024,9 +1024,14 @@ bool EpubReaderActivity::handlePinchGesture() {
   int next = static_cast<int>(index);
   next += pinchScale >= 1.15f ? 1 : -1;
   next = std::clamp(next, 0, static_cast<int>(sizes.size()) - 1);
-  LOG_DBG("ERS", "pinch %.2f -> %u pt", pinchScale, static_cast<unsigned>(sizes[static_cast<size_t>(next)]));
-  if (sizes[static_cast<size_t>(next)] == SETTINGS.fontPointSize) return true;  // at the end of the range
-  SETTINGS.fontPointSize = sizes[static_cast<size_t>(next)];
+  const uint8_t nextPt = sizes[static_cast<size_t>(next)];
+  LOG_DBG("ERS", "pinch %.2f -> %u pt", pinchScale, static_cast<unsigned>(nextPt));
+  if (nextPt == SETTINGS.fontPointSize) return true;  // at the end of the range
+  if (!readerFontPointSizeIsNative(&sdFontSystem.registry(), SETTINGS.sdFontFamilyName, nextPt)) {
+    SETTINGS.useBuiltinReaderFontAt(nextPt);
+  } else {
+    SETTINGS.fontPointSize = nextPt;
+  }
   // A pinch that repaginates with no visible acknowledgement reads as "nothing
   // happened" — show the resulting size for a moment.
   fontStepHintPointSize = SETTINGS.fontPointSize;
@@ -3551,6 +3556,7 @@ void EpubReaderActivity::beginLoanTimeSync() {
       return;
     }
     status_card::showWait(renderer, tr(STR_SYNCING_TIME), nullptr, nullptr, -1, false, millis());
+    NetworkStartup::ActivityGuard networkGuard;
     const bool synced = trustedtime::syncNow(5000);
     // The sync is the only reason this screen started the radio; hand it back on
     // both outcomes (a failed sync offers a retry that opens the picker again).
@@ -5847,8 +5853,12 @@ std::string EpubReaderActivity::textRowValue(int row) const {
       return I18N.get(kFamily[SETTINGS.fontFamily % CrossPointSettings::FONT_FAMILY_COUNT]);
     // Value rows keep the inline stepper affordance the panel strips for its
     // own minus/plus buttons (see stepValueText() in ReaderToolbarUi).
-    case 1:
-      return "- " + std::to_string(SETTINGS.fontPointSize) + " pt ＋";
+    case 1: {
+      const bool native =
+          readerFontPointSizeIsNative(&sdFontSystem.registry(), SETTINGS.sdFontFamilyName, SETTINGS.fontPointSize);
+      return "- " + std::to_string(SETTINGS.fontPointSize) + " pt" +
+             (native ? "" : tr(STR_FONT_SYSTEM_SUFFIX)) + " ＋";
+    }
     case 2:
       return std::string("- ") +
              I18N.get(kSpacingIds[SETTINGS.lineSpacing % CrossPointSettings::LINE_COMPRESSION_COUNT]) + " +";
@@ -5891,8 +5901,13 @@ void EpubReaderActivity::stepTextRow(const int row, const int delta) {
       while (index < sizes.size() && sizes[index] != current) ++index;
       if (index >= sizes.size()) index = 0;
       const int next = std::clamp(static_cast<int>(index) + delta, 0, static_cast<int>(sizes.size()) - 1);
-      if (sizes[static_cast<size_t>(next)] == SETTINGS.fontPointSize) return;
-      SETTINGS.fontPointSize = sizes[static_cast<size_t>(next)];
+      const uint8_t nextPt = sizes[static_cast<size_t>(next)];
+      if (nextPt == SETTINGS.fontPointSize) return;
+      if (!readerFontPointSizeIsNative(&sdFontSystem.registry(), SETTINGS.sdFontFamilyName, nextPt)) {
+        SETTINGS.useBuiltinReaderFontAt(nextPt);
+      } else {
+        SETTINGS.fontPointSize = nextPt;
+      }
       applyTextSettingLive();
       return;
     }
@@ -5969,7 +5984,10 @@ void EpubReaderActivity::showTextRowPopup(const int row) {
       if (sizes.empty()) return;
       std::vector<std::string> labels;
       labels.reserve(sizes.size());
-      for (const uint8_t size : sizes) labels.push_back(std::to_string(size) + " pt");
+      for (const uint8_t size : sizes) {
+        const bool native = readerFontPointSizeIsNative(&sdFontSystem.registry(), SETTINGS.sdFontFamilyName, size);
+        labels.push_back(std::to_string(size) + " pt" + (native ? "" : tr(STR_FONT_SYSTEM_SUFFIX)));
+      }
       const uint8_t cur = snapToNearestPointSize(sizes, SETTINGS.fontPointSize);
       int curIdx = 0;
       for (size_t i = 0; i < sizes.size(); ++i) {
@@ -5977,8 +5995,13 @@ void EpubReaderActivity::showTextRowPopup(const int row) {
       }
       overlayPopup.show(StrId::STR_FONT_SIZE, labels, curIdx, [this, sizes](int idx) {
         if (idx < 0 || idx >= static_cast<int>(sizes.size())) return;
-        if (SETTINGS.fontPointSize == sizes[idx]) return;
-        SETTINGS.fontPointSize = sizes[idx];
+        const uint8_t nextPt = sizes[idx];
+        if (SETTINGS.fontPointSize == nextPt) return;
+        if (!readerFontPointSizeIsNative(&sdFontSystem.registry(), SETTINGS.sdFontFamilyName, nextPt)) {
+          SETTINGS.useBuiltinReaderFontAt(nextPt);
+        } else {
+          SETTINGS.fontPointSize = nextPt;
+        }
         SETTINGS.sdFontFlashPreload = 0;
         applyTextSettingLive();
       });

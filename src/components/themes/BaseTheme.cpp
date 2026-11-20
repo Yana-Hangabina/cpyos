@@ -183,7 +183,7 @@ void BaseTheme::drawBatteryLightningBolt(const GfxRenderer& renderer, int boltX,
 }
 
 void BaseTheme::fillBatteryIcon(const GfxRenderer& renderer, Rect rect, uint16_t percentage) const {
-  const bool charging = gpio.isUsbConnected();
+  const bool charging = powerManager.isBatteryCharging();
 #ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
   if (rect.width == UiHighDpiProfile::batteryWidth && rect.height == UiHighDpiProfile::batteryHeight) {
     constexpr int cavityWidth = 17;
@@ -582,7 +582,7 @@ void BaseTheme::applyHeaderStatus(const GfxRenderer& renderer, freeink::ui::Head
   status.showBattery = true;
   const uint16_t percentage = powerManager.getBatteryPercentage();
   status.battery.percent = static_cast<uint8_t>(percentage > 100 ? 100 : percentage);
-  status.battery.charging = gpio.isUsbConnected();
+  status.battery.charging = powerManager.isBatteryCharging();
   // Static label buffers: headers draw on the single render task, and the
   // strings only need to outlive the fui::header() call that consumes them.
   static char percentText[8];
@@ -682,6 +682,19 @@ void BaseTheme::drawHeaderWithStyle(const GfxRenderer& renderer, Rect rect, cons
   // Battery + clock chrome and their title reserves live in the FreeInkUI
   // header component; this only fills the values from settings and metrics.
   applyHeaderStatus(renderer, props, upstreamStyle);
+  // A capsule theme (CPY) paints the status battery itself so it matches Home
+  // and the reader. The FUI glyph still reserves the title space, but paints in
+  // paper ink so only the theme's capsule is visible (device feedback: the
+  // control center and the reader menus showed a battery icon + "NN%" label
+  // beside a capsule on every other page).
+  const BaseTheme& theme = UITheme::getInstance().getTheme();
+  const bool capsuleBattery = theme.drawsHeaderBatteryCapsule();
+  if (capsuleBattery) {
+    props.status.battery.glyphWidth = static_cast<int16_t>(UITheme::getInstance().getMetrics().batteryWidth);
+    props.status.battery.label = nullptr;
+    props.status.battery.charging = false;
+    props.status.battery.color = fui::Color::White;
+  }
   // One source for the drawn band: the theme's own rect (already inside the
   // viewable insets) plus the aperture's corner clearance for the status line.
   const Rect bandRect = headerBand(rect, props);
@@ -720,6 +733,10 @@ void BaseTheme::drawHeaderWithStyle(const GfxRenderer& renderer, Rect rect, cons
     props.styles.normal.borderWidth = tokens.headerUnderline;
   }
   fui::header(ui.frame, band, props);
+  if (capsuleBattery) {
+    const bool showPercent = SETTINGS.hideBatteryPercentage != CrossPointSettings::HIDE_BATTERY_PERCENTAGE::HIDE_ALWAYS;
+    theme.drawHeaderBatteryCapsule(renderer, bandRect, showPercent);
+  }
 }
 
 void BaseTheme::drawMainTabBar(const GfxRenderer&, Rect, MainTab) const {}

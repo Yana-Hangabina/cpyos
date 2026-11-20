@@ -52,9 +52,10 @@ void openNativePlugins() { activityManager.goToNativePlugins(); }
 void openWeRead() { activityManager.goToWeRead(); }
 #if !defined(CROSSPOINT_PLUGIN_RUNTIME)
 void openChineseChess() { activityManager.goToChineseChess(); }
+#if defined(BOARD_HAS_PSRAM) && defined(CROSSPOINT_BOOKSOURCE_JJWXC)
+void openJjwxc() { activityManager.goToJjwxc(); }
 #endif
 #ifdef BOARD_HAS_PSRAM
-void openJjwxc() { activityManager.goToJjwxc(); }
 void openWebBrowser() { activityManager.goToWebBrowser(); }
 #endif
 #endif
@@ -64,11 +65,13 @@ constexpr app_catalog::Entry kEntries[] = {
     {AppId::OpdsBrowser, StrId::STR_OPDS_BROWSER, UIIcon::Opds, &openOpdsBrowser},
 #ifdef ENABLE_CHINESE_VERSION
     {AppId::WeRead, StrId::STR_WEREAD_TITLE, UIIcon::WeRead, &openWeRead},
-#ifdef BOARD_HAS_PSRAM
-    // Requires PSRAM: the catalogue scratch buffer and the chapter/shelf vectors
-    // are far larger than the C3's ~380 KB internal-RAM budget, and a failed
-    // allocation aborts under -fno-exceptions rather than degrading.
+#if defined(BOARD_HAS_PSRAM) && defined(CROSSPOINT_BOOKSOURCE_JJWXC)
+    // Requires PSRAM and the private source component. Advertising the tile
+    // when the component is absent turned a normal "not built" image into a
+    // dead tap: goToJjwxc() returns silently with a null source.
     {AppId::Jjwxc, StrId::STR_JJWXC_TITLE, UIIcon::Jjwxc, &openJjwxc},
+#endif
+#ifdef BOARD_HAS_PSRAM
     // The browser keeps a 2 MiB fetch buffer and a PSRAM-backed document; the
     // same -fno-exceptions abort applies to C3's internal-RAM budget.
     {AppId::WebBrowser, StrId::STR_BROWSER_TITLE, UIIcon::Browser, &openWebBrowser},

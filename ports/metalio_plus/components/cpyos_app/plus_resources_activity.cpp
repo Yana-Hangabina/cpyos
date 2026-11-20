@@ -22,6 +22,7 @@
 #include "components/StatusCards.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/QrUtils.h"
 
 namespace fui = freeink::ui;
 
@@ -33,12 +34,32 @@ bool hit(const Rect& r, const int x, const int y) {
   return r.width > 0 && x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
 }
 
-const char* itemTypeText(const plus_resources::Type type) {
-  switch (type) {
+// activation.message is the vendor's binding entry. Some upstream profiles
+// return a placeholder host (example.com, xiaozhi.server.com) that does not
+// resolve for a phone on the LAN; rendering it as a QR only sends the user to a
+// dead page. Show the code and instructions instead in that case.
+bool usableBindUrl(const std::string& url) {
+  const size_t scheme = url.find("://");
+  if (scheme == std::string::npos) return false;
+  const std::string prefix = url.substr(0, scheme);
+  if (prefix != "http" && prefix != "https") return false;
+  const size_t host_start = scheme + 3;
+  const size_t host_end = url.find_first_of("/?#", host_start);
+  std::string host = url.substr(host_start, host_end == std::string::npos ? std::string::npos : host_end - host_start);
+  for (char& c : host) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  if (host.empty() || host == "example.com" || host == "www.example.com" || host == "xiaozhi.server.com" ||
+      host == "www.xiaozhi.server.com") {
+    return false;
+  }
+  return true;
+}
+
+const char* itemTypeText(const plus_resources::Item& item) {
+  switch (item.type) {
     case plus_resources::Type::Book:
       return tr(STR_BOOK);
     case plus_resources::Type::Badge:
-      return tr(STR_RESOURCE_BADGE);
+      return item.community_type == "wallpaper" ? tr(STR_IMAGES) : tr(STR_RESOURCE_BADGE);
     case plus_resources::Type::Font:
       return tr(STR_FONT);
     default:
@@ -52,6 +73,10 @@ void PlusResourcesActivity::onEnter() {
   app.on(ACTION_USER, &PlusResourcesActivity::onCancel, this);
   rows_dirty_ = true;
   state_ = State::List;
+  // The page is a status page first: if the device is already online, refresh
+  // the binding from the server automatically so a successful mini-program
+  // binding is reflected without an extra tap.
+  auto_probe_pending_ = plus_resources::configured();
   requestUpdate();
   LOG_INF("RES", "page: key=%d source=%s device=%s version=%s", plus_resources::configured() ? 1 : 0,
           plus_resources::keySource(), plus_resources::deviceId(), plus_resources::currentVersion());
@@ -82,6 +107,7 @@ int PlusResourcesActivity::listCount() const { return 2 + static_cast<int>(items
 const char* PlusResourcesActivity::headerTitle() const { return tr(STR_DEVICE_RESOURCES); }
 
 void PlusResourcesActivity::drawFooter() {
+  if (bind_guide_ || state_ == State::Connecting) return;
   if (state_ == State::Binding || state_ == State::Fetching || state_ == State::Downloading) {
     const auto labels = mappedInput.mapLabels(tr(STR_CANCEL), "", "", "");
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
@@ -102,8 +128,11 @@ void PlusResourcesActivity::rebuildRows() {
   row_values_.reserve(kActionRows + items_.size());
   row_items_.reserve(kActionRows + items_.size());
 
-  row_labels_.push_back(tr(STR_BIND_DEVICE));
-  if (!activation_code_.empty()) {
+  row_labels_.push_back(bound_ ? tr(STR_DEVICE_BOUND) : tr(STR_BIND_DEVICE));
+  if (bound_) {
+    row_subtitles_.push_back(tr(STR_CONNECTED));
+    row_values_.push_back(tr(STR_DONE));
+  } else if (!activation_code_.empty()) {
     row_subtitles_.push_back(tr(STR_ACTIVATION_CODE));
     row_values_.push_back(activation_code_);
   } else {
@@ -126,7 +155,7 @@ void PlusResourcesActivity::rebuildRows() {
   for (size_t i = 0; i < items_.size(); ++i) {
     const auto& item = items_[i];
     row_labels_.push_back(item.display_name.empty() ? item.name.c_str() : item.display_name.c_str());
-    std::string sub = itemTypeText(item.type);
+    std::string sub = itemTypeText(item);
     if (item.file_size != 0) {
       sub += " · ";
       sub += plus_resources::formatBytes(item.file_size);
@@ -230,10 +259,20 @@ void PlusResourcesActivity::startDownload(const int item_index) {
 void PlusResourcesActivity::queueJob(const PendingAction action, const int item_index) {
   pending_action_ = action;
   pending_index_ = item_index;
-  ensureWifi();
+  // Connecting can take up to 15 s. Put the wait card on screen first, then
+  // block on the saved AP; otherwise the page looks frozen on the first tap.
+  state_ = State::Connecting;
+  job_started_ms_ = millis();
+  last_paint_ms_ = job_started_ms_;
+  requestUpdateAndWait();
+  if (!ensureWifi(/*allow_picker=*/true)) {
+    pending_action_ = PendingAction::None;
+    pending_index_ = -1;
+    setError(tr(STR_FONT_EXTRAS_NEED_WIFI));
+  }
 }
 
-void PlusResourcesActivity::ensureWifi() {
+bool PlusResourcesActivity::ensureWifi(const bool allow_picker) {
   // Wi-Fi is required before the worker starts. Keep the time-sync pause for
   // the whole session, then try the last saved AP silently. If that is not
   // possible, hand the user the normal Wi-Fi picker instead of failing with a
@@ -244,7 +283,7 @@ void PlusResourcesActivity::ensureWifi() {
   }
   if (static_cast<int>(WiFi.getMode()) != static_cast<int>(WIFI_MODE_NULL) && WiFi.status() == WL_CONNECTED) {
     onWifiSelectionComplete(true);
-    return;
+    return true;
   }
 
   bool connectedSilently = false;
@@ -266,14 +305,15 @@ void PlusResourcesActivity::ensureWifi() {
       }
       if (!connectedSilently) NetworkStartup::releaseRadio();
     } else {
-      LOG_INF("RES", "no saved network; opening the Wi-Fi picker");
+      LOG_INF("RES", "no saved network%s", allow_picker ? "; opening the Wi-Fi picker" : "");
     }
   }
   if (connectedSilently) {
     wifi_owned_ = true;
     onWifiSelectionComplete(true);
-    return;
+    return true;
   }
+  if (!allow_picker) return false;
 
   wifi_owned_ = true;
   if (!startActivityForResultWith<WifiSelectionActivity>(
@@ -282,18 +322,29 @@ void PlusResourcesActivity::ensureWifi() {
     pending_action_ = PendingAction::None;
     pending_index_ = -1;
     setError(tr(STR_FONT_EXTRAS_NEED_WIFI));
+    return false;
   }
+  return true;
 }
 
 void PlusResourcesActivity::onWifiSelectionComplete(const bool success) {
+  const PendingAction action = pending_action_;
+  const int item_index = pending_index_;
   if (!success) {
     pending_action_ = PendingAction::None;
     pending_index_ = -1;
+    if (action == PendingAction::Probe) {
+      // An automatic check must never turn into an error page: the user only
+      // opened the resource page.
+      state_ = State::List;
+      bind_message_ = tr(STR_WIFI_CONN_FAILED);
+      rows_dirty_ = true;
+      requestUpdate(true);
+      return;
+    }
     setError(tr(STR_FONT_EXTRAS_NEED_WIFI));
     return;
   }
-  const PendingAction action = pending_action_;
-  const int item_index = pending_index_;
   pending_action_ = PendingAction::None;
   pending_index_ = -1;
   if (action == PendingAction::Bind) {
@@ -302,6 +353,8 @@ void PlusResourcesActivity::onWifiSelectionComplete(const bool success) {
     beginFetchJob();
   } else if (action == PendingAction::Download) {
     beginDownloadJob(item_index);
+  } else if (action == PendingAction::Probe) {
+    beginProbeJob();
   }
 }
 
@@ -362,6 +415,41 @@ void PlusResourcesActivity::beginDownloadJob(const int item_index) {
   if (!startWorker(Job::Download, item_index)) setError(tr(STR_MEMORY_ERROR));
 }
 
+void PlusResourcesActivity::scheduleProbe() {
+  if (probe_deadline_ms_ == 0 || !bind_guide_) {
+    probe_deadline_ms_ = millis() + 120000;
+    probe_attempts_ = 0;
+  }
+  next_probe_ms_ = millis() + 4000;
+}
+
+void PlusResourcesActivity::beginProbeJob() {
+  if (worker_ != nullptr || job_ != Job::None) return;
+  ++probe_attempts_;
+  job_ = Job::Probe;
+  job_index_ = -1;
+  cancel_requested_ = false;
+  worker_done_.store(false, std::memory_order_relaxed);
+  stage_.store(1);
+  job_started_ms_ = millis();
+  requestUpdate();
+  if (!startWorker(Job::Probe, -1)) setError(tr(STR_MEMORY_ERROR));
+}
+
+void PlusResourcesActivity::startProbe(const bool user_initiated, const bool from_enter) {
+  if (worker_ != nullptr || job_ != Job::None) return;
+  if (!user_initiated && (probe_attempts_ >= 30 || static_cast<int32_t>(millis() - probe_deadline_ms_) >= 0)) {
+    return;
+  }
+  probe_from_enter_ = from_enter;
+  if (WiFi.status() != WL_CONNECTED) {
+    if (!user_initiated) return;
+    queueJob(PendingAction::Probe, -1);
+    return;
+  }
+  beginProbeJob();
+}
+
 bool PlusResourcesActivity::startWorker(const Job job, const int item_index) {
   (void)item_index;
   if (worker_ != nullptr) return false;
@@ -372,11 +460,15 @@ bool PlusResourcesActivity::startWorker(const Job job, const int item_index) {
       font_cache->clearCache();
       font_cache->releaseSdFontCaches();
     }
-    std::vector<fui::ListItem>().swap(row_items_);
-    std::vector<std::string>().swap(row_labels_);
-    std::vector<std::string>().swap(row_subtitles_);
-    std::vector<std::string>().swap(row_values_);
-    rows_dirty_ = true;
+    // A background binding probe keeps the current rows on screen; only an
+    // explicit list-changing job drops them.
+    if (job != Job::Probe) {
+      std::vector<fui::ListItem>().swap(row_items_);
+      std::vector<std::string>().swap(row_labels_);
+      std::vector<std::string>().swap(row_subtitles_);
+      std::vector<std::string>().swap(row_values_);
+      rows_dirty_ = true;
+    }
   }
   job_ = job;
   worker_done_.store(false, std::memory_order_relaxed);
@@ -427,7 +519,7 @@ void PlusResourcesActivity::runWorker() {
   stage_.store(1);
   if (job_ == Job::Bind) {
     bind_result_ = plus_resources::bindDevice();
-  } else if (job_ == Job::Fetch) {
+  } else if (job_ == Job::Fetch || job_ == Job::Probe) {
     fetch_result_ = plus_resources::fetchResources();
   } else if (job_ == Job::Download) {
     transfer_result_ = plus_resources::downloadAndAck(job_item_, &PlusResourcesActivity::progressThunk, this,
@@ -461,13 +553,16 @@ void PlusResourcesActivity::releaseOwnedRadio() {
 void PlusResourcesActivity::pollWorker() {
   if (worker_ == nullptr || !worker_done_.load(std::memory_order_acquire)) return;
   reapWorker();
-  releaseOwnedRadio();
+  // Keep the STA link while the binding guide is open; the probe loop would
+  // otherwise pay a full reconnect for every check. onExit() releases it.
   const Job finished = job_;
   job_ = Job::None;
   job_index_ = -1;
   stage_.store(0);
   const bool cancelled = cancel_requested_;
+  const bool from_enter = probe_from_enter_;
   cancel_requested_ = false;
+  probe_from_enter_ = false;
   if (cancelled) {
     state_ = State::List;
     rows_dirty_ = true;
@@ -479,18 +574,60 @@ void PlusResourcesActivity::pollWorker() {
       setError(bind_result_.error.empty() ? tr(STR_ERROR_GENERAL_FAILURE) : bind_result_.error, Job::Bind);
       return;
     }
+    if (bind_result_.code.empty()) {
+      // The upstream omits activation for a device it already knows. Trust the
+      // resource service (not the field's absence) and check the binding.
+      bind_guide_ = false;
+      bound_ = false;
+      state_ = State::List;
+      rows_dirty_ = true;
+      requestUpdate(true);
+      startProbe(true);
+      return;
+    }
     activation_code_ = bind_result_.code;
-    bind_message_ = bind_result_.message;
+    bind_message_.clear();
+    bind_url_ = bind_result_.bind_url;
+    bound_ = false;
+    bind_guide_ = true;
     state_ = State::List;
     rows_dirty_ = true;
+    scheduleProbe();
     requestUpdate(true);
     return;
   }
-  if (finished == Job::Fetch) {
+  if (finished == Job::Fetch || finished == Job::Probe) {
     if (!fetch_result_.ok) {
-      setError(fetch_result_.error.empty() ? tr(STR_ERROR_GENERAL_FAILURE) : fetch_result_.error, Job::Fetch);
+      if (fetch_result_.business_code == 500) {
+        // The resource service uses business code 500 for "no binding" (not a
+        // transient HTTP error). Keep the server text instead of replacing it
+        // with a generic label: it tells the user whether the device is
+        // missing, unbound, or has conflicting bindings.
+        bound_ = false;
+        bind_message_ = fetch_result_.error.empty() ? tr(STR_NOT_BOUND) : fetch_result_.error;
+        bind_guide_ = !from_enter;
+        state_ = State::List;
+        rows_dirty_ = true;
+        if (bind_guide_) scheduleProbe();
+        requestUpdate(true);
+        return;
+      }
+      if (from_enter) {
+        state_ = State::List;
+        bind_message_ = fetch_result_.error.empty() ? tr(STR_ERROR_GENERAL_FAILURE) : fetch_result_.error;
+        rows_dirty_ = true;
+        requestUpdate(true);
+        return;
+      }
+      setError(fetch_result_.error.empty() ? tr(STR_ERROR_GENERAL_FAILURE) : fetch_result_.error,
+               finished == Job::Probe ? Job::Probe : Job::Fetch);
       return;
     }
+    bound_ = true;
+    bind_guide_ = false;
+    activation_code_.clear();
+    bind_url_.clear();
+    bind_message_.clear();
     items_ = std::move(fetch_result_.items);
     fetched_ = true;
     state_ = State::List;
@@ -562,7 +699,10 @@ void PlusResourcesActivity::retryLastJob() {
 
 void PlusResourcesActivity::onCancel(const fui::ActionEvent&, void* user) {
   auto* self = static_cast<PlusResourcesActivity*>(user);
-  if (self->state_ != State::Binding && self->state_ != State::Fetching && self->state_ != State::Downloading) return;
+  if (self->state_ != State::Connecting && self->state_ != State::Binding && self->state_ != State::Fetching &&
+      self->state_ != State::Downloading) {
+    return;
+  }
   if (self->cancel_requested_) return;
   self->cancel_requested_ = true;
   self->requestUpdate(true);
@@ -594,6 +734,8 @@ void PlusResourcesActivity::drawWait() {
   std::string detail = tr(STR_LOADING);
   if (cancel_requested_) {
     detail = tr(STR_CANCEL);
+  } else if (state_ == State::Connecting) {
+    detail = tr(STR_CONNECTING_SAVED_WIFI);
   } else if (state_ == State::Downloading) {
     if (total != 0) {
       permille = 400 + static_cast<int>(std::min<uint64_t>(550, static_cast<uint64_t>(done) * 550 / total));
@@ -609,12 +751,149 @@ void PlusResourcesActivity::drawWait() {
   }
   if (stage >= 3) permille = 940;
   permille = std::max(0, std::min(1000, permille));
-  const char* title = state_ == State::Binding ? tr(STR_BIND_DEVICE)
+  const char* title = state_ == State::Connecting ? tr(STR_DEVICE_RESOURCES)
+                      : state_ == State::Binding ? tr(STR_BIND_DEVICE)
                       : state_ == State::Fetching ? tr(STR_DEVICE_RESOURCES)
                                                   : tr(STR_DOWNLOADING);
   const char* subtitle = state_ == State::Downloading ? download_title_.c_str() : nullptr;
-  wait_cancel_rect_ =
-      status_card::paintWait(renderer, title, subtitle, detail.c_str(), permille, /*withCancel=*/true, elapsed).cancel;
+  wait_cancel_rect_ = status_card::paintWait(renderer, title, subtitle, detail.c_str(), permille,
+                                             /*withCancel=*/state_ != State::Connecting, elapsed)
+                          .cancel;
+}
+
+void PlusResourcesActivity::drawBindGuide() {
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, true);
+  const int cardW = std::min(640, safe.width - 24);
+  const int cardH = std::min(560, safe.height - 24);
+  const int cardX = safe.x + (safe.width - cardW) / 2;
+  const int cardY = safe.y + (safe.height - cardH) / 2;
+  GUI.drawModalScrim(renderer);
+  GUI.drawModalCardFrame(renderer, Rect{cardX, cardY, cardW, cardH});
+
+  constexpr int kPad = 24;
+  constexpr int kGap = 8;
+  const int line12 = renderer.getLineHeight(UI_12_FONT_ID);
+  const int line10 = renderer.getLineHeight(UI_10_FONT_ID);
+  const int line18 = renderer.getLineHeight(NOTOSANS_18_FONT_ID);
+  int x = cardX + kPad;
+  int y = cardY + 18;
+  renderer.drawText(UI_12_FONT_ID, x, y, tr(STR_BIND_DEVICE), true, EpdFontFamily::BOLD);
+
+  // Status chip at the top-right; the guide is a status surface, not a form.
+  const char* chip = busy() ? tr(STR_LOADING) : bound_ ? tr(STR_DEVICE_BOUND) : tr(STR_NOT_BOUND);
+  const int chipW = std::min(150, renderer.getTextWidth(UI_10_FONT_ID, chip) + 24);
+  const Rect chipRect{cardX + cardW - kPad - chipW, y - 4, chipW, line10 + 12};
+  renderer.drawRoundedRect(chipRect.x, chipRect.y, chipRect.width, chipRect.height, 1, chipRect.height / 2, true);
+  renderer.drawText(UI_10_FONT_ID, chipRect.x + (chipRect.width - renderer.getTextWidth(UI_10_FONT_ID, chip)) / 2,
+                    chipRect.y + 6, chip);
+  y += line12 + 14;
+
+  const bool show_qr = usableBindUrl(bind_url_);
+  const int qrSize = show_qr ? std::min(184, cardH - 230) : 0;
+  const int leftW = cardW - 2 * kPad - (show_qr ? qrSize + 20 : 0);
+  const int leftX = x;
+
+  // Six large boxes read as a code from a distance; a plain string in the
+  // row below the title was the main "not intuitive" complaint.
+  if (activation_code_.size() == 6) {
+    renderer.drawText(UI_10_FONT_ID, leftX, y, tr(STR_ACTIVATION_CODE));
+    y += line10 + 8;
+    const int boxW = std::min(56, (leftW - 5 * kGap) / 6);
+    const int boxH = 72;
+    const int totalW = 6 * boxW + 5 * kGap;
+    int bx = leftX + (leftW - totalW) / 2;
+    for (size_t i = 0; i < activation_code_.size(); ++i) {
+      renderer.drawRoundedRect(bx, y, boxW, boxH, 2, 12, true);
+      const std::string digit(1, activation_code_[i]);
+      const int tw = renderer.getTextWidth(NOTOSANS_18_FONT_ID, digit.c_str());
+      renderer.drawText(NOTOSANS_18_FONT_ID, bx + (boxW - tw) / 2, y + (boxH - line18) / 2, digit.c_str(), true,
+                        EpdFontFamily::BOLD);
+      bx += boxW + kGap;
+    }
+    y += boxH + 14;
+  } else {
+    renderer.drawRoundedRect(leftX, y, leftW, 72, 2, 12, true);
+    const char* empty = tr(STR_NOT_BOUND);
+    const int emptyW = renderer.getTextWidth(UI_12_FONT_ID, empty);
+    renderer.drawText(UI_12_FONT_ID, leftX + (leftW - emptyW) / 2, y + (72 - line12) / 2, empty, true,
+                      EpdFontFamily::BOLD);
+    y += 72 + 14;
+  }
+
+  const auto steps = renderer.wrappedText(UI_10_FONT_ID, tr(STR_BIND_HINT), leftW, 3);
+  for (const auto& line : steps) {
+    renderer.drawText(UI_10_FONT_ID, leftX, y, line.c_str());
+    y += line10 + 3;
+  }
+  y += 10;
+
+  const char* status = busy() ? tr(STR_LOADING)
+                       : bound_ ? tr(STR_DEVICE_BOUND)
+                                : (bind_message_.empty() ? tr(STR_NOT_BOUND) : bind_message_.c_str());
+  const auto statusLines = renderer.wrappedText(UI_10_FONT_ID, status, leftW, 4);
+  for (const auto& line : statusLines) {
+    renderer.drawText(UI_10_FONT_ID, leftX, y, line.c_str(), true, EpdFontFamily::BOLD);
+    y += line10 + 3;
+  }
+  if (show_qr) {
+    const Rect qrRect{cardX + cardW - kPad - qrSize, cardY + 18 + line12 + 14, qrSize, qrSize};
+    QrUtils::drawQrCode(renderer, qrRect, bind_url_);
+    int qy = qrRect.y + qrRect.height + 6;
+    const auto qrHint = renderer.wrappedText(UI_10_FONT_ID, tr(STR_SCAN_QR_HINT), qrSize, 2);
+    for (const auto& line : qrHint) {
+      renderer.drawText(UI_10_FONT_ID, qrRect.x, qy, line.c_str());
+      qy += line10 + 2;
+    }
+  }
+
+  constexpr int kButtonH = 54;
+  constexpr int kButtonGap = 10;
+  constexpr int kDoneW = 210;
+  constexpr int kRefreshW = 170;
+  constexpr int kBackW = 96;
+  const int rowW = kDoneW + kRefreshW + kBackW + 2 * kButtonGap;
+  const int rowX = cardX + (cardW - rowW) / 2;
+  const int rowY = cardY + cardH - kButtonH - 18;
+  bind_check_rect_ = Rect{rowX, rowY, kDoneW, kButtonH};
+  bind_retry_rect_ = Rect{rowX + kDoneW + kButtonGap, rowY, kRefreshW, kButtonH};
+  bind_back_rect_ = Rect{rowX + kDoneW + kRefreshW + 2 * kButtonGap, rowY, kBackW, kButtonH};
+  GUI.drawActionButton(renderer, bind_check_rect_, tr(STR_CHECK_BINDING), true);
+  GUI.drawActionButton(renderer, bind_retry_rect_, tr(STR_RETRY), false);
+  GUI.drawActionButton(renderer, bind_back_rect_, tr(STR_BACK), false);
+  const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_CHECK_BINDING), nullptr, nullptr);
+  GUI.drawButtonHintsWithStyle(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4, false);
+}
+
+bool PlusResourcesActivity::handleBindGuideInput() {
+  int tapX = 0;
+  int tapY = 0;
+  const bool tapped = mappedInput.wasScreenTapped(tapX, tapY);
+  if (tapped && hit(bind_check_rect_, tapX, tapY)) {
+    startProbe();
+    return true;
+  }
+  if (tapped && hit(bind_retry_rect_, tapX, tapY)) {
+    bind_guide_ = false;
+    startBind();
+    return true;
+  }
+  if (tapped && hit(bind_back_rect_, tapX, tapY)) {
+    bind_guide_ = false;
+    releaseOwnedRadio();
+    requestUpdate();
+    return true;
+  }
+  if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+    bind_guide_ = false;
+    releaseOwnedRadio();
+    requestUpdate();
+    return true;
+  }
+  if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+    startProbe();
+    return true;
+  }
+  return true;
 }
 
 void PlusResourcesActivity::drawErrorCard() {
@@ -658,7 +937,8 @@ bool PlusResourcesActivity::handleErrorActions() {
 }
 
 bool PlusResourcesActivity::handleCustomInput() {
-  const bool busy_now = state_ == State::Binding || state_ == State::Fetching || state_ == State::Downloading;
+  const bool busy_now = state_ == State::Connecting || state_ == State::Binding || state_ == State::Fetching ||
+      state_ == State::Downloading;
   int tap_x = 0;
   int tap_y = 0;
   const bool tapped = mappedInput.wasScreenTapped(tap_x, tap_y);
@@ -673,17 +953,23 @@ bool PlusResourcesActivity::handleCustomInput() {
     }
     return handleErrorActions() || tapped;
   }
+  if (bind_guide_) return handleBindGuideInput();
   if (busy_now) return true;
   return false;
 }
 
 bool PlusResourcesActivity::paintOverlayBeforePresent() {
-  if (state_ == State::Binding || state_ == State::Fetching || state_ == State::Downloading) {
-    drawWait();
-    return true;
-  }
   if (state_ == State::Error) {
     drawErrorCard();
+    return true;
+  }
+  if (bind_guide_) {
+    drawBindGuide();
+    return true;
+  }
+  if (state_ == State::Connecting || state_ == State::Binding || state_ == State::Fetching ||
+      state_ == State::Downloading) {
+    drawWait();
     return true;
   }
   return false;
@@ -691,7 +977,37 @@ bool PlusResourcesActivity::paintOverlayBeforePresent() {
 
 void PlusResourcesActivity::loop() {
   pollWorker();
-  const bool busy_now = state_ == State::Binding || state_ == State::Fetching || state_ == State::Downloading;
+  if (auto_probe_pending_) {
+    auto_probe_pending_ = false;
+    if (plus_resources::configured() && !busy()) {
+      if (WiFi.status() == WL_CONNECTED) {
+        probe_from_enter_ = true;
+        scheduleProbe();
+        beginProbeJob();
+      } else {
+        probe_from_enter_ = true;
+        state_ = State::Connecting;
+        job_started_ms_ = millis();
+        last_paint_ms_ = job_started_ms_;
+        requestUpdateAndWait();
+        pending_action_ = PendingAction::Probe;
+        pending_index_ = -1;
+        if (!ensureWifi(/*allow_picker=*/false)) {
+          pending_action_ = PendingAction::None;
+          state_ = State::List;
+          bind_message_ = tr(STR_WIFI_CONN_FAILED);
+          rows_dirty_ = true;
+          requestUpdate(true);
+        }
+      }
+    }
+  }
+  if (bind_guide_ && !busy() && static_cast<int32_t>(millis() - next_probe_ms_) >= 0 &&
+      static_cast<int32_t>(millis() - probe_deadline_ms_) < 0) {
+    startProbe(false, false);
+  }
+  const bool busy_now = state_ == State::Connecting || state_ == State::Binding || state_ == State::Fetching ||
+      state_ == State::Downloading;
   if (busy_now) {
     pollCancelInput();
     const uint32_t now = millis();
@@ -709,11 +1025,22 @@ void PlusResourcesActivity::debugConfirm() {
     retryLastJob();
     return;
   }
+  if (bind_guide_) {
+    startProbe();
+    return;
+  }
   if (state_ == State::List) activateIndex(nav.selected);
 }
 
 void PlusResourcesActivity::debugCancel() {
-  if (state_ == State::Binding || state_ == State::Fetching || state_ == State::Downloading) {
+  if (bind_guide_) {
+    bind_guide_ = false;
+    releaseOwnedRadio();
+    requestUpdate();
+    return;
+  }
+  if (state_ == State::Connecting || state_ == State::Binding || state_ == State::Fetching ||
+      state_ == State::Downloading) {
     cancel_requested_ = true;
     return;
   }

@@ -1,5 +1,6 @@
 #include "Txt.h"
 
+#include <BookCachePrune.h>
 #include <FsHelpers.h>
 #include <JpegToBmpConverter.h>
 #include <BookCachePrune.h>

@@ -23,6 +23,10 @@
 <!-- Vendored so the flasher does not depend on unpkg.com, which is blocked on
      some networks. The onerror fallback replaces the install buttons with a
      download hint instead of leaving unstyled slot text on screen. -->
+<!-- flasher-ui.js localizes the esp-web-tools dialog (Chinese browsers, or
+     ?lang=zh) and adds a four-step tracker under its progress circle. It must
+     load before the module so the first dialog open is already translated. -->
+<script src="./flasher-ui.js"></script>
 <script type="module" id="esp-web-tools"
         src="./vendor/esp-web-tools/install-button.js"
         onerror="var n=document.getElementById('install-loader'); if(n){n.hidden=false;}"></script>
@@ -126,7 +130,7 @@
           <div class="idx">04</div>
           <div>
             <h3>中文与字体</h3>
-            <p>一套覆盖 8,105 个通用规范汉字 + GB2312 的可缩放字体，界面、书名、晋江和正文共用。界面与阅读字号分开（阅读 10–34pt）；离线拼音输入与书名搜索；常见 emoji 有内置字形。缺字时可下载扩展字体包（完整 Emoji、扩展中文、多语言文字），字体不占固件空间。</p>
+            <p>一套覆盖 8,105 个通用规范汉字 + GB2312 的可缩放字体，界面、书名、晋江和正文共用。界面与阅读字号分开（阅读 10–40pt，按屏幕尺寸自动收窄；固定 .cpfont 只列自带字号，并在两端提供一个内置字体档）；离线拼音输入与书名搜索；常见 emoji 有内置字形。缺字时可下载扩展字体包（完整 Emoji、扩展中文、多语言文字），字体不占固件空间。</p>
             <div class="tags"><span>FONTS</span><span>EXTENSIONS</span><span>PINYIN</span><span>EMOJI</span></div>
           </div>
         </article>

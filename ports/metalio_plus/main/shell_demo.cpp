@@ -32,6 +32,10 @@
 #include "sleep_wake.h"
 #include "SilentRestart.h"
 #include "CrossPointState.h"
+#include "RecentBooksStore.h"
+#include "ReadingStatsStore.h"
+#include "AchievementsStore.h"
+#include "OpdsServerStore.h"
 #include "WifiCredentialStore.h"
 #include <WiFiClient.h>
 #include "network/FirmwareFlasher.h"
@@ -729,10 +733,17 @@ extern "C" void cpyos_shell_demo(void) {
     }
     STEP_MEM("settings ok; i18n");
     // The product build loads every store in main.cpp; the shell only loaded
-    // settings and the Wi-Fi list, so features that gate on a store (e.g. the
-    // reader's KOReader sync row) looked unconfigured on the bench. Load the
-    // credential store here too -- it has no effect on any layout.
+    // settings and the Wi-Fi list, so features that gate on a store looked
+    // unconfigured on the bench. In particular RecentBooksStore is the source
+    // for Home's "继续阅读"/recent shelf: without this load the in-memory list
+    // starts empty on every boot even though recent.json is present, and the
+    // next reader open overwrites it with a one-entry list.
     KOREADER_STORE.loadFromFile();
+    APP_STATE.loadFromFile();
+    RECENT_BOOKS.loadFromFile();
+    READING_STATS.loadFromFile();
+    ACHIEVEMENTS.loadFromFile();
+    OPDS_STORE.loadFromFile();
     // Apply the saved UI language before the strings are resolved. Read Pico
     // does the same; without it the shell always draws the default language
     // even though Settings shows the user's choice.
@@ -3444,6 +3455,9 @@ extern "C" void cpyos_shell_loop(void) {
         }
     }
     activityManager.loop();
+    // Same network idle window as the reference main loop. Without this the
+    // Plus port ignored SETTINGS.wifiIdleTimeoutSeconds completely.
+    NetworkStartup::pollIdle(millis());
 #if defined(ENABLE_CHINESE_VERSION) && defined(BOARD_HAS_PSRAM)
     maybeOfferFontExtrasForMissingUiGlyph();
 #endif

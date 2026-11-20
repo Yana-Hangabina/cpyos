@@ -25,7 +25,8 @@ public:
   static constexpr unsigned long IDLE_POWER_SAVING_MS = 3000;
   static constexpr unsigned long IDLE_DOWNCLOCK_MS = 500;
   static constexpr unsigned long IDLE_LIGHT_SLEEP_MS = 1000;
-  static constexpr unsigned long BATTERY_POLL_MS = 1500;
+  // The vendor SOC policy averages one sample per second; poll at that cadence.
+  static constexpr unsigned long BATTERY_POLL_MS = 1000;
   static constexpr unsigned long LIGHT_SLEEP_SLICE_MS = 50;
   static constexpr unsigned long BUSY_SLEEP_SLICE_MS = 20;
 
@@ -107,6 +108,14 @@ public:
 
   // Get battery percentage (range 0-100)
   uint16_t getBatteryPercentage() const;
+
+  // False during the post-boot/post-wake settle window and while the gauge has
+  // not answered for a few consecutive polls; the chrome shows "--" then.
+  bool batteryPercentageKnown() const;
+
+  // True while the gauge reports a charging current and the pack is not full
+  // (vendor rule: no bolt at 100 %).
+  bool isBatteryCharging() const;
 
   // RAII helper class to manage power saving locks
   // Usage: create an instance of Lock in a scope to disable power saving, for

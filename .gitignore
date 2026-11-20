@@ -56,3 +56,5 @@ flake.*
 
 ; downloaded upstream MuPDF tree (regenerate with patches/mupdf/prepare_source.sh)
 patches/mupdf/source/
+# CloudZao publishing credentials (local-only; kept outside the tree too).
+cloudzao.env
