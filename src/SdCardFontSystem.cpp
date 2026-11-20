@@ -184,7 +184,18 @@ void SdCardFontSystem::begin(GfxRenderer& renderer) {
         loadTtfFamily(*family, renderer, /*registryWasDirty=*/false);
       } else
 #endif
-          if (manager_.loadFamily(*family, renderer, SETTINGS.fontPointSize, SETTINGS.sdFontFlashPreload != 0)) {
+          if (READER_HAS_SCALABLE_FALLBACK &&
+              !readerFontPointSizeIsNative(&registry_, SETTINGS.sdFontFamilyName, SETTINGS.fontPointSize)) {
+        // A saved size from another family, or a size chosen before the bitmap
+        // family changed. Fixed .cpfont files cannot scale; hand the size to the
+        // built-in vector face instead of silently snapping back to a smaller
+        // bitmap. The picker marks these rows and uses the same transition.
+        LOG_INF("SDFS", "%s has no %u pt bitmap; using the built-in scalable face", SETTINGS.sdFontFamilyName,
+                static_cast<unsigned>(SETTINGS.fontPointSize));
+        SETTINGS.useBuiltinReaderFontAt(SETTINGS.fontPointSize);
+        SETTINGS.saveToFile();
+      } else if (manager_.loadFamily(*family, renderer, SETTINGS.fontPointSize,
+                                     SETTINGS.sdFontFlashPreload != 0)) {
         snapFontPointSizeTo(manager_.currentPointSize());
         setupUiFallbacks(renderer);
         LOG_DBG("SDFS", "Loaded SD card font family: %s", SETTINGS.sdFontFamilyName);
@@ -233,6 +244,16 @@ void SdCardFontSystem::ensureLoaded(GfxRenderer& renderer, bool allowFlashCache)
 
   const char* wantedFamily = SETTINGS.sdFontFamilyName;
 
+  if (wantedFamily[0] != '\0' && READER_HAS_SCALABLE_FALLBACK &&
+      !readerFontPointSizeIsNative(&registry_, wantedFamily, SETTINGS.fontPointSize)) {
+    // The selected bitmap family cannot render this ladder point. Keep the
+    // chosen size and let the built-in scalable face own the page; snapping to
+    // the nearest bitmap would silently undo a 20..40pt choice.
+    LOG_INF("SDFS", "%s has no %u pt bitmap; using the built-in scalable face", wantedFamily,
+            static_cast<unsigned>(SETTINGS.fontPointSize));
+    SETTINGS.useBuiltinReaderFontAt(SETTINGS.fontPointSize);
+  }
+
 #if CROSSPOINT_VECTOR_FONTS
   // Vector (.ttf/.otf) family selected: route through the FreeInkFont path and
   // drop any pre-rasterized (.cpfont) font that was loaded.
@@ -258,9 +279,15 @@ void SdCardFontSystem::ensureLoaded(GfxRenderer& renderer, bool allowFlashCache)
     }
 #ifndef CROSSMUX_UI_PROFILE_HIGH_DPI
     // Back on a built-in family, which exists only at BUILTIN_READER_POINT_SIZES:
-    // a size inherited from an SD family has to come back into that set.
-    snapFontPointSizeTo(snapToNearestPointSize(BUILTIN_READER_POINT_SIZES, std::size(BUILTIN_READER_POINT_SIZES),
-                                               SETTINGS.fontPointSize));
+    // a size inherited from an SD family has to come back into that set. The
+    // device range belongs to the scalable pack; a bitmap-only target keeps
+    // its original built-in snap.
+#if defined(CROSSPOINT_SYSTEM_FONT_PACK)
+    snapFontPointSizeTo(readerClampPointSizeToDevice(SETTINGS.fontPointSize));
+#else
+    snapFontPointSizeTo(
+        snapToNearestPointSize(BUILTIN_READER_POINT_SIZES, std::size(BUILTIN_READER_POINT_SIZES), SETTINGS.fontPointSize));
+#endif
 #endif
     return;
   }
@@ -474,11 +501,18 @@ void SdCardFontSystem::setupUiFallbacks(GfxRenderer& renderer) {
 #endif
 }
 
-int SdCardFontSystem::resolveFontId(const char* familyName, uint8_t /*pointSize*/) const {
+int SdCardFontSystem::resolveFontId(const char* familyName, const uint8_t pointSize) const {
 #if CROSSPOINT_VECTOR_FONTS
   // A loaded vector (.ttf) family answers first — it isn't in the .cpfont manager.
   if (ttfFontId_ != 0 && familyName && ttfFamily_ == familyName) return ttfFontId_;
 #endif
+  if (familyName && familyName[0] != '\0' && READER_HAS_SCALABLE_FALLBACK &&
+      !readerFontPointSizeIsNative(&registry_, familyName, pointSize)) {
+    // 0 tells getReaderFontId() to fall through to the scalable built-in face.
+    // Returning the manager's nearest bitmap here is what made a 20..40pt
+    // request silently render at the family's maximum size.
+    return 0;
+  }
   // The manager holds exactly one reader-size font, already selected for
   // SETTINGS.fontPointSize, so the size argument is implicit — always return
   // that font's ID. ensureLoaded() must have run for the current settings first.
@@ -736,8 +770,7 @@ void SdCardFontSystem::setupTtfUiFallbacks(GfxRenderer& renderer) {
 void SdCardFontSystem::loadTtfFamily(const SdCardFontFamilyInfo& family, GfxRenderer& renderer,
                                      const bool registryWasDirty) {
   // Keep sizes inherited from other families within the selectable vector range.
-  snapFontPointSizeTo(
-      snapToNearestPointSize(VECTOR_READER_POINT_SIZES, std::size(VECTOR_READER_POINT_SIZES), SETTINGS.fontPointSize));
+  snapFontPointSizeTo(readerClampPointSizeToDevice(SETTINGS.fontPointSize));
   const uint8_t size = SETTINGS.fontPointSize;
   const bool previewBudget = ttfPreviewBudget_;
 

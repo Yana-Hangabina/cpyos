@@ -23,6 +23,18 @@
 #include "HalGPIO.h"
 #include "Waveshare397Power.h"
 
+#if FREEINK_DEVICE_READPICO
+namespace {
+// Read Pico CW32L010 PMU protocol values (see the PMU docs' CONFIG/QUICK_BATTERY
+// register descriptions): the PMU forces the pack off below this voltage, and
+// its charge state uses the vendor enum. Kept here so the battery path never
+// hard-codes a magic number at the use site.
+constexpr uint16_t kPmuForcedOffMv = 3050;
+constexpr uint8_t kPmuChargeCharging = 2;
+constexpr uint8_t kPmuChargeFull = 3;
+}  // namespace
+#endif
+
 #if FREEINK_DEVICE_PAPERMONO
 #include <M5Pm1.h>
 #endif
@@ -502,12 +514,58 @@ uint16_t HalPowerManager::getBatteryPercentage() const {
     }
 
     _batteryLastPollMs = now;
+#if FREEINK_DEVICE_READPICO
+    // The CW32L010 PMU is the only battery source, and it already derives an SoC
+    // from its own OCV table (monotonic down when idle, held while charging,
+    // rebased on charge end / >500 mV jumps; about +/-10 points by design).
+    // Do NOT synthesize a second estimate from battery_mv here: when the PMU
+    // reported soc_valid=false this path used to swap in the host's millivolt
+    // table, so the status chrome alternated between two different estimators.
+    const BatteryTelemetry telemetry = readBatteryTelemetry();
+    if (!telemetry.valid || telemetry.millivolts == 0) {
+      // A transient PMU miss keeps the last shown value; before the first valid
+      // sample the chrome stays unknown and shows "--".
+      return _batteryCachedPercent;
+    }
+    _batteryTelemetryValid = true;
+    _batteryChargeState = telemetry.chargeState;
+
+    // soc 0 is the protocol's "unknown" sentinel as much as it is an empty
+    // pack. Only accept it as a level below the PMU's forced-off voltage;
+    // otherwise the chrome is told the SoC is unknown.
+    uint16_t raw = telemetry.socPermille;
+    if (raw == 0) {
+      if (telemetry.millivolts >= kPmuForcedOffMv) {
+        // The PMU marks the SoC field unknown (not "empty"): report unknown so
+        // the chrome says "--" instead of holding a stale number forever.
+        static bool loggedUnknownSoc = false;
+        if (!loggedUnknownSoc) {
+          LOG_INF("PWR", "PMU reports SoC unknown; status shows --");
+          loggedUnknownSoc = true;
+        }
+        _batterySocKnown = false;
+        return _batteryCachedPercent;
+      }
+      raw = 0;  // genuinely empty; the filter's low bypass shows it at once
+    }
+
+    BatterySocFilter::Inputs in;
+    in.socPermille = raw;
+    in.millivolts = telemetry.millivolts;
+    in.charging = telemetry.chargeState == kPmuChargeCharging;
+    in.full = telemetry.chargeState == kPmuChargeFull;
+    in.low = telemetry.millivolts <= 3500 || raw <= 200;
+    _batterySocKnown = true;
+    _batteryCachedPercent = (static_cast<int>(_batterySocFilter.update(in, static_cast<uint32_t>(now))) + 5) / 10;
+    return _batteryCachedPercent;
+#else
     uint16_t percent = 0;
     if (!battery.readPercentageChecked(percent)) {
       return _batteryCachedPercent;
     }
     _batteryCachedPercent = percent;
     return _batteryCachedPercent;
+#endif
   }
 
   // smooth the battery %.
@@ -522,6 +580,25 @@ uint16_t HalPowerManager::getBatteryPercentage() const {
 uint8_t HalPowerManager::lastLightSleepFailure() { return g_lastLightSleepFailure; }
 
 int HalPowerManager::lastLightSleepError() { return g_lastLightSleepError; }
+
+bool HalPowerManager::batteryPercentageKnown() const {
+#if FREEINK_DEVICE_READPICO
+  return _batterySocKnown;
+#else
+  return true;
+#endif
+}
+
+bool HalPowerManager::isBatteryCharging() const {
+#if FREEINK_DEVICE_READPICO
+  if (_batteryTelemetryValid) {
+    // A full pack stops counting as charging: the bolt would be a false claim
+    // while the charger sits in CV/terminated (vendor display rule).
+    return _batteryChargeState == kPmuChargeCharging && getBatteryPercentage() < 100;
+  }
+#endif
+  return gpio.isUsbConnected();
+}
 
 HalPowerManager::BatteryTelemetry HalPowerManager::readBatteryTelemetry() const {
   BatteryTelemetry telemetry;
