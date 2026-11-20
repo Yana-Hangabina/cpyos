@@ -179,6 +179,13 @@ Failure fetchRelease(Release& release, std::string& detail, const bool* cancelFl
             return true;
           },
           "", "", {}, kManifestTimeoutMs, cancelFlag, &result);
+      // One line per candidate: without it a failed shortlist looks like one
+      // silent 35 s wait, and there is no way to tell "every mirror failed"
+      // from "only the first was tried".
+      LOG_INF("PDFENG", "manifest candidate %u/%u (%s) -> %s, %u bytes, err=%d",
+              static_cast<unsigned>(&c - candidates.data() + 1), static_cast<unsigned>(candidates.size()),
+              c.url.c_str(), ok ? "ok" : "fail", static_cast<unsigned>(text.size()),
+              static_cast<int>(result));
       if (ok && !text.empty()) {
         g_preferredMirror = download_routes::mirrorPrefixForUrl(c.url, mirrors, mirrorCount);
         got = true;
@@ -249,6 +256,9 @@ Failure downloadToTemp(const Release& release, ProgressCallback progress, const 
         downloaded = true;
         break;
       }
+      LOG_INF("PDFENG", "blob candidate %u/%u (%s) failed, err=%d",
+              static_cast<unsigned>(&c - candidates.data() + 1), static_cast<unsigned>(candidates.size()),
+              c.url.c_str(), static_cast<int>(r));
       if (r == HttpDownloader::NO_WIFI) return Failure::NoWifi;
       if (cancelFlag != nullptr && *cancelFlag) return Failure::Cancelled;
     }

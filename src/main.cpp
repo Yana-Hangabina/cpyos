@@ -2377,9 +2377,27 @@ void loop() {
           runTlsProbe(host, ballastKb);
         }
 #endif
-      } else if (cmd == "WIFICONNECT") {
+      } else if (cmd.startsWith("WIFICONNECT")) {
         WIFI_STORE.loadFromFile();
-        const auto cred = WIFI_STORE.findCredential(WIFI_STORE.getLastConnectedSsid());
+        // "CMD:WIFICONNECT <ssid substring>" picks a saved network explicitly;
+        // without an argument the last-connected one is reused.
+        String want = cmd.substring(11);
+        want.trim();
+        // Substring match, because SSIDs may carry emoji that are painful to
+        // type: "as" or "ital" is enough to pick the hotspot.
+        std::optional<WifiCredential> cred;
+        if (want.length() == 0) {
+          cred = WIFI_STORE.findCredential(WIFI_STORE.getLastConnectedSsid());
+        } else {
+          for (size_t i = 0; i < WIFI_STORE.getCredentialCount(); ++i) {
+            const auto ssid = WIFI_STORE.getSsidAt(i);
+            if (ssid && std::string(ssid->c_str()).find(want.c_str()) != std::string::npos) {
+              cred = WIFI_STORE.findCredential(*ssid);
+              if (cred) WIFI_STORE.setLastConnectedSsid(*ssid);  // later silent connects reuse it
+              break;
+            }
+          }
+        }
         if (!cred.has_value()) {
           logSerial.printf("WIFICONNECT no saved network\n");
         } else {

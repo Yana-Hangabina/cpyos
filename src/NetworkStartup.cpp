@@ -119,7 +119,12 @@ std::atomic<bool> g_idleReleaseEnabled{false};
 
 void noteActivity() {
   g_lastNetworkActivityMs.store(millis(), std::memory_order_relaxed);
-  g_idleReleaseEnabled.store(true, std::memory_order_relaxed);
+  // Idle auto-release is disabled until it can prove lwIP has drained: releasing
+  // the radio while a callback is still queued crashes inside tcpip_thread with
+  // a null sys_mutex (device backtrace 2026-11-20: sys_mutex_lock <- tcpip_thread,
+  // right after an engine update released its hold).  Holds still work; only the
+  // "nobody is using it" timer is off.
+  // g_idleReleaseEnabled.store(true, std::memory_order_relaxed);
 }
 
 void hold() {
