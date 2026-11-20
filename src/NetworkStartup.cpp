@@ -14,6 +14,9 @@
 #include <sdkconfig.h>
 #endif
 
+#include <atomic>
+
+#include "BackgroundWork.h"
 #include "BleInput.h"
 #include "CrossPointSettings.h"
 #include "SdCardFontSystem.h"
@@ -109,7 +112,46 @@ void prepare(GfxRenderer& renderer) {
 
 namespace {
 int g_timeSyncPauseDepth = 0;
+std::atomic<int> g_networkHolds{0};
+std::atomic<uint32_t> g_lastNetworkActivityMs{0};
+std::atomic<bool> g_idleReleaseEnabled{false};
 }  // namespace
+
+void noteActivity() {
+  g_lastNetworkActivityMs.store(millis(), std::memory_order_relaxed);
+  g_idleReleaseEnabled.store(true, std::memory_order_relaxed);
+}
+
+void hold() {
+  g_networkHolds.fetch_add(1, std::memory_order_relaxed);
+  noteActivity();
+}
+
+void releaseHold() {
+  int count = g_networkHolds.load(std::memory_order_relaxed);
+  while (count > 0 && !g_networkHolds.compare_exchange_weak(count, count - 1, std::memory_order_relaxed)) {
+  }
+  // Start the quiet period at the end of the operation, not at its start.
+  noteActivity();
+}
+
+void pollIdle(const uint32_t nowMs) {
+  if (!g_idleReleaseEnabled.load(std::memory_order_relaxed)) return;
+  if (WiFi.getMode() == WIFI_MODE_NULL) {
+    g_idleReleaseEnabled.store(false, std::memory_order_relaxed);
+    return;
+  }
+  // A web server / AP session owns the radio; never idle it out from under it.
+  if ((WiFi.getMode() & WIFI_MODE_AP) != 0) return;
+  if (g_networkHolds.load(std::memory_order_relaxed) > 0 || background_work::active()) return;
+  const uint8_t timeoutSeconds = SETTINGS.wifiIdleTimeoutSeconds;
+  if (timeoutSeconds == 0) return;  // 0 = never auto-release
+  const uint32_t last = g_lastNetworkActivityMs.load(std::memory_order_relaxed);
+  const int32_t elapsed = static_cast<int32_t>(nowMs - last);
+  if (elapsed < static_cast<int32_t>(timeoutSeconds) * 1000) return;
+  LOG_INF("NET", "WiFi idle %u s; releasing radio", static_cast<unsigned>(timeoutSeconds));
+  releaseRadio();
+}
 
 void suspendTimeSync() {
   if (g_timeSyncPauseDepth++ != 0) return;
@@ -126,13 +168,15 @@ void resumeTimeSync() {
 }
 
 void releaseRadio() {
+  g_idleReleaseEnabled.store(false, std::memory_order_relaxed);
+  g_lastNetworkActivityMs.store(millis(), std::memory_order_relaxed);
 #if !defined(SIMULATOR)
 #if defined(CROSSPOINT_PLUS_PORT)
   // 4G: the compat layer reports the modem link as WIFI_STA (so the Arduino API
   // behaves), which means the teardown below would stop the data path the caller
-  // is about to use. "Connect and leave" entry points pass keepRadioOnExit=false
-  // and would silently kill the modem on exit. The modem is the configured
-  // transport and the boot path starts it, so releasing the radio leaves it up.
+  // is about to use. An immediate "release on exit" would silently kill the
+  // modem on exit. The modem is the configured transport and the boot path
+  // starts it, so releasing the radio leaves it up.
   if (plus_cellular_active()) {
     LOG_INF("NET", "releaseRadio: cellular link active, keeping the modem");
     return;
@@ -160,6 +204,7 @@ bool setMode(GfxRenderer& renderer, const wifi_mode_t mode) {
   if (wasOff) suspendTimeSync();
   const bool started = WiFi.mode(mode);
   if (!started && wasOff) resumeTimeSync();
+  if (started) noteActivity();
   logMemory(started ? "WiFi mode ready" : "WiFi mode failed");
   return started;
 }

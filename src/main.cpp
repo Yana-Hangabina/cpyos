@@ -3162,6 +3162,8 @@ void loop() {
   const unsigned long activityStartTime = millis();
   const bool readerWasActive = activityManager.isReaderActivity();
   activityManager.loop();
+  // Idle auto-release of a connected STA that nothing is using (dev Wi-Fi policy).
+  NetworkStartup::pollIdle(millis());
 #if defined(ENABLE_CHINESE_VERSION) && defined(BOARD_HAS_PSRAM)
   maybeOfferFontExtrasForMissingUiGlyph();
 #endif
