@@ -115,6 +115,46 @@ int g_timeSyncPauseDepth = 0;
 std::atomic<int> g_networkHolds{0};
 std::atomic<uint32_t> g_lastNetworkActivityMs{0};
 std::atomic<bool> g_idleReleaseEnabled{false};
+std::atomic<uint32_t> g_psCheckMs{0};
+std::atomic<bool> g_psVerified{false};
+
+// Modem sleep is a policy, not a one-shot request.
+//
+// With PS on, IDF gates PHY power on/off around beacon sleep and that path calls
+// `phy_track_pll_init()`, whose `esp_timer_create()` goes through
+// `ESP_ERROR_CHECK` -- it aborts the machine when the internal heap cannot satisfy
+// the allocation (measured on device: largest free block 820 B, `phy_common.c:118`,
+// `ESP_ERR_NO_MEM`).  The timer is created at a moment chosen by the power manager,
+// so no call site can guard it.
+//
+// Asking once at `WiFi.mode()` is not enough and the device proved it:
+// `esp_wifi_set_ps()` is rejected before the driver is started, and Arduino's own
+// connect path plus `WifiPowerSaveGuard`'s restore both write MIN_MODEM back later.
+// So re-assert here, on the idle path that already owns radio policy, and treat "I
+// asked for it once" as unverified.
+void enforceNoModemSleep(const uint32_t nowMs) {
+#if !defined(SIMULATOR)
+  const uint32_t last = g_psCheckMs.load(std::memory_order_relaxed);
+  if (static_cast<int32_t>(nowMs - last) < 1000) return;  // one driver call per second
+  g_psCheckMs.store(nowMs, std::memory_order_relaxed);
+  if (WiFi.getMode() == WIFI_MODE_NULL) return;
+  wifi_ps_type_t ps = WIFI_PS_MIN_MODEM;
+  if (esp_wifi_get_ps(&ps) != ESP_OK) return;  // driver not up yet; try again next tick
+  if (ps == WIFI_PS_NONE) {
+    // Say it once per radio session: "no error line" is not evidence that a
+    // mitigation is in force, and this one had already failed silently once.
+    if (!g_psVerified.exchange(true, std::memory_order_relaxed))
+      LOG_INF("NET", "modem sleep is off (verified on the idle path)");
+    return;
+  }
+  g_psVerified.store(false, std::memory_order_relaxed);
+  if (esp_wifi_set_ps(WIFI_PS_NONE) == ESP_OK) {
+    LOG_INF("NET", "modem sleep forced off (was %d)", static_cast<int>(ps));
+  } else if (WiFi.status() == WL_CONNECTED) {
+    LOG_ERR("NET", "cannot disable modem sleep; the PHY PLL timer abort stays possible");
+  }
+#endif
+}
 }  // namespace
 
 void noteActivity() {
@@ -137,6 +177,7 @@ void releaseHold() {
 }
 
 void pollIdle(const uint32_t nowMs) {
+  enforceNoModemSleep(nowMs);
   if (!g_idleReleaseEnabled.load(std::memory_order_relaxed)) return;
   if (WiFi.getMode() == WIFI_MODE_NULL) {
     g_idleReleaseEnabled.store(false, std::memory_order_relaxed);
@@ -170,6 +211,9 @@ void resumeTimeSync() {
 
 void releaseRadio() {
   g_idleReleaseEnabled.store(false, std::memory_order_relaxed);
+  // New radio session: the next verified tick has to say so again.
+  g_psVerified.store(false, std::memory_order_relaxed);
+  g_psCheckMs.store(0, std::memory_order_relaxed);
   g_lastNetworkActivityMs.store(millis(), std::memory_order_relaxed);
 #if !defined(SIMULATOR)
 #if defined(CROSSPOINT_PLUS_PORT)
@@ -208,6 +252,18 @@ bool setMode(GfxRenderer& renderer, const wifi_mode_t mode) {
   const bool wasOff = WiFi.getMode() == WIFI_MODE_NULL;
   if (wasOff) suspendTimeSync();
   const bool started = WiFi.mode(mode);
+  if (started && (mode & WIFI_MODE_STA) != 0) {
+    // Kill the modem-sleep path before it can kill the device: with PS enabled,
+    // IDF toggles PHY power gating and calls phy_track_pll_init(), which creates
+    // its timer through ESP_ERROR_CHECK -- at a time chosen by the power manager,
+    // not by us.  Measured on device: that landed inside a PDF session holding
+    // 820 B of largest internal block and aborted the whole machine
+    // (`ESP_ERR_NO_MEM ... phy_common.c:118`).  Keeping PS off removes the code
+    // path entirely.  This call is only a head start -- it is rejected while the
+    // driver is still down, which is why enforceNoModemSleep() re-asserts it on the
+    // idle path.
+    WiFi.setSleep(false);
+  }
   if (!started && wasOff) resumeTimeSync();
   if (started) noteActivity();
   logMemory(started ? "WiFi mode ready" : "WiFi mode failed");

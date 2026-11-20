@@ -2377,6 +2377,16 @@ void loop() {
           runTlsProbe(host, ballastKb);
         }
 #endif
+      } else if (cmd == "WIFIPS") {
+        // The modem-sleep policy is the mitigation for a real abort, so its state
+        // has to be readable on demand instead of inferred from silence.
+        wifi_ps_type_t ps = WIFI_PS_MIN_MODEM;
+        const esp_err_t err = esp_wifi_get_ps(&ps);
+        // logSerial, not Serial: Logging.h makes Serial.printf deprecated and this
+        // env does not link that shim at all.
+        logSerial.printf("WIFIPS get=%d ps=%d none=%d status=%d mode=%d\n", static_cast<int>(err),
+                         static_cast<int>(ps), static_cast<int>(WIFI_PS_NONE),
+                         static_cast<int>(WiFi.status()), static_cast<int>(WiFi.getMode()));
       } else if (cmd.startsWith("WIFICONNECT")) {
         WIFI_STORE.loadFromFile();
         // "CMD:WIFICONNECT <ssid substring>" picks a saved network explicitly;
