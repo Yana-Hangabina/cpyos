@@ -1,5 +1,7 @@
 #pragma once
 
+#include "PdfUpdateWatchdog.h"
+
 #include <string>
 
 #include "activities/Activity.h"
@@ -39,7 +41,10 @@ class PdfEngineUpdateActivity final : public Activity {
   // A trickle that never advances must not leave the card spinning forever: the
   // download blocks inside the transport, so only the UI task can bound it.
   size_t lastProgressBytes_ = 0;
-  uint32_t lastProgressMs_ = 0;
+  // kNoBaseline until the body stage is entered: measuring "no progress" from 0
+  // meant from power-on and cancelled transfers that had just started.
+  uint32_t lastProgressMs_ = pdf_update::kNoBaseline;
+  pdf_update::StallStage lastStage_ = pdf_update::StallStage::Idle;
   status_card::Layout cardLayout_{};
   std::string detail_;
   const char* title_ = nullptr;

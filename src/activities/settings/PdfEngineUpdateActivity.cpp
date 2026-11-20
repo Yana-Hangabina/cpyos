@@ -23,9 +23,7 @@ namespace {
 
 constexpr uint32_t kConnectTimeoutMs = 15000;
 constexpr uint32_t kRedrawMs = 1000;
-// Longer than one transport read timeout, so a slow-but-alive mirror is never
-// mistaken for a stall.
-constexpr uint32_t kStallMs = 45000;
+// The stall windows themselves live in PdfUpdateWatchdog.h, where they are testable.
 // The worker checks cancelFlag between route attempts and inside every TLS
 // read, so the only uninterruptible wait left is one blocking connect.
 constexpr uint32_t kExitWaitMs = 30000;
@@ -232,14 +230,18 @@ void PdfEngineUpdateActivity::loop() {
     const pdf_engine::State state = pdf_engine::pollUpdate();
     if (state == pdf_engine::State::Running) {
       const pdf_engine::Progress p = pdf_engine::progress();
-      if (p.downloaded != lastProgressBytes_) {
-        lastProgressBytes_ = p.downloaded;
-        lastProgressMs_ = now;
-      } else if (p.stage == pdf_engine::Stage::Body &&
-                 static_cast<int32_t>(now - lastProgressMs_) >= static_cast<int32_t>(kStallMs)) {
-        LOG_ERR("PDFENG", "download stalled at %u / %u bytes for %u ms; cancelling",
+      const auto stage = static_cast<pdf_update::StallStage>(p.stage);
+      lastProgressMs_ = pdf_update::nextBaseline(stage, lastStage_, now, lastProgressMs_,
+                                                 static_cast<uint32_t>(p.downloaded),
+                                                 static_cast<uint32_t>(lastProgressBytes_));
+      lastStage_ = stage;
+      lastProgressBytes_ = p.downloaded;
+      const auto stall = pdf_update::checkStall(stage, static_cast<uint32_t>(p.downloaded), now,
+                                                lastProgressMs_);
+      if (stall.fired) {
+        LOG_ERR("PDFENG", "download stalled at %u / %u bytes: %u ms since the last byte (limit %u ms); cancelling",
                 static_cast<unsigned>(p.downloaded), static_cast<unsigned>(p.total),
-                static_cast<unsigned>(kStallMs));
+                static_cast<unsigned>(stall.elapsedMs), static_cast<unsigned>(stall.limitMs));
         cancelRequested_ = true;
         pdf_engine::cancelUpdate();
         requestUpdate(true);
