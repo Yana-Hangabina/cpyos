@@ -119,11 +119,7 @@ std::atomic<bool> g_idleReleaseEnabled{false};
 
 void noteActivity() {
   g_lastNetworkActivityMs.store(millis(), std::memory_order_relaxed);
-  // Idle auto-release is disabled until it can prove lwIP has drained: releasing
-  // the radio while a callback is still queued crashes inside tcpip_thread with
-  // a null sys_mutex (device backtrace 2026-11-20: sys_mutex_lock <- tcpip_thread,
-  // right after an engine update released its hold).  Holds still work; only the
-  // "nobody is using it" timer is off.
+  // Idle auto-release stays off: every teardown variant tried so far panics.
   // g_idleReleaseEnabled.store(true, std::memory_order_relaxed);
 }
 
@@ -189,11 +185,15 @@ void releaseRadio() {
 #endif
   if (WiFi.getMode() == WIFI_MODE_NULL) return;
   LOG_INF("NET", "releasing radio (mode=%d)", static_cast<int>(WiFi.getMode()));
-  WiFi.disconnect(true);  // disconnect and power the station down
-  WiFi.mode(WIFI_OFF);
-  delay(30);
-  esp_wifi_deinit();
-  LOG_INF("NET", "radio released, mode=%d", static_cast<int>(WiFi.getMode()));
+  // Drop the association only.  Both esp_wifi_deinit() and WiFi.mode(WIFI_OFF)
+  // can tear down state that lwIP still references, and the failure is a panic
+  // inside tcpip_thread (`assert xQueueSemaphoreTake ((pxQueue))`, frames
+  // sys_mutex_lock <- tcpip_thread, reproduced 2026-11-20 with each variant).
+  // Staying associated-but-idle costs power; a dead network stack costs the
+  // session, so this stays conservative until a real drain condition exists.
+  WiFi.disconnect(false);
+  LOG_INF("NET", "radio released (association dropped, stack intact), mode=%d",
+          static_cast<int>(WiFi.getMode()));
   // The radio session ends here, so the SNTP hold that setMode() took can go.
   resumeTimeSync();
 #endif
