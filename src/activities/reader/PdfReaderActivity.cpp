@@ -906,6 +906,11 @@ void PdfReaderActivity::onExit() {
   // to the built-in faces (observed "not enough PSRAM for the SD emoji font"
   // right after leaving a PDF).
   pdf.reset();
+  // XIP keeps the engine's code in flash, but its .data alias + bss (about 54 KB)
+  // and the mappings are only useful while a document is open.  Unloading here
+  // is also what makes "the PDF module is loaded only while reading a PDF" true,
+  // which the network-update path relies on to erase the partition safely.
+  if (pdf_module::openDocuments() == 0) pdf_module::unload();
   resetReflow();
   // loadBook() released the hyphenation tries to make room for MuPDF.  Reload
   // them only on an internal-RAM stack: preloadAll() reads the data partition,

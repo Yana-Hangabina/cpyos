@@ -1,5 +1,7 @@
 #include "pdf/PdfEngineUpdate.h"
 
+#include "Logging.h"
+
 #if defined(CROSSPOINT_PDF_XIP)
 
 #include <WiFi.h>
@@ -199,6 +201,14 @@ Failure fetchRelease(Release& release, std::string& detail, const bool* cancelFl
   if (!parseRelease(text, release)) {
     detail = "manifest parse failed";
     return Failure::Manifest;
+  }
+  // One line per manifest so a skipped check can never look like a passed one.
+  LOG_INF("PDFENG", "tag check: have=%d match=%d manifest=%02x%02x.. running=%02x%02x..",
+          g_haveRunningTag ? 1 : 0, isForRunningImage(release, g_runningTag) ? 1 : 0,
+          release.appTag[0], release.appTag[1], g_runningTag[0], g_runningTag[1]);
+  if (!g_haveRunningTag) {
+    detail = "running app digest unreadable; tag check skipped";
+    LOG_ERR("PDFENG", "%s", detail.c_str());
   }
   if (g_haveRunningTag && !isForRunningImage(release, g_runningTag)) {
     detail = "engine build does not match this firmware";
