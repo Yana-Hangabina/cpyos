@@ -506,3 +506,876 @@ e4plus 必须 `esp32s31` + `partitions_plus_ota.csv`（两 6.375 MiB 槽），re
   `4373d57d91b5a2d8ad8a207a85f313f3566f884f37313e074046227d445e7643`。
   e4plus 构建通过（**6,021,504 B**），但本轮设备是 readpico，**未刷 e4plus**；
   其 SD 上的 RISC-V 六包仍是旧文案，连接后需重新安装 `plugins/native/*/dist` 或在插件页安装更新。
+
+## 68. 清缓存不再销毁读者数据（2026-11-19，本树已构建 / 引擎已重新配对 / **未刷机**）
+
+推进 D1 的 EPUB 对齐审计时发现一个**六格式共存的数据丢失缺陷**：每本书的缓存目录
+（`/.crosspoint/<fmt>_<hash>/`）里同时放着可再生产物与读者自己的数据，而所有清缓存路径
+都对整个目录 `Storage.removeDir()`：
+
+- 设置 → **清除阅读缓存**（`ClearCacheActivity`）一次抹掉卡上**每一本书**的高亮、批注、
+  书签与阅读进度；弹窗文案只警告「所有阅读进度都会丢失」，从未说批注会没。
+- 阅读器菜单的**清除分页缓存**（`Epub/Xtc/Cbz/Txt/Fb2::clearCache()`）同样。
+- PDF 更隐蔽：`ensureCacheValid()` 在文件 size/mtime 变化时**静默**整目录删除。
+
+修法是一处共享规则 + 六处落点全部改走它：`lib/BookCache/BookCachePrune.h`（纯规则：
+`annotations.bin` / `annotations.txt` / `bookmarks.bin` / `progress.bin` 及其
+`.tmp`/`.bak`/`.part` 兄弟保留，其余删除，目录本身保留）+
+`BookCachePrune.cpp`（执行）。规则写成**用户数据的白名单**而不是缓存名黑名单：新增缓存
+产物默认「可删」只损失一次重建，新增用户文件默认「可删」则是没人会发现的丢数据 bug。
+保留 `.tmp`/`.bak` 是因为 `replaceFile()` 先写临时名再改名，掉电后那份可能是**唯一副本**。
+
+★★ **本轮踩到并修掉的实现陷阱：边枚举边删会在“索引式目录游标”上跳过一半条目。**
+第一版单次遍历就收敛，宿主的内存文件系统当场抓到 `page_11.bmp` / `txt-cache-version` /
+`sections/` 全部残留。SdFat 的游标是按目录项位置走的（被删项当作空洞跳过），所以真机大概
+不会犯，但**没人验证过这一点**，而两种模型下都正确的写法是：一遍统计实际删除数，
+删过就再来一遍，直到某遍删除 0 项（32 遍上限防止“谎报删除成功”的文件系统空转）。
+教训：**宿主替身不是装饰**——它抓到的是我实现里的真 bug，而这一条只有它能抓。
+
+★ **测试自身的两个假绿，都被自己的护栏抓出来**（`run_book_cache_prune_test.sh` 现在强制要求）：
+1. 变异补丁改动了文件却**打在错误的函数**上（`if (!name` 同时出现在 `isUserDataName()` 与
+   `shouldDelete()`）⇒ 每个补丁必须在自己的位置留下 `/* XM-* */` 标记，runner 校验标记存在；
+2. 内存文件系统的 `reset()` 漏掉一个开关（`stickyRemoveFailure`）⇒ 前一个用例的粘滞失败
+   泄进后一个用例，瞬态失败断言静默变成卡死项断言。替身的 `reset()` 必须清**全部**旋钮。
+
+★ 替身还同时模拟两种游标（`IndexPositioned` / `EntryPositioned`），断言两条路径都收敛；
+`fakefs::reset()` 会重置该开关，所以每个用例都要重新施加被测模型（漏掉过一次，
+第二半程其实又跑了一遍第一模型，而断言全绿）。
+
+**文案与打包后果**：`STR_CLEAR_CACHE_WARNING_2` 从「所有阅读进度都会丢失!」改为
+「划线、书签与阅读进度都会保留。」（EN 同步）。只改文案也会改
+`I18N_CONTENT_SIGNATURE`（FNV 覆盖**所有语言**的完整串序列，含内嵌的 EN/ZH），
+所以带此改动的固件**必须与配套 `i18n_pack.dat` 一起发布**，否则设备整包拒绝、
+34 种打包语言回退英文。键数没变，因此不会触发「built for a different number of keys」。
+
+**刷机判据（真机）**：`CMD:PRUNE <书的绝对路径>` 直接调用产品路径
+（`clearBookCache()`），期望
+`[ERR] CACHE: serial CMD:PRUNE ok=1 annotations 1->1 progress 1->1 meta 1->0 book 1->0`
+——两个方向就是整条规则。
+
+**数字（最终镜像，含批注导出）**：`readpico_pdf` SUCCESS，RAM **89,548 B (27.3%)**、Flash
+**5,514,179 / 5,767,168 (95.6%)**、`firmware.bin` **5,519,440 B**（sha256
+`089677f26834bd28d530dffa1da385bfad3c384209aa14ddb0664c883dfd8fa3`）；
+`project_name=plugin-runtime`（共享 `libesp_app_format.a` 的元数据现象，**不是** vendor core）。
+引擎按 appTag 规则随之重链并重新 staging：`pdfmod.bin` 1,863,304 B sha256
+`b9d5f25cfe57a516a795b816a77546b3cfd10e5a375b20eed68703359001d0e7`，
+appTag `8f084a72d4e910e76703a14d2e5f2a2b4b821394df3a78e3d5d6f51328ece8d7`；
+`check_pdf_engine()` 与 `build_pdf_engine_manifest.py --check` 均通过；三件套 + `SHA256SUMS`
+归档在 `artifacts/pdf-xip/verified-20261119-prune/`。
+宿主：`test/book_cache_prune`（规则 55 + 执行 80 项，12 个变异全部变红）、
+`test/quote_anchor`、`test/annotation_store` 全绿。
+
+### 68.1 PDF 批注导出（同一轮，D1 的最后一处 EPUB 不对等）
+
+`grep export src/activities/reader/PdfReaderActivity.cpp` 之前是**零命中**：EPUB 有
+「导出批注」（写 `<cache>/annotations.txt` 并 toast 路径），PDF 完全没有 —— 读者的
+高亮/页笔记进了 PDF 就出不来。新增共享实现
+`src/activities/reader/AnnotationExport.{h,cpp}`：
+`annotation_export::write(logModule, cachePath, title, list, outPath)` 负责日期戳、
+`annotations::formatExport`、文件名与写入，返回 Written / NoBook / CannotOpen / ShortWrite；
+EPUB 与 PDF 各自的 `exportAnnotations()` 只剩一行调用 + 提示，
+镜像里 `annotations exported: %u bytes -> %s` 只出现**一份**（这就是没有分叉的证据）。
+入口：PDF 工具栏 更多 → 「导出批注」（第 8 行）；没有新增 i18n 键（复用
+`STR_EXPORT_ANNOTATIONS`），所以语言包不再受影响。
+导出文件名与 68 主体的保留名单是**同一个常量**
+（`book_cache::kAnnotationsExportFile`），并在宿主用字面量钉死
+（`testOnDiskNamesArePinned`）：改这些名字会让已写在卡上的批注/书签/进度**静默变成孤儿**
+并且重新变成可删项，所以它必须是一次带迁移的刻意改动，而不是顺手改名。
+
+★ 有意保留的差异：EPUB 的导出按钮在 书签/批注 双 chip 面板的动作条上
+（`ReaderToolbarUi` 那一格只能放 `bookmarkAction` **或** `annotationExportAction`），
+PDF 的书签面板把书签与批注混在同一列表里、动作条要留给「添加书签」，
+所以 PDF 的入口放在 更多。要做成完全一致的 chip 版式需要改面板布局，
+**必须上屏核对**，不在无屏轮次里动。
+
+★ **本树仍未刷机，且不能顺手刷**：设备现在的分区表是 app0/app1 **0x730000** +
+spiffs `0xE70000`（dev/public 布局），本树是 app0/app1 `0x660000` + spiffs `0xCD0000`
+（`read_flash 0x8000` 实测）。从本树刷机必然连带改表 = 移动设备数据分区，
+和 PDF XIP 布局一样是**需要用户明确批准**的完整重装；而且本树 app_desc 版本串是
+`backup/dev-pre-reconcile-202611`，直接刷等于给设备降级。所以 D1/D2 的上屏验收、
+`CMD:PRUNE` 的真机判据、D3 的联网更新，全部挂在这同一个决定上。
+
+## 69. §68 修复移植到 dev 树 + 引擎更新入口（2026-11-19，两树已构建、**均未刷机**）
+
+### 69.1 清缓存保数据（§68）移植到 `repos/crossmux`
+
+实测设备跑的是 **`cpyos-0.7.0`（project=cpyos，public 发布镜像）**，所以本工作树的镜像
+不能往上刷（会同时降级 + 移位数据分区）。但 §68 的缺陷**在产品树里同样存在且是活跃代码**
+（`lib/{Epub,Xtc,Cbz,Txt,Fb2}::clearCache()` 与 `ClearCacheActivity` 逐字相同），因此把修复
+移植到 dev：新增 `lib/BookCache/**` + `test/book_cache_prune/**`，改写五个 `clearCache()`、
+`BookCacheUtils`（FB2 生成 EPUB 缓存分支 + PDF 分支）、`ClearCacheActivity`、
+`PdfReaderActivity` 的缓存重建立即改走 `pruneRegenerable()`，同步 EN/ZH 文案并重跑
+`gen_i18n.py`（1859 键）。dev 侧新增串口判据 `CMD:PRUNE <书路径>`。
+
+- dev `readpico` SUCCESS：RAM **89,112 B (27.2%)**、Flash **5,469,635 / 6,684,672 (81.8%)**、
+  bin **5,474,896 B**；`project_name=plugin-runtime`（共享 `libesp_app_format.a`），
+  `book_cache::pruneRegenerable` 两个重载都在 ELF 里，旧文案 `All reading progress will be lost`
+  在镜像里计数为 **0**。
+- 宿主套件在 dev 里**同样全绿**（135 项 + 12 变异），证明规则不依赖工作树的其它改动。
+- ★ **移植判据**：`Storage.removeDir(cachePath…)` 在 dev 与本工作树逐字相同才搬；
+  PDF 的 XIP 相关改动（引擎 UI、appTag 配对、`readpico_pdf`）**没有**搬，dev 里没有那套代码。
+- ★★ **dev 的两处 PDF 补丁是"源码正确但未被编译"**（自查构建结果时抓到，差点当成已生效）：
+  dev 的 `src/activities/reader/PdfReaderActivity.cpp` 整个文件包在
+  `#if defined(CROSSPOINT_MUPDF)` 里，而 dev 的 `readpico` 镜像里
+  `nm | grep -c PdfReaderActivity` = **0**（本工作树 `readpico_pdf` 是 **145**），
+  对应的 `.o` 只有 1,344 B。两次 dev 构建 Flash 数字**逐字节相同**正是这个原因，
+  不是巧合。⇒ **dev 侧真正生效的清缓存修复是五处 `clearCache()` +
+  `BookCacheUtils` + `ClearCacheActivity`**；PDF 侧的两处（缓存重建改走 prune、
+  空白段不再画成空行）只在 `readpico_pdf` 里生效，且 dev 也没有 MuPDF 环境可编。
+  → 教训（§11.10 的又一次命中）：**改了源码不等于进了镜像**；数字没动的时候，
+  第一反应应该是"这段代码被编译了吗"，而不是"改动大概被优化掉了"。
+
+### 69.2 引擎被 app 升级孤立后，阅读器现在就地给出路（目标 3）
+
+`appTag = sha256(firmware.elf)` 是刻意的绑定，所以**任何 app-only 更新都会让已装引擎变成
+`Refusal::WrongApp`** —— 这是升级后的常态，不是异常。原先阅读器只显示一句
+「引擎与本机固件不符」，**点一下就退出**，出路只有自己去 设置 → PDF 引擎 → 检查更新；
+而注释里写的「name the row that fixes it」其实并没有实现。
+
+现在按 EPUB 已有的同类先例（`EpubReaderActivity::handleLoadFailure()` 对无法验证借阅日期的
+处理：就地给「同步时间」并在成功后重开书）改成：
+
+- 卡片文案追加 `STR_TAP_TO_RETRY`，点按 → 以**子 Activity** 打开 `PdfEngineUpdateActivity`；
+  返回后清 `engineProblem_`、重试 `loadBook()`，仍失败就带着**新理由**重新出卡片；Back 离开。
+- 「哪些失败是下载能修的」抽成 `pdf_module::refusalIsDownloadable()`（纯 constexpr，
+  `src/pdf/PdfModuleRuntime.h`）：`WrongApp/NoPartition/BadHeader` → 下载；
+  `MapFailed/NoPsram` → **不**给下载（那是本次开机的内存状态，真正出路是断电重启，
+  让用户拉 1.9 MB 反而更糟）。同时把卡片字节的 `Refusal+1` 编码收进
+  `encodeRefusal()/decodeRefusal()`，消掉三处手写 ±1。
+- 新宿主套件 `test/pdf_engine_remedy`（19 项 + 4 变异，全部要求 marker 落在指定位置）：
+  去掉 `WrongApp` 会变红（升级后的设备无路可走），把 `NoPsram/MapFailed` 算成可下载也会变红，
+  ±1 编码改错同样变红（否则卡片为前一个理由说话、并给出处方）。
+
+工作树最终镜像：`readpico_pdf` SUCCESS，RAM 89,548 B (27.3%)、Flash **5,514,767 / 5,767,168**、
+bin **5,520,032 B**（sha256 见 `artifacts/pdf-xip/verified-20261119-prune/SHA256SUMS`）；
+引擎重链并重新 staging，`pdfmod.bin` sha256 `ea36fd3d…35e47`、
+appTag `1b11dc1b5c2de64eb59d2b051fff2c42efd10e495ed1410c68aba93a57b45176`，
+`check_pdf_engine()` 通过。
+
+★ **仍未上机**：设备是 `cpyos-0.7.0` 发布镜像，刷 dev 或本树镜像都需要用户点头
+（app-only 刷机虽然不动分区表，但会把发布版换成开发树 WIP 并使语言包内容签名不符 ⇒
+34 种打包语言回退英文）。所以 §68/§69 的真机判据（`CMD:PRUNE`、清缓存后批注仍在、
+升级后就地更新引擎）目前只有宿主证据。
+
+## 70. 隐形空白段不再画成空行（目标 2 的第二症状，2026-11-19）
+
+`多段连续空行` 与 `非预期换行` 是**两个**成因：前者不是行被硬折，而是 MuPDF 把
+**只含不可见字符的块**当成了正文段落。字节判空（`para.empty()`）看不见它们，
+于是每个这样的块都变成一行空白 + 一个段间距，连着几块就是用户报的"多段连续空行"。
+OCR 后的中文书里最常见的是全角空格 U+3000（缩进残留）、NBSP、以及水印用的 ZWSP。
+
+- 新增共享判据 `lib/Utf8/Utf8.h` 的 `utf8IsBlankCodepoint()` / `utf8IsBlankText()`：
+  覆盖 ASCII 空白与控制符、U+00A0/U+00AD、U+2000–U+200F、U+202F/U+205F/U+2060/U+FEFF、
+  U+3000/U+3164；**畸形字节算内容**，坏块不会被静默丢掉。
+- 用在两处，共用同一份定义所以不会漂移：`pdf_merge::merge()` 判定空行（一段空白折叠成
+  **一个**段落分隔，而不是留一个空条目），以及 reflow 排版循环跳过空白段
+  （`智能合并断行` 关掉时也跳过 —— 用户看到该症状时正是在关闭状态下）。
+- 宿主覆盖：`test/pdf_line_merge` 新增 `testInvisibleFillCountsAsBlank`
+  （U+3000 / NBSP / ZWSP / 混合 / 含一个真字 / 畸形字节 + 连续空白塌缩成一个分隔），
+  并加了一条变异 —— 把 `utf8IsBlankText(para)` 换回 `para.empty()` **必须变红**，
+  否则这个改进可以被无声改回去。
+- 工作树 `readpico_pdf`：Flash 5,514,767 → **5,514,955**（+188 B），RAM 89,548 B 不变，
+  bin 5,520,224 B；引擎重新配对（appTag `00b6f8034c9a4c6b3d6218eec5437385c53cffda9abba6013649cc7d9ef1cbe1`），
+  `check_pdf_engine` 通过，归档同步到 `artifacts/pdf-xip/verified-20261119-prune/`。
+- dev 侧同样搬入 `Utf8` 判据与 reflow 跳过，但见 §69：**dev 的 PDF 文件根本没被编译**，
+  该修复在 dev 的 `readpico` 镜像里不可见。
+
+## 71. 重复引文锚到读者真正选中的那一句（目标 1，2026-11-19）
+
+D1 审计里最后一个**静默**错位：PDF 批注存的是引文 + 当时的行号，而重锚定时只用
+`findWholeWord` 取**第一个**整词匹配。对白、副歌、「他笑了」这类短句在页内出现两次以上极常见，
+于是读者标记的是第二处、下划线却画到第一处 —— 这正是当初存引文要避免的错误换了个形式回来，
+而且它不会报错、不会掉线，只是画错地方（比缺字更难发现）。
+
+- `QuoteAnchor.h` 新增 `nextWholeWord()` 与 `bestOccurrence()`：同一趟匹配里按
+  **与记录行号的距离**排序，距离相同取更早的一处（稳定，且单匹配情形行为不变）；
+  没有提示（`-1`）就是原来的第一个匹配。两趟顺序律保持不变 ——
+  精确趟只要找到就不看宽松趟，提示只在同一趟内部排序。
+- `findSpan/findLineRange/spanForLine` 都接 `hintLine`（默认 -1，调用点不必全改）；
+  PDF 的 `annotationSpanOnLine()` 传 `a.startOffset`，但**只有它落在当前行数范围内才用**：
+  旧记录/坏记录里的数字不能拿来猜，越界就退回“第一个匹配”。
+- 宿主：`test/quote_anchor` 涨到 **66 项 / 10 变异**（新增“丢掉排序”“排序反了”两条，
+  另把原有两条变异补丁改成匹配新的 `bestOccurrence(...)` 调用点 —— 补丁没落在指定位置时
+  脚本会直接判失败，而不是绿着跑完）。
+- ★ **写测试时自己踩的坑，值得记**：把 `CHECK(startByte==0 && endByte==9)` 写在**下一次**
+  `spanForLine()` 调用之后，读到的是 -1/-1 —— 因为该函数入口处会清空输出（这是有意的契约，
+  防止调用方拿旧列号去画新行）。断言必须在调用之后**立刻**读，这条契约本身现在也被钉住了。
+- 构建：`readpico_pdf` RAM 89,548 B (27.3%)、Flash **5,515,051 / 5,767,168**、
+  bin **5,520,320 B**；引擎重新配对（appTag `a5471786bb0876946396f73d58c719c1d8c737bfcea59918b80bf516014a6822`），
+  `check_pdf_engine` 通过，`artifacts/pdf-xip/verified-20261119-prune/` 三件套 + `SHA256SUMS` 已更新。
+- 该修复只在 `readpico_pdf` 里有意义（dev 树既没有 `QuoteAnchor.h` 也不编译 PDF），**未移植 dev**。
+
+## 72. 长按手势本身才是第二份实现（目标 1 的真正收尾，2026-11-19，本树已构建 / 引擎已重新配对 / **未刷机**）
+
+§71 之后我回头核对「选区拖拽 + 查词与 EPUB 一致」这句结论，做的是**逐行 diff 两个
+reader 的 `handleSelectionTouch()`**，而不是再读一遍我自己写的注释（那两份注释都写着
+"matching the EPUB reader"，而其中一条正是不成立的）。差异不是风格，是缺陷：
+
+| 分支 | EPUB | PDF（修复前） |
+|---|---|---|
+| 某一帧没有触摸采样 | 短于 `kHoldGapMs`(150 ms) 视为丢帧，继续等 | **立刻取消这次长按** |
+| 面板完全不回报静止手指 | 用**最后已知点**触发长按 | 永不触发 |
+
+Read Pico 的触摸面板这两件事都会发生 —— EPUB 那两个分支当初就是因为真机上长按静默失效
+才写进去的。于是同一个手势在 EPUB 里能开选区、在 PDF 里什么都不做，而且**任何地方都没有
+报错**：手指只是从没被看成"按住"。四个数字（650 / 64 / 320 / 350）也各自存在两份。
+
+**改法**：新增纯逻辑 `src/activities/reader/SelectionHold.h`（`selection_hold::Tracker`
++ `Contact`/`Verdict` + 五个常量 + `repaintDue()`），把 EPUB 那套判定（含两个丢帧分支）
+原样搬进去，两个 reader 都只调它。这就是 §「Selection parity」那节一直声称的"共享"在
+**手势**维度的补全 —— `SelectionGeometry.h` 共享的是算术，这个共享的是时序。
+
+- 唯一保留的、有意的差异：EPUB 另用 `dragLastX/dragLastY` 做拖拽重绘去重（原来它借用的是
+  长按状态的 `pressLastX/Y`，两个问题共用一份数据）。"手指动了没有"≠"这算不算长按"，
+  所以不共用。
+- PDF 侧顺带补齐 `selection: hold fired / press ended by release / press cancelled (travel)`
+  三条 DBG（没手指时只能靠串口看这个手势），并在长按触发时清掉 `selectionDragHandle_`
+  （纯卫生：拖拽路径只在 dragging 时读它）。
+- 两处返回语义统一成"触发即消费该帧"：接触已被 `suppressScreenTouch()` 掐掉，再往下路由
+  没有任何意义（PDF 一直这么做，EPUB 过去返回 `selectionActive`）。
+- 主机回归 `test/selection_hold/run_selection_hold_test.sh`：**31 项 / 7 个变异全部变红**。
+  变异 1 就是把旧的 PDF 规则装回去（一帧无采样即取消）；变异 4 把容差圆改成方框 ——
+  能区分这两者的用例是 `(50, 50)`：在 64 px 方框内、在 64 px 圆外。这个用例是第一次跑
+  变异时**没变红**才补的（我原先写的斜例 `(44,44)` 在两种规则下都一样，等于白测）。
+- 全套相关套件复跑：`selection_hold / selection_geometry / quote_anchor / pdf_line_merge /
+  book_cache_prune / pdf_engine_remedy / annotation_store` **7 套全绿**。
+
+**构建 / 配对**：`readpico_pdf` `[SUCCESS]`（独立缓存 `/tmp/cpyos_pr_hold_1795120762`）：
+RAM **89,548 B (27.3%)**、Flash **5,515,183 / 5,767,168 (95.6%)**、bin **5,520,448 B**
+（相对 §71：Flash +132 B）。`esp_app_desc` = `project=backup/dev-pre-reconcile-202611`、
+`version=plugin-runtime` —— 共享 `libesp_app_format.a` 由别的树最后生成（§23.6g 的元数据
+现象），**不是** §6 的 vendor core（那个是 `arduino-lib-builder`，且 RAM 会虚高 ~15 KB）。
+镜像里 `selection: hold fired` / `selection: press cancelled (travel)` 各命中 1 次，
+证明两个 reader 都真的链上了（§11.10）。
+ELF 变了 ⇒ 引擎必须重配：`build_pdf_module.py` → `pdfmod` 1,863,304 B（槽 0x1E0000，
+余 102,776 B），appTag **`58fb53dc93b604d3f3b727972824ffe073e381b49f67f70ccd6c8e1beb85e669`**
+== ELF SHA-256 == `site/pdf-engine/` 清单第 4 字段；生产门禁 `check_pdf_engine()`
+对**已落位的这一对**报 `1 asset(s) verified … and paired with firmware.bin`，
+`test_pdf_engine_site_gate` 17/17。三件套归档 `artifacts/pdf-xip/verified-20261119-holdtracker/`
+（`firmware.bin` sha256 `dece53a1…686b`）。**未刷机**：设备仍跑已发布的 `cpyos-0.7.0`，
+`site/pdf-engine/` 的改动也没推（推 = 线上可下载的引擎，需你点头）。
+
+**同一轮里我否掉/改掉的两处自己写错的结论**（`docs/engineering/pdf-xip.md`）：
+1. 我曾写「基于几何的分段被引擎 **ABI** 挡住（`extract_text` 不传行框）」。看过头文件：
+   `fz_stext_line` 本身就带 `wmode/dir/bbox`（`structured-text.h:386-393`），
+   而 `extractText()` 本来就在模块内逐行走这些结构 —— 几何版合段是**模块侧改动**，
+   不需要 `pdfmod_api` 新入口也不需要 `abi` 递增。真正的代价是：改引擎就要重配对重刷，
+   而合段质量只能靠纸面看（本环境看不到）。
+2. 我曾把 `FZ_STEXT_PARAGRAPH_BREAK` 当作"MuPDF 自己会分组"的证据。选项原文是
+   *"we will **break** blocks of text at what appear to be paragraph boundaries…
+   works best on a segmented page"* —— 它**拆**块，不**并**硬换行；`SEGMENT` 也只是分区域。
+   两者都治不了这个症状（而且 `PdfDocument.cpp:790/820` 现在传的是 `nullptr` 参数，
+   根本没启用任何 stext 选项）。calibre 的 0.4 默认值这次是按手册原文重新核对过的
+   （"The default is 0.4, just below the median line length"）。
+
+**当时判为"有意不做"的按键扩展选区，下一轮做了**：见 §73。那条判断的错处在
+"本环境无法验收"——动作本身是纯几何，可以宿主测；不可验收的只是按键手感，而
+`CMD:PDFSELACTION 100..103` 已经把范围增长变成串口可读的证据。
+
+
+## 73. 选区还能用按键加宽 + 动作条吞掉 Back（目标 1 补齐，2026-11-19，本树已构建 / 引擎已重新配对 / **未刷机**）
+
+§72 之后继续读两边**每一个按键分支**（而不是再读注释），发现"共享手势"仍不是全部：
+EPUB 的选区模型有三个状态，PDF 只实现了两个半。
+
+| 状态 | EPUB | PDF（修前） |
+|---|---|---|
+| 动作条弹起 + Back | 结束选区 | **被吞**：只能用胶囊或点空白离开，纯按键用户出不去 |
+| 查词返回后 | 收条、选区留着 | 条不收，"可加宽"状态根本不存在 |
+| 条收起 + 选区还在 | 左右换词、上下换行并**记住列** | 任意键落到 `clearSelection()`（旧代码每帧都清） |
+
+**做法**：把移动本身抽成共享纯函数 —— `selection_geom::indexOf()` /
+`selection_geom::stepWord(words, from, KeyStep, anchorX)`。它们必须是**模板**：
+两个 reader 各留自己的词矩形（EPUB `AnnoWordRect` 带 text/paragraph/gapBefore，
+PDF `ReflowWord` 带字节 offset），把辅助函数钉死在 `WordRect` 上就等于再抄一份规则 ——
+第一次编译失败（`cannot convert ReflowWord to WordRect`）正是这条约束在替我把关，
+于是 `widenSelectionTo()` 改成只收 `line/word/centerX` 三个字段。
+`widenSelectionTo()` 逐行对齐 EPUB 的 `extendSelectionTo()`（锚端不动、锚点搬到另一头、
+记住列），并补上**拖拽路径也维护这对锚点** —— 否则"先拖后按"会从上次的旧列宽起。
+
+顺带修掉一个 EPUB 侧的真隐患：`indexOf` 在页面重排后找不到聚焦词时返回 -1；
+EPUB 原来那段内联循环此时会让 `focus = 0`，于是**按一下右键就把选区拽到整页第一个词**。
+现在一律"不动"。
+
+**验证**
+- 主机：`test/selection_geometry` 现在 **75 项 / 5 个变异全部变红**，新增三个变异各造一种
+  会静默出错的写法（缺词回落到 index 0、竖向忘记列、末尾右移绕回开头）；宽结构体
+  `Wide{...text}` 也走同一组断言，证明模板没被某一边"测不到"。
+  `test/selection_hold` 31 项仍全绿。
+- 免手指入口：**`CMD:PDFSELACTION 100..103`**（left/right/up/down）走生产路径调
+  `indexOf`+`stepWord`+`widenSelectionTo`，并打
+  `sel widen: step=N focus=I next=J range=[l:w..l:w] words=K`；`next=-1` 就是"页边/聚焦词已失效"
+  的可见证据，随后 `selection: widen to line L word W` 证明范围真的长了。
+  原有的 0..chipCount 语义不变（条未收起时才接受胶囊码）。
+- 构建：`readpico_pdf` `[SUCCESS]`，RAM **89,548 B (27.3%)** 不变、Flash **5,516,107 / 5,767,168**
+  （+924 B）、bin **5,521,376 B**；我改的四个文件 **0 warning**。
+  中途一次 `[FAILED]` 是模板/签名问题（见上），一次 `[FAILED]` 是我把注释拼接成了
+  裸文本行 `twice.`（`'twice' does not name a type`）—— 都是构建器抓到而不是我看出来的，
+  所以**改完就编**这条纪律在本树仍然有效。
+- 引擎重配对（ELF 变了）：appTag **`ae47d048a4509ed95ebb115db7080f5bf6ed74f3f32c5b3918363b2b4f0c8591`**
+  == ELF SHA-256 == 清单第 4 字段；`check_pdf_engine()` 对落位的一对报 OK。
+  归档 `artifacts/pdf-xip/verified-20261119-widen/`（firmware.bin `1a21b108…168f`）。
+- **未刷机**；`site/pdf-engine/` 的新配对也没推（推送 = 线上可下载引擎，等你决定）。
+- `exp/pdf_verify_matrix.py` 随之扩到 **37 条断言**（新增 2e 键宽化一节），并加了
+  `--sweep N`：逐页打 `N blocks -> M paragraphs (比例)`。这条把 D2 从"要眼睛看照片"
+  变成可量化 —— `blocks` 正是关掉开关时的段落数，所以比例≈1.0 的页本来就规整，
+  ≈0.1 的页就是"一整页一行一段"。断言只依赖 INFO 级 `sel widen` 行（不依赖 DBG），
+  并且用"再按一次左键回读 range"来证明下键确实移动了一行。
+  核对过固件的日志条件：`pdfSmartLineMerge` 开时**无条件**打这行（包括 `N -> N`），
+  所以"这页没有 merge 行"只可能是位图页/翻到书末，而不是"没变化"。
+
+**仍缺的 parity 项（必须看屏，不是遗漏）**：PDF 页上的段评/批注气泡标记
+（EPUB 有 `drawCommentBubbles` 一族），以及"按键加宽"的上屏观感（高亮范围是否随
+每一下按键正确增长）。这两项在 `CMD:PDFSELACTION` + `CMD:SCREENSHOT` 下可以半自动核对，
+但仍需要你眼睛判断。
+
+
+## 74. ★ 智能合并把目录页吃成一段（默认开启的功能自己造的 bug，2026-11-19，本树已构建 / 引擎已重配对 / **未刷机**）
+
+§73 之后我拿真实形状的输入去**打**这条规则（而不是再读它的注释），结果当场翻车：
+
+```
+TOC:   6 行目录 -> 1 段   |第一章  废土地铁站 .................... 1 第二章  午夜便…
+VERSE: 4 行诗   -> 1 段   |床前明月光疑是地上霜举头望明月低头思故乡
+```
+
+机制很干净：中位数相对规则在"整页行等长"的页面上**失效方向相反** —— 中位数就等于行长，
+于是没有一行看起来"短"，全部看起来像硬换行的正文。而 `pdfSmartLineMerge` **默认是开的**，
+所以这是那个功能在反方向上制造同一个"非预期"症状。原来文档里还写着
+"绝对下限 `kAbsoluteShortCp = 3` 会照顾目录页和诗页" —— 那句是没测就写的，
+真实目录行有 15–25 个码位，下限根本不会触发（已在文档里点名更正）。
+
+**加的三条纯文本护栏**（各自钉住一条"被硬换行的句子不会做"的事）：
+
+| 护栏 | 信号 | 为什么正文不可能产生它 |
+|---|---|---|
+| `hasLeaderRun` | ≥3 个连续 `.`/`·`，或 2 个 `…` | 点线是为了把标题连到页码，正文不吐填充点 |
+| `endsWithDigit` | 行末码位是数字（半/全角） | 换行若切进 `1234` 只会留下碎块，不会刚好停在完整数字后 |
+| `startsEnumerated` | `第X章/节/回/卷/篇/部`、`12.`/`3、`/`4)`、项目符 | 条目会自报身份，散文不会 |
+
+`measurePage()` 顺带统计 `entryRows`，`pageIsAnEntryList()` 在**过半行**像条目时整页放弃合并
+（至少 3 行才允许判定）。阈值方向是有意的不对称：把本可合并的散文留着 = 回到"选项关"的已知状态；
+把目录粘起来 = 凭空造文本。逐行上，条目行**既不被并进、也不并走下一行** —— 后一半必需：
+没有点线的目录（只有 `第二章 …`）在只有前一半时是 3 -> 2（成对粘住），现在 3 -> 3。
+`dropBlanks` 与其余规则在表格页照常生效（折叠隐形填充不是分段判断）。
+
+**仍会合并的（写清原因的边界，不是漏）**：无点线、无编号、无标记的诗行 / 表格列。
+等长且无标点的行在**纯文本**里与"CJK 硬换行满行"不可区分（中文可在任意字断行，
+满行本就等长）。这正是模块侧几何规则（`fz_stext_line.bbox`）该解决的唯一场景，
+`testLeaderRowStopsOnlyItsOwnMerge` 现在**断言它确实合并了**，把这个边界挂在墙上而不是藏起来。
+
+**两条关于测试工装自身的教训（都真实发生，值得单独记）**
+1. **假绿：新加的 6 个测试函数调用被插到 `main()` 的 `return` 之后**，于是从未执行。
+   症状就是"变异没被检出" —— 我先怀疑规则弱，实际是测试没跑。修好后 `99 checks`
+   （原先自称 68）并且两条新断言立刻变红，暴露**我自己对期望值写错**两处：
+   点线页其余三行会合并（→2），无编号的枚举行会被后一行并进来（→需要 forward 护栏）。
+   → 规矩：**新测试必须先看到它在旧代码上变红**，否则"通过"什么都不证明。
+2. **变异工装把源码正本改了**：一条 `perl -0pi -e 's/.../...'` 的**文件参数被拼丢**，
+   `perl -0pi` 就把后面那些 shell 词当文件，其中包含 `$REPO_ROOT/src/pdf/PdfLineMerge.h`
+   —— 正本里因此留下了 `/* ROW-GUARD */`。已还原并用
+   `grep -rn 'TOC-GUARD\|ROW-GUARD\|ENUM-GUARD\|BLANKREG\|XM-\|XX-' src lib`
+   证明只剩字体二进制里的巧合字节。三个 runner 现在都在开头记 sha256、
+   结尾比对后才准打 PASS（**变异工装永远不许有能力碰到正本**）。
+
+**验证 / 数字**
+- `test/pdf_line_merge` **99 项 / 10 个变异全红**（新增 4 个：整页表格护栏、条目行被并走、
+  枚举行起段、枚举行被并走）；`selection_geometry` 75/5、`selection_hold` 31/7、
+  `quote_anchor` 10、`book_cache_prune` 12 —— **五套共 44 个变异全部被检出**。
+- `readpico_pdf` `[SUCCESS]`：RAM **89,548 B (27.3%)**、Flash **5,516,847 / 5,767,168 (95.7%)**、
+  bin **5,522,112 B**（相对 §73 +740 B：三条谓词 + 每页一次统计，静态 RAM 0）。
+  改动文件 0 warning。
+- 引擎重配对：appTag **`fee322c6c13cf633d6b3e864b12b529e8c74ab9a740411df30b4b460bafde0fb`**
+  == ELF SHA == 清单；`check_pdf_engine()` 对落位一对报 OK。
+  归档 `artifacts/pdf-xip/verified-20261119-tocguards/`（firmware `1012d530…7369`）。
+- 刷机后 D2 的量化入口：`python3 exp/pdf_verify_matrix.py --sweep 20`（逐页
+  `blocks -> paragraphs (比例)`）。目录页现在应显示比例 ≈1.0（不动），OCR 正文页 <1（合并）。
+- **仍未刷机、未推送** `site/pdf-engine/`。
+
+
+## 75. 用真实 PDF 抽取文本打自己的规则（D2 证据升级，2026-11-19，本树已构建 / 引擎已重配对 / **未刷机**）
+
+§74 的目录缺陷是用我手写的字符串发现并修好的 —— 那只能覆盖我想得到的形状。这一轮换成
+**树内真实 PDF 的抽取文本**（`thirdparty/lcms2/doc/LittleCMS2.16 API.pdf`，177 页；
+第 2 页是真目录、第 20 页是正文），把固件用的**同一条 C++ 规则**编成命令行小驱动器跑：
+
+| 真实页 | 形状 | 护栏移除 | 护栏在位 |
+|---|---|---|---|
+| 目录 page 2 | 34 行 | **34 → 2**（整页塌成两段） | **34 → 34** |
+| 正文 page 20 | 24 行 | 24 → 14 | 24 → 15 |
+| 正文 page 20 | 10 块 | 10 → 5 | 10 → 6 |
+
+三张形状已作为 `kRealTocRows` / `kRealProseLines` / 局部 blocks 数组**入仓**，并有
+`test/pdf_line_merge/make_real_fixture.py` 可重生成（实测逐字节可复现）。套件因此从 99 涨到
+**140 项 / 12 个变异全红**（新加两条：单独关掉 `hasLeaderRun`、单独关掉 `endsWithDigit`，
+把两条护栏各自钉住 —— 之前只有"整条规则一起拆"的变异，两条冗余护栏互相打掩护）。
+
+**真实文本立刻抓到两条我自己的错：**
+1. **`*` 被当成项目符号是错的。** 加完护栏后正文块从旧 5 段变成 8 段，追下去是
+   `*None*` 这类行首 `*` —— 真实文本里行首星号绝大多数是强调/占位，不是列表项，
+   一个字符就吃掉 3 次合法合并。项目符集合因此收窄为 `• ‧ · ● ○ ▪ – —` 加上"减号后必须跟空格"
+   （裸 `-` 更像断词碎片），正文块回到 6 段。剩下的那 1 处拒绝是 `2.6  void …`
+   编号标题不并入下一段 —— 那是规则在做事，不是付代价。
+2. **我在测试注释和文档里写了"用 MuPDF 1.26.3 抽取，与 pdfmod 同版本"。** 假的：
+   本机是 PyMuPDF 1.28.0 / MuPDF 1.29.0，模块建的是 1.26.3。两处都已改写为明说版本差异，
+   并说清这份夹具是"真实文本形状"的代理，不是设备 `extractText()` 的字节级输出
+   （设备侧 `extractText()` 会把同一块内的行在模块内先并起来，所以逐行数组是 OCR 最坏情形）；
+   设备侧的度量入口是 `exp/pdf_verify_matrix.py --sweep N`。生成脚本会打印它用的版本。
+   → 教训（本项目第 N 次）：**版本号/来源这类具体断言必须当场核对**，否则它会以
+     "看起来更权威的措辞"活下来并被下一个人引用。
+
+**构建 / 数字**：`readpico_pdf` `[SUCCESS]`，RAM **89,548 B (27.3%)**、Flash
+**5,516,907 / 5,767,168 (95.7%)**、bin **5,522,176 B**；引擎 appTag
+**`ccf77dc4fd7d3eb2f4b9e3b85da4762fe4faa926e26aba151a28a4032abd34fe`** == ELF SHA，
+`check_pdf_engine()` 对落位一对报 OK；归档 `artifacts/pdf-xip/verified-20261119-realtextguards/`。
+此后只动过测试与文档，所以归档镜像仍等于当前源码构建。
+**未刷机、未推送。**
+
+
+## 76. ★ 反方向的缺陷：MuPDF 把两段并成一个 block，旧提取器无条件粘连（D2 的另一半，2026-11-19，模块已重建 / 已重配对 / **未刷机**）
+
+§74/§75 都在修"行被切得太碎"。这轮去查**相反方向**，结果发现了一个 App 侧规则
+**永远救不回来**的缺陷：`pdf_merge` 只能合并它看得见的行，而 MuPDF 会把等距硬换行的
+中文行**并成一个 block**，模块侧 `PdfDocument::extractText()` 过去对一个 block 内的行
+**无条件粘连**（注释里我自己写过 "they carry no judgement" —— 那是事实，也是问题）。
+
+实测（`test/pdf_line_join/make_cjk_block_probe.py`，本机 PyMuPDF 1.28.0 / MuPDF 1.29.0）：
+两段中文、各 16 字硬换行、统一 16 pt 行距、无空行无缩进 ——
+**MuPDF 返回 1 个 block / 6 行**，于是旧代码输出一段
+`…然后再逐步深入更复杂的技巧与结构。第二章…`，换行符在模块里就已经没了。
+
+**改法**：新增纯函数 `src/pdf/PdfLineJoin.h`（`pdf_join::between`），用 MuPDF 自己的
+`fz_stext_line.bbox` 逐对行判定：
+
+| 信号 | 阈值 | 含义 |
+|---|---|---|
+| 右端缺口 | ≥ 该 block 列宽的 25% | 这一行是本段最后一行 |
+| 竖直间隙 | ≥ 该 block 平均行高的 3 倍 | 两端顶满的**对齐文本**只能靠间隙判断 |
+| 退化输入 | 盒子不可用 / 列宽 ≤1pt / 平均行高 ≤0.5pt | **粘连**（即旧行为） |
+
+方向性纪律和别处一致：**只拆自己有把握的合并**，没把握就照旧粘 —— 多一个分段看起来就是
+"这页原本的样子"，少一个分段是把两句话静默焊成一句。探针页上规则给出 **2 段**
+（在"比 222pt 列宽短 144pt"的那一行切开）。
+
+**顺带确认的两件事**
+- 影响 reflow 行号 ⇒ 批注仍能对上：批注存的是行号 + 引文，`quote_anchor` 会重锚，
+  行号越界时 hint 夹到 -1（§71 的同一机制，也正是它覆盖 `pdfSmartLineMerge` 切换的机制）。
+- **模块侧改动不动 App ELF**：`PdfDocument.cpp` 不编进 `readpico_pdf`（App 用
+  `PdfDocumentXip`），重建 App 后 `firmware.bin` sha256 与 §75 **逐字节相同**
+  （`72dc12ed…52d7`），所以 appTag 仍是 `ccf77dc4…34fe`；只需重出 `pdfmod.bin`
+  （`20f1d00b…94b5`）与清单，`check_pdf_engine()` 对这一对报 OK。
+  归档 `artifacts/pdf-xip/verified-20261119-joinrule/`。
+  → 记下这条，因为它是"每次改完都得重配对"的**反例**：判据永远是 ELF 的 sha，不是"我改了代码"。
+
+**验证**：`test/pdf_line_join` **15 项 / 6 个变异全红**（每个变异拆掉一条保守决定或把
+短缺口量到错的边上），另加"正本 header 的 sha256 未变"这道闸（§74 那次真事故）。
+probe 脚本自己断言单 block 情形必须恢复成 2 段，所以前提若随 MuPDF 版本改变会直接报错，
+而不是留下一个没人再核对的数字。
+**仍未刷机**（模块行为只能上屏判断）。
+
+## 77. 模块切分规则的第一版过度切分：加"这是文本栏吗"闸门（2026-11-20，已重建模块，未刷机）
+
+§76 那条模块侧几何规则**第一版是错的**，我按真书页量出来才发现：短行 = 段尾这件事
+对代码清单同样成立。这一节记的就是把它改对的过程，以及两处"数字看起来合理但其实没人再能核对"
+的具体形态。
+
+**改对后的规则**（`src/pdf/PdfLineJoin.h`）：
+
+| 判据 | 阈值 | 抓什么 |
+|---|---|---|
+| 行尾比本 block 最宽行短 ≥ 列宽 25% | `kRaggedPercentOfColumn` | 中文这种没有空格可断的硬换行 |
+| 与下一行的垂直空白 ≥ 平均行高 3 倍 | `kGapMultiple` | 两端对齐的拉丁正文（每行都到边，第一条判据看不见） |
+| 该行没有任何有墨字符 | 空白行 | PDF 自己的分段符；它同时也是"极短缺口"的假信号源 |
+
+★ **空白行既是分段符也是最大的假缺口**：旧实现把它当文字（往段落里塞一个空格），
+第一版几何规则把它当"短到极点的行"。现在它**不产字符、只产分段**。
+
+**闸门（本轮真正的修复）**：短行判据只在"这个 block 像一栏正文"时启用 —— 至少 60% 的行
+到达它自己的右边缘（`kMinFullLinePercent`，容差 `kFullTolerancePercent`=5%）。
+真书 4 页同一份测量的两个数字：
+
+| 规则 | 结果 |
+|---|---|
+| 无闸门（§76 那版） | 62 个正文 block → **90 段（28 处切分）** |
+| 有闸门（现在这版） | 62 → **69 段（7 处切分）** |
+
+7 处全部是 block 内部的空白行（`'make check'` 之后接正文、原型之后接说明、`Returns:` 之前），
+逐个打印上下文确认；28 处里多出来的 21 处是清单/缩进块的逐级台阶。
+
+**两个数字都不是 Python 复述规则得到的**：`test/pdf_line_join/PdfLineJoinProbe.cpp`
+包含正本 header 并调用模块用的同一个 `paragraphStarts()`，
+`join_real_pages.py` 只负责喂几何、读回行索引；"无闸门"那一档是把 header 复制一份、
+sed 掉闸门后**重建同一个探针**测的（`PDF_JOIN_PROBE=<path>` 可跳过重建）。
+→ 必须这样做的直接原因：`make_cjk_block_probe.py` 原先自带一份 `between()` 的 Python 镜像
+（注释写着"keep in step with the header"），闸门一加它就地失效，**却仍然打印出像样的数字**。
+现已删掉镜像，改为驱动同一个 C++ 实现。这是本项目第三次被"第二份实现"咬到（前两次：
+两个阅读器各写一遍按住手势、两套脱敏规则）。
+
+**顺带删掉一个假护栏**：`kMinColumnLines`（"两行的 block 说不出栏的形状"）写得很合理，
+但**没有任何输入能走到它**：两行里有一行不到边 → 比例已经拒绝；两行都到边 → 短行判据本来就
+找不到缺口。变异测试第一次报"mutation not detected"就是它——那不是测试太弱，是代码里有一条
+不存在的防线。删。同一次还把我写重复的宽度检查从三处收敛到两处（`measureBlock` 计数处 +
+`between` 决策处）。
+
+**已知漏切留成测试，不写进"以后再说"**：两段各只有两行的正文被 MuPDF 焊成一个 block 时，
+full 比例只有 50% < 60%，闸门拒绝 → 仍然粘连（`testShortFusedParagraphsAreTheKnownMiss`
+把 4 个数字钉住）。放宽闸门可以救它，代价是上面那 21 处假切分；两害相权选漏切不误切，
+并且这条取舍写在测试名里而不是只写在注释里。
+
+**基线口径修正**（否则数字自相矛盾）：段落基线**不是**"一个 block 一段"——整块都是空白字的
+block 在提取器里根本不产出段落（`para` 为空就不 push）。用错口径时同一页的
+"+splits" 与它下面打印的切分条数不一致（+4 vs 6），我因此才发现自己在拿一个不可核对的数字
+写文档。现在的口径是"含墨 block 数"，并在脚本注释里写清为什么。
+
+**验证与产物**
+- `test/pdf_line_join`：**45 项 / 8 个变异全部检出**（阈值归零、闸门摘掉、full 容差放到
+  100%、间隙倍数降到 1、空白行当文字、空白行不分段、退化盒子可用、hairline 闸门摘掉——
+  最后这个必须同时摘掉 `measureBlock` 与 `between` 两处才会变红，说明它们确实是一条防线的两半）。
+- `pdf_line_merge` 140 项 / 12 变异、`selection_geometry`、`selection_hold`、`quote_anchor`、
+  `book_cache_prune` 全绿；`git diff --check` 干净。
+- 模块重建：`build/pdfmod.bin` **1,863,304 B**，sha256 `8aced963e77ade9021dba0e2031388523be3cea6e5c4f89fb2a0352cd2b1b66e`
+  （code 1,133,248 = +876 B）；App 侧 `firmware.elf` sha256 未变 ⇒
+  **appTag 仍是 `ccf77dc4…34fe`**，`firmware.bin` 仍 `72dc12ed…52d7`，清单
+  `build/pdf-engine-manifest.txt` 已重出并核对（size/sha/appTag 三项同源）。
+  归档 `artifacts/pdf-xip/verified-20261120-joinrefined/`（含 `SHA256SUMS`）。
+- ★ **仍未刷机**：这条规则的效果只能上屏判断。设备侧复测入口是
+  `exp/pdf_verify_matrix.py --sweep N`（逐页 block→段落数）与 `join_real_pages.py`（真书几何 +
+  正本规则）。刷机需要用户点头（§38：设备现在跑已发布的 cpyos-0.7.0）。
+
+**补充（同日）：中文侧的地面真值普查**（`test/pdf_line_join/make_cjk_corpus.py`，已接进
+`run_pdf_line_join_test.sh`，缺 PyMuPDF 时明确 SKIP 而不是假过）
+
+闸门与空白行规则此前只在**拉丁**真书上量过。这一版用 MuPDF 真排 7 种中文形状，
+段数是我自己写死的**期望值**，因此"多切"和"漏切"都会变成退出码而不是又一个看着合理的数字：
+
+| 形状（硬换行中文） | 行数 | 到边行 | 规则 | 真值 |
+|---|---|---|---|---|
+| 两段各 3 行 | 6 | 4 | **2** | 2 |
+| 两段各 4 行 | 8 | 6 | **2** | 2 |
+| 两段之间有空白行 | 5 | 2 | **2** | 2 |
+| 清单（每行宽度都不同） | 7 | 1 | **1** | 1 |
+| 两段各 2 行 | 4 | 2 | 1 | *1（已知漏切）* |
+| 两段 3 行两端对齐、无空白 | 6 | 6 | 1 | *1（几何盲区）* |
+| 两段 4 行两端对齐、无空白 | 8 | 8 | 1 | *1（几何盲区）* |
+
+★ **这份普查自己也翻过一次车**：第一版把每行都填满到栏宽，于是"短行=段尾"这条中文主信号
+根本不存在，`wrapped3/wrapped4` 双双报 FAIL。真实排版的段落最后一行是**半行**，
+生成器必须写出这个事实（`tail`），否则测的是夹具的形状而不是书的形状。
+最后一行的宽度分布，正是这条规则能成立的前提，不是细节。
+
+★ 后三行是**能力边界**，写在这里而不是 TODO 里：两行×两段的合并 full 只有 50%，低于 60% 闸门
+→ 粘连；而每行都恰好到边的两端对齐中文**没有任何几何信号**（短行看不见、又没有空白行可退），
+只有段距或词/字频统计才能救，而那超出"逐页 extract_text"的接口能力。
+要救它得先做整本一遍的统计，属下一阶段决策，不当作本轮已解决。
+
+## 78. 一个开关管两侧：智能合并断行进入模块（ABI 3），并抓到"必须一致"的假约束（2026-11-20，已重建配对，未刷机）
+
+§77 的收尾遗留是语义问题：`智能合并断行` 只管**应用侧合并**，模块侧拆分是无条件的。
+用户要的是"PDF 阅读器特有的排版选项"，那就得一个开关同时管两个方向。
+
+**做法**：`pdf_join::paragraphStarts(lines, enabled)`（纯函数，先测再传）→
+`PdfDocument::setParagraphSplit(bool)` → 模块 ops **末尾追加** `set_paragraph_split`，
+`kPdfModuleAbiVersion` 2→3。调用点：`loadBook()` 在 `load()` 前设置，
+`load()` 每次打开后重发（密码重试会新建引擎侧文档），菜单第 6 行切换时推给已打开的文档。
+关掉时模块行为逐字回到本功能之前（一段一 block）；**空白行仍不当字符输出**——
+把空格粘进正文是缺陷，不是用户要求保留的行为。
+
+★★ **真正的收获是抓到一个"看起来有约束、其实没人执行"的地方**：
+`scripts/build_pdf_module.py` 里写着
+`ABI = 2  # must match kPdfModuleAbiVersion` —— 注释说必须一致，**代码不检查一致性**。
+我把头文件的常量升到 3 之后，构建出的镜像头里仍是 2；也就是说**配对完好、体积一致、
+清单 appTag 逐字节正确**，只有设备上加载时才被应用自己的检查拒绝。
+两个方向的处置：
+1. builder 改为从 `PdfModuleApi.h` 解析 `MAGIC/VERSION/ABI`（`_parse_header_int`，
+   这本来就是这个脚本对 `kPdfModuleCodeVaddr` 已有的做法，只有 ABI 漏了）；
+2. `flash_pdf_xip.py:check_pairing()` 补上 abi 比对（原先只比 appTag），并做了**双向验证**：
+   当前这一对照过；手工把头里 abi 改回 2 → 立即拒；把 appTag 抹零 → 仍然拒（老检查没被写坏）。
+3. `scripts/tests/test_pdf_module_abi.py`（5 项）钉住：builder 里不得再出现这三个字面量、
+   新 op 必须是结构体最后一个字段（追加而非插入）、**两侧真的在比较 abi**
+   （loader 比 `h.abi` 与 `g_ops.abi`，entry 回填 `ops->abi` 并校验 `structSize`）、
+   以及 `g_ops{}` 零初始化（可选尾字段的安全前提）。
+
+**两处自己的错，都记下来因为它们会重犯**
+- 只改了 `src/pdf/PdfDocument.h`（模块侧那份类声明），没改 `PdfDocumentXip.h`（应用侧同名类）
+  —— 同一个类名两份声明，编译在应用侧报 `has no member named`。**这次是响亮失败**，
+  但同一个形状如果只影响一个不被调用的方法就会静默。已在两处注释里写明这条纪律。
+- 新加的 `test_pdf_module_abi` 有两处自测错：`name.lower()` 拼不出 `kPdfModuleMagic` 的大小写；
+  字段名正则对 `void (*name)(...)` 抓到返回类型 `void`（于是断言变成比较 `'void'`）。
+  两个都是"测试通过与否取决于它到底在测什么"的老问题——修完才是 5/5。
+
+**验证**
+- `test/pdf_line_join`：**55 项 / 9 个变异全检出**（新增第 9 个：开关被忽略），
+  CJK 地面真值普查同时跑（缺 PyMuPDF 则显式 SKIP）。
+- `pdf_line_merge` 140/12、`selection_hold` 31/7、`selection_geometry` 75/5、`quote_anchor` 10、
+  `book_cache_prune` 12 全绿；`scripts/tests/test_pdf_module_abi` 5/5。
+- `readpico_pdf` SUCCESS：RAM **89,548 B (27.3%)**、Flash **5,517,023 / 5,767,168 (95.7%)**。
+- 新配对：ELF sha256 `d273a6160278c36cbe7e0904e2d49c2d34c10c2c120a74795912d8118dd88cf2`
+  = 镜像 appTag（读回比对通过）；`pdfmod.bin` 1,863,304 B、**abi=3**、code 1,133,372；
+  清单 `build/pdf-engine-manifest.txt` 已重出。
+  符号自证：模块侧 `modSetParagraphSplit` / `PdfModuleDocument::setParagraphSplit` /
+  `pdf_join::paragraphStarts(...,bool)`，应用侧 `PdfDocument::setParagraphSplit`。
+  归档 `artifacts/pdf-xip/verified-20261120-abioption/`。
+- ★ **刷机与开关的两侧效果仍需上屏**：关掉选项后那一页必须回到"整块一段"的样子，
+  打开时才是 §77 的 62→69。设备侧入口 `exp/pdf_verify_matrix.py --sweep N`（逐页
+  block→段落数），配合 More 面板第 6 行来回切一次即可判定。
+
+## 79. 引擎镜像的校验必须发生在擦除之前（2026-11-20，已重建配对，未刷机）
+
+需求 3 的失败代价比另两条高：引擎分区被擦坏 = PDF 能力没了，而这台机器**没有 BOOT/RESET 键**，
+恢复只能回网页整片刷。所以本轮去查了"到底在什么时机拒绝一个坏镜像"。
+
+**查出来的事实**：`inspectSdHeader()`（SD 安装与下载安装共用的前置检查）只比
+`magic / version / abi / codeOffset / codeSize!=0`。一个**头部完好、正文被截断**的文件
+（拷贝中断、下载拼接错）会**通过**这里的检查，随后 `installFromSdFile()` 就
+`esp_partition_erase_range()` 把好引擎擦掉，再由 loader 的 CRC 判死 —— 于是得到
+"检查过了却还是装不上"的最坏时序。
+
+**修法**：新增纯函数头 `src/pdf/PdfModuleHeaderCheck.h`（`pdf_header::check(header, fileBytes,
+partitionBytes, expectAbi)` + `reason()`），把能在擦除前判出来的一律判出来：
+段落顺序（rodata 不得早于 code 末、data 不得早于 rodata 末）、
+`dataOffset+dataSize` 同时不超过**文件长度**与**分区长度**、
+`entryOffset < codeSize`、`.bss` 荒谬值（>4 MiB）。
+`inspectSdHeader()` 改用它，日志打具体理由（`engine image refused before erase: file is truncated`）。
+loader 的 CRC 检查照旧保留 —— 那是第二道，不是唯一一道。
+
+**测试怎么才算不是自high**（`test/pdf_header_check/`，34 项 / 5 个变异全检出）：
+- 合法形状按 `scripts/build_pdf_module.py` **实际产出**的布局写，不靠我想象中的格式；
+- ★ **并且直接读真的 `build/pdfmod.bin`** 断言通过（abi=3、code=1,133,372、total=1,863,304），
+  再把它**截一字节**断言被拒 —— 同一份真实数据同时证明"不会误杀"和"不是空规则"；
+- 五个变异各自拆掉一条规则（文件包含、分区包含、abi 比对、段落重叠、entry 越界）必须变红。
+- 顺手删掉我自己刚写的一条**恒真断言**（`a || b || true`）：它会绿，但什么都不测。
+
+**配对与产物**：`readpico_pdf` SUCCESS（RAM 89,548 B / 27.3%，Flash 5,517,595 / 5,767,168 = 95.7%）；
+新 ELF `7a2b4ac6…efd9b` → 重出 `pdfmod.bin`（abi=3）与清单；`check_pairing()` 现同时验
+appTag 与 abi（§78 加的），双向都试过。归档 `artifacts/pdf-xip/verified-20261120-preerase/`。
+`pdf_line_join` 55/9、`pdf_line_merge` 140/12、`selection_*`、`quote_anchor`、`book_cache_prune`、
+`pdf_engine_manifest`、`pdf_engine_remedy`、`pdf_flash_gates`、`pdf_text_split`、`test_pdf_module_abi`
+全部通过；`git diff --check` 干净。
+
+★ **仍未刷机**：本轮改的都是**装得上装不上**的判定，只能上机验证一次真实安装/一次故意截断。
+
+## 80. 引擎发布闸门：staged 引擎与固件配对必须在提交前验（2026-11-20，未推送、未发布）
+
+需求 3 的最后一公里是"发出去的那份引擎，用户的固件装得上吗"。查的时候发现
+**worktree 里 `site/pdf-engine/` 已经躺着一份旧引擎**：appTag `ccf77dc4…`（§76 的 joinrule 构建、ABI 2），
+而树里当前验证过的一对是 appTag `7a2b4ac6…`、ABI 3。**两份大小完全一样（1,863,304 B）** ——
+这就是它危险的地方：diff 里、Content-Length 里、下载页上都看不出问题，
+只有用户下完 2 MB 之后被 loader 拒绝。
+
+**新增闸门**：`verify_release_artifacts.check_pdf_engine(root, pdf_firmware, staged_required)`，
+从**固件镜像自己**（esptool 存在 0xB0 的 ELF SHA-256）反推应有的 appTag，逐条核：
+清单四字段、blob 存在、size/sha 与 staged blob 一致、appTag 与镜像 0xB0 一致、
+magic 是 CPM1、**blob 头里的 ABI == 头文件常量**（同一个 `_header_constant` 读法，不写第二份数字）、
+清单里的 url 目录必须就是 `platformio.ini` 里 `CPYOS_PDF_ENGINE_MANIFEST_URL` 的目录。
+★ **staged 了却没给 `--pdf-firmware` ⇒ 直接拒**：宁可挡住提交，也不放行一份没核对过的引擎。
+
+**测试**（`scripts/tests/test_pdf_engine_publish_gate.py`，9 项全过）：正例 + 每条负例，
+并且我特意修了自己写的两个**假绿**：
+- 夹具原来把 ABI 写成 9，而闸门比的是真实常量 3 ⇒ 正例报错、而两条负例"通过"其实是**先撞在 ABI 上**，
+  根本没走到被测规则。改成 `good_abi()` 与闸门同源。
+- platformio 定义行的正则在层层转义后少了一个反斜杠（文件里是 `\"` 两个字符），
+  解析恒为 None ⇒ url 目录那条规则被 skipTest 静默跳过。修好后 9/9 无跳过。
+→ 通用教训：**skip 的测试等于没测；夹具的常量必须与被检对象同源**，否则绿灯只说明我在测自己的笔误。
+
+**处置**：`site/pdf-engine/` 已用验证过的一对重投（`cmp` 与 `build/pdfmod.bin` 逐字节相同），
+闸门对真实 staged 内容报 `pairs with this firmware (ABI 3, appTag matches the image's 0xB0 field)`；
+手工把 blob 的 abi 字节改成 2 ⇒ 立刻拒。
+文档的发布配方补了"重投后必须跑闸门"这一步，并保留原判断：**CI 版本要等 `readpico_pdf` 进发布流水线**
+（今天的 release 构建的是 `readpico_jjwxc`，7.19 MiB 布局，那个 app 里没有 XIP 引擎），
+所以现阶段闸门跑在 staged 时刻，且 staged 而不调用即拒。
+
+**本轮无固件改动**，因此不重刷镜像、不改清单：`pdfmod.bin` sha256 仍是
+`05e58d8d…6173`、固件 `8a3389df…cc68`（配对与 `artifacts/pdf-xip/verified-20261120-preerase/` 一致）。
+`test_pdf_engine_publish_gate` + `test_pdf_module_abi` + `test_release_artifacts` 共 29 项通过，
+`pdf_engine_manifest` / `pdf_header_check` / `pdf_flash_gates` 三套宿主回归通过，`git diff --check` 干净。
+
+## 81. 「选项关掉」这件事以前在设备上不可观测：引擎自报形状 + 三个 bench 钩子（2026-11-20，已重建配对，未刷机）
+
+给验收脚本补断言时发现一个真缺陷，而且它同时说明**我前面写在文档里的一句解释是假的**。
+
+**缺陷**：`CMD:PDFMERGE <0|1>` 这个既有 bench 钩子只写 `SETTINGS` + `saveToFile()`，
+既不告诉引擎（`setParagraphSplit`），也不 `resetReflow()`。
+于是"关掉智能合并"的串行 A/B 实际测到的是**一个用户永远不可能处在的半应用状态**：
+应用侧不再合并，但引擎仍在拆段（§78 之后拆段受开关控制，可开关根本没送到引擎）。
+连带地，`--sweep` 的文档注释"blocks 就是关掉选项时读者看到的段数"**在拆段无条件时根本不成立**。
+
+**修法（一条路径，不留第三份实现）**：
+- 菜单第 6 行与钩子都走 `PdfReaderActivity::applySmartLineMerge(bool)`：写设置 → 通知已打开的文档
+  → 落盘 → `resetReflow()` → 重绘。钩子只调它，不再自己抄一遍。
+- `readpico_pdf` 固件侧新增 `reflow engine: N blocks -> M paragraphs split=on|off`
+  （模块自己打，逐次提取都打）。应用侧那条 `reflow merge:` 只在开关打开时出现，
+  **没有它就永远没有可观测的"关"状态**。
+- `CMD:PDFENGINE` 打一行 `loaded/abi/runningTag/open`，把 §78 的配对规则变成设备上可读的三个字符串。
+- `pdf_module::loadedAbi()` 从已加载的 ops 表取（不新增全局状态）。
+
+**验收脚本 `exp/pdf_verify_matrix.py` 新增（并把"证明"从注释升级成断言）**：
+- 关掉时 `split=off` **且** `blocks == paragraphs` —— 这才是"设置真的到了引擎"的设备证据；
+- 打开时 `split=on`；
+- 设备 `abi` == 本地 `PdfModuleApi.h` 常量；设备 `runningTag` 前 12 位 ==
+  `site/pdf-engine/manifest-v1.txt` 的 appTag。三者同源读取，脚本里不写第二份数字。
+- 解析器用**固件真实日志格式**在主机上跑过（`reflow engine: 6 blocks -> 2 paragraphs split=on`、
+  `engine status: loaded=1 abi=3 runningTag=d273a6160278 open=1` → 解析出 `(6,2,'on')` / 同结构 dict），
+  以免上机才发现正则对不上。
+
+**过程中自己犯的两类错，都修了**（记下来因为它们极易重犯）：
+1. `blocksEmitted` 先声明在 `if (ok && text)` 块内、汇总行却在块外 → 编译报错；
+   补函数级声明时**没删掉块内那份**，变成遮蔽：汇总会永远打印 0，而且**编译通过**。
+   是靠 `grep -n "size_t blocksEmitted"` 数出两条才发现。→ 加"变量只声明一次"这种检查时，
+   **grep 计数比编译器可靠**。
+2. 第一版 `main.cpp` 补丁试图新增 `CMD:PDFMERGE`，grep 才发现**钩子早已存在**——
+   差点写出两个同名分支。改前先看现有表面（这次是 grep 救了手）。
+
+**配对与产物**：`readpico_pdf` SUCCESS（RAM 89,548 B / 27.3%，Flash 5,518,011 / 5,767,168 = 95.7%）；
+新 ELF `4a949b97…` → 重出 `pdfmod.bin`（`e70e11e9…c20c0`，code 1,133,480，仍 1,863,304 B）与清单，
+`check_pdf_engine()` 报 `pairs with this firmware (ABI 3, appTag matches the image's 0xB0 field)`，
+`site/pdf-engine/` 已同步重投；`pdf_header_check` 34/5、`pdf_line_join` 55/9 全绿，
+发布类 unittest 29/29，`git diff --check` 干净。
+归档 `artifacts/pdf-xip/verified-20261120-abhooks/`。
+★ **刷机后一条命令即可跑完整验收**：`python3 exp/pdf_verify_matrix.py /BOOKS/<book>.pdf --sweep 12`。
+
+## 82. ★ D1 真缺陷：PDF 的动作条会在"打开它的那一下"就触发第一个 chip（2026-11-20，已重建配对，未刷机）
+
+前面几轮我一直在 PDF 阅读器里写 "like the EPUB reader" 的注释。**这一条注释是假的**，
+而且后果是误操作：EPUB 在动作条弹开后 250 ms 内吞掉触摸与 chip 按键
+（`EpubReaderActivity.cpp:1753`），PDF **完全没有这个闸门** ——
+长按产生选中、同一根手指的释放被输入层报成一次屏幕 tap，于是 `selection_bar::hitTest`
+当场命中 chip 0：新建选区时**自动查词**，编辑批注时**自动删除高亮**。
+（PDF 里有紧邻的 `kClosedGuardMs` 注释说"和 EPUB 一样"，唯独缺了开启这一侧的窗口。）
+
+**修法按本项目的既有纪律：把规则收进唯一一处**，不在两个文件里各写一遍 250：
+- `SelectionHold.h` 新增 `kBarOpenSwallowMs = 250` 与 `barAcceptsInput(now, openedMs)`
+  （有符号差，跨 2^32 安全；`openedMs == 0` 表示"没记录过"，必须放行而不是永久吞掉）；
+- PDF：`showSelectionMenu()` 记 `selectionMenuOpenedMs_`，在 **Back 分支之后**插入吞按
+  （Back 必须永远可用，否则第一次按下就退不出条）；
+- EPUB：把就地字面量 `250` 换成同一个函数 —— 字面量只活在一个文件里，
+  正是 PDF 一开始就没抄到这条规则的原因。
+
+**测试**：`test/selection_hold` 从 31 项长到 **38 项 / 8 个变异全检出**，
+新增变异"把开启窗口去掉（return true ||）"必须变红；
+边界与回绕都单独钉（249/250 ms、同一帧、`openedMs=0`、跨过 2^32 的两种）。
+写夹具时我自己算错过一次回绕向量（0xFFFFFFF6→100 只有 110 ms），被断言当场抓住 ——
+这正是这类测试的价值，不是噪声。
+
+**构建/配对**：`readpico_pdf` SUCCESS（RAM 89,548 B / 27.3%、Flash 5,518,079 / 5,767,168 = 95.7%），
+`readpico`（无源公共目标）也 SUCCESS（RAM 89,056 B、Flash 81.7%）—— 后者会编 EPUB 侧，
+顺带证明替换字面量没有破坏无 PDF 的配置。
+新 ELF `1a696ba8…` → 重出 `pdfmod.bin`（`8faf61ce…`）与清单并同步 `site/pdf-engine/`，
+发布闸门通过；`exp/pdf_verify_matrix.py` 的 `local_expectations()` 自动读到
+`(abi=3, tag=1a696ba89164)`，说明同源核对真的跟着构建走。归档
+`artifacts/pdf-xip/verified-20261120-barguard/`。
+★ 刷机后的判据（不用看图也能判）：长按选中后**立刻**抬手，日志不应出现
+`sel action: chip=0`；等到条稳定后再点才应有该行。
+**D1 注释审计（同日）**：把 PDF 阅读器里 11 处"与 EPUB 一致"的说法逐条对着 EPUB 代码核实
+（`docs/engineering/pdf-xip.md` 新增审计表）。结果 **10 条为真、1 条为假**，
+假的那条正是 §82 的 250 ms 开条吞按（已修）。核实方式举例：EPUB 的 drag 在 1420-1429 维护
+"未移动那端 + 该字中心 X"，PDF 在 `updateSelectionDragTo` 里做同一件事；EPUB
+`handleLoadFailure` 确实提供 `STR_CLOCK_SYNC_NOW → beginLoanTimeSync` 的就地补救，
+所以 §D3 那句"和 EPUB 一样的就地修复"类比成立。**结论写进文档，别让人下次再靠注释猜。**
+
+## 83. ★★ 白屏的真根因：core 配置没进镜像，而 `project_name` 是假判据（2026-11-20，已修复并刷机验证）
+
+用户报「设备白屏、按什么都没反应」。实际**不是面板损坏、不是分区、不是 VCOM**：
+刷机后**从开机第一帧（splash）起每一帧都推不完**，玻璃因此一直停在全白。
+
+```
+E epdiy: line buffer underrun! first_line=287 count=25169 mode=0x305 wf=2 frame=37/37
+[E][EpdiyLcd.cpp:742] pushFrame(): [EpdiyLcd] Frame failed (1024); clean retry required
+SCANSTATS frames=10 us=19060348      ← 1.9 s/帧（健康值 639 ms）
+```
+
+**有效证据是三件套，缺一不可**：
+
+| 信号 | 坏镜像 | 用本树重编 core 之后 |
+|---|---|---|
+| 链接期静态内部 RAM | 94,736 B | **89,872 B**（§6「vendor 口径虚高」同方向） |
+| `SCANSTATS` 每帧 | 1.9 s 且末相饿死 | **639 ms，0 欠载** |
+| 开机 `[BOOT] … panel Nms` | 4352 | 27xx |
+
+喂给速度实测 ≈75 µs/行（需求 16 µs/行）。§45.4 那张表已经证明这条路径是
+**cache/带宽受限**（data cache 64 KB/line-64B 时 86 µs/line，32 KB 档 163 µs/line），
+所以「core 的 `custom_sdkconfig`（64 KB data cache / MEMFIX / 32 KB 内部保留）没进镜像」
+就是唯一自洽的解释；按 §6 配方重编 core 后三项同时恢复。
+
+### ★★ 必须更正的一条文档：`esp_app_desc.project_name` **不能**当 core 判据
+
+我一开始用 §6 那条判据读到 `project_name=backup/dev-pre-reconcile-202611`、
+`version=plugin-runtime`，据此宣布"链接了别人的 core"。**删掉 `sdkconfig.crosspoint`、
+`Archiving …libframework-arduinoespressif32.a` 重编成功之后，这两个字段一个字都没变**——
+因为 app_desc 由**共享的** `libesp_app_format.a` 提供，最后构建的那棵树说了算
+（§23.6g/§37 早就记过这件事，我自己没把它和 §6 对上）。
+⇒ **§6 里"判据只看 project_name"这句话在多树共享包的环境下是错的**：
+它仍能抓 `arduino-lib-builder`（真 vendor core），但抓不到"另一棵本项目树配置不同"。
+`flash_pdf_xip.py --allow-vendor-core` 这个旗标的名字同样是误导。
+
+### 修复配方（本次实际执行）
+
+```bash
+pgrep -fl "pio run|scons.py"                       # 必须先确认树空闲（§38.2）
+P=~/.platformio/packages/framework-arduinoespressif32-libs/esp32s3
+cp -p "$P/sdkconfig.crosspoint" "$P/sdkconfig" artifacts/platformio-recovery/   # 共享文件先留底
+rm -f "$P/sdkconfig.crosspoint"                    # 删掉"这份配置已烘进 core"的记录
+rm -rf .dummy CMakeLists.txt sdkconfig.default sdkconfig.defaults .pio/build/readpico
+PLATFORMIO_BUILD_CACHE_DIR=/tmp/cpyos_pr_core_rebuild pio run -e readpico_pdf   # 约 7 分钟
+```
+
+★ ELF 变了 ⇒ **必须**重编引擎并重配对（`build_pdf_module.py --firmware-elf …`），
+`appTag` 不一致会让阅读器打不开 PDF； Pages 上已发布的测试引擎也要同步覆盖。
+
+### 顺带抓到的两个真缺陷
+
+1. `src/main.cpp:1662` 我写的 `pdfForeground()` 放在 `#if defined(CROSSPOINT_MUPDF)`
+   **外面**（该类型只在 MuPDF 构建里存在）→ 非 PDF 环境编译不过。core 重装逼 main.cpp
+   重新编译，才把这个一直存在的缺陷暴露出来——**增量构建会掩盖"某个文件其实没被重编过"，
+   所以"上次构建 SUCCESS"不等于"这份源码在别的 env 也能构建"**。
+2. 我此前把一次开机快照的「0 个 [ERR]」当成恢复证据。白屏现场证明：错误可能发生在
+   快照之后、或发生在**不打日志**的地方（帧推不完但 UI 一切正常）。
+   **显示类修复的判据只能是 `SCANSTATS` 的 ms/帧 + 一次强制重绘后 0 欠载**，不是日志安静。
+
+### 已落地的机器闸门
+
+`scripts/flash_pdf_xip.py` 现在做两件此前完全没人做的事（`project_name` 的字符串比对降级为纯信息行）：
+
+1. `declared_core_config(platformio.ini)` **从仓库自己推导**必需项（当前三项：
+   `ESP32S3_DATA_CACHE_64KB=y`、`DATA_CACHE_LINE_64B=y`、`SPIRAM_MALLOC_RESERVE_INTERNAL=32768`），
+   与 pioarduino 的**已应用配置记录**
+   `framework-arduinoespressif32-libs/esp32s3/sdkconfig.crosspoint` 比对，缺项或值不同一律拒绝刷写。
+   ★ 反面教训已写进代码注释：**不要**读同目录的 `sdkconfig`——那是 Espressif 的原样参考配置
+   （健康机器上它也写着 `RESERVE_INTERNAL=0`），第一版读错文件造成一次假报警。
+2. `scripts/tests/test_core_config_guard.py` 6 项，含"本机记录必须真的通过"这条端到端断言，
+   以及"记录为空 ≠ 通过"（缺项必须点名，绝不静默放行）。
+
+★ **诚实写明这个闸门挡不住什么**：本次故障的形态是"记录在、libs 却被另一棵树重置过，
+pioarduino 因此跳过重编"——只读记录**抓不到**它。真正的端到端探测器只能在设备上：
+`SCANSTATS` 里一整帧（684 行）必须远小于 1 s。所以下面的启动期帧预算断言不是可选装饰，
+而是这条链路的收口。
+
+### 待办（下一次镜像变更时一起做，避免多刷一轮）
+
+启动期做一次帧预算断言：首帧 `> 900 ms` 或出现 `Frame failed` 时打
+`[ERR] DISPLAY BUDGET …`，把这条失败从"要靠人看日志"变成设备自己喊出来。
+
+### 83.1 新 core 镜像上的真机复核（2026-11-20，已刷入 app0/app1/pdfmod）
+
+| 验证项 | 设备实测 |
+|---|---|
+| 首页恢复 | 用户确认显示首页；`CMD:HOME` 强制整屏重绘 **0 欠载 / 0 Frame failed**，`SCANSTATS 639 ms/帧`（故障时 1.9 s 且每帧失败），render 2286→**873 ms** |
+| D2 引擎侧分段（A/B 不变量） | `split=off` → `reflow engine: 16 blocks -> 16 paragraphs`（绝不增段，不变量成立）；`split=on` → `16 -> 19`，随后 app 侧 `reflow merge: 19 -> 6` |
+| 选项真的进引擎 | `smart line merge -> 0 (engine notified=1)` / `-> 1 (engine notified=1)` |
+| XIP 模块在新 core 下可用 | 重开文档 `reflow engine: 16 -> 19`；`PDFMODTEST ok=1 ops=0x3fcb2290` |
+| §79 擦除前闸门 | 两份敌意镜像（无 magic / 真头 + `codeSize=0x0FFF0000`）都 `PDFMODINSTALL ... status=2 badheader`，**且装好的引擎之后仍能 `ok=1`**（没被擦坏） |
+| §82 类型守卫 | 真机自发命中：`serial PDFENGINE ignored: foreground activity is PdfEngineUpdate, not the PDF reader` |
+| 引擎与发布物配对 | Pages 上 `pdf-engine-test/manifest-v1.txt` 的 sha/appTag 与设备内建逐字节一致（`7eb06b8b…` / `0c2daddf3f51`） |
+
+★ **擦除前检查的顺序（读代码确认，别再猜）**：`geometry → appTag → openDocuments → erase`。
+用坏头文件测"文档占用"永远只会拿到 `badheader`（最便宜的检查先跑），**这是正确优先级**，
+不是漏检；`status=5 busy` 分支目前是**代码可证、真机未证**——要证它得把真 `pdfmod.bin`
+（1.86 MB）经 `PUTFILE` 64 B 分块写进卡（§61.6 那种 CDC 丢包风险不值当），留待下次有读卡器时补。
+
+★ **仍未真机验证（被环境挡住，不是代码问题）**：`PDFENGUPDATE` 的"下载→SHA 校验→落盘"这一
+网络半段。设备当前**关联不上已保存 AP**（`saved network connect failed`，与 §48/§50.4 同一环境
+问题；用户也确认电脑与设备不在同一网络）。已经验到的是失败有名字、不卡死、URL 覆盖生效。
+
+★ **顺手量到的真实风险**：开着 PDF 时 `PSRAM Min Free 503,820 / MaxAlloc 622,580`、内部
+`Min Free 9,964`。这是因为卡上还有我字体实验留下的 **`/fonts/CPYOSCJKCore`（2,495 KB 常驻
+PSRAM）+ 完整 emoji（844 KB）**。引擎工作集 + 阅读字体 + TLS 会话挤在同一块 PSRAM 上，
+余量已经偏薄；发版前要么把这两个测试字体卸掉再量一遍，要么给常驻判定加一条"PSRAM 低于水位就
+改流式"的规则（§49.6 的水位现在只看连续块大小）。

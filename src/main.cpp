@@ -53,6 +53,7 @@
 #include "booksource/BookSource.h"
 #include "components/StatusCards.h"
 #include "util/BootLanguage.h"
+#include "util/BookCacheUtils.h"
 #include "EmojiFont.h"
 #include "SdCardFontSystem.h"
 #include "UiCjkFallbacks.h"
@@ -92,6 +93,11 @@
 #endif
 #if defined(CROSSPOINT_MUPDF)
 #include "activities/reader/PdfReaderActivity.h"
+#endif
+#if defined(CROSSPOINT_PDF_XIP)
+#include "pdf/PdfModuleRuntime.h"
+#include "activities/settings/PdfEngineUpdateActivity.h"
+#include "pdf/PdfEngineUpdate.h"
 #endif
 #include "activities/network/WifiSelectionActivity.h"
 #ifdef ENABLE_CHINESE_VERSION
@@ -1645,6 +1651,30 @@ void setup() {
   xTaskCreate(stuckDetectorTask, "stuckdet", 3072, nullptr, 0, nullptr);
 }
 
+
+#if defined(CROSSPOINT_MUPDF)
+/// The PDF bench hooks (CMD:PDFNEXT / PDFSEL / PDFMERGE / PDFENGINE …) reach the reader by
+/// casting whatever activity is on top.  That cast is only sound when the top activity really
+/// is the PDF reader: sending CMD:PDFMERGE from the home dashboard called a reader method on a
+/// different Activity and produced "CORRUPT HEAP: Bad head" plus a heap assert (reproduced on
+/// device 2026-11-20).  RTTI is off in this build, so the registered debug name is the check,
+/// and a refused cast is logged rather than silently ignored -- a bench command that does
+/// nothing looks exactly like a device that does nothing.
+PdfReaderActivity* pdfForeground(ActivityManager& manager, const char* who) {
+  Activity* current = manager.currentActivityPtr();
+  if (current == nullptr) {
+    LOG_ERR("PDF", "serial %s ignored: no foreground activity", who);
+    return nullptr;
+  }
+  if (std::string(current->debugName()) != "PdfReader") {
+    LOG_ERR("PDF", "serial %s ignored: foreground activity is %s, not the PDF reader", who,
+            current->debugName());
+    return nullptr;
+  }
+  return static_cast<PdfReaderActivity*>(current);
+}
+#endif
+
 void loop() {
   s_loopHeartbeat.fetch_add(1, std::memory_order_relaxed);
   static unsigned long maxLoopDuration = 0;
@@ -1772,6 +1802,20 @@ void loop() {
         logSerial.write(buf, bufferSize);
         logSerial.printf("SCREENSHOT_END\n");
       }
+#if defined(CROSSPOINT_PDF_XIP)
+      else if (cmd == "PDFMODTEST") {
+        const bool ok = pdf_module::ensureLoaded();
+        const auto* ops = pdf_module::ops();
+        LOG_INF("PDFM", "PDFMODTEST ok=%d ops=%p", ok ? 1 : 0, static_cast<const void*>(ops));
+      } else if (cmd.startsWith("PDFMODINSTALL ")) {
+        String path = cmd.substring(14);
+        path.trim();
+        const int status = static_cast<int>(pdf_module::installFromSdFile(path.c_str()));
+        LOG_INF("PDFM", "PDFMODINSTALL %s status=%d (0 ok,1 notfound,2 badheader,3 mismatch,4 io,5 busy)",
+                path.c_str(),
+                status);
+      }
+#endif
 #if defined(CROSSPOINT_PLUGIN_RUNTIME)
 #if defined(CROSSPOINT_PAGING_PROBE)
       else if (cmd == "PGPROBE") {
@@ -2694,17 +2738,97 @@ void loop() {
                                               "Noto Emoji subset / fallback", false);
       }
 #if defined(CROSSPOINT_MUPDF)
-      else if (cmd == "PDF") {
+      else if (cmd.startsWith("HYPH")) {
+        // Serial bench hook for PDF reflow typography; persists like the UI.
+        const int space = cmd.indexOf(' ');
+        const bool on = space > 0 && cmd.substring(space + 1).toInt() != 0;
+        SETTINGS.hyphenationEnabled = on ? 1 : 0;
+        SETTINGS.saveToFile();
+        LOG_INF("DBG", "hyphenation=%d", SETTINGS.hyphenationEnabled);
+      } else if (cmd.startsWith("PDFMERGE")) {
+        // Serial bench hook for the PDF-specific line-merge option; persists like
+        // the More-panel toggle.  Re-open the page (CMD:PDF / CMD:PDFNEXT) to see
+        // the "reflow merge: N blocks -> M paragraphs" line.
+        const int space = cmd.indexOf(' ');
+        if (space < 0) {
+          // Read-only form. It used to fall through with `on == false`, so asking
+          // for the current value silently persisted "off" -- which is also the
+          // only way to observe the shipped default before anything changes it.
+          LOG_INF("DBG", "pdfSmartLineMerge=%d (read-only; pass 0|1 to set)",
+                  SETTINGS.pdfSmartLineMerge);
+        } else {
+          const bool on = cmd.substring(space + 1).toInt() != 0;
+          if (auto* pdfActivity = pdfForeground(activityManager, cmd.c_str())) {
+            // Production path: setting + engine + reflow, exactly what the menu row does.
+            pdfActivity->applySmartLineMerge(on);
+          } else {
+            SETTINGS.pdfSmartLineMerge = on ? 1 : 0;
+            SETTINGS.saveToFile();
+            LOG_INF("DBG", "pdfSmartLineMerge=%d (no open PDF reader; applies on next open)",
+                    SETTINGS.pdfSmartLineMerge);
+          }
+        }
+      } else if (cmd.startsWith("PDFENGURL")) {
+        // Point the engine updater at a different manifest -- a LAN server during testing,
+        // so the download/verify/install chain can be exercised without publishing anything.
+        // An empty argument restores the firmware's compiled-in default.  The override wins
+        // over the mirror shortlist (see PdfEngineUpdate.cpp), which is what makes it useful.
+        const int space = cmd.indexOf(' ');
+        const String url = space > 0 ? cmd.substring(space + 1) : String();
+        pdf_engine::setManifestUrlOverride(url.length() > 0 ? url.c_str() : nullptr);
+        LOG_INF("PDFM", "engine manifest URL: %s (configured=%d)", pdf_engine::manifestUrl(),
+                pdf_engine::isConfigured() ? 1 : 0);
+      } else if (cmd == "PDFENGINE") {
+        // Bench companion to the matrix script: prints the loaded engine's ABI and the
+        // running app's ELF digest prefix, both of which the update path compares against.
+        if (auto* pdfActivity = pdfForeground(activityManager, cmd.c_str())) {
+          pdfActivity->debugEngineStatus();
+        }
+      } else if (cmd == "PDFENGUPDATE") {
+        // Drive the production path, not a copy of it: the same activity
+        // Settings > PDF engine opens (silent connect, PSRAM worker for
+        // fetch/download/verify, install here on an internal stack).  A bench
+        // poll loop in this task would block drawing for minutes.
+        if (!pdf_engine::isConfigured()) {
+          LOG_ERR("PDFM", "PDFENGUPDATE: manifest URL not configured");
+        } else {
+          activityManager.pushActivity(
+              makeUniqueNoThrow<PdfEngineUpdateActivity>(renderer, mappedInputManager));
+        }
+      } else if (cmd == "MAKEPDF") {
+        static const char kPdf[] =
+            "%PDF-1.4\n"
+            "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n"
+            "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n"
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n"
+            "4 0 obj\n<< /Length 30 >>\nstream\nBT /F1 24 Tf 72 720 Td (Hello XIP PDF) Tj ET\nendstream\nendobj\n"
+            "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n"
+            "xref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000262 00000 n \n0000000364 00000 n \n"
+            "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n443\n%%EOF\n";
+        HalFile out;
+        if (!Storage.openFileForWrite("DBG", "/test.pdf", out)) {
+          LOG_ERR("DBG", "MAKEPDF open failed");
+        } else {
+          out.write(kPdf, sizeof(kPdf) - 1);
+          out.close();
+          LOG_INF("DBG", "MAKEPDF wrote %u bytes", static_cast<unsigned>(sizeof(kPdf) - 1));
+        }
+      } else if (cmd == "PDF" || cmd.startsWith("PDF ")) {
+        String openPath = "/BOOKS/陈天宇.pdf";
+        if (cmd.length() > 4) {
+          openPath = cmd.substring(4);
+          openPath.trim();
+        }
         for (int i = 0; i <= 4; ++i) {
           const std::string cache = "/.crosspoint/pdf_1404219513/page_" + std::to_string(i) + ".bmp";
           if (Storage.exists(cache.c_str())) Storage.remove(cache.c_str());
         }
         PdfReaderActivity::debugInitialPage = 0;
-        LOG_ERR("PDF", "serial CMD:PDF opening /BOOKS/陈天宇.pdf");
+        LOG_ERR("PDF", "serial CMD:PDF opening %s", openPath.c_str());
         activityManager.pushActivity(std::make_unique<PdfReaderActivity>(
-            renderer, mappedInputManager, "/BOOKS/陈天宇.pdf", false));
+            renderer, mappedInputManager, openPath.c_str(), false));
       } else if (cmd == "PDFNEXT") {
-        auto* pdfActivity = static_cast<PdfReaderActivity*>(activityManager.currentActivityPtr());
+        auto* pdfActivity = pdfForeground(activityManager, cmd.c_str());
         if (pdfActivity) {
           LOG_ERR("PDF", "serial CMD:PDFNEXT");
           pdfActivity->pageTurn(true);
@@ -2748,6 +2872,34 @@ void loop() {
         LOG_ERR("PDF", "serial CMD:PDFCACHE rebuilding the big-PDF cache");
         activityManager.pushActivity(std::make_unique<PdfReaderActivity>(
             renderer, mappedInputManager, "/BOOKS/Machine Learning Yearning - 吴恩达.pdf", false));
+      } else if (cmd.startsWith("PRUNE")) {
+        // "CMD:PRUNE <book path>": run the product's per-book cache clear and report what
+        // it kept.  This is the check that matters for that action -- a cleared cache must
+        // lose the derived blobs and keep the reader's own files -- and it cannot be made
+        // without a finger on 清除分页缓存.
+        const int space = cmd.indexOf(' ');
+        String arg = space > 0 ? cmd.substring(space + 1) : String("");
+        arg.trim();
+        const std::string bookPath = arg.c_str();
+        const std::string cache = bookCachePath(bookPath);
+        if (cache.empty()) {
+          LOG_ERR("CACHE", "serial CMD:PRUNE no cache directory for this path");
+        } else {
+          static constexpr const char* kProbe[] = {"annotations.bin", "progress.bin", "meta.bin",
+                                                   "book.bin"};
+          bool before[4];
+          bool after[4];
+          for (int i = 0; i < 4; ++i) {
+            before[i] = Storage.exists((cache + "/" + kProbe[i]).c_str());
+          }
+          const bool ok = clearBookCache(bookPath);
+          for (int i = 0; i < 4; ++i) {
+            after[i] = Storage.exists((cache + "/" + kProbe[i]).c_str());
+          }
+          LOG_ERR("CACHE", "serial CMD:PRUNE ok=%d annotations %d->%d progress %d->%d meta %d->%d book %d->%d",
+                  ok ? 1 : 0, before[0], after[0], before[1], after[1], before[2], after[2], before[3],
+                  after[3]);
+        }
       } else if (cmd.startsWith("PDFBIG")) {
         // Optional 1-based page for a focused render test: "CMD:PDFBIG 68".
         // The stale cache entry is removed so renderPage really re-renders it.
@@ -2762,6 +2914,39 @@ void loop() {
         LOG_ERR("PDF", "serial CMD:PDFBIG opening big PDF at page %d", page + 1);
         activityManager.pushActivity(std::make_unique<PdfReaderActivity>(
             renderer, mappedInputManager, "/BOOKS/Machine Learning Yearning - 吴恩达.pdf", false));
+      } else if (cmd.startsWith("PDFSEL")) {
+        // "CMD:PDFSEL <x> <y> [dragX] [dragY]": resolve a word on the current
+        // reflowed PDF page and log the selection range + quote; with the extra
+        // pair it also drags a handle there (bench for the drag clamp + the
+        // EPUB-parity lookup anchor).  "PDFSEL <x> <y> <toX> <toY> <1|2>" picks the
+        // start vs end handle.
+        if (auto* pdfActivity = pdfForeground(activityManager, cmd.c_str())) {
+          const String args = cmd.substring(6);
+          int idx = 0;
+          auto nextInt = [&args, &idx](int fallback) {
+            while (idx < args.length() && args[idx] == ' ') ++idx;
+            const int start = idx;
+            while (idx < args.length() && (args[idx] == '-' || (args[idx] >= '0' && args[idx] <= '9'))) ++idx;
+            return idx > start ? args.substring(start, idx).toInt() : fallback;
+          };
+          const int x = nextInt(60);
+          const int y = nextInt(200);
+          const int dx = nextInt(-1);
+          const int dy = nextInt(-1);
+          // Optional 5th argument picks WHICH handle moves: 1 = start, 2 = end
+          // (default). Both endpoint paths and the shared no-cross clamp are then
+          // drivable without a finger, not just the end one.
+          pdfActivity->debugSelectionAt(x, y, dx, dy, nextInt(2));
+        }
+      } else if (cmd.startsWith("PDFSELACTION ")) {
+        // Drive one chip of the selection action bar: 0/1/2 = Lookup/Highlight/
+        // Note for a fresh selection, 0/1 = Delete/Note while editing an existing
+        // annotation.  Pairs with CMD:PDFSEL so the EPUB-parity round trip is
+        // checkable with no finger: select, highlight, re-press (expect
+        // editing>=0), delete, press again (expect editing=-1).
+        if (auto* pdfActivity = pdfForeground(activityManager, cmd.c_str())) {
+          pdfActivity->debugSelectionAction(cmd.substring(13).toInt());
+        }
       }
 #endif
     }
