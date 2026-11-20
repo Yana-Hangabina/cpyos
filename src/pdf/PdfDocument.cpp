@@ -324,14 +324,26 @@ bool writeBmpRows(HalFile& out, fz_context* ctx, fz_pixmap* pix, int width) {
 
 PdfDocument::PdfDocument(std::string path) : path_(std::move(path)) {}
 
+namespace {
+void logPsram(const char* step) {
+  LOG_ERR("PDF", "close %-18s psram free=%u largest=%u", step,
+          static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)),
+          static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM)));
+}
+}  // namespace
+
 PdfDocument::~PdfDocument() {
+  logPsram("enter");
   close();
+  logPsram("after close");
   reserveRelease();
+  logPsram("after reserve");
   if (gPdfTileBuffer) {
     heap_caps_free(gPdfTileBuffer);
     gPdfTileBuffer = nullptr;
     gPdfTileBufferSize = 0;
   }
+  logPsram("after tile buffer");
 }
 
 bool PdfDocument::load() {
