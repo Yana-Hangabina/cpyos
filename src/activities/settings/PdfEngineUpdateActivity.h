@@ -36,6 +36,10 @@ class PdfEngineUpdateActivity final : public Activity {
   bool cancelRequested_ = false;
   uint32_t startedAtMs_ = 0;
   uint32_t lastTickMs_ = 0;
+  // A trickle that never advances must not leave the card spinning forever: the
+  // download blocks inside the transport, so only the UI task can bound it.
+  size_t lastProgressBytes_ = 0;
+  uint32_t lastProgressMs_ = 0;
   status_card::Layout cardLayout_{};
   std::string detail_;
   const char* title_ = nullptr;

@@ -39,6 +39,14 @@ void prepare(GfxRenderer& renderer);
 // The only entry point for enabling STA/AP mode in application code.
 bool setMode(GfxRenderer& renderer, wifi_mode_t mode);
 
+// True when the internal heap can carry the Wi-Fi driver and its PHY/timer
+// objects.  esp_wifi_start() allocates the PHY tracking timer from internal
+// RAM through ESP_ERROR_CHECK, so when it fails the IDF aborts the whole
+// device (reproduced 2026-11-20: a second Wi-Fi attempt in a session that had
+// a PDF open -> `ESP_ERROR_CHECK failed: ESP_ERR_NO_MEM at phy_track_pll_init`
+// -> reboot).  Ask before starting, and let the caller show a reason instead.
+bool canAffiliate();
+
 // Drop the radio entirely (disconnect, WIFI_OFF, driver deinit). Idempotent.
 // This is the immediate path: sleep/standby and screens that explicitly must
 // not keep the radio use it. Normal "connect and leave" screens leave the STA

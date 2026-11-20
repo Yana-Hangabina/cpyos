@@ -23,8 +23,6 @@
 #include <new>
 #include <vector>
 
-extern "C" uint8_t _ext_ram_bss_start[];
-extern "C" uint8_t _ext_ram_bss_end[];
 // Added by patches/mupdf/source/fitz/image.c (the trimmed MuPDF build): a hard
 // ceiling on decoded image bytes so a content-heavy page fails to a smaller
 // band budget instead of exhausting PSRAM. Not in the stock 1.26.3 headers.
@@ -347,17 +345,14 @@ PdfDocument::~PdfDocument() {
 }
 
 bool PdfDocument::load() {
-  // The MuPDF/FreeType .bss sections are linked into .ext_ram.bss (NOLOAD).
-  // The IDF startup does not zero that segment, so do it before the first
-  // MuPDF allocation.  A pure-image PDF otherwise hits random image-decoder
-  // tables and faults in fz_new_pixmap_from_page.
-  static bool extRamBssZeroed = false;
-  if (!extRamBssZeroed) {
-    const size_t extBssBytes = static_cast<size_t>(_ext_ram_bss_end - _ext_ram_bss_start);
-    LOG_ERR("PDF", "ext bss zero %u bytes", static_cast<unsigned>(extBssBytes));
-    std::memset(_ext_ram_bss_start, 0, extBssBytes);
-    extRamBssZeroed = true;
-  }
+  // The MuPDF/FreeType globals that must be zero live in this module's .bss, and
+  // the LOADER zeroes them through the alias and reads them back before calling
+  // the entry (PdfModuleRuntime).  An earlier version of this function also
+  // memset _ext_ram_bss_start here; that symbol is a linker LAYOUT symbol of the
+  // APP image (host_provides exported it), so every open zeroed the app's
+  // EXT_RAM_BSS_ATTR globals -- which after a Wi-Fi session hold live lwIP state,
+  // producing `assert xQueueSemaphoreTake ((pxQueue))` in tcpip_thread during the
+  // first page render. Never zero anything through an app layout symbol.
 
   close();
 

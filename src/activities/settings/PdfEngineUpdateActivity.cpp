@@ -23,6 +23,9 @@ namespace {
 
 constexpr uint32_t kConnectTimeoutMs = 15000;
 constexpr uint32_t kRedrawMs = 1000;
+// Longer than one transport read timeout, so a slow-but-alive mirror is never
+// mistaken for a stall.
+constexpr uint32_t kStallMs = 45000;
 // The worker checks cancelFlag between route attempts and inside every TLS
 // read, so the only uninterruptible wait left is one blocking connect.
 constexpr uint32_t kExitWaitMs = 30000;
@@ -83,22 +86,26 @@ void PdfEngineUpdateActivity::onEnter() {
 }
 
 void PdfEngineUpdateActivity::connectAndStart() {
-  // Wi-Fi needs a contiguous internal block; with a PDF open the reader holds
-  // enough of that heap to make esp_wifi_init fail with ESP_ERR_NO_MEM (seen
-  // 2026-11-20: largest internal block 7,668 B).  Say so before painting a
-  // connection that cannot happen.
-  constexpr size_t kMinInternalBlock = 12 * 1024;
-  if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < kMinInternalBlock) {
-    LOG_ERR("PDFENG", "engine update needs %u B of internal heap; largest is %u B",
-            static_cast<unsigned>(kMinInternalBlock),
-            static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
-    showResult(tr(STR_UPDATE_FAILED), tr(STR_DICT_LOW_MEMORY), false);
-    return;
-  }
   // Reuse the live session when there is one (Settings > Wi-Fi, the browser);
   // otherwise associate with the last saved network, silently -- the user
   // already chose it once, and a second sheet here would just be a wall.
   if (WiFi.status() != WL_CONNECTED) {
+    // The contiguous-block requirement belongs to *bringing the radio up*, not to
+    // the update: esp_wifi_init needs the block, a live session does not. Measured
+    // on device 2026-11-20: with Wi-Fi already connected the largest internal block
+    // was 3,828 B, and the old unconditional gate refused the update before it even
+    // read the manifest -- blocking a path that had everything it needed.
+    constexpr size_t kMinInternalBlock = 12 * 1024;
+    const size_t largest =
+        heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (largest < kMinInternalBlock) {
+      // With a PDF open the reader holds enough of that heap to make
+      // esp_wifi_init fail with ESP_ERR_NO_MEM (seen 2026-11-20: 7,668 B).
+      LOG_ERR("PDFENG", "connecting needs %u B of internal heap; largest is %u B",
+              static_cast<unsigned>(kMinInternalBlock), static_cast<unsigned>(largest));
+      showResult(tr(STR_UPDATE_FAILED), tr(STR_DICT_LOW_MEMORY), false);
+      return;
+    }
     WIFI_STORE.loadFromFile();
     const auto credential = WIFI_STORE.findCredential(WIFI_STORE.getLastConnectedSsid());
     if (!credential.has_value()) {
@@ -223,6 +230,22 @@ void PdfEngineUpdateActivity::loop() {
     if (static_cast<int32_t>(now - lastTickMs_) < 0 || now - lastTickMs_ < kRedrawMs) return;
     lastTickMs_ = now;
     const pdf_engine::State state = pdf_engine::pollUpdate();
+    if (state == pdf_engine::State::Running) {
+      const pdf_engine::Progress p = pdf_engine::progress();
+      if (p.downloaded != lastProgressBytes_) {
+        lastProgressBytes_ = p.downloaded;
+        lastProgressMs_ = now;
+      } else if (p.stage == pdf_engine::Stage::Body &&
+                 static_cast<int32_t>(now - lastProgressMs_) >= static_cast<int32_t>(kStallMs)) {
+        LOG_ERR("PDFENG", "download stalled at %u / %u bytes for %u ms; cancelling",
+                static_cast<unsigned>(p.downloaded), static_cast<unsigned>(p.total),
+                static_cast<unsigned>(kStallMs));
+        cancelRequested_ = true;
+        pdf_engine::cancelUpdate();
+        requestUpdate(true);
+        return;
+      }
+    }
     if (state == pdf_engine::State::Running) {
       requestUpdate();  // advance the progress figure
       return;

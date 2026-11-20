@@ -1692,3 +1692,55 @@ here needs `scripts/build_pdf_module.py` and a `pdfmod` reflash, not an app flas
 - app1 is 5.375 MiB in the XIP table; firmware must stay below that.
 - Chinese CMaps must be present on SD for fonts that use external CMaps.
 
+
+## ★ Two crash classes found by "PDF after a network session" (2026-11-20)
+
+Both were reproducible only in this order: Wi-Fi used earlier in the boot, then a
+PDF opened.  Repro command: `CMD:WIFICONNECT as` then `CMD:PDF /testcomplex.pdf`.
+
+### 1. The module zeroed the APP's external-RAM bss on every open (fixed)
+
+`PdfDocument::load()` did `memset(_ext_ram_bss_start, 0, end-start)` -- a guard
+written when MuPDF's `.ext_ram.bss` was landing outside the loader's memset.
+`_ext_ram_bss_start/_end` are **linker layout symbols of the app image**, and
+`build_pdf_module.py: host_provides()` exported every app global to the module,
+so the module resolved them to `0x3c530000..0x3c5339b0` (14,768 B): the app's own
+`EXT_RAM_BSS_ATTR` region.  Every PDF open wiped live firmware state that the
+Wi-Fi stack keeps there, and the victim was lwIP:
+`assert failed: xQueueSemaphoreTake queue.c:1709 (( pxQueue ))` inside
+`tcpip_thread` during the first page render (`nm` proof: the module ELF carried
+the identical absolute values as the app ELF).
+
+Why it looked intermittent: with no Wi-Fi ever used, those globals are already
+zero, so the memset was harmless -- which is how it survived every earlier PDF
+test.
+
+Treatment, in force order:
+1. The loader already zeroes the module's own bss through the alias and reads it
+   back before calling the entry (`PdfModuleRuntime` memset + verify).  The
+   module-side memset was redundant and was removed.
+2. `host_provides()` now withholds linker layout symbols
+   (`^_[a-z0-9_]+_(start|end|begin|limit)$`) while still exporting compiler
+   runtime helpers (`__divsf3`, `__stack_chk_fail`).  If the module ever needs
+   such a value again, it must come from a **host function**, not an address.
+3. `scripts/tests/test_module_symbol_binding.py` pins all of it (4 checks:
+   withheld list, helpers still flow, real builder output clean, linked module
+   ELF references none).
+
+### 2. Wi-Fi re-enable aborted inside PHY init (gate added)
+
+`ESP_ERROR_CHECK failed: esp_err_t 0x101 (ESP_ERR_NO_MEM) at phy_common.c:118
+func: phy_track_pll_init, expression: esp_timer_create(...)` -- IDF aborts, so the
+device reboots.  It happens on the *second* Wi-Fi start in a session that had a
+PDF open: internal heap measured `free=23,947 largest=13,812` in the failing
+population versus `free=27,639 largest=17,396` in the succeeding one.
+
+Treatment: `NetworkStartup::canAffiliate()` compares internal free/largest against
+thresholds taken from those two populations, `setMode()` refuses before
+`WiFi.mode()` when they are not met, and callers surface 内存不足 instead of
+letting the IDF crash the device.  Refusing costs the user a retry; aborting cost
+them the session, their place in the book, and a reboot.
+
+Root reduction (not yet done): the PDF session holds ~50 KB of internal RAM that
+Wi-Fi needs.  When that is reclaimed at reader exit, the gate should stop
+tripping -- see the retained-memory notes in AGENTS.md section 83.1.

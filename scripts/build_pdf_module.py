@@ -186,11 +186,25 @@ def host_provides(firmware_elf: str) -> list[str]:
     bundled = defined_globals(
         [os.path.join(PREBUILT, "libmupdf.a"), os.path.join(PREBUILT, "libmupdf-third.a")]
     )
+    # Linker layout symbols name positions inside the APP image (ext_ram bss,
+    # irom/iram bounds, heap ends ...). Handing one to the module turns a
+    # "zero my own globals" into "zero the firmware's", which is how a PDF open
+    # started wiping live lwIP state (AGENTS.md section on this fix). Anything
+    # the module still references afterwards fails to link loudly.
+    # Single-underscore linker layout symbols only.  `__`-prefixed names are
+    # compiler runtime helpers (__divsf3, __stack_chk_fail) and must stay.
+    layout = re.compile(r"^_[a-z0-9_]+_(start|end|begin|limit)$")
     lines = []
+    skipped = []
     for name in sorted(app):
         if name in bundled:
             continue
+        if layout.match(name):
+            skipped.append(name)
+            continue
         lines.append("PROVIDE(%s = 0x%08x);" % (name, app[name]))
+    if skipped:
+        print("host symbols: %d linker layout symbols withheld" % len(skipped))
     print("host symbols: %d provided, %d bundled by the module" % (len(lines), len(bundled)))
     return lines
 

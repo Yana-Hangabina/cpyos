@@ -1379,3 +1379,165 @@ pioarduino 因此跳过重编"——只读记录**抓不到**它。真正的端�
 PSRAM）+ 完整 emoji（844 KB）**。引擎工作集 + 阅读字体 + TLS 会话挤在同一块 PSRAM 上，
 余量已经偏薄；发版前要么把这两个测试字体卸掉再量一遍，要么给常驻判定加一条"PSRAM 低于水位就
 改流式"的规则（§49.6 的水位现在只看连续块大小）。
+
+## 84. ★★「联网后打开 PDF 必崩」的真根因：模块拿到了 app 的链接器布局符号（2026-11-20/21，已修复并验证）
+
+**症状**：同一会话里只要先做过任何 Wi-Fi（`WIFICONNECT` 或任一联网功能），随后打开 PDF 就崩；
+纯离线路径怎么测都正常。崩溃签名两轮不同，最终都是同一个根因：
+
+```
+1) assert failed: xQueueSemaphoreTake queue.c:1709 (( pxQueue ))     ← tcpip_thread
+2) ESP_ERROR_CHECK failed: ESP_ERR_NO_MEM at phy_common.c:118
+   func: phy_track_pll_init, expression: esp_timer_create(...)      ← 随后一次重启
+```
+
+**定位过程（每一步都是实测，不是推断）**
+1. 用未过滤串口抓 `Backtrace`，`nm` 落在 `sys_mutex_lock ← tcpip_thread`；
+2. 先怀疑 `releaseRadio()` 拆栈，把 `esp_wifi_deinit`、`WiFi.mode(WIFI_OFF)`、`disconnect(true)`
+   三种拆法逐一试完 —— **全部仍崩**，于是排除"拆栈时序"；
+3. 对照实验：不联网做同样两轮开书/翻页 → 0 崩溃 ⇒ 与 PDF 路径共享的**只有内存**；
+4. 静态审计模块 ELF 段表：`.data@0x3d800000+0x6e88`、`.bss@0x3d820000+0x6304` 都在装载器
+   映射窗口 `[0x3d800000, +0x27000)` 内 ⇒ "模块越界写"排除；
+5. 决定性一发：`nm build/pdfmod.elf` 与 `nm firmware.elf` 里
+   `_ext_ram_bss_start/_end` 的**值完全相同**（`0x3c530000..0x3c5339b0`，恰为日志里的 14768 B）——
+   那是 **app 的 `EXT_RAM_BSS_ATTR` 区**。原因在 `scripts/build_pdf_module.py: host_provides()`：
+   它把 app 全部全局符号 `PROVIDE` 给模块，其中包含链接器**布局符号**。
+
+**真因**：`PdfDocument::load()` 里那句 `memset(_ext_ram_bss_start, 0, end-start)` 本意是清 MuPDF
+自己的表，实际每次开书都把 **app 的外部 RAM bss 清零 14768 字节**。没联网时那片本来就接近零，
+所以这个 bug 在历次 PDF 测试里完全隐身；Wi-Fi 一旦用过，lwIP/PHY 的活状态就在那里，被抹掉后
+表现为 tcpip_thread 取空互斥量、以及 PHY 定时器创建失败。
+
+**顺带纠正两条我自己的错判**（都留下证据，避免下次再犯）
+- 「`esp_app_desc.project_name` 能证明 core 是否重编」不成立：它是共享 `libesp_app_format.a`
+  的元数据（§23.6g），重编 core 后仍显示别的树的名字。有效判据是**静态内部 RAM + 每帧耗时 + 欠载计数**。
+- 「开着 PDF 就不能联网是内存阈值问题，需要 16 KB 门控」也不成立：修好本 bug 后，同一路径
+  连续三次 `WiFi.mode()` 都成功（事后 `largest` 仅 8180/5620 B）。门控已降到"近乎无望"的下限
+  （free<8 KB 或 largest<2 KB），不再拒绝本来能成的连接。
+
+**治本与防复发（三层，均已落地）**
+1. 删掉模块侧那次 memset；模块 bss（含 `.ext_ram.bss`）由**装载器**在映射后经别名清零并回读校验
+   （`PdfModuleRuntime.cpp` 早就是正确实现，多余那份纯属历史遗留）。
+2. `host_provides()` 只交**真宿主服务**： withhold 形如 `^_[a-z0-9_]+_(start|end|begin|limit)$`
+   的布局符号，同时**保留** `__divsf3`/`__stack_chk_fail` 这类编译器运行时（第一版误用 `__` 前缀
+   过滤，导致模块链接失败——这个反例也写进注释）。
+3. `scripts/tests/test_module_symbol_binding.py` 4 项：布局符号必须被拦、运行时符号必须放行、
+   真实构建器输出干净、**已链接的模块 ELF 里不得出现 `_ext_ram_bss`**。
+
+**验证（真机，修复后）**
+- 原崩溃序列 `WIFICONNECT → PDF → 翻页×2` 跑 3 轮：**0 断言 / 0 重启**，`opens` 全部成功；
+- 三本图片/文字混合书（`/testcomplex`、`/testimg`、`/jpeg_color`）打开+翻页：**0 欠载 / 0 Frame failed**，
+  即原 0xCD 图像解码问题（当初那句 memset 想解决的）没有复发——因为正确的清零在装载器里；
+- 引擎更新端到端：`manifest ok → tag check have=1 match=1 → 下载 → 安装 → 重载`；
+- ★ 当时写的「开着 PDF 时更新会如实拒绝（`engine update needs 12288 B`）」**后来证明那条拒绝放错了位置**，
+  它挡住了本来能工作的"复用已连接会话"路径 —— 见 §85.3。`busy` 分支仍只有代码证据。
+
+**顺带补的一处体验上界**：下载滴流停滞时，UI 现在有 45 s 无进度即取消并给出失败原因
+（`download stalled at N / M bytes`），不再无限转圈；45 s 大于单次传输读超时，慢而活的线路不会被误杀。
+
+★ **通用教训（值得写进 §60 那种规则里）**：给 native 模块暴露宿主符号时，
+**"能解析"不等于"该解析"**。链接器布局符号、静态区边界、`_start/_end` 一类名字必须显式拒绝，
+否则模块会把"清理自己的内存"写成"清理固件的内存"，而这种 bug 只在别的子系统活着的时候才发作。
+
+## 85. ★★ 第二崩溃类不是 §84 的副作用：modem sleep 的 PHY 定时器 + 内存归因（2026-11-20/21，已修复并真机证明）
+
+§84 把两条崩溃都归给 ext-`_ext_ram_bss` 清零。**第一条对，第二条错**：修完 §84 后
+原序列仍然重启，签名一模一样：
+
+```
+ESP_ERROR_CHECK failed: esp_err_t 0x101 (ESP_ERR_NO_MEM) at 0x4227aa7d
+file: "/IDF/components/esp_phy/src/phy_common.c" line 118
+func: phy_track_pll_init   expression: esp_timer_create(&phy_track_pll_timer_args, &phy_track_pll_timer)
+abort() was called at PC 0x40385587 on core 0
+```
+
+### 85.1 机制（读 IDF 源码，不是猜）
+
+`phy_track_pll_init()/deinit()` 由 **modem sleep 的 PHY 电源门控**成对调用：
+每次射频进出轻睡就创建一个 PLL 跟踪定时器，而它用的是 `ESP_ERROR_CHECK` ——
+分配失败不是返回错误，是 **abort**。触发时刻由电源管理器选，**任何调用点都防不住**。
+崩溃那次 `largest` 只剩 820 B，所以定时器几百字节的分配都能失败。
+
+⇒ 与 §84 是**两个独立缺陷**，只是症状都叫"联网后开 PDF 崩"。
+
+### 85.2 「问一下」不等于「关掉了」：把策略变成可证的事实
+
+第一版修法是在 `NetworkStartup::setMode()` 里 `WiFi.setSleep(false)`。
+我给它加了一行回读，设备当场回答：**没生效**。
+
+```
+[ERR] [NET] modem sleep is still 1; phy_track_pll_init can still abort   ← WIFI_PS_MIN_MODEM
+```
+
+原因是两处，都不是"我调用得不对"：
+1. `WiFi.mode()` 之后驱动尚未 `esp_wifi_start()`，`esp_wifi_set_ps()` 在这时被拒；
+2. 之后 Arduino 自己的连接路径与 `WifiPowerSaveGuard` 析构（恢复 `previous`）
+   都会把 MIN_MODEM **写回来**。
+
+治本写法（已落地）：**modem sleep 是策略，不是一次性请求**。它由已经在管射频策略的
+空闲路径 `NetworkStartup::pollIdle()` 每秒重申一次（驱动调用只有 `get_ps`+必要时 `set_ps`），
+每个射频会话**成功转成 NONE 时打一行 INFO**（"没有错误行"不是缓解生效的证据），
+真的在已连接状态下申不到才打 ERR。`CMD:WIFIPS` 让任何人随时能读回 `ps/none/status`。
+
+真机判据（修复镜像）：`WIFIPS get=0 ps=0 none=0 status=3`（=NONE），
+`exp/pdf_wifi_repro.py --rounds 2` **2/2 clean**，`SCANSTATS frames=11 us=6094214`
+（**554 ms/帧**，§83 的显示链路没被这次改动弄坏）。
+
+★ 这个 bug 的价值不在修复，而在**它证明了"我加了缓解"和"缓解在生效"是两件事**。
+凡是"关掉某样东西"的修复，都必须有一个能读回来的接口 + 一条会因缺它而失败的判据，
+否则它可以在设备上完全无效而日志一片安静。
+
+### 85.3 门控放错位置：拒绝了一个本来能成的路径
+
+`PdfEngineUpdateActivity::connectAndStart()` 原来**无条件**要求
+`largest >= 12 KB`。但 12 KB 是 `esp_wifi_init()` 的需要，不是"更新"的需要：
+设备实测在**已经连着 Wi-Fi**、`largest=3,828 B` 的状态下，
+更新在读清单之前就被自己拒掉 —— 而这条路本来什么都不缺。
+现在这道检查挪进"确实要把射频拉起来"的分支里。日志文案同步改成 `connecting needs …`，
+因为拒绝的理由现在是"起不了射频"，不是"跑不动更新"。
+
+### 85.4 内部 RAM 到底被谁吃掉（`CMD:HEAPINFO` 逐阶段实测）
+
+同一台机器、同一本书（`/testcomplex.pdf`）：
+
+| 阶段 | internal free | largest | PSRAM free |
+|---|---:|---:|---:|
+| A 冷启动、离线、未开书 | 62,039 | **31,732** | 1,749,996 |
+| B 打开 PDF | 69,711 | 31,732 | 3,756,380（字体被释放） |
+| C 翻两页 | 50,187 | 31,732 | 1,898,816 |
+| D 回首页（书已关） | 48,435 | 31,732 | 1,901,036 |
+| E 连上 Wi-Fi | 22,847 | **11,252** | 4,298,332 |
+| F 连着 Wi-Fi 再开书 | 21,543 | **8,180** | 3,738,500 |
+
+离线连做 4 轮开书/翻页/关书：
+
+| 轮 | 开书时 | 关书后 |
+|---|---|---|
+| 1 | 64,715 / 31,732 | 48,255 / 31,732 |
+| 2 | 61,019 / 25,588 | 44,715 / 25,588 |
+| 3 | 60,955 / 25,588 | 44,615 / 25,588 |
+| 4 | 60,987 / 25,588 | 44,599 / 25,588 |
+
+**四条结论**
+1. **PDF 路径没有无界泄漏**：第 2 轮之后完全稳定（44.6 KB ± 0.1），
+   §83.1 那句"看着像只还回 4,584 B"是**采样口径**问题（B 那行是释放字体后的 PSRAM），不是泄漏。
+2. **PDF 会让 `largest` 永久下降一档**（31,732 → 25,588，第二次开书时发生，之后不再降）——
+   是碎片化而不是占用，可接受，但必须写在这里，因为"largest 变小"以后会被误当成泄漏。
+3. **真正把内部 RAM 打穿的是 Wi-Fi**：关联一次就 −39 KB free、`largest` 31.7 KB → 11.3 KB，
+   再叠一本书就只剩 8.2 KB。820 B 那次崩溃就落在这条曲线的延长线上。
+4. 因此**当前不可消除的风险来自"射频永不释放"**：`g_idleReleaseEnabled` 仍然关着，
+   因为所有拆栈变体都会在 `tcpip_thread` 里 panic（§84 步骤 2）。
+   这不是遗漏而是有记录的取舍：`esp_wifi_deinit` 会**重新分配**自己的内部缓冲，
+   反复装/拆可能比保持关联更碎；要做的是**先让断开变得可证明安全**，再打开 idle release。
+
+### 85.5 本轮判据与产物
+
+- `exp/pdf_wifi_repro.py`：崩溃序列变成退出码。轮次判失败的条件是
+  crash / **开书之后**出现的重启 / 无法证明 PS 已关 / 书没打开。
+  ★ 开机横幅不能算重启：第一轮里 `[BOOT] boot 6036ms` 是刷机后的上电，
+  我第一版把它算成失败，于是把规则改成"只有已经开过书以后的 BOOT 才算重启"。
+- `scripts/check_staged_engine.py`：staged 通道与固件的配对检查（size/sha/appTag/
+  镜像 `0xB0`/magic/ABI），故意把 blob 的一个 ABI 字节改坏 → 立即拒。
+- 提交：`64e088a6 wifi: enforce modem-sleep-off as a policy, and make it provable`。
+- 设备当前运行含 §85.3 门控修复的镜像；`pdf-engine-test/` 已重新配对并推送
+  （site-only `93c2803d`），Pages 部署后 `PDFENGUPDATE` 走的就是这条链。
