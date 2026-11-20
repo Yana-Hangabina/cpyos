@@ -161,9 +161,12 @@ PixelSwitch 全部参与编译（`CROSSPOINT_PORT_MINIMAL_APPS` 已移除）；�
 
 **仍未完成 / 明确阻断**（按价值排序）：
 
-1. **OTA**：`OtaUpdateActivity` 参与编译，但端口定义 `CPYOS_OTA_DISABLED`，`checkForUpdate`/`installUpdate`/
-   `installDataPacks` 一律返回 `WRONG_DEVICE_ERROR`——网络上现存的清单都指向 Read Pico（ESP32-S3），
-   装到本 SoC 上会变砖。`esp_ota` 写内部 flash，将来实现时必须放主任务（不能放 PSRAM 栈）。
+1. **OTA**：`OtaUpdateActivity` 的共享 CrossMux 清单路径仍定义 `CPYOS_OTA_DISABLED`，因为现有清单都指向
+   Read Pico；**Plus 的厂商 OTA 走独立 `plus_ota`**，已切换到 CloudZao protocol 1.1
+   （`X-Resource-Key` + STA `Device-Id` + `/api/firmware-ota/check`，测试通道
+   `X-OTA-Channel: test`），把 `firmware.version` 与本机版本比较后写非活动 OTA 槽。
+   `esp_ota` 写内部 flash 仍必须放主任务（不能放 PSRAM 栈）。实机查询测试通道已验证；
+   尚无 Plus 发版/tag。
 2. **完整网页服务 UI / Calibre Activity**：排除在外，前者需要 Arduino
    `WebServer`/`AsyncWebServer` 兼容层。Calibre 插件所依赖的 **WebSocket 上传协议**
    （端口 81）已按 `docs/webserver-endpoints.md` 实现（`main/ws_upload.cpp`），

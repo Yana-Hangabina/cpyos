@@ -821,7 +821,7 @@ bool MyActivity::handleSettingsTouch(const int x, const int y) {
       if (i == 0) {
         activityManager.pushActivity(
             std::make_unique<WifiSelectionActivity>(renderer, mappedInput, /*autoConnect=*/false,
-                                                    /*keepRadioOnExit=*/false));
+                                                    /*keepRadioOnExit=*/true));
       } else if (i == 1) {
         activityManager.pushActivity(std::make_unique<BluetoothSettingsActivity>(renderer, mappedInput));
       } else {

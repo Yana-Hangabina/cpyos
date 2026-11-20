@@ -26,6 +26,7 @@
 #include <new>
 #include <vector>
 
+#include "ReaderFontSizes.h"
 #include "SdCardFontSystem.h"
 #include "fontIds.h"
 
@@ -35,8 +36,10 @@ constexpr char kMagic[4] = {'C', 'P', 'F', 'P'};
 constexpr uint16_t kVersion = 1;
 constexpr size_t kHeaderSize = 32;
 // The reader can ask for any size in this set; UI roles only use 10..18. 18pt
-// stays for the old UI display role and 20..34 are reader-only.
-constexpr uint8_t kPointSizes[] = {8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34};
+// stays for the old UI display role and 20..40 are reader-only. The exact
+// intermediate points cost nothing until a reader face is registered; the
+// picker itself uses the shorter ladder in ReaderFontSizes.h.
+constexpr uint8_t kPointSizes[] = {8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 40};
 constexpr char kBuildMarker[] = "CROSSPOINT-SYSTEM-FONT-PACK-V1";
 #if defined(CROSSPOINT_FONT_PACK_EMBEDDED)
 constexpr char kBackendMarker[] = "CROSSPOINT-SYSTEM-FONT-PACK-EMBEDDED-V1";
@@ -224,7 +227,7 @@ void registerAt(GfxRenderer& renderer, const uint8_t pointSize) {
       break;
   }
   // Reader faces get their own id for every size. UI roles above are only
-  // bound for 10..18; the reader asks for 20..34 directly.
+  // bound for 10..18; the reader asks for 20..40 directly.
   if (pointSize >= 10) addId(CJK_READER_SIZE_FONT_ID(pointSize));
   g_fonts.push_back(std::move(entry));
 }
@@ -346,10 +349,10 @@ bool begin(GfxRenderer& renderer) {
 void configure(GfxRenderer& renderer, const uint8_t* pointSizes, const size_t count) {
   if (!g_ready || pointSizes == nullptr) return;
 
-  bool wanted[35] = {};
+  bool wanted[41] = {};
   for (size_t i = 0; i < count; ++i) {
     const uint8_t pt = pointSizes[i];
-    if (pt >= 8 && pt <= 34) wanted[pt] = true;
+    if (pt >= 8 && pt <= READER_MAX_POINT_SIZE) wanted[pt] = true;
   }
 
   // Release first so a scale change never holds old and new faces at once.
@@ -417,7 +420,7 @@ void releasePreviewSlot(GfxRenderer& renderer, const int slot) {
 }  // namespace
 
 int registerPreviewFace(GfxRenderer& renderer, const uint8_t pointSize, const bool fourBit) {
-  if (!g_ready || pointSize < 10 || pointSize > 34) return 0;
+  if (!g_ready || pointSize < READER_MIN_POINT_SIZE || pointSize > READER_MAX_POINT_SIZE) return 0;
   const int slot = fourBit ? 1 : 0;
   releasePreviewSlot(renderer, slot);
 

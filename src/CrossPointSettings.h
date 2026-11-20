@@ -530,6 +530,9 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t verticalBottomAlign = 0;
   // Auto-sleep timeout setting (default 10 minutes). Legacy sleepTimeout enum values are migration-only.
   uint8_t sleepTimeoutMinutes = 10;
+  // How long a connected STA may stay idle before NetworkStartup::pollIdle()
+  // releases it. 0 = never auto-release; the UI exposes 0/30/.../240 s.
+  uint8_t wifiIdleTimeoutSeconds = 60;
   // How the reader keeps the status-bar clock current. A per-minute update is a
   // full-page scan on Read Pico, so the power-conscious default only refreshes it
   // when the page is redrawn anyway.
@@ -785,6 +788,11 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // The popup checkbox writes this same field, so every control agrees.
   uint8_t jjwxcSignInReminder = 0;
 
+  static constexpr uint8_t WIFI_IDLE_TIMEOUT_MIN_SECONDS = 0;  // 0 = disabled
+  static constexpr uint8_t WIFI_IDLE_TIMEOUT_MAX_SECONDS = 240;
+  static constexpr uint8_t WIFI_IDLE_TIMEOUT_STEP_SECONDS = 30;
+  static constexpr uint8_t DEFAULT_WIFI_IDLE_TIMEOUT_SECONDS = 60;
+
   static constexpr uint8_t MIN_SLEEP_TIMEOUT_MINUTES = 1;
   static constexpr uint8_t SLEEP_TIMEOUT_NEVER_MINUTES = 31;
   static constexpr uint8_t MAX_SLEEP_TIMEOUT_MINUTES = SLEEP_TIMEOUT_NEVER_MINUTES;
@@ -813,6 +821,12 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // profiles persist a built-in size; the high-density profile keeps the saved size
   // and resolves the available 12pt fallback without a settings migration.
   void clearSdFontFamily();
+
+  // Switch to the built-in scalable reader face at `pointSize`. Used when a
+  // fixed .cpfont family does not ship the size the user picked: the size stays,
+  // but the bitmap family no longer owns the page. Does not save; the settings
+  // editor owns the persistence point.
+  void useBuiltinReaderFontAt(uint8_t pointSize);
 
   // Resolved status-bar composition. Consumers read the spec; only settings
   // editors read the raw fields.

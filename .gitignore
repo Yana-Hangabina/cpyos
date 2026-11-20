@@ -49,3 +49,6 @@ flake.*
 # Private book-source component (not distributed). See
 # docs/engineering/private-book-source.md.
 /src/jjwxc/
+
+# CloudZao publishing credentials (local-only; kept outside the tree too).
+cloudzao.env

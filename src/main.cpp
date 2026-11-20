@@ -44,6 +44,7 @@
 #include "BootTimings.h"
 #include "BackgroundWork.h"
 #include "CrossPointSettings.h"
+#include "NetworkStartup.h"
 #include "CrossPointState.h"
 #include "KOReaderCredentialStore.h"
 #include "MappedInputManager.h"
@@ -53,6 +54,7 @@
 #include "booksource/BookSource.h"
 #include "components/StatusCards.h"
 #include "util/BootLanguage.h"
+#include "util/BookCacheUtils.h"
 #include "EmojiFont.h"
 #include "SdCardFontSystem.h"
 #include "UiCjkFallbacks.h"
@@ -1824,6 +1826,33 @@ void loop() {
         LOG_INF("PERF", "library index marked dirty");
       } else if (cmd == "LIBRARY") {
         activityManager.goToLibrary();
+      } else if (cmd.startsWith("PRUNE")) {
+        // "CMD:PRUNE <book path>": run the product's per-book cache clear and report what it
+        // kept.  A cleared cache must lose the derived blobs and keep the reader's own files;
+        // that is the whole rule, and it cannot be checked without a finger on 清除分页缓存.
+        const int space = cmd.indexOf(' ');
+        String arg = space > 0 ? cmd.substring(space + 1) : String("");
+        arg.trim();
+        const std::string bookPath = arg.c_str();
+        const std::string cache = bookCachePath(bookPath);
+        if (cache.empty()) {
+          LOG_ERR("CACHE", "serial CMD:PRUNE no cache directory for this path");
+        } else {
+          static constexpr const char* kProbe[] = {"annotations.bin", "progress.bin", "meta.bin",
+                                                   "book.bin"};
+          bool before[4];
+          bool after[4];
+          for (int i = 0; i < 4; ++i) {
+            before[i] = Storage.exists((cache + "/" + kProbe[i]).c_str());
+          }
+          const bool ok = clearBookCache(bookPath);
+          for (int i = 0; i < 4; ++i) {
+            after[i] = Storage.exists((cache + "/" + kProbe[i]).c_str());
+          }
+          LOG_ERR("CACHE", "serial CMD:PRUNE ok=%d annotations %d->%d progress %d->%d meta %d->%d book %d->%d",
+                  ok ? 1 : 0, before[0], after[0], before[1], after[1], before[2], after[2], before[3],
+                  after[3]);
+        }
       } else if (cmd == "HOME") {
         activityManager.goHome();
       } else if (cmd == "SEARCH") {
@@ -2904,9 +2933,39 @@ void loop() {
   }
 #endif
 
+  // Battery chrome: the pill is painted at render time, so a level change while
+  // a main-tab page just sits there would go unnoticed until the next unrelated
+  // repaint -- and two tabs could keep showing the levels they were painted
+  // with. Poll every 15 s (the HAL caches samples for 1.5 s) and repaint only
+  // main pages: the reader refreshes on every page turn, and a surprise full
+  // scan mid-reading would be worse than a slightly stale number.
+  {
+    static uint16_t lastBatteryPercent = 0xFFFF;
+    static bool lastBatteryKnown = false;
+    static unsigned long lastBatteryCheckMs = 0;
+    const unsigned long nowMs = millis();
+    if (nowMs - lastBatteryCheckMs >= 15000) {
+      lastBatteryCheckMs = nowMs;
+      const uint16_t battery = powerManager.getBatteryPercentage();
+      const bool known = powerManager.batteryPercentageKnown();
+      const bool firstSample = lastBatteryPercent == 0xFFFF;
+      if (battery != lastBatteryPercent || known != lastBatteryKnown) {
+        lastBatteryPercent = battery;
+        lastBatteryKnown = known;
+        const Activity* activity = activityManager.currentActivityPtr();
+        if (!firstSample && activity != nullptr && activity->mainTab() != MainTab::None &&
+            !activityManager.isReaderActivity() && !activityManager.isStandbyActivity() &&
+            !activityManager.isSwitchPending()) {
+          activityManager.requestUpdate();
+        }
+      }
+    }
+  }
+
   const unsigned long activityStartTime = millis();
   const bool readerWasActive = activityManager.isReaderActivity();
   activityManager.loop();
+  NetworkStartup::pollIdle(millis());
 #if defined(ENABLE_CHINESE_VERSION) && defined(BOARD_HAS_PSRAM)
   maybeOfferFontExtrasForMissingUiGlyph();
 #endif
