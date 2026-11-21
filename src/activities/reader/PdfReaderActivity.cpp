@@ -2,6 +2,7 @@
 
 #include "PdfReaderActivity.h"
 
+#include "PdfJobSlot.h"
 #include "PdfJobWait.h"
 #include "ReflowScale.h"  // the width-scale rule, host-tested in test/reflow_scale
 
@@ -286,12 +287,12 @@ std::atomic<bool> gSyncJobInFlight{false};
 // Ownership returns when the job's own `done` is observed, not when the waiter
 // gives up -- that distinction is the whole safety argument.
 bool syncSlotFree() {
-  if (!gSyncJobInFlight.load()) return true;
-  if (gSyncJob.done.load()) {
-    gSyncJobInFlight.store(false);
-    return true;
-  }
-  return false;
+  // The decision itself is host-tested in test/pdf_job_slot: recycling on a
+  // timeout corrupts the heap, never recycling refuses every later render.
+  const pdf_job_slot::State state{gSyncJobInFlight.load(), gSyncJob.done.load()};
+  if (pdf_job_slot::submit(state) == pdf_job_slot::Verdict::Refuse) return false;
+  if (state.inFlight && state.done) gSyncJobInFlight.store(false);  // finished: recycle
+  return true;
 }
 
 bool enqueuePdfJob(PdfRenderJob& job) {
@@ -325,7 +326,7 @@ bool loadPdfDocument(PdfDocument& doc) {
     return false;
   }
   const bool completed = waitPdfJob(job);
-  if (completed) gSyncJobInFlight.store(false);
+  if (pdf_job_slot::slotReturnedByWait(completed)) gSyncJobInFlight.store(false);
   return completed && job.ok;
 }
 
@@ -375,7 +376,7 @@ bool extractPdfText(PdfDocument& doc, int page, std::vector<std::string>& paragr
     return false;
   }
   const bool completed = waitPdfJob(job);
-  if (completed) gSyncJobInFlight.store(false);
+  if (pdf_job_slot::slotReturnedByWait(completed)) gSyncJobInFlight.store(false);
   return completed && job.ok;
 }
 
@@ -393,7 +394,7 @@ bool pdfPageHasText(PdfDocument& doc, int page) {
     return false;
   }
   const bool completed = waitPdfJob(job);
-  if (completed) gSyncJobInFlight.store(false);
+  if (pdf_job_slot::slotReturnedByWait(completed)) gSyncJobInFlight.store(false);
   return completed && job.ok;
 }
 
