@@ -87,8 +87,15 @@ if [ "$VERIFY_ONLY" -eq 0 ]; then
   done
   echo "image self-check: step lines and reader diagnostics present"
 
+  # The data blobs (i18n pack included) must match THIS build: the pack carries a
+  # key count, and a stale one is rejected whole -- 33 languages silently fall
+  # back to English with no error anywhere.  Regenerating takes a second.
+  echo "=== 2b. data manifest (i18n pack key count must match this build) ==="
+  ~/.platformio/penv/bin/python scripts/generate_data_manifest.py >/tmp/pdf_chain_manifest.log 2>&1
+  grep -E "blob|partition" /tmp/pdf_chain_manifest.log | tail -3
+
   if [ "$SKIP_FLASH" -eq 0 ]; then
-    echo "=== 3. flash (app + pdfmod, pairing-checked by the script) ==="
+    echo "=== 3. flash (app + pdfmod + data, pairing-checked by the script) ==="
     PORT=$(ls /dev/cu.usbmodem* | head -1)
     pkill -f mon_device.py 2>/dev/null || true
     sleep 2
