@@ -61,6 +61,25 @@
 
 **整轮验收一条命令**：`bash exp/pdf_accept_all.sh --wait=3300`（等端口 → 刷写 → PUTFILE 两个夹具 → UX 场景 → 矩阵；夹具走串口是因为无人值守时没人开文件传输，`hard_scan_tiny.pdf` 只有 91 KB 但解码仍是 7.4 MB）。单独跑 UX 场景时：夹具先经设备网页上传（`exp/put_on_card.sh <IP> exp/fixtures/hard_scan_tiny.pdf`），再 `~/.platformio/penv/bin/python exp/pdf_ux_scenarios.py --coarse /hard_scan.pdf --slow /slow_scan.pdf`。它自己施加/解除 PSRAM 碎片（`CMD:FRAG`/`UNFRAG`）、判失败卡、按跳过、判等待卡，并截 `artifacts/pdfux_*.png`。
 
+## 完成审计（2026-11-21 收尾时的状态）
+
+**已经用可复跑的证据证明的**（主机/静态/构建自证）：
+- 渲染档位按**连续块**选择、PSRAM 余量按总量派生（`test/pdf_render_budget`）；
+- 等待规则（10 s 起报、按调用方预算超时）与槽位所有权（`test/pdf_job_wait`、`test/pdf_job_slot`、
+  `scripts/tests/test_pdf_slot_release.py`，后者在旧代码上验证必红）；
+- 失败卡几何/连败升级/输入判定表/跳过语义（`test/pdf_fail_card`、`test/pdf_fail_streak`、`test/pdf_reader_ui`）；
+- 空白 text-only 判失败与时间比较（`test/pdf_ink`、`test/pdf_deadline`，均带变异）；
+- 15 处传输持 CPU 锁、9 个渲染函数不写内部 flash（两个静态扫描，删改即红）；
+- 引擎镜像与 ELF 的 appTag 配对、镜像内自证字符串、数据包与 manifest 同源（`pdf_chain.sh` 每次构建都查）；
+- 43→44 套主机回归按改动同步跑过。
+
+**只有设备能证明的**（矩阵 1e 已写成断言，等一次上机）：
+`deep radio release`（mode=0 + ΔRAM）、一次性提示只出现一次、失败卡两胶囊与跳过、
+`engine module unmapped`、键盘遮挡后重发、`CMD:LOCK` 下 `cpu=240`、UX 场景两张截图。
+**阻塞条件**：设备自上次中断的刷写后串口无响应（USB 枚举在），本机无复位键，只能物理断电重启。
+
+**收口命令**：`bash exp/pdf_accept_all.sh --wait=3300`（它自己刷写、上传夹具、跑矩阵与场景）。
+
 ## 验收时每行要看什么（设备列怎么补）
 
 | 行 | 证据（日志 grep / 产物） |
