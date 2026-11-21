@@ -1996,3 +1996,17 @@ bash exp/put_on_card.sh <设备IP> exp/fixtures/hard_scan.pdf    # 需先开"文
 3. 无警告地链接完成。
 
 **顺序建议**：需要验 C3 时，先跑 C3 再跑 S3 并做上面的 core 校验；反之如上所述必须按 §6 重编。
+
+### 镜像自证（2026-11-21，构建产物里的字符串核对）
+
+按 §11.10 的规矩（“编译通过 ≠ 代码在镜像里”），对本轮构建产物逐个核对：
+
+| 字符串 | 应在 | 实测 |
+|---|---|---|
+| `render step: bmp header written` / `pixmap alloc` / `draw device created, run_page start` | `build/pdfmod.bin`（模块） | 各 1 |
+| `pdf worker waiting:` / `pdf worker slow:` / `deep radio release: mode=` | app ELF | 1 / 1 / 1 |
+| `render-failure card: retry at` / `leaving the failure card for page change` / `wifi-off hint armed` | app ELF | 1 / 1 / 1 |
+| `This page cannot be shown.` / `PDF cannot be shown.` | app ELF（EN i18n） | 1 / 1 |
+| `build/pdfmod.bin` 与 `site/pdf-engine-test/pdfmod.bin` | 同一文件 | sha256 `e1ff25358163ea2f…` 相同 |
+
+`exp/pdf_chain.sh` 现在在**重链接模块之后**自动做这组断言：缺任何一个字符串就拒绝继续刷写。

@@ -68,6 +68,25 @@ if [ "$VERIFY_ONLY" -eq 0 ]; then
     >/tmp/pdf_chain_module.log 2>&1
   tail -3 /tmp/pdf_chain_module.log
 
+  # The image must contain the behaviour, not just compile it (§11.10): the
+  # module's step lines are what name a wedge, and the app's copies are what the
+  # failure card says.  A string that went missing turns a diagnosis back into a
+  # guess, and nothing else in the build would notice.
+  for s in "render step: bmp header written" "render step: pixmap alloc" \
+           "render step: draw device created, run_page start"; do
+    if ! strings -a build/pdfmod.bin | grep -qF "$s"; then
+      echo "module is missing \"$s\" -- the step diagnostics did not link in" >&2
+      exit 6
+    fi
+  done
+  for s in "render-failure card: retry at" "pdf worker slow:" "deep radio release: mode="; do
+    if ! strings -a "$ELF" | grep -qF "$s"; then
+      echo "firmware is missing \"$s\"" >&2
+      exit 6
+    fi
+  done
+  echo "image self-check: step lines and reader diagnostics present"
+
   if [ "$SKIP_FLASH" -eq 0 ]; then
     echo "=== 3. flash (app + pdfmod, pairing-checked by the script) ==="
     PORT=$(ls /dev/cu.usbmodem* | head -1)
