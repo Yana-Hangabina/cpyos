@@ -463,6 +463,13 @@ def main() -> int:
     dev.cmd("CMD:HINTRESET", wait=3.0)
     wifi = dev.cmd("CMD:NET", wait=3.0)
     wifi_on = any("NET mode=1" in line for line in wifi)
+    if not wifi_on:
+        # The radio may be off (a previous section, or the reader released it).
+        # Ask for a connection once; if there is no AP the section skips with a
+        # reason instead of silently dropping the most important new checks.
+        dev.cmd("CMD:WIFICONNECT as", wait=22.0)
+        wifi = dev.cmd("CMD:NET", wait=3.0)
+        wifi_on = any("NET mode=1" in line for line in wifi)
     if wifi_on:
         radio = dev.cmd(f"CMD:PDF {book}", wait=90.0, stop="first frame")
         release = parse_radio_release(radio)
