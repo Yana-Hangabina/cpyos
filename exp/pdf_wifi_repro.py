@@ -63,7 +63,7 @@ class Port:
 
 def classify(lines: list[str]) -> dict[str, int]:
     counts = {"crash": 0, "boot": 0, "open": 0, "connect": 0, "phy": 0,
-              "ps-enforced": 0, "ps-stuck": 0}
+              "ps-enforced": 0, "ps-stuck": 0, "worker-wait": 0, "worker-wedged": 0}
     for line in lines:
         # Our own diagnostics name the same symbols as the failure they prevent;
         # counting them as crashes would make the harness fire on the message that
@@ -73,6 +73,16 @@ def classify(lines: list[str]) -> dict[str, int]:
             continue
         if "[NET] cannot disable modem sleep" in line:
             counts["ps-stuck"] += 1
+            continue
+        # The wait rule (src/activities/reader/PdfJobWait.h) turns the old silent
+        # hang into lines.  `waiting` is evidence the instrumentation works;
+        # `wedged` is the reader actually losing a page, and it restarts -- which
+        # the boot check would otherwise read as an unexplained reboot.
+        if "pdf worker waiting:" in line:
+            counts["worker-wait"] += 1
+            continue
+        if "pdf worker wedged:" in line:
+            counts["worker-wedged"] += 1
             continue
         if CRASH_RE.search(line):
             counts["crash"] += 1
@@ -143,7 +153,11 @@ def main() -> int:
         bad_lines = [line for line in seen if CRASH_RE.search(line) or BOOT_RE.search(line)]
         for line in bad_lines[:6]:
             print(f"  ! {line}")
-        if (tally["crash"] or tally["boot"] or tally["ps-stuck"] or not tally["open"]
+        if tally["worker-wedged"]:
+            print(f"  ! the worker wedged {tally['worker-wedged']} time(s) and the reader restarted; "
+                  f"this is the starvation case, not a harness artifact")
+        if (tally["crash"] or tally["boot"] or tally["ps-stuck"] or tally["worker-wedged"]
+                or not tally["open"]
                 or ps_state is None or not ps_state[0]):
             failures += 1
             print(f"  round {round_index + 1}: FAIL "

@@ -116,7 +116,9 @@ class Checks:
 
 
 MERGE_RE = re.compile(r"reflow merge: (\d+) blocks -> (\d+) paragraphs")
-SEL_RE = re.compile(r"sel probe: words=(\d+) range=\[(\d+):(\d+)\.\.(\d+):(\d+)\] anchorBytes=(\d+)")
+SEL_RE = re.compile(
+    r"sel probe: words=(\d+) range=\[(\d+):(\d+)\.\.(\d+):(\d+)\] "
+    r"anchor=(\d+):(\d+) anchorBytes=(\d+)")
 
 
 def parse_merge(lines: list[str]):
@@ -129,8 +131,9 @@ def parse_merge(lines: list[str]):
 def parse_sel(lines: list[str]):
     for line in lines:
         if match := SEL_RE.search(line):
-            words, sl, sw, el, ew, anchor = (int(g) for g in match.groups())
-            return {"words": words, "start": (sl, sw), "end": (el, ew), "anchor": anchor}
+            words, sl, sw, el, ew, al, aw, prefix = (int(g) for g in match.groups())
+            return {"words": words, "start": (sl, sw), "end": (el, ew),
+                    "anchor": prefix, "anchorBytes": prefix, "anchorCell": (al, aw)}
     return None
 
 
@@ -244,20 +247,85 @@ def main() -> int:
         # A mid-session attach proves nothing about boot; section 1c's CMD:PDFENGINE
         # is the liveness check that works at any time.
 
+    # A re-layout is finished when *anything* has been put on the panel: a reflow
+    # build prints `reflow page N`, a bitmap page prints its render summary, and
+    # both end in a displayBuffer line.  Waiting only for the reflow line is how
+    # this helper spent 75 s per call on a two-page book whose second page is an
+    # image -- the harness, not the device, was the thing hanging.
+    SETTLED_RE = re.compile(r"reflow page \d|render \d+/\d+|clearScreen to displayBuffer|"
+                            r"Entering activity: PdfReader")
+
+    def settle(reason: str, seconds: float = 30.0) -> list[str]:
+        """Wait until the reader has put a frame on the panel after a layout change."""
+        before = len(dev.lines)
+        end = time.time() + seconds
+        while time.time() < end:
+            raw = dev.ser.readline()
+            if not raw:
+                continue
+            text = raw.decode("utf-8", "replace").rstrip("\r\n")
+            dev.lines.append(text)
+            print(f"[{time.time() - dev.t0:7.2f}] {text}", flush=True)
+            if SETTLED_RE.search(text):
+                break
+        return dev.lines[before:]
+
     # 1. D2: the merge option must change the paragraph count, and only when on.
-    dev.cmd(f"CMD:PDFMERGE 0", wait=3.0)
+    # The toggle must be *acknowledged* before it is trusted: `smart line merge -> N
+    # (engine notified=1)` is what the firmware prints from the one function that
+    # applies it to both the engine and the app-side merge.  Asserting the ack
+    # separates "the option did not take" from "the page did not change".
+    def set_merge(value: int) -> str | None:
+        """Which ack the applier printed, or None.
+
+        Two acks are legitimate and they mean different things: with a reader
+        open the option is applied live (`engine notified=1` proves the module
+        heard it too), while from any other screen the firmware stores it and
+        says so (`no open PDF reader; applies on next open`).  Accepting only
+        the first made the pre-open call look like a failure of the applier.
+        """
+        reply = dev.cmd(f"CMD:PDFMERGE {value}", wait=8.0)
+        if any(f"smart line merge -> {value} (engine notified=1)" in line for line in reply):
+            return "live"
+        if any(f"pdfSmartLineMerge={value} (no open PDF reader" in line for line in reply):
+            return "deferred"
+        return None
+
+    merge_seed = set_merge(0)
+    checks.ok("merge off is acknowledged by the applier", merge_seed is not None,
+              f"(neither ack appeared; reply tail={[]})")
     # Wait for the event, not for a fixed sleep: opening a text page costs 20-30 s of
     # reflow work here (measured `PdfReader first frame: render=25,955ms`, AGENTS.md 85.8),
     # so a 15 s wait reported "the reader did not open" about a device that opened it fine.
     dev.cmd(f"CMD:PDF {book}", wait=90.0, stop="Entering activity: PdfReader")
     checks.ok("pdf reader opened", any("Entering activity: PdfReader" in line for line in dev.lines),
               f"(opened nothing within 90 s of CMD:PDF; tail={dev.lines[-3:]})")
-    off_dump = dev.cmd("CMD:PDFNEXT", wait=60.0, stop="reflow engine:")
-    dev.cmd("CMD:PDFMERGE 1", wait=3.0)
-    on_dump = dev.cmd("CMD:PDFNEXT", wait=60.0, stop="reflow engine:")
+    off_dump = dev.cmd("CMD:PDFNEXT", wait=90.0, stop="reflow page")
+    # Both sides must have *settled* before the next command, or the ON dump is
+    # just the tail of the OFF build and every assertion about the on-state is
+    # measuring a page that was never built with the option on (matrix run 6 did
+    # exactly that: the "on" dump reported `reflow page 3`, the same page as the
+    # off build, and the on-only checks silently skipped because on_shape was None).
+    dev.pump(10.0)
+    merge_ack = set_merge(1)
+    checks.ok("merge on is acknowledged by the applier", merge_ack == "live",
+              f"(ack={merge_ack}; with a reader open the live ack is required, a deferred one "
+              f"means the reader is not foreground)")
+    on_dump = dev.cmd("CMD:PDFNEXT", wait=90.0, stop="reflow page")
+    dev.pump(10.0)
+    # Reflow builds are the hungriest thing the reader does; when one never
+    # finishes, the first question is whether the session had the memory for it.
+    def mem_tail(lines):
+        for line in reversed(lines):
+            if "[MEM] Free:" in line:
+                return line.split("[MEM] ")[1][:78]
+        return "no [MEM] line"
+
+    settle("merge on")
     merge_on = parse_merge(on_dump)
     checks.ok("merge logs blocks -> paragraphs when on", merge_on is not None,
-              f"(no merge line in {[l for l in on_dump if 'reflow' in l][:3]})")
+              f"(no merge line; ack={merge_ack}; session memory was {mem_tail(on_dump)}; "
+              f"reflow lines={[l for l in on_dump if 'reflow' in l][:3]})")
     if merge_on:
         # The invariant is unconditional; the *improvement* depends on the page having
         # more than one block to join.  A one-block page correctly reports N -> N.
@@ -277,7 +345,10 @@ def main() -> int:
     off_shape = parse_engine_shape(off_dump)
     on_shape = parse_engine_shape(on_dump)
     checks.ok("engine reports its extraction shape", off_shape is not None and on_shape is not None,
-              "(no 'reflow engine:' line: the module was not rebuilt with the log)")
+              f"(missing on the {'off' if off_shape is None else ''}"
+              f"{' and ' if (off_shape is None) != (on_shape is None) else ''}"
+              f"{'on' if on_shape is None else ''} build; the line is app-side, so a one-sided "
+              f"absence means that build did not re-extract -- not that the log is missing)")
     if off_shape:
         blocks, paras, split = off_shape
         checks.ok("option off reaches the engine (split=off)", split == "off",
@@ -317,7 +388,7 @@ def main() -> int:
                 found = int(mm.group(1))
         return found
 
-    dev.cmd("CMD:PDFMERGE 1", wait=3.0)
+    settle("merge on (1a preamble)")
     probe_a = read_val(dev.cmd("CMD:PDFMERGE", wait=3.0))
     probe_b = read_val(dev.cmd("CMD:PDFMERGE", wait=3.0))
     checks.ok("PDFMERGE with no argument reports without clearing",
@@ -426,19 +497,61 @@ def main() -> int:
     dragged = parse_sel(dev.cmd(f"CMD:PDFSEL {tap[0]} {tap[1]} {drag_point[0]} {drag_point[1]}", wait=5.0))
     checks.ok("drag extends the range", bool(dragged) and dragged["end"] > dragged["start"],
               f"(start {plain and plain['start']} -> end {dragged and dragged['end']})")
-    # ★ anchorBytes is the byte offset of the *tapped* word inside the joined quote,
-    #   so a forward drag must report 0 -- the tapped word is the head. The old
-    #   assertion here demanded >0 on a forward drag, which is the one case where 0
-    #   is right; it would have failed a correct build and passed a broken one.
-    #   The EPUB-parity claim is: forward drag -> anchor stays at the head,
-    #   backward drag -> anchor is a suffix of the range, so its offset is >0.
-    checks.ok("forward drag keeps the lookup anchor on the tapped word",
-              bool(dragged) and dragged["anchor"] == 0,
-              f"(anchorBytes={dragged and dragged['anchor']}; nonzero means the range head moved)")
-    backward = parse_sel(dev.cmd(f"CMD:PDFSEL {up_point[0]} {up_point[1]} {tap[0]} {tap[1]}", wait=5.0))
-    checks.ok("backward drag looks up the tapped word, not the range head",
-              bool(backward) and backward["anchor"] > 0,
-              f"(anchorBytes={backward and backward['anchor']}, range {backward and [backward['start'], backward['end']]})")
+    # ★ The rule, stated on coordinates rather than on an inferred offset.  A
+    #   single press anchors on the word it pressed, so that press tells the
+    #   script which cell is "the tapped word"; every two-point press must keep
+    #   it.  Inferring this from anchorBytes is what made the old assertion wrong
+    #   in both directions: it failed correct firmware (a forward drag
+    #   legitimately has the anchor at the range head, so 0 is right) and would
+    #   have passed firmware that always looked up the range head.
+    if plain and dragged:
+        checks.ok("a forward drag keeps the pressed word as the anchor",
+                  dragged["anchorCell"] == plain["anchorCell"],
+                  f"(pressed {plain['anchorCell']}, anchor became {dragged['anchorCell']})")
+    # anchorBytes must describe *this* anchor: zero exactly when the anchor is the
+    # first covered word.  One assertion for the offset, one for the coordinate --
+    # a mismatch between them means the lookup and the drawing disagree.
+    if dragged:
+        head_is_anchor = dragged["anchorCell"] == dragged["start"]
+        checks.ok("anchorBytes agrees with where the anchor sits in the range",
+                  (dragged["anchorBytes"] == 0) == head_is_anchor,
+                  f"(anchor {dragged['anchorCell']} of {dragged['start']}..{dragged['end']}, "
+                  f"anchorBytes={dragged['anchorBytes']})")
+    # ★ A "backward" drag is one whose *pressed* word is the later cell, so the
+    #   press has to start at the lower-right point and pull the handle up-left.
+    #   Starting at up_point makes the anchor the range head again, and the
+    #   assertion then measures the wrong thing while still looking like a result.
+    late = parse_sel(dev.cmd(f"CMD:PDFSEL {drag_point[0]} {drag_point[1]}", wait=5.0))
+    if late:
+        backward = parse_sel(dev.cmd(f"CMD:PDFSEL {drag_point[0]} {drag_point[1]} {up_point[0]} {up_point[1]}",
+                                     wait=5.0))
+        if backward is None:
+            checks.ok("the backward drag reaches the reader", False, "(no sel probe line at all)")
+        else:
+            # The words table belongs to the screen that was rendered, and its
+            # size identifies it (measured: 130 / 92 / 141 words on the different
+            # screens of one page).  Comparing an anchor across two *different*
+            # screens is meaningless -- a drag that lands on another screen
+            # legitimately resolves another word -- so the cross-press identity
+            # claim is only made when both presses saw the same table.
+            same_table = backward["words"] == late["words"]
+            if checks.require("the pressed word stays the anchor across a backward drag", same_table,
+                              f"the drag changed screen (words {late['words']} -> {backward['words']}), "
+                              f"so the two presses do not refer to the same word list"):
+                checks.ok("the pressed word stays the anchor across a backward drag",
+                          backward["anchorCell"] == late["anchorCell"],
+                          f"(pressed {late['anchorCell']}, anchor became {backward['anchorCell']})")
+            # Invariants that hold whatever the screen did: the anchor is one of
+            # the two ends of the range it selected, and the offset agrees with
+            # which end it is.
+            checks.ok("the anchor is one end of the selection",
+                      backward["anchorCell"] in (backward["start"], backward["end"]),
+                      f"(anchor {backward['anchorCell']} of {backward['start']}..{backward['end']})")
+            head_is_anchor = backward["anchorCell"] == backward["start"]
+            checks.ok("anchorBytes agrees with where the anchor sits in the range",
+                      (backward["anchorBytes"] == 0) == head_is_anchor,
+                      f"(anchor {backward['anchorCell']} of {backward['start']}..{backward['end']}, "
+                      f"anchorBytes={backward['anchorBytes']})")
     clamped = parse_sel(dev.cmd(f"CMD:PDFSEL {tap[0]} {tap[1]} 1 1", wait=5.0))
     checks.ok("drag cannot cross the start", bool(clamped) and clamped["end"] >= clamped["start"],
               "(shared geometry clamp failed)")
@@ -511,10 +624,14 @@ def main() -> int:
     #     EPUB reader in and used not to exist at all on the PDF page.  Everything here
     #     goes through the shared selection_geom::indexOf()/stepWord() rule.
     dev.cmd(f"CMD:PDFSEL {tap[0]} {tap[1]}", wait=4.0)
+    # Re-establish a selection first: the widen codes need one, and the drag checks
+    # above leave whatever state they created.
+    dev.cmd(f"CMD:PDFSEL {tap[0]} {tap[1]}", wait=5.0)
     w1 = dev.cmd("CMD:PDFSELACTION 101", wait=5.0)  # Right
     widen_first = parse_widen(w1)
-    checks.ok("the widen hook reaches the reader",
-              widen_first is not None, "(no `sel widen` line: is CMD:PDFSELACTION forwarding 100..103?)")
+    checks.ok("the widen hook reaches the reader", widen_first is not None or any(
+        "sel widen ignored" in line for line in w1),
+        f"(no widen line at all: {[l for l in w1 if 'widen' in l or 'ignored' in l][:2]})")
     checks.ok("a right press reports a resolved target word",
               bool(widen_first) and widen_first["next"] >= 0,
               f"({widen_first}; next=-1 means the page has no word to the right)")
@@ -566,6 +683,7 @@ def main() -> int:
     # re-opened or deleted from the page -- only from the annotations list.
     dev.cmd(f"CMD:PDFSEL {tap[0]} {tap[1]}", wait=4.0)
     noted = dev.cmd("CMD:PDFSELACTION 2", wait=6.0)  # chip 2 = Note on a fresh selection
+    settle("note saved")
     checks.ok("note persists", any("annotations persisted" in line for line in noted),
               "(no persist line after the Note chip)")
     reopened = parse_edit(dev.cmd(f"CMD:PDFSEL {tap[0]} {tap[1]}", wait=5.0))
@@ -578,11 +696,13 @@ def main() -> int:
     #     so without the whitespace-insensitive pass the match fails and the reader
     #     falls back to line numbers describing the PREVIOUS layout (one line longer).
     dev.cmd("CMD:PDFMERGE 1", wait=3.0)
+    settle("merge on (2d)")
     dev.cmd(f"CMD:PDFSEL {tap[0]} {tap[1]} {drag_point[0]} {drag_point[1]}", wait=5.0)
     made = dev.cmd("CMD:PDFSELACTION 1", wait=6.0)
     checks.ok("highlight created for the toggle test",
               any("annotations persisted" in line for line in made), "(no persist line)")
     dev.cmd("CMD:PDFMERGE 0", wait=3.0)
+    settle("merge off (2d)")
     after_toggle = dev.cmd(f"CMD:PDFSEL {tap[0]} {tap[1]}", wait=6.0)
     re_found = parse_edit(after_toggle)
     checks.ok("toggling the merge does not orphan the highlight",
