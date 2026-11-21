@@ -525,13 +525,24 @@ def main() -> int:
     # The user's requirement "a download page must not be throttled to 80 MHz"
     # needs device evidence for the mechanism: hold the same lock the download
     # pages hold and ask the loop (a different task) what the CPU is doing.
-    dev.cmd("CMD:LOCK 8000", wait=2.5)
-    time.sleep(1.0)
+    # ★ Sampling right after a command reads 240 MHz anyway: the idle governor
+    # needs ~3 s of no activity, so the naive check passed without any lock.
+    # Measure the control first (6 s idle -> 80), then hold the lock across the
+    # same idle window and expect 240.  If the control is not idle, the probe
+    # itself is invalid and the check says so instead of passing.
+    time.sleep(6.0)
+    ctl = dev.cmd("CMD:NET", wait=3.0)
+    control_idle = any("cpu=80" in line for line in ctl)
+    dev.cmd("CMD:LOCK 15000", wait=2.5)
+    time.sleep(6.0)
     net = dev.cmd("CMD:NET", wait=3.0)
-    checks.ok("the CPU lock holds 240 MHz (the mechanism the download pages use)",
-              any("cpu=240" in line for line in net),
-              f"({[l for l in net if 'NET' in l][:2]})")
-    time.sleep(7.0)
+    locked_240 = any("cpu=240" in line for line in net)
+    checks.ok("the CPU lock holds 240 MHz past the idle window (the download mechanism)",
+              control_idle and locked_240,
+              f"(control {'idle' if control_idle else 'NOT idle -> probe invalid'}; "
+              f"locked {'240' if locked_240 else 'not 240'}) "
+              f"{[l for l in (ctl + net) if 'NET' in l][:2]}")
+    time.sleep(9.0)
     checks.ok("the bench lock releases on its own",
               any("LOCK released (bench)" in line for line in dev.lines),
               "(no release line; the lock would throttle-freeze the governor)")
