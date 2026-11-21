@@ -55,12 +55,25 @@ inline Action decide(const State s, const Input in) {
       case Input::Next: return Action::SkipForward;
       case Input::TapRetry: return Action::RetryPage;
       case Input::TapSkip: return s.escalated ? Action::LeaveReader : Action::SkipForward;
-      case Input::TapOther: return Action::RetryPage;  // a tap that missed both pills
+      // A tap that missed both pills does nothing.  Treating it as a retry
+      // made a stray tap on a failing page pay the full 75 s budget again.
+      case Input::TapOther: return Action::Swallow;
       default: return Action::Swallow;
     }
   }
   // 4. A normal page.
   return Action::Base;
+}
+
+// The skip pill and the page keys both end in pageTurn().  The card may only go
+// away when that turn actually moved: with nowhere to go (a one-page file, the
+// last page) dropping the card re-renders the page that just failed, which the
+// user reads as "skip retried it and broke again".  Kept here, not inline, so
+// the rule has a test rather than a comment.
+enum class SkipResult { StayOnCard, LeaveCard };
+
+inline SkipResult afterSkip(const bool moved) {
+  return moved ? SkipResult::LeaveCard : SkipResult::StayOnCard;
 }
 
 }  // namespace pdf_reader_ui

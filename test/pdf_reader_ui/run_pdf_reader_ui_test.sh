@@ -31,4 +31,8 @@ echo "=== mutation 3: a load failure yields the frame ==="
 patch m3 "return in == Input::None ? Action::Swallow : Action::LeaveReader;" "return Action::Base;" "the dead-end card becomes a dead page"
 NOW=$(shasum -a 256 "$SRC" | cut -d' ' -f1)
 [ "$NOW" = "$PRISTINE" ] || { echo "header changed under the test" >&2; exit 1; }
-echo "pdf reader ui: all checks and three mutations pass"
+echo "=== mutation 4: a missed tap re-runs the page ==="
+patch m4 "case Input::TapOther: return Action::Swallow;" "case Input::TapOther: return Action::RetryPage;" "a stray tap pays another full render budget"
+echo "=== mutation 5: the skip result ignores whether the turn moved ==="
+patch m5 "return moved ? SkipResult::LeaveCard : SkipResult::StayOnCard;" "return SkipResult::LeaveCard;" "skip on the last page silently retries the failed page"
+echo "pdf reader ui: all checks and five mutations pass"

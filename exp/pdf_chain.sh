@@ -72,15 +72,19 @@ if [ "$VERIFY_ONLY" -eq 0 ]; then
   # module's step lines are what name a wedge, and the app's copies are what the
   # failure card says.  A string that went missing turns a diagnosis back into a
   # guess, and nothing else in the build would notice.
+  # ★ Search the FILE, not `strings | grep -q`.  With `pipefail`, grep -q exits
+  # at the first match, strings dies of SIGPIPE (141), and the pipeline reports
+  # failure -- so the check failed on a module that contained every string.
+  # It is race-dependent (it passed on earlier builds), i.e. a check that lies.
   for s in "render step: bmp header written" "render step: pixmap alloc" \
            "render step: draw device created, run_page start"; do
-    if ! strings -a build/pdfmod.bin | grep -qF "$s"; then
+    if ! grep -a -qF -- "$s" build/pdfmod.bin; then
       echo "module is missing \"$s\" -- the step diagnostics did not link in" >&2
       exit 6
     fi
   done
   for s in "render-failure card: retry at" "pdf worker slow:" "deep radio release: mode="; do
-    if ! strings -a "$ELF" | grep -qF "$s"; then
+    if ! grep -a -qF -- "$s" "$ELF"; then
       echo "firmware is missing \"$s\"" >&2
       exit 6
     fi

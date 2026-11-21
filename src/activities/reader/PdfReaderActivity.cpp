@@ -1901,8 +1901,13 @@ void PdfReaderActivity::loop() {
       return;
     case pdf_reader_ui::Action::SkipForward:
     case pdf_reader_ui::Action::SkipBack:
-      renderFailed_ = false;
-      pageTurn(skipForward);
+      // No page in that direction (a one-page file, or the last page): stay on
+      // the card.  Dropping the card here would re-render the page that just
+      // failed, which reads as "the button retried and broke again".
+      if (pdf_reader_ui::afterSkip(pageTurn(skipForward)) == pdf_reader_ui::SkipResult::StayOnCard) {
+        LOG_INF("PDF", "failure card: no page %s to skip to", skipForward ? "after" : "before");
+        return;
+      }
       requestUpdate();
       return;
     case pdf_reader_ui::Action::LeaveReader:
@@ -3458,23 +3463,28 @@ void PdfReaderActivity::renderPage() {
 
 bool PdfReaderActivity::pageTurn(const bool isForward) {
   if (!pdf) return false;
-  // Any page change means the user moved on from a failed page, whichever path
-  // asked for it.  This lives here (not only in the failure-card input handler)
-  // because the bench turn goes straight to pageTurn: without it, "skip" repainted
-  // the failure card over the page it had just skipped to.
-  if (renderFailed_) {
-    renderFailed_ = false;
-    LOG_INF("PDF", "leaving the failure card for page change");
-  }
+  // A page change means the user moved on from a failed page, whichever path
+  // asked for it (the bench turn goes straight to pageTurn).  It must happen
+  // only when the page change DID happen: clearing it first turned "skip" on
+  // the last page into a silent retry of the page that had just failed -- the
+  // exact loop this card exists to stop.
+  const auto leftCard = [&] {
+    if (renderFailed_) {
+      renderFailed_ = false;
+      LOG_INF("PDF", "leaving the failure card for page change");
+    }
+  };
   READING_STATS.noteActivity();
   // Within a reflowed page, a turn moves one screen before it moves the PDF page.
   if (reflowMode_) {
     if (isForward && reflowScreen_ + 1 < reflowScreens_) {
       ++reflowScreen_;
+      leftCard();
       return true;
     }
     if (!isForward && reflowScreen_ > 0) {
       --reflowScreen_;
+      leftCard();
       return true;
     }
     // Crossing onto the end-of-book notice keeps the layout: the notice shares
@@ -3486,10 +3496,12 @@ bool PdfReaderActivity::pageTurn(const bool isForward) {
   if (isForward) {
     if (currentPage < pageCount) {
       ++currentPage;
+      leftCard();
       return true;
     }
   } else if (currentPage > 0) {
     --currentPage;
+    leftCard();
     return true;
   }
   return false;
