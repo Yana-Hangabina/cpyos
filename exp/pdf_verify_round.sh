@@ -99,4 +99,6 @@ python3 exp/pdf_shot.py --png /tmp/hint_card.raw artifacts/wifi_hint.png
 echo "card: artifacts/wifi_hint.png"
 
 echo "=== acceptance matrix ==="
-~/.platformio/penv/bin/python exp/pdf_verify_matrix.py /testcomplex.pdf 2>&1 | tail -14
+# Full output, not just the tail: the evidence table is filled from this file.
+~/.platformio/penv/bin/python exp/pdf_verify_matrix.py /testcomplex.pdf >/tmp/matrix_full.log 2>&1
+tail -14 /tmp/matrix_full.log
