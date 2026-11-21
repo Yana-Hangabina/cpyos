@@ -23,7 +23,7 @@
 
 ## 主机回归（2026-11-21 最后一次全量）
 
-`test/*/run_*.sh`（**43 套**，含本轮新增 7 套：job_wait / job_slot / fail_card / fail_streak / reader_ui / render_budget / pdf_ink）**43/43 通过**；
+`test/*/run_*.sh`（**44 套**，含本轮新增 8 套：job_wait / job_slot / fail_card / fail_streak / reader_ui / render_budget / pdf_ink / pdf_deadline）**44/44 通过**；
 `scripts/tests/test_matrix_parsers.py`（真机日志夹具）、`test_download_power_locks.py`、
 `test_render_path_no_flash.py` 全绿。Python `unittest discover` 的 73 项失败均为本树既有问题（见上）。
 
@@ -71,7 +71,7 @@
 - 空白 text-only 判失败与时间比较（`test/pdf_ink`、`test/pdf_deadline`，均带变异）；
 - 15 处传输持 CPU 锁、9 个渲染函数不写内部 flash（两个静态扫描，删改即红）；
 - 引擎镜像与 ELF 的 appTag 配对、镜像内自证字符串、数据包与 manifest 同源（`pdf_chain.sh` 每次构建都查）；
-- 43→44 套主机回归按改动同步跑过。
+- 44 套主机回归在最终树上全跑过（44/44）。
 
 **只有设备能证明的**（矩阵 1e 已写成断言，等一次上机）：
 `deep radio release`（mode=0 + ΔRAM）、一次性提示只出现一次、失败卡两胶囊与跳过、
