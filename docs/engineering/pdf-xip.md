@@ -1886,3 +1886,25 @@ deep radio release: mode=0 free 26843->51907 largest 7156->10228
 - **字体下载限频**：`FontDownloadActivity` 的 manifest 与字体文件下载原先没有
   `HalPowerManager::Lock`，空闲 3 秒就掉到 80 MHz（OTA 那条线实测因此只有 4 KB/s）。
   现在两处都持锁（quiet），与字体扩展/引擎更新的做法一致。
+
+### 两种页面场景的确定性夹具（2026-11-21）
+
+失败卡与"慢但能读"的等待卡，过去都只能靠碰运气遇到。现在有两份夹具，
+生成器 `exp/make_hard_scan_pdf.py`（PyMuPDF，6 秒），产物 gitignore：
+
+| 场景 | 文件 | 形状 | 设备上应发生 |
+|---|---|---|---|
+| **必然失败** | `hard_scan.pdf`（7.3 MB，6 页） | 每页一张 2400×3100 灰度 JPEG，无文字 | MuPDF 要解码出 7.4 MB 源图 → 在 `CMD:FRAG` 压到 ~2 MB 可用时**无法完成** → 75 s 上限后出失败卡（重试/下一页），**不重启** |
+| **慢但能读** | `slow_scan.pdf`（1.2 MB，3 页） | 每页 1400×1800 | 源图 ~1.9 MB 能放下，但逐片渲染要十几秒 → 等待卡每 10 s 刷新已用秒数 |
+
+用法（设备恢复后一条命令内可复现）：
+
+```
+CMD:PDF /hard_scan.pdf        # 先确认正常堆下能读（应成功）
+CMD:FRAG 1024 10              # 占住 ~3 MB，largest 掉到 ~0.9 MB
+CMD:PDF /hard_scan.pdf        # 应走失败卡；Confirm=重试、翻页=跳过
+CMD:UNFRAG
+```
+
+★ 为什么不用 `CMD:FRAG` + `testimg.pdf`：那张图只有 625×808，解码量小，
+撕裂后的堆也放得下，实测 7 s 正常渲染完——它证明不了失败路径。

@@ -43,7 +43,11 @@ def page_image(width: int, height: int, seed: int) -> Image.Image:
 def main() -> int:
     out = sys.argv[1] if len(sys.argv) > 1 else "exp/fixtures/hard_scan.pdf"
     pages = int(sys.argv[2]) if len(sys.argv) > 2 else 6
-    width, height = 2400, 3100
+    # A second size exists on purpose: 2400x3100 cannot be decoded in a starved
+    # heap (that is the "must fail" fixture), while 1400x1800 *can* -- it just
+    # takes long enough that the wait card's elapsed seconds are the thing being
+    # tested.  One generator, two scenarios, both deterministic.
+    width, height = (1400, 1800) if len(sys.argv) > 3 and sys.argv[3] == "slow" else (2400, 3100)
     doc = fitz.open()
     for index in range(pages):
         img = page_image(width, height, seed=index + 1)
