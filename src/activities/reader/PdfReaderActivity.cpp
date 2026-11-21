@@ -281,8 +281,11 @@ void stopPdfWorker() {
     // and let the next session start a fresh pair.  A leaked 128 KB PSRAM stack
     // until reboot is the cheap side of this trade.
     const auto state = [&] { return pdf_job_slot::State{gSyncJobInFlight.load(), gSyncJob.done.load()}; };
+    // Short bound on purpose: a job that has not finished by now is the one that
+    // already blew the 75 s render budget, and making the user stare at a frozen
+    // reader for another minute buys nothing.  Leaking the task is the safe side.
     const uint32_t started = millis();
-    while (!pdf_job_slot::mayStopWorker(state()) && millis() - started < 60000) {
+    while (!pdf_job_slot::mayStopWorker(state()) && millis() - started < 5000) {
       vTaskDelay(pdMS_TO_TICKS(20));
     }
     if (!pdf_job_slot::mayStopWorker(state())) {
@@ -1657,7 +1660,7 @@ void PdfReaderActivity::renderBook() {
   }
   if (toolbarOpen) discardToolbarPage();
   renderPage();
-  if (wifiHintPending_) {
+  if (wifiHintPending_ && !renderFailed_) {
     // Painted on the render task's own frame: the page underneath stays as the
     // background, and the 6 s dismissal in loop() re-renders it.
     status_card::paintMessage(renderer, tr(STR_WIFI_IDLE_TIMEOUT), tr(STR_DICT_LOW_MEMORY));
