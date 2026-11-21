@@ -1788,3 +1788,30 @@ advance 与"到下一个字的 kern"在 **12.4 定点**相加后**只取整一�
 2. 若确实需要（例如保存设置），用 `esp_ptr_external_ram(esp_cpu_get_sp())` 判断并**推迟到 UI 任务**
    （`loop()` 或 ActivityManager 的 loop 路径），或先切 WiFi/其余组件的存储到 RAM；
 3. 同理，`Activity` 析构/`onExit` 也一样：`onExit` 由 `exitActivity(lock)` 在渲染任务上持锁调用（§49.7）。
+
+### 85.14 ★ 状态清除必须与"状态真的改变"绑定（PDF 失败卡两例）
+
+两处都发生在**失败卡离开**的路径上，且都不是"卡片画错"，而是**清空标志的时机**：
+1. `pageTurn()` 原来**先**清 `renderFailed_`、**再**判断能不能翻页；于是单页文件/最后一页上
+   按「下一页」＝ 静默重试刚刚失败的那一页（又付一次 75 s 预算）。现在只在**真翻页成功的
+   分支**里清（`leftCard()` 注入每个成功返回点），并把"跳过结果"抽成
+   `pdf_reader_ui::afterSkip(moved)`。
+2. 失败卡上"点空白处"原来等价于重试；现在 `TapOther → Swallow`，避免误触重跑昂贵页面。
+规则都在 `src/activities/reader/PdfReaderUi.h`，`test/pdf_reader_ui` 用 **5 个变异**钉住
+（含"跳过忽略是否移动""误触即重试"两条）。
+
+★ 通用教训：**任何"离开某状态的副作用"都要写在"进入下一状态"的那条路径上**，
+不要写在"尝试进入"的入口。检查列表里凡是 `flag_ = false; if (…) return;` 的形状，
+都问一句"失败时这个 flag 该不该还留着"。
+
+### 85.15 ★ 检验脚本自己会撒谎：`strings | grep -q` 在 `set -o pipefail` 下必然随机失败
+
+`pdf_chain.sh` 的镜像自证用的是
+`strings -a fw | grep -qF "<s>"`。`grep -q` 在**首个匹配**就退出并关闭管道，`strings` 随即
+死于 SIGPIPE(141)，而 `pipefail` 把整条管道判成失败 ⇒ 明明文件里**每个字符串都在**，检查仍报
+"module is missing …"。它还是**竞态**的（早先几次构建碰巧通过），这类"会骗人的检查"比没有检查更糟。
+
+- 修法：**直接搜文件**——`grep -a -qF -- "<s>" file`（无管道，无 SIGPIPE，也省一次 fork）。
+- 同一形状的隐患：任何 `producer | consumer -q/-l/head -1` 配 `pipefail`。要么去掉 pipefail 的
+  那一段，要么把生产者输出落文件再查。
+- 判据：写完断言后**故意构造一个"内容齐全"的输入**跑一次；若它红，先怀疑管道而不是内容。
