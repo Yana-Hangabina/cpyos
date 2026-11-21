@@ -93,7 +93,7 @@
 | 4 | `deep radio release: mode=0 free X->Y`（Y−X ≥ 8 KB）；`CMD:NET` → `mode=0 status=254` |
 | 5 | `wifi-off hint armed`（一次）；第二次开书**不得**再出现；截图 `artifacts/wifi_hint.png` |
 | 6 | 跳过之后 `leaving the failure card for page change`，且不再出现第二条 `render-failure card: retry at`；在**最后一页**按跳过应出现 `failure card: no page after to skip to` 且卡片仍在（不得重渲染该页；超时后翻页不应立刻出现 `render refused`，应是 `waiting … to release the sync slot` 之后正常渲染 |
-| 7 | 矩阵 `free internal RAM after exit is a healthy number`（≥20 KB）；无 `worker not stopped`；干净退出应有 `engine module unmapped; PSRAM free …`，泄漏路径则是 `engine module kept mapped: …` |
+| 7 | 矩阵 `free internal RAM after exit is a healthy number`（≥20 KB）；无 `worker not stopped`；干净退出应有 `engine module unmapped …`（onExit 在内部栈上直接卸，或在渲染任务上先 `engine unmap deferred` 再由主循环 `engine module unmapped by the main loop` —— **绝不在 PSRAM 栈上卸**，那会刷缓存并毁掉该栈），泄漏路径则是 `engine module kept mapped: …` |
 | 8 | 矩阵自动执行：`CMD:KEYBOARD` 盖住阅读器 → `CMD:PDFNEXT` 应打 `dismissed KeyboardEntry to reach the reader; resend the command`，脚本重发后出现 `serial CMD:PDFNEXT` |
 | 9 | 矩阵自动执行：先量**空闲对照**（静置 6 s → `cpu=80`，证明探针有区分力），再 `CMD:LOCK 15000` 持锁并静置 6 s → `cpu=240`；随后出现 `LOCK released (bench)`。对照若不是 80，本项直接判**探针无效**而不是假通过；真实下载的秒数对比仍可另测（本项证明锁的机制，静态测试证明 15 处传输都持锁） |
 | 13 | 场景自动执行：PUTFILE 一个非 PDF（约 60 B）→ `CMD:PDF /bad.pdf` 应打 `document did not load; showing the unreadable card`，随后一次 `CMD:CONFIRM` 必须离开阅读器（`Popped from activity stack`）；截图 `artifacts/pdfux_load_card.png` |

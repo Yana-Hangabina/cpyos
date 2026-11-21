@@ -2114,3 +2114,18 @@ bash exp/put_on_card.sh <设备IP> exp/fixtures/hard_scan.pdf    # 需先开"文
 
 结论：**PDF 路径上不再存在"没有截止时间、且会把界面卡住"的等待**；剩下的唯一"不可中断但有序"的是
 MuPDF 单次调用（见阶梯 90 s 预算一节）。
+
+### 卸引擎必须在**内部栈**上做（2026-11-21，自审发现的真隐患）
+
+`mmu` 解映射外部内存会让 IDF 做 cache flush/invalidate。`onExit` 通常由 **渲染任务**执行，
+而它的栈就在 PSRAM——本分支已经因为"在 PSRAM 栈上碰 cache"吃过一次 `Double exception`（§35.6）。
+所以 `onExit` 里直接 `pdf_module::unload()` 是一个**延迟引爆**的缺陷。
+
+现在的规则：
+- `onExit` 若发现自己在 PSRAM 栈上，只调 `pdf_module::scheduleUnload()` 并打
+  `engine unmap deferred: onExit ran on a PSRAM stack`；
+- `main.cpp` 的 `loop()`（内部栈）每轮调 `flushScheduledUnload()`：没有打开的文档、且当前栈在内部 RAM 时才真正卸，
+  并打 `engine module unmapped by the main loop`；
+- `scripts/tests/test_pdf_unmap_stack.py` 钉住"每个 `unload()` 调用点八行内必须有 `esp_ptr_external_ram` 判断"，
+  以及 `flushScheduledUnload()` 自己保留该判断（把判断删掉的变异会变红）。
+★ 这也是 `onExit` 里其它重载（字体、断词）早就采用的同一模式——它们本来就跳过 PSRAM 栈，只有我新加的卸载漏了。
