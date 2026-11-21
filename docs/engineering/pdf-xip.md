@@ -1927,3 +1927,12 @@ lastBaseX += fp4::toPixel(prevAdvanceFP + kernFP);   // 12.4 定点，一次取�
 **结论（写进 `ReflowScale.h`）**：整串测量是唯一忠实的模型；在 wrapper 里自己累加 kern
 会每对差半个像素，行断点就会变，属于"看着省一点、实际改版式"的坑。
 代价也可接受：有了码位记忆表之后，873 码位的段落整段测量是 **~20 ms**。
+
+### 验证状态（2026-11-21，主机侧全量）
+
+| 范围 | 结果 |
+|---|---|
+| `test/*/run_*.sh` 全部 38 套 | **38/38 通过**（含本轮新增 `pdf_job_slot`、`pdf_job_wait`、`pdf_fail_card`、`reflow_scale`） |
+| `scripts/tests/test_download_power_locks.py` | 9 in-file / 10 upstream / 3 impl，0 失败；**删一个锁会精确点名并失败** |
+| `python3 -m unittest discover -s scripts/tests` | 277 项：73 项失败/错误，**全部为本树既有问题**，与本轮改动无关。逐一核对过最可疑的三项：`test_committed_assets_match_the_generator`（`assets/fonts/CPYOSHanSansSC-UI.ttf` 与生成器不一致，该资产最后修改是 2026-11-17 的 `cee8bbdc`，早于本轮）、`test_every_ui_codepoint_has_a_face`（缺 U+64CE/U+6784/U+69FD/U+6D3B/U+95F2，其中 构/槽/活 不在任何翻译文件里，扫描源的是其他字符串集合）、`test_settings_and_glyph_coverage`（`STR_THEME_CPY` 中英不一致，AGENTS §29.6 已记录） |
+| 设备侧 | **未完成**：设备在 2026-11-21 10:26 的一次被打断刷写后不响应（USB 枚举正常、ROM 与固件均无输出），需断电恢复。待补：三镜像刷写、两张卡片实拍、两份夹具各一次、`pdf_verify_matrix.py` 全量 |
