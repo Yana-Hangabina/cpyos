@@ -16,22 +16,29 @@ static int checks = 0, failures = 0;
   } while (0)
 
 int main() {
-  // 1. The first check announces: a wait that may become a diagnosis must say
-  //    so while the memory picture is still the one that caused it.
+  // 1. A wait that has just begun says nothing.  Every page turn waits on the
+  //    worker, so announcing on entry would put a `pdf worker waiting` line in
+  //    the log for the normal case -- and a normal-looking diagnostic line in
+  //    the log is how the real ones stop being believed (this happened once
+  //    already: the first build of this rule printed at 0 ms, twice per page).
   {
     const Progress p = decide(1000, 1000, kDefaultTimeoutMs, 0);
-    CHECK(p.announce, "the first check stayed silent");
+    CHECK(!p.announce, "announced the instant the wait began");
     CHECK(!p.timedOut, "a fresh wait cannot already be timed out");
+    CHECK(!decide(1000 + kProgressEveryMs - 1, 1000, kDefaultTimeoutMs, 0).announce,
+          "announced before the first interval");
+    CHECK(decide(1000 + kProgressEveryMs, 1000, kDefaultTimeoutMs, 0).announce,
+          "missed the first scheduled announcement");
   }
 
   // 2. Cadence: nothing between the announcements, one per kProgressEveryMs.
   {
-    CHECK(!decide(1000 + kProgressEveryMs - 1, 1000, kDefaultTimeoutMs, 1).announce,
-          "announced early (tick 1)");
-    CHECK(decide(1000 + kProgressEveryMs, 1000, kDefaultTimeoutMs, 1).announce,
-          "missed the scheduled announcement");
-    CHECK(decide(1000 + 3 * kProgressEveryMs, 1000, kDefaultTimeoutMs, 3).announce,
-          "missed the third announcement");
+    CHECK(!decide(1000 + 2 * kProgressEveryMs - 1, 1000, kDefaultTimeoutMs, 1).announce,
+          "announced early (after one line)");
+    CHECK(decide(1000 + 2 * kProgressEveryMs, 1000, kDefaultTimeoutMs, 1).announce,
+          "missed the second announcement");
+    CHECK(decide(1000 + 4 * kProgressEveryMs, 1000, kDefaultTimeoutMs, 3).announce,
+          "missed the fourth announcement");
   }
 
   // 3. Timeout fires at the boundary, and the announcement comes with it so the
