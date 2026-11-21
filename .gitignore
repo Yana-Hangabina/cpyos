@@ -58,3 +58,4 @@ flake.*
 patches/mupdf/source/
 # CloudZao publishing credentials (local-only; kept outside the tree too).
 cloudzao.env
+exp/fixtures/*.pdf

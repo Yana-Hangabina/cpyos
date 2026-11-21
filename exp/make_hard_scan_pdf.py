@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Build a scanned-page PDF that the reader cannot render in a starved heap.
+
+Why this exists: the "big page grinds for minutes" report could only be
+reproduced by downloading a 1.86 MB engine image first, so the failure card was
+never exercised on device.  A page that is ONE large photo forces MuPDF to
+decode the source image (~10 MB for 2400x3100 grey) before it can draw anything
+at all, which is deterministic: with `CMD:FRAG` holding a few MB, the decode
+cannot fit and the page must fail instead of finishing.
+
+  python3 exp/make_hard_scan_pdf.py exp/fixtures/hard_scan.pdf
+"""
+import random
+import sys
+
+import fitz  # PyMuPDF; also used to validate the file it just wrote
+from PIL import Image
+
+
+def page_image(width: int, height: int, seed: int) -> Image.Image:
+    """A photo-like grey page: gradients plus structured noise.
+
+    Uniform noise compresses badly; Pure white would be trivial.  The mixture
+    keeps each page several hundred KB after JPEG and, more importantly, keeps
+    the decoded pixmap at the full page size (no flat areas for a decoder to
+    shortcut).
+    """
+    rnd = random.Random(seed)
+    img = Image.new("L", (width, height))
+    px = img.load()
+    for y in range(height):
+        base = 40 + (y * 160) // height
+        for x in range(0, width, 3):
+            v = base + rnd.randint(-18, 18)
+            px[x, y] = max(0, min(255, v))
+            if x + 1 < width:
+                px[x + 1, y] = px[x, y]
+            if x + 2 < width:
+                px[x + 2, y] = px[x, y]
+    return img
+
+
+def main() -> int:
+    out = sys.argv[1] if len(sys.argv) > 1 else "exp/fixtures/hard_scan.pdf"
+    pages = int(sys.argv[2]) if len(sys.argv) > 2 else 6
+    width, height = 2400, 3100
+    doc = fitz.open()
+    for index in range(pages):
+        img = page_image(width, height, seed=index + 1)
+        tmp = f"/tmp/hard_scan_{index}.jpg"
+        img.save(tmp, "JPEG", quality=72)
+        page = doc.new_page(width=width / 3.0, height=height / 3.0)
+        page.insert_image(page.rect, filename=tmp)
+        print(f"page {index + 1}: {width}x{height} jpeg inserted")
+    doc.save(out, deflate=True)
+    doc.close()
+
+    check = fitz.open(out)
+    print(f"wrote {out}: {check.page_count} pages")
+    if check.page_count != pages:
+        return 1
+    page = check[0]
+    print(f"  page 1 rect {page.rect.width:.0f}x{page.rect.height:.0f}; "
+          f"images={len(page.get_images(full=True))}; text chars={len(page.get_text())}")
+    # Rendering here proves MuPDF can decode it; the device fails on the *size*
+    # of that decode, not on the file being malformed.
+    pix = page.get_pixmap(dpi=72, colorspace=fitz.csGRAY)
+    print(f"  host render at 72 dpi: {pix.width}x{pix.height} = {len(pix.samples)} bytes")
+    check.close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
