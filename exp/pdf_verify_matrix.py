@@ -187,14 +187,19 @@ def local_expectations():
         abi = int(re.search(r"kPdfModuleAbiVersion\s*=\s*(\d+)", text).group(1))
     except (OSError, AttributeError):
         pass
-    tag = None
-    try:
-        fields = (root / "site/pdf-engine/manifest-v1.txt").read_text().strip().split("\t")
-        if len(fields) == 4:
-            tag = fields[3].lower()[:12]
-    except OSError:
-        pass
-    return abi, tag
+    # Every staged channel, not just the production one: the updater's URL is a build
+    # flag, and comparing a test-channel device against the production file produced a
+    # false "firmware does not match the manifest" the first time the two channels were
+    # published at different times (2026-11-21).
+    tags = {}
+    for channel in ("pdf-engine", "pdf-engine-test", "pdf-engine-mismatch"):
+        try:
+            fields = (root / "site" / channel / "manifest-v1.txt").read_text().strip().split("\t")
+            if len(fields) == 4:
+                tags[channel] = fields[3].lower()[:12]
+        except OSError:
+            continue
+    return abi, tags
 
 
 EDIT_RE = re.compile(r"editing=(-?\d+)")
@@ -219,6 +224,10 @@ def main() -> int:
     book = argv[0] if argv else DEFAULT_BOOK
     dev = Device(find_port())
     checks = Checks()
+    # Automatic sleep drops USB entirely on this board (AGENTS.md section 4.4), which
+    # mid-run looks exactly like a device fault: the port raises "returned no data".
+    # The run is long (a reflowed page takes tens of seconds), so hold it off.
+    dev.cmd("CMD:NOSLEEP 1", wait=2.0)
 
     # 0. Boot health -- the check that used to be missing, and the reason the
     #    last session reported a successful flash on a device that never booted.
@@ -237,11 +246,15 @@ def main() -> int:
 
     # 1. D2: the merge option must change the paragraph count, and only when on.
     dev.cmd(f"CMD:PDFMERGE 0", wait=3.0)
-    dev.cmd(f"CMD:PDF {book}", wait=15.0)
-    checks.ok("pdf reader opened", any("Entering activity: PdfReader" in line for line in dev.lines))
-    off_dump = dev.cmd("CMD:PDFNEXT", wait=8.0)
+    # Wait for the event, not for a fixed sleep: opening a text page costs 20-30 s of
+    # reflow work here (measured `PdfReader first frame: render=25,955ms`, AGENTS.md 85.8),
+    # so a 15 s wait reported "the reader did not open" about a device that opened it fine.
+    dev.cmd(f"CMD:PDF {book}", wait=90.0, stop="Entering activity: PdfReader")
+    checks.ok("pdf reader opened", any("Entering activity: PdfReader" in line for line in dev.lines),
+              f"(opened nothing within 90 s of CMD:PDF; tail={dev.lines[-3:]})")
+    off_dump = dev.cmd("CMD:PDFNEXT", wait=60.0, stop="reflow engine:")
     dev.cmd("CMD:PDFMERGE 1", wait=3.0)
-    on_dump = dev.cmd("CMD:PDFNEXT", wait=8.0)
+    on_dump = dev.cmd("CMD:PDFNEXT", wait=60.0, stop="reflow engine:")
     merge_on = parse_merge(on_dump)
     checks.ok("merge logs blocks -> paragraphs when on", merge_on is not None,
               f"(no merge line in {[l for l in on_dump if 'reflow' in l][:3]})")
@@ -288,8 +301,11 @@ def main() -> int:
             checks.ok("engine ABI matches this tree", status["abi"] == want_abi,
                       f"(device abi={status['abi']}, header says {want_abi})")
         if want_tag:
-            checks.ok("running firmware matches the staged manifest", status["tag"] == want_tag,
-                      f"(device tag={status['tag']}, manifest says {want_tag})")
+            matched = [channel for channel, tag in want_tag.items() if tag == status["tag"]]
+            checks.ok("running firmware matches a staged manifest channel", bool(matched),
+                      f"(device tag={status['tag']}, staged={want_tag})")
+            if matched:
+                print(f"   paired with: {', '.join(matched)}")
 
     # 1a. The read-only bench form must not mutate.  It used to fall through with
     #     on==false, so merely looking at the option persisted "off".
@@ -333,15 +349,97 @@ def main() -> int:
                   f"strongest reduction page {worst[0]} ({worst[1]} -> {worst[2]})")
 
     # 2. D1: selection, drag-extend and the lookup anchor on the reflow page.
-    plain = parse_sel(dev.cmd(f"CMD:PDFSEL {TAP[0]} {TAP[1]}", wait=5.0))
+    #
+    # ★ First find a page that *has* reflowed text. The reader resumes where it was
+    #   left, and a bench card mixes scanned (bitmap) and text pages, so every
+    #   selection assertion below used to fail as a cascade from one cause:
+    #   `sel probe: no reflow words on screen (bitmap page / not reflowed)`. That is
+    #   a fixture/position problem, not a feature failure -- and a red that is
+    #   really "we looked at the wrong page" trains people to ignore the harness.
+    # The reader resumes where it was left; the last screens of a reflowed page can
+    # be blank, and paging forward from there only goes further off the text. The
+    # firmware now says which screen it is on, so walk backwards first.
+    miss = re.compile(r"sel probe: no reflow words \(mode=(\w+) screen=(\d+)/(\d+) lines=(\d+)\)")
+
+    def probe_state(lines):
+        for line in lines:
+            if (m := miss.search(line)):
+                mode, screen, total, lines_count = m.group(1), *tuple(int(g) for g in m.groups()[1:])
+                return {"mode": mode, "screen": screen, "screens": total, "lines": lines_count}
+        return None
+
+    # Self-targeting: when the fixed bench coordinate falls outside the text, the
+    # firmware reports the span the words actually occupy, so the probe aims at its
+    # centre instead of failing because a layout changed. A harness that needs its
+    # magic numbers hand-tuned after every typographic change is a harness nobody runs.
+    probe_point = TAP
+    text_box = None
+    span_re = re.compile(r"sel probe: no word at \d+,\d+ \(words=\d+ text spans x=(\d+)\.\.(\d+) y=(\d+)\.\.(\d+)\)")
+    words_page = None
+    last_state = None
+    for step in range(14):
+        out = dev.cmd(f"CMD:PDFSEL {probe_point[0]} {probe_point[1]}", wait=5.0)
+        if (probe := parse_sel(out)) and probe["words"] > 0:
+            words_page = step
+            break
+        re_aimed = False
+        for line in out:
+            if (m := span_re.search(line)):
+                x0, x1, y0, y1 = (int(g) for g in m.groups())
+                probe_point = ((x0 + x1) // 2, (y0 + y1) // 2)
+                text_box = (x0, x1, y0, y1)
+                print(f"   re-aimed the probe into the text span: {probe_point}")
+                re_aimed = True
+                break
+        if re_aimed:
+            continue  # same screen, corrected coordinate -- no turn needed
+        state = probe_state(out)
+        if state is None:
+            break  # the miss line is absent: this build predates the diagnostic
+        # `mode=paged` is the product rule, not a failure: a page that contains a
+        # figure keeps the bitmap path (reflowing would drop it). So keep turning --
+        # the reader may have resumed on an image page while a later page is text.
+        last_state = state
+        # Sweep forward first, then backwards: a document can open (or resume) on an
+        # image page with its text pages *behind* the current one, and turning only
+        # forward from the last page is a no-op -- which is exactly how "no reflow
+        # words anywhere" got manufactured by the bench, not the reader.
+        turn = "CMD:PDFNEXT" if step < 7 else "CMD:PDFPREV"
+        dev.cmd(turn, wait=25.0)  # a reflowed page takes seconds to rebuild
+    checks.ok("a reflowed text page is reachable from the resume point", words_page is not None,
+              f"(no reflow words in 14 turns; last state {last_state}: pages with a figure keep "
+              "the bitmap path by design)")
+
+    # Points derived from where the text actually is, so the drag assertions stay
+    # meaningful after any layout change (see the self-targeting walk above).
+    tap = probe_point
+    if text_box:
+        x0, x1, y0, y1 = text_box
+        drag_point = (x0 + 3 * (x1 - x0) // 4, y0 + 3 * (y1 - y0) // 4)
+        up_point = (x0 + (x1 - x0) // 4, y0 + (y1 - y0) // 4)
+    else:
+        drag_point = (min(tap[0] + 140, DRAG[0]), min(tap[1] + 180, DRAG[1]))
+        up_point = (max(tap[0] - 140, 8), max(tap[1] - 180, 8))
+    plain = parse_sel(dev.cmd(f"CMD:PDFSEL {tap[0]} {tap[1]}", wait=5.0))
     checks.ok("tap resolves a selection", plain is not None and plain["words"] > 0,
-              "(sel probe reported none: is this page reflowed?)")
-    dragged = parse_sel(dev.cmd(f"CMD:PDFSEL {TAP[0]} {TAP[1]} {DRAG[0]} {DRAG[1]}", wait=5.0))
+              f"(sel probe reported none at {tap}: is this page reflowed?)")
+    dragged = parse_sel(dev.cmd(f"CMD:PDFSEL {tap[0]} {tap[1]} {drag_point[0]} {drag_point[1]}", wait=5.0))
     checks.ok("drag extends the range", bool(dragged) and dragged["end"] > dragged["start"],
               f"(start {plain and plain['start']} -> end {dragged and dragged['end']})")
-    checks.ok("drag has a lookup anchor", bool(dragged) and dragged["anchor"] > 0,
-              "(anchorBytes=0 would break the EPUB-parity dictionary lookup)")
-    clamped = parse_sel(dev.cmd(f"CMD:PDFSEL {TAP[0]} {TAP[1]} 1 1", wait=5.0))
+    # ★ anchorBytes is the byte offset of the *tapped* word inside the joined quote,
+    #   so a forward drag must report 0 -- the tapped word is the head. The old
+    #   assertion here demanded >0 on a forward drag, which is the one case where 0
+    #   is right; it would have failed a correct build and passed a broken one.
+    #   The EPUB-parity claim is: forward drag -> anchor stays at the head,
+    #   backward drag -> anchor is a suffix of the range, so its offset is >0.
+    checks.ok("forward drag keeps the lookup anchor on the tapped word",
+              bool(dragged) and dragged["anchor"] == 0,
+              f"(anchorBytes={dragged and dragged['anchor']}; nonzero means the range head moved)")
+    backward = parse_sel(dev.cmd(f"CMD:PDFSEL {up_point[0]} {up_point[1]} {tap[0]} {tap[1]}", wait=5.0))
+    checks.ok("backward drag looks up the tapped word, not the range head",
+              bool(backward) and backward["anchor"] > 0,
+              f"(anchorBytes={backward and backward['anchor']}, range {backward and [backward['start'], backward['end']]})")
+    clamped = parse_sel(dev.cmd(f"CMD:PDFSEL {tap[0]} {tap[1]} 1 1", wait=5.0))
     checks.ok("drag cannot cross the start", bool(clamped) and clamped["end"] >= clamped["start"],
               "(shared geometry clamp failed)")
 
@@ -354,14 +452,14 @@ def main() -> int:
                 return int(m.group(1))
         return None
 
-    start_back = dev.cmd(f"CMD:PDFSEL {TAP[0]} {TAP[1]} {DRAG[0]} {DRAG[1]} 1", wait=5.0)
+    start_back = dev.cmd(f"CMD:PDFSEL {tap[0]} {tap[1]} {drag_point[0]} {drag_point[1]} 1", wait=5.0)
     start_sel = parse_sel(start_back)
     checks.ok("the start handle is the one that moved", drag_field(start_back) == 1,
               f"(drag={drag_field(start_back)}; the 5th argument is not reaching the reader)")
     checks.ok("start handle cannot cross the end",
               bool(start_sel) and start_sel["end"] >= start_sel["start"], f"({start_sel})")
     checks.ok("start handle reports which end moved, so the two paths stay distinct",
-              drag_field(dev.cmd(f"CMD:PDFSEL {TAP[0]} {TAP[1]} {DRAG[0]} {DRAG[1]} 2", wait=5.0)) == 2,
+              drag_field(dev.cmd(f"CMD:PDFSEL {tap[0]} {tap[1]} {drag_point[0]} {drag_point[1]} 2", wait=5.0)) == 2,
               "(both handles report the same id)")
 
     # 2b. The EPUB-parity editing state: a highlight made from the bar must be
@@ -384,14 +482,14 @@ def main() -> int:
                 found = (int(m.group(1)), int(m.group(2)))
         return found
 
-    dev.cmd(f"CMD:PDFSEL {TAP[0]} {TAP[1]}", wait=4.0)
+    dev.cmd(f"CMD:PDFSEL {tap[0]} {tap[1]}", wait=4.0)
     created = dev.cmd("CMD:PDFSELACTION 1", wait=6.0)  # chip 1 = Highlight
     first_press = parse_edit(created)
     after_create = counts(created)
     checks.require("fresh selection reports no annotation under it", first_press in (-1, None),
                    "this page already carries an annotation from an earlier run",
                    f"(editing={first_press})")
-    again = dev.cmd(f"CMD:PDFSEL {TAP[0]} {TAP[1]}", wait=5.0)
+    again = dev.cmd(f"CMD:PDFSEL {tap[0]} {tap[1]}", wait=5.0)
     editing = parse_edit(again)
     checks.ok("pressing inside the new highlight enters edit mode", editing is not None and editing >= 0,
               f"(editing={editing}; the quote-based match did not find it)")
@@ -403,7 +501,7 @@ def main() -> int:
                    deleted is not None and deleted[1] == after_create[1] - 1,
                    "the create step did not log a persist line to compare against",
                    f"(after create {after_create}, after delete {deleted})")
-    after_delete = parse_edit(dev.cmd(f"CMD:PDFSEL {TAP[0]} {TAP[1]}", wait=5.0))
+    after_delete = parse_edit(dev.cmd(f"CMD:PDFSEL {tap[0]} {tap[1]}", wait=5.0))
     checks.require("the next press is a fresh selection", after_delete in (-1, None),
                    "an annotation from an earlier run still covers this spot",
                    f"(editing={after_delete})")
@@ -412,7 +510,7 @@ def main() -> int:
     # 2e. Widening with the keys, which is the state a dictionary lookup leaves the
     #     EPUB reader in and used not to exist at all on the PDF page.  Everything here
     #     goes through the shared selection_geom::indexOf()/stepWord() rule.
-    dev.cmd(f"CMD:PDFSEL {TAP[0]} {TAP[1]}", wait=4.0)
+    dev.cmd(f"CMD:PDFSEL {tap[0]} {tap[1]}", wait=4.0)
     w1 = dev.cmd("CMD:PDFSELACTION 101", wait=5.0)  # Right
     widen_first = parse_widen(w1)
     checks.ok("the widen hook reaches the reader",
@@ -454,9 +552,9 @@ def main() -> int:
     # (page,range) alone, so the second highlight silently deleted the first.
     # Deltas again: the page may start with annotations from a previous run, so the
     # claim under test is "the second create also added one", not "the count is 2".
-    before_pair = counts(dev.cmd(f"CMD:PDFSEL {TAP[0]} {TAP[1]}", wait=4.0) +
+    before_pair = counts(dev.cmd(f"CMD:PDFSEL {tap[0]} {tap[1]}", wait=4.0) +
                          dev.cmd("CMD:PDFSELACTION 1", wait=6.0))
-    dev.cmd(f"CMD:PDFSEL {TAP[0]} {TAP[1]} {DRAG[0]} {DRAG[1]}", wait=5.0)
+    dev.cmd(f"CMD:PDFSEL {tap[0]} {tap[1]} {drag_point[0]} {drag_point[1]}", wait=5.0)
     second = counts(dev.cmd("CMD:PDFSELACTION 1", wait=6.0))
     checks.ok("first highlight persists", before_pair is not None, "(no persist line after the first chip)")
     checks.ok("a second highlight on the same page is not swallowed",
@@ -466,11 +564,11 @@ def main() -> int:
     # 2c-bis. A selection NOTE must be visible and pressable.  annotationSpanOnLine()
     # used to reject Kind::Note outright, so a note drew nothing at all and could not be
     # re-opened or deleted from the page -- only from the annotations list.
-    dev.cmd(f"CMD:PDFSEL {TAP[0]} {TAP[1]}", wait=4.0)
+    dev.cmd(f"CMD:PDFSEL {tap[0]} {tap[1]}", wait=4.0)
     noted = dev.cmd("CMD:PDFSELACTION 2", wait=6.0)  # chip 2 = Note on a fresh selection
     checks.ok("note persists", any("annotations persisted" in line for line in noted),
               "(no persist line after the Note chip)")
-    reopened = parse_edit(dev.cmd(f"CMD:PDFSEL {TAP[0]} {TAP[1]}", wait=5.0))
+    reopened = parse_edit(dev.cmd(f"CMD:PDFSEL {tap[0]} {tap[1]}", wait=5.0))
     checks.ok("pressing inside the note enters edit mode",
               reopened is not None and reopened >= 0,
               f"(editing={reopened}; notes were once filtered out of span matching)")
@@ -480,12 +578,12 @@ def main() -> int:
     #     so without the whitespace-insensitive pass the match fails and the reader
     #     falls back to line numbers describing the PREVIOUS layout (one line longer).
     dev.cmd("CMD:PDFMERGE 1", wait=3.0)
-    dev.cmd(f"CMD:PDFSEL {TAP[0]} {TAP[1]} {DRAG[0]} {DRAG[1]}", wait=5.0)
+    dev.cmd(f"CMD:PDFSEL {tap[0]} {tap[1]} {drag_point[0]} {drag_point[1]}", wait=5.0)
     made = dev.cmd("CMD:PDFSELACTION 1", wait=6.0)
     checks.ok("highlight created for the toggle test",
               any("annotations persisted" in line for line in made), "(no persist line)")
     dev.cmd("CMD:PDFMERGE 0", wait=3.0)
-    after_toggle = dev.cmd(f"CMD:PDFSEL {TAP[0]} {TAP[1]}", wait=6.0)
+    after_toggle = dev.cmd(f"CMD:PDFSEL {tap[0]} {tap[1]}", wait=6.0)
     re_found = parse_edit(after_toggle)
     checks.ok("toggling the merge does not orphan the highlight",
               re_found is not None and re_found >= 0,
@@ -504,13 +602,14 @@ def main() -> int:
     #   fixture a feature failure.
     busy = dev.cmd("CMD:PDFMODINSTALL /pdfmod.bin", wait=8.0)
     refused_busy = any("status=5" in line for line in busy)
-    refused_earlier = any("status=2" in line for line in busy)
+    refused_earlier = any(("status=2" in line or "status=1" in line) for line in busy)
     if refused_busy:
         checks.ok("install refuses with Busy while a PDF is open", True)
     elif refused_earlier:
         checks.skipped.append((
             "install refuses with Busy while a PDF is open",
-            "/pdfmod.bin is not on the card, so the geometry gate answers first (status=2); "
+            "/pdfmod.bin is not usable from the card (status=1 not found / status=2 bad header), "
+            "so an earlier gate answers first; "
             "the ordering is correct -- put a real engine image on the SD to exercise the Busy branch"))
         print("skip install refuses with Busy while a PDF is open  "
               "(no /pdfmod.bin on the card; status=2 proves the earlier gate ran)")

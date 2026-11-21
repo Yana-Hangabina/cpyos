@@ -1727,20 +1727,42 @@ Treatment, in force order:
    withheld list, helpers still flow, real builder output clean, linked module
    ELF references none).
 
-### 2. Wi-Fi re-enable aborted inside PHY init (gate added)
+### 2. The PHY tracking timer, created by modem sleep, aborted on a thin heap (fixed)
 
-`ESP_ERROR_CHECK failed: esp_err_t 0x101 (ESP_ERR_NO_MEM) at phy_common.c:118
-func: phy_track_pll_init, expression: esp_timer_create(...)` -- IDF aborts, so the
-device reboots.  It happens on the *second* Wi-Fi start in a session that had a
-PDF open: internal heap measured `free=23,947 largest=13,812` in the failing
-population versus `free=27,639 largest=17,396` in the succeeding one.
+```
+ESP_ERROR_CHECK failed: esp_err_t 0x101 (ESP_ERR_NO_MEM) at phy_common.c:118
+func: phy_track_pll_init, expression: esp_timer_create(&phy_track_pll_timer_args, ...)
+```
 
-Treatment: `NetworkStartup::canAffiliate()` compares internal free/largest against
-thresholds taken from those two populations, `setMode()` refuses before
-`WiFi.mode()` when they are not met, and callers surface 内存不足 instead of
-letting the IDF crash the device.  Refusing costs the user a retry; aborting cost
-them the session, their place in the book, and a reboot.
+Two earlier explanations of this were wrong, and both are worth naming because they
+shaped the first two fixes:
 
-Root reduction (not yet done): the PDF session holds ~50 KB of internal RAM that
-Wi-Fi needs.  When that is reclaimed at reader exit, the gate should stop
-tripping -- see the retained-memory notes in AGENTS.md section 83.1.
+* "it happens on the second `WiFi.mode()` of a session" -- no. `phy_track_pll_init()`
+  is called by IDF's **modem-sleep PHY power gating**, i.e. every time the radio
+  sleeps toward a DTIM beacon, at a moment chosen by the power manager. No call site
+  guards it, which is why gating the start call never stopped it.
+* "the `largest` free block predicts it" -- no, and this is the second time a
+  contiguous-block threshold in this area was wrong (it also refused an update whose
+  radio was already connected, at `largest=3,828`). Measured: association *succeeded*
+  at internal `largest=7,156`, and `esp_wifi_init` once failed with `ESP_ERR_NO_MEM`
+  at a *larger* `largest=7,668`. The driver wants many small internal/DMA blocks, so
+  total free is the quantity that means anything.
+
+Fix, in force order:
+1. **Make the code path not exist**: keep modem sleep off while the STA is up.
+   Asking once at `WiFi.mode()` is not enough -- the driver is not started there, and
+   Arduino's connect path plus `WifiPowerSaveGuard`'s restore both write `MIN_MODEM`
+   back. `NetworkStartup::pollIdle()` therefore re-asserts `WIFI_PS_NONE` once a
+   second, logs the verified transition per radio session, and logs ERR when it
+   cannot be applied while connected. `CMD:WIFIPS` reads the state back on demand
+   (`exp/pdf_wifi_repro.py` fails a round unless PS is *proven* off).
+2. **One owner for the memory decision**: `NetworkStartup::canAffiliate()` is applied
+   inside `setMode()` *after* `prepare()` reclaimed render/font memory, on total
+   internal free. Callers do not keep their own thresholds; the update screen only
+   asks it afterwards to name the reason (内存不足 vs 网络不通).
+
+Cost of (1) is idle-connected current while the radio is up -- accepted, against a
+reboot in the middle of a book. The deeper reduction (why internal RAM gets to a few
+KB at all) is tracked in AGENTS.md section 85.4: Wi-Fi association itself is what
+takes ~39 KB and drops `largest` from 31.7 KB to 11.3 KB, and radio release on idle is
+still disabled because every teardown variant so far panics inside `tcpip_thread`.

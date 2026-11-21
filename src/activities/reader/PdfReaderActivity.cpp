@@ -2051,12 +2051,30 @@ void PdfReaderActivity::debugSelectionAction(const int choice) {
 void PdfReaderActivity::debugSelectionAt(const int x, const int y, const int dragX, const int dragY,
                                        const int dragHandle) {
   if (reflowWords_.empty()) {
-    LOG_INF("PDF", "sel probe: no reflow words on screen (bitmap page / not reflowed)");
+    // Say which state we are actually in. "bitmap page / not reflowed" was a guess
+    // written when this line had one cause; with the reader resuming mid-document,
+    // in a reflowed file, on a screen with no text, it was indistinguishable from a
+    // real failure -- and a bench line nobody can interpret is how a harness starts
+    // being ignored.
+    LOG_INF("PDF", "sel probe: no reflow words (mode=%s screen=%d/%d lines=%u)",
+            reflowMode_ ? "reflow" : "paged", static_cast<int>(reflowScreen_),
+            static_cast<int>(reflowScreens_), static_cast<unsigned>(reflowLines_.size()));
     return;
   }
   beginSelection(x, y);
   if (!selectionActive_) {
-    LOG_INF("PDF", "sel probe: no word at %d,%d (nearest returned none)", x, y);
+    // Report where the text actually is, so a bench coordinate can be chosen (or a
+    // stale one recognized as stale) without a screenshot.
+    int minX = reflowWords_.front().x, maxX = minX;
+    int minY = reflowWords_.front().y, maxY = minY;
+    for (const auto& word : reflowWords_) {
+      minX = std::min(minX, static_cast<int>(word.x));
+      maxX = std::max(maxX, static_cast<int>(word.x + word.w));
+      minY = std::min(minY, static_cast<int>(word.y));
+      maxY = std::max(maxY, static_cast<int>(word.y + word.h));
+    }
+    LOG_INF("PDF", "sel probe: no word at %d,%d (words=%u text spans x=%d..%d y=%d..%d)", x, y,
+            static_cast<unsigned>(reflowWords_.size()), minX, maxX, minY, maxY);
     return;
   }
   if (dragX >= 0 && dragY >= 0 && (dragHandle == 1 || dragHandle == 2)) {
@@ -2561,6 +2579,8 @@ void PdfReaderActivity::buildReflow(const int usableWidth, const int pageHeight,
     // scale the advances by full/printed-sum; otherwise lines fit the model but
     // overflow the panel.  Candidate growth is still avoided (it re-prewarms the
     // whole prefix on every character and took ~22 s per page).
+    const uint32_t measureStartedAt = millis();
+    unsigned measureCalls = 0;
     int asciiWidth[128];
     for (auto& w : asciiWidth) w = -1;
     std::vector<int> rawWidths;
@@ -2575,10 +2595,14 @@ void PdfReaderActivity::buildReflow(const int usableWidth, const int pageHeight,
       cbuf[n] = '\0';
       int raw;
       if (cp < 128) {
-        if (asciiWidth[cp] < 0) asciiWidth[cp] = renderer.getTextWidth(paraFont, cbuf);
+        if (asciiWidth[cp] < 0) {
+          asciiWidth[cp] = renderer.getTextWidth(paraFont, cbuf);
+          ++measureCalls;
+        }
         raw = asciiWidth[cp];
       } else {
         raw = renderer.getTextWidth(paraFont, cbuf);
+        ++measureCalls;
       }
       rawWidths.push_back(raw);
       rawSum += raw;
@@ -2586,6 +2610,8 @@ void PdfReaderActivity::buildReflow(const int usableWidth, const int pageHeight,
     }
     const int fullWidth = renderer.getTextWidth(paraFont, para.c_str());
     const float widthScale = rawSum > 0 ? static_cast<float>(fullWidth) / rawSum : 1.0f;
+    LOG_INF("PDF", "reflow measure: %u codepoints in %u ms (chars=%u)", measureCalls,
+            static_cast<unsigned>(millis() - measureStartedAt), static_cast<unsigned>(rawWidths.size()));
 
     struct CharInfo {
       uint32_t cp = 0;

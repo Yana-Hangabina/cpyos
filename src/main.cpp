@@ -2888,11 +2888,12 @@ void loop() {
         LOG_ERR("PDF", "serial CMD:PDF opening %s", openPath.c_str());
         activityManager.pushActivity(std::make_unique<PdfReaderActivity>(
             renderer, mappedInputManager, openPath.c_str(), false));
-      } else if (cmd == "PDFNEXT") {
+      } else if (cmd == "PDFNEXT" || cmd == "PDFPREV") {
         auto* pdfActivity = pdfForeground(activityManager, cmd.c_str());
         if (pdfActivity) {
-          LOG_ERR("PDF", "serial CMD:PDFNEXT");
-          pdfActivity->pageTurn(true);
+          const bool forward = cmd == "PDFNEXT";
+          LOG_ERR("PDF", "serial CMD:%s", cmd.c_str());
+          pdfActivity->pageTurn(forward);
           pdfActivity->requestUpdate();
         }
       } else if (cmd.startsWith("PDFNOTE")) {

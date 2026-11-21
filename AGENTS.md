@@ -1541,3 +1541,111 @@ abort() was called at PC 0x40385587 on core 0
 - 提交：`64e088a6 wifi: enforce modem-sleep-off as a policy, and make it provable`。
 - 设备当前运行含 §85.3 门控修复的镜像；`pdf-engine-test/` 已重新配对并推送
   （site-only `93c2803d`），Pages 部署后 `PDFENGUPDATE` 走的就是这条链。
+
+### 85.6 第二次把门控放错地方：`largest` 根本不是预测量（已改为 `setMode` 内的 free 判据）
+
+同一道 12 KB 连续块的闸门，第二次证明自己不该存在。两个实测点互相矛盾：
+
+| 观测 | internal free | internal largest | 结果 |
+|---|---:|---:|---|
+| 拒绝（旧门控，未联网就先看 largest） | 56,939 | **23,540** | 门控跑在 `prepare()` 之前，此时字体还没回收 |
+| 成功关联 | 22,511 | **7,156** | DMA largest 5,620，`WiFi mode ready` 后 free=23,539 / largest=10,740 |
+| 曾报 `esp_wifi_init ESP_ERR_NO_MEM` | （未记） | 7,668 | 比上面那次**成功**的 largest 还大 |
+
+⇒ **`largest_free_block` 不预测 Wi-Fi 起不起得来**（驱动要的是很多小块 internal/DMA，
+不是一个大块），任何建在它上面的阈值都会既误拒又漏拒。而活动页那道闸门跑在
+`NetworkStartup::prepare()` **之前**，等于在回收发生前判断回收后的事。
+
+改法（治本，不是调数字）：
+- **归一处只有一个**：`NetworkStartup::canAffiliate(verbose)` 在 `setMode()` 里
+  **`prepare()` 之后**执行，所有走 setMode 的联网入口共享同一条判据；
+  活动页不再自己猜，只在失败后用 `canAffiliate(false)` 区分「内存不够」与「网络不通」，
+  两者给不同文案（`STR_DICT_LOW_MEMORY` / `STR_WIFI_CONN_FAILED`）。
+- 判据换成 **总 free ≥ 12 KiB**，注释里明说这是**插值不是边界**：
+  它低于每一次观测到的成功、高于驱动完全拿不到内存的状态；
+  真正的权威仍是驱动自己的 `ESP_ERR_NO_MEM`，而拒绝一次是可恢复的，
+  误拒一次的代价只是"多点一次更新没反应"。
+- 每次真的因内存拒绝，日志打 free/largest/DMA largest 三个数，
+  下一次再要调阈值就有依据，而不是再猜一轮。
+
+★ 这条通用规则值得进 §60：**内存门控必须(a)归拥有该资源生命周期的那一个模块所有，
+(b)在它自己做的回收之后评估，(c)用真的预测量（总量 vs 最大块是两回事）。**
+本项目已经在 Wi-Fi（§60 规则 2）和 TLS（§59.10 分配器改 PSRAM）上各踩过一次同形错误。
+
+### 85.7 需求 3 的网络路径已在真机闭环（2026-11-20）
+
+同一台机器、连着手机热点、且**先做过两轮 PDF 会话**（也就是最容易内存不足的状态）：
+
+```
+[NET] after font reclaim: internal free=66423 ... PSRAM free=4316416
+[NET] WiFi mode ready: internal free=23539 largest=10740
+[PDFENG] saved network connect ok
+[NET] modem sleep is off (verified on the idle path)          ← §85.2 的策略被证明生效
+[PDFENG] manifest candidate 1/1 (…) -> ok, 204 bytes, err=0
+[PDFENG] tag check: have=1 match=1 manifest=ee04.. running=ee04..
+[HTTP]  Downloaded 1863304 bytes                               ← 61.5 s，无一次误判停滞
+[PDFM]  module installed: 1863304 bytes
+[PDFENG] engine installed from the network image
+```
+
+之后 `engine status: loaded=1 abi=3 runningTag=ee04d8393a27`、
+`engine loaded: code=1133504`、`reflow engine: 16 blocks -> 16 paragraphs split=off`、
+`SCANSTATS frames=7 us=3415882`（**488 ms/帧**）——
+即"网上下载 → 校验 → 落盘 → 重载 → 出图"整条链在真机成立，
+**用户不需要再碰 SD 卡或网页刷机**。
+
+崩溃序列回归同机同热点：`exp/pdf_wifi_repro.py --rounds 3 --pages 3` →
+**3/3 clean**，每轮都报 `modem sleep off (get=0 ps=0 status=3)`。
+
+另一条同样重要的负例（同一晚早些时候）：设备跑新固件、而 **production 通道还是旧配对**时，
+更新器读到的是 `tag check: have=1 match=0 manifest=bf27.. running=9a08..` →
+`failure=6 engine build does not match this firmware`，
+**在下载之前**就拒，用户不会白等 1.9 MB。这正是 appTag 绑定想买错引擎时也拦得住的证据。
+
+### 85.8 ★ 那 21 条 FAIL 全是验收脚本自己的错（不是 D1 回归）
+
+矩阵跑出 16 passed / 21 failed，看起来像选区整条链崩了。固件新加的自述行一句话就定了性：
+
+```
+sel probe: no reflow words (mode=paged screen=0/0 lines=0)
+```
+
+`mode=paged` 是**产品规则**而不是故障：`buildReflow()` 里
+`if (hasImages && !allowMixed) return;` —— 含图/表的页保留位图路径（reflow 会把图丢掉），
+这是既定的"文字页重排，其它保持图片"。读者从**上一位置**续读，脚本落在了一页带图的页上，
+而我那版"找文字页"的走查逻辑**一见 paged 就 break**，于是后面每一条断言都拿到 None，
+21 条 FAIL 全部是这一处的级联。
+
+三条脚本错误，各自都已修：
+1. **`anchorBytes > 0` 这条断言本来就是错的。** 它是"*被按下的那个词*在拼接引文里的字节偏移"，
+   所以**向前拖**时 0 才是正确的（锚词就是引文开头）；旧断言会在**正确**的固件上失败、
+   在**错误**的固件上通过。现在钉的是真语义：向前拖 `anchorBytes==0` 且 range 变长，
+   向后拖 `anchorBytes>0`（锚词成了引文后缀，查词仍查点中的那个词）。
+2. **走查方向错了**：paged 页要继续翻页找文字页（14 步），而不是停住；
+   失败信息带上最后一次的 `{mode,screen,screens,lines}`，好让"这本书全是图"和"脚本不会开页"可分。
+3. **写死的 bench 坐标**：固件现在在无命中时回报文字实际包围盒
+   （`no word at x,y (words=N text spans x=a..b y=c..d)`），脚本据此把探针**自我对准**文本。
+   排版一变就要手调魔数的验收脚本，最后就是没人跑。
+
+★ 顺带量到一个**真实性能问题**（与崩溃无关，但值得记，且已拿到单次成本）：
+打开 `/testcomplex.pdf` 的 `PdfReader first frame: render≈25.7 s`，
+串口时间戳把它分成 提取 ~5.9 s + **重排构建 ~12 s** + 上屏 ~6.8 s 三段。
+新增的计数日志给出了单次成本：
+
+```
+reflow measure: 63 codepoints in 1097 ms (chars=389)   ← 17 ms / 次
+reflow measure: 47 codepoints in 1687 ms (chars=669)   ← 36 ms / 次
+reflow measure: 29 codepoints in  300 ms (chars= 72)
+```
+
+即 `buildReflow()` 里**每个非 ASCII 码位一次 `getTextWidth(font, 单字)`**（ASCII 有 128 槽记忆表，
+非 ASCII 没有），而一次单字测量在 SD 向量字面（`CPYOSCJKCore` 常驻 2.5 MB + MiSans `.cpfont`）
+上就要 20–36 ms。两个待办因此是分开的：
+1. **可立即做的线性优化**：给非 ASCII advance 做与 ASCII 同形的记忆表
+   （CJK 文本重复率高，2,000 字符 ≈ 600 唯一码位）。
+   ★ 但必须先验证 §63.4 记过的反例：**单字量与整串量可能解析到不同 fallback 面**，
+   现有代码已经用 `widthScale = 整段宽 / 单字和` 校正过这个不一致，
+   加缓存不能把这条校正绕过去。
+2. **真正该查的**：一次字形 advance 查询为什么要 20 ms 以上 —— 这是字体路径的问题，
+   不只影响 PDF（UI、EPUB 用同一条路）。上面 12 s 里仍有一部分未归因，
+   **不要**把"缓存能省多少"当成已知数写进任何总结。

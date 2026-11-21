@@ -306,9 +306,39 @@ def layout_shift_message(device: dict[str, tuple[int, int]],
     if here == there:
         return None
     return (f"the device's spiffs partition is at 0x{here[0]:x} ({here[1]:x} B) but this "
-            f"image's table puts it at 0x{there[0]:x} ({there[1]:x} B): writing this table "
-            f"moves the data partition, so every data blob must be rewritten in the same "
-            f"operation. Re-run with --full (app + partition table + data blobs).")
+            f"image's table puts it at 0x{there[0]:x} ({there[1]:x} B), so the firmware "
+            f"about to be written would read the five data blobs at offsets this device's "
+            f"table does not have. Re-run with --full, which writes the partition table, "
+            f"the app and the data blobs in one operation.")
+
+
+def layout_decision(device: dict[str, tuple[int, int]] | None,
+                    target: dict[str, tuple[int, int]], *, full: bool) -> tuple[bool, str | None]:
+    """May this image be written onto a device whose table we just read?
+
+    Three cases, and the middle one is the bug this function exists to prevent:
+    * the tables agree -- proceed, quietly;
+    * they differ and `--full` is in play -- proceed, because --full rewrites the
+      partition table *and* all five blobs in the same operation, which is exactly the
+      remedy the message asks for. Guarding this case was the old inverted behaviour:
+      it blocked the safe path and let the dangerous one through unchecked;
+    * they differ without `--full` -- refuse. An app-only flash would leave the new
+      firmware reading blob offsets this device's table does not have, and esptool
+      would still print `Hash of data verified.` for everything it wrote.
+    """
+    if device is None:
+        return False, ("warning: could not read the device's partition table; cannot prove the "
+                       "data partition stays put under this image. Re-run with "
+                       "--skip-layout-check only if you know the device already carries this "
+                       "table.")
+    why = layout_shift_message(device, target)
+    if why is None:
+        return True, (f"device spiffs matches this image's table (0x{device['spiffs'][0]:x}); "
+                      "data blobs stay valid")
+    if full:
+        return True, ("note: this reinstall moves spiffs; the data blobs are rewritten with "
+                      "it, which is the supported way to change the layout")
+    return False, f"refusing to write this image: {why}"
 
 
 def read_device_partitions(port: str) -> dict[str, tuple[int, int]] | None:
@@ -479,22 +509,24 @@ def main() -> int:
     if not args.dry_run and not args.data_only:
         archive_pair(BUILD / "firmware.elf", BUILD / "firmware.bin", PDFMOD)
 
-    # A table write is the one action here that can silently invalidate the data
-    # blobs, and it is the one thing the local files cannot answer: the device may be
-    # sitting on another branch's layout.  Checked before anything is archived or
-    # written, and also under --dry-run, because that flag exists to reveal exactly
-    # this kind of surprise.
-    if (args.first_install or args.full) and not args.skip_layout_check:
+    # Moving the data partition is the one action here that fails silently, and the
+    # one thing the local files cannot answer: the device may be sitting on another
+    # branch's layout. Checked before anything is archived or written, and also under
+    # --dry-run, because that flag exists to reveal exactly this kind of surprise.
+    # It runs on every path that writes an app image, not only the paths that write a
+    # partition table -- the app-only flash is what people actually run, and it is the
+    # one that strands the blobs.
+    writes_an_app = not (args.data_only or args.pdfmod_only)
+    if writes_an_app and not args.skip_layout_check:
         device = read_device_partitions(args.port)
-        if device is None:
-            print("warning: could not read the device's partition table; cannot prove the "
-                  "data partition stays put. Re-run with --skip-layout-check to proceed.",
-                  file=sys.stderr)
+        allowed, message = layout_decision(device, p, full=args.full)
+        if message:
+            print(message, file=sys.stderr if not allowed else sys.stdout)
+        if not allowed:
             return 1
-        if (why := layout_shift_message(device, p)):
-            raise SystemExit(f"refusing to write this partition table: {why}")
-        print(f"device spiffs matches this image's table (0x{device['spiffs'][0]:x}); "
-              "data blobs stay valid")
+    elif args.skip_layout_check and writes_an_app:
+        print("layout check skipped by request: the device's table was not compared with "
+              "this image's", file=sys.stderr)
 
     writes: list[tuple[int, Path]] = []
     if args.pdfmod_only:
