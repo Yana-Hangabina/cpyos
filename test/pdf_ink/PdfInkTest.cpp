@@ -31,6 +31,40 @@ int main() {
   CHECK(!pdf_ink::blank(0.05f), "5% ink (a normal text page) was called blank");
   CHECK(!pdf_ink::blank(0.5f), "half the page inked was called blank");
 
+  // The ratio itself, from a synthetic histogram.  These are the numbers the
+  // device reports in 'rendered blank (ink N.NNN%)', so they must be the share
+  // of samples below the paper/ink midpoint -- not a guess.
+  uint32_t flatWhite[256] = {0};
+  flatWhite[255] = 1000;
+  CHECK(pdf_ink::inkFromHistogram(flatWhite, 255, 255, 1000) == 0.0f, "a flat white page reported ink");
+
+  uint32_t flatGrey[256] = {0};
+  flatGrey[180] = 1000;
+  CHECK(pdf_ink::inkFromHistogram(flatGrey, 180, 186, 1000) == 0.0f,
+        "a one-tone page with a narrow clip band reported ink");
+
+  uint32_t halfInk[256] = {0};
+  halfInk[0] = 500;
+  halfInk[255] = 500;
+  const float half = pdf_ink::inkFromHistogram(halfInk, 0, 255, 1000);
+  CHECK(half > 0.49f && half < 0.51f, "half-black/half-white did not report about 0.5");
+
+  uint32_t sparse[256] = {0};
+  sparse[10] = 10;
+  sparse[255] = 990;
+  const float sparseInk = pdf_ink::inkFromHistogram(sparse, 0, 255, 1000);
+  CHECK(sparseInk > 0.009f && sparseInk < 0.011f, "1% ink did not report about 0.01");
+  CHECK(!pdf_ink::blank(sparseInk), "a page with 1% ink was called blank");
+
+  // A sample exactly at the midpoint counts as ink (the '<=' in the rule).
+  uint32_t atMid[256] = {0};
+  atMid[127] = 200;
+  atMid[255] = 800;
+  const float midInk = pdf_ink::inkFromHistogram(atMid, 0, 255, 1000);
+  CHECK(midInk > 0.19f && midInk < 0.21f, "the midpoint sample was not counted as ink");
+
+  CHECK(pdf_ink::inkFromHistogram(flatWhite, 255, 255, 0) == 0.0f, "zero samples divided by zero");
+
   // Monotonic around the boundary: no ink ratio may change its verdict twice.
   bool seenInk = false;
   for (float r = 0.0f; r <= 0.01f; r += 1e-5f) {

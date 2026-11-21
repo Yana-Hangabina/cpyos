@@ -1,5 +1,8 @@
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
+
 // Did a degraded render actually put anything on the page?
 //
 // The fallback ladder ends with text-only passes (images skipped).  On a scan
@@ -15,5 +18,20 @@ namespace pdf_ink {
 constexpr float kMinInk = 5e-4f;  // 0.05% of the page
 
 inline bool blank(const float inkRatio) { return inkRatio < kMinInk; }
+
+// The ratio itself, kept here so it has a host test: `low`/`high` are the
+// percentile clip points stretchContrast() found, and the answer is the share of
+// samples below their midpoint.  A page with no paper/ink separation (low+24 >
+// high, i.e. one tone) has no ink to count -- reporting "everything is below the
+// midpoint" there would call a blank scan a fully inked page.
+inline float inkFromHistogram(const uint32_t* hist, const unsigned low, const unsigned high,
+                              const size_t total) {
+  if (total == 0) return 0.0f;
+  if (high < low + 24u) return 0.0f;
+  const unsigned mid = (low + high) / 2;
+  size_t dark = 0;
+  for (unsigned v = 0; v <= mid; ++v) dark += hist[v];
+  return static_cast<float>(dark) / static_cast<float>(total);
+}
 
 }  // namespace pdf_ink

@@ -803,18 +803,8 @@ void stretchContrast(fz_context* ctx, fz_pixmap* pix, int* outLow, int* outHigh,
   }
   if (outLow) *outLow = low;
   if (outHigh) *outHigh = high;
-  if (outInk) {
-    // A flat page (one tone) has no ink/paper separation at all: report zero,
-    // not "everything is below the midpoint".
-    float ratio = 0.0f;
-    if (high - low >= 24) {
-      const int mid = (low + high) / 2;
-      size_t dark = 0;
-      for (int v = 0; v <= mid; ++v) dark += hist[v];
-      ratio = static_cast<float>(dark) / static_cast<float>(total);
-    }
-    *outInk = ratio;
-  }
+  if (outInk) *outInk = pdf_ink::inkFromHistogram(hist, static_cast<unsigned>(low),
+                                                   static_cast<unsigned>(high), total);
   if (high - low < 24) return;  // already contrasty (or blank)
 
   unsigned char lut[256];

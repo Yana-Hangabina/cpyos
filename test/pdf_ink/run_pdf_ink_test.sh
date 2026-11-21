@@ -35,4 +35,8 @@ patch m3 "return inkRatio < kMinInk;" "return inkRatio <= kMinInk;" \
          "the floor literals in the test no longer describe the rule"
 NOW=$(shasum -a 256 "$SRC" | cut -d' ' -f1)
 [ "$NOW" = "$PRISTINE" ] || { echo "header changed under the test" >&2; exit 1; }
-echo "pdf ink: all checks and three mutations pass"
+echo "=== mutation 4: the one-tone guard disappears (a blank scan reads as full ink) ==="
+patch m4 "  if (high < low + 24u) return 0.0f;" "" "a flat page reports 100% ink"
+echo "=== mutation 5: the midpoint sample stops counting as ink ==="
+patch m5 "for (unsigned v = 0; v <= mid; ++v) dark += hist[v];" "for (unsigned v = 0; v < mid; ++v) dark += hist[v];" "the '<=' boundary is unpinned"
+echo "pdf ink: all checks and five mutations pass"
