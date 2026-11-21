@@ -12,6 +12,7 @@
 
 #include "ReaderActivity.h"
 #include "components/Toast.h"
+#include "PdfReaderUi.h"
 #include "ReaderToolbarUi.h"
 #include "Epub/AnnotationStore.h"
 #include "SelectionActionBar.h"
@@ -202,7 +203,7 @@ class PdfReaderActivity final : public ReaderActivity {
   uint8_t wifiWasOn_ = 0;
   bool wifiHintPending_ = false;
   uint32_t wifiHintShownMs_ = 0;
-  bool handleRenderFailedInput();
+  pdf_reader_ui::Input readReaderInput(const pdf_reader_ui::State& ui);
   void drawStatusBar() const;
   void saveProgress() const;
   void loadProgress();

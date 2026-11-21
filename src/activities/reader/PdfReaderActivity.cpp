@@ -4,6 +4,7 @@
 
 #include "PdfFailCardLayout.h"
 #include "PdfFailStreak.h"
+#include "PdfReaderUi.h"
 #include "PdfJobSlot.h"
 #include "PdfJobWait.h"
 #include "ReflowScale.h"  // the width-scale rule, host-tested in test/reflow_scale
@@ -1831,59 +1832,26 @@ void PdfReaderActivity::onEnter() {
   ReaderActivity::onEnter();
 }
 
-bool PdfReaderActivity::handleRenderFailedInput() {
-  mappedInput.update();
-  if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-    // Back keeps its usual meaning (leave the reader); a failed page must not
-    // trap the user in a book they can no longer read.
-    renderFailed_ = false;
-    requestUpdate();
-    return false;
-  }
-  if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-    renderFailed_ = false;
-    requestUpdate();  // opening the page on purpose clears its .failed marker
-    return true;
-  }
-  if (mappedInput.wasReleased(MappedInputManager::Button::PageForward)) {
-    renderFailed_ = false;
-    pageTurn(true);
-    requestUpdate();
-    return true;
-  }
-  if (mappedInput.wasReleased(MappedInputManager::Button::PageBack)) {
-    renderFailed_ = false;
-    pageTurn(false);
-    requestUpdate();
-    return true;
-  }
+
+pdf_reader_ui::Input PdfReaderActivity::readReaderInput(const pdf_reader_ui::State& ui) {
+  if (ui.loadFailed || ui.hintPending || ui.renderFailed) mappedInput.update();
+  if (mappedInput.wasReleased(MappedInputManager::Button::Back)) return pdf_reader_ui::Input::Back;
+  if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) return pdf_reader_ui::Input::Confirm;
+  if (mappedInput.wasReleased(MappedInputManager::Button::PageForward)) return pdf_reader_ui::Input::Next;
+  if (mappedInput.wasReleased(MappedInputManager::Button::PageBack)) return pdf_reader_ui::Input::Prev;
   int tapX = 0, tapY = 0;
   if (mappedInput.wasScreenTapped(tapX, tapY)) {
+    if (!ui.renderFailed) return pdf_reader_ui::Input::TapOther;
     const pdf_fail_card::Layout pills{{failRetryX_, failRetryY_, failRetryW_, failRetryH_},
                                       {failSkipX_, failSkipY_, failSkipW_, failSkipH_}};
-    const pdf_fail_card::Target target = pdf_fail_card::hitTest(pills, tapX, tapY);
-    const bool onSkip = target == pdf_fail_card::Target::Skip;
-    const bool onRetry = target == pdf_fail_card::Target::Retry;
-    // A tap that misses both pills counts as "retry": the card is the only live
-    // surface, so swallowing it silently would look like a dead button.
-    renderFailed_ = false;
-    if (onSkip && failEscalated_) {
-      // Nothing in this file renders here; "next page" would just show the same
-      // card again.  Leave the reader instead.
-      LOG_INF("PDF", "render-failure card: leave tapped (file unreadable here)");
-      finish();
-      return true;
+    switch (pdf_fail_card::hitTest(pills, tapX, tapY)) {
+      case pdf_fail_card::Target::Retry: return pdf_reader_ui::Input::TapRetry;
+      case pdf_fail_card::Target::Skip: return pdf_reader_ui::Input::TapSkip;
+      default: return pdf_reader_ui::Input::TapOther;
     }
-    if (onSkip) {
-      pageTurn(true);  // the rest of the book is still readable
-      LOG_INF("PDF", "render-failure card: skip tapped");
-    } else {
-      LOG_INF("PDF", "render-failure card: %s tapped", onRetry ? "retry" : "card");
-    }
-    requestUpdate();
-    return true;
   }
-  return true;  // swallow everything else: the card is the only live surface
+  if (ui.hintPending && millis() - wifiHintShownMs_ > 10000) return pdf_reader_ui::Input::HintTimeout;
+  return pdf_reader_ui::Input::None;
 }
 
 void PdfReaderActivity::loop() {
@@ -1908,39 +1876,38 @@ void PdfReaderActivity::loop() {
     return;
   }
 #endif
-  if (loadFailed_) {
-    // The card says the file cannot be shown; any single input leaves.
-    mappedInput.update();
-    int tapX = 0, tapY = 0;
-    if (mappedInput.wasReleased(MappedInputManager::Button::Back) ||
-        mappedInput.wasReleased(MappedInputManager::Button::Confirm) ||
-        mappedInput.wasReleased(MappedInputManager::Button::PageForward) ||
-        mappedInput.wasReleased(MappedInputManager::Button::PageBack) ||
-        mappedInput.wasScreenTapped(tapX, tapY)) {
-      LOG_INF("PDF", "leaving after a failed load");
-      finish();
-    }
-    return;
-  }
-  if (wifiHintPending_) {
-    // The one-shot notice is a modal: the tap that dismisses it must not also
-    // turn a page underneath.  Its dismissal lives here (the hint has no
-    // buttons) and swallows the rest of the frame's input.
-    mappedInput.update();
-    int hintTapX = 0, hintTapY = 0;
-    const bool dismiss = millis() - wifiHintShownMs_ > 10000 ||
-                         mappedInput.wasReleased(MappedInputManager::Button::Confirm) ||
-                         mappedInput.wasReleased(MappedInputManager::Button::Back) ||
-                         mappedInput.wasReleased(MappedInputManager::Button::PageForward) ||
-                         mappedInput.wasReleased(MappedInputManager::Button::PageBack) ||
-                         mappedInput.wasScreenTapped(hintTapX, hintTapY);
-    if (dismiss) {
+  // Who owns this frame's input, and what the input does there: one table
+  // (PdfReaderUi.h, host-tested) instead of three inline blocks whose ordering
+  // had already caused two bugs.
+  const pdf_reader_ui::State ui{loadFailed_, wifiHintPending_, renderFailed_, failEscalated_};
+  // Decide once: reading the input twice would consume the same release edge.
+  const pdf_reader_ui::Action action = pdf_reader_ui::decide(ui, readReaderInput(ui));
+  const bool skipForward = action == pdf_reader_ui::Action::SkipForward;
+  switch (action) {
+    case pdf_reader_ui::Action::Swallow:
+      return;
+    case pdf_reader_ui::Action::DismissHint:
       wifiHintPending_ = false;
       requestUpdate();
-    }
-    return;
+      return;
+    case pdf_reader_ui::Action::RetryPage:
+      renderFailed_ = false;
+      requestUpdate();  // opening the page on purpose clears its .failed marker
+      return;
+    case pdf_reader_ui::Action::SkipForward:
+    case pdf_reader_ui::Action::SkipBack:
+      renderFailed_ = false;
+      pageTurn(skipForward);
+      requestUpdate();
+      return;
+    case pdf_reader_ui::Action::LeaveReader:
+      LOG_INF("PDF", "leaving the reader from %s",
+              loadFailed_ ? "a failed load" : renderFailed_ ? "the failure card" : "the notice");
+      finish();
+      return;
+    case pdf_reader_ui::Action::Base:
+      break;
   }
-  if (renderFailed_ && handleRenderFailedInput()) return;
   if (wifiWasOn_ != 0 && SETTINGS.pdfWifiHintSeen == 0 && firstPagePresented_ && !wifiHintPending_) {
     // Say the side effect out loud the first time it happens (same one-shot
     // shape as the reader's gesture hint).  The radio really is off now, and a
