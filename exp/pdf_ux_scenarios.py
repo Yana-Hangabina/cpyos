@@ -192,12 +192,31 @@ def run_slow(port, path):
     port.drain(4)
 
 
+def run_bad(port, path):
+    """A file that is not a PDF: the reader must stay and say so, and one input
+    must leave it -- a silent jump to Home was the row-13 bug."""
+    if not fixture_present(port, path):
+        check("bad fixture is on the card", False, path + " not in CMD:LS output")
+        return
+    port.send("CMD:PDF " + path)
+    lines = port.until(r"document did not load", 30)
+    check("a non-PDF shows the unreadable card instead of leaving silently",
+          any("document did not load" in l for l in lines),
+          next((l for l in lines if "PDF" in l), "no load-failure line within 30 s"))
+    shot("load_card")
+    port.send("CMD:CONFIRM")
+    out = port.until(r"Popped from activity stack|Entering activity: InxRecent", 12)
+    check("any input leaves the unreadable card", bool(out),
+          out[-1] if out else "still in the reader after one input")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--coarse", default="/hard_scan.pdf")
     ap.add_argument("--slow", default="/slow_scan.pdf")
+    ap.add_argument("--bad", default="/bad.pdf")
     ap.add_argument("--port", default="")
-    ap.add_argument("--only", choices=["coarse", "slow"], default=None)
+    ap.add_argument("--only", choices=["coarse", "slow", "bad"], default=None)
     args = ap.parse_args()
 
     if subprocess.run(["pgrep", "-f", "esptool"], capture_output=True).returncode == 0:
@@ -211,6 +230,8 @@ def main():
         run_coarse(port, args.coarse)
     if args.only != "coarse":
         run_slow(port, args.slow)
+    if args.only != "slow":
+        run_bad(port, args.bad)
     port.send("CMD:NOSLEEP 0")
 
     failed = [r for r in RESULTS if not r[1]]

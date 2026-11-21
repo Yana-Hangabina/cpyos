@@ -59,7 +59,7 @@
 `226f896f` 提示模态 · `3492e51b` 输入判定表 · `788d296a` 语言包匹配断言 ·
 `8c132df0` 正常页不读输入（修吞点击） · `7457ddb9` 卡片只在真翻页时清除 · `de0d7fa9` plugin-http 传输锁 · `9720fe17` 空白 text-only 判失败 · `0688f147` 退出即卸载引擎 · `ee22fce6` 超时后等槽位 · `1bfcbc10` unload 进 XIP 守卫 · `711a2968` worker 绑定自己的队列 · `b77d1982` 场景断言改为“有界结论”（MuPDF 会降采样） · `2beae077` 一条命令验收 + 91 KB 夹具 · `4d3cdbd1` 截断页不算成功 + PdfDeadline · `879adf0d` 等待文档纠错 · `c4959b01…` 慢重排出等待卡 · `352db5b0` 槽位所有权（render 路径）
 
-**整轮验收一条命令**：`bash exp/pdf_accept_all.sh --wait=3300`（等端口 → 刷写 → PUTFILE 两个夹具 → UX 场景 → 矩阵；夹具走串口是因为无人值守时没人开文件传输，`hard_scan_tiny.pdf` 只有 91 KB 但解码仍是 7.4 MB）。单独跑 UX 场景时：夹具先经设备网页上传（`exp/put_on_card.sh <IP> exp/fixtures/hard_scan_tiny.pdf`），再 `~/.platformio/penv/bin/python exp/pdf_ux_scenarios.py --coarse /hard_scan.pdf --slow /slow_scan.pdf`。它自己施加/解除 PSRAM 碎片（`CMD:FRAG`/`UNFRAG`）、判失败卡、按跳过、判等待卡，并截 `artifacts/pdfux_*.png`。
+**整轮验收一条命令**：`bash exp/pdf_accept_all.sh --wait=3300`（等端口 → 刷写 → PUTFILE 三个夹具（重扫/慢扫/非 PDF）→ UX 三场景 → 矩阵；夹具走串口是因为无人值守时没人开文件传输，`hard_scan_tiny.pdf` 只有 91 KB 但解码仍是 7.4 MB）。单独跑 UX 场景时：夹具先经设备网页上传（`exp/put_on_card.sh <IP> exp/fixtures/hard_scan_tiny.pdf`），再 `~/.platformio/penv/bin/python exp/pdf_ux_scenarios.py --coarse /hard_scan.pdf --slow /slow_scan.pdf`。它自己施加/解除 PSRAM 碎片（`CMD:FRAG`/`UNFRAG`）、判失败卡、按跳过、判等待卡，并截 `artifacts/pdfux_*.png`。
 
 ## 完成审计（2026-11-21 收尾时的状态）
 
@@ -93,4 +93,4 @@
 | 7 | 矩阵 `free internal RAM after exit is a healthy number`（≥20 KB）；无 `worker not stopped`；干净退出应有 `engine module unmapped; PSRAM free …`，泄漏路径则是 `engine module kept mapped: …` |
 | 8 | 矩阵自动执行：`CMD:KEYBOARD` 盖住阅读器 → `CMD:PDFNEXT` 应打 `dismissed KeyboardEntry to reach the reader; resend the command`，脚本重发后出现 `serial CMD:PDFNEXT` |
 | 9 | 矩阵自动执行：`CMD:LOCK 8000`（helper 任务持锁，loop 仍可应答）→ `CMD:NET` 报 `cpu=240`，随后出现 `LOCK released (bench)`；真实下载的秒数对比仍可另测（本项证明锁的机制，静态测试证明 15 处传输都持锁） |
-| 13 | 损坏 PDF：`document did not load; showing the unreadable card`，面板显示卡片，任意键返回 |
+| 13 | 场景自动执行：PUTFILE 一个非 PDF（约 60 B）→ `CMD:PDF /bad.pdf` 应打 `document did not load; showing the unreadable card`，随后一次 `CMD:CONFIRM` 必须离开阅读器（`Popped from activity stack`）；截图 `artifacts/pdfux_load_card.png` |

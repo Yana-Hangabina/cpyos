@@ -55,9 +55,13 @@ fi
 echo "=== 2. fixtures over serial ==="
 $PY exp/putfile_serial.py exp/fixtures/hard_scan_tiny.pdf /hard_scan_tiny.pdf || exit 4
 $PY exp/putfile_serial.py exp/fixtures/slow_scan.pdf /slow_scan.pdf || exit 4
+# A file that is not a PDF at all: row 13's "stay and say so" path.
+printf '%s\n' '%PDF-1.4 (not a real document)' 'this file only exists to fail the loader' > /tmp/bad.pdf
+$PY exp/putfile_serial.py /tmp/bad.pdf /bad.pdf || exit 4
 
 echo "=== 3. failure-card and slow-page scenarios ==="
-$PY exp/pdf_ux_scenarios.py --coarse /hard_scan_tiny.pdf --slow /slow_scan.pdf | tee /tmp/accept_ux.log
+$PY exp/pdf_ux_scenarios.py --coarse /hard_scan_tiny.pdf --slow /slow_scan.pdf --bad /bad.pdf \
+  | tee /tmp/accept_ux.log
 UX=${PIPESTATUS[0]}
 echo "=== done: round ok, ux rc=$UX ==="
 echo "evidence: /tmp/accept_round.log /tmp/accept_ux.log artifacts/pdfux_*.png"
