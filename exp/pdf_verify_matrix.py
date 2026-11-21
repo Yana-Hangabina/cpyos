@@ -530,11 +530,11 @@ def main() -> int:
     # Measure the control first (6 s idle -> 80), then hold the lock across the
     # same idle window and expect 240.  If the control is not idle, the probe
     # itself is invalid and the check says so instead of passing.
-    time.sleep(6.0)
+    dev.pump(6.0)   # pump, not sleep: lines only reach dev.lines while reading
     ctl = dev.cmd("CMD:NET", wait=3.0)
     control_idle = any("cpu=80" in line for line in ctl)
     dev.cmd("CMD:LOCK 15000", wait=2.5)
-    time.sleep(6.0)
+    dev.pump(6.0)
     net = dev.cmd("CMD:NET", wait=3.0)
     locked_240 = any("cpu=240" in line for line in net)
     checks.ok("the CPU lock holds 240 MHz past the idle window (the download mechanism)",
@@ -542,7 +542,7 @@ def main() -> int:
               f"(control {'idle' if control_idle else 'NOT idle -> probe invalid'}; "
               f"locked {'240' if locked_240 else 'not 240'}) "
               f"{[l for l in (ctl + net) if 'NET' in l][:2]}")
-    time.sleep(9.0)
+    dev.pump(9.0)   # same reason: the release line arrives while we wait
     checks.ok("the bench lock releases on its own",
               any("LOCK released (bench)" in line for line in dev.lines),
               "(no release line; the lock would throttle-freeze the governor)")
