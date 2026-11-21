@@ -19,6 +19,7 @@
 | 13 | 打不开的文件别静默回首页 | `handleLoadFailure` → `loadFailed_` 卡（「PDF cannot be shown.」+ 任意输入退出） | 构建通过；复用现有文案 | 待：损坏 PDF |
 | 14 | 一次性提示是模态 | 提示挂起时 `loop()` 吞掉本帧输入（点一下只关提示，不顺手翻页） | 代码路径 | 待：实拍 |
 | 15 | 超时泄漏的 worker 不得复活 | worker 从任务参数取队列（不读全局）；泄漏任务此后永远阻塞在无人发送的队列上 | 代码审查 + `docs/engineering/pdf-xip.md`；构建自证 | — |
+| 16 | 超时后槽位仍归 worker | 四处等待统一 `releaseSlotAfterWait()`（渲路径曾无条件清除，会让下一次提交覆写 worker 正在用的作业） | `test/pdf_job_slot` + `scripts/tests/test_pdf_slot_release.py`（在旧代码上必红） | — |
 
 ## 主机回归（2026-11-21 最后一次全量）
 
@@ -56,7 +57,7 @@
 `2502a9e6` 镜像自证关卡 · `f5280ab4` 本表 · `06b5a165` 矩阵 1e 先连网 ·
 `5b15fa01` 打不开的卡片 · `5872b061` 渲染路径禁写 flash 测试 · `663f2fe5` 数据包同源 ·
 `226f896f` 提示模态 · `3492e51b` 输入判定表 · `788d296a` 语言包匹配断言 ·
-`8c132df0` 正常页不读输入（修吞点击） · `7457ddb9` 卡片只在真翻页时清除 · `de0d7fa9` plugin-http 传输锁 · `9720fe17` 空白 text-only 判失败 · `0688f147` 退出即卸载引擎 · `ee22fce6` 超时后等槽位 · `1bfcbc10` unload 进 XIP 守卫 · `711a2968` worker 绑定自己的队列 · `b77d1982` 场景断言改为“有界结论”（MuPDF 会降采样） · `2beae077` 一条命令验收 + 91 KB 夹具
+`8c132df0` 正常页不读输入（修吞点击） · `7457ddb9` 卡片只在真翻页时清除 · `de0d7fa9` plugin-http 传输锁 · `9720fe17` 空白 text-only 判失败 · `0688f147` 退出即卸载引擎 · `ee22fce6` 超时后等槽位 · `1bfcbc10` unload 进 XIP 守卫 · `711a2968` worker 绑定自己的队列 · `b77d1982` 场景断言改为“有界结论”（MuPDF 会降采样） · `2beae077` 一条命令验收 + 91 KB 夹具 · `4d3cdbd1` 截断页不算成功 + PdfDeadline · `879adf0d` 等待文档纠错 · `c4959b01…` 慢重排出等待卡 · `352db5b0` 槽位所有权（render 路径）
 
 **整轮验收一条命令**：`bash exp/pdf_accept_all.sh --wait=3300`（等端口 → 刷写 → PUTFILE 两个夹具 → UX 场景 → 矩阵；夹具走串口是因为无人值守时没人开文件传输，`hard_scan_tiny.pdf` 只有 91 KB 但解码仍是 7.4 MB）。单独跑 UX 场景时：夹具先经设备网页上传（`exp/put_on_card.sh <IP> exp/fixtures/hard_scan_tiny.pdf`），再 `~/.platformio/penv/bin/python exp/pdf_ux_scenarios.py --coarse /hard_scan.pdf --slow /slow_scan.pdf`。它自己施加/解除 PSRAM 碎片（`CMD:FRAG`/`UNFRAG`）、判失败卡、按跳过、判等待卡，并截 `artifacts/pdfux_*.png`。
 

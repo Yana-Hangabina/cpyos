@@ -2086,3 +2086,16 @@ bash exp/put_on_card.sh <设备IP> exp/fixtures/hard_scan.pdf    # 需先开"文
 为什么是 90 而不是 75：卡出现后仍给"马上就能画完"的页留 15 s 余量（否则会出现"差一点就成功却被我们自己砍掉"）。
 为什么仍然不是"可中断"：MuPDF 的单次调用无法从外部取消，要真中断得改引擎 ABI（暂不做）；
 90 s 把"卡之后还可能磨几分钟"压成"最多十几秒"。
+
+### ★ 超时后必须**继续拥有**槽位（2026-11-21，审查发现的既存缺陷）
+
+`renderPdfPage()` 原来在 `waitPdfJob()` 之后**无条件** `gSyncJobInFlight.store(false)`（加载/抽取两条
+路径用的是 `slotReturnedByWait()` 规则，只有渲染这条漏了）。后果：一次渲染超时把槽位交还，而下一次
+提交会覆写 `gSyncJob`——worker 可能还在 MuPDF 里、手里就攥着这个槽位里的 `std::string path` 和
+`pdf` 指针。这正是 `test/pdf_job_slot` 一直在防的堆损坏，只是渲染路径绕过了它。
+
+修法：四处等待统一走 `releaseSlotAfterWait(completed)`（内部就是 `slotReturnedByWait`），
+新增 `scripts/tests/test_pdf_slot_release.py` —— 逐条检查“每个 `waitPdfJob` 之后都有
+`releaseSlotAfterWait(completed)`”“`slotReturnedByWait` 只出现在该 helper 里”“helper 不递归”。
+**已在旧代码上验证为红**。
+★ 这也是 `awaitSyncSlot()` 能真正起作用的前提：如果槽位被提前交还，等待逻辑根本不会被触发。
