@@ -18,7 +18,24 @@ PORT=$(ls /dev/cu.usbmodem* 2>/dev/null | head -1)
 if [ -z "${PORT:-}" ]; then echo "no serial device found" >&2; exit 2; fi
 echo "port: $PORT"
 
-if [ "${1:-}" != "--no-flash" ]; then
+# --wait <seconds>: the device is sometimes unreachable (it needs a power cycle
+# after an interrupted flash).  Poll for it instead of failing, so one command
+# covers "power-cycle it and walk away".
+WAIT_SECONDS=0
+if [ "${1:-}" = "--wait" ]; then WAIT_SECONDS=${2:-1800}; shift 2 || true; fi
+if [ "${1:-}" = "--no-flash" ]; then NO_FLASH=1; else NO_FLASH=0; fi
+if [ "$WAIT_SECONDS" -gt 0 ]; then
+  deadline=$(( $(date +%s) + WAIT_SECONDS ))
+  printf "waiting for the device (up to %ss)" "$WAIT_SECONDS"
+  until ~/.platformio/penv/bin/python -m esptool --chip esp32s3 --port "$PORT" \
+        --connect-attempts 1 chip_id >/dev/null 2>&1; do
+    if [ "$(date +%s)" -ge "$deadline" ]; then echo " ...timed out"; exit 7; fi
+    sleep 10; printf "."
+  done
+  echo " ...up"
+fi
+
+if [ "$NO_FLASH" -eq 0 ]; then
   echo "=== flash ==="
   ~/.platformio/penv/bin/python scripts/flash_pdf_xip.py --port "$PORT" \
     >/tmp/verify_round_flash.log 2>&1 || true
