@@ -16,6 +16,7 @@
 #include <esp_debug_helpers.h>
 #include <esp_heap_caps.h>
 #include "PdfRenderBudget.h"
+#include "PdfInk.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -577,11 +578,11 @@ static bool renderTiles(fz_context* ctx, fz_page* page, fz_matrix ctm, fz_irect 
 // (674x873 = 588 KB) instead of an unbounded number of image tiles.
 // Defined further down (needs the pixmap helpers); used by the render paths.
 namespace {
-void stretchContrast(fz_context* ctx, fz_pixmap* pix, int* outLow, int* outHigh);
+void stretchContrast(fz_context* ctx, fz_pixmap* pix, int* outLow, int* outHigh, float* outInk = nullptr);
 }
 
 static bool renderWholePage(fz_context* ctx, fz_page* page, fz_matrix ctm, fz_irect bbox,
-                            const std::string& bmpPath, bool skipImages) {
+                            const std::string& bmpPath, bool skipImages, float* outInk = nullptr) {
   HalFile out;
   if (!Storage.openFileForWrite("PDF", bmpPath.c_str(), out)) return false;
 
@@ -595,6 +596,7 @@ static bool renderWholePage(fz_context* ctx, fz_page* page, fz_matrix ctm, fz_ir
   fz_pixmap* pix = nullptr;
   fz_device* dev = nullptr;
   bool ok = false;
+  float ink = 0.0f;  // ink fraction of what was drawn (see pdf_ink)
   fz_var(pix);
   fz_var(dev);
   fz_var(ok);
@@ -630,7 +632,7 @@ static bool renderWholePage(fz_context* ctx, fz_page* page, fz_matrix ctm, fz_ir
     }
     fz_close_device(ctx, dev);
     int lo = 0, hi = 255;
-    stretchContrast(ctx, pix, &lo, &hi);
+    stretchContrast(ctx, pix, &lo, &hi, outInk ? &ink : nullptr);
     LOG_ERR("PDF", "auto-levels %d..%d", lo, hi);
     LOG_ERR("PDF", "close_device done free=%u", static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
     ok = writeBmpRows(out, ctx, pix, width);
@@ -649,6 +651,7 @@ static bool renderWholePage(fz_context* ctx, fz_page* page, fz_matrix ctm, fz_ir
   fz_drop_pixmap(ctx, pix);
   out.close();
   if (!ok) Storage.remove(bmpPath.c_str());
+  if (outInk) *outInk = ok ? ink : 0.0f;
   return ok;
 }
 
@@ -754,7 +757,7 @@ namespace {
 // 0..255 range, which on a 16-level panel reads as grey instead of black; the
 // same page re-mapped so its darkest ink is 0 and its paper is 255 reads crisp.
 // Percentile clipping keeps a few stray pixels from flattening the whole page.
-void stretchContrast(fz_context* ctx, fz_pixmap* pix, int* outLow, int* outHigh) {
+void stretchContrast(fz_context* ctx, fz_pixmap* pix, int* outLow, int* outHigh, float* outInk) {
   const int w = fz_pixmap_width(ctx, pix);
   const int h = fz_pixmap_height(ctx, pix);
   const int stride = fz_pixmap_stride(ctx, pix);
@@ -783,6 +786,18 @@ void stretchContrast(fz_context* ctx, fz_pixmap* pix, int* outLow, int* outHigh)
   }
   if (outLow) *outLow = low;
   if (outHigh) *outHigh = high;
+  if (outInk) {
+    // A flat page (one tone) has no ink/paper separation at all: report zero,
+    // not "everything is below the midpoint".
+    float ratio = 0.0f;
+    if (high - low >= 24) {
+      const int mid = (low + high) / 2;
+      size_t dark = 0;
+      for (int v = 0; v <= mid; ++v) dark += hist[v];
+      ratio = static_cast<float>(dark) / static_cast<float>(total);
+    }
+    *outInk = ratio;
+  }
   if (high - low < 24) return;  // already contrasty (or blank)
 
   unsigned char lut[256];
@@ -1146,7 +1161,17 @@ bool PdfDocument::renderPageToBmp(int pageNo, const std::string& bmpPath, int ma
               skipImages ? "skipped" : "on", static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
       bool r;
       if (whole) {
-        r = renderWholePage(ctx_, page, aCtm, aBbox, bmpPath, skipImages);
+        float ink = 0.0f;
+        r = renderWholePage(ctx_, page, aCtm, aBbox, bmpPath, skipImages, skipImages ? &ink : nullptr);
+        if (r && skipImages && pdf_ink::blank(ink)) {
+          // Skipping the images emptied the page: on a scan that IS the page.
+          // A white sheet would be the silent failure the card exists to
+          // replace, so this pass did not succeed -- continue the ladder.
+          LOG_ERR("PDF", "render %d: %s at %.0f%% rendered blank (ink %.3f%%); images were the content",
+                  pageNo + 1, label, factor * 100.0f, ink * 100.0f);
+          Storage.remove(bmpPath.c_str());
+          r = false;
+        }
       } else {
         ensureTileBuffer(maxWidth);
         r = renderTiles(ctx_, page, aCtm, aBbox, bandHeight, bmpPath, skipImages, useDisplayList_);

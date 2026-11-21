@@ -9,7 +9,7 @@
 | 3 | 长但可读的页要有波浪进度 | `status_card::showWait`（鸭子波浪 + n/m），每 10 s 刷新已用秒数 | `test/pdf_job_wait` | 待：`slow_scan.pdf` |
 | 4 | 读 PDF 时自动关 Wi-Fi（注意连带） | `onEnter` → `releaseRadioDeep()`：断开 → `WIFI_OFF` → `deinit`，**先切 `WIFI_STORAGE_RAM`**（PSRAM 栈上禁写 flash）；AP 不动 | 实测 free 26,843→51,907 / largest 7,156→10,228（`CMD:WIFIDEINIT` 两次，同一函数）；`AGENTS §85.13` | 机制已设备验证 ×2；待：矩阵 1e 的**阅读器进入路径**（`mode=0` + ΔRAM） |
 | 5 | 首次读 PDF 提示一次 | 一次性卡（`pdfWifiHintSeen`），由 `renderBook` 在页面帧上绘制 | `renderBook` 顺序（提示不压失败卡） | 待：实拍 + 矩阵 1e「只出现一次」 |
-| 6 | 会失败的页直接显示、可翻页跳过 | 超时**返回失败**（不重启）→ 卡；失败态只在**页面真的改变**时清除（`pageTurn` 的成功分支 + `pdf_reader_ui::afterSkip`）；末页/单页上跳过＝留在卡上并记日志，误触空白＝不动作 | `test/pdf_reader_ui`（5 变异，含「跳过忽略是否移动」「误触即重试」）、`test/pdf_job_slot`、矩阵断言「跳过不复活」 | 待：矩阵 1e |
+| 6 | 会失败的页直接显示、可翻页跳过 | 降级阶梯的 text-only 级做**墨量检查**（空白即判失败，不放白纸）；超时**返回失败**（不重启）→ 卡；失败态只在**页面真的改变**时清除（`pageTurn` 的成功分支 + `pdf_reader_ui::afterSkip`）；末页/单页上跳过＝留在卡上并记日志，误触空白＝不动作 | `test/pdf_ink`（3 变异）、`test/pdf_reader_ui`（5 变异，含「跳过忽略是否移动」「误触即重试」）、`test/pdf_job_slot`、矩阵断言「跳过不复活」 | 待：矩阵 1e |
 | 7 | 阅读器只在阅读时常驻 | `onExit`：等探针 → 停 worker（≤5 s，超时泄漏而非中途删任务）→ 释放文档 → 恢复字体/断词 | `test/pdf_job_slot` 的 `mayStopWorker` | 待：矩阵「退出后 free ≥ 20 KB」 |
 | 8 | 串口命令不被键盘/弹窗吞掉 | `pdfForeground` 走被测路由：Forward / **DismissAndResend** / Ignore；脚本自动重发一次 | `test/pdf_bench_route`(3 变异) | 待：矩阵（键盘态下翻页） |
 | 9 | 下载页别被 80 MHz 拖慢 | 15 处 UI 任务传输补 `HalPowerManager::Lock`（含 pluginhttp 的订阅/列表索引/API 跳转/插件事件与网页中转） | `scripts/tests/test_download_power_locks.py`（9→15 处；删任一锁即红，已变异验证）；`Lock` 构造即 `setPowerSaving(false)`（HalPowerManager.cpp）⇒ 传输全程 240 MHz | 待：一次长下载的秒数对比 |
