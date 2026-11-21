@@ -434,6 +434,64 @@ def main() -> int:
             print(f"sweep summary: {reduced}/{len(rows)} pages merged, "
                   f"strongest reduction page {worst[0]} ({worst[1]} -> {worst[2]})")
 
+    # 1e. Radio release, the one-shot hint, and the failure card's actions.
+    #     These are the parts of the reader a user *sees*, so they get the same
+    #     treatment as the protocol: a log line that names the state and an
+    #     assertion on it.
+    dev.cmd("CMD:HOME", wait=4.0)
+    dev.cmd("CMD:HINTRESET", wait=3.0)
+    wifi = dev.cmd("CMD:NET", wait=3.0)
+    wifi_on = any("NET mode=1" in line for line in wifi)
+    if wifi_on:
+        radio = dev.cmd(f"CMD:PDF {book}", wait=90.0, stop="first frame")
+        release = None
+        for line in radio:
+            if (m := re.search(r"deep radio release: mode=(\d+) free (\d+)->(\d+)", line)):
+                if m.group(0):
+                    release = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        checks.ok("opening the reader releases the radio completely",
+                  release is not None and release[0] == 0,
+                  f"(no 'deep radio release' line; got {[l for l in radio if 'radio' in l][:2]})")
+        if release:
+            checks.ok("the release hands internal RAM back", release[2] - release[1] >= 8192,
+                      f"(free {release[1]} -> {release[2]}; a driver teardown should return tens of KB)")
+        after = dev.cmd("CMD:NET", wait=3.0)
+        checks.ok("the radio really is off while reading",
+                  any("NET mode=0" in line for line in after),
+                  f"({[l for l in after if 'NET' in l][:2]})")
+        checks.ok("the one-shot hint is armed the first time",
+                  any("wifi-off hint armed" in line for line in radio),
+                  "(no 'armed' line: was pdfWifiHintSeen already set before HINTRESET?)")
+        dev.cmd("CMD:HOME", wait=4.0)
+        # Connect again and reopen: the flag persists, so the hint must stay quiet.
+        dev.cmd("CMD:WIFICONNECT as", wait=22.0)
+        again = dev.cmd(f"CMD:PDF {book}", wait=90.0, stop="first frame")
+        checks.ok("the hint does not repeat on the next book",
+                  not any("wifi-off hint armed" in line for line in again),
+                  "(armed twice; the one-shot flag is not being persisted)")
+    else:
+        checks.require("radio release is observable", False,
+                       "no Wi-Fi association in this session, so there was nothing to release "
+                       "('CMD:WIFICONNECT as' needs the usual AP)")
+
+    # The failure card: it must exist, name both actions, and not trap the user.
+    card = dev.cmd("CMD:PDFFAILDEMO", wait=6.0)
+    checks.ok("the failure card draws with two actions",
+              any("render-failure card: retry at" in line for line in card),
+              f"({[l for l in card if 'failure' in l.lower()][:2]})")
+    cleared = dev.cmd("CMD:CONFIRM", wait=40.0)
+    checks.ok("confirm leaves the failure card", not any("render-failure card" in l for l in cleared),
+              "(the card is still the only surface after Confirm)")
+    dev.cmd("CMD:PDFFAILDEMO", wait=6.0)
+    skip = dev.cmd("CMD:PDFNEXT", wait=45.0)
+    checks.ok("a turn skips past a failed page instead of being refused",
+              any("serial CMD:PDFNEXT" in line for line in skip),
+              "(the bench turn was ignored while the failure card was up)")
+    checks.ok("skipping does not restart the reader",
+              not any("Guru" in l or "abort()" in l or "Rebooting" in l for l in skip),
+              "(a restart happened on the skip path)")
+    dev.cmd("CMD:HOME", wait=4.0)
+
     # 2. D1: selection, drag-extend and the lookup anchor on the reflow page.
     #
     # ★ First find a page that *has* reflowed text. The reader resumes where it was
