@@ -18,6 +18,17 @@
 // one-character measurement and the drawn string resolve different metrics
 // (594 px vs 682 px measured for one line).
 //
+// The reason is now known from the drawing code, not inferred: EpdFont::draw
+// advances by `fp4::toPixel(previousAdvanceFP + kern(prev, cp))` -- the advance
+// and the kern towards the *next* glyph are summed in 12.4 fixed point and
+// rounded ONCE -- and it substitutes ligatures before measuring.  So the drawn
+// width is not "sum of per-character pixel widths plus per-pair pixel kerns":
+// the rounding is per pair and the glyph count can differ from the codepoint
+// count.  That is why the measured scale moves with the script mix (1.09-1.20)
+// rather than being a constant, and why a hand-rolled kern sum in the wrapper
+// would be wrong by up to half a pixel per pair -- changing where lines break.
+// Keep the exact measurement.
+//
 // What is deliberately NOT here is a sampling rule.  An earlier revision of this
 // file carried one, built to dodge a whole-string measurement that turned out to
 // be cheap once the memo existed.  It also needed a third per-codepoint array,
