@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""The two UX scenarios the failure card exists for, collected unattended.
+
+  exp/pdf_ux_scenarios.py --coarse /hard_scan.pdf --slow /slow_scan.pdf
+
+Both fixtures live on the card (exp/put_on_card.sh uploads them through the
+device's own web server; the File Transfer app must be open).
+
+  coarse  PSRAM fragmented (CMD:FRAG), a 7.4 MB decoded scan: the page must end
+          on the failure card within the bound, the skip key must actually try
+          the next page, and nothing may reboot.
+  slow    unfragmented 2.5 MB scan: either it renders (recorded, fine) or the
+          wait card announces itself at 10 s -- both prove "no silent hang".
+
+Every check prints PASS/FAIL with the log line that decided it, and screenshots
+land in artifacts/ when PIL is available.  Exits non-zero on a failed check.
+"""
+import argparse
+import glob
+import os
+import re
+import subprocess
+import sys
+import time
+
+import serial
+
+CRASH_RE = re.compile(
+    r"Guru Meditation|assert failed|Stack canary|abort\(\) was called|"
+    r"ESP_ERROR_CHECK failed|Invalid memory|Corrupting the heap|Rebooting")
+
+
+class Port:
+    """Raw pipe: pyserial's default DTR/RTS handling resets this chip."""
+
+    def __init__(self, path):
+        self.ser = serial.Serial(path, 115200, timeout=0.2)
+        time.sleep(0.2)
+        self.ser.reset_input_buffer()
+
+    def send(self, line):
+        self.ser.write((line + "\n").encode())
+        self.ser.flush()
+
+    def drain(self, seconds):
+        lines = []
+        end = time.time() + seconds
+        while time.time() < end:
+            raw = self.ser.readline()
+            if raw:
+                text = raw.decode("utf-8", "replace").rstrip("\r\n")
+                if text:
+                    lines.append(text)
+        return lines
+
+    def until(self, pattern, seconds):
+        """Collect lines until `pattern` matches or the bound expires."""
+        lines, rx = [], re.compile(pattern)
+        end = time.time() + seconds
+        while time.time() < end:
+            raw = self.ser.readline()
+            if raw:
+                text = raw.decode("utf-8", "replace").rstrip("\r\n")
+                if text:
+                    lines.append(text)
+                    if rx.search(text):
+                        break
+        return lines
+
+
+RESULTS = []
+
+
+def check(name, ok, detail):
+    RESULTS.append((name, bool(ok), detail))
+    print(("PASS  " if ok else "FAIL  ") + name + "  [" + detail + "]")
+    sys.stdout.flush()
+
+
+def shot(tag):
+    """Screenshot through pdf_shot (raw with this interpreter, png with system)."""
+    raw = "/tmp/pdfux_" + tag + ".bin"
+    try:
+        subprocess.run([sys.executable, "exp/pdf_shot.py", "--raw", raw], check=True,
+                       capture_output=True, timeout=30)
+        png = os.path.join("artifacts", "pdfux_" + tag + ".png")
+        os.makedirs("artifacts", exist_ok=True)
+        subprocess.run(["python3", "exp/pdf_shot.py", "--png", raw, png], check=True,
+                       capture_output=True, timeout=60)
+        print("      screenshot ->", png)
+    except Exception as exc:  # PIL or the panel can be unavailable; evidence is optional
+        print("      screenshot skipped:", exc)
+
+
+def run_coarse(port, path):
+    port.send("CMD:NOSLEEP 1")
+    port.drain(1.0)
+    port.send("CMD:UNFRAG")
+    port.drain(2.0)
+    port.send("CMD:FRAG 1024 10")
+    frag = port.drain(3.0)
+    m = None
+    for line in frag:
+        m = re.search(r"FRAG kb=\d+ kept=(\d+) psram free=(\d+) largest=(\d+)", line) or m
+    if m:
+        check("psram fragmented (largest block below 2 MB)", int(m.group(3)) < 2 * 1024 * 1024,
+              "kept=" + m.group(1) + " largest=" + m.group(3))
+    else:
+        check("psram fragmented", False, "no FRAG ack line: " + (frag[-1] if frag else "no output"))
+
+    port.send("CMD:PDF " + path)
+    lines = port.until(r"render-failure card: retry at|engine module|PDFM refusal", 150)
+    card = any("render-failure card: retry at" in l for l in lines)
+    skip_ms = next((l for l in lines if "pdf worker slow:" in l), "")
+    check("coarse scan ends on the failure card", card,
+          skip_ms or ("card line seen" if card else "no card within 150 s"))
+    shot("fail_card")
+
+    # The skip key must actually try the next page (and not just repaint the card).
+    before = len(lines)
+    port.send("CMD:PDFNEXT")
+    after = port.until(r"renderPage: page=|render-failure card: retry at", 150)
+    tried = any("renderPage: page=" in l for l in after)
+    moved = any("leaving the failure card" in l for l in after)
+    check("skip leaves the card and tries the next page", moved and tried,
+          ("page attempt line" if moved and tried else "no page attempt after skip"))
+
+    port.drain(0.5)
+    shot("fail_card_skip")
+    port.send("CMD:UNFRAG")
+    port.drain(1.5)
+    port.send("CMD:HOME")
+    tail = port.drain(6)
+    mem = [l for l in tail if "Free:" in l or "free=" in l]
+    check("no crash while failing and skipping", not any(CRASH_RE.search(l) for l in lines + after + tail),
+          "crash markers present" if any(CRASH_RE.search(l) for l in lines + after + tail) else "clean")
+    check("reader exited (HOME)", any("Exiting activity: PdfReader" in l for l in tail) or bool(mem),
+          mem[-1] if mem else "HOME sent")
+
+
+def run_slow(port, path):
+    port.send("CMD:PDF " + path)
+    # Look at the panel while the first page is being built (the wait card is up
+    # then), then wait for the outcome.
+    lines = port.until(r"renderPage: page=|renderPage ok|render-failure card|pdf worker waiting", 3)
+    shot("slow_wait")
+    rest = port.until(r"renderPage ok|render-failure card: retry at|pdf worker slow:", 120)
+    lines += rest
+    ok_page = any("renderPage ok" in l for l in lines)
+    announced = any("pdf worker waiting:" in l for l in lines)
+    check("slow scan either renders or announces the wait", ok_page or announced,
+          "renderPage ok" if ok_page else ("waiting line" if announced else "neither within 120 s"))
+    if ok_page:
+        shot("slow_page")
+    port.send("CMD:HOME")
+    port.drain(4)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--coarse", default="/hard_scan.pdf")
+    ap.add_argument("--slow", default="/slow_scan.pdf")
+    ap.add_argument("--port", default="")
+    ap.add_argument("--only", choices=["coarse", "slow"], default=None)
+    args = ap.parse_args()
+
+    if subprocess.run(["pgrep", "-f", "esptool"], capture_output=True).returncode == 0:
+        raise SystemExit("esptool is running; not touching the serial port")
+    path = args.port or (glob.glob("/dev/cu.usbmodem*") or [None])[0]
+    if not path:
+        raise SystemExit("no usbmodem port")
+    print("port:", path)
+    port = Port(path)
+    if args.only != "slow":
+        run_coarse(port, args.coarse)
+    if args.only != "coarse":
+        run_slow(port, args.slow)
+    port.send("CMD:NOSLEEP 0")
+
+    failed = [r for r in RESULTS if not r[1]]
+    print("\n" + str(len(RESULTS) - len(failed)) + "/" + str(len(RESULTS)) + " checks passed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

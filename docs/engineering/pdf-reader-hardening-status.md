@@ -43,7 +43,9 @@
 `2502a9e6` 镜像自证关卡 · `f5280ab4` 本表 · `06b5a165` 矩阵 1e 先连网 ·
 `5b15fa01` 打不开的卡片 · `5872b061` 渲染路径禁写 flash 测试 · `663f2fe5` 数据包同源 ·
 `226f896f` 提示模态 · `3492e51b` 输入判定表 · `788d296a` 语言包匹配断言 ·
-`8c132df0` 正常页不读输入（修吞点击）
+`8c132df0` 正常页不读输入（修吞点击） · `7457ddb9` 卡片只在真翻页时清除 · `de0d7fa9` plugin-http 传输锁 · `9720fe17` 空白 text-only 判失败 · `0688f147` 退出即卸载引擎 · `ee22fce6` 超时后等槽位
+
+**两个 UX 场景一条命令**：夹具先经设备网页上传（`exp/put_on_card.sh <IP> exp/fixtures/hard_scan.pdf`），再 `~/.platformio/penv/bin/python exp/pdf_ux_scenarios.py --coarse /hard_scan.pdf --slow /slow_scan.pdf`。它自己施加/解除 PSRAM 碎片（`CMD:FRAG`/`UNFRAG`）、判失败卡、按跳过、判等待卡，并截 `artifacts/pdfux_*.png`。
 
 ## 验收时每行要看什么（设备列怎么补）
 
