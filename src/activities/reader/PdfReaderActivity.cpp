@@ -1672,7 +1672,7 @@ void PdfReaderActivity::renderBook() {
   // for up to 20 s each time it ran.  Same guards as before; the extra one is
   // that the page just shown must have rendered (don't prefetch around a card).
   if (!renderFailed_ && !reflowMode_ && !reflowBookEnabled_ && !fullCacheComplete_ && pdf &&
-      debugInitialPage < 0 && lastUsableWidth_ > 0) {
+      !toolbarOpen && debugInitialPage < 0 && lastUsableWidth_ > 0) {
     ensureFullCache(lastUsableWidth_, lastPageHeight_);
     if (!fullCacheComplete_) requestUpdate();  // chain the next page
   }
@@ -3252,8 +3252,11 @@ void PdfReaderActivity::paintRenderFailed() {
 void PdfReaderActivity::renderPage() {
   if (renderFailed_) {
     // Set by the failure branch below, by the bench, or by a caller that gave up
-    // on a page: the card is the page until the user acts.
+    // on a page: the card is the page until the user acts.  It must be PUSHED
+    // here -- painting alone left the panel on the previous page, so the bench
+    // card (and any repaint after it) looked like nothing had happened.
     paintRenderFailed();
+    renderer.displayBuffer(HalDisplay::HALF_REFRESH);
     return;
   }
   struct PresentedGuard {
