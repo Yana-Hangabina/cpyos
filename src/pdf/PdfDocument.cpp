@@ -44,6 +44,18 @@ constexpr int kPdfTileHeight = 384;
 uint8_t* gPdfTileBuffer = nullptr;
 size_t gPdfTileBufferSize = 0;
 
+// Per-page wall clock for the fallback ladder.  The app stops waiting at 75 s
+// and shows the card, but the worker would otherwise keep grinding rung after
+// rung (each re-opens the document), holding the sync slot so the NEXT page
+// waits for it.  90 s lets a page that would finish just past the wait still
+// land, and bounds the post-timeout work to seconds instead of minutes.
+constexpr uint32_t kLadderBudgetMs = 90000;
+uint32_t gLadderDeadlineMs = 0;  // 0 = no per-page budget
+
+bool ladderExpired() {
+  return gLadderDeadlineMs != 0 && static_cast<int32_t>(millis() - gLadderDeadlineMs) >= 0;
+}
+
 // --- Emergency reserve ------------------------------------------------------
 //
 // Page 41 asks for one ~572 KB contiguous block late in its run while ~1 MB is
@@ -527,6 +539,10 @@ static bool renderTiles(fz_context* ctx, fz_page* page, fz_matrix ctm, fz_irect 
       if (!writeBmpRows(out, ctx, pix, width)) fz_throw(ctx, FZ_ERROR_GENERIC, "BMP row write failed");
       fz_drop_pixmap(ctx, pix);
       pix = nullptr;
+      if (ladderExpired()) {
+        LOG_ERR("PDF", "tiles: ladder budget reached after %d tiles", tilesDone);
+        break;
+      }
       ++tilesDone;
       fz_empty_store(ctx);
       // The glyph cache holds rendered glyphs for every size on the page.  A
@@ -965,6 +981,12 @@ bool PdfDocument::writeBlankBmp(const std::string& bmpPath, int maxWidth, int ma
 }
 
 bool PdfDocument::renderPageToBmp(int pageNo, const std::string& bmpPath, int maxWidth, int maxHeight, bool cover) {
+  // One budget for the whole page build, ladder included: the app stops waiting
+  // at 75 s, and this is what keeps the worker from grinding on after that.
+  struct LadderScope {
+    LadderScope() { gLadderDeadlineMs = millis() + kLadderBudgetMs; }
+    ~LadderScope() { gLadderDeadlineMs = 0; }
+  } ladderScope;
   if (!ctx_ || !doc_ || pageNo < 0 || pageNo >= pageCount_ || maxWidth <= 0 || maxHeight <= 0) return false;
 
   // Large PDFs hold decoded image tiles for the page just rendered: after a
@@ -1145,6 +1167,11 @@ bool PdfDocument::renderPageToBmp(int pageNo, const std::string& bmpPath, int ma
     };
     const auto attempt = [&](const char* label, bool whole, bool skipImages, float factor, bool lowQuality = false,
                              int bandHeight = kPdfTileHeight) -> bool {
+      if (ladderExpired()) {
+        LOG_ERR("PDF", "render %d: ladder budget reached before %s at %.0f%%", pageNo + 1, label,
+                factor * 100.0f);
+        return false;
+      }
       if (!resetContext()) return false;
       if (lowQuality) {
         // Antialiasing allocates scratch pixmaps per glyph and per path.  Off,
