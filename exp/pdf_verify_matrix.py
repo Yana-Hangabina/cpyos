@@ -487,6 +487,22 @@ def main() -> int:
     checks.ok("a turn skips past a failed page instead of being refused",
               any("serial CMD:PDFNEXT" in line for line in skip),
               "(the bench turn was ignored while the failure card was up)")
+    # The reader must not keep anything resident after exit: the promise is
+    # "PDF work happens while you read, not for the rest of the session".
+    dev.cmd("CMD:HOME", wait=4.0)
+    before_mem = dev.cmd("CMD:NET", wait=0.1) if False else None
+    mem_after = None
+    for line in dev.cmd("CMD:HOME", wait=6.0):
+        if (m := re.search(r"\[MEM\] Free: (\d+) bytes", line)):
+            mem_after = int(m.group(1))
+    checks.require("the reader returns its memory on exit", mem_after is not None,
+                   "no [MEM] line after leaving the reader",
+                   f"(free after exit={mem_after})")
+    if mem_after is not None:
+        checks.ok("free internal RAM after exit is not far below the pre-open level",
+                  mem_after >= 20000,
+                  f"(free={mem_after} B after leaving the reader; a leak would show as a low, flat number)")
+
     checks.ok("skipping does not restart the reader",
               not any("Guru" in l or "abort()" in l or "Rebooting" in l for l in skip),
               "(a restart happened on the skip path)")

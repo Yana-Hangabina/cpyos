@@ -3,6 +3,7 @@
 #include "PdfReaderActivity.h"
 
 #include "PdfFailCardLayout.h"
+#include "PdfFailStreak.h"
 #include "PdfJobSlot.h"
 #include "PdfJobWait.h"
 #include "ReflowScale.h"  // the width-scale rule, host-tested in test/reflow_scale
@@ -1837,6 +1838,13 @@ bool PdfReaderActivity::handleRenderFailedInput() {
     const bool onSkip = target == pdf_fail_card::Target::Skip;
     const bool onRetry = target == pdf_fail_card::Target::Retry;
     renderFailed_ = false;
+    if (onSkip && failEscalated_) {
+      // Nothing in this file renders here; "next page" would just show the same
+      // card again.  Leave the reader instead.
+      LOG_INF("PDF", "render-failure card: leave tapped (file unreadable here)");
+      finish();
+      return true;
+    }
     if (onSkip) {
       pageTurn(true);  // the rest of the book is still readable
       LOG_INF("PDF", "render-failure card: skip tapped");
@@ -3229,7 +3237,8 @@ bool PdfReaderActivity::renderReflow(const int usableWidth, const int pageTop, c
 }
 
 void PdfReaderActivity::paintRenderFailed() {
-  status_card::paintMessage(renderer, tr(STR_PDF_RENDER_FAILED), nullptr);
+  status_card::paintMessage(renderer, failEscalated_ ? tr(STR_PDF_UNREADABLE) : tr(STR_PDF_RENDER_FAILED),
+                            nullptr);
   const int screenW = renderer.getScreenWidth();
   const int screenH = renderer.getScreenHeight();
   // Geometry (and the shrink-on-narrow-screen rule) is host-tested in
@@ -3244,7 +3253,7 @@ void PdfReaderActivity::paintRenderFailed() {
     renderer.drawText(UI_10_FONT_ID, r.x + (r.w - textW) / 2, r.y + (r.h - textH) / 2, label, !primary);
   };
   pill(pills.retry, tr(STR_RETRY), true);
-  pill(pills.skip, tr(STR_NEXT_PAGE), false);
+  pill(pills.skip, failEscalated_ ? tr(STR_BACK) : tr(STR_NEXT_PAGE), false);
   failRetryX_ = pills.retry.x; failRetryY_ = pills.retry.y; failRetryW_ = pills.retry.w;
   failRetryH_ = pills.retry.h;
   failSkipX_ = pills.skip.x; failSkipY_ = pills.skip.y; failSkipW_ = pills.skip.w;
@@ -3288,7 +3297,10 @@ void PdfReaderActivity::renderPage() {
   // Text pages are reflowed with the reader font; image pages keep the bitmap
   // path below.  The layout is rebuilt whenever the PDF page changes.
   if (debugReflowEnabled && reflowPage_ != currentPage) buildReflow(usableWidth, pageHeight);
-  if (reflowMode_ && renderReflow(usableWidth, pageTop, marginLeft, showStatus)) return;
+  if (reflowMode_ && renderReflow(usableWidth, pageTop, marginLeft, showStatus)) {
+    failedStreak_ = pdf_fail_streak::afterPage(failedStreak_, true);
+    return;
+  }
 
   const std::string bmpPath = pageCachePath(currentPage);
   // Opening the page on purpose clears its failure marker AND the blank
@@ -3350,7 +3362,11 @@ void PdfReaderActivity::renderPage() {
       // theme's message card and make the two ways out explicit: retry (the
       // memory may have changed) or skip (the rest of the book is readable).
       // "Turn the page to retry" alone left Back as the only discoverable key.
+      failedStreak_ = pdf_fail_streak::afterPage(failedStreak_, false);
+      failEscalated_ = pdf_fail_streak::escalate(failedStreak_);
       renderFailed_ = true;
+      LOG_ERR("PDF", "page %d failed (%d in a row%s)", currentPage + 1, failedStreak_,
+              failEscalated_ ? ", this file cannot be shown here" : "");
       paintRenderFailed();
       renderer.displayBuffer(HalDisplay::HALF_REFRESH);
       return;
@@ -3386,6 +3402,9 @@ void PdfReaderActivity::renderPage() {
     LOG_ERR("PDF", "display: grayscale levels=%u bitmap=%dx%d", renderer.getGrayscaleLevels(),
             bitmap.getWidth(), bitmap.getHeight());
   }
+  // The page is about to be presented: this render succeeded, whatever happened
+  // to earlier pages.
+  failedStreak_ = pdf_fail_streak::afterPage(failedStreak_, true);
   bool shown = false;
   // The toolbar overlay is 1-bit FreeInkUI chrome.  Rendering the page through
   // the native 16-level path and then pushing the whole 1-bit framebuffer would

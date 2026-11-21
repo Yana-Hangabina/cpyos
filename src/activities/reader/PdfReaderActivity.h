@@ -185,6 +185,10 @@ class PdfReaderActivity final : public ReaderActivity {
   // past it.  Without this the failure card was a picture the reader could not
   // act on, and the only way out was Back.
   bool renderFailed_ = false;
+  // Consecutive failed pages. Three in a row means this file cannot be shown
+  // here, and the card stops pretending "next page" will help (PdfFailStreak.h).
+  int failedStreak_ = 0;
+  bool failEscalated_ = false;
   // The radio is released on entry (see onEnter); this remembers that it was on
   // so the one-shot hint can say so on the first PDF of a boot.
   uint8_t wifiWasOn_ = 0;
