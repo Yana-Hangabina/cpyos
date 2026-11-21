@@ -1094,7 +1094,11 @@ void PdfReaderActivity::onExit() {
     reflowProbePending_ = false;
     LOG_ERR("PDF", "reflow probe joined in %ums", static_cast<unsigned>(millis() - started));
   }
+#if defined(CROSSPOINT_PDF_XIP)
   const bool workerStopped = stopPdfWorker();
+#else
+  stopPdfWorker();  // no engine module to unmap in this build
+#endif
   // The MuPDF context still owns several megabytes of page resources while
   // this object is alive.  Drop the document before reloading the SD family,
   // the external CJK pack, hyphenation tables and the emoji TTF: otherwise
@@ -1103,6 +1107,7 @@ void PdfReaderActivity::onExit() {
   // right after leaving a PDF).
   pdf.reset();
   resetReflow();
+#if defined(CROSSPOINT_PDF_XIP)
   // Resident only while reading (the user's rule): the engine is 1.8 MB of code
   // and rodata mapped from its partition plus its .data/.bss in PSRAM (~54 KB),
   // and none of that is needed with the document closed.  Every consumer calls
@@ -1116,6 +1121,7 @@ void PdfReaderActivity::onExit() {
     LOG_ERR("PDF", "engine module kept mapped: worker stopped=%d documents=%u", workerStopped ? 1 : 0,
             static_cast<unsigned>(pdf_module::openDocuments()));
   }
+#endif
   // loadBook() released the hyphenation tries to make room for MuPDF.  Reload
   // them only on an internal-RAM stack: preloadAll() reads the data partition,
   // and an internal-flash read from a PSRAM stack trips the IDF cache guard.

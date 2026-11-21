@@ -530,6 +530,14 @@ def main() -> int:
                   mem_after >= 20000,
                   f"(free={mem_after} B; a leak shows as a low, flat number the next open inherits)")
 
+    # The user's rule: the reader is resident only while reading.  The engine
+    # mapping and its .data/.bss go away with the document; "kept mapped" is the
+    # legitimate line only when a worker outlived its wait, which this run has
+    # no reason to do.
+    checks.ok("the engine module is unmapped on exit (resident only while reading)",
+              any("engine module unmapped" in line for line in exited),
+              "(no unmap line; 'kept mapped: worker stopped=0' would mean a leaked job)")
+
     checks.ok("the failure card does not come back on the page it skipped to",
               skip.count("render-failure card") <= 0 or
               sum("render-failure card: retry at" in line for line in skip) <= 1,
