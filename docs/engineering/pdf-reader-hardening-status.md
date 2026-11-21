@@ -12,7 +12,7 @@
 | 6 | 会失败的页直接显示、可翻页跳过 | 降级阶梯的 text-only 级做**墨量检查**（空白即判失败，不放白纸）；超时**返回失败**（不重启）→ 卡；失败态只在**页面真的改变**时清除（`pageTurn` 的成功分支 + `pdf_reader_ui::afterSkip`）；末页/单页上跳过＝留在卡上并记日志，误触空白＝不动作 | `test/pdf_ink`（3 变异）、`test/pdf_reader_ui`（5 变异，含「跳过忽略是否移动」「误触即重试」）、`test/pdf_job_slot`、矩阵断言「跳过不复活」 | 待：矩阵 1e |
 | 7 | 阅读器只在阅读时常驻 | `onExit`：等探针 → 停 worker（≤5 s，超时泄漏而非中途删任务）→ 释放文档 → **卸载引擎模块**（1.8 MB 映射 + ~54 KB PSRAM；worker 被泄漏时跳过）→ 恢复字体/断词 | `test/pdf_job_slot` 的 `mayStopWorker` | 待：矩阵「退出后 free ≥ 20 KB」 |
 | 8 | 串口命令不被键盘/弹窗吞掉 | `pdfForeground` 走被测路由：Forward / **DismissAndResend** / Ignore；脚本自动重发一次 | `test/pdf_bench_route`(3 变异) | 待：矩阵（键盘态下翻页） |
-| 9 | 下载页别被 80 MHz 拖慢 | 15 处 UI 任务传输补 `HalPowerManager::Lock`（含 pluginhttp 的订阅/列表索引/API 跳转/插件事件与网页中转） | `scripts/tests/test_download_power_locks.py`（9→15 处；删任一锁即红，已变异验证）；`Lock` 构造即 `setPowerSaving(false)`（HalPowerManager.cpp）⇒ 传输全程 240 MHz | 待：一次长下载的秒数对比 |
+| 9 | 下载页别被 80 MHz 拖慢 | 15 处 UI 任务传输 + **KOReader 同步/认证 4 个入口**补 `HalPowerManager::Lock`（含 pluginhttp 的订阅/列表索引/API 跳转/插件事件与网页中转） | `scripts/tests/test_download_power_locks.py`（9→15 处 + KOReader 显式清单；删任一锁即红，已变异验证）；`Lock` 构造即 `setPowerSaving(false)`（HalPowerManager.cpp）⇒ 传输全程 240 MHz | 待：一次长下载的秒数对比 |
 | 10 | 换 PSRAM 大小也要鲁棒 | `PdfRenderBudget::forPsram(total)`：≥6 MB 用实测常数，更小按比例 | `test/pdf_render_budget`（8 MB 数值不许漂 + 随堆单调） | 本机行为零变化（测试钉住） |
 | 11 | 解决不了就合理兜底 | 超时返回/泄漏任务/跳过/升级返回，均有日志与测试 | 上述各测试 | — |
 | 12 | 清理缓存 | 本会话回收 ~4.9 GB；`exp/pdf_chain.sh` 低于 4 GB 自清缓存 | — | — |
