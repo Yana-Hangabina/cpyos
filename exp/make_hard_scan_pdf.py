@@ -17,6 +17,23 @@ import fitz  # PyMuPDF; also used to validate the file it just wrote
 from PIL import Image
 
 
+def flat_image(width: int, height: int) -> Image.Image:
+    """A page whose FILE is tiny but whose DECODE is the full pixmap.
+
+    The failure condition is the decoded size, not the bytes on the card: a
+    smooth gradient compresses to a few tens of KB yet still decodes to
+    width*height bytes, so the fixture fits PUTFILE's 2 MB serial cap.  Kept
+    non-uniform so the decoder cannot shortcut a single flat block.
+    """
+    img = Image.new("L", (width, height))
+    px = img.load()
+    for y in range(height):
+        base = 60 + (y * 120) // height
+        for x in range(width):
+            px[x, y] = base
+    return img
+
+
 def page_image(width: int, height: int, seed: int) -> Image.Image:
     """A photo-like grey page: gradients plus structured noise.
 
@@ -48,11 +65,14 @@ def main() -> int:
     # takes long enough that the wait card's elapsed seconds are the thing being
     # tested.  One generator, two scenarios, both deterministic.
     width, height = (1400, 1800) if len(sys.argv) > 3 and sys.argv[3] == "slow" else (2400, 3100)
+    tiny = len(sys.argv) > 3 and sys.argv[3] == "tiny"
+    if tiny:
+        width, height = 2400, 3100  # must still be un-decodable when PSRAM is starved
     doc = fitz.open()
     for index in range(pages):
-        img = page_image(width, height, seed=index + 1)
+        img = flat_image(width, height) if tiny else page_image(width, height, seed=index + 1)
         tmp = f"/tmp/hard_scan_{index}.jpg"
-        img.save(tmp, "JPEG", quality=72)
+        img.save(tmp, "JPEG", quality=30 if tiny else 72)
         page = doc.new_page(width=width / 3.0, height=height / 3.0)
         page.insert_image(page.rect, filename=tmp)
         print(f"page {index + 1}: {width}x{height} jpeg inserted")

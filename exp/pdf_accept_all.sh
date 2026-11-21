@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Everything the device owes this round, in one unattended run.
+#
+#   exp/pdf_accept_all.sh                 # wait up to 55 min for the port to answer
+#   exp/pdf_accept_all.sh --wait 600
+#
+# Order matters: flash first (the module is paired to the flashed ELF), then the
+# two fixtures over serial (PUTFILE, because no one is there to open File
+# Transfer), then the UX scenarios, then the matrix.  Each step's log stays in
+# /tmp so a failure names itself.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+
+WAIT=3300
+for arg in "$@"; do
+  case "$arg" in
+    --wait=*) WAIT="${arg#--wait=}" ;;
+    *) echo "unknown option: $arg (only --wait=<seconds>)" >&2; exit 2 ;;
+  esac
+done
+
+PIO=$HOME/.platformio/penv/bin/python
+PY=$PIO
+
+echo "waiting for the device (up to ${WAIT}s); a power cycle re-enumerates the port"
+deadline=$(( $(date +%s) + WAIT ))
+PORT=""
+while [ "$(date +%s)" -lt "$deadline" ]; do
+  PORT=$(ls /dev/cu.usbmodem* 2>/dev/null | tail -1 || true)
+  if [ -n "$PORT" ] && $PIO -m esptool --chip esp32s3 --port "$PORT" chip_id >/tmp/accept_probe.log 2>&1; then
+    echo "up on $PORT"
+    break
+  fi
+  PORT=""
+  sleep 10
+done
+if [ -z "$PORT" ]; then
+  echo "device never answered on serial -- it needs a physical power cycle (no reset button)" >&2
+  exit 9
+fi
+
+echo "=== 1. flash + repro + screenshots + matrix ==="
+bash exp/pdf_verify_round.sh >/tmp/accept_round.log 2>&1
+RC=$?
+grep -E "verified|matrix|PASS|FAIL|fail" /tmp/accept_round.log | tail -12
+if [ $RC -ne 0 ]; then
+  echo "round failed (see /tmp/accept_round.log); stopping before the UX scenarios" >&2
+  exit $RC
+fi
+
+echo "=== 2. fixtures over serial ==="
+$PY exp/putfile_serial.py exp/fixtures/hard_scan_tiny.pdf /hard_scan_tiny.pdf || exit 4
+$PY exp/putfile_serial.py exp/fixtures/slow_scan.pdf /slow_scan.pdf || exit 4
+
+echo "=== 3. failure-card and slow-page scenarios ==="
+$PY exp/pdf_ux_scenarios.py --coarse /hard_scan_tiny.pdf --slow /slow_scan.pdf | tee /tmp/accept_ux.log
+UX=${PIPESTATUS[0]}
+echo "=== done: round ok, ux rc=$UX ==="
+echo "evidence: /tmp/accept_round.log /tmp/accept_ux.log artifacts/pdfux_*.png"
+exit "$UX"
