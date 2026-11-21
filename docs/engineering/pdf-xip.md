@@ -2050,3 +2050,14 @@ bash exp/put_on_card.sh <设备IP> exp/fixtures/hard_scan.pdf    # 需先开"文
 ★ **唯一例外**：`stopPdfWorker()` 5 秒内没等到同步作业结束时会**故意泄漏**任务（不能在 MuPDF 里删任务），
 此时文档可能还活着，于是**跳过卸载**并打 `engine module kept mapped: worker stopped=0 documents=N`。
 判据：干净退出是 `engine module unmapped; PSRAM free …`。
+
+### 超时之后的那次翻页：等槽位，而不是立刻判该页失败（2026-11-21）
+
+超时的同步作业**不会**归还槽位（`syncSlotFree()` 只在观察到 worker 自己的 `done` 后才回收——超时就丢弃作业等于在 MuPDF 里改写它的内存，这是已经付过两次代价的堆损坏）。
+于是"75 s 超时 → 用户按跳过 → 下一页"时，槽位往往还被那个慢作业占着。旧行为是**立刻拒绝**并把新页判成失败：
+用户看到的是"这张图也显示不出来"，而它其实一次都没被渲染过。
+
+现在 `awaitSyncSlot()` 用**和渲染等待同一条规则**（`PdfJobWait`：10 s 起报、可 tick 到等待卡、按调用方预算超时）等槽位归还；
+等到了就正常渲染，等不到才判失败并打 `previous job did not release the sync slot within …`。
+判据：超时后翻页的日志先出现 `waiting Nms for the previous job to release the sync slot`，
+随后是正常的 `renderPage: page=…`，而不是立刻的 `render refused`。

@@ -321,6 +321,33 @@ bool syncSlotFree() {
   return true;
 }
 
+// A page turn right after a 75 s timeout used to be refused outright: the
+// previous job still owns the slot, renderPdfPage returned false, and the user
+// saw "this page cannot be shown" for a page that never got a chance.  Ownership
+// returns when the worker's own `done` is observed (never by the waiter giving
+// up), so the honest thing is to wait for it under the same wait card.
+bool awaitSyncSlot(const uint32_t timeoutMs = pdf_job_wait::kDefaultTimeoutMs) {
+  const uint32_t startedAt = millis();
+  unsigned announced = 0;
+  for (;;) {
+    if (syncSlotFree()) return true;
+    const pdf_job_wait::Progress progress =
+        pdf_job_wait::decide(millis(), startedAt, timeoutMs, announced);
+    if (progress.announce) {
+      ++announced;
+      LOG_ERR("PDF", "waiting %ums for the previous job to release the sync slot",
+              static_cast<unsigned>(progress.elapsed));
+      if (gPdfWaitTick) gPdfWaitTick(gPdfWaitTickCtx, progress.elapsed);
+    }
+    if (progress.timedOut) {
+      LOG_ERR("PDF", "previous job did not release the sync slot within %ums",
+              static_cast<unsigned>(progress.elapsed));
+      return false;
+    }
+    vTaskDelay(pdMS_TO_TICKS(20));
+  }
+}
+
 bool enqueuePdfJob(PdfRenderJob& job) {
   if (!gPdfWorkerQueue) {
     LOG_ERR("PDF", "worker queue missing; job dropped (kind=%d page=%d)",
@@ -340,8 +367,8 @@ bool enqueuePdfJob(PdfRenderJob& job) {
 
 bool loadPdfDocument(PdfDocument& doc) {
   if (!gPdfWorkerTask) return doc.load();
-  if (!syncSlotFree()) {
-    LOG_ERR("PDF", "open refused: a previous synchronous job is still running");
+  if (!awaitSyncSlot()) {
+    LOG_ERR("PDF", "open refused: a previous synchronous job never released the slot");
     return false;
   }
   gSyncJobInFlight.store(true);
@@ -359,8 +386,8 @@ bool loadPdfDocument(PdfDocument& doc) {
 bool renderPdfPage(PdfDocument& doc, int page, const std::string& path, int width, int height, bool cover,
                    const uint32_t timeoutMs = 75000) {
   if (!gPdfWorkerTask) return doc.renderPageToBmp(page, path, width, height, cover);
-  if (!syncSlotFree()) {
-    LOG_ERR("PDF", "render refused: a previous synchronous job is still running (page=%d)", page);
+  if (!awaitSyncSlot(timeoutMs)) {
+    LOG_ERR("PDF", "render refused: a previous synchronous job never released the slot (page=%d)", page);
     return false;
   }
   gSyncJobInFlight.store(true);

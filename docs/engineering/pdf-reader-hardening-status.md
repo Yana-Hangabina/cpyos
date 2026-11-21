@@ -54,7 +54,7 @@
 | 3 | `pdf worker waiting: kind=1 page=N at 10000ms ...`（10 秒后仍慢）；`slow_scan.pdf` 的等待卡截图 |
 | 4 | `deep radio release: mode=0 free X->Y`（Y−X ≥ 8 KB）；`CMD:NET` → `mode=0 status=254` |
 | 5 | `wifi-off hint armed`（一次）；第二次开书**不得**再出现；截图 `artifacts/wifi_hint.png` |
-| 6 | 跳过之后 `leaving the failure card for page change`，且不再出现第二条 `render-failure card: retry at`；在**最后一页**按跳过应出现 `failure card: no page after to skip to` 且卡片仍在（不得重渲染该页） |
+| 6 | 跳过之后 `leaving the failure card for page change`，且不再出现第二条 `render-failure card: retry at`；在**最后一页**按跳过应出现 `failure card: no page after to skip to` 且卡片仍在（不得重渲染该页；超时后翻页不应立刻出现 `render refused`，应是 `waiting … to release the sync slot` 之后正常渲染 |
 | 7 | 矩阵 `free internal RAM after exit is a healthy number`（≥20 KB）；无 `worker not stopped`；干净退出应有 `engine module unmapped; PSRAM free …`，泄漏路径则是 `engine module kept mapped: …` |
 | 8 | 键盘态下发 `CMD:PDFNEXT` → `dismissed KeyboardEntry to reach the reader; resend the command`，随后翻页生效 |
 | 9 | 一次长下载（字体包）期间 `CMD:NET` 报 `cpu=240`（不降频）；无 `CPU frequency now 80 MHz` 心跳 |
