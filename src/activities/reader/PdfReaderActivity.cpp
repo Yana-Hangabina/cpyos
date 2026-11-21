@@ -1834,7 +1834,12 @@ void PdfReaderActivity::onEnter() {
 
 
 pdf_reader_ui::Input PdfReaderActivity::readReaderInput(const pdf_reader_ui::State& ui) {
-  if (ui.loadFailed || ui.hintPending || ui.renderFailed) mappedInput.update();
+  // ★ Nothing may be read when no surface owns the frame: wasScreenTapped()
+  // CONSUMES the tap, so calling it on a normal page ate the page-turn tap
+  // before handleSelectionTouch()/the base reader could see it.  (Found by
+  // re-reading the wiring after the table refactor -- the table itself was fine.)
+  if (!ui.loadFailed && !ui.hintPending && !ui.renderFailed) return pdf_reader_ui::Input::None;
+  mappedInput.update();
   if (mappedInput.wasReleased(MappedInputManager::Button::Back)) return pdf_reader_ui::Input::Back;
   if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) return pdf_reader_ui::Input::Confirm;
   if (mappedInput.wasReleased(MappedInputManager::Button::PageForward)) return pdf_reader_ui::Input::Next;
