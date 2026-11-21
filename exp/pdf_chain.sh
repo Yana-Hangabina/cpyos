@@ -54,6 +54,15 @@ if [ "$VERIFY_ONLY" -eq 0 ]; then
   grep -q '\[SUCCESS\]' /tmp/pdf_chain_build.log
   ls -l "$ELF"
 
+  # The SCons cache regrows with every rebuild (measured at 1.1 GB after a
+  # handful of cycles).  Drop it whenever the volume is close, because a full
+  # disk turns into build failures that look like compiler bugs (AGENTS §4.5).
+  FREE_KB=$(df -k / | awk 'NR==2 {print $4}')
+  if [ "${FREE_KB:-99999999}" -lt 4194304 ]; then
+    echo "disk: $((FREE_KB / 1024)) MB free; pruning this session's build cache"
+    rm -rf "${PLATFORMIO_BUILD_CACHE_DIR:-/tmp/cpyos_pdf_chain_cache}"
+  fi
+
   echo "=== 2. relink the module against the new ELF ==="
   ~/.platformio/penv/bin/python scripts/build_pdf_module.py --firmware-elf "$ELF" \
     >/tmp/pdf_chain_module.log 2>&1

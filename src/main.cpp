@@ -94,6 +94,7 @@
 #endif
 #if defined(CROSSPOINT_MUPDF)
 #include "activities/reader/PdfReaderActivity.h"
+#include "PdfBenchRoute.h"
 #endif
 #if defined(CROSSPOINT_PDF_XIP)
 #include "pdf/PdfModuleRuntime.h"
@@ -1668,23 +1669,26 @@ PdfReaderActivity* pdfForeground(ActivityManager& manager, const char* who) {
     LOG_ERR("PDF", "serial %s ignored: no foreground activity", who);
     return nullptr;
   }
-  if (std::string(current->debugName()) != "PdfReader") {
-    // A keyboard or a modal sits on top of the reader: the command is not
-    // wrong, it is *blocked*.  Those two used to read the same in the log
-    // ("ignored: foreground activity is KeyboardEntry"), and an unattended
-    // script kept firing into a modal it could not see.  Dismiss the child and
-    // tell the caller to resend -- after this pop the reader is reachable.
-    if (manager.hasStackedActivity("PdfReader")) {
+  const bool foreground = std::string(current->debugName()) == "PdfReader";
+  const bool inStack = manager.hasStackedActivity("PdfReader");
+  switch (pdf_bench::route(foreground, inStack)) {
+    case pdf_bench::Route::Forward:
+      return static_cast<PdfReaderActivity*>(current);
+    case pdf_bench::Route::DismissAndResend:
+      // A keyboard or modal covers the reader: the command is not wrong, it is
+      // blocked.  Dismiss the child and ask for a resend (the harness does that
+      // automatically); ignoring it here is how unattended runs kept firing at a
+      // modal they could not see.
       LOG_ERR("PDF", "serial %s: dismissed %s to reach the reader; resend the command", who,
               current->debugName());
       manager.popActivity();
       return nullptr;
-    }
-    LOG_ERR("PDF", "serial %s ignored: foreground activity is %s and no PDF reader is open", who,
-            current->debugName());
-    return nullptr;
+    case pdf_bench::Route::Ignore:
+      LOG_ERR("PDF", "serial %s ignored: foreground activity is %s and no PDF reader is open", who,
+              current->debugName());
+      return nullptr;
   }
-  return static_cast<PdfReaderActivity*>(current);
+  return nullptr;
 }
 #endif
 
