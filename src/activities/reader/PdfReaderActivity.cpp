@@ -2,6 +2,9 @@
 
 #include "PdfReaderActivity.h"
 
+#include "PdfJobWait.h"
+#include "ReflowScale.h"  // the width-scale rule, host-tested in test/reflow_scale
+
 #include "AnnotationAnchor.h"
 #include "QuoteAnchor.h"
 #include "AnnotationExport.h"
@@ -25,6 +28,7 @@
 
 #include <esp_cpu.h>
 #include <esp_heap_caps.h>
+#include <esp_system.h>  // esp_restart(), the escape hatch of a wedged worker
 #include <esp_memory_utils.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -110,6 +114,23 @@ struct PdfRenderJob {
   int probeCounted = 0;
   std::atomic<bool> done{false};
   volatile bool ok = false;
+
+  // The slot is reused across jobs, and `done` is the handshake: a job left
+  // marked done would let the next waiter return before the worker started.
+  // There is no assignment operator to lean on, because of that atomic.
+  void reset(PdfDocument& document, const Kind jobKind, const int pageNumber) {
+    doc = &document;
+    kind = jobKind;
+    page = pageNumber;
+    path.clear();
+    width = height = 0;
+    cover = false;
+    paragraphs = nullptr;
+    hasImages = nullptr;
+    probeUsable = probeCounted = 0;
+    ok = false;
+    done.store(false);
+  }
 };
 
 TaskHandle_t gPdfWorkerTask = nullptr;
@@ -166,8 +187,43 @@ void pdfRenderWorker(void*) {
   }
 }
 
-void waitPdfJob(const PdfRenderJob& job) {
-  while (!job.done.load()) vTaskDelay(pdMS_TO_TICKS(2));
+// Returns false when the worker never came back.  The caller must not resume
+// using its own containers in that case -- see gSyncJob above for why the
+// escape hatch is a restart and not a return.
+bool waitPdfJob(const PdfRenderJob& job, const uint32_t timeoutMs = pdf_job_wait::kDefaultTimeoutMs) {
+  const uint32_t startedAt = millis();
+  unsigned announced = 0;
+  for (;;) {
+    if (job.done.load()) return true;
+    const uint32_t now = millis();
+    const pdf_job_wait::Progress progress = pdf_job_wait::decide(now, startedAt, timeoutMs, announced);
+    if (progress.announce) {
+      ++announced;
+      const uint32_t freeInternal =
+          heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+      const uint32_t largestInternal =
+          heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+      LOG_ERR("PDF", "pdf worker waiting: kind=%d page=%d at %ums free=%u largest=%u",
+              static_cast<int>(job.kind), job.page, static_cast<unsigned>(progress.elapsed),
+              static_cast<unsigned>(freeInternal), static_cast<unsigned>(largestInternal));
+    }
+    if (progress.timedOut) {
+      // The job may still be running inside MuPDF, and text kinds write into
+      // containers the caller owns.  Deleting the task mid-page is the heap
+      // corruption this project already learned to avoid (the comment-worker
+      // rule), and returning would hand the worker a frame that is about to
+      // die.  A restart is the only action that is both bounded and safe here:
+      // the user gets a live device again instead of an eternal blank page, and
+      // the line above says what it was waiting for and with how much memory.
+      LOG_ERR("PDF", "pdf worker wedged: kind=%d page=%d after %ums; restarting "
+                     "instead of abandoning a live job",
+              static_cast<int>(job.kind), job.page, static_cast<unsigned>(progress.elapsed));
+      delay(200);
+      esp_restart();
+      return false;  // unreachable
+    }
+    vTaskDelay(pdMS_TO_TICKS(2));
+  }
 }
 
 void stopPdfWorker();
@@ -206,36 +262,68 @@ void stopPdfWorker() {
   }
 }
 
+// Synchronous jobs live here, not on the caller's stack.  A wait that gives up
+// must never leave the worker holding a pointer into a dead frame -- that is a
+// heap-corruption fix waiting to happen, and the text kinds also write into
+// caller-owned containers.  One PDF reader exists at a time and the UI task
+// enqueues-then-waits, so a single slot is the whole requirement.
+PdfRenderJob gSyncJob;
+std::atomic<bool> gSyncJobInFlight{false};
+
 bool enqueuePdfJob(PdfRenderJob& job) {
-  if (!gPdfWorkerQueue) return false;
+  if (!gPdfWorkerQueue) {
+    LOG_ERR("PDF", "worker queue missing; job dropped (kind=%d page=%d)",
+            static_cast<int>(job.kind), job.page);
+    return false;
+  }
   PdfRenderJob* ptr = &job;
-  return xQueueSend(gPdfWorkerQueue, &ptr, 0) == pdTRUE;
+  if (xQueueSend(gPdfWorkerQueue, &ptr, 0) != pdTRUE) {
+    // Silent drops are how a page turn looks like "nothing happened": the UI
+    // task goes on to wait on a job the worker was never told about.
+    LOG_ERR("PDF", "worker queue full; job dropped (kind=%d page=%d)",
+            static_cast<int>(job.kind), job.page);
+    return false;
+  }
+  return true;
 }
 
 bool loadPdfDocument(PdfDocument& doc) {
   if (!gPdfWorkerTask) return doc.load();
-  PdfRenderJob job;
-  job.doc = &doc;
-  job.kind = PdfRenderJob::Kind::Open;
-  if (!enqueuePdfJob(job)) return false;
-  waitPdfJob(job);
-  return job.ok;
+  if (gSyncJobInFlight.exchange(true)) {
+    LOG_ERR("PDF", "open refused: a synchronous job is already in flight");
+    return false;
+  }
+  PdfRenderJob& job = gSyncJob;
+  job.reset(doc, PdfRenderJob::Kind::Open, 0);
+  if (!enqueuePdfJob(job)) {
+    gSyncJobInFlight.store(false);
+    return false;
+  }
+  const bool completed = waitPdfJob(job);
+  gSyncJobInFlight.store(false);
+  return completed && job.ok;
 }
 
 bool renderPdfPage(PdfDocument& doc, int page, const std::string& path, int width, int height, bool cover) {
   if (!gPdfWorkerTask) return doc.renderPageToBmp(page, path, width, height, cover);
-  PdfRenderJob job;
-  job.doc = &doc;
-  job.kind = PdfRenderJob::Kind::Render;
-  job.page = page;
+  if (gSyncJobInFlight.exchange(true)) {
+    LOG_ERR("PDF", "render refused: a synchronous job is already in flight (page=%d)", page);
+    return false;
+  }
+  PdfRenderJob& job = gSyncJob;
+  job.reset(doc, PdfRenderJob::Kind::Render, page);
   job.path = path;
   job.width = width;
   job.height = height;
   job.cover = cover;
-  if (!enqueuePdfJob(job)) return false;
-  waitPdfJob(job);
+  if (!enqueuePdfJob(job)) {
+    gSyncJobInFlight.store(false);
+    return false;
+  }
+  const bool completed = waitPdfJob(job);
   doc.setUseDisplayList(false);
-  return job.ok;
+  gSyncJobInFlight.store(false);
+  return completed && job.ok;
 }
 
 // Text extraction must not run on the loopTask: MuPDF's stext/FreeType frames
@@ -243,36 +331,46 @@ bool renderPdfPage(PdfDocument& doc, int page, const std::string& path, int widt
 // worker owns all MuPDF calls, which also serialises them with rendering.
 bool extractPdfText(PdfDocument& doc, int page, std::vector<std::string>& paragraphs, bool& hasImages) {
   if (!gPdfWorkerTask) return doc.extractText(page, paragraphs, hasImages);
-  PdfRenderJob job;
-  job.doc = &doc;
-  job.kind = PdfRenderJob::Kind::ExtractText;
-  job.page = page;
+  if (gSyncJobInFlight.exchange(true)) {
+    LOG_ERR("PDF", "extract refused: a synchronous job is already in flight (page=%d)", page);
+    return false;
+  }
+  // `paragraphs`/`hasImages` belong to the caller and are written by the worker
+  // while this waits, so the caller must not return early -- which is why an
+  // expired wait restarts instead of returning false.
+  PdfRenderJob& job = gSyncJob;
+  job.reset(doc, PdfRenderJob::Kind::ExtractText, page);
   job.paragraphs = &paragraphs;
   job.hasImages = &hasImages;
-  if (!enqueuePdfJob(job)) return false;
-  waitPdfJob(job);
-  return job.ok;
+  if (!enqueuePdfJob(job)) {
+    gSyncJobInFlight.store(false);
+    return false;
+  }
+  const bool completed = waitPdfJob(job);
+  gSyncJobInFlight.store(false);
+  return completed && job.ok;
 }
 
 bool pdfPageHasText(PdfDocument& doc, int page) {
   if (!gPdfWorkerTask) return doc.pageHasText(page);
-  PdfRenderJob job;
-  job.doc = &doc;
-  job.kind = PdfRenderJob::Kind::HasText;
-  job.page = page;
-  if (!enqueuePdfJob(job)) return false;
-  waitPdfJob(job);
-  return job.ok;
+  if (gSyncJobInFlight.exchange(true)) {
+    LOG_ERR("PDF", "hasText refused: a synchronous job is already in flight (page=%d)", page);
+    return false;
+  }
+  PdfRenderJob& job = gSyncJob;
+  job.reset(doc, PdfRenderJob::Kind::HasText, page);
+  if (!enqueuePdfJob(job)) {
+    gSyncJobInFlight.store(false);
+    return false;
+  }
+  const bool completed = waitPdfJob(job);
+  gSyncJobInFlight.store(false);
+  return completed && job.ok;
 }
 
 bool probePdfReflowAsync(PdfDocument& doc) {
   if (!gPdfWorkerQueue) return false;
-  gReflowProbeJob.doc = &doc;
-  gReflowProbeJob.kind = PdfRenderJob::Kind::ReflowProbe;
-  gReflowProbeJob.probeUsable = 0;
-  gReflowProbeJob.probeCounted = 0;
-  gReflowProbeJob.ok = false;
-  gReflowProbeJob.done.store(false);
+  gReflowProbeJob.reset(doc, PdfRenderJob::Kind::ReflowProbe, 0);
   return enqueuePdfJob(gReflowProbeJob);
 }
 
@@ -2090,10 +2188,21 @@ void PdfReaderActivity::debugSelectionAt(const int x, const int y, const int dra
   // `editing=` is the proof that a press inside an existing highlight re-selected
   // its range instead of just one word: the chip bar then shows Delete/Note, and
   // the range widens from one word to the whole annotation.
-  LOG_INF("PDF", "sel probe: words=%u range=[%u:%u..%u:%u] anchorBytes=%u editing=%d drag=%d quote=\"%s\"",
+  // `anchor=` names the pressed word explicitly.  Without it a bench script can
+  // only infer the anchor from `anchorBytes`, and inference is what made an
+  // earlier assertion wrong in both directions: it failed on correct firmware
+  // (a forward drag legitimately has the anchor at the range head) and would
+  // have passed on a firmware that always looked up the range head.  With the
+  // coordinate printed, the script can assert the real rule: the anchor is the
+  // word that was pressed, wherever the drag took the other handle, and
+  // `anchorBytes` is 0 exactly when that word is the range head.
+  LOG_INF("PDF",
+          "sel probe: words=%u range=[%u:%u..%u:%u] anchor=%u:%u anchorBytes=%u editing=%d drag=%d "
+          "quote=\"%s\"",
           static_cast<unsigned>(reflowWords_.size()), static_cast<unsigned>(selectionRange_.startLine),
           static_cast<unsigned>(selectionRange_.startWord), static_cast<unsigned>(selectionRange_.endLine),
-          static_cast<unsigned>(selectionRange_.endWord), static_cast<unsigned>(anchorPrefixBytes),
+          static_cast<unsigned>(selectionRange_.endWord), static_cast<unsigned>(selectionAnchorLine_),
+          static_cast<unsigned>(selectionAnchorWord_), static_cast<unsigned>(anchorPrefixBytes),
           selectionEditingIndex_, dragX >= 0 ? dragHandle : 0, quote.c_str());
 }
 
@@ -2573,16 +2682,27 @@ void PdfReaderActivity::buildReflow(const int usableWidth, const int pageHeight,
       line.clear();
       firstLine = false;
     };
-    // Measure the whole paragraph once and the individual character advances
-    // once.  A one-character getTextWidth resolves a different fallback/metrics
-    // path than the drawn string (measured 594 px vs 682 px for one line), so
-    // scale the advances by full/printed-sum; otherwise lines fit the model but
-    // overflow the panel.  Candidate growth is still avoided (it re-prewarms the
-    // whole prefix on every character and took ~22 s per page).
+    // Measure every distinct codepoint once; the whole-string call stays.
+    //
+    // What actually cost the time was *not* the whole-string measurement.  The
+    // old code memoized ASCII only, so a CJK paragraph called
+    // `getTextWidth(font, oneChar)` once per character -- and the uncounted
+    // whole-string call hid inside the same timer, which is how I came to
+    // attribute 17-36 ms to "a single measurement" and to build a sampling rule
+    // to avoid it.  Measured after memoizing every codepoint: a 686-codepoint
+    // paragraph now costs 4 ms and an 873-codepoint one costs 20 ms *including*
+    // the whole-string measure.  So the exact factor is cheap and there is no
+    // reason to estimate it.
+    //
+    // The sampling rule that briefly lived here was also a memory regression:
+    // its byte-offset window table was a third per-codepoint array in a function
+    // that already carries `rawWidths` and `chars`, all three on the *internal*
+    // heap (plain std::vector), and after one page turn the device sat at
+    // `Free 10155 / MaxAlloc 2932` and never recovered.  Per-codepoint arrays
+    // here are radio budget, not free memory.
     const uint32_t measureStartedAt = millis();
     unsigned measureCalls = 0;
-    int asciiWidth[128];
-    for (auto& w : asciiWidth) w = -1;
+    reflow_metrics::AdvanceMemo memo;
     std::vector<int> rawWidths;
     rawWidths.reserve(para.size());
     int rawSum = 0;
@@ -2590,28 +2710,28 @@ void PdfReaderActivity::buildReflow(const int usableWidth, const int pageHeight,
     while (j < para.size()) {
       uint32_t cp = 0;
       const size_t n = utf8Next(para, j, cp);
-      char cbuf[5];
-      std::memcpy(cbuf, para.data() + j, n);
-      cbuf[n] = '\0';
-      int raw;
-      if (cp < 128) {
-        if (asciiWidth[cp] < 0) {
-          asciiWidth[cp] = renderer.getTextWidth(paraFont, cbuf);
-          ++measureCalls;
-        }
-        raw = asciiWidth[cp];
-      } else {
+      int raw = 0;
+      if (!memo.find(cp, raw)) {
+        char cbuf[5];
+        std::memcpy(cbuf, para.data() + j, n);
+        cbuf[n] = '\0';
         raw = renderer.getTextWidth(paraFont, cbuf);
         ++measureCalls;
+        memo.insert(cp, raw);
       }
       rawWidths.push_back(raw);
       rawSum += raw;
       j += n;
     }
-    const int fullWidth = renderer.getTextWidth(paraFont, para.c_str());
-    const float widthScale = rawSum > 0 ? static_cast<float>(fullWidth) / rawSum : 1.0f;
-    LOG_INF("PDF", "reflow measure: %u codepoints in %u ms (chars=%u)", measureCalls,
-            static_cast<unsigned>(millis() - measureStartedAt), static_cast<unsigned>(rawWidths.size()));
+    // The factor between the sum of per-character advances and the drawn string
+    // (measured 594 px vs 682 px for one line): without it lines fit the model
+    // but overflow the panel.
+    const size_t count = rawWidths.size();
+    const float widthScale = reflow_metrics::fromWhole(
+        renderer.getTextWidth(paraFont, para.c_str()), rawSum);
+    LOG_INF("PDF", "reflow measure: %u calls in %u ms (chars=%u scale=%.3f)",
+            measureCalls, static_cast<unsigned>(millis() - measureStartedAt),
+            static_cast<unsigned>(count), static_cast<double>(widthScale));
 
     struct CharInfo {
       uint32_t cp = 0;
