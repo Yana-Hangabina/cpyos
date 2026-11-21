@@ -355,6 +355,15 @@ bool awaitSyncSlot(const uint32_t timeoutMs = pdf_job_wait::kDefaultTimeoutMs) {
   }
 }
 
+// The ONLY way to release the slot after a wait.  A timed-out wait must leave
+// the flag set: the worker still owns gSyncJob (it may be inside MuPDF with a
+// pointer into it), and reusing the slot under it is the heap corruption this
+// rule exists to prevent (test/pdf_job_slot).  renderPdfPage used to clear it
+// unconditionally, which reopened exactly that window after every timeout.
+void releaseSlotAfterWait(const bool completed) {
+  if (pdf_job_slot::slotReturnedByWait(completed)) gSyncJobInFlight.store(false);
+}
+
 bool enqueuePdfJob(PdfRenderJob& job) {
   if (!gPdfWorkerQueue) {
     LOG_ERR("PDF", "worker queue missing; job dropped (kind=%d page=%d)",
@@ -386,7 +395,7 @@ bool loadPdfDocument(PdfDocument& doc) {
     return false;
   }
   const bool completed = waitPdfJob(job);
-  if (pdf_job_slot::slotReturnedByWait(completed)) gSyncJobInFlight.store(false);
+  releaseSlotAfterWait(completed);
   return completed && job.ok;
 }
 
@@ -410,7 +419,7 @@ bool renderPdfPage(PdfDocument& doc, int page, const std::string& path, int widt
   }
   const bool completed = waitPdfJob(job, timeoutMs);
   doc.setUseDisplayList(false);
-  gSyncJobInFlight.store(false);
+  releaseSlotAfterWait(completed);  // NOT unconditional: see the helper
   return completed && job.ok;
 }
 
@@ -436,7 +445,7 @@ bool extractPdfText(PdfDocument& doc, int page, std::vector<std::string>& paragr
     return false;
   }
   const bool completed = waitPdfJob(job);
-  if (pdf_job_slot::slotReturnedByWait(completed)) gSyncJobInFlight.store(false);
+  releaseSlotAfterWait(completed);
   return completed && job.ok;
 }
 
@@ -454,7 +463,7 @@ bool pdfPageHasText(PdfDocument& doc, int page) {
     return false;
   }
   const bool completed = waitPdfJob(job);
-  if (pdf_job_slot::slotReturnedByWait(completed)) gSyncJobInFlight.store(false);
+  releaseSlotAfterWait(completed);
   return completed && job.ok;
 }
 
