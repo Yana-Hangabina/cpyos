@@ -33,6 +33,12 @@ UPSTREAM = {
 }
 IMPL = {"src/network/HttpDownloader.cpp", "src/util/PluginHttp.cpp"}
 
+# Transfers that go through freeink::SecureHttpClient directly (the scanner's
+# call patterns do not see them), keyed to the functions that must hold a lock.
+SECURE_HTTP_ENTRIES = {
+    "lib/KOReaderSync/KOReaderSyncClient.cpp": ["authenticate", "createUser", "getProgress", "updateProgress"],
+}
+
 
 def enclosing(lines, index):
     start = index
@@ -66,6 +72,20 @@ def main():
                 if "HalPowerManager::Lock" not in body:
                     failures.append(f"{where}: no HalPowerManager::Lock in scope")
                 in_file_ok += 1
+    for rel, funcs in SECURE_HTTP_ENTRIES.items():
+        path = ROOT / rel
+        if not path.is_file():
+            failures.append(f"{rel}: file moved")
+            continue
+        lines = path.read_text(errors="replace").splitlines()
+        for func in funcs:
+            hit = next((i for i, l in enumerate(lines) if f"KOReaderSyncClient::{func}(" in l), None)
+            if hit is None:
+                failures.append(f"{rel}: {func}() not found")
+                continue
+            body = "\n".join(lines[hit:hit + 30])
+            if "HalPowerManager::Lock" not in body:
+                failures.append(f"{rel}:{func} sends without a HalPowerManager::Lock")
     if not (in_file_ok or upstream_ok or impl_ok):
         failures.append("no download call sites found -- scanner or tree moved")
     for f in failures:
