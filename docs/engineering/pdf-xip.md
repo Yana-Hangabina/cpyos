@@ -1908,3 +1908,22 @@ CMD:UNFRAG
 
 ★ 为什么不用 `CMD:FRAG` + `testimg.pdf`：那张图只有 625×808，解码量小，
 撕裂后的堆也放得下，实测 7 s 正常渲染完——它证明不了失败路径。
+
+### 为什么"单字宽之和"永远不等于"整串宽"（2026-11-21，读代码定案）
+
+之前把重排里 `widthScale = 整串宽 / 单字宽之和` 当成一个需要"校准"的系数，并试过两套估算。
+读 `lib/EpdFont/EpdFont.cpp:46` 后可以确定它**不是**可校准的常数：
+
+```cpp
+const auto kernFP = missing || prevMissing ? 0 : getKerning(prevCp, cp);
+lastBaseX += fp4::toPixel(prevAdvanceFP + kernFP);   // 12.4 定点，一次取整
+```
+
+- advance 与"到下一个字的 kern"在 **12.4 定点**里相加后**只取整一次**，所以
+  `Σ toPixel(adv_i) + Σ toPixel(kern_i)` ≠ `toPixel(Σ(adv_i + kern_i))`；
+- 测量前还有 `applyLigatures()`，整串的**字形数**可能少于码位数；
+- 因此系数随脚本/字形组合变化（实测 1.09–1.20，与段落长度无关）。
+
+**结论（写进 `ReflowScale.h`）**：整串测量是唯一忠实的模型；在 wrapper 里自己累加 kern
+会每对差半个像素，行断点就会变，属于"看着省一点、实际改版式"的坑。
+代价也可接受：有了码位记忆表之后，873 码位的段落整段测量是 **~20 ms**。
