@@ -131,6 +131,27 @@ class Checks:
 
 
 MERGE_RE = re.compile(r"reflow merge: (\d+) blocks -> (\d+) paragraphs")
+RADIO_RE = re.compile(r"deep radio release: mode=(\d+) free (\d+)->(\d+)")
+MEM_FREE_RE = re.compile(r"\[MEM\] Free: (\d+) bytes")
+
+
+def parse_radio_release(lines):
+    """(mode, freeBefore, freeAfter) from the reader's entry teardown, or None."""
+    for line in lines:
+        if (m := RADIO_RE.search(line)):
+            return int(m.group(1)), int(m.group(2)), int(m.group(3))
+    return None
+
+
+def parse_mem_free(lines):
+    """The last [MEM] free-internal value in the window, or None."""
+    value = None
+    for line in lines:
+        if (m := MEM_FREE_RE.search(line)):
+            value = int(m.group(1))
+    return value
+
+
 SEL_RE = re.compile(
     r"sel probe: words=(\d+) range=\[(\d+):(\d+)\.\.(\d+):(\d+)\] "
     r"anchor=(\d+):(\d+) anchorBytes=(\d+)")
@@ -444,11 +465,7 @@ def main() -> int:
     wifi_on = any("NET mode=1" in line for line in wifi)
     if wifi_on:
         radio = dev.cmd(f"CMD:PDF {book}", wait=90.0, stop="first frame")
-        release = None
-        for line in radio:
-            if (m := re.search(r"deep radio release: mode=(\d+) free (\d+)->(\d+)", line)):
-                if m.group(0):
-                    release = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        release = parse_radio_release(radio)
         checks.ok("opening the reader releases the radio completely",
                   release is not None and release[0] == 0,
                   f"(no 'deep radio release' line; got {[l for l in radio if 'radio' in l][:2]})")
@@ -492,10 +509,7 @@ def main() -> int:
     # CMD:HOME leaves the reader; the [MEM] heartbeat that follows is printed by
     # the main loop, so waiting one interval is enough to see the settled value.
     exited = dev.cmd("CMD:HOME", wait=12.0)
-    mem_after = None
-    for line in exited:
-        if (m := re.search(r"\[MEM\] Free: (\d+) bytes", line)):
-            mem_after = int(m.group(1))
+    mem_after = parse_mem_free(exited)
     if checks.require("the reader returns its memory on exit", mem_after is not None,
                       "no [MEM] heartbeat after leaving the reader", "(waited 12 s)"):
         checks.ok("free internal RAM after exit is a healthy number, not a leak",
