@@ -3359,8 +3359,24 @@ void PdfReaderActivity::renderPage() {
   lastPageHeight_ = pageHeight;
 
   // Text pages are reflowed with the reader font; image pages keep the bitmap
-  // path below.  The layout is rebuilt whenever the PDF page changes.
-  if (debugReflowEnabled && reflowPage_ != currentPage) buildReflow(usableWidth, pageHeight);
+  // path below.  The layout is rebuilt whenever the PDF page changes, and that
+  // rebuild blocks the render task before anything else in this frame -- a slow
+  // one is exactly the "the turn did nothing" report.  The wait card is shown
+  // only when the PREVIOUS build was slow: putting it on every turn would add a
+  // panel push (and a visible flash) to the common sub-second case.
+  if (debugReflowEnabled && reflowPage_ != currentPage) {
+    const bool slowExpected = lastReflowMs_ > 800;
+    if (slowExpected) {
+      char label[24];
+      std::snprintf(label, sizeof(label), "%d / %d", currentPage + 1, pdf->pageCount());
+      status_card::showWait(renderer, tr(STR_LOADING), label, nullptr, -1, false, millis());
+    }
+    const uint32_t reflowStart = millis();
+    buildReflow(usableWidth, pageHeight);
+    lastReflowMs_ = millis() - reflowStart;
+    LOG_ERR("PDF", "reflow build %ums (page %d%s)", static_cast<unsigned>(lastReflowMs_), currentPage + 1,
+            slowExpected ? ", card was shown" : "");
+  }
   if (reflowMode_ && renderReflow(usableWidth, pageTop, marginLeft, showStatus)) {
     failedStreak_ = pdf_fail_streak::afterPage(failedStreak_, true);
     return;

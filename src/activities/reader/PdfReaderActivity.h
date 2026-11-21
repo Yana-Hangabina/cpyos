@@ -197,6 +197,9 @@ class PdfReaderActivity final : public ReaderActivity {
   // the frame is presented) does not recompute the status-bar geometry.
   int lastUsableWidth_ = 0;
   int lastPageHeight_ = 0;
+  // Last reflow build's wall clock: the next one shows the wait card when the
+  // previous build was slow enough for the turn to look dead (see renderPage).
+  uint32_t lastReflowMs_ = 0;
   bool failEscalated_ = false;
   // The radio is released on entry (see onEnter); this remembers that it was on
   // so the one-shot hint can say so on the first PDF of a boot.
