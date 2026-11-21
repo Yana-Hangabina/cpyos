@@ -27,12 +27,20 @@ if [ "${1:-}" = "--no-flash" ]; then NO_FLASH=1; else NO_FLASH=0; fi
 if [ "$WAIT_SECONDS" -gt 0 ]; then
   deadline=$(( $(date +%s) + WAIT_SECONDS ))
   printf "waiting for the device (up to %ss)" "$WAIT_SECONDS"
-  until ~/.platformio/penv/bin/python -m esptool --chip esp32s3 --port "$PORT" \
-        --connect-attempts 1 chip_id >/dev/null 2>&1; do
+  while :; do
+    # ★ Re-discover the port every attempt: a power cycle or a replug
+    # re-enumerates the USB-Serial/JTAG node under a new number, so polling the
+    # one we started with would keep knocking on a node that no longer exists
+    # (AGENTS 4.4: "复位后端口号会变").
+    PORT=$(ls /dev/cu.usbmodem* 2>/dev/null | tail -1 || true)
+    if [ -n "${PORT:-}" ] && ~/.platformio/penv/bin/python -m esptool --chip esp32s3 \
+          --port "$PORT" --connect-attempts 1 chip_id >/dev/null 2>&1; then
+      break
+    fi
     if [ "$(date +%s)" -ge "$deadline" ]; then echo " ...timed out"; exit 7; fi
     sleep 10; printf "."
   done
-  echo " ...up"
+  echo " ...up on $PORT"
 fi
 
 if [ "$NO_FLASH" -eq 0 ]; then
