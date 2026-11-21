@@ -46,7 +46,7 @@
 `226f896f` 提示模态 · `3492e51b` 输入判定表 · `788d296a` 语言包匹配断言 ·
 `8c132df0` 正常页不读输入（修吞点击） · `7457ddb9` 卡片只在真翻页时清除 · `de0d7fa9` plugin-http 传输锁 · `9720fe17` 空白 text-only 判失败 · `0688f147` 退出即卸载引擎 · `ee22fce6` 超时后等槽位
 
-**两个 UX 场景一条命令**：夹具先经设备网页上传（`exp/put_on_card.sh <IP> exp/fixtures/hard_scan.pdf`），再 `~/.platformio/penv/bin/python exp/pdf_ux_scenarios.py --coarse /hard_scan.pdf --slow /slow_scan.pdf`。它自己施加/解除 PSRAM 碎片（`CMD:FRAG`/`UNFRAG`）、判失败卡、按跳过、判等待卡，并截 `artifacts/pdfux_*.png`。
+**整轮验收一条命令**：`bash exp/pdf_accept_all.sh --wait=3300`（等端口 → 刷写 → PUTFILE 两个夹具 → UX 场景 → 矩阵；夹具走串口是因为无人值守时没人开文件传输，`hard_scan_tiny.pdf` 只有 91 KB 但解码仍是 7.4 MB）。单独跑 UX 场景时：夹具先经设备网页上传（`exp/put_on_card.sh <IP> exp/fixtures/hard_scan_tiny.pdf`），再 `~/.platformio/penv/bin/python exp/pdf_ux_scenarios.py --coarse /hard_scan.pdf --slow /slow_scan.pdf`。它自己施加/解除 PSRAM 碎片（`CMD:FRAG`/`UNFRAG`）、判失败卡、按跳过、判等待卡，并截 `artifacts/pdfux_*.png`。
 
 ## 验收时每行要看什么（设备列怎么补）
 
