@@ -2,7 +2,10 @@
 # Everything the device owes this round, in one unattended run.
 #
 #   exp/pdf_accept_all.sh                 # wait up to 55 min for the port to answer
-#   exp/pdf_accept_all.sh --wait 600
+#   exp/pdf_accept_all.sh --wait=600
+#
+# ★ Stop this script (pkill -f pdf_accept_all) before re-running pdf_chain.sh:
+#   its 10 s port probe IS a serial user, and the chain refuses to build beside one.
 #
 # Order matters: flash first (the module is paired to the flashed ELF), then the
 # two fixtures over serial (PUTFILE, because no one is there to open File
