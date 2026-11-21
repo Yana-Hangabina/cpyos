@@ -248,7 +248,7 @@ bool waitPdfJob(const PdfRenderJob& job, const uint32_t timeoutMs = pdf_job_wait
   }
 }
 
-void stopPdfWorker();
+bool stopPdfWorker();  // false = a job outlived its wait and the task was leaked
 
 bool startPdfWorker() {
   if (gPdfWorkerTask) return true;
@@ -273,7 +273,7 @@ bool startPdfWorker() {
   return true;
 }
 
-void stopPdfWorker() {
+bool stopPdfWorker() {
   if (gPdfWorkerTask) {
     // A timed-out job may still be inside MuPDF when the user leaves the reader,
     // and deleting the task under it is the heap corruption this project has
@@ -295,7 +295,7 @@ void stopPdfWorker() {
               static_cast<unsigned>(millis() - started));
       gPdfWorkerTask = nullptr;
       gPdfWorkerQueue = nullptr;
-      return;
+      return false;
     }
     vTaskDeleteWithCaps(gPdfWorkerTask);
     gPdfWorkerTask = nullptr;
@@ -304,6 +304,7 @@ void stopPdfWorker() {
     vQueueDelete(gPdfWorkerQueue);
     gPdfWorkerQueue = nullptr;
   }
+  return true;
 }
 
 
@@ -1066,7 +1067,7 @@ void PdfReaderActivity::onExit() {
     reflowProbePending_ = false;
     LOG_ERR("PDF", "reflow probe joined in %ums", static_cast<unsigned>(millis() - started));
   }
-  stopPdfWorker();
+  const bool workerStopped = stopPdfWorker();
   // The MuPDF context still owns several megabytes of page resources while
   // this object is alive.  Drop the document before reloading the SD family,
   // the external CJK pack, hyphenation tables and the emoji TTF: otherwise
@@ -1075,6 +1076,19 @@ void PdfReaderActivity::onExit() {
   // right after leaving a PDF).
   pdf.reset();
   resetReflow();
+  // Resident only while reading (the user's rule): the engine is 1.8 MB of code
+  // and rodata mapped from its partition plus its .data/.bss in PSRAM (~54 KB),
+  // and none of that is needed with the document closed.  Every consumer calls
+  // ensureLoaded() first, so the next open re-maps the same image.  Skipped
+  // when a worker was leaked above: its document may still be live.
+  if (workerStopped && pdf_module::openDocuments() == 0) {
+    pdf_module::unload();
+    LOG_INF("PDF", "engine module unmapped; PSRAM free %u",
+            static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
+  } else {
+    LOG_ERR("PDF", "engine module kept mapped: worker stopped=%d documents=%u", workerStopped ? 1 : 0,
+            static_cast<unsigned>(pdf_module::openDocuments()));
+  }
   // loadBook() released the hyphenation tries to make room for MuPDF.  Reload
   // them only on an internal-RAM stack: preloadAll() reads the data partition,
   // and an internal-flash read from a PSRAM stack trips the IDF cache guard.

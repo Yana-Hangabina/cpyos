@@ -2039,3 +2039,14 @@ bash exp/put_on_card.sh <设备IP> exp/fixtures/hard_scan.pdf    # 需先开"文
 
 判据（串口）：`render N: text-only at 40% rendered blank (ink 0.000%); images were the content`
 之后要么 `text-only … -> fail` 收尾进失败卡，要么更早一级已成功。
+
+### 退出阅读器就卸载引擎模块（2026-11-21）
+
+"整个 PDF 阅读器只在阅读时常驻"落到代码：`PdfReaderActivity::onExit()` 在文档关闭、worker 已停之后调用
+`pdf_module::unload()`，把引擎镜像从地址空间摘掉（1.8 MB code/rodata 的映射 + `.data/.bss` 的 ~54 KB PSRAM）。
+所有消费者（设置页的引擎信息、更新页、阅读器）都先 `ensureLoaded()`，所以下次打开会按同一条首次加载路径
+重新映射——不是新代码路径。
+
+★ **唯一例外**：`stopPdfWorker()` 5 秒内没等到同步作业结束时会**故意泄漏**任务（不能在 MuPDF 里删任务），
+此时文档可能还活着，于是**跳过卸载**并打 `engine module kept mapped: worker stopped=0 documents=N`。
+判据：干净退出是 `engine module unmapped; PSRAM free …`。
