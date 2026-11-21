@@ -52,3 +52,46 @@
 - 首次慢重排仍会先静默一小会儿（自适应出卡只对"上次也慢"生效）。
 - 后台预取占用渲染任务期间，翻页最多干等 **8 s**（该窗口无法画卡——渲染任务持有帧），已从 20 s 收紧。
 - `readpico_nightly`/C3 未重编（PDF 仅 PSRAM 目标；C3 构建会作废 readpico_pdf 的构建产物）。
+
+## 提交索引（本轮收尾，按时间；由 git log 生成）
+
+- 4d3cdbd1 fix(pdf): a budget break must not bless a truncated page, and pin the deadline rule
+- 879adf0d docs: the wait section described the superseded restart-on-timeout design
+- 69bb88af fix(pdf): a slow reflow rebuild shows the wait card on the next turn
+- 67ee2249 test(pdf): note that the acceptance wait blocks the chain's serial-user check
+- 459a1ed6 fix(pdf): a timed-out render must keep the job slot owned
+- 7d199de1 docs: record the slot-ownership defect and its static guard
+- deb95cb2 test(pdf): assert the keyboard-dismissal route on device
+- 16e3a99e docs: row 8's device evidence is now asserted by the matrix itself
+- c63fd7f2 test(pdf): prove the download CPU lock on device with CMD:LOCK
+- 2e94c7c6 docs: row 9's device evidence is the LOCK bench, not an unscripted download
+- 63b490c7 docs: the completion audit — what is proven, what only the device can prove, and the blocker
+- 8372ce00 docs: 44/44 host suites on the final tree
+- 838095e5 test(pdf): the scenario copes with a pending one-shot hint and a load card
+- 7a4b0bc0 test(pdf): the scenario proves the fixture exists before judging the page
+- 39da9e6d fix(net): hold the CPU across KOReader sync/auth requests too
+- 56c8d471 docs: row 9 includes the KOReader sync/auth locks
+- 65e16e4c docs: inventory every blocking wait on the PDF path (the original hang was a wait-side bug)
+- e9f69256 test(pdf): automate row 13 (a non-PDF stays and says so, one input leaves)
+- 33df9482 fix(pdf): the first-run Wi-Fi notice says what happened and that it comes back
+- 7b4d0893 docs: the hint's own copy and the 1868-key data-partition note
+- 68a47bab docs: the acceptance preflight aborts before writing if the pairs are wrong
+- 469760f2 test(pdf): the ink ratio itself is host-tested, not just its threshold
+- fc844b33 fix(pdf): the open path never waits 180 s for a leaked slot
+- 7a4a17c0 docs: the open path's slot wait is 30 s, not the 180 s default
+- b54e3436 test(pdf): the 240 MHz check could pass without the lock
+- 7bc43dc2 docs: row 9's check has an idle control (the old one could not fail)
+- 3058a8ac fix(pdf): unmap the engine from an internal stack only
+- fe3e9892 docs: the unmap must run on an internal stack (and how it is deferred)
+- aaa7a554 fix(pdf): the deferred unmap waits for the reader to be gone
+- c3509974 test(pdf): the unmap guard's regex accepts flushScheduledUnload(bool)
+- bacacd22 fix(pdf): the deferred flush does not claim an unmap it did not do
+- 809f9753 test(pdf): the acceptance brings its own bench book and wakes the device
+- eabd670e test(pdf): the bench book is CJK (reflow is CJK-oriented), subset to 69 KB
+- 6b2707a7 docs: one-page round report (root causes, the six defects fixed, what the user sees, what is still unverified)
+- 2750dfab docs: the report counts the seven fixed defects, not five
+- 07b7c16d docs: USB enumeration is not proof the CPU runs (three reset patterns, no sync)
+- bcaf2123 test(pdf): the LOCK release assertion needs pump(), not sleep()
+- d0f40e63 test(pdf): fill the evidence table from the logs, and stop truncating the matrix
+- 7cb13fd7 fix(pdf): the prefetch stall is bounded at 8 s, not 20
+- 48ba43f5 docs: the round report states the 8 s prefetch window
