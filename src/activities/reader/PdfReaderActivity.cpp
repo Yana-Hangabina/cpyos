@@ -625,7 +625,14 @@ bool PdfReaderActivity::handleLoadFailure() {
     return true;
   }
 #endif
-  if (!pdfPasswordRequired_) return false;
+  if (!pdfPasswordRequired_) {
+    // Not the engine, not a password: the file itself did not load.  Stay, say
+    // so, and leave the way out to Back (loop() handles it).
+    loadFailed_ = true;
+    requestUpdate();
+    LOG_ERR("PDF", "document did not load; showing the unreadable card");
+    return true;
+  }
   promptPdfPassword();
   return true;
 }
@@ -1647,6 +1654,11 @@ void PdfReaderActivity::renderBook() {
     return;
   }
 #endif
+  if (loadFailed_) {
+    status_card::paintMessage(renderer, tr(STR_PDF_UNREADABLE), tr(STR_PAGE_LOAD_ERROR));
+    renderer.displayBuffer(HalDisplay::HALF_REFRESH);
+    return;
+  }
   if (!pdf || currentPage < 0 || currentPage >= pdf->pageCount()) return;
   if (toolbarOpen && toolbarPageStored_ && toolbarStoredPage_ == currentPage) {
     // Panel cursor/tab movement: restore the clean page, re-snapshot it for
@@ -1896,6 +1908,20 @@ void PdfReaderActivity::loop() {
     return;
   }
 #endif
+  if (loadFailed_) {
+    // The card says the file cannot be shown; any single input leaves.
+    mappedInput.update();
+    int tapX = 0, tapY = 0;
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back) ||
+        mappedInput.wasReleased(MappedInputManager::Button::Confirm) ||
+        mappedInput.wasReleased(MappedInputManager::Button::PageForward) ||
+        mappedInput.wasReleased(MappedInputManager::Button::PageBack) ||
+        mappedInput.wasScreenTapped(tapX, tapY)) {
+      LOG_INF("PDF", "leaving after a failed load");
+      finish();
+    }
+    return;
+  }
   if (renderFailed_ && handleRenderFailedInput()) return;
   if (wifiWasOn_ != 0 && SETTINGS.pdfWifiHintSeen == 0 && firstPagePresented_ && !wifiHintPending_) {
     // Say the side effect out loud the first time it happens (same one-shot

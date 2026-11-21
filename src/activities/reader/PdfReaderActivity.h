@@ -185,6 +185,10 @@ class PdfReaderActivity final : public ReaderActivity {
   // past it.  Without this the failure card was a picture the reader could not
   // act on, and the only way out was Back.
   bool renderFailed_ = false;
+  // The document itself could not be opened (corrupt, unsupported, OOM).  The
+  // reader stays up to say so and lets Back leave, instead of vanishing to Home
+  // with only a serial line.
+  bool loadFailed_ = false;
   // Consecutive failed pages. Three in a row means this file cannot be shown
   // here, and the card stops pretending "next page" will help (PdfFailStreak.h).
   int failedStreak_ = 0;
