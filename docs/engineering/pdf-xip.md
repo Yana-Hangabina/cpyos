@@ -2109,7 +2109,7 @@ bash exp/put_on_card.sh <设备IP> exp/fixtures/hard_scan.pdf    # 需先开"文
 |---|---|---|
 | `pdfRenderWorker` 的 `xQueueReceive(portMAX_DELAY)` | 常驻 worker 的空闲阻塞 | 设计如此；任务被泄漏后阻塞在**自己的**旧队列上（队列句柄来自任务参数） |
 | `waitPdfJob()` | 应用侧等待同步作业 | 有 `PdfJobWait` 预算（渲染 75 s / 打开与抽取 180 s），10 s 起报状态 |
-| `awaitSyncSlot()` | 起新作业前等旧作业归还槽位 | 同一套预算，超时打日志并放弃 |
+| `awaitSyncSlot()` | 起新作业前等旧作业归还槽位 | 渲染路径用页预算（75 s）；**打开路径只有 30 s**——打开发生在任何卡片画出之前，泄漏的旧作业不该让阅读器空等 180 s；超时落到可见的"打不开"卡 |
 | `PdfEngineUpdate::sha256File()` 的 `while(true)` | 文件读循环 | 遇 0/负值即退出，受文件大小约束；下载本身由 `HttpDownloader` 超时约束 |
 
 结论：**PDF 路径上不再存在"没有截止时间、且会把界面卡住"的等待**；剩下的唯一"不可中断但有序"的是
