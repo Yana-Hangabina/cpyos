@@ -522,6 +522,18 @@ def main() -> int:
     # "PDF work happens while you read, not for the rest of the session".
     # CMD:HOME leaves the reader; the [MEM] heartbeat that follows is printed by
     # the main loop, so waiting one interval is enough to see the settled value.
+    # The user's requirement: a serial command must not be swallowed while a
+    # keyboard or modal covers the reader.  CMD:KEYBOARD pushes one on top; the
+    # next page command must dismiss it, say so, and the harness resends it.
+    dev.cmd("CMD:KEYBOARD", wait=5.0)
+    routed = dev.cmd("CMD:PDFNEXT", wait=40.0)
+    checks.ok("a page command under a keyboard is reported, not swallowed",
+              any("dismissed" in line and "resend the command" in line for line in routed),
+              f"({[l for l in routed if 'serial' in l][:2]})")
+    checks.ok("the resend reaches the reader",
+              any("serial CMD:PDFNEXT" in line for line in routed),
+              "(the second attempt never forwarded; the keyboard may still be up)")
+
     exited = dev.cmd("CMD:HOME", wait=12.0)
     mem_after = parse_mem_free(exited)
     if checks.require("the reader returns its memory on exit", mem_after is not None,
