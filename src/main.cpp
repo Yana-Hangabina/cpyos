@@ -1982,8 +1982,13 @@ void loop() {
           logSerial.printf("LIBSNAP_EMPTY\n");
         }
       } else if (cmd == "HINTRESET") {
+        // Both one-shot hints: the touch map, and the notice that reading turns
+        // the radio off.  They are the only two hints a screenshot pass needs to
+        // re-arm, and they are re-armed the same way deliberately.
         SETTINGS.readerGestureHintSeen = 0;
+        SETTINGS.pdfWifiHintSeen = 0;
         SETTINGS.saveToFile();
+        LOG_INF("DBG", "hint flags cleared: gesture=0 wifi=0");
       } else if (cmd == "HINT") {
         if (auto* activity = activityManager.currentActivityPtr()) activity->debugDismissHint();
       } else if (cmd.startsWith("TAB")) {
@@ -2850,6 +2855,43 @@ void loop() {
         pdf_engine::setManifestUrlOverride(url.length() > 0 ? url.c_str() : nullptr);
         LOG_INF("PDFM", "engine manifest URL: %s (configured=%d)", pdf_engine::manifestUrl(),
                 pdf_engine::isConfigured() ? 1 : 0);
+      } else if (cmd.startsWith("FRAG")) {
+        // Deterministic PSRAM fragmentation: allocate <count> blocks of <kb>
+        // kilobytes, free every other one, and keep the rest.  Reproducing "the
+        // big page grinds" used to need a 1.86 MB engine download first; a bench
+        // that just makes the heap look the same is the difference between a
+        // scenario that is tested and one that is remembered.
+        static std::vector<void*> gFragBlocks;
+        if (cmd == "UNFRAG") {
+          for (void* block : gFragBlocks) heap_caps_free(block);
+          gFragBlocks.clear();
+          LOG_INF("DBG", "FRAG released; psram largest=%u",
+                  static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM)));
+        } else {
+          int kb = 48;
+          int count = 24;
+          const int space = cmd.indexOf(' ');
+          if (space > 0) {
+            const int space2 = cmd.indexOf(' ', space + 1);
+            kb = cmd.substring(space + 1, space2 > 0 ? space2 : cmd.length()).toInt();
+            if (space2 > 0) count = cmd.substring(space2 + 1).toInt();
+          }
+          if (kb < 4) kb = 4;
+          if (count < 2) count = 2;
+          if (count > 128) count = 128;
+          for (int i = 0; i < count; ++i) {
+            void* block = heap_caps_malloc(static_cast<size_t>(kb) * 1024, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (!block) break;
+            gFragBlocks.push_back(block);
+          }
+          for (size_t i = 1; i < gFragBlocks.size(); i += 2) heap_caps_free(gFragBlocks[i]);
+          for (size_t i = 1; i < gFragBlocks.size(); i += 2) gFragBlocks[i] = nullptr;
+          gFragBlocks.erase(std::remove(gFragBlocks.begin(), gFragBlocks.end(), nullptr), gFragBlocks.end());
+          LOG_INF("DBG", "FRAG kb=%d kept=%u psram free=%u largest=%u", kb,
+                  static_cast<unsigned>(gFragBlocks.size()),
+                  static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)),
+                  static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM)));
+        }
       } else if (cmd == "WIFIDEINIT") {
         LOG_ERR("NET", "serial CMD:WIFIDEINIT");
         NetworkStartup::releaseRadioDeep();
