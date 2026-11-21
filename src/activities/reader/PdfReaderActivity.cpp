@@ -2,6 +2,7 @@
 
 #include "PdfReaderActivity.h"
 
+#include "PdfFailCardLayout.h"
 #include "PdfJobSlot.h"
 #include "PdfJobWait.h"
 #include "ReflowScale.h"  // the width-scale rule, host-tested in test/reflow_scale
@@ -1811,10 +1812,11 @@ bool PdfReaderActivity::handleRenderFailedInput() {
   }
   int tapX = 0, tapY = 0;
   if (mappedInput.wasScreenTapped(tapX, tapY)) {
-    const bool onRetry = tapX >= failRetryX_ && tapX < failRetryX_ + failRetryW_ && tapY >= failRetryY_ &&
-                         tapY < failRetryY_ + failRetryH_;
-    const bool onSkip = tapX >= failSkipX_ && tapX < failSkipX_ + failSkipW_ && tapY >= failSkipY_ &&
-                        tapY < failSkipY_ + failSkipH_;
+    const pdf_fail_card::Layout pills{{failRetryX_, failRetryY_, failRetryW_, failRetryH_},
+                                      {failSkipX_, failSkipY_, failSkipW_, failSkipH_}};
+    const pdf_fail_card::Target target = pdf_fail_card::hitTest(pills, tapX, tapY);
+    const bool onSkip = target == pdf_fail_card::Target::Skip;
+    const bool onRetry = target == pdf_fail_card::Target::Retry;
     renderFailed_ = false;
     if (onSkip) {
       pageTurn(true);  // the rest of the book is still readable
@@ -3211,24 +3213,26 @@ void PdfReaderActivity::paintRenderFailed() {
   status_card::paintMessage(renderer, tr(STR_PDF_RENDER_FAILED), nullptr);
   const int screenW = renderer.getScreenWidth();
   const int screenH = renderer.getScreenHeight();
-  const int pillW = 220;
-  const int pillH = 64;
-  const int gap = 24;
-  const int pillY = screenH / 2 + 56;
-  const int leftX = screenW / 2 - pillW - gap / 2;
-  const int rightX = screenW / 2 + gap / 2;
+  // Geometry (and the shrink-on-narrow-screen rule) is host-tested in
+  // test/pdf_fail_card; this function only draws what it decided.
+  const pdf_fail_card::Spec spec{screenW, screenH, 220, 64, 24, screenH / 2 + 56};
+  const pdf_fail_card::Layout pills = pdf_fail_card::layout(spec);
   const int textH = renderer.getLineHeight(UI_10_FONT_ID);
-  const auto pill = [&](const int x, const char* label, const bool primary) {
-    renderer.fillRoundedRect(x, pillY, pillW, pillH, pillH / 2, primary ? Color::Black : Color::White);
-    if (!primary) renderer.drawRoundedRect(x, pillY, pillW, pillH, 2, pillH / 2, true);
+  const auto pill = [&](const pdf_fail_card::Rect r, const char* label, const bool primary) {
+    renderer.fillRoundedRect(r.x, r.y, r.w, r.h, r.h / 2, primary ? Color::Black : Color::White);
+    if (!primary) renderer.drawRoundedRect(r.x, r.y, r.w, r.h, 2, r.h / 2, true);
     const int textW = renderer.getTextWidth(UI_10_FONT_ID, label);
-    renderer.drawText(UI_10_FONT_ID, x + (pillW - textW) / 2, pillY + (pillH - textH) / 2, label, !primary);
+    renderer.drawText(UI_10_FONT_ID, r.x + (r.w - textW) / 2, r.y + (r.h - textH) / 2, label, !primary);
   };
-  pill(leftX, tr(STR_RETRY), true);
-  pill(rightX, tr(STR_NEXT_PAGE), false);
-  failRetryX_ = leftX; failRetryY_ = pillY; failRetryW_ = pillW; failRetryH_ = pillH;
-  failSkipX_ = rightX; failSkipY_ = pillY; failSkipW_ = pillW; failSkipH_ = pillH;
-  LOG_INF("PDF", "render-failure card: retry at %d,%d skip at %d,%d", leftX, pillY, rightX, pillY);
+  pill(pills.retry, tr(STR_RETRY), true);
+  pill(pills.skip, tr(STR_NEXT_PAGE), false);
+  failRetryX_ = pills.retry.x; failRetryY_ = pills.retry.y; failRetryW_ = pills.retry.w;
+  failRetryH_ = pills.retry.h;
+  failSkipX_ = pills.skip.x; failSkipY_ = pills.skip.y; failSkipW_ = pills.skip.w;
+  failSkipH_ = pills.skip.h;
+  LOG_INF("PDF", "render-failure card: retry at %d,%d %dx%d skip at %d,%d %dx%d", pills.retry.x,
+          pills.retry.y, pills.retry.w, pills.retry.h, pills.skip.x, pills.skip.y, pills.skip.w,
+          pills.skip.h);
 }
 
 void PdfReaderActivity::renderPage() {
