@@ -522,6 +522,20 @@ def main() -> int:
     # "PDF work happens while you read, not for the rest of the session".
     # CMD:HOME leaves the reader; the [MEM] heartbeat that follows is printed by
     # the main loop, so waiting one interval is enough to see the settled value.
+    # The user's requirement "a download page must not be throttled to 80 MHz"
+    # needs device evidence for the mechanism: hold the same lock the download
+    # pages hold and ask the loop (a different task) what the CPU is doing.
+    dev.cmd("CMD:LOCK 8000", wait=2.5)
+    time.sleep(1.0)
+    net = dev.cmd("CMD:NET", wait=3.0)
+    checks.ok("the CPU lock holds 240 MHz (the mechanism the download pages use)",
+              any("cpu=240" in line for line in net),
+              f"({[l for l in net if 'NET' in l][:2]})")
+    time.sleep(7.0)
+    checks.ok("the bench lock releases on its own",
+              any("LOCK released (bench)" in line for line in dev.lines),
+              "(no release line; the lock would throttle-freeze the governor)")
+
     # The user's requirement: a serial command must not be swallowed while a
     # keyboard or modal covers the reader.  CMD:KEYBOARD pushes one on top; the
     # next page command must dismiss it, say so, and the harness resends it.

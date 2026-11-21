@@ -2173,6 +2173,31 @@ void loop() {
       } else if (cmd == "KEYBOARD") {
         activityManager.pushActivity(makeUniqueNoThrow<KeyboardEntryActivity>(renderer, mappedInputManager, "Test",
                                                                              "", 64, InputType::Text));
+      } else if (cmd.startsWith("LOCK")) {
+        // Bench: hold the CPU lock for N ms on a helper task, so CMD:NET can
+        // still be answered from the loop while it is held.  This is the
+        // mechanism every download page relies on (kDownloadPowerLocks); the
+        // static test proves each transfer holds it, this proves it holds 240.
+        int hold = 8000;
+        const int space = cmd.indexOf(' ');
+        if (space > 0) hold = cmd.substring(space + 1).toInt();
+        if (hold < 500) hold = 500;
+        if (hold > 60000) hold = 60000;
+        if (xTaskCreate(
+                [](void* arg) {
+                  const int ms = static_cast<int>(reinterpret_cast<intptr_t>(arg));
+                  {
+                    HalPowerManager::Lock lock(/*quiet=*/true);
+                    LOG_ERR("PWR", "LOCK held for %dms (bench)", ms);
+                    vTaskDelay(pdMS_TO_TICKS(ms));
+                  }
+                  LOG_ERR("PWR", "LOCK released (bench)");
+                  vTaskDelete(nullptr);
+                },
+                "PwrLockBench", 1024,
+                reinterpret_cast<void*>(static_cast<intptr_t>(hold)), 1, nullptr) != pdPASS) {
+          LOG_ERR("PWR", "LOCK bench task create failed");
+        }
       } else if (cmd == "WATCH") {
         // Serial-only: a low-priority task that keeps dumping task states, so a
         // UI task frozen on a mutex can still be diagnosed (CMD: lines are read by
