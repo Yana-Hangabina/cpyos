@@ -2061,3 +2061,13 @@ bash exp/put_on_card.sh <设备IP> exp/fixtures/hard_scan.pdf    # 需先开"文
 等到了就正常渲染，等不到才判失败并打 `previous job did not release the sync slot within …`。
 判据：超时后翻页的日志先出现 `waiting Nms for the previous job to release the sync slot`，
 随后是正常的 `renderPage: page=…`，而不是立刻的 `render refused`。
+
+### 泄漏的 worker 不能在新会话里"复活"（2026-11-21，静态审查发现）
+
+`stopPdfWorker()` 在 5 s 内等不到同步作业时会**故意泄漏**任务与队列（不能在 MuPDF 里删任务）。
+审查时发现 `pdfRenderWorker` 原来在循环里读**全局** `gPdfWorkerQueue` 而不是任务参数：
+被泄漏的任务在 MuPDF 里跑完后回到循环，读到的已经是**下一个会话**刚创建的队列，于是它会接走新会话的作业——
+两个 worker 同时在同一个文档上跑 MuPDF，正是泄漏本该避免的那类损坏。
+修法：队列句柄在 `xTaskCreatePinnedToCoreWithCaps` 时作为 `pvParameters` 传入，worker 只认自己的队列；
+泄漏的任务此后永远阻塞在一个没人发送的队列上，按设计"惰化"。
+判据（静态）：worker 体内不得出现 `gPdfWorkerQueue`。

@@ -152,10 +152,16 @@ PdfRenderJob gReflowProbeJob;
 PdfRenderJob gSyncJob;
 std::atomic<bool> gSyncJobInFlight{false};
 
-void pdfRenderWorker(void*) {
+void pdfRenderWorker(void* arg) {
+  // The queue comes from the task argument, never from the global.  A job that
+  // outlived its wait has its task LEAKED on purpose (stopPdfWorker), and that
+  // task returns to this loop after finishing inside MuPDF.  Reading the global
+  // would then point it at the NEXT session's queue: two workers running MuPDF,
+  // possibly on the same document, which is the corruption the leak avoids.
+  auto* queue = static_cast<QueueHandle_t>(arg);
   for (;;) {
     PdfRenderJob* job = nullptr;
-    if (!gPdfWorkerQueue || xQueueReceive(gPdfWorkerQueue, &job, portMAX_DELAY) != pdTRUE) continue;
+    if (xQueueReceive(queue, &job, portMAX_DELAY) != pdTRUE) continue;
     if (!job) continue;
     switch (job->kind) {
       case PdfRenderJob::Kind::Open:
@@ -261,7 +267,8 @@ bool startPdfWorker() {
   // renders are CPU-bound and never yield.  At priority 1 they starved IDLE0
   // on core 0 and tripped TASK_WDT (reproduced by opening an encrypted PDF).
   const BaseType_t created = xTaskCreatePinnedToCoreWithCaps(
-      pdfRenderWorker, "PdfRender", 65536 / sizeof(StackType_t), nullptr, tskIDLE_PRIORITY, &gPdfWorkerTask, 0,
+      pdfRenderWorker, "PdfRender", 65536 / sizeof(StackType_t), gPdfWorkerQueue, tskIDLE_PRIORITY,
+      &gPdfWorkerTask, 0,
       MALLOC_CAP_SPIRAM);
   if (created != pdPASS) {
     LOG_ERR("PDF", "persistent PDF worker create failed");
