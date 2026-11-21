@@ -62,3 +62,6 @@ PY
 ~/.platformio/penv/bin/python exp/pdf_shot.py --raw /tmp/hint_card.raw
 python3 exp/pdf_shot.py --png /tmp/hint_card.raw artifacts/wifi_hint.png
 echo "card: artifacts/wifi_hint.png"
+
+echo "=== acceptance matrix ==="
+~/.platformio/penv/bin/python exp/pdf_verify_matrix.py /testcomplex.pdf 2>&1 | tail -14
