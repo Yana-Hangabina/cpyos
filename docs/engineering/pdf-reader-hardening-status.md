@@ -44,3 +44,18 @@
 `5b15fa01` 打不开的卡片 · `5872b061` 渲染路径禁写 flash 测试 · `663f2fe5` 数据包同源 ·
 `226f896f` 提示模态 · `3492e51b` 输入判定表 · `788d296a` 语言包匹配断言 ·
 `8c132df0` 正常页不读输入（修吞点击）
+
+## 验收时每行要看什么（设备列怎么补）
+
+| 行 | 证据（日志 grep / 产物） |
+|---|---|
+| 1 | `render step: bmp header written` → `pixmap alloc` → `draw device created, run_page start` → `run_page done`；或 `pdf worker slow: kind=1 ... exceeded`（必然失败场景） |
+| 2 | `render-failure card: retry at`（卡片画出）、`page N failed (3 in a row, this file cannot be shown here)`（升级）；截图 `artifacts/fail_card.png` |
+| 3 | `pdf worker waiting: kind=1 page=N at 10000ms ...`（10 秒后仍慢）；`slow_scan.pdf` 的等待卡截图 |
+| 4 | `deep radio release: mode=0 free X->Y`（Y−X ≥ 8 KB）；`CMD:NET` → `mode=0 status=254` |
+| 5 | `wifi-off hint armed`（一次）；第二次开书**不得**再出现；截图 `artifacts/wifi_hint.png` |
+| 6 | 跳过之后 `leaving the failure card for page change`，且不再出现第二条 `render-failure card: retry at` |
+| 7 | 矩阵 `free internal RAM after exit is a healthy number`（≥20 KB）；无 `worker not stopped` |
+| 8 | 键盘态下发 `CMD:PDFNEXT` → `dismissed KeyboardEntry to reach the reader; resend the command`，随后翻页生效 |
+| 9 | 一次长下载（字体包）期间 `CMD:NET` 报 `cpu=240`（不降频）；无 `CPU frequency now 80 MHz` 心跳 |
+| 13 | 损坏 PDF：`document did not load; showing the unreadable card`，面板显示卡片，任意键返回 |
