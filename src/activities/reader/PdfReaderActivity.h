@@ -140,6 +140,13 @@ class PdfReaderActivity final : public ReaderActivity {
   void applySmartLineMerge(bool on);
   /// One line that makes the app<->engine pairing observable on the device (CMD:PDFENGINE).
   void debugEngineStatus();
+  /// Show the render-failure card deliberately (CMD:PDFFAILDEMO).  The card is
+  /// the only state a genuinely unrenderable page can reach, and waiting for a
+  /// real one means waiting for a memory shape that may not occur on demand.
+  void debugShowRenderFailed() {
+    renderFailed_ = true;
+    requestUpdate();
+  }
 
  private:
 
@@ -164,6 +171,16 @@ class PdfReaderActivity final : public ReaderActivity {
   void resetReflow();
 
   void renderPage();
+  // A failed page is a state, not a paint: Confirm retries it, Next/Prev skips
+  // past it.  Without this the failure card was a picture the reader could not
+  // act on, and the only way out was Back.
+  bool renderFailed_ = false;
+  // The radio is released on entry (see onEnter); this remembers that it was on
+  // so the one-shot hint can say so on the first PDF of a boot.
+  uint8_t wifiWasOn_ = 0;
+  bool wifiHintPending_ = false;
+  uint32_t wifiHintShownMs_ = 0;
+  bool handleRenderFailedInput();
   void drawStatusBar() const;
   void saveProgress() const;
   void loadProgress();
@@ -289,6 +306,7 @@ class PdfReaderActivity final : public ReaderActivity {
   void startReflowProbe();
   void pollReflowProbe();
 
+  void onEnter() override;
   void onExit() override;
   bool pageTurn(bool isForward) override;
   bool skipPages(int amount) override;

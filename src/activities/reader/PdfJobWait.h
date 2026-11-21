@@ -15,7 +15,13 @@
 // worker writes through the pointer it was given.  So the job must never be a
 // caller's stack temporary -- an abandoned wait would otherwise hand the worker
 // a dead stack frame to write into.  Sync jobs therefore live in the activity's
-// own storage, which outlives every wait.
+// own storage, and the slot stays owned by the worker until its own `done` is
+// observed; only then may the next job reuse it.
+//
+// On expiry the wait *returns* and the caller turns the page into a failed page
+// ("cannot display, turn to skip").  The first version restarted the device
+// instead, because the job lived on a caller's stack; with the static slot the
+// restart is no longer needed and is a worse user outcome than a skip.
 //
 // Kept free of ESP headers so a host test can pin the arithmetic (including the
 // 32-bit `millis()` wrap) instead of trusting a comment.

@@ -597,11 +597,23 @@ static bool renderWholePage(fz_context* ctx, fz_page* page, fz_matrix ctm, fz_ir
   fz_var(pix);
   fz_var(dev);
   fz_var(ok);
+  // Step lines, deliberately surrounding every MuPDF call rather than only the
+  // ones that can fail.  The reader's 180 s worker deadline says *that* a
+  // render never returned; these say which call it is sitting in, which is the
+  // difference between a diagnosis and a guess.  A wedge is now recorded as
+  // "run_page start" with no "run_page done" -- that is MuPDF page execution,
+  // not the pixmap, not the SD write.
   fz_try(ctx) {
     if (!writeBmpHeader(out, width, height)) fz_throw(ctx, FZ_ERROR_GENERIC, "BMP header write failed");
+    LOG_ERR("PDF", "render step: bmp header written %dx%d", width, height);
     pix = fz_new_pixmap_with_bbox(ctx, fz_device_gray(ctx), bbox, nullptr, 0);
+    LOG_ERR("PDF", "render step: pixmap alloc pix=%d free=%u largest=%u", pix ? 1 : 0,
+            static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)),
+            static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM)));
+    if (!pix) fz_throw(ctx, FZ_ERROR_GENERIC, "whole-page pixmap allocation failed");
     fz_clear_pixmap_with_value(ctx, pix, 255);
     dev = fz_new_draw_device(ctx, ctm, pix);
+    LOG_ERR("PDF", "render step: draw device created, run_page start");
     auto savedFillImage = dev->fill_image;
     auto savedFillImageMask = dev->fill_image_mask;
     if (skipImages) {

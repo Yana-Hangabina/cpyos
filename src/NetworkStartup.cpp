@@ -243,6 +243,37 @@ void releaseRadio() {
 #endif
 }
 
+bool releaseRadioDeep() {
+#if defined(SIMULATOR)
+  return false;
+#else
+  const uint32_t beforeFree =
+      heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  const uint32_t beforeLargest =
+      heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  if (WiFi.getMode() == WIFI_MODE_NULL) return true;
+  g_idleReleaseEnabled.store(false, std::memory_order_relaxed);
+  g_psVerified.store(false, std::memory_order_relaxed);
+  g_psCheckMs.store(0, std::memory_order_relaxed);
+  // Order matters: disconnect drops sockets/DHCP first, mode(WIFI_OFF) stops and
+  // deinits the driver and releases the netif, and the explicit esp_wifi_deinit()
+  // covers the case where mode() short-circuits because it already believed off.
+  WiFi.disconnect(true, false);
+  WiFi.mode(WIFI_OFF);
+  esp_wifi_deinit();
+  resumeTimeSync();
+  const uint32_t afterFree =
+      heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  const uint32_t afterLargest =
+      heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  LOG_INF("NET", "deep radio release: mode=%d free %u->%u largest %u->%u",
+          static_cast<int>(WiFi.getMode()), static_cast<unsigned>(beforeFree),
+          static_cast<unsigned>(afterFree), static_cast<unsigned>(beforeLargest),
+          static_cast<unsigned>(afterLargest));
+  return true;
+#endif
+}
+
 bool canAffiliate(const bool verbose) {
   // What this is measured against, and what it is not:
   //   * granted, and the association then succeeded, at internal free=22,511 with

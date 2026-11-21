@@ -708,6 +708,11 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // One-shot first-run map of the reader's tap zones. Persisted so it appears
   // exactly once per device; there is deliberately no "show again" entry.
   uint8_t readerGestureHintSeen = 0;
+  // One-shot notice that the PDF reader turns the radio off while it is open
+  // (it never needs the network, and the Wi-Fi stack is what fragments the
+  // PSRAM that page rendering depends on).  Separate from the gesture hint:
+  // that one is about touch, this one is about a side effect on connectivity.
+  uint8_t pdfWifiHintSeen = 0;
   // Which gestures turn the page in each direction (PAGE_TURN_GESTURE).
   // Default to tap-or-swipe: a plain tap on the left/right third is the most
   // discoverable page turn on a touch panel. Users who mis-tap can switch

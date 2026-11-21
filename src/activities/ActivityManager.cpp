@@ -1020,6 +1020,14 @@ void ActivityManager::pushActivity(std::unique_ptr<Activity>&& activity) {
   pendingAction = PendingAction::Push;
 }
 
+bool ActivityManager::hasStackedActivity(const char* name) const {
+  if (name == nullptr) return false;
+  return std::any_of(stackActivities.begin(), stackActivities.end(),
+                     [name](const auto& activity) {
+                       return activity != nullptr && activity->debugName() == name;
+                     });
+}
+
 void ActivityManager::popActivity() {
   cancelIdleRender();
   mappedInput.resetHomeButtonInput();

@@ -302,6 +302,7 @@ void CrossPointSettings::toJson(JsonDocument& doc) const {
   }
   // Front button remap — managed by RemapFrontButtons sub-activity, not in SettingsList.
   doc["readerGestureHintSeen"] = readerGestureHintSeen;
+  doc["pdfWifiHintSeen"] = pdfWifiHintSeen;
   // The reader's Text sheet exposes these two switches on every board, but the
   // SettingsList rows only exist under the Read Pico guard. Persist them here so
   // a toggle survives a reboot on the other panels too (measured on the Plus:
@@ -645,6 +646,7 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc) {
   // `clamp(value, 1, 0)` treats 1 as out of range and is why the one-shot hint
   // returned after every reboot.
   readerGestureHintSeen = storedBoolFlag(doc["readerGestureHintSeen"] | static_cast<uint8_t>(0));
+  pdfWifiHintSeen = storedBoolFlag(doc["pdfWifiHintSeen"] | static_cast<uint8_t>(0));
   fastPageTurn = storedBoolFlag(doc["fastPageTurn"] | static_cast<uint8_t>(0));
   // Absent key means the DEFAULT, which is on -- see the field comment. Writing a
   // literal 0 here would quietly make the feature opt-in again for every existing

@@ -1669,7 +1669,18 @@ PdfReaderActivity* pdfForeground(ActivityManager& manager, const char* who) {
     return nullptr;
   }
   if (std::string(current->debugName()) != "PdfReader") {
-    LOG_ERR("PDF", "serial %s ignored: foreground activity is %s, not the PDF reader", who,
+    // A keyboard or a modal sits on top of the reader: the command is not
+    // wrong, it is *blocked*.  Those two used to read the same in the log
+    // ("ignored: foreground activity is KeyboardEntry"), and an unattended
+    // script kept firing into a modal it could not see.  Dismiss the child and
+    // tell the caller to resend -- after this pop the reader is reachable.
+    if (manager.hasStackedActivity("PdfReader")) {
+      LOG_ERR("PDF", "serial %s: dismissed %s to reach the reader; resend the command", who,
+              current->debugName());
+      manager.popActivity();
+      return nullptr;
+    }
+    LOG_ERR("PDF", "serial %s ignored: foreground activity is %s and no PDF reader is open", who,
             current->debugName());
     return nullptr;
   }
@@ -2839,6 +2850,14 @@ void loop() {
         pdf_engine::setManifestUrlOverride(url.length() > 0 ? url.c_str() : nullptr);
         LOG_INF("PDFM", "engine manifest URL: %s (configured=%d)", pdf_engine::manifestUrl(),
                 pdf_engine::isConfigured() ? 1 : 0);
+      } else if (cmd == "WIFIDEINIT") {
+        LOG_ERR("NET", "serial CMD:WIFIDEINIT");
+        NetworkStartup::releaseRadioDeep();
+      } else if (cmd == "PDFFAILDEMO") {
+        if (auto* pdfActivity = pdfForeground(activityManager, cmd.c_str())) {
+          LOG_ERR("PDF", "serial CMD:PDFFAILDEMO");
+          pdfActivity->debugShowRenderFailed();
+        }
       } else if (cmd == "PDFENGINE") {
         // Bench companion to the matrix script: prints the loaded engine's ABI and the
         // running app's ELF digest prefix, both of which the update path compares against.
@@ -2893,7 +2912,11 @@ void loop() {
         if (pdfActivity) {
           const bool forward = cmd == "PDFNEXT";
           LOG_ERR("PDF", "serial CMD:%s", cmd.c_str());
-          pdfActivity->pageTurn(forward);
+          // pageTurn() only moves the index; the *reader's* loop is what asks for
+          // the repaint.  Calling it from the bench without this made every
+          // "CMD:PDFNEXT" look like a dead page turn -- no render, no log, and
+          // that was read as a firmware hang more than once.
+          if (pdfActivity->pageTurn(forward)) activityManager.requestUpdate();
           pdfActivity->requestUpdate();
         }
       } else if (cmd.startsWith("PDFNOTE")) {

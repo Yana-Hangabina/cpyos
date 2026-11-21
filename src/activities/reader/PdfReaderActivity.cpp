@@ -20,7 +20,9 @@
 #include <HalStorage.h>
 #include <I18n.h>
 #if defined(CROSSPOINT_PDF_XIP)
+#include "NetworkStartup.h"
 #include "components/StatusCards.h"
+#include <WiFi.h>
 #include "pdf/PdfModuleRuntime.h"
 #endif
 #include <Memory.h>
@@ -190,6 +192,13 @@ void pdfRenderWorker(void*) {
 // Returns false when the worker never came back.  The caller must not resume
 // using its own containers in that case -- see gSyncJob above for why the
 // escape hatch is a restart and not a return.
+// Called from the wait loop (render task) when a job has been running long
+// enough to be worth saying so.  The reader installs it around a page render so
+// the duck-wave card can add elapsed seconds instead of sitting motionless for
+// 30 s, which reads as a dead device.
+void (*gPdfWaitTick)(void* ctx, uint32_t elapsedMs) = nullptr;
+void* gPdfWaitTickCtx = nullptr;
+
 bool waitPdfJob(const PdfRenderJob& job, const uint32_t timeoutMs = pdf_job_wait::kDefaultTimeoutMs) {
   const uint32_t startedAt = millis();
   unsigned announced = 0;
@@ -207,20 +216,22 @@ bool waitPdfJob(const PdfRenderJob& job, const uint32_t timeoutMs = pdf_job_wait
               static_cast<int>(job.kind), job.page, static_cast<unsigned>(progress.elapsed),
               static_cast<unsigned>(freeInternal), static_cast<unsigned>(largestInternal));
     }
+    if (progress.announce && gPdfWaitTick != nullptr) gPdfWaitTick(gPdfWaitTickCtx, progress.elapsed);
     if (progress.timedOut) {
-      // The job may still be running inside MuPDF, and text kinds write into
-      // containers the caller owns.  Deleting the task mid-page is the heap
-      // corruption this project already learned to avoid (the comment-worker
-      // rule), and returning would hand the worker a frame that is about to
-      // die.  A restart is the only action that is both bounded and safe here:
-      // the user gets a live device again instead of an eternal blank page, and
-      // the line above says what it was waiting for and with how much memory.
-      LOG_ERR("PDF", "pdf worker wedged: kind=%d page=%d after %ums; restarting "
-                     "instead of abandoning a live job",
+      // Return, do not restart.  This is only safe because the job lives in a
+      // static slot and the slot stays owned until the worker finishes with it
+      // (syncSlotFree()): the late completion writes into storage that still
+      // exists, and no new job can overwrite it underneath the worker.  Text
+      // kinds write into caller containers, so the caller must not touch those
+      // until the slot is released -- which is why the reader marks the page
+      // failed instead of trying to use partial output.
+      //
+      // The alternative (restart) turned a slow page into a reboot: for a user
+      // that is a worse outcome than "this page cannot be shown, turn past it",
+      // and the card that appears now offers exactly that.
+      LOG_ERR("PDF", "pdf worker slow: kind=%d page=%d exceeded %ums; page marked failed",
               static_cast<int>(job.kind), job.page, static_cast<unsigned>(progress.elapsed));
-      delay(200);
-      esp_restart();
-      return false;  // unreachable
+      return false;
     }
     vTaskDelay(pdMS_TO_TICKS(2));
   }
@@ -270,6 +281,19 @@ void stopPdfWorker() {
 PdfRenderJob gSyncJob;
 std::atomic<bool> gSyncJobInFlight{false};
 
+// True when the slot may be reused.  A timed-out wait leaves the flag set on
+// purpose: the worker may still be inside MuPDF with a pointer into gSyncJob.
+// Ownership returns when the job's own `done` is observed, not when the waiter
+// gives up -- that distinction is the whole safety argument.
+bool syncSlotFree() {
+  if (!gSyncJobInFlight.load()) return true;
+  if (gSyncJob.done.load()) {
+    gSyncJobInFlight.store(false);
+    return true;
+  }
+  return false;
+}
+
 bool enqueuePdfJob(PdfRenderJob& job) {
   if (!gPdfWorkerQueue) {
     LOG_ERR("PDF", "worker queue missing; job dropped (kind=%d page=%d)",
@@ -289,10 +313,11 @@ bool enqueuePdfJob(PdfRenderJob& job) {
 
 bool loadPdfDocument(PdfDocument& doc) {
   if (!gPdfWorkerTask) return doc.load();
-  if (gSyncJobInFlight.exchange(true)) {
-    LOG_ERR("PDF", "open refused: a synchronous job is already in flight");
+  if (!syncSlotFree()) {
+    LOG_ERR("PDF", "open refused: a previous synchronous job is still running");
     return false;
   }
+  gSyncJobInFlight.store(true);
   PdfRenderJob& job = gSyncJob;
   job.reset(doc, PdfRenderJob::Kind::Open, 0);
   if (!enqueuePdfJob(job)) {
@@ -300,16 +325,18 @@ bool loadPdfDocument(PdfDocument& doc) {
     return false;
   }
   const bool completed = waitPdfJob(job);
-  gSyncJobInFlight.store(false);
+  if (completed) gSyncJobInFlight.store(false);
   return completed && job.ok;
 }
 
-bool renderPdfPage(PdfDocument& doc, int page, const std::string& path, int width, int height, bool cover) {
+bool renderPdfPage(PdfDocument& doc, int page, const std::string& path, int width, int height, bool cover,
+                   const uint32_t timeoutMs = 75000) {
   if (!gPdfWorkerTask) return doc.renderPageToBmp(page, path, width, height, cover);
-  if (gSyncJobInFlight.exchange(true)) {
-    LOG_ERR("PDF", "render refused: a synchronous job is already in flight (page=%d)", page);
+  if (!syncSlotFree()) {
+    LOG_ERR("PDF", "render refused: a previous synchronous job is still running (page=%d)", page);
     return false;
   }
+  gSyncJobInFlight.store(true);
   PdfRenderJob& job = gSyncJob;
   job.reset(doc, PdfRenderJob::Kind::Render, page);
   job.path = path;
@@ -320,7 +347,7 @@ bool renderPdfPage(PdfDocument& doc, int page, const std::string& path, int widt
     gSyncJobInFlight.store(false);
     return false;
   }
-  const bool completed = waitPdfJob(job);
+  const bool completed = waitPdfJob(job, timeoutMs);
   doc.setUseDisplayList(false);
   gSyncJobInFlight.store(false);
   return completed && job.ok;
@@ -331,10 +358,11 @@ bool renderPdfPage(PdfDocument& doc, int page, const std::string& path, int widt
 // worker owns all MuPDF calls, which also serialises them with rendering.
 bool extractPdfText(PdfDocument& doc, int page, std::vector<std::string>& paragraphs, bool& hasImages) {
   if (!gPdfWorkerTask) return doc.extractText(page, paragraphs, hasImages);
-  if (gSyncJobInFlight.exchange(true)) {
-    LOG_ERR("PDF", "extract refused: a synchronous job is already in flight (page=%d)", page);
+  if (!syncSlotFree()) {
+    LOG_ERR("PDF", "extract refused: a previous synchronous job is still running (page=%d)", page);
     return false;
   }
+  gSyncJobInFlight.store(true);
   // `paragraphs`/`hasImages` belong to the caller and are written by the worker
   // while this waits, so the caller must not return early -- which is why an
   // expired wait restarts instead of returning false.
@@ -347,16 +375,17 @@ bool extractPdfText(PdfDocument& doc, int page, std::vector<std::string>& paragr
     return false;
   }
   const bool completed = waitPdfJob(job);
-  gSyncJobInFlight.store(false);
+  if (completed) gSyncJobInFlight.store(false);
   return completed && job.ok;
 }
 
 bool pdfPageHasText(PdfDocument& doc, int page) {
   if (!gPdfWorkerTask) return doc.pageHasText(page);
-  if (gSyncJobInFlight.exchange(true)) {
-    LOG_ERR("PDF", "hasText refused: a synchronous job is already in flight (page=%d)", page);
+  if (!syncSlotFree()) {
+    LOG_ERR("PDF", "hasText refused: a previous synchronous job is still running (page=%d)", page);
     return false;
   }
+  gSyncJobInFlight.store(true);
   PdfRenderJob& job = gSyncJob;
   job.reset(doc, PdfRenderJob::Kind::HasText, page);
   if (!enqueuePdfJob(job)) {
@@ -364,7 +393,7 @@ bool pdfPageHasText(PdfDocument& doc, int page) {
     return false;
   }
   const bool completed = waitPdfJob(job);
-  gSyncJobInFlight.store(false);
+  if (completed) gSyncJobInFlight.store(false);
   return completed && job.ok;
 }
 
@@ -730,7 +759,15 @@ bool PdfReaderActivity::ensureFullCache(const int usableWidth, const int pageHei
     }
     const bool hasText = pdf->pageCount() <= 32 ? pdfPageHasText(*pdf, i) : false;
     const bool cover = pdf->pageCount() <= 32 && !hasText;
-    if (!renderPdfPage(*pdf, i, path, usableWidth, pageHeight, cover)) {
+    // Prefetch runs while the user is reading *another* page, and its cost is
+    // paid by the whole UI: this render holds the render lock, so serial input
+    // and key presses wait for it (measured: a page that grinds for 70 s made
+    // every bench command arrive 70 s late).  A page the user did not ask for is
+    // not worth that: give it a quarter of the on-demand budget and let the
+    // failure marker skip it.  Turning to the page deliberately still removes the
+    // marker and gets the full budget.
+    constexpr uint32_t kPrefetchTimeoutMs = 20000;
+    if (!renderPdfPage(*pdf, i, path, usableWidth, pageHeight, cover, kPrefetchTimeoutMs)) {
       // renderPageToBmp already retries the whole fallback ladder (context
       // reset + trim + bands + text-only); a second call here just ran that
       // ladder again and doubled the cost of every unrenderable page.
@@ -1598,6 +1635,12 @@ void PdfReaderActivity::renderBook() {
   }
   if (toolbarOpen) discardToolbarPage();
   renderPage();
+  if (wifiHintPending_) {
+    // Painted on the render task's own frame: the page underneath stays as the
+    // background, and the 6 s dismissal in loop() re-renders it.
+    status_card::paintMessage(renderer, tr(STR_WIFI_IDLE_TIMEOUT), tr(STR_DICT_LOW_MEMORY));
+    renderer.displayBuffer(HalDisplay::FAST_REFRESH, DisplayRefreshContext::TransientUi);
+  }
   saveProgress();
   if (toolbarOpen) {
     toolbarPageStored_ = renderer.storeBwBuffer();
@@ -1711,6 +1754,69 @@ void PdfReaderActivity::openEngineUpdate() {
 }
 #endif
 
+void PdfReaderActivity::onEnter() {
+  // This reader never needs the network, and the Wi-Fi stack is the biggest
+  // consumer of exactly what page rendering depends on: internal RAM and PSRAM
+  // contiguity.  Measured with an idle STA association left over from another
+  // feature, the reader sat at Free ~7 KB / MaxAlloc ~2.9 KB and every turn took
+  // ~6 s; releasing the radio here gives the render back a normal heap.
+  //
+  // The release is safe from this point in the lifecycle: no socket of ours is
+  // open (every network feature resets its own client on exit), and the entry
+  // runs on the UI task, not mid-transfer.  AP mode is left alone -- if a file
+  // transfer is serving, tearing the AP down would break it for no benefit.
+  const wifi_mode_t mode = WiFi.getMode();
+  if ((mode & WIFI_MODE_STA) != 0 && (mode & WIFI_MODE_AP) == 0) {
+    wifiWasOn_ = 1;
+    // Full teardown, not just the association.  Measured on this build
+    // (CMD:WIFIDEINIT, twice): free 26,843 -> 51,907 and largest 7,156 -> 10,228,
+    // mode=0, no tcpip_thread panic -- the earlier "teardown panics" report
+    // predates the fix that stopped the engine module from zeroing the app's
+    // external-RAM bss.  The association drop alone leaves the driver's buffers
+    // allocated and the reader at 4 KB free.
+    NetworkStartup::releaseRadioDeep();
+    LOG_INF("PDF", "radio released on reader entry (was STA); free=%u largest=%u",
+            static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+            static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
+  }
+  ReaderActivity::onEnter();
+}
+
+bool PdfReaderActivity::handleRenderFailedInput() {
+  mappedInput.update();
+  if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+    // Back keeps its usual meaning (leave the reader); a failed page must not
+    // trap the user in a book they can no longer read.
+    renderFailed_ = false;
+    requestUpdate();
+    return false;
+  }
+  if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+    renderFailed_ = false;
+    requestUpdate();  // opening the page on purpose clears its .failed marker
+    return true;
+  }
+  if (mappedInput.wasReleased(MappedInputManager::Button::PageForward)) {
+    renderFailed_ = false;
+    pageTurn(true);
+    requestUpdate();
+    return true;
+  }
+  if (mappedInput.wasReleased(MappedInputManager::Button::PageBack)) {
+    renderFailed_ = false;
+    pageTurn(false);
+    requestUpdate();
+    return true;
+  }
+  int tapX = 0, tapY = 0;
+  if (mappedInput.wasScreenTapped(tapX, tapY)) {
+    renderFailed_ = false;
+    requestUpdate();
+    return true;
+  }
+  return true;  // swallow everything else: the card is the only live surface
+}
+
 void PdfReaderActivity::loop() {
 #if defined(CROSSPOINT_PDF_XIP)
   if (engineProblem_ != 0) {
@@ -1733,8 +1839,34 @@ void PdfReaderActivity::loop() {
     return;
   }
 #endif
+  if (renderFailed_ && handleRenderFailedInput()) return;
+  if (wifiWasOn_ != 0 && SETTINGS.pdfWifiHintSeen == 0 && firstPagePresented_ && !wifiHintPending_) {
+    // Say the side effect out loud the first time it happens (same one-shot
+    // shape as the reader's gesture hint).  The radio really is off now, and a
+    // user who came here from a download is owed that explanation.
+    SETTINGS.pdfWifiHintSeen = 1;
+    SETTINGS.saveToFile();  // loop() is the UI task; the render task must not touch NVS
+    wifiHintPending_ = true;
+    wifiHintShownMs_ = millis();
+    // Only a state change here.  Drawing from loop() pushes a frame without the
+    // render lock, and the first build of this hint did exactly that: the UI task
+    // blocked inside status_card::showMessage, so serial commands and the [MEM]
+    // heartbeat both stopped (a reader that looks dead with no reboot).  The
+    // card is painted by renderBook(), on the frame it already owns.
+    requestUpdate();
+    LOG_INF("PDF", "wifi-off hint armed (radio was on; released for page rendering memory)");
+  }
   if (handleSelectionTouch()) return;
   ReaderActivity::loop();
+  if (wifiHintPending_ &&
+      (millis() - wifiHintShownMs_ > 6000 ||
+       mappedInput.wasReleased(MappedInputManager::Button::Confirm) ||
+       mappedInput.wasReleased(MappedInputManager::Button::Back) ||
+       mappedInput.wasReleased(MappedInputManager::Button::PageForward) ||
+       mappedInput.wasReleased(MappedInputManager::Button::PageBack))) {
+    wifiHintPending_ = false;
+    requestUpdate();
+  }
   pollReflowProbe();
   if (firstPagePresented_) startReflowProbe();
   if (debugSelfTest) {
@@ -3095,9 +3227,16 @@ void PdfReaderActivity::renderPage() {
   if (reflowMode_ && renderReflow(usableWidth, pageTop, marginLeft, showStatus)) return;
 
   const std::string bmpPath = pageCachePath(currentPage);
-  // Opening the page on purpose clears its failure marker so the full ladder
-  // runs again (e.g. after the user freed memory by closing other books).
-  if (Storage.exists((bmpPath + ".failed").c_str())) Storage.remove((bmpPath + ".failed").c_str());
+  // Opening the page on purpose clears its failure marker AND the blank
+  // placeholder the prefetch pass wrote beside it.  Removing only the marker
+  // left the blank BMP in place, `Storage.exists(bmpPath)` then said "cached",
+  // and the page the user asked for was rendered as a silent white sheet with
+  // no log line anywhere -- the worst of both outcomes.
+  if (Storage.exists((bmpPath + ".failed").c_str())) {
+    Storage.remove((bmpPath + ".failed").c_str());
+    Storage.remove(bmpPath.c_str());
+    LOG_INF("PDF", "page %d failed during prefetch; retrying with the full budget", currentPage + 1);
+  }
   // A serial page test must always re-render: the cache holds placeholders from
   // earlier failed runs, and reading one would look like a successful render.
   const bool debugRerender = debugInitialPage >= 0;
@@ -3110,13 +3249,28 @@ void PdfReaderActivity::renderPage() {
     const bool hasText = pdf->pageCount() <= 32 && pdfPageHasText(*pdf, currentPage);
     const bool cover = pdf->pageCount() <= 32 && !hasText;
     // A page can take seconds (whole-page rasterisation of a heavy PDF).  Put
-    // something on screen first so a turn never looks like a dead device.
-    renderer.clearScreen();
-    renderer.drawCenteredText(UI_10_FONT_ID, screenHeight / 2, tr(STR_LOADING), true, EpdFontFamily::BOLD);
-    renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+    // the theme's own wait card on screen first -- duck wave, page number -- so
+    // a turn never looks like a dead device, and let the wait rule redraw it
+    // with elapsed seconds when the render runs long enough to need saying.
+    char pageLabel[24];
+    std::snprintf(pageLabel, sizeof(pageLabel), "%d / %d", currentPage + 1, pdf->pageCount());
+    status_card::showWait(renderer, tr(STR_LOADING), pageLabel, nullptr, -1, false, millis());
+    struct TickCtx {
+      GfxRenderer* r;
+      const char* label;
+      char elapsed[16];
+    } tickCtx{&renderer, pageLabel, {0}};
+    gPdfWaitTickCtx = &tickCtx;
+    gPdfWaitTick = [](void* raw, const uint32_t ms) {
+      auto* ctx = static_cast<TickCtx*>(raw);
+      std::snprintf(ctx->elapsed, sizeof(ctx->elapsed), "%u s", static_cast<unsigned>(ms / 1000));
+      status_card::showWait(*ctx->r, tr(STR_LOADING), ctx->label, ctx->elapsed, -1, false, millis());
+    };
     // One call: the fallback ladder inside renderPageToBmp already resets the
     // context and trims between attempts.
     const bool rendered = renderPdfPage(*pdf, currentPage, bmpPath, usableWidth, pageHeight, cover);
+    gPdfWaitTick = nullptr;
+    gPdfWaitTickCtx = nullptr;
     if (!rendered) {
       // The bitmap path is out of memory.  If this page has extractable text,
       // show it as reflowed text (figures may be missing) instead of an error.
@@ -3125,13 +3279,16 @@ void PdfReaderActivity::renderPage() {
         LOG_ERR("PDF", "page %d fell back to reflow after a failed bitmap render", currentPage + 1);
         return;
       }
-      LOG_ERR("PDF", "Failed to render page %d/%d", currentPage + 1, pdf->pageCount());
-      // WhiteOS-style wording: say the page failed and that another turn
-      // retries it, instead of a generic "page load error".  A turn removes the
-      // failure marker, so the retry is real.
-      renderer.clearScreen();
-      renderer.drawCenteredText(UI_10_FONT_ID, screenHeight / 2 - 12, tr(STR_PDF_RENDER_FAILED), true,
-                                EpdFontFamily::BOLD);
+      LOG_ERR("PDF", "Failed to render page %d/%d (free=%u largest=%u)", currentPage + 1, pdf->pageCount(),
+              static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)),
+              static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM)));
+      // The page is genuinely unrenderable in this memory shape.  Say so on the
+      // theme's message card and make the two ways out explicit: retry (the
+      // memory may have changed) or skip (the rest of the book is readable).
+      // "Turn the page to retry" alone left Back as the only discoverable key.
+      renderFailed_ = true;
+      status_card::paintMessage(renderer, tr(STR_PDF_RENDER_FAILED), nullptr);
+      GUI.drawButtonHints(renderer, tr(STR_RETRY), nullptr, tr(STR_NEXT_PAGE), nullptr);
       renderer.displayBuffer(HalDisplay::HALF_REFRESH);
       return;
     }

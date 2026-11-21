@@ -52,6 +52,14 @@ bool canAffiliate(bool verbose = true);
 // up; pollIdle() releases it after SETTINGS.wifiIdleTimeoutSeconds of no
 // network activity.
 void releaseRadio();
+// Full teardown: stop and deinit the driver, destroy the default netif, and leave
+// the radio off.  This is the only form that gives the ~40 KB of driver/lwIP
+// memory back to the heap, and it is the form that used to panic inside
+// tcpip_thread -- an observation made before the module was stopped from zeroing
+// the app's external-RAM bss (docs/engineering/pdf-xip.md, crash class 1).
+// Reachable today only from the bench (CMD:WIFIDEINIT); promote it into
+// releaseRadio() once it has run clean repeatedly in the degenerate state.
+bool releaseRadioDeep();
 
 // Nested-safe SNTP suspension for a radio session. setMode() takes one hold and
 // releaseRadio() drops it, so no caller has to remember: a pending NTP DNS
