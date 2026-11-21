@@ -45,6 +45,16 @@
   矩阵 1e（射频释放/一次性提示/失败卡/跳过/卸载/键盘重发/`cpu=240` 对照）与三个 UX 场景
   （碎内存重扫、慢扫、非 PDF）。
 
+## 如果下次会话开始时设备仍静默
+
+1. 先给设备**物理断电**（拔插 USB ≥2 秒或长按电源关机再开机）：USB 枚举与 `ioreg` 的 matched/active 都
+   不能证明 CPU 在跑，DTR/RTS 三种复位组合也实测无效（`docs/engineering/device-recovery.md`）。
+2. 上电后在本 worktree 执行 `bash exp/pdf_accept_all.sh --wait=3300`；它自带夹具、刷写判真、截图、
+   矩阵与三个场景，并自动把设备列写到 `/tmp/device_column.md`。
+3. 若矩阵有红：`/tmp/matrix_full.log` 是完整输出，`artifacts/pdfux_*.png` 是屏上证据；
+   证据页的"验收时每行要看什么"逐行写明判据。
+4. 设备若在刷写中途失联，**不要连续重试**——按第一条断电，再从头跑一次。
+
 ## 仍未做（诚实）
 
 - 设备列（上条）全部未回填。
