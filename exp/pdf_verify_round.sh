@@ -36,6 +36,15 @@ if [ "$WAIT_SECONDS" -gt 0 ]; then
 fi
 
 if [ "$NO_FLASH" -eq 0 ]; then
+  echo "=== pairing + data manifest ==="
+  # The module must be built from THIS app ELF, and the data blobs must carry the
+  # key count this build expects.  Both are cheap to check/rebuild here and both
+  # fail silently on the device if wrong (a stale engine downloads fine and only
+  # the device refuses it; a stale pack falls back to English in 33 languages).
+  ELF=.pio/build/readpico_pdf/firmware.elf
+  ~/.platformio/penv/bin/python scripts/check_staged_engine.py "$ELF" site pdf-engine-test
+  ~/.platformio/penv/bin/python scripts/generate_data_manifest.py | tail -2
+
   echo "=== flash ==="
   ~/.platformio/penv/bin/python scripts/flash_pdf_xip.py --port "$PORT" \
     >/tmp/verify_round_flash.log 2>&1 || true
