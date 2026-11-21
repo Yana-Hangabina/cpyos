@@ -22,17 +22,28 @@
 
 ## 主机回归（2026-11-21 最后一次全量）
 
-`test/*/run_*.sh`（41 套，含本轮新增 6 套）**41/41 通过**；
+`test/*/run_*.sh`（**43 套**，含本轮新增 7 套：job_wait / job_slot / fail_card / fail_streak / reader_ui / render_budget / pdf_ink）**43/43 通过**；
 `scripts/tests/test_matrix_parsers.py`（真机日志夹具）、`test_download_power_locks.py`、
 `test_render_path_no_flash.py` 全绿。Python `unittest discover` 的 73 项失败均为本树既有问题（见上）。
 
-## 还有一处“未 100% 定位”
+## 失败会在什么时候发生（2026-11-21 修正一条早期假设）
+
+降级阶梯后几级会调 `fz_set_image_budget()` 让 MuPDF **把源图降采样**，因此"PSRAM 很碎 + 巨图"通常
+得到的是**粗页面**而不是失败卡——这是阶梯在按设计工作，不是漏报。真正会落到失败卡的是：
+① 单次渲染超过 **75 s** 应用侧上限（慢且仍在走阶梯）；② 连 text-only 都画不出东西（本轮的墨量闸门会把
+"跳掉图片后一片空白"从"成功"改成"失败"，继续阶梯或最终出卡）；③ 结构性错误（损坏文件/加密/非法页）。
+"打不开的文件"走另一张卡（`loadFailed_`，任意输入退出）。
+
+## 仍然只知道"大致位置"的地方
 
 原始 180 s 事件当时的现象是「Render 作业不返回、日志零行」，本轮把它定位到三件事并分别处理：
 等待无截止（现 75 s + 每 10 s 报状态）、作业对象在栈上（现静态槽 + 所有权规则）、
 整页档按总空闲而不是连续块选（现按 `largest`）。**但 MuPDF 内部究竟停在哪一行仍未取到证据**——
 `render step:` 分段日志就是为它准备的：下次再发生，日志会点名到
-`header / pixmap alloc / draw device / run_page start` 中的某一段，而不是只有沉默。
+`header / pixmap alloc / draw device / run_page start / run_page done` 中的某一段，而不是只有沉默。
+★ 另两处仍属**有界而非可中断**：`awaitSyncSlot()` 会在超时后等旧作业归还槽位（最多再等一个预算），
+而阶梯本身在 worker 里不可中途打断（MuPDF 调用无法从外部取消；要打断需改引擎 ABI，暂不做）。
+对用户的可观察后果只有「等待卡多显示一段时间」，不会死机、不会静默。
 
 ## 本轮提交（按时间，便于回溯）
 
@@ -44,7 +55,7 @@
 `2502a9e6` 镜像自证关卡 · `f5280ab4` 本表 · `06b5a165` 矩阵 1e 先连网 ·
 `5b15fa01` 打不开的卡片 · `5872b061` 渲染路径禁写 flash 测试 · `663f2fe5` 数据包同源 ·
 `226f896f` 提示模态 · `3492e51b` 输入判定表 · `788d296a` 语言包匹配断言 ·
-`8c132df0` 正常页不读输入（修吞点击） · `7457ddb9` 卡片只在真翻页时清除 · `de0d7fa9` plugin-http 传输锁 · `9720fe17` 空白 text-only 判失败 · `0688f147` 退出即卸载引擎 · `ee22fce6` 超时后等槽位
+`8c132df0` 正常页不读输入（修吞点击） · `7457ddb9` 卡片只在真翻页时清除 · `de0d7fa9` plugin-http 传输锁 · `9720fe17` 空白 text-only 判失败 · `0688f147` 退出即卸载引擎 · `ee22fce6` 超时后等槽位 · `1bfcbc10` unload 进 XIP 守卫 · `711a2968` worker 绑定自己的队列 · `b77d1982` 场景断言改为“有界结论”（MuPDF 会降采样） · `2beae077` 一条命令验收 + 91 KB 夹具
 
 **整轮验收一条命令**：`bash exp/pdf_accept_all.sh --wait=3300`（等端口 → 刷写 → PUTFILE 两个夹具 → UX 场景 → 矩阵；夹具走串口是因为无人值守时没人开文件传输，`hard_scan_tiny.pdf` 只有 91 KB 但解码仍是 7.4 MB）。单独跑 UX 场景时：夹具先经设备网页上传（`exp/put_on_card.sh <IP> exp/fixtures/hard_scan_tiny.pdf`），再 `~/.platformio/penv/bin/python exp/pdf_ux_scenarios.py --coarse /hard_scan.pdf --slow /slow_scan.pdf`。它自己施加/解除 PSRAM 碎片（`CMD:FRAG`/`UNFRAG`）、判失败卡、按跳过、判等待卡，并截 `artifacts/pdfux_*.png`。
 
