@@ -2976,7 +2976,12 @@ void loop() {
         LOG_ERR("PDF", "serial CMD:PDFBIG opening big PDF at page %d", page + 1);
         activityManager.pushActivity(std::make_unique<PdfReaderActivity>(
             renderer, mappedInputManager, "/BOOKS/Machine Learning Yearning - 吴恩达.pdf", false));
-      } else if (cmd.startsWith("PDFSEL")) {
+      } else if (cmd.startsWith("PDFSEL ")) {
+        // ★ The trailing space is load-bearing: "PDFSELACTION" also starts with
+        // "PDFSEL", and with a bare prefix here every chip / key-widen code fell into
+        // this branch and silently ran a selection probe at default coordinates
+        // (found 2026-11-21; scripts/tests/test_serial_command_shadowing.py now pins
+        // the whole class over the command chain, not just this pair).
         // "CMD:PDFSEL <x> <y> [dragX] [dragY]": resolve a word on the current
         // reflowed PDF page and log the selection range + quote; with the extra
         // pair it also drags a handle there (bench for the drag clamp + the
