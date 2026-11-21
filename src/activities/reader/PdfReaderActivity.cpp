@@ -1795,10 +1795,13 @@ void PdfReaderActivity::onEnter() {
   // feature, the reader sat at Free ~7 KB / MaxAlloc ~2.9 KB and every turn took
   // ~6 s; releasing the radio here gives the render back a normal heap.
   //
-  // The release is safe from this point in the lifecycle: no socket of ours is
-  // open (every network feature resets its own client on exit), and the entry
-  // runs on the UI task, not mid-transfer.  AP mode is left alone -- if a file
-  // transfer is serving, tearing the AP down would break it for no benefit.
+  // Safe from this point in the lifecycle: no socket of ours is open (every
+  // network feature resets its own client on exit), and AP mode is left alone --
+  // if a file transfer is serving, tearing the AP down would break it for no
+  // benefit.  ★ Do not read "safe" as "runs on the UI task": ActivityManager
+  // invokes onEnter() from renderTaskLoop() on the push path, and that stack is
+  // in PSRAM, so the teardown must stay off internal flash (it does:
+  // releaseRadioDeep() switches WiFi storage to RAM first -- AGENTS §85.13).
   const wifi_mode_t mode = WiFi.getMode();
   if ((mode & WIFI_MODE_STA) != 0 && (mode & WIFI_MODE_AP) == 0) {
     wifiWasOn_ = 1;
@@ -1849,6 +1852,8 @@ bool PdfReaderActivity::handleRenderFailedInput() {
     const pdf_fail_card::Target target = pdf_fail_card::hitTest(pills, tapX, tapY);
     const bool onSkip = target == pdf_fail_card::Target::Skip;
     const bool onRetry = target == pdf_fail_card::Target::Retry;
+    // A tap that misses both pills counts as "retry": the card is the only live
+    // surface, so swallowing it silently would look like a dead button.
     renderFailed_ = false;
     if (onSkip && failEscalated_) {
       // Nothing in this file renders here; "next page" would just show the same
