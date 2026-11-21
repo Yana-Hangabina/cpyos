@@ -1815,3 +1815,17 @@ advance 与"到下一个字的 kern"在 **12.4 定点**相加后**只取整一�
 - 同一形状的隐患：任何 `producer | consumer -q/-l/head -1` 配 `pipefail`。要么去掉 pipefail 的
   那一段，要么把生产者输出落文件再查。
 - 判据：写完断言后**故意构造一个"内容齐全"的输入**跑一次；若它红，先怀疑管道而不是内容。
+
+### 85.16 PDF 阅读器加固轮（2026-11-21）：状态入口
+
+- **结论文档**：`docs/engineering/pdf-reader-round-report.md`（一页纸：根因、本轮修的 7 个缺陷、
+  用户可见行为、仍未验证项、提交索引）。
+- **证据表**：`docs/engineering/pdf-reader-hardening-status.md`（14+2 行需求→实现→证据；
+  设备列靠 `exp/pdf_fill_evidence.py` 从日志生成）。
+- **仍未验证**：全部设备列。设备在中断的刷写后串口无响应——**USB 枚举不等于 CPU 活着**、
+  DTR/RTS 复位组合也无效（`docs/engineering/device-recovery.md`），只能**物理断电**。
+- **恢复后的收口**：`bash exp/pdf_accept_all.sh --wait=3300` → 上传夹具 → 刷写（3 个
+  `Hash of data verified.`）→ 卡截图 → 矩阵 1e → 三个 UX 场景；
+  然后 `~/.platformio/penv/bin/python exp/pdf_fill_evidence.py /tmp/matrix_full.log /tmp/accept_ux.log`。
+- **镜像配对**：`appTag` 必须与 `site/pdf-engine-test/manifest-v1.txt` 一致；`check_staged_engine.py`
+  在每次 chain/round 前都会查；当前 `495a605b`。
