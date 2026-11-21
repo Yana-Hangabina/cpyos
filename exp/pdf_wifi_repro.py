@@ -110,6 +110,13 @@ def main() -> int:
         print("no /dev/cu.usbmodem* found; plug the device in", file=sys.stderr)
         return 127
     port = Port(ports[0])
+    # The round runner calls this straight after esptool's hard reset: for ~3 s
+    # the device is still booting and commands are simply lost, which made the
+    # first round fail with open=0 on an otherwise healthy device.
+    for _ in range(25):
+        port.send("CMD:NET")
+        if any("NET" in line for line in port.read(1.0)):
+            break
     failures = 0
     for round_index in range(args.rounds):
         print(f"=== round {round_index + 1}/{args.rounds} ===", flush=True)
