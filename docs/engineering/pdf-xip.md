@@ -2071,3 +2071,15 @@ bash exp/put_on_card.sh <设备IP> exp/fixtures/hard_scan.pdf    # 需先开"文
 修法：队列句柄在 `xTaskCreatePinnedToCoreWithCaps` 时作为 `pvParameters` 传入，worker 只认自己的队列；
 泄漏的任务此后永远阻塞在一个没人发送的队列上，按设计"惰化"。
 判据（静态）：worker 体内不得出现 `gPdfWorkerQueue`。
+
+### 阶梯本身有墙钟预算（90 s，2026-11-21）
+
+应用侧在 **75 s** 停止等待并显示失败卡，但阶梯当时仍在 worker 里一级一级重开文档重试——每级都要
+重新解析页面，于是槽位被占着，下一页只能等它。现在 `PdfDocument::renderPageToBmp()` 在入口设一个
+**90 s 的墙钟预算**（`kLadderBudgetMs`，RAII 作用域保证退出即清）：`attempt()` 在开新一级前检查、
+`renderTiles()` 在每带之间检查，超时就打 `ladder budget reached before …` / `ladder budget reached after N tiles`
+并返回失败。
+
+为什么是 90 而不是 75：卡出现后仍给"马上就能画完"的页留 15 s 余量（否则会出现"差一点就成功却被我们自己砍掉"）。
+为什么仍然不是"可中断"：MuPDF 的单次调用无法从外部取消，要真中断得改引擎 ABI（暂不做）；
+90 s 把"卡之后还可能磨几分钟"压成"最多十几秒"。
