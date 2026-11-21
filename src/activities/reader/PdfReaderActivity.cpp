@@ -3453,6 +3453,14 @@ void PdfReaderActivity::renderPage() {
 
 bool PdfReaderActivity::pageTurn(const bool isForward) {
   if (!pdf) return false;
+  // Any page change means the user moved on from a failed page, whichever path
+  // asked for it.  This lives here (not only in the failure-card input handler)
+  // because the bench turn goes straight to pageTurn: without it, "skip" repainted
+  // the failure card over the page it had just skipped to.
+  if (renderFailed_) {
+    renderFailed_ = false;
+    LOG_INF("PDF", "leaving the failure card for page change");
+  }
   READING_STATS.noteActivity();
   // Within a reflowed page, a turn moves one screen before it moves the PDF page.
   if (reflowMode_) {
@@ -3487,6 +3495,12 @@ bool PdfReaderActivity::skipPages(const int amount) {
   READING_STATS.noteActivity();
   const int next = std::clamp(currentPage + amount, 0, pdf->pageCount());
   if (next == currentPage) return false;
+  // Same rule as pageTurn(): moving off a failed page leaves the failure card,
+  // and this path (jump by N) does not go through pageTurn().
+  if (renderFailed_) {
+    renderFailed_ = false;
+    LOG_INF("PDF", "leaving the failure card for a page jump");
+  }
   resetReflow();
   currentPage = next;
   return true;

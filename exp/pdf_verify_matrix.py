@@ -502,6 +502,10 @@ def main() -> int:
                   mem_after >= 20000,
                   f"(free={mem_after} B; a leak shows as a low, flat number the next open inherits)")
 
+    checks.ok("the failure card does not come back on the page it skipped to",
+              skip.count("render-failure card") <= 0 or
+              sum("render-failure card: retry at" in line for line in skip) <= 1,
+              "(the card was painted again after the skip, so the skip did nothing)")
     checks.ok("skipping does not restart the reader",
               not any("Guru" in l or "abort()" in l or "Rebooting" in l for l in skip),
               "(a restart happened on the skip path)")
