@@ -1949,3 +1949,31 @@ lastBaseX += fp4::toPixel(prevAdvanceFP + kernFP);   // 12.4 定点，一次取�
 `total/2`、`total/3` 缩放。测试 `test/pdf_render_budget`（26 项）同时钉住
 "8 MB 数值不许漂"与"缩放必须随堆单调"，三个变异（常数漂移、缩放不看堆、连续块余量
 大于空闲余量）都必须变红——第二个变异第一次是**存活**的，因为当时只断言了"不越界"而没断言"随堆缩放"。
+
+### 设备验收手册（一条命令 + 两个夹具，2026-11-21）
+
+前置：设备能开机、插在 Mac 上。**刷写期间不要打开任何串口工具**（§AGENTS 85.11）。
+
+```bash
+# 1. 刷写 + 基础复现 + 两张卡片截图 + 完整矩阵
+bash exp/pdf_verify_round.sh
+#    成功判据：verified images 3/3；pdf+wifi repro 2/2 clean；
+#    artifacts/fail_card.png、artifacts/wifi_hint.png；矩阵尾部无 FAIL
+
+# 2. 必然失败页（需要卡上有夹具；WebDAV 拒绝带点路径，必须走 /upload）
+bash exp/put_on_card.sh <设备IP> exp/fixtures/hard_scan.pdf    # 需先开"文件传输"
+#    然后：
+#    CMD:PDF /hard_scan.pdf      → 正常堆下应能读（否则换更小的夹具）
+#    CMD:FRAG 1024 10            → 占住 ~3 MB，largest 掉到 ~0.9 MB
+#    CMD:PDF /hard_scan.pdf      → 期望：pdf worker 超时 → 失败卡
+#                                  连续三页失败后标题变「此 PDF 无法显示」，右钮变「返回」
+#    CMD:UNFRAG
+
+# 3. 慢但可读（等待卡的秒数）
+#    CMD:PDF /slow_scan.pdf      → 不加 FRAG；等待卡每 10 s 刷新已用秒数
+```
+
+期望日志（可直接 grep）：
+`deep radio release: mode=0 free X->Y`（Y−X ≥ 8 KB）、`wifi-off hint armed`（**只一次**）、
+`render-failure card: retry at …`、`leaving the failure card for page change`、
+`pdf worker slow: kind=… exceeded 75000ms`（真实磨页才会出现）、`page N failed (3 in a row, this file cannot be shown here)`。

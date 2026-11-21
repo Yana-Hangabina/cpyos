@@ -34,6 +34,7 @@ fi
 echo "=== wifi + PDF repro ==="
 ~/.platformio/penv/bin/python exp/pdf_wifi_repro.py --rounds 2 --pages 2 2>&1 | tail -8
 
+mkdir -p artifacts
 echo "=== failure card ==="
 ~/.platformio/penv/bin/python - "$PORT" <<'PY'
 import sys, time
