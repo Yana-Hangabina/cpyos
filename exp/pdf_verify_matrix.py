@@ -498,6 +498,13 @@ def main() -> int:
                        "no Wi-Fi association in this session, so there was nothing to release "
                        "('CMD:WIFICONNECT as' needs the usual AP)")
 
+    # A language pack built for a different key count is rejected whole and 33
+    # languages fall back to English -- silently, which is how it went unnoticed
+    # once (§29.1).  This round added a key, so the data partition has to match.
+    checks.ok("the language pack matches this build",
+              not any("language pack unusable" in line for line in dev.lines),
+              "(the pack was rejected; reflash the data partition: flash_device.sh without --skip-data)")
+
     # The failure card: it must exist, name both actions, and not trap the user.
     card = dev.cmd("CMD:PDFFAILDEMO", wait=6.0)
     checks.ok("the failure card draws with two actions",
