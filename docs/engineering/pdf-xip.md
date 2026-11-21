@@ -2129,3 +2129,12 @@ MuPDF 单次调用（见阶梯 90 s 预算一节）。
 - `scripts/tests/test_pdf_unmap_stack.py` 钉住"每个 `unload()` 调用点八行内必须有 `esp_ptr_external_ram` 判断"，
   以及 `flushScheduledUnload()` 自己保留该判断（把判断删掉的变异会变红）。
 ★ 这也是 `onExit` 里其它重载（字体、断词）早就采用的同一模式——它们本来就跳过 PSRAM 栈，只有我新加的卸载漏了。
+
+### 深度关射频的"连带功能"：存回来的不只是模式（2026-11-21）
+
+`releaseRadioDeep()` 为了在 PSRAM 栈上安全拆除，必须先 `esp_wifi_set_storage(WIFI_STORAGE_RAM)`。
+但 **storage 是驱动级全局设置**：留着 RAM 模式，则本次开机后续任何 `esp_wifi_set_config`
+（包括用户在 Wi-Fi 页输入的新网络）都不会写进 NVS——下次开机发现"密码没保存"，
+而界面上当时一切正常。拆除完成后立即 `esp_wifi_set_storage(WIFI_STORAGE_FLASH)` 恢复。
+（重新连接本身没问题：Arduino 在 `WiFi.mode(WIFI_OFF)` 内部 deinit 时把 `lowLevelInitDone`
+置回 false，下一次 `WiFi.mode()` 会重新 `esp_wifi_init`。）

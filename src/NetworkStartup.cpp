@@ -270,6 +270,11 @@ bool releaseRadioDeep() {
   WiFi.disconnect(false, false);  // association only; wifioff=true would re-enter mode()
   WiFi.mode(WIFI_OFF);
   esp_wifi_deinit();
+  // Put the driver back on flash storage: RAM storage applies to EVERY later
+  // config write, so leaving it on would silently stop new Wi-Fi credentials
+  // from being saved for the rest of the session (a connected-function bug that
+  // would only show up the next boot).  Setting it before the next init is fine.
+  esp_wifi_set_storage(WIFI_STORAGE_FLASH);
   if (esp_ptr_external_ram(esp_cpu_get_sp())) {
     LOG_INF("NET", "deep radio release ran on a PSRAM stack; storage was RAM, no flash write");
   }
