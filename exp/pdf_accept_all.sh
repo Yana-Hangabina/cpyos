@@ -43,7 +43,32 @@ if [ -z "$PORT" ]; then
   exit 9
 fi
 
-echo "=== 1. flash + repro + screenshots + matrix ==="
+# Wake it out of standby before speaking PUTFILE: a sleeping loop does not
+# service commands, and the port still answers the probe.
+$PY - "$PORT" <<'PYEOF'
+import sys, time, serial
+p = serial.Serial(sys.argv[1], 115200, timeout=0.2)
+time.sleep(0.3)
+p.reset_input_buffer()
+for cmd in ("CMD:HOME", "CMD:NOSLEEP 1"):
+    p.write((cmd + "\n").encode()); p.flush(); time.sleep(1.0)
+p.close()
+PYEOF
+
+echo "=== 1. fixtures over serial (before the round: its screenshots and matrix open these names) ==="
+$PY exp/putfile_serial.py exp/fixtures/hard_scan_tiny.pdf /hard_scan_tiny.pdf || exit 4
+$PY exp/putfile_serial.py exp/fixtures/slow_scan.pdf /slow_scan.pdf || exit 4
+# A file that is not a PDF at all: row 13's "stay and say so" path.
+printf '%s\n' '%PDF-1.4 (not a real document)' 'this file only exists to fail the loader' > /tmp/bad.pdf
+$PY exp/putfile_serial.py /tmp/bad.pdf /bad.pdf || exit 4
+# The round's card screenshots and the whole matrix open these two names.  They
+# used to be left over from an older bench session; a fresh card would have made
+# every one of those checks run against a missing file.  Upload our own copy.
+$PY exp/make_hard_scan_pdf.py exp/fixtures/test_book.pdf 8 text
+$PY exp/putfile_serial.py exp/fixtures/test_book.pdf /testcomplex.pdf || exit 4
+$PY exp/putfile_serial.py exp/fixtures/test_book.pdf /testimg.pdf || exit 4
+
+echo "=== 2. flash + cards + matrix ==="
 bash exp/pdf_verify_round.sh >/tmp/accept_round.log 2>&1
 RC=$?
 grep -E "verified|matrix|PASS|FAIL|fail" /tmp/accept_round.log | tail -12
@@ -52,14 +77,7 @@ if [ $RC -ne 0 ]; then
   exit $RC
 fi
 
-echo "=== 2. fixtures over serial ==="
-$PY exp/putfile_serial.py exp/fixtures/hard_scan_tiny.pdf /hard_scan_tiny.pdf || exit 4
-$PY exp/putfile_serial.py exp/fixtures/slow_scan.pdf /slow_scan.pdf || exit 4
-# A file that is not a PDF at all: row 13's "stay and say so" path.
-printf '%s\n' '%PDF-1.4 (not a real document)' 'this file only exists to fail the loader' > /tmp/bad.pdf
-$PY exp/putfile_serial.py /tmp/bad.pdf /bad.pdf || exit 4
-
-echo "=== 3. failure-card and slow-page scenarios ==="
+echo "=== 3. failure-card, slow-page and non-PDF scenarios ==="
 $PY exp/pdf_ux_scenarios.py --coarse /hard_scan_tiny.pdf --slow /slow_scan.pdf --bad /bad.pdf \
   | tee /tmp/accept_ux.log
 UX=${PIPESTATUS[0]}

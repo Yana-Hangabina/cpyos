@@ -68,8 +68,28 @@ def main() -> int:
     # heap at full resolution (that is the starved fixture), while 1400x1800 *can* -- it just
     # takes long enough that the wait card's elapsed seconds are the thing being
     # tested.  One generator, two scenarios, both deterministic.
-    width, height = (1400, 1800) if len(sys.argv) > 3 and sys.argv[3] == "slow" else (2400, 3100)
-    tiny = len(sys.argv) > 3 and sys.argv[3] == "tiny"
+    mode = sys.argv[3] if len(sys.argv) > 3 else ""
+    width, height = (1400, 1800) if mode == "slow" else (2400, 3100)
+    tiny = mode == "tiny"
+    if mode == "text":
+        # The acceptance matrix opens a named book and checks reflow, selection
+        # and page turns; those fixtures used to come from an old bench session.
+        # A deterministic Latin-text book replaces that hidden dependency (no
+        # font file needed: PyMuPDF's built-in Helvetica).
+        doc = fitz.open()
+        para = ("The quick brown fox jumps over the lazy dog. " * 9).strip()
+        for index in range(max(pages, 1)):
+            page = doc.new_page(width=420, height=595)
+            y = 56
+            page.insert_text((40, y), f"Chapter {index + 1}", fontsize=16)
+            y += 26
+            for line in range(24):
+                page.insert_text((40, y), f"{line + 1:02d}  {para}", fontsize=9)
+                y += 18
+        doc.save(out, deflate=True)
+        doc.close()
+        print(f"wrote {out}: text book, {max(pages, 1)} pages")
+        return 0
     if tiny:
         width, height = 2400, 3100  # must still be un-decodable when PSRAM is starved
     doc = fitz.open()
