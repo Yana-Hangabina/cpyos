@@ -2,6 +2,12 @@
 
 // Which surface owns the input this frame, and what a given input does there.
 //
+// Scope: the four states this round introduced or touched.  The engine-refusal
+// card (engineProblem_ != 0, CROSSPOINT_PDF_XIP only) is handled before this
+// table because its inputs are different in kind -- a tap downloads the engine
+// rather than dismissing anything -- and it predates this round.  If it ever
+// needs the same treatment, add it here instead of another inline block.
+//
 // The reader now has four states a user can be looking at -- a document that
 // failed to load, the one-shot Wi-Fi notice, the failed-page card, and a normal
 // page -- and the precedence between them was four if-blocks in loop().  Two
