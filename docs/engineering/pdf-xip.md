@@ -1977,3 +1977,22 @@ bash exp/put_on_card.sh <设备IP> exp/fixtures/hard_scan.pdf    # 需先开"文
 `deep radio release: mode=0 free X->Y`（Y−X ≥ 8 KB）、`wifi-off hint armed`（**只一次**）、
 `render-failure card: retry at …`、`leaving the failure card for page change`、
 `pdf worker slow: kind=… exceeded 75000ms`（真实磨页才会出现）、`page N failed (3 in a row, this file cannot be shown here)`。
+
+### 切 env 会退回 vendor core（2026-11-21 再次踩到，判据补一条）
+
+为了验证非 PSRAM 目标，跑了 `pio run -e default`（C3）。它重新生成了项目根的
+`CMakeLists.txt` / `sdkconfig.defaults` / `.dummy`，并让随后 `readpico_pdf` 的构建
+**链接了 Espressif 预编译 core**：镜像 `esp_app_desc` 的 `version` 变成
+`arduino-lib-builder` 那套（本次为 `ee57070`）。按 §6 配方清理脚手架 +
+删包内 `s3/sdkconfig.crosspoint`（先备份到 `artifacts/`）后重编，构建日志出现
+`Archiving …libframework-arduinoespressif32.a`，RAM 回到 **90,080 B（27.5%）**。
+
+★ **判据补充**：`esp_app_desc` 的 `project_name/version` 可能来自**共享的**
+`libesp_app_format.a`（由最后构建的那棵树生成，本次还带着另一棵树的
+`backup/dev-pre-reconcile-2026…` 字样），所以在本机它**不能**单独用来判定 core 身份。
+可靠的组合是：
+1. 构建日志里有 `Archiving … libframework-arduinoespressif32.a`；
+2. 静态 RAM 与基线同量级（readpico_pdf ≈ 90 KB；vendor core 会高约 15.5 KB）；
+3. 无警告地链接完成。
+
+**顺序建议**：需要验 C3 时，先跑 C3 再跑 S3 并做上面的 core 校验；反之如上所述必须按 §6 重编。
