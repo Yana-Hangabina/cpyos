@@ -243,10 +243,44 @@ void releaseRadio() {
 #endif
 }
 
+bool canAffiliate(const bool verbose) {
+  // What this is measured against, and what it is not:
+  //   * granted, and the association then succeeded, at internal free=22,511 with
+  //     largest=7,156 and DMA largest=5,620 (2026-11-20, after four PDF open/close
+  //     cycles in one session);
+  //   * `esp_wifi_init` returned ESP_ERR_NO_MEM at largest=7,668 while the reader
+  //     still held its page caches -- a *larger* largest block than the success case.
+  // So largest-free-block does not predict this, and every threshold built on it has
+  // been wrong twice, including one that refused a download whose radio was already
+  // connected. What the driver needs is total internal room for many small
+  // internal/DMA allocations, so that is what is measured. 12 KiB sits below every
+  // observed success and above the state where the driver had nothing to work with;
+  // it is an interpolation, not a boundary, and the driver's own error stays the
+  // authority -- a refused attempt is recoverable, a wrong guess here is only a
+  // slower "can't connect".
+  constexpr size_t kMinInternalFree = 12 * 1024;
+  const size_t freeInternal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  if (freeInternal >= kMinInternalFree) return true;
+  if (verbose) {
+    LOG_ERR("NET", "too little internal RAM for the radio: free=%u B (want %u B), largest=%u B, "
+                   "DMA largest=%u B",
+            static_cast<unsigned>(freeInternal), static_cast<unsigned>(kMinInternalFree),
+            static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+            static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_DMA)));
+  }
+  return false;
+}
+
 bool setMode(GfxRenderer& renderer, const wifi_mode_t mode) {
   bleinput::stop();
   logMemory("after BLE stop");
   prepare(renderer);
+  // After prepare(): the reclaim above is frequently what makes room for the driver,
+  // so deciding before it refuses work that would have succeeded.
+  if ((mode & WIFI_MODE_STA) != 0 && !canAffiliate()) {
+    logMemory("radio refused");
+    return false;
+  }
   // A pending SNTP DNS callback is what makes lwIP assert when association
   // clears the DNS cache; hold the clock off for the whole radio session.
   const bool wasOff = WiFi.getMode() == WIFI_MODE_NULL;

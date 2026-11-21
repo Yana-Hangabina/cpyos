@@ -88,22 +88,13 @@ void PdfEngineUpdateActivity::connectAndStart() {
   // otherwise associate with the last saved network, silently -- the user
   // already chose it once, and a second sheet here would just be a wall.
   if (WiFi.status() != WL_CONNECTED) {
-    // The contiguous-block requirement belongs to *bringing the radio up*, not to
-    // the update: esp_wifi_init needs the block, a live session does not. Measured
-    // on device 2026-11-20: with Wi-Fi already connected the largest internal block
-    // was 3,828 B, and the old unconditional gate refused the update before it even
-    // read the manifest -- blocking a path that had everything it needed.
-    constexpr size_t kMinInternalBlock = 12 * 1024;
-    const size_t largest =
-        heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    if (largest < kMinInternalBlock) {
-      // With a PDF open the reader holds enough of that heap to make
-      // esp_wifi_init fail with ESP_ERR_NO_MEM (seen 2026-11-20: 7,668 B).
-      LOG_ERR("PDFENG", "connecting needs %u B of internal heap; largest is %u B",
-              static_cast<unsigned>(kMinInternalBlock), static_cast<unsigned>(largest));
-      showResult(tr(STR_UPDATE_FAILED), tr(STR_DICT_LOW_MEMORY), false);
-      return;
-    }
+    // No pre-flight here, deliberately.  A memory gate can only be judged by the code
+    // that owns the radio and only *after* it has reclaimed render memory: an earlier
+    // version of this screen demanded a 12 KB contiguous block, unconditionally, and
+    // on device refused a download whose radio was already connected (largest block
+    // 3,828 B), then refused another that would have succeeded (setMode's own reclaim
+    // frees the SD font arenas).  NetworkStartup::setMode() now applies the measured
+    // free-heap floor after that reclaim, and this screen just reports why it lost.
     WIFI_STORE.loadFromFile();
     const auto credential = WIFI_STORE.findCredential(WIFI_STORE.getLastConnectedSsid());
     if (!credential.has_value()) {
@@ -127,7 +118,12 @@ void PdfEngineUpdateActivity::connectAndStart() {
     }
   }
   if (WiFi.status() != WL_CONNECTED) {
-    showResult(tr(STR_UPDATE_FAILED), tr(STR_WIFI_CONN_FAILED), false);
+    // Name the reason the user can act on: "not enough RAM right now" and "the
+    // network refused" call for different things to do.
+    const bool lowMemory = !NetworkStartup::canAffiliate(/*verbose=*/false);
+    LOG_INF("PDFENG", "no session before the update: %s", lowMemory ? "internal heap too small"
+                                                                    : "association did not complete");
+    showResult(tr(STR_UPDATE_FAILED), lowMemory ? tr(STR_DICT_LOW_MEMORY) : tr(STR_WIFI_CONN_FAILED), false);
     return;
   }
   if (!pdf_engine::startUpdate()) {
