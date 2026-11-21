@@ -1922,6 +1922,24 @@ void PdfReaderActivity::loop() {
     }
     return;
   }
+  if (wifiHintPending_) {
+    // The one-shot notice is a modal: the tap that dismisses it must not also
+    // turn a page underneath.  Its dismissal lives here (the hint has no
+    // buttons) and swallows the rest of the frame's input.
+    mappedInput.update();
+    int hintTapX = 0, hintTapY = 0;
+    const bool dismiss = millis() - wifiHintShownMs_ > 10000 ||
+                         mappedInput.wasReleased(MappedInputManager::Button::Confirm) ||
+                         mappedInput.wasReleased(MappedInputManager::Button::Back) ||
+                         mappedInput.wasReleased(MappedInputManager::Button::PageForward) ||
+                         mappedInput.wasReleased(MappedInputManager::Button::PageBack) ||
+                         mappedInput.wasScreenTapped(hintTapX, hintTapY);
+    if (dismiss) {
+      wifiHintPending_ = false;
+      requestUpdate();
+    }
+    return;
+  }
   if (renderFailed_ && handleRenderFailedInput()) return;
   if (wifiWasOn_ != 0 && SETTINGS.pdfWifiHintSeen == 0 && firstPagePresented_ && !wifiHintPending_) {
     // Say the side effect out loud the first time it happens (same one-shot
@@ -1941,15 +1959,6 @@ void PdfReaderActivity::loop() {
   }
   if (handleSelectionTouch()) return;
   ReaderActivity::loop();
-  if (wifiHintPending_ &&
-      (millis() - wifiHintShownMs_ > 10000 ||
-       mappedInput.wasReleased(MappedInputManager::Button::Confirm) ||
-       mappedInput.wasReleased(MappedInputManager::Button::Back) ||
-       mappedInput.wasReleased(MappedInputManager::Button::PageForward) ||
-       mappedInput.wasReleased(MappedInputManager::Button::PageBack))) {
-    wifiHintPending_ = false;
-    requestUpdate();
-  }
   pollReflowProbe();
   if (firstPagePresented_) startReflowProbe();
   if (debugSelfTest) {

@@ -16,6 +16,14 @@
 | 10 | 换 PSRAM 大小也要鲁棒 | `PdfRenderBudget::forPsram(total)`：≥6 MB 用实测常数，更小按比例 | `test/pdf_render_budget`（8 MB 数值不许漂 + 随堆单调） | 本机行为零变化（测试钉住） |
 | 11 | 解决不了就合理兜底 | 超时返回/泄漏任务/跳过/升级返回，均有日志与测试 | 上述各测试 | — |
 | 12 | 清理缓存 | 本会话回收 ~4.9 GB；`exp/pdf_chain.sh` 低于 4 GB 自清缓存 | — | — |
+| 13 | 打不开的文件别静默回首页 | `handleLoadFailure` → `loadFailed_` 卡（「PDF cannot be shown.」+ 任意输入退出） | 构建通过；复用现有文案 | 待：损坏 PDF |
+| 14 | 一次性提示是模态 | 提示挂起时 `loop()` 吞掉本帧输入（点一下只关提示，不顺手翻页） | 代码路径 | 待：实拍 |
+
+## 主机回归（2026-11-21 最后一次全量）
+
+`test/*/run_*.sh`（41 套，含本轮新增 6 套）**41/41 通过**；
+`scripts/tests/test_matrix_parsers.py`（真机日志夹具）、`test_download_power_locks.py`、
+`test_render_path_no_flash.py` 全绿。Python `unittest discover` 的 73 项失败均为本树既有问题（见上）。
 
 ## 还有一处“未 100% 定位”
 
