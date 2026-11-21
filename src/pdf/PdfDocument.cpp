@@ -17,6 +17,7 @@
 #include <esp_heap_caps.h>
 #include "PdfRenderBudget.h"
 #include "PdfInk.h"
+#include "PdfDeadline.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -52,9 +53,7 @@ size_t gPdfTileBufferSize = 0;
 constexpr uint32_t kLadderBudgetMs = 90000;
 uint32_t gLadderDeadlineMs = 0;  // 0 = no per-page budget
 
-bool ladderExpired() {
-  return gLadderDeadlineMs != 0 && static_cast<int32_t>(millis() - gLadderDeadlineMs) >= 0;
-}
+bool ladderExpired() { return pdf_deadline::expired(gLadderDeadlineMs, millis()); }
 
 // --- Emergency reserve ------------------------------------------------------
 //
@@ -477,6 +476,7 @@ static bool renderTiles(fz_context* ctx, fz_page* page, fz_matrix ctm, fz_irect 
   fz_pixmap* pix = nullptr;
   bool ok = false;
   int tilesDone = 0;
+  bool allBands = true;  // a budget break leaves a SHORT bmp: never call that a page
   fz_var(list);
   fz_var(pix);
   fz_var(ok);
@@ -541,6 +541,7 @@ static bool renderTiles(fz_context* ctx, fz_page* page, fz_matrix ctm, fz_irect 
       pix = nullptr;
       if (ladderExpired()) {
         LOG_ERR("PDF", "tiles: ladder budget reached after %d tiles", tilesDone);
+        allBands = false;
         break;
       }
       ++tilesDone;
@@ -554,10 +555,10 @@ static bool renderTiles(fz_context* ctx, fz_page* page, fz_matrix ctm, fz_irect 
               static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)),
               static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM)));
     }
-    ok = true;
+    ok = allBands;
   }
   fz_catch(ctx) {
-    // The previous version only set ok=false, so the reader showed "page load
+    // The previous version only set ok=false, so the reader showed "page load"
     // error" while MuPDF's actual reason (allocation failure, broken image,
     // unsupported filter) never reached the serial log.  Always report it.
     // Four conversions, four arguments.  The previous format asked for a tile
