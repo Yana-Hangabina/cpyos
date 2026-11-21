@@ -81,6 +81,9 @@ echo "=== 3. failure-card, slow-page and non-PDF scenarios ==="
 $PY exp/pdf_ux_scenarios.py --coarse /hard_scan_tiny.pdf --slow /slow_scan.pdf --bad /bad.pdf \
   | tee /tmp/accept_ux.log
 UX=${PIPESTATUS[0]}
+echo "=== 4. evidence table (device column, generated from the logs) ==="
+$PY exp/pdf_fill_evidence.py /tmp/matrix_full.log /tmp/accept_ux.log | tee /tmp/device_column.md
+
 echo "=== done: round ok, ux rc=$UX ==="
-echo "evidence: /tmp/accept_round.log /tmp/accept_ux.log artifacts/pdfux_*.png"
+echo "evidence: /tmp/matrix_full.log /tmp/accept_ux.log /tmp/device_column.md artifacts/pdfux_*.png"
 exit "$UX"
