@@ -6,6 +6,7 @@
 #include <HalStorage.h>
 #include <Logging.h>
 #include <esp_cache.h>
+#include <esp_cpu.h>
 #include <esp_heap_caps.h>
 #include <esp32-hal-psram.h>
 #include <esp_mmu_map.h>
@@ -344,6 +345,24 @@ bool ensureLoaded() {
   g_refusal = Refusal::None;
   LOG_INF("PDFM", "engine loaded: code=%u data=%u bss=%u", static_cast<unsigned>(h.codeSize),
           static_cast<unsigned>(h.dataSize), static_cast<unsigned>(h.bssSize));
+  return true;
+}
+
+static bool gUnloadPending = false;
+
+void scheduleUnload() { gUnloadPending = true; }
+
+bool flushScheduledUnload() {
+  if (!gUnloadPending) return false;
+  if (openDocuments() != 0) {
+    // The reader came back before the loop ran: the engine is in use again.
+    gUnloadPending = false;
+    return false;
+  }
+  // Same rule as onExit's own guard: never touch the MMU from a PSRAM stack.
+  if (esp_ptr_external_ram(esp_cpu_get_sp())) return false;
+  gUnloadPending = false;
+  unload();
   return true;
 }
 

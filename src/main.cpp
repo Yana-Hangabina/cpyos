@@ -1694,6 +1694,14 @@ PdfReaderActivity* pdfForeground(ActivityManager& manager, const char* who) {
 
 void loop() {
   s_loopHeartbeat.fetch_add(1, std::memory_order_relaxed);
+#if defined(CROSSPOINT_PDF_XIP)
+  // A PdfReader exit on the render task (PSRAM stack) schedules the engine
+  // unmap; the MMU/cache teardown must run on a stack in internal RAM, and this
+  // is that task.  Cheap when nothing is pending.
+  if (pdf_module::flushScheduledUnload()) {
+    LOG_INF("PDF", "engine module unmapped by the main loop");
+  }
+#endif
   static unsigned long maxLoopDuration = 0;
   const unsigned long loopStartTime = millis();
   static unsigned long lastMemPrint = 0;

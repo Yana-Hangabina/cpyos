@@ -24,7 +24,7 @@ inline bool blank(const float inkRatio) { return inkRatio < kMinInk; }
 // samples below their midpoint.  A page with no paper/ink separation (low+24 >
 // high, i.e. one tone) has no ink to count -- reporting "everything is below the
 // midpoint" there would call a blank scan a fully inked page.
-inline float inkFromHistogram(const uint32_t* hist, const unsigned low, const unsigned high,
+inline float inkFromHistogram(const size_t* hist, const unsigned low, const unsigned high,
                               const size_t total) {
   if (total == 0) return 0.0f;
   if (high < low + 24u) return 0.0f;

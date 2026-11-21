@@ -53,6 +53,16 @@ enum class InstallStatus : uint8_t {
 /// missing, the header is invalid, or the module was built for another app.
 bool ensureLoaded();
 void unload();
+
+/// Request that the engine be unmapped when convenient.  Unmapping external
+/// memory makes IDF flush/invalidate caches, which corrupts a task whose stack
+/// lives in PSRAM (the reader's onExit runs on exactly such a task), so callers
+/// on a PSRAM stack schedule it and the main loop (internal stack) flushes.
+void scheduleUnload();
+/// Returns true when this call actually unmapped.  Safe to call every loop; it
+/// does nothing unless a request is pending and no document is open.
+bool flushScheduledUnload();
+
 const PdfModuleOps* ops();
 
 /// Reports what an SD engine image at `path` is without changing the partition,

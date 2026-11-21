@@ -1134,9 +1134,18 @@ void PdfReaderActivity::onExit() {
   // ensureLoaded() first, so the next open re-maps the same image.  Skipped
   // when a worker was leaked above: its document may still be live.
   if (workerStopped && pdf_module::openDocuments() == 0) {
-    pdf_module::unload();
-    LOG_INF("PDF", "engine module unmapped; PSRAM free %u",
-            static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
+    // onExit usually runs on the render task, whose stack is in PSRAM; unmapping
+    // external memory flushes/invalidates caches, which corrupts exactly that
+    // stack (this branch has the Double-exception tee-shirt).  Defer to the main
+    // loop's internal stack.
+    if (esp_ptr_external_ram(esp_cpu_get_sp())) {
+      pdf_module::scheduleUnload();
+      LOG_INF("PDF", "engine unmap deferred: onExit ran on a PSRAM stack");
+    } else {
+      pdf_module::unload();
+      LOG_INF("PDF", "engine module unmapped; PSRAM free %u",
+              static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
+    }
   } else {
     LOG_ERR("PDF", "engine module kept mapped: worker stopped=%d documents=%u", workerStopped ? 1 : 0,
             static_cast<unsigned>(pdf_module::openDocuments()));
