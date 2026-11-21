@@ -4,15 +4,15 @@
 
 | # | 用户要求 | 实现 | 主机证据 | 设备证据 |
 |---|---|---|---|---|
-| 1 | 碎片时渲染大图页不静默变慢/失败 | 整页档按**连续块**选（`PdfRenderBudget` + `largest > pixmap+slack`）；逐段 `render step:` 日志；预取 20 s / 按需 75 s 上限 | `test/pdf_render_budget`(3 变异)、`test/pdf_job_wait`(4 变异)；镜像自证字符串 | 待：`hard_scan.pdf`+`FRAG` |
+| 1 | 碎片时渲染大图页不静默变慢/失败 | 整页档按**连续块**选（`PdfRenderBudget` + `largest > pixmap+slack`）；逐段 `render step:` 日志；预取 20 s / 按需 75 s 上限 | `test/pdf_render_budget`(3 变异)、`test/pdf_job_wait`(4 变异)；镜像自证字符串 | 待：`hard_scan.pdf`+`FRAG`（失败路径） |
 | 2 | 彻底失败也要好提示 + 自动退出 | 失败卡两个可点胶囊；连续 3 页失败升级为「此 PDF 无法显示」+「返回」 | `test/pdf_fail_card`(3 变异)、`test/pdf_fail_streak`(3 变异)、`test/pdf_job_slot`(4 变异) | 待：两张卡实拍 |
 | 3 | 长但可读的页要有波浪进度 | `status_card::showWait`（鸭子波浪 + n/m），每 10 s 刷新已用秒数 | `test/pdf_job_wait` | 待：`slow_scan.pdf` |
-| 4 | 读 PDF 时自动关 Wi-Fi（注意连带） | `onEnter` → `releaseRadioDeep()`：断开 → `WIFI_OFF` → `deinit`，**先切 `WIFI_STORAGE_RAM`**（PSRAM 栈上禁写 flash）；AP 不动 | 实测 free 26,843→51,907（两次）；`AGENTS §85.13` | 待：矩阵 1e（`mode=0` + ΔRAM） |
+| 4 | 读 PDF 时自动关 Wi-Fi（注意连带） | `onEnter` → `releaseRadioDeep()`：断开 → `WIFI_OFF` → `deinit`，**先切 `WIFI_STORAGE_RAM`**（PSRAM 栈上禁写 flash）；AP 不动 | 实测 free 26,843→51,907 / largest 7,156→10,228（`CMD:WIFIDEINIT` 两次，同一函数）；`AGENTS §85.13` | 机制已设备验证 ×2；待：矩阵 1e 的**阅读器进入路径**（`mode=0` + ΔRAM） |
 | 5 | 首次读 PDF 提示一次 | 一次性卡（`pdfWifiHintSeen`），由 `renderBook` 在页面帧上绘制 | `renderBook` 顺序（提示不压失败卡） | 待：实拍 + 矩阵 1e「只出现一次」 |
 | 6 | 会失败的页直接显示、可翻页跳过 | 超时**返回失败**（不重启）→ 卡；`pageTurn/skipPages` 清除失败态 | `test/pdf_job_slot`、矩阵断言「跳过不复活」 | 待：矩阵 1e |
 | 7 | 阅读器只在阅读时常驻 | `onExit`：等探针 → 停 worker（≤5 s，超时泄漏而非中途删任务）→ 释放文档 → 恢复字体/断词 | `test/pdf_job_slot` 的 `mayStopWorker` | 待：矩阵「退出后 free ≥ 20 KB」 |
 | 8 | 串口命令不被键盘/弹窗吞掉 | `pdfForeground` 走被测路由：Forward / **DismissAndResend** / Ignore；脚本自动重发一次 | `test/pdf_bench_route`(3 变异) | 待：矩阵（键盘态下翻页） |
-| 9 | 下载页别被 80 MHz 拖慢 | 9 处 UI 任务裸跑传输补 `HalPowerManager::Lock` | `scripts/tests/test_download_power_locks.py`（删一个锁即红） | 待：一次长下载的秒数对比 |
+| 9 | 下载页别被 80 MHz 拖慢 | 9 处 UI 任务裸跑传输补 `HalPowerManager::Lock` | `scripts/tests/test_download_power_locks.py`（删一个锁即红）；`Lock` 构造即 `setPowerSaving(false)`（HalPowerManager.cpp）⇒ 传输全程 240 MHz | 待：一次长下载的秒数对比 |
 | 10 | 换 PSRAM 大小也要鲁棒 | `PdfRenderBudget::forPsram(total)`：≥6 MB 用实测常数，更小按比例 | `test/pdf_render_budget`（8 MB 数值不许漂 + 随堆单调） | 本机行为零变化（测试钉住） |
 | 11 | 解决不了就合理兜底 | 超时返回/泄漏任务/跳过/升级返回，均有日志与测试 | 上述各测试 | — |
 | 12 | 清理缓存 | 本会话回收 ~4.9 GB；`exp/pdf_chain.sh` 低于 4 GB 自清缓存 | — | — |
