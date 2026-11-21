@@ -188,6 +188,10 @@ class PdfReaderActivity final : public ReaderActivity {
   // Consecutive failed pages. Three in a row means this file cannot be shown
   // here, and the card stops pretending "next page" will help (PdfFailStreak.h).
   int failedStreak_ = 0;
+  // The page box renderPage() last used, so the prefetch pass (which runs after
+  // the frame is presented) does not recompute the status-bar geometry.
+  int lastUsableWidth_ = 0;
+  int lastPageHeight_ = 0;
   bool failEscalated_ = false;
   // The radio is released on entry (see onEnter); this remembers that it was on
   // so the one-shot hint can say so on the first PDF of a boot.

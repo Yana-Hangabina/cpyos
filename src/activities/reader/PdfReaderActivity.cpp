@@ -1667,6 +1667,15 @@ void PdfReaderActivity::renderBook() {
     renderer.displayBuffer(HalDisplay::FAST_REFRESH, DisplayRefreshContext::TransientUi);
   }
   saveProgress();
+  // One prefetch page per frame, on the render task.  This used to run from
+  // loop() -- the UI task -- where a heavy prefetch page froze input and serial
+  // for up to 20 s each time it ran.  Same guards as before; the extra one is
+  // that the page just shown must have rendered (don't prefetch around a card).
+  if (!renderFailed_ && !reflowMode_ && !reflowBookEnabled_ && !fullCacheComplete_ && pdf &&
+      debugInitialPage < 0 && lastUsableWidth_ > 0) {
+    ensureFullCache(lastUsableWidth_, lastPageHeight_);
+    if (!fullCacheComplete_) requestUpdate();  // chain the next page
+  }
   if (toolbarOpen) {
     toolbarPageStored_ = renderer.storeBwBuffer();
     toolbarStoredPage_ = currentPage;
@@ -1916,32 +1925,6 @@ void PdfReaderActivity::loop() {
     runSelfTestStep();
     return;
   }
-  // Serial-driven page tests ask for one page; the background full cache would
-  // otherwise render all 112 and drown the diagnostic log.
-  if (debugInitialPage >= 0) return;
-  // A reflowed text page needs no page bitmap, so do not spend 13 s rendering
-  // one in the background while the reader is on it.
-  if (reflowMode_ || reflowBookEnabled_) return;
-  if (fullCacheComplete_ || !pdf) return;
-  const auto sb = SETTINGS.statusBarSpec();
-  const int statusBarHeight = UITheme::getInstance().getStatusBarHeight();
-  const bool showStatus = statusBarHeight > 0 && sb.xtcMode != CrossPointSettings::XTC_STATUS_BAR_HIDE;
-  const bool statusTop = showStatus && sb.xtcMode == CrossPointSettings::XTC_STATUS_BAR_TOP;
-  const bool statusBottom = showStatus && sb.xtcMode == CrossPointSettings::XTC_STATUS_BAR_BOTTOM;
-  int marginTop, marginRight, marginBottom, marginLeft;
-  renderer.getOrientedViewableTRBL(&marginTop, &marginRight, &marginBottom, &marginLeft);
-  const int screenMargin = SETTINGS.screenMargin;
-  marginTop += screenMargin;
-  marginRight += screenMargin;
-  marginBottom += screenMargin;
-  marginLeft += screenMargin;
-  const int screenWidth = renderer.getScreenWidth();
-  const int screenHeight = renderer.getScreenHeight();
-  const int usableWidth = std::max(1, screenWidth - marginLeft - marginRight);
-  const int pageTop = marginTop + (statusTop ? statusBarHeight + 4 : 0);
-  const int pageBottom = screenHeight - marginBottom - (statusBottom ? statusBarHeight + 4 : 0);
-  const int pageHeight = std::max(1, pageBottom - pageTop);
-  ensureFullCache(usableWidth, pageHeight);
 }
 
 void PdfReaderActivity::startReflowProbe() {
@@ -3296,6 +3279,10 @@ void PdfReaderActivity::renderPage() {
   const int pageTop = marginTop + (statusTop ? statusBarHeight + 4 : 0);
   const int pageBottom = screenHeight - marginBottom - (statusBottom ? statusBarHeight + 4 : 0);
   const int pageHeight = std::max(1, pageBottom - pageTop);
+  // Remembered for the prefetch pass, which needs the same box but runs after
+  // this frame is on screen.
+  lastUsableWidth_ = usableWidth;
+  lastPageHeight_ = pageHeight;
 
   // Text pages are reflowed with the reader font; image pages keep the bitmap
   // path below.  The layout is rebuilt whenever the PDF page changes.
