@@ -383,7 +383,11 @@ bool enqueuePdfJob(PdfRenderJob& job) {
 
 bool loadPdfDocument(PdfDocument& doc) {
   if (!gPdfWorkerTask) return doc.load();
-  if (!awaitSyncSlot()) {
+  // Opening happens before any page card exists, so a leaked slot would freeze
+  // the reader with nothing on screen.  Bound it much tighter than the page
+  // path: the stale job belongs to the previous document and finishes within the
+  // ladder budget, and failing here lands on the load card, which is visible.
+  if (!awaitSyncSlot(30000)) {
     LOG_ERR("PDF", "open refused: a previous synchronous job never released the slot");
     return false;
   }
