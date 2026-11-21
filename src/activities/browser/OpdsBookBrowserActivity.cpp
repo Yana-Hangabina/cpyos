@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 #include <GfxRenderer.h>
+#include <HalPowerManager.h>
 #include <HalStorage.h>
 #include <I18n.h>
 #include <LibraryBuilder.h>
@@ -119,6 +120,12 @@ void OpdsBookBrowserActivity::drawFooter() {
 }
 
 void OpdsBookBrowserActivity::fetchFeed(const std::string& path) {
+  // Full speed for the transfer: the governor drops to 80 MHz after
+  // three seconds without input, and a download produces none of its own
+  // (measured on the OTA path as ~4 KB/s).  quiet: a render pass holding
+  // the lock is a cost, not an error.
+  HalPowerManager::Lock powerLock(/*quiet=*/true);
+
   if (server.url.empty()) {
     fail(StrId::STR_NO_SERVER_URL);
     return;
@@ -245,6 +252,12 @@ void OpdsBookBrowserActivity::startBrowse() {
 }
 
 void OpdsBookBrowserActivity::downloadBook(const OpdsEntry& book) {
+  // Full speed for the transfer: the governor drops to 80 MHz after
+  // three seconds without input, and a download produces none of its own
+  // (measured on the OTA path as ~4 KB/s).  quiet: a render pass holding
+  // the lock is a cost, not an error.
+  HalPowerManager::Lock powerLock(/*quiet=*/true);
+
   beginDownload(book.title);
 
   // Build full download URL relative to the current feed, not the root server URL
