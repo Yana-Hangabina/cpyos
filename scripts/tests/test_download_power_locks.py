@@ -18,7 +18,11 @@ import re
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-CALL_RE = re.compile(r"HttpDownloader::(downloadToFile|fetchResumable|fetchUrl)\s*\(")
+# HttpDownloader transfers plus the plugin-http ones: the plugin catalog page
+# and plugin events fetch feeds/API hops through pluginhttp, which the first
+# scan missed entirely (a page was waiting on them at 80 MHz).
+CALL_RE = re.compile(
+    r"(?:HttpDownloader::(?:downloadToFile|fetchResumable|fetchUrl)|pluginhttp::(?:requestToFile|requestStream|request))\s*\(")
 DEF_RE = re.compile(r"^(?:[A-Za-z_][\w:<>,&\* ]*\s+)?(?:[\w:]+::)?[~\w]+\s*\(")
 
 UPSTREAM = {
@@ -27,7 +31,7 @@ UPSTREAM = {
     "src/pdf/PdfEngineUpdate.cpp": "src/activities/settings/PdfEngineUpdateActivity.cpp",
     "src/plugins/PluginCatalog.cpp": "src/activities/apps/plugins/PluginsActivity.cpp",
 }
-IMPL = {"src/network/HttpDownloader.cpp"}
+IMPL = {"src/network/HttpDownloader.cpp", "src/util/PluginHttp.cpp"}
 
 
 def enclosing(lines, index):
