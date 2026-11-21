@@ -15,6 +15,7 @@
 #include <Logging.h>
 #include <esp_debug_helpers.h>
 #include <esp_heap_caps.h>
+#include "PdfRenderBudget.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -958,11 +959,16 @@ bool PdfDocument::renderPageToBmp(int pageNo, const std::string& bmpPath, int ma
   // 0.6 s, so do it *before* rendering instead of after a failure: every large
   // page then starts from the same ~5.8 MB instead of inheriting the previous
   // page's leftovers and failing the first attempt.
+  // Margins come from the PSRAM this device has, not from this device's numbers
+  // (PdfRenderBudget.h; the 8 MB values are reproduced exactly, so nothing
+  // changes here -- a smaller board stops being handed impossible reserves).
+  const pdf_render_budget::Budget budget =
+      pdf_render_budget::forPsram(static_cast<uint32_t>(heap_caps_get_total_size(MALLOC_CAP_SPIRAM)));
   {
     // Not `pageCount_ > 32`: a two-page document can hold a page that needs
     // more memory than a hundred text pages.  The condition is the memory
     // itself, which is what this branch is about.
-    const size_t reserve = static_cast<size_t>(maxWidth) * static_cast<size_t>(maxHeight) + (4u << 20);
+    const size_t reserve = static_cast<size_t>(maxWidth) * static_cast<size_t>(maxHeight) + budget.prepReserve;
     if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < reserve) {
       LOG_ERR("PDF", "render %d: prep reset (free=%u reserve=%u)", pageNo + 1,
               static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)),
@@ -1046,7 +1052,7 @@ bool PdfDocument::renderPageToBmp(int pageNo, const std::string& bmpPath, int ma
     // the log).  Tiles are the path that works in that shape, so that is what
     // the comparison must select.
     const size_t largestNow = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
-    if (freeNow > outBytes + (1536u << 10) && largestNow > outBytes + (256u << 10)) {
+    if (freeNow > outBytes + budget.fullPageSlack && largestNow > outBytes + budget.pixmapSlack) {
       LOG_ERR("PDF", "render %d: full-page attempt out=%u free=%u largest=%u", pageNo + 1,
               static_cast<unsigned>(outBytes), static_cast<unsigned>(freeNow),
               static_cast<unsigned>(largestNow));
@@ -1068,7 +1074,7 @@ bool PdfDocument::renderPageToBmp(int pageNo, const std::string& bmpPath, int ma
   // fragmented by what the previous page left behind, so the trigger is the
   // memory, not the number of pages in the file.
   if (!rendered && haveLayout && page &&
-      heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) < (3u << 20)) {
+      heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) < budget.stripGate) {
     // Large PDFs can accumulate 3 MB+ page resources plus image caches. Drop
     // the old page/context and reopen the document so the strip retry starts
     // from a defragmented PSRAM heap instead of the failed full-page state.
