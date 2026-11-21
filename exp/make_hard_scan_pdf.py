@@ -14,6 +14,7 @@ and no crash; CMD:PDFFAILDEMO is what forces the card deterministically.
 
   python3 exp/make_hard_scan_pdf.py exp/fixtures/hard_scan.pdf
 """
+import os
 import random
 import sys
 
@@ -77,18 +78,33 @@ def main() -> int:
         # A deterministic Latin-text book replaces that hidden dependency (no
         # font file needed: PyMuPDF's built-in Helvetica).
         doc = fitz.open()
-        para = ("The quick brown fox jumps over the lazy dog. " * 9).strip()
+        # CJK when the bundled font is available: the reader's reflow path is
+        # CJK-oriented, so a Latin-only book can leave the selection rows with
+        # nothing to select and produce a red that says nothing about the code.
+        cjk_font = os.path.join(os.path.dirname(__file__), "..", "assets", "fonts",
+                                "CPYOSHanSansSC-Regular-8105.ttf")
+        have_cjk = os.path.isfile(cjk_font)
+        para = ("夜色沿着街道缓缓铺开，旧书店的灯还亮着。有人推门进来，带着雨水的凉意。"
+                if have_cjk else ("The quick brown fox jumps over the lazy dog. " * 9).strip())
         for index in range(max(pages, 1)):
             page = doc.new_page(width=420, height=595)
+            if have_cjk:
+                page.insert_font(fontname="cpyos", fontfile=cjk_font)
             y = 56
-            page.insert_text((40, y), f"Chapter {index + 1}", fontsize=16)
-            y += 26
-            for line in range(24):
-                page.insert_text((40, y), f"{line + 1:02d}  {para}", fontsize=9)
-                y += 18
+            page.insert_text((40, y), f"Chapter {index + 1}", fontsize=16,
+                             fontname="cpyos" if have_cjk else "helv")
+            y += 30
+            for line in range(20):
+                page.insert_text((40, y), f"{line + 1:02d} {para}", fontsize=10,
+                                 fontname="cpyos" if have_cjk else "helv")
+                y += 24
+        try:
+            doc.subset_fonts()   # 1.7 MB -> well under PUTFILE's 2 MB cap
+        except Exception as exc:  # older PyMuPDF: keep the full embed and say so
+            print("subset_fonts unavailable:", exc)
         doc.save(out, deflate=True)
         doc.close()
-        print(f"wrote {out}: text book, {max(pages, 1)} pages")
+        print(f"wrote {out}: text book, {max(pages, 1)} pages, {os.path.getsize(out)} bytes")
         return 0
     if tiny:
         width, height = 2400, 3100  # must still be un-decodable when PSRAM is starved
