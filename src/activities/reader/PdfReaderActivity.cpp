@@ -142,6 +142,13 @@ QueueHandle_t gPdfWorkerQueue = nullptr;
 // The reflow probe is posted without blocking the UI, so its job object must
 // outlive the call.  There is only ever one PDF reader activity.
 PdfRenderJob gReflowProbeJob;
+// Synchronous jobs live here, not on the caller's stack.  A wait that gives up
+// must never leave the worker holding a pointer into a dead frame -- that is a
+// heap-corruption fix waiting to happen, and the text kinds also write into
+// caller-owned containers.  One PDF reader exists at a time and the UI task
+// enqueues-then-waits, so a single slot is the whole requirement.
+PdfRenderJob gSyncJob;
+std::atomic<bool> gSyncJobInFlight{false};
 
 void pdfRenderWorker(void*) {
   for (;;) {
@@ -266,6 +273,25 @@ bool startPdfWorker() {
 
 void stopPdfWorker() {
   if (gPdfWorkerTask) {
+    // A timed-out job may still be inside MuPDF when the user leaves the reader,
+    // and deleting the task under it is the heap corruption this project has
+    // paid for twice.  Wait bounded; if it is still running, LEAK the task and
+    // its queue (both become inert: the task blocks on a queue nobody sends to)
+    // and let the next session start a fresh pair.  A leaked 128 KB PSRAM stack
+    // until reboot is the cheap side of this trade.
+    const auto state = [&] { return pdf_job_slot::State{gSyncJobInFlight.load(), gSyncJob.done.load()}; };
+    const uint32_t started = millis();
+    while (!pdf_job_slot::mayStopWorker(state()) && millis() - started < 60000) {
+      vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    if (!pdf_job_slot::mayStopWorker(state())) {
+      LOG_ERR("PDF", "worker not stopped: a synchronous job is still running after %ums; "
+                     "leaking the task and its queue instead of deleting them mid-page",
+              static_cast<unsigned>(millis() - started));
+      gPdfWorkerTask = nullptr;
+      gPdfWorkerQueue = nullptr;
+      return;
+    }
     vTaskDeleteWithCaps(gPdfWorkerTask);
     gPdfWorkerTask = nullptr;
   }
@@ -275,13 +301,6 @@ void stopPdfWorker() {
   }
 }
 
-// Synchronous jobs live here, not on the caller's stack.  A wait that gives up
-// must never leave the worker holding a pointer into a dead frame -- that is a
-// heap-corruption fix waiting to happen, and the text kinds also write into
-// caller-owned containers.  One PDF reader exists at a time and the UI task
-// enqueues-then-waits, so a single slot is the whole requirement.
-PdfRenderJob gSyncJob;
-std::atomic<bool> gSyncJobInFlight{false};
 
 // True when the slot may be reused.  A timed-out wait leaves the flag set on
 // purpose: the worker may still be inside MuPDF with a pointer into gSyncJob.

@@ -30,4 +30,9 @@ echo "=== mutation 3: an expired wait returns the slot anyway ==="
 patch m3 "inline bool slotReturnedByWait(const bool completed) { return completed; }" "inline bool slotReturnedByWait(const bool completed) { return true; }" "a timed-out wait would hand the worker's slot to the next job"
 NOW=$(shasum -a 256 "$SRC" | cut -d' ' -f1)
 [ "$NOW" = "$PRISTINE" ] || { echo "header changed under the test" >&2; exit 1; }
-echo "pdf job slot: all checks and three mutations pass"
+echo "=== mutation 4: deleting the worker under a running job ==="
+patch m4 "inline bool mayStopWorker(const State state) { return !state.inFlight || state.done; }" \
+         "inline bool mayStopWorker(const State state) { return true; }" \
+         "leaving the reader would delete a task in the middle of a page"
+
+echo "pdf job slot: all checks and four mutations pass"

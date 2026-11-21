@@ -39,6 +39,18 @@ int main() {
     s.done = false;
     CHECK(submit(s) == Verdict::Refuse, "a reused slot did not start in flight");
   }
+  // 7. Deleting the worker is refused while any job is still in flight,
+  //    including the abandoned (timed-out) one that the user can walk away from.
+  CHECK(mayStopWorker(State{false, false}), "deleting an idle worker was refused");
+  CHECK(!mayStopWorker(State{true, false}), "deleted the worker under a running job");
+  CHECK(mayStopWorker(State{true, true}), "a finished job still blocked the delete");
+  {
+    State abandoned{true, false};  // timeout expired, worker still inside MuPDF
+    CHECK(!mayStopWorker(abandoned), "an abandoned job let the worker be deleted mid-page");
+    abandoned.done = true;
+    CHECK(mayStopWorker(abandoned), "the worker was never deletable again after it finished");
+  }
+
   std::printf("pdf job slot: %d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }

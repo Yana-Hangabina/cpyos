@@ -36,4 +36,14 @@ inline Verdict submit(const State state) {
 // case is why State.done is consulted on the *next* submit rather than here.
 inline bool slotReturnedByWait(const bool completed) { return completed; }
 
+// May the worker task be deleted right now?
+//
+// Never while a job it is executing is still in flight: vTaskDeleteWithCaps in
+// the middle of a MuPDF page frees the stack and whatever the page holds, which
+// is the heap corruption this project has already paid for twice.  An abandoned
+// (timed-out) job is the case that makes this reachable from a *user* action --
+// leaving the reader while such a job is still running.  A leaked task costs
+// 128 KB of PSRAM until the next reboot; a corrupted heap costs the session.
+inline bool mayStopWorker(const State state) { return !state.inFlight || state.done; }
+
 }  // namespace pdf_job_slot
