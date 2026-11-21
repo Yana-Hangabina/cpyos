@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Post-flash verification in one command: flash -> boot -> wifi+PDF repro ->
+# the two cards photographed -> summary.  Exists because the steps were being
+# retyped every cycle, and one of those hand-typed cycles opened the serial port
+# during a flash and left the device needing a power cycle.
+#
+#   exp/pdf_verify_round.sh            full round
+#   exp/pdf_verify_round.sh --no-flash skip the flash (device already running it)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+SERIAL_USERS="esptool|pdf_shot|pdf_verify_matrix|pdf_wifi_repro|mon_device|flash_pdf_xip"
+if pgrep -fl "$SERIAL_USERS" >/dev/null 2>&1; then
+  echo "another serial user is running; refusing to start" >&2
+  exit 4
+fi
+PORT=$(ls /dev/cu.usbmodem* 2>/dev/null | head -1)
+if [ -z "${PORT:-}" ]; then echo "no serial device found" >&2; exit 2; fi
+echo "port: $PORT"
+
+if [ "${1:-}" != "--no-flash" ]; then
+  echo "=== flash ==="
+  ~/.platformio/penv/bin/python scripts/flash_pdf_xip.py --port "$PORT" \
+    >/tmp/verify_round_flash.log 2>&1 || true
+  VERIFIED=$(grep -c 'Hash of data verified' /tmp/verify_round_flash.log || true)
+  echo "verified images: $VERIFIED/3"
+  if [ "$VERIFIED" -lt 3 ]; then
+    echo "flash incomplete; stopping (power-cycle the device if it stopped answering)" >&2
+    tail -5 /tmp/verify_round_flash.log >&2
+    exit 5
+  fi
+fi
+
+echo "=== wifi + PDF repro ==="
+~/.platformio/penv/bin/python exp/pdf_wifi_repro.py --rounds 2 --pages 2 2>&1 | tail -8
+
+echo "=== failure card ==="
+~/.platformio/penv/bin/python - "$PORT" <<'PY'
+import sys, time
+sys.path.insert(0, "exp")
+from pdf_wifi_repro import Port
+p = Port(sys.argv[1])
+p.send("CMD:HOME"); time.sleep(3)
+p.send("CMD:PDF /testimg.pdf"); time.sleep(40)
+p.send("CMD:PDFFAILDEMO"); time.sleep(4)
+PY
+~/.platformio/penv/bin/python exp/pdf_shot.py --raw /tmp/fail_card.raw
+python3 exp/pdf_shot.py --png /tmp/fail_card.raw artifacts/fail_card.png
+echo "card: artifacts/fail_card.png"
+
+echo "=== wifi-off hint card ==="
+~/.platformio/penv/bin/python - "$PORT" <<'PY'
+import sys, time
+sys.path.insert(0, "exp")
+from pdf_wifi_repro import Port
+p = Port(sys.argv[1])
+p.send("CMD:HOME"); time.sleep(3)
+p.send("CMD:HINTRESET"); time.sleep(1)
+p.send("CMD:WIFICONNECT as"); time.sleep(16)
+p.send("CMD:PDF /testcomplex.pdf"); time.sleep(26)
+PY
+~/.platformio/penv/bin/python exp/pdf_shot.py --raw /tmp/hint_card.raw
+python3 exp/pdf_shot.py --png /tmp/hint_card.raw artifacts/wifi_hint.png
+echo "card: artifacts/wifi_hint.png"

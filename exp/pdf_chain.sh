@@ -34,6 +34,17 @@ if pgrep -fl "pio run|scons.py" >/dev/null 2>&1; then
   exit 3
 fi
 
+# One process at a time may touch the serial port.  Opening it while esptool is
+# writing killed a flash mid-image once (the chip then stopped answering until a
+# power cycle, and this model has no reset button), so the chain refuses to run
+# beside any serial user instead of discovering the clash halfway through.
+SERIAL_USERS="esptool|pdf_shot|pdf_verify_matrix|pdf_wifi_repro|mon_device|flash_pdf_xip"
+if pgrep -fl "$SERIAL_USERS" >/dev/null 2>&1; then
+  echo "another serial user is running; refusing to start:" >&2
+  pgrep -fl "$SERIAL_USERS" >&2
+  exit 4
+fi
+
 if [ "$VERIFY_ONLY" -eq 0 ]; then
   echo "=== 1. build $ENV ==="
   # Success is the log marker, not $?; the proxy wrapper swallows exit codes.
@@ -53,9 +64,21 @@ if [ "$VERIFY_ONLY" -eq 0 ]; then
     PORT=$(ls /dev/cu.usbmodem* | head -1)
     pkill -f mon_device.py 2>/dev/null || true
     sleep 2
+    # ★ Success is the log marker, counted: app0 + app1 + pdfmod.  The exit code
+    # was not a usable signal the day a flash was interrupted -- and a check that
+    # asks "is the process gone?" answers "yes" for a killed esptool child while
+    # the chip is still mid-write.
+    set +e
     ~/.platformio/penv/bin/python scripts/flash_pdf_xip.py --port "$PORT" \
       >/tmp/pdf_chain_flash.log 2>&1
-    grep -E 'Hash of data verified|REFUSED|layout' /tmp/pdf_chain_flash.log | tail -6
+    set -e
+    VERIFIED=$(grep -c 'Hash of data verified' /tmp/pdf_chain_flash.log || true)
+    echo "flash: $VERIFIED/3 images verified"
+    if [ "$VERIFIED" -lt 3 ]; then
+      echo "flash did not verify all three images; NOT staging or verifying" >&2
+      grep -E 'Failed|error|REFUSED' /tmp/pdf_chain_flash.log | tail -5 >&2 || true
+      exit 5
+    fi
   fi
 fi
 

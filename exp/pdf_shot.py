@@ -9,17 +9,34 @@ them, and the previous helper lived in a tree this worktree does not have.
 import sys
 
 if len(sys.argv) == 3 and sys.argv[1] == "--raw":
-    import glob, serial
+    import glob, subprocess, time, serial
+    # Never open the port while a flash is writing: that clash is what left the
+    # device needing a power cycle (no reset button on this model).
+    if subprocess.run(["pgrep", "-f", "esptool"], capture_output=True).returncode == 0:
+        raise SystemExit("esptool is running; not touching the serial port")
     out = sys.argv[2]
-    ser = serial.Serial(glob.glob("/dev/cu.usbmodem*")[0], 115200, timeout=3)
+    ser = serial.Serial(glob.glob("/dev/cu.usbmodem*")[0], 115200, timeout=2)
+    time.sleep(0.3)
+    ser.reset_input_buffer()
     ser.write(b"CMD:SCREENSHOT\n")
-    header = b""
-    while b"SCREENSHOT_START:" not in header:
-        header += ser.read(1)
-    size = int(header.split(b"SCREENSHOT_START:")[1].split()[0])
-    data = ser.read(size)
+    # The header is a *line*: "SCREENSHOT_START:<bytes>\n".  Reading it byte by
+    # byte stops the moment the colon-terminated prefix is in the buffer, which
+    # is before the number arrives -- split() then has nothing to take.
+    size = None
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        line = ser.readline()
+        if b"SCREENSHOT_START:" in line:
+            size = int(line.split(b"SCREENSHOT_START:")[1].strip())
+            break
+    if size is None:
+        raise SystemExit("no SCREENSHOT_START header (is the device idle and the port free?)")
+    data = b""
     while len(data) < size:
-        data += ser.read(size - len(data))
+        chunk = ser.read(size - len(data))
+        if not chunk:
+            raise SystemExit(f"short frame: {len(data)} of {size} bytes")
+        data += chunk
     open(out, "wb").write(data)
     print(f"wrote {out} ({len(data)} bytes)")
 elif len(sys.argv) == 4 and sys.argv[1] == "--png":

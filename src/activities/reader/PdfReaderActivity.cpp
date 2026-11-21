@@ -1810,7 +1810,17 @@ bool PdfReaderActivity::handleRenderFailedInput() {
   }
   int tapX = 0, tapY = 0;
   if (mappedInput.wasScreenTapped(tapX, tapY)) {
+    const bool onRetry = tapX >= failRetryX_ && tapX < failRetryX_ + failRetryW_ && tapY >= failRetryY_ &&
+                         tapY < failRetryY_ + failRetryH_;
+    const bool onSkip = tapX >= failSkipX_ && tapX < failSkipX_ + failSkipW_ && tapY >= failSkipY_ &&
+                        tapY < failSkipY_ + failSkipH_;
     renderFailed_ = false;
+    if (onSkip) {
+      pageTurn(true);  // the rest of the book is still readable
+      LOG_INF("PDF", "render-failure card: skip tapped");
+    } else {
+      LOG_INF("PDF", "render-failure card: %s tapped", onRetry ? "retry" : "card");
+    }
     requestUpdate();
     return true;
   }
@@ -1859,7 +1869,7 @@ void PdfReaderActivity::loop() {
   if (handleSelectionTouch()) return;
   ReaderActivity::loop();
   if (wifiHintPending_ &&
-      (millis() - wifiHintShownMs_ > 6000 ||
+      (millis() - wifiHintShownMs_ > 10000 ||
        mappedInput.wasReleased(MappedInputManager::Button::Confirm) ||
        mappedInput.wasReleased(MappedInputManager::Button::Back) ||
        mappedInput.wasReleased(MappedInputManager::Button::PageForward) ||
@@ -3196,7 +3206,37 @@ bool PdfReaderActivity::renderReflow(const int usableWidth, const int pageTop, c
   return true;
 }
 
+void PdfReaderActivity::paintRenderFailed() {
+  status_card::paintMessage(renderer, tr(STR_PDF_RENDER_FAILED), nullptr);
+  const int screenW = renderer.getScreenWidth();
+  const int screenH = renderer.getScreenHeight();
+  const int pillW = 220;
+  const int pillH = 64;
+  const int gap = 24;
+  const int pillY = screenH / 2 + 56;
+  const int leftX = screenW / 2 - pillW - gap / 2;
+  const int rightX = screenW / 2 + gap / 2;
+  const int textH = renderer.getLineHeight(UI_10_FONT_ID);
+  const auto pill = [&](const int x, const char* label, const bool primary) {
+    renderer.fillRoundedRect(x, pillY, pillW, pillH, pillH / 2, primary ? Color::Black : Color::White);
+    if (!primary) renderer.drawRoundedRect(x, pillY, pillW, pillH, 2, pillH / 2, true);
+    const int textW = renderer.getTextWidth(UI_10_FONT_ID, label);
+    renderer.drawText(UI_10_FONT_ID, x + (pillW - textW) / 2, pillY + (pillH - textH) / 2, label, !primary);
+  };
+  pill(leftX, tr(STR_RETRY), true);
+  pill(rightX, tr(STR_NEXT_PAGE), false);
+  failRetryX_ = leftX; failRetryY_ = pillY; failRetryW_ = pillW; failRetryH_ = pillH;
+  failSkipX_ = rightX; failSkipY_ = pillY; failSkipW_ = pillW; failSkipH_ = pillH;
+  LOG_INF("PDF", "render-failure card: retry at %d,%d skip at %d,%d", leftX, pillY, rightX, pillY);
+}
+
 void PdfReaderActivity::renderPage() {
+  if (renderFailed_) {
+    // Set by the failure branch below, by the bench, or by a caller that gave up
+    // on a page: the card is the page until the user acts.
+    paintRenderFailed();
+    return;
+  }
   struct PresentedGuard {
     bool& flag;
     ~PresentedGuard() { flag = true; }
@@ -3287,8 +3327,7 @@ void PdfReaderActivity::renderPage() {
       // memory may have changed) or skip (the rest of the book is readable).
       // "Turn the page to retry" alone left Back as the only discoverable key.
       renderFailed_ = true;
-      status_card::paintMessage(renderer, tr(STR_PDF_RENDER_FAILED), nullptr);
-      GUI.drawButtonHints(renderer, tr(STR_RETRY), nullptr, tr(STR_NEXT_PAGE), nullptr);
+      paintRenderFailed();
       renderer.displayBuffer(HalDisplay::HALF_REFRESH);
       return;
     }

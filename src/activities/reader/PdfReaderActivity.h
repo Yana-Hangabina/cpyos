@@ -171,6 +171,16 @@ class PdfReaderActivity final : public ReaderActivity {
   void resetReflow();
 
   void renderPage();
+  // One place that paints the "cannot display this page" card and its two
+  // actions.  It used to live inline in the failure branch, so the bench hook
+  // that sets renderFailed_ showed nothing at all (captured as an all-white
+  // frame) and the card could not be photographed.
+  void paintRenderFailed();
+  // Tappable actions on that card.  Key hints are suppressed on this touch-only
+  // device, so a card with no buttons is a card with no visible way out: the
+  // captured frame showed the sentence and nothing else.
+  int failRetryX_ = -1, failRetryY_ = -1, failRetryW_ = 0, failRetryH_ = 0;
+  int failSkipX_ = -1, failSkipY_ = -1, failSkipW_ = 0, failSkipH_ = 0;
   // A failed page is a state, not a paint: Confirm retries it, Next/Prev skips
   // past it.  Without this the failure card was a picture the reader could not
   // act on, and the only way out was Back.

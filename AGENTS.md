@@ -1727,3 +1727,22 @@ reflow measure: 29 codepoints in  300 ms (chars= 72)
    这和 §33/§85 的崩溃家族同源（射频占住内部 RAM 后 MuPDF 路径付不起），
    但表现是**卡住而不是崩**。下一步要做的是"进入阅读器时安全地请求释放射频"
    （只能在安全点做，飞行中拆射频会死在 `tcpip_thread`，见 §35/§42 的教训）。
+
+### 85.11 ★ 刷写过程中开串口 = 设备失联到断电（2026-11-21，自己踩的）
+
+现象：链条在 `write_flash` 阶段时，我为截图另开了一个串口读帧；随即 esptool 被挤掉/打断，
+之后 **USB 仍枚举**（`USB JTAG/serial debug unit`，序列号正常），但 **esptool 连不上
+（`Failed to connect: No serial data received`）、固件也不再输出**。本机没有 BOOT/RESET 键，
+唯一恢复是**断电**（拔插 USB 或长按电源关机再开）。
+
+两条判据错误叠在一起，都值得记：
+
+1. **用 `pgrep` 判断“刷写结束”是错的。** 链条 shell 退出 ≠ esptool 退出（当时它还在写）。
+   判据只有一个：日志里的 **`Hash of data verified.` 条数**（app0 + app1 + pdfmod = 3）。
+   `exp/pdf_chain.sh` 现在 `set +e` 跑刷写、数标记、少于 3 就**拒绝**继续 staging 与验收。
+2. **任何会开串口的工具都必须先看有没有 esptool 在跑。** `exp/pdf_shot.py --raw` 现在
+   `pgrep -f esptool` 有输出就直接拒绝；链条启动时也会拒绝与任何串口使用者并发
+   （`esptool|pdf_shot|pdf_verify_matrix|pdf_wifi_repro|mon_device|flash_pdf_xip`）。
+
+★ 顺带一个同源的教训：**“进程没了”与“操作完成”是两件事**，本文件 §11.13 记过一次
+（`nm` 在漂移目录上输出一排 0）。这里换了个形态：`pgrep` 消失的只是父 shell。
