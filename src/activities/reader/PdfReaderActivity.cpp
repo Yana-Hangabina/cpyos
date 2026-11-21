@@ -847,7 +847,13 @@ bool PdfReaderActivity::ensureFullCache(const int usableWidth, const int pageHei
     // not worth that: give it a quarter of the on-demand budget and let the
     // failure marker skip it.  Turning to the page deliberately still removes the
     // marker and gets the full budget.
-    constexpr uint32_t kPrefetchTimeoutMs = 20000;
+    // 8 s, not 20: a prefetch holds the render task, and a turn that arrives
+    // during it shows the previous page until the prefetch *or its budget*
+    // ends.  The reader cannot paint a card for that window (the render task
+    // owns the frame), so the window itself has to stay short.  Pages that need
+    // longer still render on demand with the full 75 s budget -- the marker
+    // this path writes only skips the prefetch, not the page.
+    constexpr uint32_t kPrefetchTimeoutMs = 8000;
     if (!renderPdfPage(*pdf, i, path, usableWidth, pageHeight, cover, kPrefetchTimeoutMs)) {
       // renderPageToBmp already retries the whole fallback ladder (context
       // reset + trim + bands + text-only); a second call here just ran that
