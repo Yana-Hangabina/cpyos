@@ -1764,8 +1764,16 @@ Fix, in force order:
 Cost of (1) is idle-connected current while the radio is up -- accepted, against a
 reboot in the middle of a book. The deeper reduction (why internal RAM gets to a few
 KB at all) is tracked in AGENTS.md section 85.4: Wi-Fi association itself is what
-takes ~39 KB and drops `largest` from 31.7 KB to 11.3 KB, and radio release on idle is
-still disabled because every teardown variant so far panics inside `tcpip_thread`.
+takes ~39 KB and drops `largest` from 31.7 KB to 11.3 KB.
+
+★ **Superseded 2026-11-21**: this paragraph used to end with "radio release on idle is
+still disabled because every teardown variant so far panics inside `tcpip_thread`".
+The deep teardown (`NetworkStartup::releaseRadioDeep()`) now runs clean on device --
+twice, `mode=0 free 26,843 -> 51,907` -- and the panic it was blamed for was a symptom
+of crash class 1 (the engine module zeroing the app's external-RAM bss, fixed).  What
+is still true is the *scope*: the release is not automatic on idle, only on entry to
+the PDF reader, and it must keep WiFi storage in RAM while running on a PSRAM stack
+(AGENTS 85.13).
 
 ## ★ Reflow 的单字测量：真正的成本，以及一次把自己引进死胡同的归因（2026-11-21）
 
