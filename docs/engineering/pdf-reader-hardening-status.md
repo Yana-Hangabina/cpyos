@@ -8,7 +8,7 @@
 | 2 | 彻底失败也要好提示 + 自动退出 | 失败卡两个可点胶囊；连续 3 页失败升级为「此 PDF 无法显示」+「返回」 | `test/pdf_fail_card`(3 变异)、`test/pdf_fail_streak`(3 变异)、`test/pdf_job_slot`(4 变异) | 待：两张卡实拍 |
 | 3 | 长但可读的页要有波浪进度 | `status_card::showWait`（鸭子波浪 + n/m），每 10 s 刷新已用秒数 | `test/pdf_job_wait` | 待：`slow_scan.pdf` |
 | 4 | 读 PDF 时自动关 Wi-Fi（注意连带） | `onEnter` → `releaseRadioDeep()`：断开 → `WIFI_OFF` → `deinit`，**先切 `WIFI_STORAGE_RAM`**（PSRAM 栈上禁写 flash）；AP 不动 | 实测 free 26,843→51,907 / largest 7,156→10,228（`CMD:WIFIDEINIT` 两次，同一函数）；`AGENTS §85.13` | 机制已设备验证 ×2；待：矩阵 1e 的**阅读器进入路径**（`mode=0` + ΔRAM） |
-| 5 | 首次读 PDF 提示一次 | 一次性卡（`pdfWifiHintSeen`），由 `renderBook` 在页面帧上绘制 | `renderBook` 顺序（提示不压失败卡） | 待：实拍 + 矩阵 1e「只出现一次」 |
+| 5 | 首次读 PDF 提示一次 | 一次性卡（`pdfWifiHintSeen`），由 `renderBook` 在页面帧上绘制；文案是**专用两键**（「WiFi off」/「Pages need the memory; WiFi returns when you leave.」），不再复用无关字符串 | `renderBook` 顺序（提示不压失败卡） | 待：实拍 + 矩阵 1e「只出现一次」 |
 | 6 | 会失败的页直接显示、可翻页跳过 | 降级阶梯的 text-only 级做**墨量检查**（空白即判失败，不放白纸）；超时**返回失败**（不重启）→ 卡；失败态只在**页面真的改变**时清除（`pageTurn` 的成功分支 + `pdf_reader_ui::afterSkip`）；末页/单页上跳过＝留在卡上并记日志，误触空白＝不动作 | `test/pdf_ink`（3 变异）、`test/pdf_reader_ui`（5 变异，含「跳过忽略是否移动」「误触即重试」）、`test/pdf_job_slot`、矩阵断言「跳过不复活」 | 待：矩阵 1e |
 | 7 | 阅读器只在阅读时常驻 | `onExit`：等探针 → 停 worker（≤5 s，超时泄漏而非中途删任务）→ 释放文档 → **卸载引擎模块**（1.8 MB 映射 + ~54 KB PSRAM；worker 被泄漏时跳过）→ 恢复字体/断词 | `test/pdf_job_slot` 的 `mayStopWorker` | 待：矩阵「退出后 free ≥ 20 KB」 |
 | 8 | 串口命令不被键盘/弹窗吞掉 | `pdfForeground` 走被测路由：Forward / **DismissAndResend** / Ignore；脚本自动重发一次 | `test/pdf_bench_route`(3 变异) | 待：矩阵（键盘态下翻页） |
@@ -58,6 +58,8 @@
 `5b15fa01` 打不开的卡片 · `5872b061` 渲染路径禁写 flash 测试 · `663f2fe5` 数据包同源 ·
 `226f896f` 提示模态 · `3492e51b` 输入判定表 · `788d296a` 语言包匹配断言 ·
 `8c132df0` 正常页不读输入（修吞点击） · `7457ddb9` 卡片只在真翻页时清除 · `de0d7fa9` plugin-http 传输锁 · `9720fe17` 空白 text-only 判失败 · `0688f147` 退出即卸载引擎 · `ee22fce6` 超时后等槽位 · `1bfcbc10` unload 进 XIP 守卫 · `711a2968` worker 绑定自己的队列 · `b77d1982` 场景断言改为“有界结论”（MuPDF 会降采样） · `2beae077` 一条命令验收 + 91 KB 夹具 · `4d3cdbd1` 截断页不算成功 + PdfDeadline · `879adf0d` 等待文档纠错 · `c4959b01…` 慢重排出等待卡 · `352db5b0` 槽位所有权（render 路径）
+
+★ i18n 现有 **1868 键**（新增 2 个提示键；为腾出 EN blob 的 15-bit 空间，缩短了三条冗长英文）⇒ 设备必须重刷数据分区，验收脚本的完整刷写会做。
 
 **整轮验收一条命令**：`bash exp/pdf_accept_all.sh --wait=3300`（等端口 → 刷写 → PUTFILE 三个夹具（重扫/慢扫/非 PDF）→ UX 三场景 → 矩阵；夹具走串口是因为无人值守时没人开文件传输，`hard_scan_tiny.pdf` 只有 91 KB 但解码仍是 7.4 MB）。单独跑 UX 场景时：夹具先经设备网页上传（`exp/put_on_card.sh <IP> exp/fixtures/hard_scan_tiny.pdf`），再 `~/.platformio/penv/bin/python exp/pdf_ux_scenarios.py --coarse /hard_scan.pdf --slow /slow_scan.pdf`。它自己施加/解除 PSRAM 碎片（`CMD:FRAG`/`UNFRAG`）、判失败卡、按跳过、判等待卡，并截 `artifacts/pdfux_*.png`。
 
