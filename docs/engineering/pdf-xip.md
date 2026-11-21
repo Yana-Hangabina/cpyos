@@ -1902,7 +1902,7 @@ deep radio release: mode=0 free 26843->51907 largest 7156->10228
 
 | 场景 | 文件 | 形状（主机实测） | 设备上应发生 |
 |---|---|---|---|
-| **必然失败** | `hard_scan.pdf`（7.3 MB，6 页） | 每页 2400×3100 灰度 JPEG，**解码需 7.44 MB**，输出 624×806 | `CMD:FRAG 1024 10`（可用 ~2.24 MB / largest ~0.9 MB）后开书 → 解码放不下，75 s 上限后出失败卡（重试/下一页），**不重启** |
+| **必然失败** | `hard_scan.pdf`（7.3 MB，6 页） | 每页 2400×3100 灰度 JPEG，**解码需 7.44 MB**，输出 624×806 | `CMD:FRAG 1024 10`（可用 ~2.24 MB / largest ~0.9 MB）后开书 → 解码放不下而失败。**两处都可能先报**：`render N failed: <MuPDF reason>`（快速失败）或 `pdf worker slow: … exceeded 75000ms`（若噪声吞掉），二者都会走到失败卡（重试/下一页），**不重启** |
 | **慢但能读** | `slow_scan.pdf`（1.2 MB，3 页） | 每页 1400×1800，**解码需 2.52 MB** | **不加 FRAG**（PSRAM 充裕）：能放下但逐片渲染要十几秒 → 等待卡每 10 s 刷新已用秒数。<br>★ 加了 `FRAG 1024 10` 它也会失败（2.52 > 2.24），想模拟"慢"就把 FRAG 调到留 ≥3 MB |
 
 用法（设备恢复后一条命令内可复现）：
@@ -2018,3 +2018,8 @@ bash exp/put_on_card.sh <设备IP> exp/fixtures/hard_scan.pdf    # 需先开"文
 | `build/pdfmod.bin` 与 `site/pdf-engine-test/pdfmod.bin` | 同一文件 | sha256 `e1ff25358163ea2f…` 相同 |
 
 `exp/pdf_chain.sh` 现在在**重链接模块之后**自动做这组断言：缺任何一个字符串就拒绝继续刷写。
+
+★ 为什么"必然失败"不一定等到 75 s：选档用的是 `largest > outBytes + pixmapSlack`
+（0.9 MB > 0.5 MB + 256 KB 成立），所以它会先走整页档，而 MuPDF 在 **源图解码**（7.44 MB）时才失败，
+通常在几秒内抛 `malloc/realloc failed` 并返回 false。两种情况都出同一张卡，区别只是日志里哪一行先出现——
+所以验收时两行都要接受，不要只 grep 超时那一行。
