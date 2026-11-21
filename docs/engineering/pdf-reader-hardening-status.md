@@ -73,7 +73,7 @@
 - 空白 text-only 判失败与时间比较（`test/pdf_ink`、`test/pdf_deadline`，均带变异）；
 - 15 处传输持 CPU 锁、9 个渲染函数不写内部 flash（两个静态扫描，删改即红）；
 - 引擎镜像与 ELF 的 appTag 配对、镜像内自证字符串、数据包与 manifest 同源（`pdf_chain.sh` 每次构建都查）；
-- 44 套主机回归在最终树上全跑过（44/44）。
+- 44 套主机回归在**本轮最后一次改动之后**全跑过（44/44，含 `WIFI_STORAGE_FLASH` 恢复、8 s 预取窗口、串口助手的 `write_timeout`/去 `tcdrain`）。
 
 **只有设备能证明的**（矩阵 1e 已写成断言，等一次上机）：
 `deep radio release`（mode=0 + ΔRAM）、一次性提示只出现一次、失败卡两胶囊与跳过、
