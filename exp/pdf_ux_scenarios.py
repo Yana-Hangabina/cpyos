@@ -34,13 +34,12 @@ class Port:
     """Raw pipe: pyserial's default DTR/RTS handling resets this chip."""
 
     def __init__(self, path):
-        self.ser = serial.Serial(path, 115200, timeout=0.2)
+        self.ser = serial.Serial(path, 115200, timeout=0.2, write_timeout=5)
         time.sleep(0.2)
         self.ser.reset_input_buffer()
 
     def send(self, line):
         self.ser.write((line + "\n").encode())
-        self.ser.flush()
 
     def drain(self, seconds):
         lines = []

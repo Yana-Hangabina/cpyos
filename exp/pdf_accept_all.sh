@@ -51,7 +51,7 @@ p = serial.Serial(sys.argv[1], 115200, timeout=0.2)
 time.sleep(0.3)
 p.reset_input_buffer()
 for cmd in ("CMD:HOME", "CMD:NOSLEEP 1"):
-    p.write((cmd + "\n").encode()); p.flush(); time.sleep(1.0)
+    p.write((cmd + "\n").encode()); time.sleep(1.0)
 p.close()
 PYEOF
 

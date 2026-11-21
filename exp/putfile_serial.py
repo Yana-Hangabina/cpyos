@@ -24,7 +24,6 @@ DONE_TIMEOUT = 20.0
 def send_file(port, src_path, dest, chunk):
     data = open(src_path, "rb").read()
     port.write(("CMD:PUTFILE %s %d\n" % (dest, len(data))).encode())
-    port.flush()
     deadline = time.time() + READY_TIMEOUT
     port.timeout = 0.2
     ready = False
@@ -44,7 +43,6 @@ def send_file(port, src_path, dest, chunk):
     while sent < len(data):
         piece = data[sent:sent + chunk]
         port.write(piece)
-        port.flush()
         sent += len(piece)
         time.sleep(0.002)
 
@@ -79,7 +77,9 @@ def main():
     path = args.port or (glob.glob("/dev/cu.usbmodem*") or [None])[0]
     if not path:
         raise SystemExit("no usbmodem port")
-    port = serial.Serial(path, 115200, timeout=0.2)
+    # write_timeout: on a wedged device the driver stops draining and a plain
+    # blocking write would hang the whole acceptance run.
+    port = serial.Serial(path, 115200, timeout=0.2, write_timeout=5)
     time.sleep(0.2)
     port.reset_input_buffer()
     ok = send_file(port, args.src, args.dest, 256)
