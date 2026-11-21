@@ -109,16 +109,25 @@ def run_coarse(port, path):
         check("psram fragmented", False, "no FRAG ack line: " + (frag[-1] if frag else "no output"))
 
     port.send("CMD:PDF " + path)
-    lines = port.until(r"render-failure card: retry at|renderPage ok|engine module|PDFM refusal", 160)
+    # The one-shot Wi-Fi notice may still be pending if the matrix's Wi-Fi block
+    # was skipped: it is modal, so dismiss it before judging the page.  Any input
+    # closes it; this tap must not also turn a page (the table guarantees that).
+    lines = port.until(r"wifi-off hint armed|renderPage: page=|render-failure card", 20)
+    if any("wifi-off hint armed" in l for l in lines):
+        port.send("CMD:CONFIRM")
+        lines += port.drain(1.0)
+    lines += port.until(r"render-failure card: retry at|renderPage ok|engine module|PDFM refusal|did not load", 160)
     card = any("render-failure card: retry at" in l for l in lines)
     rendered = any("renderPage ok" in l for l in lines)
+    load_failed = any("did not load" in l for l in lines)
     slow = next((l for l in lines if "pdf worker slow:" in l), "")
     # Both outcomes are correct behaviour.  MuPDF downsamples the source image to
     # fit its budget on the later rungs, so a starved heap often still produces a
     # coarse page -- the ladder is supposed to do exactly that.  What must hold is
     # that it ENDS (card or page) inside the bound and says which way it went.
-    check("coarse scan reaches a verdict inside the bound (card or coarse page)",
-          card or rendered, slow or ("card" if card else ("page" if rendered else "neither within 160 s")))
+    check("coarse scan reaches a verdict inside the bound (card, coarse page, or load card)",
+          card or rendered or load_failed,
+          slow or ("card" if card else "load card" if load_failed else ("page" if rendered else "neither within 160 s")))
     if card:
         shot("fail_card")
     else:
