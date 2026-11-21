@@ -1638,9 +1638,19 @@ reflow measure: 47 codepoints in 1687 ms (chars=669)   ← 36 ms / 次
 reflow measure: 29 codepoints in  300 ms (chars= 72)
 ```
 
-即 `buildReflow()` 里**每个非 ASCII 码位一次 `getTextWidth(font, 单字)`**（ASCII 有 128 槽记忆表，
-非 ASCII 没有），而一次单字测量在 SD 向量字面（`CPYOSCJKCore` 常驻 2.5 MB + MiSans `.cpfont`）
-上就要 20–36 ms。两个待办因此是分开的：
+当时写的结论是"`buildReflow()` 里每个非 ASCII 码位一次 `getTextWidth(font, 单字)`
+（ASCII 有 128 槽记忆表，非 ASCII 没有），而一次单字测量在 SD 向量字面上要 20–36 ms"。
+
+★ **后半句是错的，而且错法值得记：计时器把不计入 `measureCalls` 的整段测量也算进了同一段时间，
+于是"时间 ÷ 次数"根本不是单字成本。** 真正修好它的只有一件事 —— 把记忆表从 ASCII 专用
+换成"码位 → advance"的通用表（`reflow_metrics::AdvanceMemo`，512 槽、3 KiB 栈）：
+同样这段日志变成 `38 calls in 4 ms (chars=686)` / `40 calls in 20 ms (chars=873)`，
+`PdfReader first frame` 从 25,700 ms 到 8,155 ms，而**整段测量本身只要十几毫秒**。
+我曾被这个错误归因带去做了一套"首尾采样代替整段测量"的规则；它不但没必要，
+还因为多要一张"码位序号 → 字节偏移"的每字符数组把内部 RAM 打到 `Free 10155 / MaxAlloc 2932`
+（翻一页后不再恢复）。规则、数字与教训见 `docs/engineering/pdf-xip.md`
+§"Reflow 的单字测量"；测试在 `test/reflow_scale/`（22 项 + 3 个变异）。
+下面两个待办里的第 1 条已落地，第 2 条（为何单字测量仍要 0.x–几 ms）**尚未查**：
 1. **可立即做的线性优化**：给非 ASCII advance 做与 ASCII 同形的记忆表
    （CJK 文本重复率高，2,000 字符 ≈ 600 唯一码位）。
    ★ 但必须先验证 §63.4 记过的反例：**单字量与整串量可能解析到不同 fallback 面**，
@@ -1681,3 +1691,39 @@ reflow measure: 29 codepoints in  300 ms (chars= 72)
 ★ 顺带的教训，和 §85.8 同源：**验收脚本的失败要先归因再报缺陷**。这一轮 21 条 FAIL 里
 只有 1 条是真固件缺陷（就是这条派发遮蔽），其余全是脚本自己的假设
 （固定等待、写死坐标、方向单一、断言语义搞反、把位图页当成失效）。
+
+### 85.10 ★ 验收脚本的三个"看起来在测其实没测"（2026-11-21，一次跑完才看清）
+
+同一份 `exp/pdf_verify_matrix.py`，四个 FAIL 里**只有一个是产品的**，其余三个是脚本自己的假设。
+逐条记下来，因为这类失败会把人引去改产品：
+
+1. **"没看到 ack" ≠ "applier 没跑"**。`CMD:PDFMERGE 0` 在没有打开阅读器时打的是
+   `pdfSmartLineMerge=0 (no open PDF reader; applies on next open)`，
+   而不是 `smart line merge -> 0 (engine notified=1)`。脚本只认后者，就在**正确**的固件上报红。
+   → 现在 `set_merge()` 返回 `live/deferred/None`，开卷之后**必须**要求 `live`
+   （`engine notified=1` 才是模块真的听到的一致性证明），开卷前接受 `deferred`。
+
+2. **"90 秒没有 reflow 行" 的第一解释应该是"这一轮会话没有内存"**。
+   那一轮脚本是从一个已经跑了 9 分钟、内部 RAM 只剩
+   `Free 13103 / MaxAlloc 2804 / Min Free 2112` 的会话中间接上去的（它没有重置设备）。
+   在这种状态下重排构建确实会长时间不动 —— 这是**产品问题**（见下条），
+   但把它写成"harness 超时"就把证据丢了。
+   → FAIL 的 detail 现在带 `mem_tail()`（最后一次 `[MEM]` 行），
+   一眼能分"构建没跑"和"构建跑不动"。★ 复现产品级结论必须从干净开机开始（本机没有复位键：
+   `~/.platformio/penv/bin/python -m esptool --chip esp32s3 --port $PORT run` 是唯一无副作用的重启手段）。
+
+3. **"anchorBytes>0" 这类用偏移量猜语义的断言，两边都能错**。
+   anchorBytes 是*被按下那个词*在拼接引文里的字节偏移，向前拖时锚点就是引文开头 ⇒ 0 才对。
+   上一版把断言方向改了，但仍然是"从字节偏移反推锚点在哪"。
+   → 固件现在直接打 `anchor=<line>:<word>`，脚本用两条独立断言：
+   单点按下得到的 `anchorCell` 必须在两点拖动后**不变**（这才是"查的是点中的词"），
+   并且 `anchorBytes==0 ⇔ anchorCell==range.start`（字节偏移与坐标必须自洽）。
+   ★ 顺带得到一个新断言强度：向后拖时 `range.end == anchorCell`，
+   即"被按下的那个端点不动、另一个端点越过它"——旧写法完全看不到这一点。
+
+4. 一次测量同时暴露的**产品问题**（不是脚本问题）：用过网络之后（`CMD:NET` 报 `mode=1`），
+   阅读器翻页会**没有反应**：`Free ~7–13 KB / MaxAlloc ~2.9 KB`，第 1–5 次 `CMD:PDFNEXT`
+   一行 reflow 日志都不产生，第 6 次才构建出 `reflow page 2`。
+   这和 §33/§85 的崩溃家族同源（射频占住内部 RAM 后 MuPDF 路径付不起），
+   但表现是**卡住而不是崩**。下一步要做的是"进入阅读器时安全地请求释放射频"
+   （只能在安全点做，飞行中拆射频会死在 `tcpip_thread`，见 §35/§42 的教训）。

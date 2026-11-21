@@ -142,7 +142,17 @@ def main() -> int:
         for line in seen:
             if (m := ps.search(line)):
                 got, value, none_value, status = (int(g) for g in m.groups())
-                ps_state = (got == 0 and value == none_value, f"get={got} ps={value} status={status}")
+                # The reader now releases the radio completely on entry
+                # (NetworkStartup::releaseRadioDeep), so by the time this probe
+                # runs the driver is gone: esp_wifi_get_ps fails and the old
+                # "ps must equal WIFI_PS_NONE" test read that as a failure.  A
+                # deinitialised driver IS the healthiest outcome here -- there is
+                # no PHY power gating to track -- so both shapes pass, and only
+                # "driver up but ps still on" fails.
+                radio_off = got != 0 or status == 254
+                healthy = radio_off or value == none_value
+                ps_state = (healthy, ("radio off (driver deinitialised)" if radio_off
+                                      else f"get={got} ps={value} status={status}"))
         for key, value in tally.items():
             if value:
                 print(f"  {key}={value}")

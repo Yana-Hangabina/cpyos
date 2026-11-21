@@ -68,12 +68,27 @@ class Device:
                 return
 
     def cmd(self, line: str, wait: float = 4.0, stop: str | None = None) -> list[str]:
-        """Send one command and return only the lines its reply produced."""
+        """Send one command and return only the lines its reply produced.
+
+        The firmware now *dismisses a modal that is covering the reader* and asks
+        for the command to be resent, because a keyboard on top of the PDF reader
+        used to make every bench command vanish with no way to tell why.  One
+        automatic resend is what turns that into a reliable script; more than one
+        would mean the modal keeps coming back, and that is worth seeing.
+        """
         mark = len(self.lines)
         self.ser.write((line + "\n").encode())
         self.ser.flush()
         self.pump(wait, stop)
-        return self.lines[mark:]
+        reply = self.lines[mark:]
+        if any("resend the command" in l for l in reply):
+            time.sleep(0.6)  # the queued pop is applied on the next loop iteration
+            mark = len(self.lines)
+            self.ser.write((line + "\n").encode())
+            self.ser.flush()
+            self.pump(wait, stop)
+            reply += self.lines[mark:]
+        return reply
 
 
 class Checks:

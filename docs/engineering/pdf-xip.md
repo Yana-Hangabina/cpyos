@@ -1840,3 +1840,49 @@ worker 卡在 MuPDF 里，用户看到的是"按了没反应"，而且本机没�
 **尚未查完的部分**（诚实记录）：那一次 Render 到底停在 MuPDF 的哪一步仍未知 ——
 现在它要么走 tiles 并逐片打点，要么在 180 s 后带着内存快照重启，
 两者都会自己报名字，不再需要猜。
+
+## ★ 阅读时分段体验：把"慢/挂"变成可读、可退出的状态（2026-11-21）
+
+这一轮把"PSRAM 很碎时读大图页"从**静默变慢/静默挂死**改造成**三种可见状态**，
+并顺手关掉了系统里两个正在偷速度的东西。
+
+### 1. 进阅读器就彻底关射频（已验证，且推翻了旧结论）
+
+旧结论是"任何 teardown 都会在 `tcpip_thread` 崩"，所以 `releaseRadio()` 只敢断开关联、
+留着协议栈 —— 而协议栈本身就是那 ~25 KB 内部 RAM 的持有者。真机实测（本轮）：
+
+```
+deep radio release: mode=0 free 26843->51907 largest 7156->10228
+```
+
+两次连续执行都干净、之后还能重新 `WiFi.mode(STA)` 并再次连接。旧崩溃与本轮已修的
+**崩溃类 1（模块把 app 的 EXT_RAM_BSS 清零）**高度相关：那段 bss 被清掉后 lwIP 引用了
+无效状态，teardown 才在 `tcpip_thread` 里断言。现在 `PdfReaderActivity::onEnter()` 调
+`NetworkStartup::releaseRadioDeep()`（disconnect → `WiFi.mode(WIFI_OFF)` → `esp_wifi_deinit()`），
+**AP 模式不动**（文件传输开着服务时不能被拆）。`CMD:WIFIDEINIT` 保留为回归入口。
+
+首次发生这件事时弹一次说明（`SETTINGS.pdfWifiHintSeen`，与首阅手势提示同一种一次性机制）。
+★ **文案受限**：内嵌英文 blob 只剩 12 字节余量（15-bit 偏移上限 32,767），
+新增一句说明会被 `gen_i18n.py` 拒绝；因此标题用现有 `STR_WIFI_IDLE_TIMEOUT`、
+正文用现有 `STR_DICT_LOW_MEMORY`，不新增键。
+
+### 2. 渲染过程中的 UI
+
+- **等待卡**：翻页前先上 `status_card::showWait()`（鸭子波浪 + `第 N 页 / 共 M 页`），
+  不再是一行居中的 "loading"。
+- **长渲染**：`waitPdfJob` 每 10 秒回调一次，把卡片重画并追加已用秒数（`12 s`），
+  这样"慢"和"死"在屏幕上是两回事。
+- **彻底失败**：`status_card::paintMessage` 画"PDF 读取失败"卡，并明确两条出路 ——
+  **确认=重试**（重开会清掉 `.failed` 标记，真的会重跑整条回退阶梯）、
+  **翻页=跳过**（其余页仍可读）。任何按键/点按都能离开这张卡；不再只有 Back 一条死路。
+  `CMD:PDFFAILDEMO` 是这张卡的稳定复现入口。
+
+### 3. 顺手修掉的两个"系统级偷速度"
+
+- **串口命令被模态吞掉**：键盘/弹窗盖在阅读器上时，`CMD:PDF*` 原来只打一行
+  `ignored: foreground activity is KeyboardEntry`。现在若阅读器仍在栈里，会
+  **先关掉那层模态并提示"resend the command"**，把"命令发错"和"被挡住"分开；
+  验收脚本收到这一行会自动重发一次。
+- **字体下载限频**：`FontDownloadActivity` 的 manifest 与字体文件下载原先没有
+  `HalPowerManager::Lock`，空闲 3 秒就掉到 80 MHz（OTA 那条线实测因此只有 4 KB/s）。
+  现在两处都持锁（quiet），与字体扩展/引擎更新的做法一致。
