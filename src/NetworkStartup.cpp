@@ -10,6 +10,7 @@
 #if !defined(SIMULATOR)
 #include <esp_heap_caps.h>
 #include <esp_sntp.h>
+#include <esp_memory_utils.h>
 #include <esp_wifi.h>
 #include <sdkconfig.h>
 #endif
@@ -258,9 +259,20 @@ bool releaseRadioDeep() {
   // Order matters: disconnect drops sockets/DHCP first, mode(WIFI_OFF) stops and
   // deinits the driver and releases the netif, and the explicit esp_wifi_deinit()
   // covers the case where mode() short-circuits because it already believed off.
-  WiFi.disconnect(true, false);
+  // ★ This runs on whichever task called releaseRadioDeep(), and the PDF reader
+  // calls it from onEnter() -- which ActivityManager invokes on the RENDER task,
+  // whose stack lives in PSRAM.  Internal-flash writes from a PSRAM stack trip
+  // IDF's cache guard (`esp_task_stack_is_sane_cache_disabled`), and Arduino's
+  // WiFi.mode() persists the mode to NVS while storage is FLASH.  Switching the
+  // driver to RAM storage first keeps this teardown entirely off internal flash;
+  // the mode is re-established by whatever network feature runs next anyway.
+  esp_wifi_set_storage(WIFI_STORAGE_RAM);
+  WiFi.disconnect(false, false);  // association only; wifioff=true would re-enter mode()
   WiFi.mode(WIFI_OFF);
   esp_wifi_deinit();
+  if (esp_ptr_external_ram(esp_cpu_get_sp())) {
+    LOG_INF("NET", "deep radio release ran on a PSRAM stack; storage was RAM, no flash write");
+  }
   resumeTimeSync();
   const uint32_t afterFree =
       heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);

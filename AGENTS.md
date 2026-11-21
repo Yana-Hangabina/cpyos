@@ -1767,3 +1767,24 @@ advance 与"到下一个字的 kern"在 **12.4 定点**相加后**只取整一�
 配套：阻塞点已全部有测试/夹具 ——
 `test/pdf_job_slot`（作业槽所有权，4 状态 + 3 变异）、`test/pdf_job_wait`（等待截止/播报，15 项 + 4 变异）、
 `test/reflow_scale`（记忆表，22 项 + 3 变异）、`exp/make_hard_scan_pdf.py`（必然失败页 / 慢页两份夹具）。
+
+### 85.13 ★ `Activity::onEnter()` 可能跑在**渲染任务（PSRAM 栈）**上——内部 flash 写会 panic
+
+本轮审计发现的真机级隐患：`PdfReaderActivity::onEnter()` 里加了 `WiFi.mode(WIFI_OFF)` 做射频深度释放，
+而 Arduino 的 `WiFi.mode()` 在 `WIFI_STORAGE_FLASH` 下会**写 NVS**；一旦 `onEnter` 由渲染任务执行
+（其栈在 PSRAM，§18），IDF 会在写 flash 时断言 `esp_task_stack_is_sane_cache_disabled` 并复位。
+
+**证据（代码级，不是推断）**：`ActivityManager::renderTaskLoop()`（207 行起）在 450 行
+`lock.unlock(); currentActivity->onEnter();` —— 即 **pushActivity 路径的 onEnter 跑在渲染任务上**；
+而 `replaceActivity()` 在没有 currentActivity 时（655 行）在**调用者任务**上调用 onEnter。
+⇒ **onEnter 必须在两种栈上都安全**。
+
+修法（`NetworkStartup::releaseRadioDeep`）：拆除前先 `esp_wifi_set_storage(WIFI_STORAGE_RAM)`，
+于是 `disconnect/mode(WIFI_OFF)/deinit` 全程不碰内部 flash；并在检测到 PSRAM 栈时打一行日志自证
+（`deep radio release ran on a PSRAM stack; storage was RAM, no flash write`）。
+
+★ **规矩（以后写 onEnter 的人必须遵守）**：
+1. onEnter 里**不要写 NVS / Preferences / esp_partition / esp_ota**；
+2. 若确实需要（例如保存设置），用 `esp_ptr_external_ram(esp_cpu_get_sp())` 判断并**推迟到 UI 任务**
+   （`loop()` 或 ActivityManager 的 loop 路径），或先切 WiFi/其余组件的存储到 RAM；
+3. 同理，`Activity` 析构/`onExit` 也一样：`onExit` 由 `exitActivity(lock)` 在渲染任务上持锁调用（§49.7）。
