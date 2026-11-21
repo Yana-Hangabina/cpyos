@@ -1766,3 +1766,77 @@ reboot in the middle of a book. The deeper reduction (why internal RAM gets to a
 KB at all) is tracked in AGENTS.md section 85.4: Wi-Fi association itself is what
 takes ~39 KB and drops `largest` from 31.7 KB to 11.3 KB, and radio release on idle is
 still disabled because every teardown variant so far panics inside `tcpip_thread`.
+
+## ★ Reflow 的单字测量：真正的成本，以及一次把自己引进死胡同的归因（2026-11-21）
+
+`PdfReader first frame: render=25.7 s` 里最大的一块是 `buildReflow()`。上一轮我在
+AGENTS.md §85.8 写下"一次单字测量要 20–36 ms"，并据此设计了一套"用首尾两小段采样
+代替整段测量"的规则。**那个归因是错的，采样规则因此也是错的**。真机数字如下。
+
+### 测量事实（同一本书、同一页，逐段日志）
+
+```
+改前：reflow measure: 63 codepoints in 1097 ms (chars=389)
+      reflow measure: 60 codepoints in 9978 ms (chars=3913)     ← 12 s 页面构建里的一段
+改后：reflow measure: 38 calls in 4 ms  (chars=686 scale=1.191)
+      reflow measure: 40 calls in 20 ms (chars=873 scale=1.098)
+      PdfReader first frame: render=8155ms                      ← 原 25,700 ms
+```
+
+错在哪：计时器把**整段字符串的 `getTextWidth`**（不在 `measureCalls` 计数里）和
+逐码位测量算在同一个区间里，于是我拿"时间 ÷ 次数"当作单字成本。真正的病根是
+**旧代码只给 ASCII 做记忆表**（`int asciiWidth[128]`），非 ASCII 每个字符都重新量一遍；
+CJK 段落重复率极高（873 字符只有 40 个不同码位），所以这是纯浪费。
+把记忆表换成"码位 → advance"的开地址表（`reflow_metrics::AdvanceMemo`，512 槽、3 KiB 栈）
+之后，**整段测量本身只要十几毫秒** —— 我为了躲它设计的采样逻辑毫无必要。
+
+### 采样规则的代价不只是无用（一次内存回归）
+
+采样需要"码位序号 → 字节偏移"的第三张每字符数组（`std::vector<uint32_t> byteStarts`）。
+`buildReflow()` 里已经有 `rawWidths` 与 `chars` 两张，再加一张之后，翻一页就变成：
+
+```
+[MEM] Free: 10155 bytes, Min Free: 7172, MaxAlloc: 2932      ← 改前同类操作 ~27–36 KB
+TASKS count=14 renderHolder=(none)  … TASK ActivityManager st=rdy … TASK loopTask st=run
+```
+
+内部 RAM 掉到 10 KB、最大可分配块 2.9 KB 并且不再恢复，渲染任务停在 `rdy`。
+**这里的纪律是：`buildReflow()` 里任何"每字符一个元素"的数组都是在花射频要用的内存**
+（§7 的同一个坑换个形态重现），不能因为"只多 4 字节/字符"就加。
+最终形态因此是：记忆表（栈上、固定 3 KiB）+ 一次精确的整段测量，**没有任何新增容器**。
+
+### 规则本身被测试钉住
+
+`src/activities/reader/ReflowScale.h`（不引渲染器/存储/ESP 头）+
+`test/reflow_scale/run_reflow_scale_test.sh`：**22 项检查**、
+3 个变异（去掉合理区间带宽、去掉装载因子、把探测长度从 8 改成 1）都必须变红。
+其中"重复文本只量一次"是**用性质表达**的（2,000 次使用 / 40 个不同码位 ⇒ 恰好 40 次测量），
+所以不需要真机就能抓到回归；冲突键绝不返回别人的宽度（先比 key 再读值）也被单独钉住。
+
+## ★ 第三类故障：不是崩，是"翻页没反应"（2026-11-21，已定位并改成可见）
+
+`waitPdfJob()` 原来是无截止时间的轮询。真机抓到一次 `kind=1 page=0`（Render）**180 秒没回来**，
+期间日志里什么都没有：UI 任务在 `vTaskDelay`（task dump 里显示 `block`），
+worker 卡在 MuPDF 里，用户看到的是"按了没反应"，而且本机没有复位键。
+
+定位到的选择错误（`src/pdf/PdfDocument.cpp`）：整页这一档是用 **PSRAM 总空闲** 判定的
+（`freeNow > outBytes + 1.5MB`），而整页 pixmap 是**一次连续分配**。
+实测那一轮 `free=1,422,708 / largest=573,428`，而 pixmap 需要 1.09 MB 连续 ——
+于是选了一条不可能成功的档，并且那件事在日志里完全不可见。
+另外两处预备复位与 strip 兜底都用 `pageCount_ > 32` 当门，
+而 `testcomplex.pdf` 只有 2 页 —— 页数从来不是这里的物理量，内存才是。
+
+改成：
+- 整页档必须同时满足 `largest > outBytes + 256KB`；否则走 tiles（tiles 每片都打一行进度，
+  所以"慢"和"死"在日志里从此可分）。
+- 预备复位与 strip 兜底的条件改为直接看 `heap_caps_get_*`，不再看页数。
+- 等待侧：180 s 截止时间 + 每 10 s 一行 `pdf worker waiting: kind/page/elapsed/free/largest`，
+  超时**重启**而不是返回（worker 仍可能持有指向调用者栈与其容器的指针；
+  中途删任务就是本项目已经付过学费的堆损坏）。同步作业搬进静态槽
+  `gSyncJob` + `gSyncJobInFlight`，队列满/重叠提交都写日志。
+
+规则有主机测试：`test/pdf_job_wait/`（15 项 + 4 个变异，含 `millis()` 回绕、
+"只在超时时报"、"进场就报"、"0 超时变成无限等"）。
+**尚未查完的部分**（诚实记录）：那一次 Render 到底停在 MuPDF 的哪一步仍未知 ——
+现在它要么走 tiles 并逐片打点，要么在 180 s 后带着内存快照重启，
+两者都会自己报名字，不再需要猜。

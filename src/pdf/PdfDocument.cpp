@@ -946,7 +946,10 @@ bool PdfDocument::renderPageToBmp(int pageNo, const std::string& bmpPath, int ma
   // 0.6 s, so do it *before* rendering instead of after a failure: every large
   // page then starts from the same ~5.8 MB instead of inheriting the previous
   // page's leftovers and failing the first attempt.
-  if (pageCount_ > 32) {
+  {
+    // Not `pageCount_ > 32`: a two-page document can hold a page that needs
+    // more memory than a hundred text pages.  The condition is the memory
+    // itself, which is what this branch is about.
     const size_t reserve = static_cast<size_t>(maxWidth) * static_cast<size_t>(maxHeight) + (4u << 20);
     if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < reserve) {
       LOG_ERR("PDF", "render %d: prep reset (free=%u reserve=%u)", pageNo + 1,
@@ -1023,13 +1026,23 @@ bool PdfDocument::renderPageToBmp(int pageNo, const std::string& bmpPath, int ma
     // working margin (see renderWholePage).  Tiles remain the low-memory path.
     const size_t outBytes = static_cast<size_t>(bbox.x1 - bbox.x0) * static_cast<size_t>(bbox.y1 - bbox.y0);
     const size_t freeNow = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
-    if (freeNow > outBytes + (1536u << 10)) {
-      LOG_ERR("PDF", "render %d: full-page attempt out=%u free=%u", pageNo + 1, static_cast<unsigned>(outBytes),
-              static_cast<unsigned>(freeNow));
+    // The full-page pixmap is ONE allocation.  Total free space says nothing
+    // about whether it can be satisfied; the largest contiguous block does.
+    // Choosing this rung on free-space alone walked into a MuPDF call that
+    // never returned (measured: free 1.42 MB but largest 573 KB for a 1.09 MB
+    // pixmap, and the render job was still running 180 s later with nothing in
+    // the log).  Tiles are the path that works in that shape, so that is what
+    // the comparison must select.
+    const size_t largestNow = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
+    if (freeNow > outBytes + (1536u << 10) && largestNow > outBytes + (256u << 10)) {
+      LOG_ERR("PDF", "render %d: full-page attempt out=%u free=%u largest=%u", pageNo + 1,
+              static_cast<unsigned>(outBytes), static_cast<unsigned>(freeNow),
+              static_cast<unsigned>(largestNow));
       ok = renderWholePage(ctx_, page, ctm, bbox, bmpPath, false);
     } else {
-      LOG_ERR("PDF", "render %d: tiled attempt out=%u free=%u", pageNo + 1, static_cast<unsigned>(outBytes),
-              static_cast<unsigned>(freeNow));
+      LOG_ERR("PDF", "render %d: tiled attempt out=%u free=%u largest=%u", pageNo + 1,
+              static_cast<unsigned>(outBytes), static_cast<unsigned>(freeNow),
+              static_cast<unsigned>(largestNow));
       ensureTileBuffer(maxWidth);
       ok = renderTiles(ctx_, page, ctm, bbox, kPdfTileHeight, bmpPath, false, useDisplayList_);
     }
@@ -1039,7 +1052,11 @@ bool PdfDocument::renderPageToBmp(int pageNo, const std::string& bmpPath, int ma
     LOG_ERR("PDF", "render %d failed: %s", pageNo + 1, fz_caught_message(ctx_));
     ok = false;
   }
-  if (!rendered && haveLayout && page && pageCount_ > 32) {
+  // Same reasoning as the prep reset: this fallback exists because PSRAM is
+  // fragmented by what the previous page left behind, so the trigger is the
+  // memory, not the number of pages in the file.
+  if (!rendered && haveLayout && page &&
+      heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) < (3u << 20)) {
     // Large PDFs can accumulate 3 MB+ page resources plus image caches. Drop
     // the old page/context and reopen the document so the strip retry starts
     // from a defragmented PSRAM heap instead of the failed full-page state.
