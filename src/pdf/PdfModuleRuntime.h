@@ -60,8 +60,10 @@ void unload();
 /// on a PSRAM stack schedule it and the main loop (internal stack) flushes.
 void scheduleUnload();
 /// Returns true when this call actually unmapped.  Safe to call every loop; it
-/// does nothing unless a request is pending and no document is open.
-bool flushScheduledUnload();
+/// does nothing unless a request is pending, no document is open, and the
+/// caller reports the reader is gone (`readerIdle`) -- a reader that is being
+/// created would otherwise race this unmap with its own ensureLoaded().
+bool flushScheduledUnload(bool readerIdle);
 
 const PdfModuleOps* ops();
 

@@ -1698,7 +1698,11 @@ void loop() {
   // A PdfReader exit on the render task (PSRAM stack) schedules the engine
   // unmap; the MMU/cache teardown must run on a stack in internal RAM, and this
   // is that task.  Cheap when nothing is pending.
-  if (pdf_module::flushScheduledUnload()) {
+  const bool pdfReaderIdle = !activityManager.hasStackedActivity("PdfReader") &&
+                             std::string(activityManager.currentActivityPtr()
+                                             ? activityManager.currentActivityPtr()->debugName()
+                                             : "") != "PdfReader";
+  if (pdf_module::flushScheduledUnload(pdfReaderIdle)) {
     LOG_INF("PDF", "engine module unmapped by the main loop");
   }
 #endif

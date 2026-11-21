@@ -352,8 +352,9 @@ static bool gUnloadPending = false;
 
 void scheduleUnload() { gUnloadPending = true; }
 
-bool flushScheduledUnload() {
+bool flushScheduledUnload(const bool readerIdle) {
   if (!gUnloadPending) return false;
+  if (!readerIdle) return false;  // the reader may be loading its engine right now
   if (openDocuments() != 0) {
     // The reader came back before the loop ran: the engine is in use again.
     gUnloadPending = false;
