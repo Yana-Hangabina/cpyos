@@ -38,7 +38,7 @@ def main():
                 failures.append(f"{rel}:{i + 1}: unload() with no PSRAM-stack guard nearby")
 
     impl = (ROOT / IMPL).read_text(errors="replace")
-    m = re.search(r"bool flushScheduledUnload\(\) \{(.*?)\n\}", impl, re.S)
+    m = re.search(r"bool flushScheduledUnload\([^)]*\) \{(.*?)\n\}", impl, re.S)
     if not m:
         failures.append("flushScheduledUnload is gone")
     elif "esp_ptr_external_ram" not in m.group(1):
