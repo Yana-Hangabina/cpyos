@@ -73,5 +73,5 @@
 | 6 | 跳过之后 `leaving the failure card for page change`，且不再出现第二条 `render-failure card: retry at`；在**最后一页**按跳过应出现 `failure card: no page after to skip to` 且卡片仍在（不得重渲染该页；超时后翻页不应立刻出现 `render refused`，应是 `waiting … to release the sync slot` 之后正常渲染 |
 | 7 | 矩阵 `free internal RAM after exit is a healthy number`（≥20 KB）；无 `worker not stopped`；干净退出应有 `engine module unmapped; PSRAM free …`，泄漏路径则是 `engine module kept mapped: …` |
 | 8 | 矩阵自动执行：`CMD:KEYBOARD` 盖住阅读器 → `CMD:PDFNEXT` 应打 `dismissed KeyboardEntry to reach the reader; resend the command`，脚本重发后出现 `serial CMD:PDFNEXT` |
-| 9 | 一次长下载（字体包）期间 `CMD:NET` 报 `cpu=240`（不降频）；无 `CPU frequency now 80 MHz` 心跳 |
+| 9 | 矩阵自动执行：`CMD:LOCK 8000`（helper 任务持锁，loop 仍可应答）→ `CMD:NET` 报 `cpu=240`，随后出现 `LOCK released (bench)`；真实下载的秒数对比仍可另测（本项证明锁的机制，静态测试证明 15 处传输都持锁） |
 | 13 | 损坏 PDF：`document did not load; showing the unreadable card`，面板显示卡片，任意键返回 |
