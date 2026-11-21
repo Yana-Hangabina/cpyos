@@ -80,6 +80,8 @@
 `engine module unmapped`、键盘遮挡后重发、`CMD:LOCK` 下 `cpu=240`、UX 场景两张截图。
 **阻塞条件**：设备自上次中断的刷写后串口无响应（USB 枚举在），本机无复位键，只能物理断电重启。
 
+**镜像自证（本轮已核）**：验收用到的每条台架命令都在刷写的镜像里——`PUTFILE_READY`/`LS_START`/`NOSLEEP`/`FRAG kb=`/`FRAG released`/`LOCK held for`/`engine unmap deferred` 在 app ELF，`ladder budget` 在 pdfmod；**命令不在镜像里的话，验收会在第一步就静默失败**，所以这条和 appTag 配对一样每次都查。
+
 **收口命令**：`bash exp/pdf_accept_all.sh --wait=3300`（它自己刷写、上传夹具、跑矩阵与场景）。
 跑完后用 `~/.platformio/penv/bin/python exp/pdf_fill_evidence.py /tmp/matrix_full.log /tmp/accept_ux.log` 生成设备列——未匹配到检查的行会写 **missing**，不会被静默跳过。
 刷写前的配对检查失败会**在任何写入之前**中止（`set -euo pipefail`），成功后按 **3 个 `Hash of data verified.`** 计数判真——这两条都是上机事故换来的，不是形式。
