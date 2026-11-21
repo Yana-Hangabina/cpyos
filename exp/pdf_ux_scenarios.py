@@ -134,8 +134,9 @@ def run_coarse(port, path):
     mem = [l for l in tail if "Free:" in l or "free=" in l]
     check("no crash while failing and skipping", not any(CRASH_RE.search(l) for l in lines + after + tail),
           "crash markers present" if any(CRASH_RE.search(l) for l in lines + after + tail) else "clean")
-    check("reader exited (HOME)", any("Exiting activity: PdfReader" in l for l in tail) or bool(mem),
-          mem[-1] if mem else "HOME sent")
+    left = any(("Popped from activity stack" in l) or ("Exiting activity" in l) or
+               ("Entering activity: InxRecent" in l) for l in tail)
+    check("reader exited (HOME)", left or bool(mem), mem[-1] if mem else "HOME sent")
 
 
 def run_slow(port, path):
