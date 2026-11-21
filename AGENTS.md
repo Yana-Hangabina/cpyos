@@ -1746,3 +1746,24 @@ reflow measure: 29 codepoints in  300 ms (chars= 72)
 
 ★ 顺带一个同源的教训：**“进程没了”与“操作完成”是两件事**，本文件 §11.13 记过一次
 （`nm` 在漂移目录上输出一排 0）。这里换了个形态：`pgrep` 消失的只是父 shell。
+
+### 85.12 重排的宽度系数：不是"校准不了"，而是 kern + 连字 + 每对一次取整（2026-11-21 定案）
+
+`widthScale = 整串宽 / 单字宽之和` 过去被当作一个只能实测、无法解释的系数（1.09–1.20）。
+读 `lib/EpdFont/EpdFont.cpp:46` 后可以确定机制：
+
+```cpp
+const auto kernFP = missing || prevMissing ? 0 : getKerning(prevCp, cp);
+lastBaseX += fp4::toPixel(prevAdvanceFP + kernFP);   // 12.4 定点，一次取整
+```
+
+advance 与"到下一个字的 kern"在 **12.4 定点**相加后**只取整一次**，且测量前会 `applyLigatures()`
+（字形数可能少于码位数）。所以整串宽 ≠ Σ 单字像素宽 + Σ 每对像素 kern，差值随字形组合变化。
+
+推论（已写进 `ReflowScale.h`）：**整串测量是唯一忠实模型**；wrapper 里自己累加 kern 会每对差
+半个像素，直接改变行断点——属于"看似优化、实则改版式"。代价可接受：有码位记忆表后，
+873 码位段落整段测量 **~20 ms**，首帧 8.1 s（改前 25.7 s）。
+
+配套：阻塞点已全部有测试/夹具 ——
+`test/pdf_job_slot`（作业槽所有权，4 状态 + 3 变异）、`test/pdf_job_wait`（等待截止/播报，15 项 + 4 变异）、
+`test/reflow_scale`（记忆表，22 项 + 3 变异）、`exp/make_hard_scan_pdf.py`（必然失败页 / 慢页两份夹具）。
