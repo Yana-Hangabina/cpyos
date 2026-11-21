@@ -129,6 +129,8 @@ SITE_URL_BASE=https://yana-hangabina.github.io/cpyos
   --url "$SITE_URL_BASE/${CHANNEL#site/}/pdfmod.bin" \
   --out "$CHANNEL/manifest-v1.txt"
 ~/.platformio/penv/bin/python scripts/check_staged_engine.py "$ELF" site pdf-engine-test
+echo "note: site/pdf-engine-test now matches this build; commit + push it to publish"
+# (the chain refuses to push on its own: publishing a channel is a reviewable act)
 
 echo "=== 5. verify on device ==="
 ~/.platformio/penv/bin/python exp/pdf_wifi_repro.py --rounds 2 --pages 2 || {
