@@ -1739,7 +1739,10 @@ void PdfReaderActivity::renderBook() {
   if (wifiHintPending_ && !renderFailed_) {
     // Painted on the render task's own frame: the page underneath stays as the
     // background, and the 6 s dismissal in loop() re-renders it.
-    status_card::paintMessage(renderer, tr(STR_WIFI_IDLE_TIMEOUT), tr(STR_DICT_LOW_MEMORY));
+    // Real copy, not two reused strings: the first-run notice has to explain
+    // *why* the radio went away and that it comes back (the reused pair read
+    // "WiFi idle timeout / Not enough memory", which explains nothing).
+    status_card::paintMessage(renderer, tr(STR_PDF_WIFI_OFF_TITLE), tr(STR_PDF_WIFI_OFF_BODY));
     renderer.displayBuffer(HalDisplay::FAST_REFRESH, DisplayRefreshContext::TransientUi);
   }
   saveProgress();
