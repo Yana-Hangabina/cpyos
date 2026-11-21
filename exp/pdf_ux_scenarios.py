@@ -92,7 +92,20 @@ def shot(tag):
         print("      screenshot skipped:", exc)
 
 
+def fixture_present(port, path):
+    """The scenarios must not pass on a missing file: a load card would look the
+    same as a legitimate bounded failure, so check the listing first."""
+    name = path.rsplit("/", 1)[-1]
+    folder = path.rsplit("/", 1)[0] or "/"
+    port.send("CMD:LS " + folder)
+    lines = port.until(r"LS_END", 6)
+    return any(name in line for line in lines)
+
+
 def run_coarse(port, path):
+    if not fixture_present(port, path):
+        check("coarse fixture is on the card", False, path + " not in CMD:LS output")
+        return
     port.send("CMD:NOSLEEP 1")
     port.drain(1.0)
     port.send("CMD:UNFRAG")
@@ -159,6 +172,9 @@ def run_coarse(port, path):
 
 
 def run_slow(port, path):
+    if not fixture_present(port, path):
+        check("slow fixture is on the card", False, path + " not in CMD:LS output")
+        return
     port.send("CMD:PDF " + path)
     # Look at the panel while the first page is being built (the wait card is up
     # then), then wait for the outcome.
