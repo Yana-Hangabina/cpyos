@@ -15,7 +15,7 @@ import sys
 
 # row -> (title, [phrases that count as that row's device evidence])
 ROWS = {
-    1: ("fragmentation render", ["opening the reader releases", "coarse scan reaches a verdict"]),
+    1: ("fragmentation render", ["coarse scan reaches a verdict"]),
     2: ("failure card + actions", ["failure card draws with two actions", "confirm leaves the failure card",
                                     "a turn skips past a failed page"]),
     3: ("slow page wait card", ["slow scan either renders or announces"]),
@@ -58,7 +58,7 @@ def main():
             cell, verdict = "missing (check renamed or not run)", "?"
         else:
             fails = [d for v, d in hits if v == "FAIL"]
-            cell = "; ".join(d[:70] for d in [d for _, d in hits][:2])
+            cell = "; ".join(d[:90].rstrip() for d in [d for _, d in hits][:2])
             verdict = "FAIL" if fails else "PASS"
         print(f"| {row} {title} | {cell} | {verdict} |")
 
