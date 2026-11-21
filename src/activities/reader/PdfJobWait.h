@@ -54,10 +54,12 @@ inline Progress decide(const uint32_t nowMs, const uint32_t startedAtMs, const u
   const uint32_t elapsed = elapsedSince(nowMs, startedAtMs);
   const bool timedOut = elapsed >= timeoutMs;
   // `announced` is the count already printed, so the next line is due at
-  // announced * period.  The zero case is special-cased rather than falling out
-  // of the multiplication, because "always due" would print every 2 ms of the
-  // poll and bury the log.
-  const bool due = announced == 0u || elapsed >= static_cast<uint32_t>(announced) * kProgressEveryMs;
+  // (announced + 1) * period.  Nothing is printed at the start: waiting on the
+  // worker is how every page turn works, and a line per extraction would make
+  // the log say "something is wrong" about the normal case -- which is exactly
+  // how a real diagnosis gets drowned.  Silence means healthy; the first line
+  // means the page has been busy for ten seconds.
+  const bool due = elapsed >= static_cast<uint32_t>(announced + 1u) * kProgressEveryMs;
   return {due || timedOut, timedOut, elapsed};
 }
 

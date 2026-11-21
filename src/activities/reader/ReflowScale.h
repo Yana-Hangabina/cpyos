@@ -103,4 +103,5 @@ inline float fromWhole(const int wholeWidth, const int advanceSum) {
   return plausible(scale) ? scale : 1.0f;
 }
 
+
 }  // namespace reflow_metrics

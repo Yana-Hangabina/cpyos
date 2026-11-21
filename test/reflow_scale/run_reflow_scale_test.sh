@@ -68,4 +68,4 @@ if [ "$NOW" != "$PRISTINE" ]; then
   echo "the header changed under the test; results are not attributable" >&2
   exit 1
 fi
-echo "reflow scale: all checks and three mutations pass"
+echo "reflow scale: all checks and the surviving mutations pass"
