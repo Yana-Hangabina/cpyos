@@ -364,9 +364,10 @@ def main() -> int:
 
     settle("merge on")
     merge_on = parse_merge(on_dump)
-    checks.ok("merge logs blocks -> paragraphs when on", merge_on is not None,
+    checks.require("merge logs blocks -> paragraphs when on", merge_on is not None,
               f"(no merge line; ack={merge_ack}; session memory was {mem_tail(on_dump)}; "
-              f"reflow lines={[l for l in on_dump if 'reflow' in l][:3]})")
+              f"reflow lines={[l for l in on_dump if 'reflow' in l][:3]})",
+                   "the book has no extractable text on this page")
     if merge_on:
         # The invariant is unconditional; the *improvement* depends on the page having
         # more than one block to join.  A one-block page correctly reports N -> N.
@@ -385,11 +386,12 @@ def main() -> int:
     #     sweep's "blocks is what the reader shows with the option off" note untrue.
     off_shape = parse_engine_shape(off_dump)
     on_shape = parse_engine_shape(on_dump)
-    checks.ok("engine reports its extraction shape", off_shape is not None and on_shape is not None,
+    checks.require("engine reports its extraction shape", off_shape is not None and on_shape is not None,
               f"(missing on the {'off' if off_shape is None else ''}"
               f"{' and ' if (off_shape is None) != (on_shape is None) else ''}"
               f"{'on' if on_shape is None else ''} build; the line is app-side, so a one-sided "
-              f"absence means that build did not re-extract -- not that the log is missing)")
+              f"absence means that build did not re-extract -- not that the log is missing)",
+                   "the book has no extractable text on this page")
     if off_shape:
         blocks, paras, split = off_shape
         checks.ok("option off reaches the engine (split=off)", split == "off",
@@ -679,9 +681,12 @@ def main() -> int:
         # words anywhere" got manufactured by the bench, not the reader.
         turn = "CMD:PDFNEXT" if step < 7 else "CMD:PDFPREV"
         dev.cmd(turn, wait=25.0)  # a reflowed page takes seconds to rebuild
-    checks.ok("a reflowed text page is reachable from the resume point", words_page is not None,
-              f"(no reflow words in 14 turns; last state {last_state}: pages with a figure keep "
-              "the bitmap path by design)")
+    if not checks.require("a reflowed text page is reachable from the resume point", words_page is not None,
+                          "the book keeps the bitmap path (no extractable text), so selection and "
+                          "annotations cannot be exercised on it",
+                          f"(no reflow words in 14 turns; last state {last_state})"):
+        print("selection + annotation sections need a text page; skipping them", flush=True)
+        return checks.result()
 
     # Points derived from where the text actually is, so the drag assertions stay
     # meaningful after any layout change (see the self-targeting walk above).

@@ -1670,7 +1670,7 @@ PdfReaderActivity* pdfForeground(ActivityManager& manager, const char* who) {
     return nullptr;
   }
   const bool foreground = std::string(current->debugName()) == "PdfReader";
-  const bool inStack = manager.hasStackedActivity("PdfReader");
+  const bool inStack = manager.hasActivityNamed("PdfReader");
   switch (pdf_bench::route(foreground, inStack)) {
     case pdf_bench::Route::Forward:
       return static_cast<PdfReaderActivity*>(current);
@@ -1683,10 +1683,14 @@ PdfReaderActivity* pdfForeground(ActivityManager& manager, const char* who) {
               current->debugName());
       manager.popActivity();
       return nullptr;
-    case pdf_bench::Route::Ignore:
-      LOG_ERR("PDF", "serial %s ignored: foreground activity is %s and no PDF reader is open", who,
-              current->debugName());
+    case pdf_bench::Route::Ignore: {
+      std::string names;
+      for (const auto& a : manager.debugActivityNames()) names += a + " ";
+      LOG_ERR("PDF", "serial %s ignored: foreground activity is %s and no PDF reader is open (known: %s) fg=%d stack=%d",
+              who, current->debugName(), names.c_str(), static_cast<int>(foreground),
+              static_cast<int>(inStack));
       return nullptr;
+    }
   }
   return nullptr;
 }

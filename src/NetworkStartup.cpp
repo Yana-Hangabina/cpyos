@@ -236,6 +236,10 @@ void releaseRadio() {
   // sys_mutex_lock <- tcpip_thread, reproduced 2026-11-20 with each variant).
   // Staying associated-but-idle costs power; a dead network stack costs the
   // session, so this stays conservative until a real drain condition exists.
+  // Without this the station re-associates within a second (Arduino's
+  // auto-reconnect), so the "release" measured status=6 forever.  setMode()
+  // turns it back on for the next feature that needs the network.
+  WiFi.setAutoReconnect(false);
   WiFi.disconnect(false);
   LOG_INF("NET", "radio released (association dropped, stack intact), mode=%d",
           static_cast<int>(WiFi.getMode()));
@@ -336,6 +340,7 @@ bool setMode(GfxRenderer& renderer, const wifi_mode_t mode) {
   // clears the DNS cache; hold the clock off for the whole radio session.
   const bool wasOff = WiFi.getMode() == WIFI_MODE_NULL;
   if (wasOff) suspendTimeSync();
+  WiFi.setAutoReconnect(true);  // releaseRadio() disables it; every session re-enables
   const bool started = WiFi.mode(mode);
   if (started && (mode & WIFI_MODE_STA) != 0) {
     // Kill the modem-sleep path before it can kill the device: with PS enabled,

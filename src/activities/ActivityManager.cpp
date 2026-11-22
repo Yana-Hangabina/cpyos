@@ -1020,11 +1020,28 @@ void ActivityManager::pushActivity(std::unique_ptr<Activity>&& activity) {
   pendingAction = PendingAction::Push;
 }
 
+std::vector<std::string> ActivityManager::debugActivityNames() const {
+  std::vector<std::string> out;
+  if (currentActivity) out.push_back(currentActivity->debugName());
+  for (auto it = stackActivities.rbegin(); it != stackActivities.rend(); ++it)
+    if (*it) out.push_back((*it)->debugName());
+  return out;
+}
+
+bool ActivityManager::hasActivityNamed(const char* name) const {
+  if (name == nullptr) return false;
+  // ★ debugName() returns const char*; comparing it with == compares pointers.
+  // That made the old hasStackedActivity() permanently false (it "worked" only
+  // for the foreground test, which wraps the pointer in a std::string first).
+  if (currentActivity != nullptr && std::strcmp(currentActivity->debugName(), name) == 0) return true;
+  return hasStackedActivity(name);
+}
+
 bool ActivityManager::hasStackedActivity(const char* name) const {
   if (name == nullptr) return false;
   return std::any_of(stackActivities.begin(), stackActivities.end(),
                      [name](const auto& activity) {
-                       return activity != nullptr && activity->debugName() == name;
+                       return activity != nullptr && std::strcmp(activity->debugName(), name) == 0;
                      });
 }
 
