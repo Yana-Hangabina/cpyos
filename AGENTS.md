@@ -1829,3 +1829,11 @@ advance 与"到下一个字的 kern"在 **12.4 定点**相加后**只取整一�
   然后 `~/.platformio/penv/bin/python exp/pdf_fill_evidence.py /tmp/matrix_full.log /tmp/accept_ux.log`。
 - **镜像配对**：`appTag` 必须与 `site/pdf-engine-test/manifest-v1.txt` 一致；`check_staged_engine.py`
   在每次 chain/round 前都会查；当前 `495a605b`。
+
+### 85.17 结果（2026-11-23）：PDF 加固轮设备验证通过
+
+最终构建 `fc320116`：矩阵 **28/28 通过、0 失败、4 跳过**（跳过均带理由），UX 场景 **8/8**；
+失败卡/慢页/射频/一次性提示/跳过/退出内存/键盘路由/240 MHz/非 PDF 全部在真机成立。
+设备上另外揪出并修掉三个真缺陷：`hasStackedActivity` 的 `const char*` 指针比较（恒 false）、
+`CMD:LOCK` 台架栈 4 KiB 溢出、退出卸载引擎导致的 `Cache error`（卸载已关闭；深度射频释放改为
+阅读器调度、主循环在内部栈执行）。详见 `docs/engineering/pdf-reader-round-report.md`。
