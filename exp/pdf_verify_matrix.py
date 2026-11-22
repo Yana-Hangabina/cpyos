@@ -488,10 +488,17 @@ def main() -> int:
         else:
             checks.require("the deep release is not used any more", light,
                            "neither release shape was logged")
-        after = dev.cmd("CMD:NET", wait=3.0)
-        checks.ok("the radio is no longer associated while reading",
-                  any("NET mode=0" in line or "status=0" in line or "status=254" in line for line in after),
-                  f"({[l for l in after if 'NET' in l][:2]})")
+        # The association drop is asynchronous; sample a few times before
+        # concluding anything (12 s was not enough on device).
+        after = []
+        detached = False
+        for _ in range(4):
+            after += dev.cmd("CMD:NET", wait=3.0)
+            if any("NET mode=0" in line or "status=0" in line or "status=254" in line for line in after):
+                detached = True
+                break
+        checks.ok("the radio is no longer associated while reading", detached,
+                  f"({[l for l in after if 'NET' in l][:3]})")
         checks.ok("the one-shot hint is armed the first time",
                   any("wifi-off hint armed" in line for line in radio),
                   "(no 'armed' line: was pdfWifiHintSeen already set before HINTRESET?)")
@@ -610,6 +617,11 @@ def main() -> int:
     dev.cmd("CMD:HOME", wait=4.0)
 
     # 2. D1: selection, drag-extend and the lookup anchor on the reflow page.
+    #    The sections above end at Home (the LOCK probe needs an idle control and
+    #    the keyboard test closes the reader when its resend fails), so reopen.
+    opened = dev.cmd(f"CMD:PDF {book}", wait=30.0, stop="first frame")
+    checks.require("the reader is open for the selection section", bool(opened),
+                   "selection needs a page on screen")
     #
     # ★ First find a page that *has* reflowed text. The reader resumes where it was
     #   left, and a bench card mixes scanned (bitmap) and text pages, so every

@@ -2206,7 +2206,8 @@ void loop() {
                   LOG_ERR("PWR", "LOCK released (bench)");
                   vTaskDelete(nullptr);
                 },
-                "PwrLockBench", 1024,
+                "PwrLockBench", 4096,  // 4 KiB overflowed: the Lock ctor logs and the
+                                        // canary fired before the hold even began
                 reinterpret_cast<void*>(static_cast<intptr_t>(hold)), 1, nullptr) != pdPASS) {
           LOG_ERR("PWR", "LOCK bench task create failed");
         }
