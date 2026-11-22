@@ -32,7 +32,8 @@
 - 慢页：鸭子波浪卡 + 已用秒数；能出图就出（阶梯可降到 60% 或 text-only）。
 - 真出不来：失败卡「重试 / 下一页」，连败 3 页升级「此 PDF 无法显示」+「返回」；**不重启、不乱跳**。
 - 打不开的文件：停在「无法显示」卡，任意输入离开。
-- 进阅读器射频释放，首次弹一次说明「WiFi off / Pages need the memory; WiFi returns when you leave.」；
+- 进阅读器**断开无线关联**（不再做 `WIFI_OFF+deinit`：真机上它产生了可复现的 `Cache error`，见证据页第 4 行），
+  首次弹一次说明「WiFi off / Pages need the memory; WiFi returns when you leave.」；
   退出后引擎镜像卸载（常驻只在阅读时）。
 
 ## 证据

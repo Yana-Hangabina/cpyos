@@ -43,3 +43,12 @@ bash exp/pdf_verify_round.sh      # 数满 3 个 Hash → repro → 两张卡 �
 结论：**USB-Serial/JTAG 外设的枚举是硬件行为，不证明 ROM 在服务它**。本机无 BOOT/RESET 键，
 所以唯一恢复手段是**物理断电**（拔插 USB 等 ≥2 秒，或长按电源关机再开机）。
 不要再花时间尝试"软件复位/进下载模式"的变体——这里已经逐一试过。
+
+
+## `Cache error` 崩溃后的状态（2026-11-22）
+
+深度关射频（`WIFI_OFF` + `esp_wifi_deinit`）在“射频已连 → 打开 PDF”路径上触发了
+`Guru Meditation Error: Core 0 panic'ed (Cache error)`，随后设备与之前那种中断刷写后的状态相同：
+**USB 仍枚举、串口无响应、`esptool chip_id` 无 SYNC**，只能物理断电。
+把拆除推迟到内部栈执行并没有消除它 ⇒ 结论是**这条拆除本身不该在阅读器进入路径上做**；
+阅读器已回退到 `releaseRadio()`（只断关联）。`releaseRadioDeep()` 仍保留给台架（`CMD:WIFIDEINIT`）。

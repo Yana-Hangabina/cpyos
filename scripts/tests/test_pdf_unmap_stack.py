@@ -47,6 +47,13 @@ def main():
     if hits == 0 and not m:
         failures.append("no unload call sites found -- scanner or tree moved")
 
+    # Same class, same lesson: the radio teardown touches the PHY and lwIP and
+    # must not run from the reader's onEnter (PSRAM stack).
+    act = (ROOT / "src/activities/reader/PdfReaderActivity.cpp").read_text(errors="replace")
+    code = "\n".join(line.split("//", 1)[0] for line in act.splitlines())  # comments name the API too
+    if "releaseRadioDeep(" in code:
+        failures.append("PdfReaderActivity calls releaseRadioDeep(); schedule it instead")
+
     for f in failures:
         print("FAIL", f, file=sys.stderr)
     print(f"pdf unmap stack guard: {hits} call sites checked, {len(failures)} failures")

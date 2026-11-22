@@ -61,6 +61,7 @@ void releaseRadio();
 // releaseRadio() once it has run clean repeatedly in the degenerate state.
 bool releaseRadioDeep();
 
+
 // Nested-safe SNTP suspension for a radio session. setMode() takes one hold and
 // releaseRadio() drops it, so no caller has to remember: a pending NTP DNS
 // query at the moment something clears the DNS cache (on association) is what

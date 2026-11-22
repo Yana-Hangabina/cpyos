@@ -1896,21 +1896,21 @@ void PdfReaderActivity::onEnter() {
   // Safe from this point in the lifecycle: no socket of ours is open (every
   // network feature resets its own client on exit), and AP mode is left alone --
   // if a file transfer is serving, tearing the AP down would break it for no
-  // benefit.  ★ Do not read "safe" as "runs on the UI task": ActivityManager
-  // invokes onEnter() from renderTaskLoop() on the push path, and that stack is
-  // in PSRAM, so the teardown must stay off internal flash (it does:
-  // releaseRadioDeep() switches WiFi storage to RAM first -- AGENTS §85.13).
+  // benefit.  ★ onEnter() is NOT the UI task (renderTaskLoop on the push path),
+  // which is one more reason to stay with the association-only teardown that is
+  // proven on this hardware (AGENTS §85.13/§85.16).
   const wifi_mode_t mode = WiFi.getMode();
   if ((mode & WIFI_MODE_STA) != 0 && (mode & WIFI_MODE_AP) == 0) {
     wifiWasOn_ = 1;
-    // Full teardown, not just the association.  Measured on this build
-    // (CMD:WIFIDEINIT, twice): free 26,843 -> 51,907 and largest 7,156 -> 10,228,
-    // mode=0, no tcpip_thread panic -- the earlier "teardown panics" report
-    // predates the fix that stopped the engine module from zeroing the app's
-    // external-RAM bss.  The association drop alone leaves the driver's buffers
-    // allocated and the reader at 4 KB free.
-    NetworkStartup::releaseRadioDeep();
-    LOG_INF("PDF", "radio released on reader entry (was STA); free=%u largest=%u",
+    // ★ Association-only release, deliberately NOT releaseRadioDeep(): the deep
+    // teardown (WIFI_OFF + esp_wifi_deinit) produced a reproducible `Cache
+    // error` panic on this workload (2026-11-22, twice, radio up -> open PDF),
+    // and it stayed when the teardown was deferred to an internal stack, so the
+    // stack was not the trigger.  The driver is left intact -- releaseRadio()
+    // is the teardown this codebase has run for months -- and the reader still
+    // stops using the network.  No pages-measurement was worth a panic.
+    NetworkStartup::releaseRadio();
+    LOG_INF("PDF", "radio association released on reader entry (was STA); free=%u largest=%u",
             static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
             static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
   }

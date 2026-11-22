@@ -259,9 +259,12 @@ bool releaseRadioDeep() {
   // Order matters: disconnect drops sockets/DHCP first, mode(WIFI_OFF) stops and
   // deinits the driver and releases the netif, and the explicit esp_wifi_deinit()
   // covers the case where mode() short-circuits because it already believed off.
-  // ★ This runs on whichever task called releaseRadioDeep(), and the PDF reader
-  // calls it from onEnter() -- which ActivityManager invokes on the RENDER task,
-  // whose stack lives in PSRAM.  Internal-flash writes from a PSRAM stack trip
+  // ★ This is a diagnostic/bench path now: the PDF reader stopped using it after
+  // a reproducible `Cache error` panic (2026-11-22) and went back to
+  // releaseRadio().  It remains callable from tasks whose stack is in PSRAM
+  // (CMD:WIFIDEINIT runs it from the main loop; the storage switch below exists
+  // because onEnter used to call it from the render task).  Internal-flash
+  // writes from a PSRAM stack trip
   // IDF's cache guard (`esp_task_stack_is_sane_cache_disabled`), and Arduino's
   // WiFi.mode() persists the mode to NVS while storage is FLASH.  Switching the
   // driver to RAM storage first keeps this teardown entirely off internal flash;
