@@ -539,18 +539,25 @@ def main() -> int:
     # Measure the control first (6 s idle -> 80), then hold the lock across the
     # same idle window and expect 240.  If the control is not idle, the probe
     # itself is invalid and the check says so instead of passing.
-    dev.pump(6.0)   # pump, not sleep: lines only reach dev.lines while reading
+    # Take the control from Home: with a reader open the reader's own power guard
+    # keeps 240 MHz, so the control would never be idle (learned on device).
+    dev.cmd("CMD:HOME", wait=4.0)
+    dev.pump(8.0)   # pump, not sleep: lines only reach dev.lines while reading
     ctl = dev.cmd("CMD:NET", wait=3.0)
     control_idle = any("cpu=80" in line for line in ctl)
     dev.cmd("CMD:LOCK 15000", wait=2.5)
     dev.pump(6.0)
     net = dev.cmd("CMD:NET", wait=3.0)
     locked_240 = any("cpu=240" in line for line in net)
-    checks.ok("the CPU lock holds 240 MHz past the idle window (the download mechanism)",
-              control_idle and locked_240,
-              f"(control {'idle' if control_idle else 'NOT idle -> probe invalid'}; "
-              f"locked {'240' if locked_240 else 'not 240'}) "
-              f"{[l for l in (ctl + net) if 'NET' in l][:2]}")
+    if control_idle:
+        checks.ok("the CPU lock holds 240 MHz past the idle window (the download mechanism)",
+                  locked_240,
+                  f"(locked {'240' if locked_240 else 'not 240'}) "
+                  f"{[l for l in (ctl + net) if 'NET' in l][:2]}")
+    else:
+        checks.require("the CPU lock is measurable from an idle Home", False,
+                       "the control sample was not idle, so the probe cannot tell the lock "
+                       "from ordinary activity")
     dev.pump(9.0)   # same reason: the release line arrives while we wait
     checks.ok("the bench lock releases on its own",
               any("LOCK released (bench)" in line for line in dev.lines),
@@ -559,6 +566,11 @@ def main() -> int:
     # The user's requirement: a serial command must not be swallowed while a
     # keyboard or modal covers the reader.  CMD:KEYBOARD pushes one on top; the
     # next page command must dismiss it, say so, and the harness resends it.
+    # The route only exists with the reader beneath the keyboard; a section
+    # above may have left the reader closed (learned on device).
+    reopened = dev.cmd(f"CMD:PDF {book}", wait=30.0, stop="first frame")
+    checks.require("a reader is open for the keyboard route", bool(reopened),
+                   "the keyboard test needs a reader underneath")
     dev.cmd("CMD:KEYBOARD", wait=5.0)
     routed = dev.cmd("CMD:PDFNEXT", wait=40.0)
     checks.ok("a page command under a keyboard is reported, not swallowed",
