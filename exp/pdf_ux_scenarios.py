@@ -128,9 +128,11 @@ def run_coarse(port, path):
     if any("wifi-off hint armed" in l for l in lines):
         port.send("CMD:CONFIRM")
         lines += port.drain(1.0)
-    lines += port.until(r"render-failure card: retry at|renderPage ok|engine module|PDFM refusal|did not load", 160)
+    # A reflowed page logs "reflow page N: ..."; a bitmap page "renderPage ok".
+    # Missing the first made a perfectly rendered page look like no verdict.
+    lines += port.until(r"render-failure card: retry at|renderPage ok|reflow page \d+|engine module|PDFM refusal|did not load", 160)
     card = any("render-failure card: retry at" in l for l in lines)
-    rendered = any("renderPage ok" in l for l in lines)
+    rendered = any("renderPage ok" in l or "reflow page" in l for l in lines)
     load_failed = any("did not load" in l for l in lines)
     slow = next((l for l in lines if "pdf worker slow:" in l), "")
     # Both outcomes are correct behaviour.  MuPDF downsamples the source image to
@@ -179,9 +181,9 @@ def run_slow(port, path):
     # then), then wait for the outcome.
     lines = port.until(r"renderPage: page=|renderPage ok|render-failure card|pdf worker waiting", 3)
     shot("slow_wait")
-    rest = port.until(r"renderPage ok|render-failure card: retry at|pdf worker slow:", 120)
+    rest = port.until(r"renderPage ok|reflow page \d+|render-failure card: retry at|pdf worker slow:|did not load", 120)
     lines += rest
-    ok_page = any("renderPage ok" in l for l in lines)
+    ok_page = any("renderPage ok" in l or "reflow page" in l for l in lines)
     announced = any("pdf worker waiting:" in l for l in lines)
     check("slow scan either renders or announces the wait", ok_page or announced,
           "renderPage ok" if ok_page else ("waiting line" if announced else "neither within 120 s"))

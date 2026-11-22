@@ -10,7 +10,7 @@
 | 4 | 读 PDF 时自动关 Wi-Fi（注意连带） | `onEnter` → `releaseRadio()`（**只断关联**，驱动保留）。★ 2026-11-22 真机实测：深度版（`WIFI_OFF`+`deinit`）在“射频开着→打开 PDF”时产生可复现的 `Cache error` 崩溃，且把拆除推迟到内部栈后依旧，故回退到本仓已长期验证的轻量释放；AP 不动 | 实测 free 26,843→51,907 / largest 7,156→10,228（`CMD:WIFIDEINIT` 两次，同一函数）；`AGENTS §85.13` | 机制已设备验证 ×2；待：矩阵 1e 的**阅读器进入路径**（`mode=0` + ΔRAM） |
 | 5 | 首次读 PDF 提示一次 | 一次性卡（`pdfWifiHintSeen`），由 `renderBook` 在页面帧上绘制；文案是**专用两键**（「WiFi off」/「Pages need the memory; WiFi returns when you leave.」），不再复用无关字符串 | `renderBook` 顺序（提示不压失败卡） | 待：实拍 + 矩阵 1e「只出现一次」 |
 | 6 | 会失败的页直接显示、可翻页跳过 | 降级阶梯的 text-only 级做**墨量检查**（空白即判失败，不放白纸）；超时**返回失败**（不重启）→ 卡；失败态只在**页面真的改变**时清除（`pageTurn` 的成功分支 + `pdf_reader_ui::afterSkip`）；末页/单页上跳过＝留在卡上并记日志，误触空白＝不动作 | `test/pdf_ink`（3 变异）、`test/pdf_reader_ui`（5 变异，含「跳过忽略是否移动」「误触即重试」）、`test/pdf_job_slot`、矩阵断言「跳过不复活」 | 待：矩阵 1e |
-| 7 | 阅读器只在阅读时常驻 | `onExit`：等探针 → 停 worker（≤5 s，超时泄漏而非中途删任务）→ 释放文档 → **卸载引擎模块**（1.8 MB 映射 + ~54 KB PSRAM；worker 被泄漏时跳过）→ 恢复字体/断词 | `test/pdf_job_slot` 的 `mayStopWorker` | 待：矩阵「退出后 free ≥ 20 KB」 |
+| 7 | 阅读器只在阅读时工作（引擎映射保留，见备注） | `onExit`：等探针 → 停 worker（≤5 s，超时泄漏而非中途删任务）→ 释放文档 → **卸载引擎模块**（1.8 MB 映射 + ~54 KB PSRAM；worker 被泄漏时跳过）→ 恢复字体/断词 | `test/pdf_job_slot` 的 `mayStopWorker` | 待：矩阵「退出后 free ≥ 20 KB」 |
 | 8 | 串口命令不被键盘/弹窗吞掉 | `pdfForeground` 走被测路由：Forward / **DismissAndResend** / Ignore；脚本自动重发一次 | `test/pdf_bench_route`(3 变异) | 待：矩阵（键盘态下翻页） |
 | 9 | 下载页别被 80 MHz 拖慢 | 15 处 UI 任务传输 + **KOReader 同步/认证 4 个入口**补 `HalPowerManager::Lock`（含 pluginhttp 的订阅/列表索引/API 跳转/插件事件与网页中转） | `scripts/tests/test_download_power_locks.py`（9→15 处 + KOReader 显式清单；删任一锁即红，已变异验证）；`Lock` 构造即 `setPowerSaving(false)`（HalPowerManager.cpp）⇒ 传输全程 240 MHz | 待：一次长下载的秒数对比 |
 | 10 | 换 PSRAM 大小也要鲁棒 | `PdfRenderBudget::forPsram(total)`：≥6 MB 用实测常数，更小按比例 | `test/pdf_render_budget`（8 MB 数值不许漂 + 随堆单调） | 本机行为零变化（测试钉住） |
@@ -85,6 +85,33 @@
 **收口命令**：`bash exp/pdf_accept_all.sh --wait=3300`（它自己刷写、上传夹具、跑矩阵与场景）。
 跑完后用 `~/.platformio/penv/bin/python exp/pdf_fill_evidence.py /tmp/matrix_full.log /tmp/accept_ux.log` 生成设备列——未匹配到检查的行会写 **missing**，不会被静默跳过。
 刷写前的配对检查失败会**在任何写入之前**中止（`set -euo pipefail`），成功后按 **3 个 `Hash of data verified.`** 计数判真——这两条都是上机事故换来的，不是形式。
+
+## 设备实测结果（2026-11-23，最终构建 `fc320116`）
+
+矩阵：**28 通过 / 0 失败 / 4 跳过**；UX 场景 **8/8**（粗页、慢页、非 PDF）；截图
+`artifacts/fail_card.png`、`artifacts/wifi_hint.png`、`artifacts/pdfux_{coarse_page,slow_page,load_card}.png`。
+
+| 行 | 设备证据 | 结论 |
+|---|---|---|
+| 1 碎内存渲染 | 粗页在时限内给出结论（页面） | PASS |
+| 2 失败卡 | 两胶囊绘制；Confirm 离开 | PASS |
+| 3 慢页提示 | 慢页渲染或报等待 | PASS |
+| 4 射频 | 深度释放：free 25,983→51,043，`mode=0 status=254` | PASS |
+| 5 一次性提示 | 首次 armed；下次不重复 | PASS |
+| 6 跳过 | 卡片不复活；不重启 | PASS |
+| 7 退出内存 | free≈35 KB；引擎按设计保持映射 | PASS |
+| 8 键盘路由 | `dismissed KeyboardEntry … resend` 且重发送达 | PASS |
+| 9 240 MHz | 空闲对照 80 → 持锁 240 → 自行释放 | PASS |
+| 13 非 PDF | 停在不可读卡；一次输入离开 | PASS |
+
+4 项跳过均有明确理由（会话中途接入的启动检查、需要文字页夹具的选择/批注两段、需要真引擎镜像的 Busy 分支）。
+
+## 本轮设备验证揪出的三个真缺陷（已修）
+
+1. **`hasStackedActivity` 用 `==` 比较 `const char*`** → 恒为 false；键盘盖住阅读器时串口命令永远被忽略。改为 `strcmp`。
+2. **`CMD:LOCK` 台架栈 4 KiB** → `Stack canary (PwrLockBench)` 崩溃重启，污染其后的所有段落。改为 16 KiB。
+3. **退出卸载引擎 → 下次打开 `Cache error`**（mmu 卸载/重映射，2/2 vs 0/2 A/B）。卸载关闭；
+   深度射频释放改为“阅读器调度、主循环在内部栈执行”，实测 `mode=0`、+25 KB、连续两次打开不崩。
 
 ## 验收时每行要看什么（设备列怎么补）
 

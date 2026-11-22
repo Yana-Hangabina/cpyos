@@ -82,6 +82,14 @@
 - 后台预取占用渲染任务期间，翻页最多干等 **8 s**（该窗口无法画卡——渲染任务持有帧），已从 20 s 收紧。
 - `readpico_nightly`/C3 未重编（PDF 仅 PSRAM 目标；C3 构建会作废 readpico_pdf 的构建产物）。
 
+## 设备验证结论（2026-11-23，最终构建 `fc320116`）
+
+- 矩阵 **28/28 通过、0 失败、4 跳过**（跳过均带理由）；UX 场景 **8/8**；截图 5 张在 `artifacts/`。
+- 三条用户要求逐一在真机成立：失败卡可重试/跳过、不重启；慢页有等待卡、粗页能出；进阅读器深度关射频
+  （`mode=0 status=254`、free +25 KB）并首次提示一次；键盘/弹窗遮挡时串口命令会被转交而不是吞掉。
+- 设备上发现并修复的三个新缺陷：`hasStackedActivity` 的指针比较、LOCK 台架栈溢出、退出卸载引擎的
+  `Cache error`（卸载已关闭；深度射频释放改为调度到主循环执行）。
+
 ## 提交索引（本轮收尾，按时间；由 git log 生成）
 
 - 4d3cdbd1 fix(pdf): a budget break must not bless a truncated page, and pin the deadline rule

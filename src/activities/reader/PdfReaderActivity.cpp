@@ -1907,15 +1907,14 @@ void PdfReaderActivity::onEnter() {
   const wifi_mode_t mode = WiFi.getMode();
   if ((mode & WIFI_MODE_STA) != 0 && (mode & WIFI_MODE_AP) == 0) {
     wifiWasOn_ = 1;
-    // ★ Association-only release, deliberately NOT releaseRadioDeep(): the deep
-    // teardown (WIFI_OFF + esp_wifi_deinit) produced a reproducible `Cache
-    // error` panic on this workload (2026-11-22, twice, radio up -> open PDF),
-    // and it stayed when the teardown was deferred to an internal stack, so the
-    // stack was not the trigger.  The driver is left intact -- releaseRadio()
-    // is the teardown this codebase has run for months -- and the reader still
-    // stops using the network.  No pages-measurement was worth a panic.
-    NetworkStartup::releaseRadio();
-    LOG_INF("PDF", "radio association released on reader entry (was STA); free=%u largest=%u",
+    // ★ The deep teardown is what actually drops the radio; the light
+    // releaseRadio() measured status=6 forever on device (disconnect did not
+    // take).  The reader cannot run the deep one itself -- onEnter is on the
+    // render task (PSRAM stack) and that path panicked once -- so it SCHEDULES
+    // it and the main loop performs it on internal RAM.  The panic that looked
+    // like "the teardown" was the engine-unmap cycle, which is now disabled.
+    NetworkStartup::requestDeepRelease();
+    LOG_INF("PDF", "deep radio release scheduled for reader entry (was STA); free=%u largest=%u",
             static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
             static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
   }

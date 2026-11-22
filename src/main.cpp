@@ -1698,6 +1698,10 @@ PdfReaderActivity* pdfForeground(ActivityManager& manager, const char* who) {
 
 void loop() {
   s_loopHeartbeat.fetch_add(1, std::memory_order_relaxed);
+  // The reader schedules its radio teardown; this task's stack is internal.
+  if (NetworkStartup::flushDeepRelease()) {
+    LOG_INF("NET", "deep radio release ran from the main loop (internal stack)");
+  }
 #if defined(CROSSPOINT_PDF_XIP)
   // A PdfReader exit on the render task (PSRAM stack) schedules the engine
   // unmap; the MMU/cache teardown must run on a stack in internal RAM, and this
@@ -2938,6 +2942,12 @@ void loop() {
                   static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)),
                   static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM)));
         }
+      } else if (cmd == "WIFIDROP") {
+        // Bench: the same association-only release the reader uses, but from the
+        // main loop's internal stack -- tells "the drop is ineffective" apart
+        // from "the drop cannot be done from the reader's render task".
+        LOG_ERR("NET", "serial CMD:WIFIDROP");
+        NetworkStartup::releaseRadio();
       } else if (cmd == "WIFIDEINIT") {
         LOG_ERR("NET", "serial CMD:WIFIDEINIT");
         NetworkStartup::releaseRadioDeep();

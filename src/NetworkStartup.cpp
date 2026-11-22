@@ -248,6 +248,17 @@ void releaseRadio() {
 #endif
 }
 
+static bool gDeepReleasePending = false;
+
+void requestDeepRelease() { gDeepReleasePending = true; }
+
+bool flushDeepRelease() {
+  if (!gDeepReleasePending) return false;
+  if (esp_ptr_external_ram(esp_cpu_get_sp())) return false;
+  gDeepReleasePending = false;
+  return releaseRadioDeep();
+}
+
 bool releaseRadioDeep() {
 #if defined(SIMULATOR)
   return false;

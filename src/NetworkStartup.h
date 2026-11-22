@@ -61,6 +61,12 @@ void releaseRadio();
 // releaseRadio() once it has run clean repeatedly in the degenerate state.
 bool releaseRadioDeep();
 
+/// The reader cannot call releaseRadioDeep() itself: onEnter runs on the
+/// render task (PSRAM stack) and the PHY teardown is not safe there.  It
+/// schedules it; the main loop (internal stack) performs it.
+void requestDeepRelease();
+bool flushDeepRelease();
+
 
 // Nested-safe SNTP suspension for a radio session. setMode() takes one hold and
 // releaseRadio() drops it, so no caller has to remember: a pending NTP DNS
