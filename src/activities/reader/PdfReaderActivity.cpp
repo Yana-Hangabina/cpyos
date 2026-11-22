@@ -1139,7 +1139,12 @@ void PdfReaderActivity::onExit() {
   // and none of that is needed with the document closed.  Every consumer calls
   // ensureLoaded() first, so the next open re-maps the same image.  Skipped
   // when a worker was leaked above: its document may still be live.
-  if (workerStopped && pdf_module::openDocuments() == 0) {
+  // ★ 2026-11-22: the unmap was disabled after a reproducible `Cache error` on
+  // the NEXT open (mmu unmap + re-map cycle, 2/2 reproductions after this change
+  // and none before it in the same workload).  "Resident only while reading" is
+  // not worth a panic; the mapping and ~54 KB of .data/.bss stay for the session.
+  constexpr bool kUnmapEngineOnExit = false;
+  if (kUnmapEngineOnExit && workerStopped && pdf_module::openDocuments() == 0) {
     // onExit usually runs on the render task, whose stack is in PSRAM; unmapping
     // external memory flushes/invalidates caches, which corrupts exactly that
     // stack (this branch has the Double-exception tee-shirt).  Defer to the main

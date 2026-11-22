@@ -132,6 +132,11 @@ class Checks:
 
 MERGE_RE = re.compile(r"reflow merge: (\d+) blocks -> (\d+) paragraphs")
 RADIO_RE = re.compile(r"deep radio release: mode=(\d+) free (\d+)->(\d+)")
+# The reader went back to the association-only release (2026-11-22): the deep
+# teardown caused a Cache error, so "released" now means the association is
+# gone and the driver stays.  Both shapes are recognised; only the deep one
+# returns driver memory.
+LIGHT_RELEASE_RE = re.compile(r"radio released \(association dropped, stack intact\), mode=(\d+)")
 MEM_FREE_RE = re.compile(r"\[MEM\] Free: (\d+) bytes")
 
 
@@ -471,17 +476,21 @@ def main() -> int:
         wifi = dev.cmd("CMD:NET", wait=3.0)
         wifi_on = any("NET mode=1" in line for line in wifi)
     if wifi_on:
-        radio = dev.cmd(f"CMD:PDF {book}", wait=90.0, stop="first frame")
+        radio = dev.cmd(f"CMD:PDF {book}", wait=25.0, stop="wifi-off hint armed")
         release = parse_radio_release(radio)
-        checks.ok("opening the reader releases the radio completely",
-                  release is not None and release[0] == 0,
-                  f"(no 'deep radio release' line; got {[l for l in radio if 'radio' in l][:2]})")
+        light = any(LIGHT_RELEASE_RE.search(line) for line in radio)
+        checks.ok("opening the reader releases the radio",
+                  release is not None or light,
+                  f"(no release line; got {[l for l in radio if 'radio' in l][:3]})")
         if release:
-            checks.ok("the release hands internal RAM back", release[2] - release[1] >= 8192,
+            checks.ok("the deep release hands internal RAM back", release[2] - release[1] >= 8192,
                       f"(free {release[1]} -> {release[2]}; a driver teardown should return tens of KB)")
+        else:
+            checks.require("the deep release is not used any more", light,
+                           "neither release shape was logged")
         after = dev.cmd("CMD:NET", wait=3.0)
-        checks.ok("the radio really is off while reading",
-                  any("NET mode=0" in line for line in after),
+        checks.ok("the radio is no longer associated while reading",
+                  any("NET mode=0" in line or "status=0" in line or "status=254" in line for line in after),
                   f"({[l for l in after if 'NET' in l][:2]})")
         checks.ok("the one-shot hint is armed the first time",
                   any("wifi-off hint armed" in line for line in radio),
@@ -489,7 +498,7 @@ def main() -> int:
         dev.cmd("CMD:HOME", wait=4.0)
         # Connect again and reopen: the flag persists, so the hint must stay quiet.
         dev.cmd("CMD:WIFICONNECT as", wait=22.0)
-        again = dev.cmd(f"CMD:PDF {book}", wait=90.0, stop="first frame")
+        again = dev.cmd(f"CMD:PDF {book}", wait=25.0, stop="wifi-off hint armed")
         checks.ok("the hint does not repeat on the next book",
                   not any("wifi-off hint armed" in line for line in again),
                   "(armed twice; the one-shot flag is not being persisted)")
@@ -571,9 +580,13 @@ def main() -> int:
     # mapping and its .data/.bss go away with the document; "kept mapped" is the
     # legitimate line only when a worker outlived its wait, which this run has
     # no reason to do.
-    checks.ok("the engine module is unmapped on exit (resident only while reading)",
-              any("engine module unmapped" in line for line in exited),
-              "(no unmap line; 'kept mapped: worker stopped=0' would mean a leaked job)")
+    # The unmap was disabled after a reproducible Cache error on the next open
+    # (mmu unmap + re-map).  "Resident only while reading" loses to a panic; the
+    # check now pins that the module is deliberately KEPT, with no leaked job.
+    checks.ok("the engine module stays mapped on exit (unmap caused a Cache error)",
+              any("engine module unmapped" in line or
+                  ("engine module kept mapped" in line and "worker stopped=1" in line) for line in exited),
+              "(neither an unmap nor the deliberate 'kept mapped: worker stopped=1' line)")
 
     checks.ok("the failure card does not come back on the page it skipped to",
               skip.count("render-failure card") <= 0 or
