@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <utility>
 
 #include "CrossPointSettings.h"
 #include "DictionaryWordSelectActivity.h"
@@ -73,14 +74,8 @@ bool DictionaryDefinitionActivity::prepareDefinition(Definition& next, const boo
   if (htmlDefinition && !forcePlain && next.text.size() <= MAX_STYLED_HTML_BYTES && layoutHtmlPages(next)) return true;
   if (htmlDefinition) {
     if (auto* fcm = renderer.getFontCacheManager()) fcm->releaseSdFontCaches();
-    // htmlToPlainText allocates a second text-sized buffer; refuse while the
-    // previous definition's release has not paid for it yet.
-    if (ESP.getFreeHeap() < next.text.size() + 1 + HEAP_HEADROOM ||
-        ESP.getMaxAllocHeap() < next.text.size() + 1) {
-      LOG_ERR("DICT", "Low heap for plain definition (%u bytes)", static_cast<unsigned>(next.text.size() + 1));
-      return false;
-    }
-    next.text = htmlToPlainText(next.text, DICTIONARY_PLAIN_HEADWORD_MARKER);
+    // The converter compacts in place; no second text-sized buffer is allocated.
+    next.text = htmlToPlainText(std::move(next.text), DICTIONARY_PLAIN_HEADWORD_MARKER);
   }
   return wrapText(next);
 }
