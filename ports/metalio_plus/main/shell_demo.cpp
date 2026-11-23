@@ -797,6 +797,17 @@ extern "C" void cpyos_shell_demo(void) {
         LOG_ERR("PLUS", "font decompressor init failed");
     }
     sdFontSystem.begin(renderer);
+#if defined(CROSSPOINT_PDF_XIP_SD)
+    // Read Pico installs the MuPDF font/CMap bundle from its font setup; the
+    // Plus has no app1 carrier, so unpack the SD bundle once here (marker
+    // gated).  Without it non-embedded CJK fonts and CMaps are unavailable to
+    // the PDF engine until the bench-only `pdfassets` command runs.
+    if (ensurePdfAssets()) {
+        ESP_LOGI("PLUS", "PDF font/CMap assets ready");
+    } else {
+        ESP_LOGW("PLUS", "PDF font/CMap assets unavailable (stage /pdf_assets.bin)");
+    }
+#endif
     STEP_MEM("sd fonts ok; emoji");
     // Bundled emoji face from the spiffs partition. A missing pack only leaves
     // emoji as tofu; it never aborts. The reader re-applies its point size.
