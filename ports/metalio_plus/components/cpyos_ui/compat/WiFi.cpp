@@ -218,6 +218,11 @@ esp_err_t startRadio() {
         if ((started & kStartedBit) == 0) {
             ESP_LOGW(TAG, "STA_START not seen within 2 s; connecting anyway");
         }
+        // S31 profile (upstream BSP): modem sleep can starve TLS/HTTP bursts,
+        // keep the radio on 802.11b/g/n, and cap transmit power at 15 dBm.
+        esp_wifi_set_ps(WIFI_PS_NONE);
+        esp_wifi_set_protocol(WIFI_IF_STA, WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N);
+        esp_wifi_set_max_tx_power(60);  // 15 dBm in 0.25 dBm units
         s_started = true;
     }
     return ESP_OK;
