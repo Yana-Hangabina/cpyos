@@ -1,5 +1,8 @@
 #include "pdf/PdfEngineUpdate.h"
 
+#include <esp_cpu.h>
+#include <esp_memory_utils.h>
+
 #include "Logging.h"
 
 #if defined(CROSSPOINT_PDF_XIP)
@@ -334,7 +337,13 @@ void reapTask() {
 
 bool startUpdate() {
   if (g_task != nullptr) return false;
-  // Internal-RAM stack here (loopTask), so the cache-disabling flash read is safe.
+  // runningAppTag() reads internal flash; doing that from a PSRAM stack trips
+  // the cache-disable assert. The UI/loop task is internal-stack, so refuse
+  // instead of rebooting when a bench caller tries it from the console stack.
+  if (esp_ptr_external_ram(esp_cpu_get_sp())) {
+    LOG_ERR("PDFENG", "startUpdate refused on a PSRAM stack");
+    return false;
+  }
   g_haveRunningTag = pdf_module::runningAppTag(g_runningTag.data());
   g_cancel = false;
   g_stage.store(static_cast<uint8_t>(Stage::Manifest), std::memory_order_relaxed);

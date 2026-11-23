@@ -943,7 +943,7 @@ bool g_consoleReadable = true;
 void consoleHelp() {
     printf("commands: help info dmaheap cryptotest tracetext batt rtc sd imu touch keys slpinfo i2c sdwrite haptic [ms] panel [fast] window screenshot screenshotgray browser <url> tlsprobe <host> putfile <path> <bytes> flash <sd path> lang <zh|en> tap <lx> <ly> key <name> swipe <x0> <y0> <x1> <y1> crypto pinyin hyphen wifi light <0-100> [warm 0-100]\n"
            "          ap <ssid> [pass] | apoff | radiooff | web [ssid] [pass] | weboff | usbmsc on|off\n"
-           "          wificonnect <ssid> <password> | selftest | touchraw | rtcset <epoch> | bt on|off|scan [seconds]\n"
+           "          wificonnect <ssid> <password> | wificonnect_saved <ssid> | selftest | touchraw | rtcset <epoch> | bt on|off|scan [seconds]\n"
            "          settings [tab] | my [tab] | camera | slptest [s] | stats | stab <tab> | saction <n> | slist\n"
            "          wipe <dir> | ota [check|url <u>|channel 0|1] | resources | pageturn 0|1 | pwroff\n");
     // Bench/debug hooks (kept on one line so `help` stays scannable).
@@ -2149,6 +2149,54 @@ void consoleWifiConnect(const char* args) {
            WiFi.localIP().toString().c_str());
 }
 
+// Connect using a credential already in the store (no password on the command
+// line). WiFi.begin() writes NVS, so the work runs on a short internal-stack
+// task: the console itself prefers a PSRAM stack.
+void consoleWifiConnectSaved(const char* ssid) {
+    if (ssid == nullptr || *ssid == '\0') {
+        printf("usage: wificonnect_saved <ssid>\n");
+        return;
+    }
+    WIFI_STORE.loadFromFile();
+    std::string pass;
+    bool found = false;
+    for (size_t i = 0; i < WIFI_STORE.getCredentialCount(); ++i) {
+        const auto credential = WIFI_STORE.getCredentialAt(i);
+        if (credential && credential->ssid == ssid) {
+            pass = credential->password;
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        printf("wificonnect_saved: unknown network '%s'\n", ssid);
+        return;
+    }
+    struct Ctx {
+        const char* ssid;
+        std::string pass;
+        volatile int result;
+        volatile int status;
+        char ip[16];
+    } ctx{ssid, pass, -1, -1, {0}};
+    auto runner = [](void* raw) {
+        auto* c = static_cast<Ctx*>(raw);
+        NetworkStartup::prepare(renderer);
+        c->result = WiFi.begin(c->ssid, c->pass.c_str());
+        const uint32_t started = millis();
+        while (WiFi.status() != WL_CONNECTED && millis() - started < 15000) vTaskDelay(pdMS_TO_TICKS(200));
+        c->status = static_cast<int>(WiFi.status());
+        std::snprintf(c->ip, sizeof(c->ip), "%s", WiFi.localIP().toString().c_str());
+        vTaskDelete(nullptr);
+    };
+    if (xTaskCreate(runner, "wificon", 12288, &ctx, 4, nullptr) != pdPASS) {
+        printf("wificonnect_saved: task create failed\n");
+        return;
+    }
+    while (ctx.result < 0) vTaskDelay(pdMS_TO_TICKS(50));
+    printf("wificonnect_saved: ssid='%s' result=%d status=%d ip=%s\n", ssid, ctx.result, ctx.status, ctx.ip);
+}
+
 // Flash a firmware image already on the SD card into the inactive OTA slot.
 // This is the development update path: the board has no EN reset line and the
 // running app owns the USB-Serial/JTAG console, so esptool cannot reflash it
@@ -2583,11 +2631,38 @@ void consoleExec(char* line) {
         int seconds = args != nullptr ? atoi(args) : 5;
         if (seconds < 1) seconds = 1;
         if (seconds > 30) seconds = 30;
+#if defined(CROSSPOINT_PDF_XIP_SD)
+        if (pdf_module::isLoaded()) {
+            printf("slptest: refused; the PDF engine is mapped in PSRAM (Standby also refuses)\n");
+            return;
+        }
+#endif
         printf("slptest: light sleep %d s\n", seconds);
-        const auto reason = powerManager.lightSleepFor((uint32_t)seconds);
-        printf("slptest: wake=%d failure=%u err=%d\n", (int)reason,
-               (unsigned)HalPowerManager::lastLightSleepFailure(),
-               HalPowerManager::lastLightSleepError());
+        struct SleepCtx {
+            uint32_t seconds;
+            volatile int reason;
+            volatile unsigned failure;
+            volatile int error;
+            volatile int done;
+        } sctx{static_cast<uint32_t>(seconds), -1, 0, 0, 0};
+        auto sleeper = [](void* raw) {
+            auto* c = static_cast<SleepCtx*>(raw);
+            c->reason = static_cast<int>(powerManager.lightSleepFor(c->seconds));
+            c->failure = HalPowerManager::lastLightSleepFailure();
+            c->error = HalPowerManager::lastLightSleepError();
+            c->done = 1;
+            vTaskDelete(nullptr);
+        };
+        if (esp_ptr_external_ram(esp_cpu_get_sp())) {
+            if (xTaskCreate(sleeper, "slptest", 12288, &sctx, 4, nullptr) != pdPASS) {
+                printf("slptest: task create failed\n");
+                return;
+            }
+            while (!sctx.done) vTaskDelay(pdMS_TO_TICKS(50));
+        } else {
+            sleeper(&sctx);
+        }
+        printf("slptest: wake=%d failure=%u err=%d\n", sctx.reason, sctx.failure, sctx.error);
     } else if (strcmp(command, "my") == 0) {
         consoleMy(args);
     } else if (strcmp(command, "stats") == 0) {
@@ -2883,7 +2958,31 @@ void consoleExec(char* line) {
     } else if (strcmp(command, "slpinfo") == 0) {
         consoleSlpInfo();
     } else if (strcmp(command, "pinyin") == 0) {
-        consolePinyin();
+        if (esp_ptr_external_ram(esp_cpu_get_sp())) {
+            // The pinyin tables live in the data partition; that flash read is
+            // only legal on an internal stack.
+            struct Ctx {
+                volatile int ok;
+                volatile unsigned syllables;
+                volatile int done;
+            } ctx{0, 0, 0};
+            auto runner = [](void* raw) {
+                auto* c = static_cast<Ctx*>(raw);
+                auto& db = pinyin::PinyinDb::shared();
+                c->ok = db.ensureLoaded() ? 1 : 0;
+                c->syllables = c->ok ? static_cast<unsigned>(db.tables().syllableCount()) : 0u;
+                c->done = 1;
+                vTaskDelete(nullptr);
+            };
+            if (xTaskCreate(runner, "pinyin", 10240, &ctx, 4, nullptr) != pdPASS) {
+                printf("pinyin: task create failed\n");
+            } else {
+                while (!ctx.done) vTaskDelay(pdMS_TO_TICKS(20));
+                printf("pinyin: loaded=%d syllables=%u\n", ctx.ok, ctx.syllables);
+            }
+        } else {
+            consolePinyin();
+        }
     } else if (strcmp(command, "hyphen") == 0) {
         consoleHyphen();
     } else if (strcmp(command, "i2c") == 0) {
@@ -2960,15 +3059,51 @@ void consoleExec(char* line) {
         pdf_engine::setManifestUrlOverride(args != nullptr && *args != '\0' ? args : nullptr);
         printf("pdfengineurl: %s\n", pdf_engine::isConfigured() ? "set" : "cleared");
     } else if (strcmp(command, "pdfengineupdate") == 0) {
-        if (!pdf_engine::startUpdate()) {
-            printf("pdfengineupdate: busy or not configured\n");
+        bool started = false;
+        if (esp_ptr_external_ram(esp_cpu_get_sp())) {
+            struct Ctx {
+                volatile int started;
+            } ctx{-1};
+            auto runner = [](void* raw) {
+                auto* c = static_cast<Ctx*>(raw);
+                c->started = pdf_engine::startUpdate() ? 1 : 0;
+                vTaskDelete(nullptr);
+            };
+            if (xTaskCreate(runner, "pdfengstart", 10240, &ctx, 4, nullptr) != pdPASS) {
+                printf("pdfengineupdate: task create failed\n");
+            } else {
+                while (ctx.started < 0) vTaskDelay(pdMS_TO_TICKS(20));
+                started = ctx.started == 1;
+            }
         } else {
+            started = pdf_engine::startUpdate();
+        }
+        if (!started) {
+            printf("pdfengineupdate: busy or not configured\n");
+        } else if (pdf_engine::updateInProgress()) {
             while (pdf_engine::updateInProgress()) vTaskDelay(pdMS_TO_TICKS(200));
             const auto state = pdf_engine::pollUpdate();
             const auto failure = pdf_engine::result().failure;
             printf("pdfengineupdate: state=%d failure=%d\n", static_cast<int>(state), static_cast<int>(failure));
             if (state == pdf_engine::State::Done) {
-                printf("pdfengineupdate: install=%d\n", static_cast<int>(pdf_engine::installFromTemp()));
+                int install = -1;
+                if (esp_ptr_external_ram(esp_cpu_get_sp())) {
+                    struct InstallCtx {
+                        volatile int status;
+                    } ictx{-1};
+                    auto installRunner = [](void* raw) {
+                        auto* c = static_cast<InstallCtx*>(raw);
+                        c->status = static_cast<int>(pdf_engine::installFromTemp());
+                        vTaskDelete(nullptr);
+                    };
+                    if (xTaskCreate(installRunner, "pdfenginst", 12288, &ictx, 4, nullptr) == pdPASS) {
+                        while (ictx.status < 0) vTaskDelay(pdMS_TO_TICKS(20));
+                        install = ictx.status;
+                    }
+                } else {
+                    install = static_cast<int>(pdf_engine::installFromTemp());
+                }
+                printf("pdfengineupdate: install=%d\n", install);
             }
         }
     } else if (strcmp(command, "pdfassets") == 0) {
@@ -3157,6 +3292,8 @@ void consoleExec(char* line) {
         printf("wave transient=%d (0 GL16, 1 DU20, 2 DU14, 3 GL36)\n", plus_epd_transient_wave());
     } else if (strcmp(command, "wifi") == 0) {
         consoleWifi();
+    } else if (strcmp(command, "wificonnect_saved") == 0) {
+        consoleWifiConnectSaved(args);
     } else if (strcmp(command, "wificonnect") == 0) {
         consoleWifiConnect(args);
     } else if (strcmp(command, "wifisaved") == 0) {
