@@ -2212,10 +2212,11 @@ download 模式**（日志止于 `boot:0x48 (DOWNLOAD(USB/UART0/SPI))`，心跳�
   行（同一构建里已编译）、光睡守卫（Standby 与 `slptest` 都会拒绝；插 USB 时系统本就不睡）。
 - **明确的功能边界（非硬件原因，但按上游设计保留）**：
   ① 内置小游戏在 Plus 上被 `CROSSPOINT_PLUGIN_RUNTIME` 取代（上游目录设计，插件可提供同类）；
-  ② Plus 用自有 web_transfer（文件/字体/诊断/截图 + USB MSC），**没有** CrossPointWebServer 的
-     WebDAV、设置页、插件运行页与 Calibre 无线（CalibreConnectActivity 依赖该服务器）。
-  这两项若必须与 Read Pico 逐功能一致，需要把共享 `CrossPointWebServer(Activity)` +
-   `CalibreConnectActivity` 编进 Plus 并加入口——属下一步的功能移植，不是现有端口缺陷。
+  ② Plus 用自有 web_transfer（文件/字体/诊断/截图 + USB MSC），但它**已经实现 WebDAV（11 个方法，
+     `main/webdav.cpp`）与 Calibre 的 WebSocket 上传（端口 81，`ws_upload.cpp`）**；与 Read Pico 的
+     差别只剩“设置页 / 插件运行页”两个共享页面。★ 此前“Calibre/WebDAV 未实现”的记录是错的，
+     曾据此尝试把共享 CrossPointWebServer 编进 Plus（需要仓内没有的 WebSocketsServer 与流式
+     WebServer API），已整体回退（见 71ed68db），不要再走那条路。
 
 **设备状态**：当前 Plus 跑的是 dev 构建镜像（CORE/I18N 均正常），PDF 引擎与 UI 的端到端验证
 仍以先前 `work/e4p-parity` 镜像为准（同一份 PDF 代码）。待办不变：可用网络下的引擎更新、
