@@ -2071,7 +2071,11 @@ advance 与"到下一个字的 kern"在 **12.4 定点**相加后**只取整一�
   **修法（已就绪）**：`scripts/generate_data_manifest.py --partitions ports/metalio_plus/partitions_plus_ota.csv
   --out build/data_manifest_plus.txt` + `ports/metalio_plus/scripts/flash_plus_data.py`
   （六个 blob：pinyin/web/hyphen/i18n/emoji/**core**，只写 data 段、逐文件 sha256 校验）。
-  Plus 发布工作流现在也生成并随包上传这些 blob。
+  Plus 发布工作流现在也生成并随包上传这些 blob，并在构建前用
+  `secrets.JJWXC_DEPLOY_KEY` 克隆私有组件、以 `CPYOS_PLUS_JJWXC=1` 强制要求它
+  （缺 secret/目录时构建失败，不再可能发一个没有晋江 App 的 Plus 固件）。
+  ★ CloudZao OTA 只写 app 槽，**不写数据分区**；CJK 阅读面/33 语言/拼音需要用户
+  另行运行 `flash_plus_data.py`（GitHub release 资产里带同样的六个 blob + manifest）。
   **一键收尾**：`bash ports/metalio_plus/scripts/flash_plus_parity.sh`（app0+app1 → 六个 blob →
   引擎上传 `/pdfmod.bin` → `pdfengineinstall`，要求返回 0）。★ 每次重刷 app 后**必须**先跑
   `scripts/build_pdf_artifacts.sh` 重建引擎（appTag = app ELF 的 SHA-256）。
