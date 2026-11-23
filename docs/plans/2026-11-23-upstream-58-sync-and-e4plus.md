@@ -348,3 +348,23 @@ selection_hold、quote_anchor、annotation_store(×2)、settings row mapping/ico
 4. **e4plus P0/P1 剩余**：SD 4-bit 写压力测试（需真机硬件）、`loadVariantOf` 共享 face、
    关机兜底复测（电池）、打包断言已加。
 5. **真机验证**：以上全部只有宿主/构建证据；首次刷机前需用户确认其他 agent 已收尾。
+
+### 9.4 收尾核对（2026-11-23/24）
+
+- **构建**：`readpico` SUCCESS，RAM **90,040 B (27.5%)**、Flash **5,515,070 / 6,684,672 (82.5%)**
+  （dev 的 6.375 MiB 表）；`readpico_nosource` SUCCESS；`default`(C3) SUCCESS——C3 先踩到
+  §6 的 ROM-libc 守卫，按配方 `cp sdkconfig.default ~/.platformio/packages/…/esp32c3/sdkconfig`
+  后通过。
+- **宿主回归 17/17 绿**：M2–M6、line spacing、token boundary、bottom align、section LUT、
+  CSS cascade/inherit、book cache prune、selection geometry/hold、quote anchor、
+  annotation store×2、glyph null base。
+- **高风险项**：`loadVariantOf`（FreeType 面共享）已在代码中并修掉"reader 字号变化时
+  UI 变体仍指向已 deinit 面"的时序；**必须单独上机验证**（UI 各字号 + 阅读字号切换 +
+  设置页预览进出）。回退 = `git revert 9e2fadde 6f66dfb6 ba95c886`。
+- **并发提醒**：另一 agent 正在 dev 上修改 `src/activities/reader/ReaderToolbarUi.cpp`（未提交），
+  本文件的提交未包含它。另：`c6378339` 因 `git add -A` 误带入该 agent 的
+  `ports/metalio_plus/components/arduino_websockets/**` 与 `cpyos_app/CMakeLists.txt`
+  （内容保留、归因有误，未做历史改写）。
+- **刷机阻塞**：当前只有 `/dev/cu.usbmodem101`，`esptool chip-id` 报 **ESP32-S31**（e4plus，
+  归其他 agent），Read Pico 未枚举。**未刷任何设备**；Read Pico 重新接入后再按 §D7 刷
+  app0+app1+数据分区并跑 soak。
