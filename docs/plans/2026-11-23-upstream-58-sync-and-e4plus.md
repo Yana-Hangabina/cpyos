@@ -386,7 +386,9 @@ selection_hold、quote_anchor、annotation_store(×2)、settings row mapping/ico
 
 ### 9.6 模拟器目标的既有缺口（与本轮无关）
 
-`pio run -e simulator_readpico` 失败于外部 pin 的 `crosspoint-simulator` 桩缺
-`HalDisplay::idlePowerTick / takePanelPushStats / waitForScanIdle`（这三个是 dev 早先
-Read Pico 专用实现引入的接口）。模拟器源码在外部仓库（`platformio.ini:404` 固定 commit），
-**不是本轮改动**；修复需要升级/打补丁到该外部包，或给 native 桩加 no-op。真机不受影响。
+`pio run -e simulator_readpico` 的 native 桩还缺多个 dev 专用接口：`HalDisplay` 的
+`idlePowerTick/takePanelPushStats/waitForScanIdle`（已在本树用 `#if defined(SIMULATOR)` no-op
+修掉，commit `68537a26`），以及外部 pin 的 `HalGPIO::wasMultiTouchPinch`、
+`NetworkStartup` 使用的 `esp_cpu_get_sp`/`MALLOC_CAP_*` 等。后两者在外部仓库
+（`platformio.ini:404` 固定 commit），**不是本轮改动**，需要升级/打补丁该外部包补齐。
+真机目标不受影响。
