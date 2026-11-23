@@ -2025,10 +2025,14 @@ ancestry merge（`af94a86c`）把 GitHub 的 "behind" 归零；**没有**整包�
 - **仍未做**：proportional scaling（仅参考）、clippings/BLE 子系统、SDK pin 升级、上游 Plus 的
   PlatformIO env（继续用 `ports/metalio_plus`）、SystemFontPack 的跨字号共享（每个字号仍需自带面）、
   e4plus 的 SD 4-bit 写压力测试（需真机，且当前 S31 由其他 agent 使用）。
-- **验证**：`readpico` 与 `readpico_nosource` 构建 SUCCESS；M2–M6、line spacing、token
-  boundary、bottom align、section LUT、CSS cascade/inherit、book cache prune、
-  selection geometry/hold、quote anchor、annotation store×2、settings rows/icons、
-  serial shadowing 全绿。**全部只有宿主/构建证据，尚未上屏。**
+- **验证**：`readpico`、`readpico_nosource`、`default`(C3，先按 §6 补
+  `esp32c3/sdkconfig`)、`readpico_plugins`、`readpico_pdf` **全部 SUCCESS**；M2–M6、
+  line spacing、token boundary、bottom align、section LUT、CSS cascade/inherit、
+  book cache prune、selection geometry/hold、quote anchor、annotation store×2、
+  settings rows/icons、serial shadowing、glyph null base **17/17 全绿**。
+  **全部只有宿主/构建证据，尚未上屏。**
+- **刷机工具**：`exp/flash_device.sh` 现在按 `esptool chip-id` 只选 **ESP32-S3**，
+  不会把 S3 镜像写到同一 `/dev/cu.usbmodem*` 上的 ESP32-S31（e4plus）。
 ### 67.16 e4plus PDF 适配第二轮：配对、CRC、卸载、更新与资产（2026-11-23，分支 `work/e4p-parity`）
 
 这一轮把 §67.13 列出的缺口逐项落实（设备验证有一部分被 USB 传输卡住，见末尾）。
