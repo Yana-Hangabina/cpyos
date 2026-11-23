@@ -2197,6 +2197,11 @@ download 模式**（日志止于 `boot:0x48 (DOWNLOAD(USB/UART0/SPI))`，心跳�
   `work/plugin-runtime-e4p` 也已确认并入 dev 并删除。MuPDF 源码缓存从工作树救回
   `repos/crossmux/.scratch/mupdf-rv`（261 MB，引擎重建要用）。
 
+**关于 `scripts/tests` 的失败**：约 30 个 C++ seam 用例（`test_gfx_fill_clip`、`test_reading_ui_regressions` 等）
+在**并入前的 dev 干净检出（`d13f67bd`）上同样失败**（用 `git worktree add /tmp/devbase d13f67bd` 对拍过），
+所以与本次合并无关；`test_settings_translations` 的 `STR_THEME_CPY` 是已知漂移。别拿这批用例当回归判据，
+构建与 `ports/metalio_plus` 的 110 项宿主用例才是本线的门禁。
+
 **设备状态**：当前 Plus 跑的是 dev 构建镜像（CORE/I18N 均正常），PDF 引擎与 UI 的端到端验证
 仍以先前 `work/e4p-parity` 镜像为准（同一份 PDF 代码）。待办不变：可用网络下的引擎更新、
 拔线后的光睡守卫、书签/批注与晋江入口的 UI 点验。
