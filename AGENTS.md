@@ -2061,12 +2061,22 @@ advance 与"到下一个字的 kern"在 **12.4 定点**相加后**只取整一�
 - **串口快传**：`putfilefast` 首轮偶发丢块（149,504 B 处 20 s 超时），重试即成功；
   目前需调用方重试，未内建断点续传。上传后必须 `pdfengineinstall`；直接替换
   `/.crosspoint/pdf/pdfmod.bin` 也不会出错，但下次 load 才会生效。
-- ★ **待复核的开局异常（2026-11-23 晚，未定性）**：重装引擎后再次 `open /cjk.pdf` 的启动深链里，
-  重排报 `FCM missing glyph U+597D/U+4E16/U+5C71/U+7591`（GB2312 常用字），首帧还伴随
-  一次 `line buffer underrun`（随后 `boot clean drive` 恢复），之后**串口控制台不再响应**
-  （心跳继续，`screenshot/info/reboot` 均无输出），最终 esptool ROM 同步报
-  `serial TX path is down`，需要**拔插 USB** 才能继续。
-  可能原因：启动深链在字体/资源尚未就绪时打开了重排，或该次启动的字体面选择落到无 CJK 的面；
-  控制台无响应与 underrun 是否同源也未知。**不要**把它当作已解决：下次设备回来先做
-  （a）正常进首页再开 `cjk.pdf` 对照；（b）完整抓取 boot 日志看 `[SFP]`/`shell step` 行；
+- ★★ **重排缺字 = 数据分区没刷，不是重排 bug**（2026-11-23 晚定位）：启动深链 `open /cjk.pdf`
+  那次重排报 `FCM missing glyph U+597D/U+4E16/U+5C71/U+7591`。根因是**阅读字体只用了 app0 的 UI 子集**
+  （`cpyos_han_sans.def` → 1,512 个码位，`好/世/山/疑` 不在其中），而真正的中文阅读面是
+  **数据分区里的 8,105 字核心载体**（`SystemCoreFont`，spiffs +`0x180000` → 首启释放到
+  `/fonts/CPYOSCJKCore/`）。Plus 之前只刷过 app 槽，spiffs 里没有这份载体，
+  `[CORE] carrier missing or invalid (run a full install)`，`ready()` 为假 ⇒ `getReaderFontId()`
+  落回 `CJK_READER_SIZE_FONT_ID`（日志 `font=0x43E03B10` = 16pt pack 面），常用字缺字。
+  **修法（已就绪）**：`scripts/generate_data_manifest.py --partitions ports/metalio_plus/partitions_plus_ota.csv
+  --out build/data_manifest_plus.txt` + `ports/metalio_plus/scripts/flash_plus_data.py`
+  （六个 blob：pinyin/web/hyphen/i18n/emoji/**core**，只写 data 段、逐文件 sha256 校验）。
+  Plus 发布工作流现在也生成并随包上传这些 blob。
+  ★ 顺带修了 **UI 子集缺字**：`scripts/build_ui_font_subset.py` 重新生成后
+  `擎/构/染/槽/活/渲/闲` 七个界面用字补齐，`test_system_font_pack` 由 4 项失败回到 **9/9**；
+  `CPYOSHanSansSC-UI.ttf` 298,692 B、`cpyos_han_sans.def` 195,089 B（**app 必须重编**才会嵌入）。
+- ★ **同一次开局的另两件事仍未定性**：首帧出现一次 `line buffer underrun`（随后 `boot clean drive`
+  恢复），之后**串口控制台不再响应**（心跳继续，`screenshot/info/reboot` 无输出），最终 esptool
+  ROM 同步报 `serial TX path is down`，需要**拔插 USB**。下次设备回来后先做：
+  （a）正常进首页再开 `cjk.pdf` 对照；（b）完整抓 boot 日志看 `[CORE]`/`[SDFS]` 行；
   （c）若只在启动深链复现，给 `open` 路由加“等字体就绪”或直接放弃这条 bench 入口。
