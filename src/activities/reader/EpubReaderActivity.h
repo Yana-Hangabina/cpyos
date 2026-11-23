@@ -22,6 +22,7 @@
 #include "ReaderFontPreview.h"
 #include "ReaderPageCache.h"
 #include "ReaderToolbarUi.h"
+#include "SelectionHold.h"
 #ifdef ENABLE_CHINESE_VERSION
 #include "activities/apps/weread/WeReadTimeSync.h"
 #endif
@@ -294,14 +295,13 @@ class EpubReaderActivity final : public ReaderActivity {
   // Self-timed long press + drag selection. The SDK's long-press event is gated
   // on flags a previous pinch can leave set (touchMultiContactSequence), which
   // made it silently dead in the reading surface; timing it here from the live
-  // contact also gives us the drag-to-extend gesture for free.
-  bool pressTracking = false;
-  uint32_t pressStartMs = 0;
-  int16_t pressStartX = 0;
-  int16_t pressStartY = 0;
-  int16_t pressLastX = 0;
-  int16_t pressLastY = 0;
-  uint32_t pressLastHeldMs = 0;
+  // contact also gives us the drag-to-extend gesture for free.  The timing is the
+  // shared tracker in SelectionHold.h, so the PDF reader cannot drift from this.
+  selection_hold::Tracker selectionHold_;
+  // Drag repaint dedupe: a different question from "was this a hold", so it keeps
+  // its own pair instead of borrowing the tracker's last known point.
+  int16_t dragLastX = 0;
+  int16_t dragLastY = 0;
   bool selectionDragging = false;
   int selectionDragHandle = 0;  // 0 = none, 1 = start handle, 2 = end handle
   uint32_t selectionLastRedrawMs = 0;

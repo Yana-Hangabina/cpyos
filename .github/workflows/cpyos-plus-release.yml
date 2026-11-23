@@ -1,0 +1,175 @@
+name: CPYOS Plus Release
+
+# The Plus is a separate product from the Read Pico release (which uses
+# `cpyos-X.Y.Z`). Its tags are `cpyos-plus-X.Y.Z` for stable and
+# `cpyos-plus-X.Y.Z-testN` for a test-channel build. The same image is uploaded
+# to the GitHub release and published to the CloudZao firmware market; the
+# device later finds it through /api/firmware-ota/check.
+
+on:
+  push:
+    tags:
+      - 'cpyos-plus-*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing plus tag, e.g. cpyos-plus-0.4.0'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: cpyos-plus-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Resolve tag and versions
+        env:
+          REF: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          TAG="$REF"
+          if [[ "$TAG" != cpyos-plus-* ]]; then
+            echo "::error::tag must start with cpyos-plus- (got $TAG)"
+            exit 1
+          fi
+          BASE="${TAG#cpyos-plus-}"
+          if [[ ! "$BASE" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-test[0-9]+)?$ ]]; then
+            echo "::error::$TAG is not cpyos-plus-X.Y.Z or cpyos-plus-X.Y.Z-testN"
+            exit 1
+          fi
+          CORE="${BASH_REMATCH[1]}"
+          SUFFIX="${BASH_REMATCH[2]:-}"
+          if [ -n "$SUFFIX" ]; then
+            STATUS="test"
+            APP_VERSION="${CORE}-plus${SUFFIX}"
+          else
+            STATUS="latest"
+            APP_VERSION="$CORE"
+          fi
+          git fetch --tags --force
+          git rev-parse --verify "refs/tags/$TAG^{commit}" >/dev/null
+          git checkout --detach "refs/tags/$TAG"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "BASE=$BASE" >> "$GITHUB_ENV"
+          echo "STATUS=$STATUS" >> "$GITHUB_ENV"
+          echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
+
+      - name: Check out ESP-IDF 6.1
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch v6.1 --recursive --shallow-submodules \
+            https://github.com/espressif/esp-idf.git "$RUNNER_TEMP/esp-idf"
+          "$RUNNER_TEMP/esp-idf/install.sh" esp32s31
+          echo "IDF_PATH=$RUNNER_TEMP/esp-idf" >> "$GITHUB_ENV"
+          python3 ports/metalio_plus/scripts/patch_idf_cmake_quotes.py "$RUNNER_TEMP/esp-idf"
+
+      - name: Apply the freeink-sdk patches
+        run: |
+          set -euo pipefail
+          bash patches/freeink-sdk/apply.sh
+          bash patches/freeink-sdk-cff/apply.sh
+
+      - name: Write the developer resource key
+        env:
+          CLOUDZAO_RESOURCE_KEY: ${{ secrets.CLOUDZAO_RESOURCE_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CLOUDZAO_RESOURCE_KEY" ]; then
+            echo "::error::secrets.CLOUDZAO_RESOURCE_KEY is required for a Plus release"
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$CLOUDZAO_RESOURCE_KEY" > ports/metalio_plus/components/cpyos_app/plus_resource_key.local
+
+      - name: Build the Plus shell image
+        run: |
+          set -euo pipefail
+          . "$IDF_PATH/export.sh"
+          cd ports/metalio_plus
+          rm -rf build_shell sdkconfig
+          CPYOS_SHELL_DEMO=1 CPYOS_ACTIVITY_PROBE=1 CPYOS_UI_PROBE=1 \
+            idf.py -B build_shell set-target esp32s31
+          CPYOS_SHELL_DEMO=1 CPYOS_ACTIVITY_PROBE=1 CPYOS_UI_PROBE=1 \
+            idf.py -B build_shell -DPROJECT_VER="$APP_VERSION" reconfigure build
+          python3 - "$APP_VERSION" <<'PY'
+          import struct, sys
+          path = "build_shell/cpyos_metalio_plus.bin"
+          data = open(path, "rb").read()
+          if data[0] != 0xE9 or struct.unpack_from("<I", data, 0x20)[0] != 0xABCD5432:
+              raise SystemExit("not an ESP app image: " + path)
+          version = data[0x30:0x50].split(b"\0", 1)[0].decode()
+          project = data[0x50:0x70].split(b"\0", 1)[0].decode()
+          if project != "cpyos_metalio_plus":
+              raise SystemExit("project is %r" % project)
+          if version != sys.argv[1]:
+              raise SystemExit("app version is %r, expected %r" % (version, sys.argv[1]))
+          limit = 0x660000
+          if len(data) > limit:
+              raise SystemExit("image is %d B; app slot is only %d B" % (len(data), limit))
+          print("app image ok: project=%s version=%s size=%d" % (project, version, len(data)))
+          PY
+
+      - name: Stage the release asset
+        run: |
+          set -euo pipefail
+          mkdir -p "dist/cpyos-plus/$BASE"
+          cp ports/metalio_plus/build_shell/cpyos_metalio_plus.bin \
+            "dist/cpyos-plus/$BASE/cpyos-plus-$APP_VERSION.bin"
+          (cd "dist/cpyos-plus/$BASE" && sha256sum *.bin > SHA256SUMS)
+
+      - name: Publish to the CloudZao firmware market
+        env:
+          CLOUDZAO_ACCESS_TOKEN: ${{ secrets.CLOUDZAO_ACCESS_TOKEN }}
+          CLOUDZAO_EMAIL: ${{ secrets.CLOUDZAO_EMAIL }}
+          CLOUDZAO_PASSWORD: ${{ secrets.CLOUDZAO_PASSWORD }}
+          CLOUDZAO_FIRMWARE_ID: ${{ vars.CLOUDZAO_FIRMWARE_ID }}
+          CLOUDZAO_HARDWARE_MODEL_ID: ${{ vars.CLOUDZAO_HARDWARE_MODEL_ID }}
+          CLOUDZAO_PRODUCT_NAME: ${{ vars.CLOUDZAO_PRODUCT_NAME }}
+        run: |
+          set -euo pipefail
+          NOTES="docs/releases/plus-$BASE.md"
+          if [ -f "$NOTES" ]; then
+            REMARK=(--remark-file "$NOTES")
+          else
+            REMARK=(--remark "CPYOS Plus $APP_VERSION")
+          fi
+          python3 ports/metalio_plus/scripts/publish_cloudzao_plus.py \
+            --firmware "dist/cpyos-plus/$BASE/cpyos-plus-$APP_VERSION.bin" \
+            --version "$APP_VERSION" \
+            --status "$STATUS" \
+            --flash-start-address 0x10000 \
+            "${REMARK[@]}"
+
+      - name: Create or update the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          NOTES="docs/releases/plus-$BASE.md"
+          if [ -f "$NOTES" ]; then
+            NOTES_ARGS=(--notes-file "$NOTES")
+          else
+            NOTES_ARGS=(--notes "CPYOS Plus $APP_VERSION; published to the CloudZao firmware market.")
+          fi
+          PRERELEASE=()
+          if [ "$STATUS" = test ]; then
+            PRERELEASE=(--prerelease)
+          fi
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "dist/cpyos-plus/$BASE/"* --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" "${NOTES_ARGS[@]}" "${PRERELEASE[@]}"
+          else
+            gh release create "$TAG" "dist/cpyos-plus/$BASE/"* --repo "$GITHUB_REPOSITORY" \
+              "${NOTES_ARGS[@]}" "${PRERELEASE[@]}"
+          fi

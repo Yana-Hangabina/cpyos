@@ -10,6 +10,7 @@
 #include <esp_cache.h>
 #include <esp_mmu_map.h>
 #include <esp_heap_caps.h>
+#include <esp_partition.h>
 #include <hal/mmu_hal.h>
 #include <soc/soc.h>
 #include <xtensa_api.h>
@@ -20,6 +21,9 @@
 namespace {
 
 constexpr uint32_t kProbeVaddr2 = 0x43100000;  // never mapped: forces ITLB miss
+constexpr uint32_t kFlashCodeVaddr = 0x43000000;
+constexpr uint32_t kPsramDataVaddr = 0x3E000000;
+constexpr uint32_t kProbeApp1Offset = 0x600000;  // test payload flashed at 0xC70000
 
 // Xtensa little-endian machine code for: int probe_add(int x) { return x + 1; }
 constexpr uint8_t kProbeCode[] = {0x36, 0x21, 0x00, 0x1b, 0x22, 0x1d, 0xf0};
@@ -46,6 +50,70 @@ void IRAM_ATTR itlbMissHandler(XtExcFrame* frame) {
   if (mapped < gPageSize) {
     LOG_ERR("PGPROBE", "remap failed: mapped=%u", static_cast<unsigned>(mapped));
   }
+}
+
+void runFlashXip() {
+  const esp_partition_t* app1 = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_1, nullptr);
+  if (!app1) {
+    LOG_ERR("PGPROBE", "flash xip: app1 partition missing");
+    return;
+  }
+  uint8_t direct[8] = {};
+  if (esp_partition_read(app1, kProbeApp1Offset, direct, sizeof(direct)) != ESP_OK) {
+    LOG_ERR("PGPROBE", "flash xip: read app1 payload failed");
+    return;
+  }
+  LOG_INF("PGPROBE", "flash xip direct=%02x%02x%02x%02x%02x%02x%02x%02x", direct[0], direct[1], direct[2],
+          direct[3], direct[4], direct[5], direct[6], direct[7]);
+
+  uint32_t mapped = 0;
+  mmu_hal_map_region(0, MMU_TARGET_FLASH0, kFlashCodeVaddr, kProbeApp1Offset, gPageSize, &mapped);
+  esp_cache_msync(reinterpret_cast<void*>(kFlashCodeVaddr), gPageSize,
+                  ESP_CACHE_MSYNC_FLAG_INVALIDATE | ESP_CACHE_MSYNC_FLAG_TYPE_INST);
+  const auto* bytes = reinterpret_cast<const uint8_t*>(kFlashCodeVaddr);
+  LOG_INF("PGPROBE", "flash xip mapped=%u bytes=%02x%02x%02x%02x%02x%02x%02x%02x", static_cast<unsigned>(mapped),
+          bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7]);
+  if (mapped >= sizeof(direct) && std::memcmp(bytes, direct, sizeof(direct)) == 0) {
+    using ProbeFn = int (*)(int);
+    auto fn = reinterpret_cast<ProbeFn>(kFlashCodeVaddr);
+    LOG_INF("PGPROBE", "flash xip call=%d (expect 42)", fn(41));
+  } else {
+    mmu_hal_unmap_region(0, kFlashCodeVaddr, gPageSize);
+    mmu_hal_map_region(0, MMU_TARGET_FLASH0, kFlashCodeVaddr, app1->address + kProbeApp1Offset, gPageSize, &mapped);
+    esp_cache_msync(reinterpret_cast<void*>(kFlashCodeVaddr), gPageSize,
+                    ESP_CACHE_MSYNC_FLAG_INVALIDATE | ESP_CACHE_MSYNC_FLAG_TYPE_INST);
+    LOG_INF("PGPROBE", "flash xip absolute mapped=%u bytes=%02x%02x%02x%02x", static_cast<unsigned>(mapped),
+            bytes[0], bytes[1], bytes[2], bytes[3]);
+    if (mapped >= sizeof(direct) && std::memcmp(bytes, direct, sizeof(direct)) == 0) {
+      using ProbeFn = int (*)(int);
+      auto fn = reinterpret_cast<ProbeFn>(kFlashCodeVaddr);
+      LOG_INF("PGPROBE", "flash xip absolute call=%d (expect 42)", fn(41));
+    }
+  }
+}
+
+void runPsramDataAlias() {
+  uint8_t* page = static_cast<uint8_t*>(heap_caps_aligned_alloc(gPageSize, gPageSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (!page) {
+    LOG_ERR("PGPROBE", "psram data: allocation failed");
+    return;
+  }
+  std::memset(page, 0, gPageSize);
+  uint32_t paddr = 0;
+  mmu_target_t target = MMU_TARGET_FLASH0;
+  esp_err_t err = esp_mmu_vaddr_to_paddr(page, reinterpret_cast<esp_paddr_t*>(&paddr), &target);
+  uint32_t mapped = 0;
+  mmu_hal_map_region(0, MMU_TARGET_PSRAM0, kPsramDataVaddr, paddr, gPageSize, &mapped);
+  auto* alias = reinterpret_cast<uint32_t*>(kPsramDataVaddr);
+  alias[0] = 0x5044464d;
+  alias[1] = 0x13572468;
+  esp_cache_msync(reinterpret_cast<void*>(kPsramDataVaddr), 16, ESP_CACHE_MSYNC_FLAG_INVALIDATE);
+  const uint32_t heap0 = reinterpret_cast<uint32_t*>(page)[0];
+  const uint32_t alias0 = alias[0];
+  LOG_INF("PGPROBE", "psram data paddr=0x%08x target=%d err=%d mapped=%u heap=%08x alias=%08x",
+          static_cast<unsigned>(paddr), static_cast<int>(target), static_cast<int>(err),
+          static_cast<unsigned>(mapped), static_cast<unsigned>(heap0), static_cast<unsigned>(alias0));
+  heap_caps_free(page);
 }
 
 }  // namespace
@@ -84,22 +152,13 @@ void run() {
   const int first = add(41);
   LOG_INF("PGPROBE", "exec mapped page=%p result=%d (expect 42)", mapped, first);
 
-  if (!gHandlerInstalled) {
-    xt_set_exception_handler(EXCCAUSE_ITLB_MISS, &itlbMissHandler);
-    xt_set_exception_handler(EXCCAUSE_INSTR_ERROR, &itlbMissHandler);
-    xt_set_exception_handler(EXCCAUSE_INSTR_ADDR_ERROR, &itlbMissHandler);
-    xt_set_exception_handler(EXCCAUSE_LOAD_STORE_ADDR_ERROR, &itlbMissHandler);
-    gHandlerInstalled = true;
-  }
-  mmu_hal_unmap_region(0, gVaddr, gPageSize);
-  gVaddr = kProbeVaddr2;
-  auto add2 = reinterpret_cast<AddFn>(reinterpret_cast<void*>(static_cast<uintptr_t>(kProbeVaddr2)));
-  LOG_INF("PGPROBE", "calling never-mapped page=%p to force ITLB miss", add2);
-  const int second = add2(41);
-  LOG_INF("PGPROBE", "ITLB remap result=%d faults=%u (expect 42/1)", second,
-          static_cast<unsigned>(gFaultCount));
-  LOG_INF("PGPROBE", "SUMMARY mapped=%u first=%d second=%d faults=%u", gPageSize, first, second,
-          static_cast<unsigned>(gFaultCount));
+  // The never-mapped-page test is intentionally skipped here: it panics in
+  // the cache/MMU hardware before any Xtensa exception handler is reached.
+  // That result is recorded in docs/engineering/pdf-rendering.md; this build
+  // now exercises the fixed-address flash-XIP and fixed PSRAM-data probes.
+  LOG_INF("PGPROBE", "SUMMARY mapped=%u first=%d", gPageSize, first);
+  runFlashXip();
+  runPsramDataAlias();
 }
 
 }  // namespace pdf_paging_probe

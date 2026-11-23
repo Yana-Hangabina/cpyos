@@ -44,6 +44,7 @@
 #include "BootTimings.h"
 #include "BackgroundWork.h"
 #include "CrossPointSettings.h"
+#include "NetworkStartup.h"
 #include "CrossPointState.h"
 #include "KOReaderCredentialStore.h"
 #include "MappedInputManager.h"
@@ -53,6 +54,7 @@
 #include "booksource/BookSource.h"
 #include "components/StatusCards.h"
 #include "util/BootLanguage.h"
+#include "util/BookCacheUtils.h"
 #include "EmojiFont.h"
 #include "SdCardFontSystem.h"
 #include "UiCjkFallbacks.h"
@@ -91,9 +93,17 @@
 #endif
 #endif
 #if defined(CROSSPOINT_MUPDF)
+#include "activities/PowerOffActivity.h"
 #include "activities/reader/PdfReaderActivity.h"
+#include "PdfBenchRoute.h"
+#endif
+#if defined(CROSSPOINT_PDF_XIP)
+#include "pdf/PdfModuleRuntime.h"
+#include "activities/settings/PdfEngineUpdateActivity.h"
+#include "pdf/PdfEngineUpdate.h"
 #endif
 #include "activities/network/WifiSelectionActivity.h"
+#include "NetworkStartup.h"
 #ifdef ENABLE_CHINESE_VERSION
 #include "FontExtras.h"
 #include "activities/settings/FontDownloadActivity.h"
@@ -1645,8 +1655,66 @@ void setup() {
   xTaskCreate(stuckDetectorTask, "stuckdet", 3072, nullptr, 0, nullptr);
 }
 
+
+#if defined(CROSSPOINT_MUPDF)
+/// The PDF bench hooks (CMD:PDFNEXT / PDFSEL / PDFMERGE / PDFENGINE …) reach the reader by
+/// casting whatever activity is on top.  That cast is only sound when the top activity really
+/// is the PDF reader: sending CMD:PDFMERGE from the home dashboard called a reader method on a
+/// different Activity and produced "CORRUPT HEAP: Bad head" plus a heap assert (reproduced on
+/// device 2026-11-20).  RTTI is off in this build, so the registered debug name is the check,
+/// and a refused cast is logged rather than silently ignored -- a bench command that does
+/// nothing looks exactly like a device that does nothing.
+PdfReaderActivity* pdfForeground(ActivityManager& manager, const char* who) {
+  Activity* current = manager.currentActivityPtr();
+  if (current == nullptr) {
+    LOG_ERR("PDF", "serial %s ignored: no foreground activity", who);
+    return nullptr;
+  }
+  const bool foreground = std::string(current->debugName()) == "PdfReader";
+  const bool inStack = manager.hasActivityNamed("PdfReader");
+  switch (pdf_bench::route(foreground, inStack)) {
+    case pdf_bench::Route::Forward:
+      return static_cast<PdfReaderActivity*>(current);
+    case pdf_bench::Route::DismissAndResend:
+      // A keyboard or modal covers the reader: the command is not wrong, it is
+      // blocked.  Dismiss the child and ask for a resend (the harness does that
+      // automatically); ignoring it here is how unattended runs kept firing at a
+      // modal they could not see.
+      LOG_ERR("PDF", "serial %s: dismissed %s to reach the reader; resend the command", who,
+              current->debugName());
+      manager.popActivity();
+      return nullptr;
+    case pdf_bench::Route::Ignore: {
+      std::string names;
+      for (const auto& a : manager.debugActivityNames()) names += a + " ";
+      LOG_ERR("PDF", "serial %s ignored: foreground activity is %s and no PDF reader is open (known: %s) fg=%d stack=%d",
+              who, current->debugName(), names.c_str(), static_cast<int>(foreground),
+              static_cast<int>(inStack));
+      return nullptr;
+    }
+  }
+  return nullptr;
+}
+#endif
+
 void loop() {
   s_loopHeartbeat.fetch_add(1, std::memory_order_relaxed);
+  // The reader schedules its radio teardown; this task's stack is internal.
+  if (NetworkStartup::flushDeepRelease()) {
+    LOG_INF("NET", "deep radio release ran from the main loop (internal stack)");
+  }
+#if defined(CROSSPOINT_PDF_XIP)
+  // A PdfReader exit on the render task (PSRAM stack) schedules the engine
+  // unmap; the MMU/cache teardown must run on a stack in internal RAM, and this
+  // is that task.  Cheap when nothing is pending.
+  const bool pdfReaderIdle = !activityManager.hasStackedActivity("PdfReader") &&
+                             std::string(activityManager.currentActivityPtr()
+                                             ? activityManager.currentActivityPtr()->debugName()
+                                             : "") != "PdfReader";
+  if (pdf_module::flushScheduledUnload(pdfReaderIdle)) {
+    LOG_INF("PDF", "engine module unmapped by the main loop");
+  }
+#endif
   static unsigned long maxLoopDuration = 0;
   const unsigned long loopStartTime = millis();
   static unsigned long lastMemPrint = 0;
@@ -1772,6 +1840,20 @@ void loop() {
         logSerial.write(buf, bufferSize);
         logSerial.printf("SCREENSHOT_END\n");
       }
+#if defined(CROSSPOINT_PDF_XIP)
+      else if (cmd == "PDFMODTEST") {
+        const bool ok = pdf_module::ensureLoaded();
+        const auto* ops = pdf_module::ops();
+        LOG_INF("PDFM", "PDFMODTEST ok=%d ops=%p", ok ? 1 : 0, static_cast<const void*>(ops));
+      } else if (cmd.startsWith("PDFMODINSTALL ")) {
+        String path = cmd.substring(14);
+        path.trim();
+        const int status = static_cast<int>(pdf_module::installFromSdFile(path.c_str()));
+        LOG_INF("PDFM", "PDFMODINSTALL %s status=%d (0 ok,1 notfound,2 badheader,3 mismatch,4 io,5 busy)",
+                path.c_str(),
+                status);
+      }
+#endif
 #if defined(CROSSPOINT_PLUGIN_RUNTIME)
 #if defined(CROSSPOINT_PAGING_PROBE)
       else if (cmd == "PGPROBE") {
@@ -1872,6 +1954,33 @@ void loop() {
         LOG_INF("PERF", "library index marked dirty");
       } else if (cmd == "LIBRARY") {
         activityManager.goToLibrary();
+      } else if (cmd.startsWith("PRUNE")) {
+        // "CMD:PRUNE <book path>": run the product's per-book cache clear and report what it
+        // kept.  A cleared cache must lose the derived blobs and keep the reader's own files;
+        // that is the whole rule, and it cannot be checked without a finger on 清除分页缓存.
+        const int space = cmd.indexOf(' ');
+        String arg = space > 0 ? cmd.substring(space + 1) : String("");
+        arg.trim();
+        const std::string bookPath = arg.c_str();
+        const std::string cache = bookCachePath(bookPath);
+        if (cache.empty()) {
+          LOG_ERR("CACHE", "serial CMD:PRUNE no cache directory for this path");
+        } else {
+          static constexpr const char* kProbe[] = {"annotations.bin", "progress.bin", "meta.bin",
+                                                   "book.bin"};
+          bool before[4];
+          bool after[4];
+          for (int i = 0; i < 4; ++i) {
+            before[i] = Storage.exists((cache + "/" + kProbe[i]).c_str());
+          }
+          const bool ok = clearBookCache(bookPath);
+          for (int i = 0; i < 4; ++i) {
+            after[i] = Storage.exists((cache + "/" + kProbe[i]).c_str());
+          }
+          LOG_ERR("CACHE", "serial CMD:PRUNE ok=%d annotations %d->%d progress %d->%d meta %d->%d book %d->%d",
+                  ok ? 1 : 0, before[0], after[0], before[1], after[1], before[2], after[2], before[3],
+                  after[3]);
+        }
       } else if (cmd == "HOME") {
         activityManager.goHome();
       } else if (cmd == "SEARCH") {
@@ -1898,8 +2007,13 @@ void loop() {
           logSerial.printf("LIBSNAP_EMPTY\n");
         }
       } else if (cmd == "HINTRESET") {
+        // Both one-shot hints: the touch map, and the notice that reading turns
+        // the radio off.  They are the only two hints a screenshot pass needs to
+        // re-arm, and they are re-armed the same way deliberately.
         SETTINGS.readerGestureHintSeen = 0;
+        SETTINGS.pdfWifiHintSeen = 0;
         SETTINGS.saveToFile();
+        LOG_INF("DBG", "hint flags cleared: gesture=0 wifi=0");
       } else if (cmd == "HINT") {
         if (auto* activity = activityManager.currentActivityPtr()) activity->debugDismissHint();
       } else if (cmd.startsWith("TAB")) {
@@ -2080,6 +2194,32 @@ void loop() {
       } else if (cmd == "KEYBOARD") {
         activityManager.pushActivity(makeUniqueNoThrow<KeyboardEntryActivity>(renderer, mappedInputManager, "Test",
                                                                              "", 64, InputType::Text));
+      } else if (cmd.startsWith("LOCK")) {
+        // Bench: hold the CPU lock for N ms on a helper task, so CMD:NET can
+        // still be answered from the loop while it is held.  This is the
+        // mechanism every download page relies on (kDownloadPowerLocks); the
+        // static test proves each transfer holds it, this proves it holds 240.
+        int hold = 8000;
+        const int space = cmd.indexOf(' ');
+        if (space > 0) hold = cmd.substring(space + 1).toInt();
+        if (hold < 500) hold = 500;
+        if (hold > 60000) hold = 60000;
+        if (xTaskCreate(
+                [](void* arg) {
+                  const int ms = static_cast<int>(reinterpret_cast<intptr_t>(arg));
+                  {
+                    HalPowerManager::Lock lock(/*quiet=*/true);
+                    LOG_ERR("PWR", "LOCK held for %dms (bench)", ms);
+                    vTaskDelay(pdMS_TO_TICKS(ms));
+                  }
+                  LOG_ERR("PWR", "LOCK released (bench)");
+                  vTaskDelete(nullptr);
+                },
+                "PwrLockBench", 4096,  // 4 KiB overflowed: the Lock ctor logs and the
+                                        // canary fired before the hold even began
+                reinterpret_cast<void*>(static_cast<intptr_t>(hold)), 1, nullptr) != pdPASS) {
+          LOG_ERR("PWR", "LOCK bench task create failed");
+        }
       } else if (cmd == "WATCH") {
         // Serial-only: a low-priority task that keeps dumping task states, so a
         // UI task frozen on a mutex can still be diagnosed (CMD: lines are read by
@@ -2117,6 +2257,12 @@ void loop() {
         logSerial.printf("DARK=%u\n", (unsigned)SETTINGS.screenInverted);
       } else if (cmd == "CONFIRM") {
         if (auto* activity = activityManager.currentActivityPtr()) activity->debugConfirm();
+      } else if (cmd == "CANCEL") {
+        if (auto* activity = activityManager.currentActivityPtr()) activity->debugCancel();
+      } else if (cmd == "PWROFFDEMO") {
+        // Bench: raise the shutdown card without a physical hold.
+        LOG_ERR("PWR", "serial CMD:PWROFFDEMO");
+        activityManager.pushActivity(std::make_unique<PowerOffActivity>(renderer, mappedInputManager));
       } else if (cmd == "FEXTCANCEL") {
         if (auto* activity = activityManager.currentActivityPtr()) activity->debugCancel();
       } else if (cmd == "ROWDOWN" || cmd == "ROWUP") {
@@ -2304,13 +2450,45 @@ void loop() {
           runTlsProbe(host, ballastKb);
         }
 #endif
-      } else if (cmd == "WIFICONNECT") {
+      } else if (cmd == "WIFIPS") {
+        // The modem-sleep policy is the mitigation for a real abort, so its state
+        // has to be readable on demand instead of inferred from silence.
+        wifi_ps_type_t ps = WIFI_PS_MIN_MODEM;
+        const esp_err_t err = esp_wifi_get_ps(&ps);
+        // logSerial, not Serial: Logging.h makes Serial.printf deprecated and this
+        // env does not link that shim at all.
+        logSerial.printf("WIFIPS get=%d ps=%d none=%d status=%d mode=%d\n", static_cast<int>(err),
+                         static_cast<int>(ps), static_cast<int>(WIFI_PS_NONE),
+                         static_cast<int>(WiFi.status()), static_cast<int>(WiFi.getMode()));
+      } else if (cmd.startsWith("WIFICONNECT")) {
         WIFI_STORE.loadFromFile();
-        const auto cred = WIFI_STORE.findCredential(WIFI_STORE.getLastConnectedSsid());
+        // "CMD:WIFICONNECT <ssid substring>" picks a saved network explicitly;
+        // without an argument the last-connected one is reused.
+        String want = cmd.substring(11);
+        want.trim();
+        // Substring match, because SSIDs may carry emoji that are painful to
+        // type: "as" or "ital" is enough to pick the hotspot.
+        std::optional<WifiCredential> cred;
+        if (want.length() == 0) {
+          cred = WIFI_STORE.findCredential(WIFI_STORE.getLastConnectedSsid());
+        } else {
+          for (size_t i = 0; i < WIFI_STORE.getCredentialCount(); ++i) {
+            const auto ssid = WIFI_STORE.getSsidAt(i);
+            if (ssid && std::string(ssid->c_str()).find(want.c_str()) != std::string::npos) {
+              cred = WIFI_STORE.findCredential(*ssid);
+              if (cred) WIFI_STORE.setLastConnectedSsid(*ssid);  // later silent connects reuse it
+              break;
+            }
+          }
+        }
         if (!cred.has_value()) {
           logSerial.printf("WIFICONNECT no saved network\n");
         } else {
-          WiFi.mode(WIFI_STA);
+          // Route through NetworkStartup, not WiFi.mode: a raw mode call while a
+          // connect attempt is in flight returns ESP_ERR_WIFI_STATE ("sta is
+          // connecting, cannot set config") and dropped a working association on
+          // 2026-11-20.  setMode is the project rule (AGENTS.md section 60).
+          NetworkStartup::setMode(renderer, WIFI_STA);
           WiFi.begin(cred->ssid.c_str(), cred->password.c_str());
           const uint32_t deadline = millis() + 15000;
           while (WiFi.status() != WL_CONNECTED && static_cast<int32_t>(deadline - millis()) > 0) delay(100);
@@ -2694,20 +2872,156 @@ void loop() {
                                               "Noto Emoji subset / fallback", false);
       }
 #if defined(CROSSPOINT_MUPDF)
-      else if (cmd == "PDF") {
+      else if (cmd.startsWith("HYPH")) {
+        // Serial bench hook for PDF reflow typography; persists like the UI.
+        const int space = cmd.indexOf(' ');
+        const bool on = space > 0 && cmd.substring(space + 1).toInt() != 0;
+        SETTINGS.hyphenationEnabled = on ? 1 : 0;
+        SETTINGS.saveToFile();
+        LOG_INF("DBG", "hyphenation=%d", SETTINGS.hyphenationEnabled);
+      } else if (cmd.startsWith("PDFMERGE")) {
+        // Serial bench hook for the PDF-specific line-merge option; persists like
+        // the More-panel toggle.  Re-open the page (CMD:PDF / CMD:PDFNEXT) to see
+        // the "reflow merge: N blocks -> M paragraphs" line.
+        const int space = cmd.indexOf(' ');
+        if (space < 0) {
+          // Read-only form. It used to fall through with `on == false`, so asking
+          // for the current value silently persisted "off" -- which is also the
+          // only way to observe the shipped default before anything changes it.
+          LOG_INF("DBG", "pdfSmartLineMerge=%d (read-only; pass 0|1 to set)",
+                  SETTINGS.pdfSmartLineMerge);
+        } else {
+          const bool on = cmd.substring(space + 1).toInt() != 0;
+          if (auto* pdfActivity = pdfForeground(activityManager, cmd.c_str())) {
+            // Production path: setting + engine + reflow, exactly what the menu row does.
+            pdfActivity->applySmartLineMerge(on);
+          } else {
+            SETTINGS.pdfSmartLineMerge = on ? 1 : 0;
+            SETTINGS.saveToFile();
+            LOG_INF("DBG", "pdfSmartLineMerge=%d (no open PDF reader; applies on next open)",
+                    SETTINGS.pdfSmartLineMerge);
+          }
+        }
+      } else if (cmd.startsWith("PDFENGURL")) {
+        // Point the engine updater at a different manifest -- a LAN server during testing,
+        // so the download/verify/install chain can be exercised without publishing anything.
+        // An empty argument restores the firmware's compiled-in default.  The override wins
+        // over the mirror shortlist (see PdfEngineUpdate.cpp), which is what makes it useful.
+        const int space = cmd.indexOf(' ');
+        const String url = space > 0 ? cmd.substring(space + 1) : String();
+        pdf_engine::setManifestUrlOverride(url.length() > 0 ? url.c_str() : nullptr);
+        LOG_INF("PDFM", "engine manifest URL: %s (configured=%d)", pdf_engine::manifestUrl(),
+                pdf_engine::isConfigured() ? 1 : 0);
+      } else if (cmd.startsWith("FRAG")) {
+        // Deterministic PSRAM fragmentation: allocate <count> blocks of <kb>
+        // kilobytes, free every other one, and keep the rest.  Reproducing "the
+        // big page grinds" used to need a 1.86 MB engine download first; a bench
+        // that just makes the heap look the same is the difference between a
+        // scenario that is tested and one that is remembered.
+        static std::vector<void*> gFragBlocks;
+        if (cmd == "UNFRAG") {
+          for (void* block : gFragBlocks) heap_caps_free(block);
+          gFragBlocks.clear();
+          LOG_INF("DBG", "FRAG released; psram largest=%u",
+                  static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM)));
+        } else {
+          int kb = 48;
+          int count = 24;
+          const int space = cmd.indexOf(' ');
+          if (space > 0) {
+            const int space2 = cmd.indexOf(' ', space + 1);
+            kb = cmd.substring(space + 1, space2 > 0 ? space2 : cmd.length()).toInt();
+            if (space2 > 0) count = cmd.substring(space2 + 1).toInt();
+          }
+          if (kb < 4) kb = 4;
+          if (count < 2) count = 2;
+          if (count > 128) count = 128;
+          for (int i = 0; i < count; ++i) {
+            void* block = heap_caps_malloc(static_cast<size_t>(kb) * 1024, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (!block) break;
+            gFragBlocks.push_back(block);
+          }
+          for (size_t i = 1; i < gFragBlocks.size(); i += 2) heap_caps_free(gFragBlocks[i]);
+          for (size_t i = 1; i < gFragBlocks.size(); i += 2) gFragBlocks[i] = nullptr;
+          gFragBlocks.erase(std::remove(gFragBlocks.begin(), gFragBlocks.end(), nullptr), gFragBlocks.end());
+          LOG_INF("DBG", "FRAG kb=%d kept=%u psram free=%u largest=%u", kb,
+                  static_cast<unsigned>(gFragBlocks.size()),
+                  static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)),
+                  static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM)));
+        }
+      } else if (cmd == "WIFIDROP") {
+        // Bench: the same association-only release the reader uses, but from the
+        // main loop's internal stack -- tells "the drop is ineffective" apart
+        // from "the drop cannot be done from the reader's render task".
+        LOG_ERR("NET", "serial CMD:WIFIDROP");
+        NetworkStartup::releaseRadio();
+      } else if (cmd == "WIFIDEINIT") {
+        LOG_ERR("NET", "serial CMD:WIFIDEINIT");
+        NetworkStartup::releaseRadioDeep();
+      } else if (cmd == "PDFFAILDEMO") {
+        if (auto* pdfActivity = pdfForeground(activityManager, cmd.c_str())) {
+          LOG_ERR("PDF", "serial CMD:PDFFAILDEMO");
+          pdfActivity->debugShowRenderFailed();
+        }
+      } else if (cmd == "PDFENGINE") {
+        // Bench companion to the matrix script: prints the loaded engine's ABI and the
+        // running app's ELF digest prefix, both of which the update path compares against.
+        if (auto* pdfActivity = pdfForeground(activityManager, cmd.c_str())) {
+          pdfActivity->debugEngineStatus();
+        }
+      } else if (cmd == "PDFENGUPDATE") {
+        // Drive the production path, not a copy of it: the same activity
+        // Settings > PDF engine opens (silent connect, PSRAM worker for
+        // fetch/download/verify, install here on an internal stack).  A bench
+        // poll loop in this task would block drawing for minutes.
+        if (!pdf_engine::isConfigured()) {
+          LOG_ERR("PDFM", "PDFENGUPDATE: manifest URL not configured");
+        } else {
+          activityManager.pushActivity(
+              makeUniqueNoThrow<PdfEngineUpdateActivity>(renderer, mappedInputManager));
+        }
+      } else if (cmd == "MAKEPDF") {
+        static const char kPdf[] =
+            "%PDF-1.4\n"
+            "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n"
+            "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n"
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n"
+            "4 0 obj\n<< /Length 30 >>\nstream\nBT /F1 24 Tf 72 720 Td (Hello XIP PDF) Tj ET\nendstream\nendobj\n"
+            "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n"
+            "xref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000262 00000 n \n0000000364 00000 n \n"
+            "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n443\n%%EOF\n";
+        HalFile out;
+        if (!Storage.openFileForWrite("DBG", "/test.pdf", out)) {
+          LOG_ERR("DBG", "MAKEPDF open failed");
+        } else {
+          out.write(kPdf, sizeof(kPdf) - 1);
+          out.close();
+          LOG_INF("DBG", "MAKEPDF wrote %u bytes", static_cast<unsigned>(sizeof(kPdf) - 1));
+        }
+      } else if (cmd == "PDF" || cmd.startsWith("PDF ")) {
+        String openPath = "/BOOKS/陈天宇.pdf";
+        if (cmd.length() > 4) {
+          openPath = cmd.substring(4);
+          openPath.trim();
+        }
         for (int i = 0; i <= 4; ++i) {
           const std::string cache = "/.crosspoint/pdf_1404219513/page_" + std::to_string(i) + ".bmp";
           if (Storage.exists(cache.c_str())) Storage.remove(cache.c_str());
         }
         PdfReaderActivity::debugInitialPage = 0;
-        LOG_ERR("PDF", "serial CMD:PDF opening /BOOKS/陈天宇.pdf");
+        LOG_ERR("PDF", "serial CMD:PDF opening %s", openPath.c_str());
         activityManager.pushActivity(std::make_unique<PdfReaderActivity>(
-            renderer, mappedInputManager, "/BOOKS/陈天宇.pdf", false));
-      } else if (cmd == "PDFNEXT") {
-        auto* pdfActivity = static_cast<PdfReaderActivity*>(activityManager.currentActivityPtr());
+            renderer, mappedInputManager, openPath.c_str(), false));
+      } else if (cmd == "PDFNEXT" || cmd == "PDFPREV") {
+        auto* pdfActivity = pdfForeground(activityManager, cmd.c_str());
         if (pdfActivity) {
-          LOG_ERR("PDF", "serial CMD:PDFNEXT");
-          pdfActivity->pageTurn(true);
+          const bool forward = cmd == "PDFNEXT";
+          LOG_ERR("PDF", "serial CMD:%s", cmd.c_str());
+          // pageTurn() only moves the index; the *reader's* loop is what asks for
+          // the repaint.  Calling it from the bench without this made every
+          // "CMD:PDFNEXT" look like a dead page turn -- no render, no log, and
+          // that was read as a firmware hang more than once.
+          if (pdfActivity->pageTurn(forward)) activityManager.requestUpdate();
           pdfActivity->requestUpdate();
         }
       } else if (cmd.startsWith("PDFNOTE")) {
@@ -2748,6 +3062,34 @@ void loop() {
         LOG_ERR("PDF", "serial CMD:PDFCACHE rebuilding the big-PDF cache");
         activityManager.pushActivity(std::make_unique<PdfReaderActivity>(
             renderer, mappedInputManager, "/BOOKS/Machine Learning Yearning - 吴恩达.pdf", false));
+      } else if (cmd.startsWith("PRUNE")) {
+        // "CMD:PRUNE <book path>": run the product's per-book cache clear and report what
+        // it kept.  This is the check that matters for that action -- a cleared cache must
+        // lose the derived blobs and keep the reader's own files -- and it cannot be made
+        // without a finger on 清除分页缓存.
+        const int space = cmd.indexOf(' ');
+        String arg = space > 0 ? cmd.substring(space + 1) : String("");
+        arg.trim();
+        const std::string bookPath = arg.c_str();
+        const std::string cache = bookCachePath(bookPath);
+        if (cache.empty()) {
+          LOG_ERR("CACHE", "serial CMD:PRUNE no cache directory for this path");
+        } else {
+          static constexpr const char* kProbe[] = {"annotations.bin", "progress.bin", "meta.bin",
+                                                   "book.bin"};
+          bool before[4];
+          bool after[4];
+          for (int i = 0; i < 4; ++i) {
+            before[i] = Storage.exists((cache + "/" + kProbe[i]).c_str());
+          }
+          const bool ok = clearBookCache(bookPath);
+          for (int i = 0; i < 4; ++i) {
+            after[i] = Storage.exists((cache + "/" + kProbe[i]).c_str());
+          }
+          LOG_ERR("CACHE", "serial CMD:PRUNE ok=%d annotations %d->%d progress %d->%d meta %d->%d book %d->%d",
+                  ok ? 1 : 0, before[0], after[0], before[1], after[1], before[2], after[2], before[3],
+                  after[3]);
+        }
       } else if (cmd.startsWith("PDFBIG")) {
         // Optional 1-based page for a focused render test: "CMD:PDFBIG 68".
         // The stale cache entry is removed so renderPage really re-renders it.
@@ -2762,6 +3104,44 @@ void loop() {
         LOG_ERR("PDF", "serial CMD:PDFBIG opening big PDF at page %d", page + 1);
         activityManager.pushActivity(std::make_unique<PdfReaderActivity>(
             renderer, mappedInputManager, "/BOOKS/Machine Learning Yearning - 吴恩达.pdf", false));
+      } else if (cmd.startsWith("PDFSEL ")) {
+        // ★ The trailing space is load-bearing: "PDFSELACTION" also starts with
+        // "PDFSEL", and with a bare prefix here every chip / key-widen code fell into
+        // this branch and silently ran a selection probe at default coordinates
+        // (found 2026-11-21; scripts/tests/test_serial_command_shadowing.py now pins
+        // the whole class over the command chain, not just this pair).
+        // "CMD:PDFSEL <x> <y> [dragX] [dragY]": resolve a word on the current
+        // reflowed PDF page and log the selection range + quote; with the extra
+        // pair it also drags a handle there (bench for the drag clamp + the
+        // EPUB-parity lookup anchor).  "PDFSEL <x> <y> <toX> <toY> <1|2>" picks the
+        // start vs end handle.
+        if (auto* pdfActivity = pdfForeground(activityManager, cmd.c_str())) {
+          const String args = cmd.substring(6);
+          int idx = 0;
+          auto nextInt = [&args, &idx](int fallback) {
+            while (idx < args.length() && args[idx] == ' ') ++idx;
+            const int start = idx;
+            while (idx < args.length() && (args[idx] == '-' || (args[idx] >= '0' && args[idx] <= '9'))) ++idx;
+            return idx > start ? args.substring(start, idx).toInt() : fallback;
+          };
+          const int x = nextInt(60);
+          const int y = nextInt(200);
+          const int dx = nextInt(-1);
+          const int dy = nextInt(-1);
+          // Optional 5th argument picks WHICH handle moves: 1 = start, 2 = end
+          // (default). Both endpoint paths and the shared no-cross clamp are then
+          // drivable without a finger, not just the end one.
+          pdfActivity->debugSelectionAt(x, y, dx, dy, nextInt(2));
+        }
+      } else if (cmd.startsWith("PDFSELACTION ")) {
+        // Drive one chip of the selection action bar: 0/1/2 = Lookup/Highlight/
+        // Note for a fresh selection, 0/1 = Delete/Note while editing an existing
+        // annotation.  Pairs with CMD:PDFSEL so the EPUB-parity round trip is
+        // checkable with no finger: select, highlight, re-press (expect
+        // editing>=0), delete, press again (expect editing=-1).
+        if (auto* pdfActivity = pdfForeground(activityManager, cmd.c_str())) {
+          pdfActivity->debugSelectionAction(cmd.substring(13).toInt());
+        }
       }
 #endif
     }
@@ -2874,6 +3254,61 @@ void loop() {
                                         SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::SLEEP &&
                                         gpio.getPowerButtonHeldTime() <= X4PRO_POWER_CLICK_MAX_HOLD_MS;
 
+#if FREEINK_DEVICE_READPICO
+  // Read Pico's power key state, resilient to the PMU poll briefly reporting
+  // "not held" while the finger is still down (BoardReadPico clears a failed
+  // poll on purpose).  Without the 300 ms continuity window that blip looked
+  // like a release: the standby overlay opened mid-hold, the hold timer
+  // restarted, and the card only appeared after ~6 s stacked on the lock face.
+  static bool pwDown = false;
+  static unsigned long pwDownAt = 0;
+  static unsigned long pwReleaseAt = 0;
+  static unsigned long pwIgnoreUntil = 0;  // refractory: release bounce must not become a tap
+  const bool pwHeld = gpio.isPressed(HalGPIO::BTN_POWER);
+  const unsigned long pwNow = millis();
+  if (pwHeld && !pwDown) {
+    if (!(pwReleaseAt != 0 && pwNow - pwReleaseAt <= 300)) pwDownAt = pwNow;
+    pwReleaseAt = 0;
+    pwDown = true;
+  } else if (!pwHeld && pwDown) {
+    pwDown = false;
+    pwReleaseAt = pwNow;
+  }
+  // A 2.5 s hold opens the shutdown card (parity with the Metalio Plus port);
+  // its confirm runs the PMU's cooperative power-off.  Pushed early on purpose:
+  // the card's scan needs ~0.4 s, so it is on screen when the 3 s hold ends.
+  if (pwHeld && pwDownAt != 0 && pwNow - pwDownAt >= 2500 && !powerWakeBlocked && powerReleasedSinceWake &&
+      pwNow >= allowSleepAt && !gpio.isPressed(HalGPIO::BTN_DOWN) &&
+      !activityManager.hasActivityNamed("PowerOff") && !activityManager.isSwitchPending() &&
+      !activityManager.isSleepActivity()) {
+    LOG_INF("MAIN", "Power held %lums -> shutdown card", pwNow - pwDownAt);
+    pwDownAt = 0;  // one card per hold
+    // The release that follows can bounce: the PMU reported a 110 ms phantom
+    // press right after a 2.5 s hold and it opened standby on top of the card.
+    // The whole remainder of this gesture is inert.
+    pwIgnoreUntil = pwNow + 1200;
+    activityManager.pushActivity(std::make_unique<PowerOffActivity>(renderer, mappedInputManager));
+    return;
+  }
+  // Decide the release only after the continuity window: a short press is the
+  // standby tap, a hold that already opened the card does nothing here.
+  if (!pwHeld && pwReleaseAt != 0 && pwNow - pwReleaseAt > 300) {
+    const unsigned long heldFor = (pwDownAt != 0) ? pwReleaseAt - pwDownAt : 0;
+    const bool wantStandby = SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::STANDBY;
+    if (pwDownAt != 0 && heldFor <= 1200 && heldFor >= 50 && wantStandby && !powerWakeBlocked &&
+        powerReleasedSinceWake && pwNow >= allowSleepAt && pwNow >= pwIgnoreUntil &&
+        !activityManager.isStandbyActivity() && !activityManager.hasActivityNamed("PowerOff")) {
+      LOG_INF("MAIN", "Power tap (%lums) -> standby", heldFor);
+      pwDownAt = 0;
+      pwReleaseAt = 0;
+      activityManager.goToStandby();
+      return;
+    }
+    pwDownAt = 0;
+    pwReleaseAt = 0;
+    if (heldFor < 50) pwIgnoreUntil = pwNow + 250;  // swallow the bounce, not the user
+  }
+#else
   if (!x4ProAwaitingClickWindow && !powerWakeBlocked && powerReleasedSinceWake && millis() >= allowSleepAt &&
       gpio.isPressed(HalGPIO::BTN_POWER) && gpio.getPowerButtonHeldTime() > SETTINGS.getPowerButtonDuration()) {
     // If the screenshot combination is potentially being pressed, don't sleep
@@ -2885,12 +3320,14 @@ void loop() {
     // This should never be hit as `enterDeepSleep` calls esp_deep_sleep_start
     return;
   }
+#endif  // !FREEINK_DEVICE_READPICO
 
   // Short power press = standby overlay. This is the default on Read Pico and
   // works from any screen; the activity below is preserved (reader position,
   // comment-cache worker) and the next press/Back pops back to it. Reader
   // actions such as PAGE_TURN/FOOTNOTES keep their own binding and are not
   // intercepted here.
+#if !FREEINK_DEVICE_READPICO
   if (SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::STANDBY && !powerWakeBlocked &&
       powerReleasedSinceWake && millis() >= allowSleepAt && !activityManager.isStandbyActivity() &&
       mappedInputManager.wasReleased(MappedInputManager::Button::Power)) {
@@ -2898,6 +3335,7 @@ void loop() {
     activityManager.goToStandby();
     return;
   }
+#endif  // !FREEINK_DEVICE_READPICO
 
   // Consume the wake barrier after the handlers above have ignored the key for
   // this frame: the release edge and "not pressed" are safe from the next frame
@@ -2969,9 +3407,40 @@ void loop() {
   }
 #endif
 
+  // Battery chrome: the pill is painted at render time, so a level change while
+  // a main-tab page just sits there would go unnoticed until the next unrelated
+  // repaint -- and two tabs could keep showing the levels they were painted
+  // with. Poll every 15 s (the HAL caches samples for 1.5 s) and repaint only
+  // main pages: the reader refreshes on every page turn, and a surprise full
+  // scan mid-reading would be worse than a slightly stale number.
+  {
+    static uint16_t lastBatteryPercent = 0xFFFF;
+    static bool lastBatteryKnown = false;
+    static unsigned long lastBatteryCheckMs = 0;
+    const unsigned long nowMs = millis();
+    if (nowMs - lastBatteryCheckMs >= 15000) {
+      lastBatteryCheckMs = nowMs;
+      const uint16_t battery = powerManager.getBatteryPercentage();
+      const bool known = powerManager.batteryPercentageKnown();
+      const bool firstSample = lastBatteryPercent == 0xFFFF;
+      if (battery != lastBatteryPercent || known != lastBatteryKnown) {
+        lastBatteryPercent = battery;
+        lastBatteryKnown = known;
+        const Activity* activity = activityManager.currentActivityPtr();
+        if (!firstSample && activity != nullptr && activity->mainTab() != MainTab::None &&
+            !activityManager.isReaderActivity() && !activityManager.isStandbyActivity() &&
+            !activityManager.isSwitchPending()) {
+          activityManager.requestUpdate();
+        }
+      }
+    }
+  }
+
   const unsigned long activityStartTime = millis();
   const bool readerWasActive = activityManager.isReaderActivity();
   activityManager.loop();
+  // Idle auto-release of a connected STA that nothing is using (dev Wi-Fi policy).
+  NetworkStartup::pollIdle(millis());
 #if defined(ENABLE_CHINESE_VERSION) && defined(BOARD_HAS_PSRAM)
   maybeOfferFontExtrasForMissingUiGlyph();
 #endif

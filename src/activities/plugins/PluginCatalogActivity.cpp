@@ -35,6 +35,7 @@
 #include "util/PluginPickerLayout.h"
 #include "util/QrUtils.h"
 #include "util/StringUtils.h"
+#include <HalPowerManager.h>
 
 namespace fui = freeink::ui;
 
@@ -293,6 +294,7 @@ bool PluginCatalogActivity::loadManifest() {
 }
 
 bool PluginCatalogActivity::loadBrowseListIndex(int& status) {
+  HalPowerManager::Lock powerLock(/*quiet=*/true);
   status = 200;  // no index configured is a successful no-op
   if (manifest.browseListsUrl.empty() || manifest.isXmlList()) return true;
 
@@ -435,6 +437,10 @@ PluginCatalogActivity::PluginCatalogActivity(GfxRenderer& renderer, MappedInputM
 PluginCatalogActivity::~PluginCatalogActivity() = default;
 
 int PluginCatalogActivity::apiRequest(const pluginhttp::RequestSpec& req, String& out) {
+  // Same rule as CatalogActivity::downloadFile: a page is waiting on this
+  // response and generates no input, so the governor would otherwise drop to
+  // 80 MHz mid-request.
+  HalPowerManager::Lock powerLock(/*quiet=*/true);
   return pluginhttp::request(session.get(), req.url, req.method, req.body, req.headers, out, MAX_API_RESPONSE);
 }
 
@@ -654,6 +660,7 @@ bool PluginCatalogActivity::refreshCredentialToken() {
 }
 
 bool PluginCatalogActivity::fetchBrowseResponse() {
+  HalPowerManager::Lock powerLock(/*quiet=*/true);
   loadConfig();
   if (!loadToken() && !(manifest.hasPasswordGrant() && refreshCredentialToken())) {
     state = State::NO_TOKEN;

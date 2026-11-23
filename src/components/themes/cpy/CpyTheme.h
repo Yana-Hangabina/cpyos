@@ -208,6 +208,11 @@ class CpyTheme final : public UpstreamStyleTheme {
   // Reader status bar: use the same capsule as the header chrome, so the number
   // sits inside it there too. The rect's width/height are the pill metrics.
   int drawStatusBarBattery(const GfxRenderer& renderer, int x, int y, bool showPercent) const override;
+  // FUI-drawn headers (control center, reader menu, chapter list, dated
+  // sub-pages) get the same capsule instead of a battery glyph with the
+  // percentage label beside it.
+  bool drawsHeaderBatteryCapsule() const override { return true; }
+  void drawHeaderBatteryCapsule(const GfxRenderer& renderer, Rect band, bool showPercent) const override;
 
  private:
   static Rect tabChipRect(const GfxRenderer& renderer, const Rect& band, const std::vector<TabInfo>& tabs, int index);

@@ -13,6 +13,34 @@ OTA 升级：新布局的数据地址会落在旧设备 app1 槽内。请使用�
 会回落到 UI 子集，并通过缺字提示提供 `cjk-core` 字体扩展下载。插入 SD 卡后首次开机，固件会
 把核心字体释放到 `/fonts/CPYOSCJKCore/`。
 
+## 0. PDF / XIP 构建同样必须完整安装
+
+带 MuPDF 引擎的构建（`readpico_pdf`，本仓库的 PDF/XIP 分支）使用独立的 `pdfmod` 分区和
+**另一张分区表**：app0 5.5 MiB、app1 5.375 MiB、`pdfmod` 1.875 MiB。本仓库这两张表的
+数据分区同为 `0xCD0000`，但★ **这句话只关于文件，不关于设备**：blob 是按绝对偏移读的，
+而设备上的表是「上一次刷机的人写进去的那张」。实测过的一台真机：它的 `spiffs` 在
+`0xE70000`（1.5 MiB），而本分支的 XIP 表把它放在 `0xCD0000`（3.2 MiB）——**基址与大小都会变**。
+`scripts/flash_pdf_xip.py` 因此在改表之前先读设备的真实分区表，若这一下会挪动数据分区就直接拒绝
+（`--skip-layout-check` 可强行越过）。不拦会是什么样：设备照常启动、esptool 逐条
+`Hash of data verified.`，而拼音 / 断词 / 语言包 / web 资源 / emoji 全部静默失效。
+
+普通固件与 XIP 固件之间互相切换时：
+
+- 必须使用网页刷机的「首次安装 / 恢复」，或
+  `python3 scripts/flash_pdf_xip.py --first-install`（完整安装再加数据包用 `--full`）；
+- 不能使用设备内 OTA，也不能用网页的「从 CPYOS 升级」：布局不同，app1 会压到数据分区；
+- **PDF 引擎的日常更新根本不需要刷机**：设置 → **PDF 引擎**（与「应用」「WiFi 网络」
+  「日期与时间」同一列表；这一行只在带 XIP 引擎的构建里出现）→ **检查更新**；设备自己联网取清单、下载，并在擦写前校验大小、
+  SHA-256 与「这份引擎是否配当前固件」。离线时把 `pdfmod.bin` 放 TF 卡根，同一菜单选
+  「从 /pdfmod.bin 安装？」。「SD 卡无 /pdfmod.bin」「引擎与固件不匹配」与正开着 PDF 时的拒绝，
+  都是保护而不是故障。
+- 开发侧仍可 `scripts/flash_pdf_xip.py --pdfmod-only` 或 `CMD:PDFMODINSTALL` 只重写引擎，不动 app；
+- app 改动后必须按新固件重建模块并一起刷入；依赖外部 CMap 的 PDF 需先把 CMaps
+  放到 SD 的 `/.crosspoint/cmaps`。
+
+发版工具尚未带“破坏性更新”标记；把该分支合回 public 时，需要在 release 清单/网页刷机与
+设备 OTA 中补上阻塞 OTA 的标记（见 `docs/engineering/pdf-xip.md` 的 OTA notes）。
+
 ## 0. 刷机前：整片备份
 
 Read Pico 没有 BOOT / RESET 按钮，第一次安装前必须做一次 16 MiB 整片备份：

@@ -128,7 +128,8 @@ inline SettingInfo buildFontSizeSetting(const SdCardFontRegistry* registry) {
   std::vector<std::string> labels;
   labels.reserve(sizes.size());
   for (const uint8_t pt : sizes) {
-    labels.push_back(std::to_string(pt) + " pt");
+    const bool native = readerFontPointSizeIsNative(registry, SETTINGS.sdFontFamilyName, pt);
+    labels.push_back(std::to_string(pt) + " pt" + (native ? "" : tr(STR_FONT_SYSTEM_SUFFIX)));
   }
 
   SettingInfo s;
@@ -147,8 +148,16 @@ inline SettingInfo buildFontSizeSetting(const SdCardFontRegistry* registry) {
     return 0;
   };
 
-  s.valueSetter = [sizes](uint8_t v) {
-    if (v < sizes.size()) SETTINGS.fontPointSize = sizes[v];
+  s.valueSetter = [sizes, registry](uint8_t v) {
+    if (v >= sizes.size()) return;
+    const uint8_t pt = sizes[v];
+    if (registry && !readerFontPointSizeIsNative(registry, SETTINGS.sdFontFamilyName, pt)) {
+      // A fixed .cpfont ships no such bitmap; keep the requested size and move
+      // the body to the built-in scalable face instead of snapping down.
+      SETTINGS.useBuiltinReaderFontAt(pt);
+    } else {
+      SETTINGS.fontPointSize = pt;
+    }
   };
 
   return s;
@@ -623,6 +632,11 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
             StrId::STR_TIME_TO_SLEEP, &CrossPointSettings::sleepTimeoutMinutes,
             {CrossPointSettings::MIN_SLEEP_TIMEOUT_MINUTES, CrossPointSettings::MAX_SLEEP_TIMEOUT_MINUTES, 1},
             "sleepTimeoutMinutes", StrId::STR_CAT_SYSTEM),
+        SettingInfo::Value(StrId::STR_WIFI_IDLE_TIMEOUT, &CrossPointSettings::wifiIdleTimeoutSeconds,
+                           {CrossPointSettings::WIFI_IDLE_TIMEOUT_MIN_SECONDS,
+                            CrossPointSettings::WIFI_IDLE_TIMEOUT_MAX_SECONDS,
+                            CrossPointSettings::WIFI_IDLE_TIMEOUT_STEP_SECONDS},
+                           "wifiIdleTimeoutSeconds", StrId::STR_CAT_SYSTEM),
         SettingInfo::Toggle(StrId::STR_SHOW_HIDDEN_FILES, &CrossPointSettings::showHiddenFiles, "showHiddenFiles",
                             StrId::STR_CAT_SYSTEM),
     });

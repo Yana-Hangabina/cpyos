@@ -18,6 +18,9 @@ permissions:
   pages: write
   id-token: write
 
+env:
+  UV_HTTP_RETRIES: 10
+
 concurrency:
   group: cpyos-release
   cancel-in-progress: false
@@ -74,11 +77,19 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Install uv
+        # Same installer the regular CI uses. uv resolves and installs the
+        # pioarduino dependency tree much faster than pip, and this step runs
+        # on every release.
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: "latest"
+          enable-cache: false
+
       - name: Install PlatformIO
         run: |
           set -euo pipefail
-          python3 -m pip install --upgrade pip
-          python3 -m pip install -U pioarduino==6.2.0
+          uv pip install --system -U pioarduino==6.2.0
 
       - name: Prepare the pioarduino platform
         run: python3 scripts/patch_pioarduino_cache.py --prepare-platform

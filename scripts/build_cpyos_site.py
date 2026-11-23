@@ -15,6 +15,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import shutil
 import sys
@@ -51,6 +52,118 @@ def check_manifest(release_dir: Path, name: str) -> None:
             fail(f'{name} references {path}, which is not in {release_dir}')
 
 
+def blob_header_app_tag(blob_bytes: bytes) -> str:
+    """The 32-byte appTag at PdfModuleHeader offset 60, as lowercase hex.
+
+    Same field `scripts/flash_pdf_xip.py::check_pairing` reads and the device
+    compares against the running image's `0xb0` ELF SHA before it will run the
+    engine.  A short read yields a short string, which simply never matches.
+    """
+    return blob_bytes[60:92].hex()
+
+
+def firmware_is_xip_build(firmware: Path) -> bool:
+    """True when this app image carries the XIP engine loader.
+
+    Basis: `PdfModuleRuntime.cpp` is entirely inside `#if defined(CROSSPOINT_PDF_XIP)`
+    and holds a log line no other translation refers to, so it cannot reach a normal
+    image; confirmed present in a real `readpico_pdf` build.
+
+    ★ Do NOT key this on '/pdfmod.bin'.  That string looks like a better marker and is
+    a trap: it is the text of STR_PDF_ENGINE_INSTALL ("From /pdfmod.bin?"), so it also
+    ships inside the embedded EN/ZH translation blob -- in *every* firmware, XIP or
+    not.  Keying on it would classify ordinary releases as PDF builds and then refuse
+    them for having no pdf-engine directory.  `test_translation_text_is_not_an_xip_marker`
+    pins that.
+    """
+    try:
+        blob = firmware.read_bytes()
+    except OSError:
+        return False
+    return b'refusing the XIP engine' in blob
+
+
+def check_pdf_engine(output: Path, firmware: Path | None = None) -> None:
+    """Verify the engine-update directory that ships beside the site.
+
+    `site/pdf-engine/` is what makes "update the PDF engine without re-flashing"
+    work: the device reads manifest-v1.txt, downloads the sibling pdfmod.bin and
+    checks size + sha256 before it erases anything.  Nothing else in this script
+    covered those two files, so the ordinary accident -- a fresh manifest
+    published beside a stale blob, or one of the two simply forgotten -- would
+    reach production and make 检查更新 fail on every device.
+
+    `firmware` is the app image published in the same release.  Comparing it with
+    the staged blob is the check the generator cannot do: the generator has the
+    build machine's `firmware.elf`, but only the published `.bin` proves which app
+    the engine was paired against.  An engine whose appTag is not this app's
+    `0xb0` ELF SHA is refused on load, so publishing the pair anyway would ship an
+    update that every device declines -- the same class of mistake as the
+    2026-11-19 crash, just caught on the host instead of on the panel.
+    """
+    engine = output / 'pdf-engine'
+    if not engine.is_dir():
+        # Absence used to be unconditional silence, which let the worst case
+        # through: release an XIP firmware and forget the engine entirely, and every
+        # device on it can never update PDF rendering again -- no 检查更新 can fix
+        # what was never published.  A non-XIP release is still unaffected.
+        if firmware is not None and firmware_is_xip_build(firmware):
+            fail(f'{firmware} is an XIP PDF build (it carries the engine loader) but '
+                 f'{engine} does not exist: stage the paired engine and its manifest -- '
+                 f'scripts/build_pdf_module.py, scripts/build_pdf_engine_manifest.py, then '
+                 f'copy both into site/pdf-engine/ (recipe in '
+                 f'docs/engineering/pdf-xip.md "Publishing an engine build")')
+        return
+    manifest = engine / 'manifest-v1.txt'
+    if not manifest.is_file():
+        fail(f'{engine} exists without manifest-v1.txt')
+    lines = [line for line in manifest.read_text(encoding='utf-8').splitlines() if line.strip()]
+    if not lines:
+        fail(f'{manifest} is empty')
+    app_tag = None
+    if firmware is None or not firmware.is_file():
+        # Publishing an engine you cannot prove is paired is exactly the mistake
+        # this function exists to catch, so a missing app image is a failure --
+        # not a skip.  A site-only engine republish still runs against the latest
+        # release directory, which always contains it.
+        fail(f'pdf-engine/ is staged but the release firmware {firmware} is missing; '
+             f'cannot verify the engine/app pairing')
+    image = firmware.read_bytes()
+    if len(image) >= 0xd0:
+        app_tag = image[0xB0:0xD0].hex()
+    else:
+        fail(f'{firmware} is too short to carry an esp_app_desc ELF SHA at 0xb0')
+    checked = 0
+    for line in lines:
+        fields = line.split('\t')
+        if len(fields) != 4:
+            fail(f'{manifest}: expected url/size/sha256/appTag, got {line!r}')
+        url, size_text, want_sha, app_tag_field = fields
+        if not app_tag_field or len(app_tag_field) != 64:
+            fail(f'{manifest}: bad appTag {app_tag_field!r}')
+        name = url.rsplit('/', 1)[-1]
+        blob = engine / name
+        if not blob.is_file():
+            fail(f'{manifest} references {name}, which is not in {engine}')
+        if size_text != str(blob.stat().st_size):
+            fail(f'{manifest} says {name} is {size_text} B, the file is {blob.stat().st_size} B')
+        blob_bytes = blob.read_bytes()
+        actual = hashlib.sha256(blob_bytes).hexdigest()
+        if actual != want_sha:
+            fail(f'{manifest} sha256 for {name} is {want_sha}, the file hashes to {actual}')
+        if app_tag_field != blob_header_app_tag(blob_bytes):
+            fail(f'{manifest} appTag {app_tag_field[:12]}… is not the appTag in {name}’s own header '
+                 f'({blob_header_app_tag(blob_bytes)[:12]}…): the manifest describes a different blob')
+        if app_tag is not None and app_tag != app_tag_field:
+            fail(f'{name} is paired for a different firmware: engine appTag {app_tag_field[:12]}… but '
+                 f'{firmware.name} carries ELF SHA {app_tag[:12]}… — devices running this release would '
+                 f'refuse the download, so rebuild the engine (scripts/build_pdf_module.py) and '
+                 f'restage it (scripts/build_pdf_engine_manifest.py)')
+        checked += 1
+    print(f'pdf-engine: {checked} asset(s) verified against {manifest.name}'
+          + (f' and paired with {firmware.name}' if app_tag else ''))
+
+
 def build(release_dir: Path, source: Path, output: Path, pages_base: str) -> dict:
     release_dir = release_dir.resolve()
     source = source.resolve()
@@ -81,6 +194,7 @@ def build(release_dir: Path, source: Path, output: Path, pages_base: str) -> dic
         shutil.rmtree(output)
     shutil.copytree(source, output)
     (output / '.nojekyll').write_text('', encoding='utf-8')
+    check_pdf_engine(output, release_dir / firmware_name)
 
     downloads = output / 'downloads' / version
     downloads.mkdir(parents=True, exist_ok=True)

@@ -86,7 +86,7 @@ machine and are summarized here by their key lines.
 | Network | JJWXC idle keep-alive reuse | V (fixed) | sessions idle >5 s are reset before reuse; a stale socket otherwise stalled the next request |
 | Network | WeRead online | V | logged-in session: shelf loads (5 books + cover over CDN), book detail (rating 8.7/10, intro), online chapter list, range cache 1–3 -> packaged 3-spine EPUB -> reader shows page 5/17 at 12% (2026-11-12) |
 | Network | Font extras manifest + download | V | manifest served by pages (3 packs), `完整 Emoji` 825 KB downloaded, SHA verified, row shows 已安装 (2026-11-12) |
-| Network | CloudZao developer resources (binding, BOOK/BADGE/FONT push, download ack) | U (code/build) | Settings → System → Device resources; `X-Resource-Key` from the ignored `plus_resource_key.local` (or `/.crosspoint/resource_key`), separate from `X-OTA-Key`. Binding code, list, size+SHA download, atomic install, ack. Books → `/books`, badges → `/badges`, fonts → `/.fonts`/`/fonts`. `.ebook` and `.ef` are shown unsupported and not acked. The shell image builds; a real account/mini-program push is the missing device pass. See `docs/plus-developer-resources.md` |
+| Network | CloudZao developer resources (binding, BOOK/BADGE/FONT push, download ack) | U (code/build) | Settings → System → Device resources; `X-Resource-Key` from the ignored `plus_resource_key.local` (or `/.crosspoint/resource_key`); protocol 1.1 also uses it for the OTA query. **Identity must be the Wi-Fi STA MAC** (`esp_read_mac(ESP_MAC_WIFI_STA)`); the eFuse base MAC gives a live `code=500 设备不存在或尚未绑定用户` even after a successful mini-program bind. Binding code, list, size+SHA download, atomic install, ack. Books → `/books`, badges/wallpapers → `/badges`, fonts → `/.fonts`/`/fonts`. `.ebook` and `.ef` are shown unsupported and not acked. The shell image builds; live `/next` with the real key + STA MAC returns `code=0` and the pushed wallpapers, so only the on-device tap-through remains. See `docs/plus-developer-resources.md` |
 | Network | JJWXC chapter purchase | B (account risk) | purchase path is private-code parity; not exercised on this account (risk-controlled; the maintainer asked not to spend) |
 | Network | OTA update check | V | page and Wi-Fi path work; the port answers `OTA is disabled on this port (no release channel before hardware validation)` by design. A worker that outlives the page now forces a reset instead of freeing its owner (use-after-free) or tearing lwIP down under its socket (2026-11-16) |
 | Network | Web transfer (HTTP upload/download/delete, settings/frontlight/screenshot APIs) | V | 17 B / 4 KiB / 128 KiB uploads 201, download sha256 equal, delete 200 (LAN session 2026-11-12). The transfer page draws the shared `http://<ip>/` scan QR in STA mode. Live 2026-11-16: the device joined `yyyyyyyhb` (192.168.101.18), the QR decoded with OpenCV to exactly `http://192.168.101.18/`, and the host on the same subnet got HTTP 200; `/`, `/files`, `/settings`, `/api/status`, `/api/files`, `/api/fonts`, `/files/en`, `/files/zh`, `/js/jszip.min.js` and `/api/screenshot.bmp` all returned 200 with expected types/sizes (screenshot 104,030 B). Hotspot path cannot run on this image (SoftAP row) |
@@ -132,7 +132,7 @@ machine and are summarized here by their key lines.
 
 | Area | Feature | Status | Notes |
 |---|---|---|---|
-| Network | CloudZao developer resources | U | Settings → System → Device resources + `resources` console hook. Existing `X-OTA-Key` path is independent and stays disabled until the community OTA key and a Plus manifest exist. Build: shell image `0x5cc8d0` B (6,080,720), 9% free in the 0x660000 slot. |
+| Network | CloudZao developer resources + OTA query | U | Settings → System → Device resources + `resources` console hook. Protocol 1.1 OTA query uses the same `X-Resource-Key` at `/api/firmware-ota/check` (board `Metalio E-Ink4 Plus`, chip `esp32s3`, app `脆皮鸭CPYOS`; test channel adds `X-OTA-Channel: test`). `has_update` is treated as “firmware exists”; the client compares versions. `X-OTA-Key` / `plus_ota_key.local` is retired. Live test-channel query returned `0.3.1-plus-test1`, `version_status=test`, 7,490,960 B. Publishing uses the authenticated community-firmware multipart endpoints (release CI). Build: shell image `0x5ce790` B (6,088,592), 9% free in the 0x660000 slot; the 2026-11-17 app0/app1 flash was verified, and the 2026-11-18 OTA-query build is compiled but not flashed. |
 
 ## 2026-11-16 batch (implemented, build-verified, device pending)
 
@@ -213,9 +213,11 @@ has a concrete blocker; none is silently missing.
 4. LAN browser pass: `/plugins-run` executes a test plugin job; Settings shows a
    `mount:"settings"` plugin; `/api/opds` and `/api/wifi` add/edit/delete, and
    the credential files stay unchanged when a request omits the password.
-5. OTA stays blocked on purpose: this port has no release channel (a Read Pico
-   manifest would target the wrong SoC); power-off is a PMU handoff; see
-   `docs/engineering/metalio-eink4-plus-gaps.md` §2/§2a.
+5. OTA: the Plus uses its own CloudZao protocol 1.1 path (`plus_ota`), not the
+   shared Read Pico `OtaUpdater`. Test-channel query is live-verified; the
+   stable 404 is expected until a stable version is published. Release CI is
+   `cpyos-plus-*`; see `docs/plus-developer-resources.md`. Power-off is a PMU
+   handoff; see `docs/engineering/metalio-eink4-plus-gaps.md` §2/§2a.
 6. Battery-only operation stays gated on the UV-cutoff/power-off port (§2a).
 
 ## Memory budget (measured 2026-11-16, shell image)

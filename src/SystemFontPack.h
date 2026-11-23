@@ -21,7 +21,7 @@ namespace system_font_pack {
 bool begin(GfxRenderer& renderer);
 
 // Register the wanted point sizes and release faces that are no longer needed.
-// Sizes outside 10..34 are ignored. Safe to call when the pack is not ready.
+// Sizes outside 10..40 are ignored. Safe to call when the pack is not ready.
 void configure(GfxRenderer& renderer, const uint8_t* pointSizes, size_t count);
 
 void release(GfxRenderer& renderer);

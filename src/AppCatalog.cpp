@@ -10,7 +10,6 @@
 #include "OpdsServerStore.h"
 #include "activities/Activity.h"
 #include "activities/ActivityManager.h"
-#include "booksource/BookSource.h"
 
 #if defined(CROSSPOINT_PLUGIN_RUNTIME)
 #include <Arduino.h>
@@ -54,8 +53,10 @@ void openWeRead() { activityManager.goToWeRead(); }
 #if !defined(CROSSPOINT_PLUGIN_RUNTIME)
 void openChineseChess() { activityManager.goToChineseChess(); }
 #endif
-#ifdef BOARD_HAS_PSRAM
+#if defined(BOARD_HAS_PSRAM) && defined(CROSSPOINT_BOOKSOURCE_JJWXC)
 void openJjwxc() { activityManager.goToJjwxc(); }
+#endif
+#ifdef BOARD_HAS_PSRAM
 void openWebBrowser() { activityManager.goToWebBrowser(); }
 #endif
 #endif
@@ -65,11 +66,13 @@ constexpr app_catalog::Entry kEntries[] = {
     {AppId::OpdsBrowser, StrId::STR_OPDS_BROWSER, UIIcon::Opds, &openOpdsBrowser},
 #ifdef ENABLE_CHINESE_VERSION
     {AppId::WeRead, StrId::STR_WEREAD_TITLE, UIIcon::WeRead, &openWeRead},
-#ifdef BOARD_HAS_PSRAM
-    // Requires PSRAM: the catalogue scratch buffer and the chapter/shelf vectors
-    // are far larger than the C3's ~380 KB internal-RAM budget, and a failed
-    // allocation aborts under -fno-exceptions rather than degrading.
+#if defined(BOARD_HAS_PSRAM) && defined(CROSSPOINT_BOOKSOURCE_JJWXC)
+    // Requires PSRAM and the private source component. Advertising the tile
+    // when the component is absent turned a normal "not built" image into a
+    // dead tap: goToJjwxc() returns silently with a null source.
     {AppId::Jjwxc, StrId::STR_JJWXC_TITLE, UIIcon::Jjwxc, &openJjwxc},
+#endif
+#ifdef BOARD_HAS_PSRAM
     // The browser keeps a 2 MiB fetch buffer and a PSRAM-backed document; the
     // same -fno-exceptions abort applies to C3's internal-RAM budget.
     {AppId::WebBrowser, StrId::STR_BROWSER_TITLE, UIIcon::Browser, &openWebBrowser},
@@ -120,25 +123,6 @@ constexpr app_catalog::Entry kEntries[] = {
 };
 
 constexpr int kCount = static_cast<int>(sizeof(kEntries) / sizeof(kEntries[0]));
-
-// The catalog is compiled from feature flags, but the JJWXC tile is also a
-// component: the public tree builds without the private source, where the
-// opener is a silent no-op. A tile that does nothing when tapped is worse than
-// no tile, so entries with no linked implementation are dropped at runtime
-// (the private source registers itself on first `active()`).
-bool entryAvailable(const app_catalog::Entry& entry) {
-  if (entry.id == AppId::Jjwxc) return booksource::active() != nullptr;
-  return true;
-}
-
-std::vector<app_catalog::Entry> availableEntries() {
-  std::vector<app_catalog::Entry> out;
-  out.reserve(kCount);
-  for (const auto& entry : kEntries) {
-    if (entryAvailable(entry)) out.push_back(entry);
-  }
-  return out;
-}
 
 constexpr bool idsAreUnique() {
   for (int i = 0; i < kCount; ++i) {
@@ -232,7 +216,7 @@ app_catalog::Entry pluginEntry(const int index) {
 
 void ensureReady() {
   if (!gReady) {
-    gEntries = availableEntries();
+    gEntries.assign(kEntries, kEntries + kCount);
     gReady = true;
   }
   if (gDirty) app_catalog::refreshPlugins();
@@ -262,7 +246,7 @@ void refreshPlugins() {
   std::sort(gPlugins.begin(), gPlugins.end(),
             [](const PluginRow& a, const PluginRow& b) { return a.id < b.id; });
 
-  gEntries = availableEntries();
+  gEntries.assign(kEntries, kEntries + kCount);
   for (int i = 0; i < static_cast<int>(gPlugins.size()); ++i) {
     gEntries.push_back(pluginEntry(i));
   }
@@ -315,20 +299,11 @@ const Entry& at(const int index) {
 
 #else
 
-const std::vector<Entry>& baseEntries() {
-  static const std::vector<Entry> entries = availableEntries();
-  return entries;
-}
-
-int count() { return static_cast<int>(baseEntries().size()); }
+int count() { return kCount; }
 
 const Entry& at(const int index) {
-  const auto& entries = baseEntries();
-  const int clamped = index < 0 ? 0
-                                : (index >= static_cast<int>(entries.size())
-                                       ? static_cast<int>(entries.size()) - 1
-                                       : index);
-  return entries[static_cast<size_t>(clamped)];
+  const int clamped = index < 0 ? 0 : (index >= kCount ? kCount - 1 : index);
+  return kEntries[clamped];
 }
 
 #endif  // CROSSPOINT_PLUGIN_RUNTIME
@@ -410,7 +385,7 @@ int visibleCount(const uint32_t hiddenMask, const bool hasOpdsServers) {
 #else
   const uint32_t mask = effectiveHiddenMask(hiddenMask, hasOpdsServers);
   int visibleCount = 0;
-  for (const auto& entry : baseEntries()) {
+  for (const auto& entry : kEntries) {
     if ((mask & appBit(entry.id)) == 0) ++visibleCount;
   }
   return visibleCount;
@@ -432,10 +407,9 @@ int visibleToAppIndex(const uint32_t hiddenMask, const bool hasOpdsServers, cons
   return -1;
 #else
   const uint32_t mask = effectiveHiddenMask(hiddenMask, hasOpdsServers);
-  const auto& entries = baseEntries();
   int visible = 0;
-  for (int i = 0; i < static_cast<int>(entries.size()); ++i) {
-    if ((mask & appBit(entries[static_cast<size_t>(i)].id)) != 0) continue;
+  for (int i = 0; i < kCount; ++i) {
+    if ((mask & appBit(kEntries[i].id)) != 0) continue;
     if (visible++ == visibleIndex) return i;
   }
   return -1;
