@@ -2017,9 +2017,14 @@ ancestry merge（`af94a86c`）把 GitHub 的 "behind" 归零；**没有**整包�
   （JSONL，默认关）。
 - **i18n**：英文词条先做可读性精简（EN blob 余量 4 B → 421 B），再加 3 个键后仍有余量；
   **未**启用放宽偏移格式的方案 A。数据分区需随该固件重刷。
-- **未采纳**：proportional scaling（列为后续参考）、clippings/BLE 子系统、SDK pin 升级、
-  上游 Plus 的 PlatformIO env（继续用 `ports/metalio_plus`）、Vocabulary 的独立查看 UI、
-  目录"可更新"排序、EEGO 几何、Niqqud/Harakat（字体不覆盖）、FtFont 跨字号共享（结构不同）。
+- **参考项后续也已落地**（`c6378339`、`9e2fadde`）：插件目录把"可更新"排前；EEGO A4 进度条
+  采用上游贴边/避圆角几何（运行时检测，照搬无实机）；查词前剥离希伯来 niqqud 与阿拉伯 harakat
+  （`CLIX_FOLD_VERSION` 4→5，首启全库重建一次）；设置 → 阅读新增「查看查词记录」
+  （最多 200 条，最新在前；`/Vocabulary.txt` 不再被书库当书收录）；SD 矢量字族的 UI 字号共享
+  reader 的 FreeType 面（`loadVariantOf`），不再每字号解析一次字体。
+- **仍未做**：proportional scaling（仅参考）、clippings/BLE 子系统、SDK pin 升级、上游 Plus 的
+  PlatformIO env（继续用 `ports/metalio_plus`）、SystemFontPack 的跨字号共享（每个字号仍需自带面）、
+  e4plus 的 SD 4-bit 写压力测试（需真机，且当前 S31 由其他 agent 使用）。
 - **验证**：`readpico` 与 `readpico_nosource` 构建 SUCCESS；M2–M6、line spacing、token
   boundary、bottom align、section LUT、CSS cascade/inherit、book cache prune、
   selection geometry/hold、quote anchor、annotation store×2、settings rows/icons、
