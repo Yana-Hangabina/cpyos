@@ -1943,3 +1943,27 @@ advance 与"到下一个字的 kern"在 **12.4 定点**相加后**只取整一�
   PSRAM 从 12.9 MB 回落到 11.0 MB。
 - **尚未做**：e4plus 的引擎更新页下载源/清单（`PdfEngineUpdate` 走共享路径，但站点还没有
   riscv 引擎条目）；CMaps 缺失时的 CJK 降级验证；PDF 的快速翻页/水波纹在 Plus 上的观感验收。
+
+### 67.15 旧 PDF 本地配置的收尾（2026-11-23）
+
+新 XIP 引擎落地后，**`[env:readpico_pdf]` 只认仓库 `platformio.ini` 的定义**
+（`extends = readpico_hardware`；`build_flags` 含 `CROSSPOINT_SYSTEM_FONT_PACK=1`、
+`CROSSPOINT_MUPDF=1`、`CROSSPOINT_PDF_XIP=1`；分区表 `partitions_readpico_xip.csv`）。
+
+- 本机 `platformio.local.ini`（gitignored）里旧的同名 env 已移除：它
+  `extends = env:readpico` 并 `build_unflags` 掉 `CROSSPOINT_SYSTEM_FONT_PACK` /
+  `CROSSPOINT_FONT_PACK_EMBEDDED` / `CROSSPOINT_WEB_ASSETS_FROM_PARTITION`，通过
+  `extra_configs` 遮蔽仓库定义。矢量字体落地后 `SdCardFontSystem.cpp` 只有在
+  `CROSSPOINT_SYSTEM_FONT_PACK` 下才引用 `system_core_font`，于是本地构建报
+  `'system_core_font' has not been declared`——这是配置遮蔽，不是合并丢内容。
+- 旧的 in-app MuPDF “full-link” 实验（`readpico_pdf_mupdf`，预编译 libmupdf、外置字体、
+  内嵌 web 资产）也一并移出活动配置；其**原文**保存在
+  `artifacts/legacy-config-20261123/`（README 说明用途与复活步骤，artifacts 不入库），
+  引擎侧配方仍在 `patches/mupdf/README.md`。复活时必须**改 env 名**，不能再叫
+  `readpico_pdf`，否则又会遮蔽仓库定义。
+- `[env:readpico_fontpack]` 与 `[env:c3_vector_probe]` 保留：前者引用的
+  `CROSSPOINT_EXTERNAL_FONTS` 仍被 `src/main.cpp`/`builtinFonts/all.h` 编译，且不遮蔽
+  任何仓库 section。
+- 验收：移除遮蔽后在本地 `platformio.local.ini` 生效的情况下
+  `pio run -e readpico_pdf` **SUCCESS**（180 s）；`pio project config` 显示
+  `env:readpico_pdf extends = readpico_hardware`。
