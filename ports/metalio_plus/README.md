@@ -381,7 +381,10 @@ The manifest (also shipped with each release) covers pinyin, web pages,
 hyphenation, the i18n pack, the emoji face and the 1.64 MB compressed reading
 core at spiffs +`0x180000`; 63 KB of the 3.125 MiB partition stay free.
 `flash_plus_data.py` refuses blobs outside the partition and never touches the
-app/bootloader regions.
+app/bootloader regions. `scripts/flash_plus_parity.sh` runs the whole bring-up
+(app0+app1, the six blobs, the engine upload and the managed install); rebuild
+`build/pdfmod-rv.bin` with `scripts/build_pdf_artifacts.sh` after every app
+build, because the engine is paired to the app ELF SHA at `+0xb0`.
 
 The current shell fits the **dual-OTA** table as well (6,088,592 B against the
 6,684,672 B slot), because the UI font subset moved into app0 and the 8pt CJK
