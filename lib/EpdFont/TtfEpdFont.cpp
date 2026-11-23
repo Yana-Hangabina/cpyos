@@ -188,7 +188,9 @@ bool TtfEpdFont::loadVariantOf(TtfEpdFont& master, const uint16_t pointSize, con
     f.weight = mf.weight;
     f.wantItalic = mf.wantItalic;
     f.twoBit = twoBit;
-    f.fourBit = mf.fourBit;
+    // UI-sized variants render through the 1-bit/gray UI path; 2-bit coverage
+    // keeps the shared face's glyph arena small (upstream #4308 does the same).
+    f.fourBit = false;
     f.sizePx = sizePx;
     f.cap = glyphCacheBytes;
     f.maxGlyphs = maxGlyphs;
