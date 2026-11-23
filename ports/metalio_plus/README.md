@@ -417,7 +417,7 @@ is meant to behave like Read Pico.
 | Area | Read Pico | Plus | Why |
 |---|---|---|---|
 | Bundled games | 2048/sokoban/gomoku/minesweeper/sudoku/chess | not built (`CROSSPOINT_PLUGIN_RUNTIME`) | the upstream catalog swaps built-in games for the plugin runtime on this target; games compiled but unreferenced are gc-sectioned |
-| File transfer | CrossPointWebServer: files, settings, plugins-run, WebDAV, Calibre mode | Plus `web_transfer`: files, fonts, diagnostics, screenshot, **WebDAV (11 methods)** and the **Calibre WebSocket upload on port 81**, plus USB MSC | board port owns an IDF httpd; WebDAV and Calibre already live in `main/webdav.cpp` / `ws_upload.cpp`, the settings/plugins-run pages are the only shared pages not served |
+| File transfer | CrossPointWebServer: files, settings, plugins-run, WebDAV, Calibre mode | Plus `web_transfer`: files, its own `/settings`, browser-plugin runner (`/plugin` + `/api/plugin-jobs`), **WebDAV (11 methods)** and the **Calibre WebSocket upload on port 81**, plus USB MSC | same feature surface, different page names/UX; nothing is ported from CrossPointWebServer because the Plus httpd already implements the protocols |
 | PDF engine | flash XIP `pdfmod` partition | SD file loaded into PSRAM at fixed vaddrs | S31 has no spare flash partition in the CPYOS table; PSRAM is larger |
 | PDF reading font | embedded core carrier + UI subset | same, provisioned through the data partition | identical rule once `flash_plus_data.py` has run |
 | Refresh features | DU/wave/band updates on the E0470 LCD path | panel driver provides its own waveform/refresh policy | different panel/board controller |
