@@ -3255,17 +3255,58 @@ void loop() {
                                         gpio.getPowerButtonHeldTime() <= X4PRO_POWER_CLICK_MAX_HOLD_MS;
 
 #if FREEINK_DEVICE_READPICO
-  // A 2.5 s hold opens the CPYOS shutdown card (parity with the Metalio Plus
-  // port); its confirm runs the PMU's cooperative power-off.  Pushed early on
-  // purpose: the card's scan needs ~0.4 s, so it is on screen when the user's
-  // 3 s hold ends.  Cancel keeps the device running; a shorter hold is a tap.
-  if (!powerWakeBlocked && powerReleasedSinceWake && millis() >= allowSleepAt &&
-      gpio.isPressed(HalGPIO::BTN_POWER) && gpio.getPowerButtonHeldTime() >= 2500 &&
-      !gpio.isPressed(HalGPIO::BTN_DOWN) && !activityManager.hasActivityNamed("PowerOff") &&
-      !activityManager.isSwitchPending() && !activityManager.isSleepActivity()) {
-    LOG_INF("MAIN", "Power held %lums -> shutdown card", gpio.getPowerButtonHeldTime());
+  // Read Pico's power key state, resilient to the PMU poll briefly reporting
+  // "not held" while the finger is still down (BoardReadPico clears a failed
+  // poll on purpose).  Without the 300 ms continuity window that blip looked
+  // like a release: the standby overlay opened mid-hold, the hold timer
+  // restarted, and the card only appeared after ~6 s stacked on the lock face.
+  static bool pwDown = false;
+  static unsigned long pwDownAt = 0;
+  static unsigned long pwReleaseAt = 0;
+  static unsigned long pwIgnoreUntil = 0;  // refractory: release bounce must not become a tap
+  const bool pwHeld = gpio.isPressed(HalGPIO::BTN_POWER);
+  const unsigned long pwNow = millis();
+  if (pwHeld && !pwDown) {
+    if (!(pwReleaseAt != 0 && pwNow - pwReleaseAt <= 300)) pwDownAt = pwNow;
+    pwReleaseAt = 0;
+    pwDown = true;
+  } else if (!pwHeld && pwDown) {
+    pwDown = false;
+    pwReleaseAt = pwNow;
+  }
+  // A 2.5 s hold opens the shutdown card (parity with the Metalio Plus port);
+  // its confirm runs the PMU's cooperative power-off.  Pushed early on purpose:
+  // the card's scan needs ~0.4 s, so it is on screen when the 3 s hold ends.
+  if (pwHeld && pwDownAt != 0 && pwNow - pwDownAt >= 2500 && !powerWakeBlocked && powerReleasedSinceWake &&
+      pwNow >= allowSleepAt && !gpio.isPressed(HalGPIO::BTN_DOWN) &&
+      !activityManager.hasActivityNamed("PowerOff") && !activityManager.isSwitchPending() &&
+      !activityManager.isSleepActivity()) {
+    LOG_INF("MAIN", "Power held %lums -> shutdown card", pwNow - pwDownAt);
+    pwDownAt = 0;  // one card per hold
+    // The release that follows can bounce: the PMU reported a 110 ms phantom
+    // press right after a 2.5 s hold and it opened standby on top of the card.
+    // The whole remainder of this gesture is inert.
+    pwIgnoreUntil = pwNow + 1200;
     activityManager.pushActivity(std::make_unique<PowerOffActivity>(renderer, mappedInputManager));
     return;
+  }
+  // Decide the release only after the continuity window: a short press is the
+  // standby tap, a hold that already opened the card does nothing here.
+  if (!pwHeld && pwReleaseAt != 0 && pwNow - pwReleaseAt > 300) {
+    const unsigned long heldFor = (pwDownAt != 0) ? pwReleaseAt - pwDownAt : 0;
+    const bool wantStandby = SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::STANDBY;
+    if (pwDownAt != 0 && heldFor <= 1200 && heldFor >= 50 && wantStandby && !powerWakeBlocked &&
+        powerReleasedSinceWake && pwNow >= allowSleepAt && pwNow >= pwIgnoreUntil &&
+        !activityManager.isStandbyActivity() && !activityManager.hasActivityNamed("PowerOff")) {
+      LOG_INF("MAIN", "Power tap (%lums) -> standby", heldFor);
+      pwDownAt = 0;
+      pwReleaseAt = 0;
+      activityManager.goToStandby();
+      return;
+    }
+    pwDownAt = 0;
+    pwReleaseAt = 0;
+    if (heldFor < 50) pwIgnoreUntil = pwNow + 250;  // swallow the bounce, not the user
   }
 #else
   if (!x4ProAwaitingClickWindow && !powerWakeBlocked && powerReleasedSinceWake && millis() >= allowSleepAt &&
@@ -3286,6 +3327,7 @@ void loop() {
   // comment-cache worker) and the next press/Back pops back to it. Reader
   // actions such as PAGE_TURN/FOOTNOTES keep their own binding and are not
   // intercepted here.
+#if !FREEINK_DEVICE_READPICO
   if (SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::STANDBY && !powerWakeBlocked &&
       powerReleasedSinceWake && millis() >= allowSleepAt && !activityManager.isStandbyActivity() &&
       mappedInputManager.wasReleased(MappedInputManager::Button::Power)) {
@@ -3293,6 +3335,7 @@ void loop() {
     activityManager.goToStandby();
     return;
   }
+#endif  // !FREEINK_DEVICE_READPICO
 
   // Consume the wake barrier after the handlers above have ignored the key for
   // this frame: the release edge and "not pressed" are safe from the next frame

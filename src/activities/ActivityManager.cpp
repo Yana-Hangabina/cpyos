@@ -961,6 +961,9 @@ void ActivityManager::goToStandby() {
       (deferredPush && deferredPush->name == "Standby")) {
     return;
   }
+  LOG_INF("ACT", "standby requested from %s (stack=%zu held=%lu)",
+          currentActivity ? currentActivity->debugName() : "none", stackActivities.size(),
+          static_cast<unsigned long>(gpio.getPowerButtonHeldTime()));
   auto activity = makeUniqueNoThrow<StandbyActivity>(renderer, mappedInput);
   if (!activity) {
     LOG_ERR("ACT", "OOM: standby");
