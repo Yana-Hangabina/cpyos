@@ -439,8 +439,12 @@ InstallStatus installFromSdFile(const char* path) {
     Storage.remove(tmp.c_str());
     return InstallStatus::IoError;
   }
-  unload();
-  LOG_INF("PDFM", "engine installed from %s", path);
+  // Do NOT unload here: on S31 an unmap invalidates caches that live PSRAM
+  // state (framebuffer, page cache) is still using, and the same experiment
+  // aborted the reader on exit.  The new image is used the next time the engine
+  // is mapped (typically the next boot); the current session keeps running the
+  // engine it already validated.
+  LOG_INF("PDFM", "engine installed from %s; mapping kept until the next load", path);
   return InstallStatus::Ok;
 }
 

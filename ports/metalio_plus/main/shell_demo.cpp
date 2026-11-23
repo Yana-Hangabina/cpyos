@@ -929,7 +929,7 @@ void consoleHelp() {
     // Bench/debug hooks (kept on one line so `help` stays scannable).
     printf("          act aikey areatest audio badge btmap cleanrect vcom battlog boothang btaudio cat cellprobe cellular cellularforget clean "
            " confirm cpu dict dns embfont fastturn fbclear fbink flpresent hash httpprobe imgtest logtest ls mkdir open orient "
-           " part pdfassets pdfengineupdate pdfengineurl <https://url> plugindemo [path] pluginloop <n> [path] plugins pluginlaunch <id> putfilefast <path> <bytes> "
+           " part pdfassets pdfengineupdate pdfengineurl <https://url> plugindemo [path] pluginloop <n> [path] plugins pluginlaunch <id> putfilefast <path> <bytes> pdfengineinstall <path> "
            " pwrdemo pwrhold reboot resolve retrysd ring rm sdformat sdhealth sdhealthfail sdremount sdpark sdrename "
            " sdstress sleepbadge slpdiag slpusb standby sync tail textaa touchdown touchup voiceprobe volume vtext wave wifisaved\n");
 }
@@ -2937,6 +2937,12 @@ void consoleExec(char* line) {
         }
     } else if (strcmp(command, "pdfassets") == 0) {
         printf("pdfassets: %s\n", ensurePdfAssets() ? "ok" : "fail");
+    } else if (strcmp(command, "pdfengineinstall") == 0) {
+        if (args == nullptr || *args == '\0') {
+            printf("usage: pdfengineinstall </path/to/pdfmod.bin>\n");
+        } else {
+            printf("pdfengineinstall: %d\n", static_cast<int>(pdf_module::installFromSdFile(args)));
+        }
 #endif
     } else if (strcmp(command, "httpprobe") == 0) {
         consoleHttpProbe(args);
