@@ -2139,3 +2139,35 @@ ancestry merge（`af94a86c`）把 GitHub 的 "behind" 归零；**没有**整包�
   ★ 顺带修了 **UI 子集缺字**：`scripts/build_ui_font_subset.py` 重新生成后
   `擎/构/染/槽/活/渲/闲` 七个界面用字补齐，`test_system_font_pack` 由 4 项失败回到 **9/9**；
   `CPYOSHanSansSC-UI.ttf` 298,692 B、`cpyos_han_sans.def` 195,089 B（**app 必须重编**才会嵌入）。
+
+## 87. e4plus 适配并入 dev 与构建修复（2026-11-23 晚）
+
+`work/e4p-parity` 的 22 个提交已并入 `dev`（merge `be4aa51c`，唯一文本冲突是 AGENTS.md，
+两边小节都保留）。并入后 dev 自身暴露出三处**先前就存在**的断点（不是合并引入的），已修：
+
+1. **Plus/私有组件的点击 API**：dev 的 `MappedInputManager::wasTapInRect` 已改为 `const Rect&`，
+   而 `plus_transfer_activity` / `plus_voice_memo_activity` / `plus_camera_activity` 与
+   私有 `src/jjwxc/app/JjwxcActivity.cpp` 仍在用四参数旧签名。Plus 侧改为传 `Rect` 或
+   `wasScreenTapped`；JJWXC 的免责声明/搜索 chip/详情胶囊同样改用 `Rect`。
+   **`src/jjwxc` 未跟踪，这些修复只存在于本地 dev 树，需同步回私有仓。**
+2. **About 页**：`Tma525c` 只在**更新版** freeink-sdk 里，而本树子模块仍是旧检出
+   （`git submodule status` 显示未初始化，目录是复制来的旧树）。已去掉该 case（回退到 "?"），
+   待子模块按 §38 正式更新后可恢复。
+3. **词库记录**：dev 新增 `src/vocabulary/VocabularyStore.cpp`，PlatformIO 的递归源码过滤能编到，
+   但 Plus 的 CMake 用的是 `src/*.cpp` 非递归 glob → 链接期 `undefined reference`。
+   已加 `VOCAB_SRCS` glob 与 include。
+
+**构建**：dev `readpico_pdf` **SUCCESS**（RAM 27.7%、Flash 96.6%）；dev Plus（`CPYOS_PDF=1
+CPYOS_PLUS_JJWXC=1 … idf.py -B build_shell`）**SUCCESS**，镜像 6,386,432 B（2% 余量）。
+
+**串口工具坑（重要）**：macOS 上 pyserial 的 open/close 会拨 DTR/RTS，**会把 S31 打进 ROM
+download 模式**（日志止于 `boot:0x48 (DOWNLOAD(USB/UART0/SPI))`，心跳消失、命令无响应）。
+所以“控制台死了”经常只是芯片停在 download，不是固件。恢复=用 esptool 做一次 hard reset
+（`read_mac` 即可）后**不要再开串口**；确需交互请用 `idf.py monitor`。
+另外并入后的 UI 让内部堆更碎，20 KB 控制台栈可能创建失败（旧代码静默）：现在优先用
+**PSRAM 栈**建 `plus-console`，失败的写入 flash 的命令（`flash/ota/sdformat`）在 PSRAM 栈上
+明确拒绝，内部栈作回退。
+
+**设备状态**：当前 Plus 跑的是 dev 构建镜像（CORE/I18N 均正常），PDF 引擎与 UI 的端到端验证
+仍以先前 `work/e4p-parity` 镜像为准（同一份 PDF 代码）。待办不变：可用网络下的引擎更新、
+拔线后的光睡守卫、书签/批注与晋江入口的 UI 点验。
