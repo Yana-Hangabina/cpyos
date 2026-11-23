@@ -253,10 +253,15 @@ static bool gDeepReleasePending = false;
 void requestDeepRelease() { gDeepReleasePending = true; }
 
 bool flushDeepRelease() {
+#if defined(SIMULATOR)
+  gDeepReleasePending = false;
+  return false;
+#else
   if (!gDeepReleasePending) return false;
   if (esp_ptr_external_ram(esp_cpu_get_sp())) return false;
   gDeepReleasePending = false;
   return releaseRadioDeep();
+#endif
 }
 
 bool releaseRadioDeep() {
@@ -310,6 +315,10 @@ bool releaseRadioDeep() {
 }
 
 bool canAffiliate(const bool verbose) {
+#if defined(SIMULATOR)
+  (void)verbose;
+  return true;  // no esp heap caps under the native stub
+#else
   // What this is measured against, and what it is not:
   //   * granted, and the association then succeeded, at internal free=22,511 with
   //     largest=7,156 and DMA largest=5,620 (2026-11-20, after four PDF open/close
@@ -335,6 +344,7 @@ bool canAffiliate(const bool verbose) {
             static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_DMA)));
   }
   return false;
+#endif
 }
 
 bool setMode(GfxRenderer& renderer, const wifi_mode_t mode) {

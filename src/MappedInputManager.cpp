@@ -444,9 +444,15 @@ bool MappedInputManager::wasSwipeGeometry(int& sx, int& sy, int& ex, int& ey) co
 }
 
 bool MappedInputManager::wasPinch(float& scale) const {
+#if defined(SIMULATOR)
+  // The native input stub has no multi-touch contact list.
+  (void)scale;
+  return false;
+#else
   float nxCenter = 0.0f;
   float nyCenter = 0.0f;
   return gpio.wasMultiTouchPinch(scale, nxCenter, nyCenter);
+#endif
 }
 
 // Edge classification (which swipe counts as an edge gesture) lives in the

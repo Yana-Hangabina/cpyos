@@ -388,10 +388,11 @@ selection_hold、quote_anchor、annotation_store(×2)、settings row mapping/ico
 
 `pio run -e simulator_readpico` 的 native 桩还缺多个 dev 专用接口：`HalDisplay` 的
 `idlePowerTick/takePanelPushStats/waitForScanIdle`（已在本树用 `#if defined(SIMULATOR)` no-op
-修掉，commit `68537a26`），以及外部 pin 的 `HalGPIO::wasMultiTouchPinch`、
-`NetworkStartup` 使用的 `esp_cpu_get_sp`/`MALLOC_CAP_*` 等。后两者在外部仓库
-（`platformio.ini:404` 固定 commit），**不是本轮改动**，需要升级/打补丁该外部包补齐。
-真机目标不受影响。
+修掉，commit `68537a26`），`HalGPIO::wasMultiTouchPinch`、`NetworkStartup` 的 `esp_cpu_get_sp`/`MALLOC_CAP_*`
+（已在本树加 SIMULATOR 守卫），还有 `PowerOffActivity` 直接 include `BoardReadPico.h`、
+`HalPowerManager::Lock` 的构造签名、`ActivityManager` 的任务转储 API 等。后者是 dev 长期
+累积的 native 桩缺口，**不是本轮改动**，要修需要为该外部 simulator 包做一次系统性升级/补丁。
+**真机目标不受影响**；本轮到此为止。
 
 ### 9.7 查词返回恢复选区（参考项 #2，已构建）
 
