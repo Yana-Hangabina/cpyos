@@ -941,7 +941,7 @@ void consoleHelp() {
            "          wipe <dir> | ota [check|url <u>|channel 0|1] | resources | pageturn 0|1 | pwroff\n");
     // Bench/debug hooks (kept on one line so `help` stays scannable).
     printf("          act aikey areatest audio badge btmap cleanrect vcom battlog boothang btaudio cat cellprobe cellular cellularforget clean "
-           " confirm cpu dict dns embfont fastturn fbclear fbink flpresent hash httpprobe imgtest logtest ls mkdir open orient "
+           " confirm cpu dict dns embfont fastturn fbclear fbink flpresent hash httpprobe imgtest jjwxc logtest ls mkdir open orient "
            " part pdfassets pdfengineupdate pdfengineurl <https://url> plugindemo [path] pluginloop <n> [path] plugins pluginlaunch <id> putfilefast <path> <bytes> pdfengineinstall <path> "
            " pwrdemo pwrhold reboot resolve retrysd ring rm sdformat sdhealth sdhealthfail sdremount sdpark sdrename "
            " sdstress sleepbadge slpdiag slpusb standby sync tail textaa touchdown touchup voiceprobe volume vtext wave wifisaved\n");
