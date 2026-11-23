@@ -1837,3 +1837,17 @@ advance 与"到下一个字的 kern"在 **12.4 定点**相加后**只取整一�
 设备上另外揪出并修掉三个真缺陷：`hasStackedActivity` 的 `const char*` 指针比较（恒 false）、
 `CMD:LOCK` 台架栈 4 KiB 溢出、退出卸载引擎导致的 `Cache error`（卸载已关闭；深度射频释放改为
 阅读器调度、主循环在内部栈执行）。详见 `docs/engineering/pdf-reader-round-report.md`。
+
+### 85.18 电源键：Pico 上的“关机确认卡”（2026-11-23，已上机）
+
+官方 `read_pico_firmware` 的默认关机是 **PMU 协作断电**（`PMU_CMD_HOST_REQUEST_OFF 0x0311` → `SHUTDOWN_REQUESTED` →
+`SHUTDOWN_READY`，PMU 拉低 EN），不是 ESP 深睡；本仓 SDK 早已实现 `BoardReadPico::pmuPowerOff()`。
+共享 `src/main.cpp` 之前没接线：长按 400 ms 直接软睡（`pmuSoftSleep`）。现按用户要求与 e4plus 对齐：
+
+- **2.5 s 按住 → `PowerOffActivity` 确认卡**（标题/两行/取消·关机，样式与 Plus 相同）；确认 → 画「已关机」鸭子屏 →
+  `pmuPowerOff()`（失败回退重启）；取消/Back 回原页。**短按仍进待机；超时休眠仍走软睡**。
+- ★ **PMU 的电源键边沿会抖**：松手瞬间可能报一个 ~110 ms 的幽灵按压，以及按住中偶发“未按住”。
+  所以电源手势必须是**带连续性的状态机**：300 ms 内的“松开-再按下”算同一次按住；弹卡后 1.2 s 抑制窗；
+  短按要求 ≥50 ms；关机卡在场时绝不开待机。**不要退回 `wasReleased(Power)` 的裸判断。**
+- 台架：`CMD:PWROFFDEMO`（弹卡）、`CMD:CONFIRM`（确认关机）、`CMD:CANCEL`（取消）。
+- 设备验证：取消回原页且无 `Power tap` 行；确认后 USB 掉线（EN 拉低），长按约 1 秒开机。
