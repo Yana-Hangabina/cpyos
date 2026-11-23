@@ -2030,12 +2030,23 @@ advance 与"到下一个字的 kern"在 **12.4 定点**相加后**只取整一�
 - **CJK PDF（已通过）**：用 `cupsfilter` 生成 Type0/CID（PingFangSC、Identity-H）中文 PDF，
   `open /cjk.pdf` 走启动深链 → `opened: pages=1` → 页面渲染完整（截图
   `artifacts/plus_pdf_parity_20261123/cjk_device.png`）。中文正文无缺字；重排引擎启动。
-- **加密 PDF（发现缺陷，未修）**：Ghostscript 生成 RC4-40/R2、user 密码 `1234`
-  （主机 `gs` 验证：空/错密码打不开，`1234` 可开）。Plus 阅读器却 **直接 `opened: pages=2`、
-  没有弹出密码框、页面空白** —— 说明共享阅读器把“已打开但未认证”的 MuPDF 文档当成可读
-  （`pdf_needs_password` 没有被当作失败/提示条件），Read Pico 很可能同样受影响，需要在
-  `PdfDocument`/`PdfReaderActivity` 里修并双端验证。截图/log 在
-  `artifacts/plus_pdf_parity_20261123/locked_*`。
+- **加密 PDF（已修复并真机验证）**：Ghostscript 生成 RC4-40/R2、user 密码 `1234`
+  （主机 `gs` 验证：空/错密码打不开，`1234` 可开）。原缺陷是 `PdfDocument::load()` 从不调用
+  `fz_needs_password`/`fz_authenticate_password`，于是空白页直接打开。现在 `load()` 在打开后
+  检查加密：无密码或密码错误时置 `passwordRequired_`（并区分 `passwordWrong_`）后抛错，
+  阅读器据此弹键盘；输入 `1234` 后 `opened: pages=2` 且页面出正文。修复在共享阅读器里，
+  Read Pico 同一代码路径受益。日志/截图在 `artifacts/plus_pdf_parity_20261123/locked_*`。
+- **引擎安装覆盖已有文件（已修复）**：`pdfengineinstall` 第一次返回 0，第二次返回 4（IoError）。
+  两个独立原因：
+  ① **换 app 构建后引擎必然返回 3（Mismatch）** —— 引擎 appTag 是 app ELF 的 SHA-256
+     （运行时从 otadata 指向的 app 槽 `+0xb0` 读），每次重刷 app 都会变。**刷完 app 必须重建
+     引擎再上传**（`scripts/build_pdf_artifacts.sh` 直接从当前 ELF 取 tag；发布流程按 tag 出
+     manifest 正为此）。
+  ② 原子 `replaceFile`（remove+rename）在 Plus 的 FAT 上对已存在的大文件偶发失败；现在
+     `installFromSdFile` 失败时回退为**原地覆盖**（loader 仍校验 size/CRC/tag）。
+  真机：重建引擎后连续两次 `pdfengineinstall /pdfmod.bin` 均返回 **0**（第二次日志
+  `atomic engine replace failed; overwriting in place`），`/.crosspoint/pdf/pdfmod.bin`
+  保持 1,928,840 B。
 - **一次启动期 SHA 校验失败/引导崩溃（未复现）**：某次 `open /locked.pdf` 重启时 ROM 打印
   `SHA-256 comparison failed ... Attempting to boot anyway`，随后 2nd-stage bootloader 非法指令；
   之后自动恢复进阅读器。事后 `esptool verify-flash` 对 **app0(0x10000) 与 app1(0x670000)
@@ -2048,4 +2059,14 @@ advance 与"到下一个字的 kern"在 **12.4 定点**相加后**只取整一�
   也 `connect=0`（15 s）⇒ **是 AP 的互联网/TLS 质量，不是更新器代码**。真实成功路径仍需在能
   访问 GitHub/Pages 的网络复测；`pdfengineinstall`（下载后的安装步骤）已真机验证为 0。
 - **串口快传**：`putfilefast` 首轮偶发丢块（149,504 B 处 20 s 超时），重试即成功；
-  目前需调用方重试，未内建断点续传。
+  目前需调用方重试，未内建断点续传。上传后必须 `pdfengineinstall`；直接替换
+  `/.crosspoint/pdf/pdfmod.bin` 也不会出错，但下次 load 才会生效。
+- ★ **待复核的开局异常（2026-11-23 晚，未定性）**：重装引擎后再次 `open /cjk.pdf` 的启动深链里，
+  重排报 `FCM missing glyph U+597D/U+4E16/U+5C71/U+7591`（GB2312 常用字），首帧还伴随
+  一次 `line buffer underrun`（随后 `boot clean drive` 恢复），之后**串口控制台不再响应**
+  （心跳继续，`screenshot/info/reboot` 均无输出），最终 esptool ROM 同步报
+  `serial TX path is down`，需要**拔插 USB** 才能继续。
+  可能原因：启动深链在字体/资源尚未就绪时打开了重排，或该次启动的字体面选择落到无 CJK 的面；
+  控制台无响应与 underrun 是否同源也未知。**不要**把它当作已解决：下次设备回来先做
+  （a）正常进首页再开 `cjk.pdf` 对照；（b）完整抓取 boot 日志看 `[SFP]`/`shell step` 行；
+  （c）若只在启动深链复现，给 `open` 路由加“等字体就绪”或直接放弃这条 bench 入口。
