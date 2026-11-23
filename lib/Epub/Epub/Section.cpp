@@ -74,10 +74,13 @@ namespace {
 //             the way the non-hyphenated layout already did (upstream cb2a4c78)
 //   88 / 89 - CSS compound/id/descendant/child selectors and <pre> whitespace change
 //             which rules apply and how text is tokenized (upstream 0305aaa6, layout M1)
+//   89 / 90 - TrueType advances no longer round up before the final pixel snap, and
+//             headings are not hyphenated; both change cached line breaks
+//             (upstream d836ed4c + 4b6fdece)
 #ifdef ENABLE_CHINESE_VERSION
-constexpr uint8_t SECTION_FILE_VERSION = 89;
+constexpr uint8_t SECTION_FILE_VERSION = 90;
 #else
-constexpr uint8_t SECTION_FILE_VERSION = 88;
+constexpr uint8_t SECTION_FILE_VERSION = 89;
 #endif
 // Written into the version field while a build is in progress; patched to
 // SECTION_FILE_VERSION only when the build is finalized. An abandoned /

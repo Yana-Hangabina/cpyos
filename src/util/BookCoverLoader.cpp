@@ -197,7 +197,10 @@ std::string ensureThumbnail(const std::string& bookPath, const int height, bool*
     Epub epub(bookPath, "/.crosspoint");
     const std::string path = epub.getThumbBmpPath(height);
     return ensureCachedCover(path, !epub.hasCoverOverride(), generated, [&]() {
-      if (!epub.load(true, true)) return false;
+      // After a cache wipe the metadata cache is gone; read the cover straight
+      // from the EPUB instead of rebuilding the whole spine index on the Home
+      // first frame.
+      if (!epub.load(false, true)) return epub.generateThumbBmpFromSource(height);
       epub.setupCacheDir();
       return epub.generateThumbBmp(height);
     });
@@ -229,7 +232,7 @@ std::string ensureThumbnail(const std::string& bookPath, const int height, bool*
     Epub epub(fb2.getEpubPath(), "/.crosspoint");
     const std::string path = epub.getThumbBmpPath(height);
     return ensureCachedCover(path, false, generated, [&]() {
-      if (!epub.load(true, true)) return false;
+      if (!epub.load(false, true)) return epub.generateThumbBmpFromSource(height);
       epub.setupCacheDir();
       return epub.generateThumbBmp(height);
     });

@@ -504,18 +504,18 @@ void DictionaryDefinitionActivity::loop() {
   }
 
   const int totalPages = content.totalPages;
-  // Same tap zones as the reader page turns: left third = previous page,
-  // the rest = next. Back is the usual left-edge swipe.
-  int tx = 0;
-  int ty = 0;
-  if (mappedInput.wasScreenTapped(tx, ty)) {
-    if (tx < renderer.getScreenWidth() / 3) {
-      if (content.currentPage > 0) {
+  // Definitions have no reader menu, so the centre tap also turns pages. Use
+  // the shared reader gesture decoding so swipes and the user's tap/side
+  // settings behave exactly as in the book.
+  const ReaderUtils::TouchPageTurn turn = ReaderUtils::detectTouchPageTurn(renderer, mappedInput, false,
+                                                                           /*reserveReaderMenuTap=*/false);
+  if (turn.prev || turn.next) {
+    const bool canTurn = turn.prev ? content.currentPage > 0 : content.currentPage + 1 < totalPages;
+    if (canTurn) {
+      if (turn.prev)
         content.currentPage--;
-        requestUpdate();
-      }
-    } else if (content.currentPage + 1 < totalPages) {
-      content.currentPage++;
+      else
+        content.currentPage++;
       requestUpdate();
     }
     return;

@@ -27,6 +27,9 @@
 namespace fui = freeink::ui;
 
 namespace {
+// Holding Back for a second leaves the browser for Home; a tap keeps walking
+// the feed history one level at a time.
+constexpr unsigned long GO_HOME_MS = 1000;
 // Tells a dead server from a catalog that wants a password; both are a bare
 // "failed" to the fetch itself. Read right after a failed fetch.
 StrId feedFailureMessage() {
@@ -232,7 +235,8 @@ void OpdsBookBrowserActivity::navigateToEntry(const OpdsEntry& entry) {
 }
 
 void OpdsBookBrowserActivity::onBackButton() {
-  if (state == State::CHECK_WIFI || navigationHistory.empty()) {
+  if (state == State::CHECK_WIFI || navigationHistory.empty() ||
+      mappedInput.getHeldTime() >= GO_HOME_MS) {
     onGoHome();
   } else {
     currentPath = navigationHistory.back();

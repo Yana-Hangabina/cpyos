@@ -423,6 +423,8 @@ void ChapterHtmlSlimParser::startNewTextBlock(const BlockStyle& blockStyle) {
       }
 
       currentTextBlock->setBlockStyle(style.getCombinedBlockStyle(incoming, BlockStyle::CombineAxis::Vertical));
+      // The reused block may have been created on the other side of a heading boundary.
+      currentTextBlock->setHyphenationEnabled(blockHyphenationEnabled());
       currentBlockParagraphIndex = activeParagraphIndex;
 
       flushPendingAnchor();
@@ -449,8 +451,9 @@ void ChapterHtmlSlimParser::startNewTextBlock(const BlockStyle& blockStyle) {
   flushPendingAnchor();
   if (hasFailed()) return;
   currentTextBlock =
-      makeUniqueNoThrow<ParsedText>(extraParagraphSpacing, firstLineIndent, hyphenationEnabled, focusReadingEnabled,
-                                    blockStyle, collectTouchLinks, paragraphIndentSpaces, firstLineIndentPx);
+      makeUniqueNoThrow<ParsedText>(extraParagraphSpacing, firstLineIndent, blockHyphenationEnabled(),
+                                    focusReadingEnabled, blockStyle, collectTouchLinks, paragraphIndentSpaces,
+                                    firstLineIndentPx);
   if (!currentTextBlock) {
     LOG_ERR("EHP", "OOM: ParsedText (%u bytes)", static_cast<unsigned>(sizeof(ParsedText)));
     failAllocation("page layout");
@@ -1029,7 +1032,7 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
     }
 
     self->currentTextBlock = makeUniqueNoThrow<ParsedText>(
-        self->extraParagraphSpacing, self->firstLineIndent, self->hyphenationEnabled, self->focusReadingEnabled,
+        self->extraParagraphSpacing, self->firstLineIndent, self->blockHyphenationEnabled(), self->focusReadingEnabled,
         tableCellBlockStyle, self->collectTouchLinks, self->paragraphIndentSpaces, self->firstLineIndentPx);
     if (!self->currentTextBlock) {
       LOG_ERR("EHP", "OOM: table cell");
@@ -1546,6 +1549,8 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
     const auto accumulated =
         self->blockStyleStack.back().getCombinedBlockStyle(headerBlockStyle, BlockStyle::CombineAxis::Horizontal);
     self->blockStyleStack.push_back(accumulated);
+    // Mark the heading before the block opens so its own text is not hyphenated.
+    self->headingDepth = std::min(self->headingDepth, self->depth);
     self->startNewTextBlock(accumulated.withoutBottom());
     if (self->hasFailed()) return;
     self->boldUntilDepth = std::min(self->boldUntilDepth, self->depth);
@@ -1785,7 +1790,7 @@ void XMLCALL ChapterHtmlSlimParser::characterData(void* userData, const XML_Char
     const BlockStyle flowStyle =
         self->blockStyleStack.empty() ? BlockStyle() : self->blockStyleStack.back().withoutBottom();
     self->currentTextBlock = makeUniqueNoThrow<ParsedText>(
-        self->extraParagraphSpacing, self->firstLineIndent, self->hyphenationEnabled, self->focusReadingEnabled,
+        self->extraParagraphSpacing, self->firstLineIndent, self->blockHyphenationEnabled(), self->focusReadingEnabled,
         flowStyle, self->collectTouchLinks, self->paragraphIndentSpaces, self->firstLineIndentPx);
     if (!self->currentTextBlock) {
       LOG_ERR("EHP", "OOM: text block for character data");
@@ -2206,7 +2211,7 @@ void XMLCALL ChapterHtmlSlimParser::endElement(void* userData, const XML_Char* n
     const BlockStyle flowStyle =
         self->blockStyleStack.empty() ? BlockStyle() : self->blockStyleStack.back().withoutBottom();
     self->currentTextBlock = makeUniqueNoThrow<ParsedText>(
-        self->extraParagraphSpacing, self->firstLineIndent, self->hyphenationEnabled, self->focusReadingEnabled,
+        self->extraParagraphSpacing, self->firstLineIndent, self->blockHyphenationEnabled(), self->focusReadingEnabled,
         flowStyle, self->collectTouchLinks, self->paragraphIndentSpaces, self->firstLineIndentPx);
     if (!self->currentTextBlock) {
       LOG_ERR("EHP", "OOM: text block after table");
@@ -2214,6 +2219,11 @@ void XMLCALL ChapterHtmlSlimParser::endElement(void* userData, const XML_Char* n
       return;
     }
     self->wordsExtractedInBlock = 0;
+  }
+
+  // Leaving heading: the block opened after it hyphenates again.
+  if (self->headingDepth == self->depth) {
+    self->headingDepth = INT_MAX;
   }
 
   // Leaving bold tag

@@ -135,6 +135,11 @@ class ParsedText {
         hasRtlWord(false) {}
   ~ParsedText() = default;
 
+  // A block reused across a heading boundary (e.g. a <br> inside an h2) must
+  // pick up the new hyphenation state.
+  void setHyphenationEnabled(const bool enabled) { hyphenationEnabled = enabled; }
+  bool isHyphenationEnabled() const { return hyphenationEnabled; }
+
   void addWord(std::string word, EpdFontFamily::Style fontStyle, bool underline = false, bool attachToPrevious = false,
                uint32_t visibleTextOffset = 0, uint8_t linkId = 0);
   uint8_t addLinkTarget(const char* href);

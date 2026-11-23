@@ -634,6 +634,14 @@ void ActivityManager::exitActivity(const RenderLock& lock) {
 void ActivityManager::replaceActivity(std::unique_ptr<Activity>&& newActivity) {
   cancelIdleRender();
   mappedInput.resetHomeButtonInput();
+#if !defined(SIMULATOR)
+  // Same one-gesture-one-action rule as push: the finger that activated the
+  // previous screen must not also tap the incoming one (popup Cancel, panel
+  // Back, library -> reader).
+  gpio.clearTouchTapEvent();
+  mappedInput.suppressScreenTouch();
+#endif
+  standbyBackState = StandbyBackState::Idle;
   standbyBackState = StandbyBackState::Idle;
   if (deferredPush) {
     // A root replacement is the newer intent; do not let an older queued push
@@ -1051,6 +1059,14 @@ bool ActivityManager::hasStackedActivity(const char* name) const {
 void ActivityManager::popActivity() {
   cancelIdleRender();
   mappedInput.resetHomeButtonInput();
+#if !defined(SIMULATOR)
+  // Same one-gesture-one-action rule as push: the finger that activated the
+  // previous screen must not also tap the incoming one (popup Cancel, panel
+  // Back, library -> reader).
+  gpio.clearTouchTapEvent();
+  mappedInput.suppressScreenTouch();
+#endif
+  standbyBackState = StandbyBackState::Idle;
   standbyBackState = StandbyBackState::Idle;
   if (pendingAction.load() != PendingAction::None || pendingActivity) {
     // The activity that asked to pop is already being replaced or popped;

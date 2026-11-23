@@ -88,8 +88,10 @@ const char* touchControllerName(const BoardConfig::TouchController c) {
       return "CST816S";
     case BoardConfig::TouchController::Cst836u:
       return "CST836U";
+    case BoardConfig::TouchController::Tma525c:
+      return "TMA525C";
   }
-  return nullptr;
+  return "?";
 }
 }  // namespace
 

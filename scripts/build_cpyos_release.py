@@ -251,6 +251,11 @@ def build(version: str, root: Path, build_dir: Path, output: Path, notes: dict,
              'releases from the new layout are safe.'
              % (partitions['app1'][0], partitions['spiffs'][0]))
 
+    for part in app_parts:
+        limit = package_nightly_target.full_install_segment_limit(part['role'])
+        if limit is not None and part['size'] > limit:
+            fail(f'{part["name"]} is {part["size"]} bytes but its flash region is {limit}')
+
     firmware_asset = next(item for item in app_parts if item['role'] == 'firmware')
     if firmware_asset['size'] > partitions['app0'][1]:
         fail(f'{firmware_asset["name"]} is {firmware_asset["size"]} bytes but app0 is {partitions["app0"][1]}')

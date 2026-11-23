@@ -160,6 +160,9 @@ class MappedInputManager {
   const GfxRenderer& renderer;
 
   Button mapScreenDirection(Button button) const;
+  // Side page keys (Up/Down) follow the landscape orientation only when the
+  // "Orient Side Buttons" setting is on; portrait-inverted always swaps.
+  bool areSidePageButtonsSwapped() const;
   Labels mapFrontLabels(const char* back, const char* confirm, const char* left, const char* right) const;
   bool mapButton(Button button, bool (HalGPIO::*fn)(uint8_t) const) const;
   bool bleEdge(const std::array<bool, kButtonCount>& edges, Button button) const;
