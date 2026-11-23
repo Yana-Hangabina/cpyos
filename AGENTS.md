@@ -532,6 +532,31 @@ e4plus 必须 `esp32s31` + `partitions_plus_ota.csv`（两 6.375 MiB 槽），re
   运行时过滤已随之移除。
 - **PDF 在 e4plus**：本轮已完成适配（SD 载入 + PSRAM 执行），实现与验证见 §67.14。
 
+### 67.18 双板一致性验收（2026-11-23 晚，Plus 已刷入并实测）
+
+- **数据分区终于齐了**：`flash_plus_data.py` 写入六个 blob 后，启动日志
+  `[I18N] pack: 34 languages, 1868 keys ... ready`、`[CORE] carrier present: 1640274 -> 2555704 bytes`、
+  `[SDFS] Resident TTF /fonts/CPYOSCJKCore/... (2495 KB)`、`[SDFS] core font is the reader face at 16pt`、
+  `PDF font/CMap assets ready`（启动时自动装 assets）。此前“重排缺字/33 语言失效”都是**没刷数据分区**。
+  ★ **语言包必须用 app 构建写出的那份**（`ports/metalio_plus/build_shell/i18n_pack.dat`；
+  CMake 用 `--builtin-langs en,zh_cn` 生成 port_i18n 头），源码树那份 all-language pack 的
+  key/content 签名不同，启动会报 “different key set”。CI 的数据步骤已改为 cop y 构建产物。
+- **核心字体覆盖旧 SD 副本**：`SystemCoreFont::writeFile` 在 `replaceFile` 失败时先显式 remove 再 rename、
+  最后原地覆盖（Plus FAT 与引擎安装同一毛病）。修复后新载体被释放、reader face 切到 16pt 核心面。
+- **CJK 重排真机通过**：`open /cjk.pdf` 截图（`artifacts/plus_parity_resume_20261123/cjk_reflow_core.png`）
+  正文“你好，世界…山重水复疑无路…”完整无缺字；唯一方框是 PDF 里的西文弯引号 U+201C/201D
+  （核心字族没有这两码位，Read Pico 同样如此，属已知限制）。
+- **加密 PDF**：新生成的 RC4-40/user=1234 `/locked2.pdf` 真机弹键盘、输入 1234 后 `opened: pages=1`；
+  旧 `/locked.pdf` 的密码并不是 1234（不是代码问题）。键盘布局：数字 1/2/3/4 位于 (35,103,171,239)@y772，
+  OK (606,1144)，回退 (655,1010)。
+- **300 页长文档**：`/long-300.pdf` 正常识别并渲染（`render 6/300 … step`，每页约 3 s，无错误）。
+- **引擎安装**：同一 app 下 `pdfengineinstall` 连续两次返回 0（第二次走原地覆盖）。
+  换 app 后必须先重建引擎（appTag=ELF SHA），否则返回 3。
+- **待办**：①拔掉 USB 后验证“PDF 引擎已映射时 Standby 拒绝 light sleep”
+  （新增守卫 `StandbyActivity`，插线时 `shouldLightSleep` 本来就不睡，无法观察）；
+  ②网络引擎更新仍被 AP 的 TLS 掐断（`wolfSSL request failed status -1`），需可用网络复测；
+  ③PDF 书签/批注 UI 与晋江 App 入口在 Plus 上的点验（代码为共享实现）。
+
 ## 68. 清缓存不再销毁读者数据（2026-11-19，本树已构建 / 引擎已重新配对 / **未刷机**）
 
 推进 D1 的 EPUB 对齐审计时发现一个**六格式共存的数据丢失缺陷**：每本书的缓存目录
