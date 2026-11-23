@@ -1143,6 +1143,13 @@ void PdfReaderActivity::onExit() {
   // the NEXT open (mmu unmap + re-map cycle, 2/2 reproductions after this change
   // and none before it in the same workload).  "Resident only while reading" is
   // not worth a panic; the mapping and ~54 KB of .data/.bss stay for the session.
+  // ★ 2026-11-23 (S31): the same experiment was repeated on the Plus with the
+  // deferred flush running in the shell's main loop.  The unmap itself
+  // succeeded ("PSRAM free 13,826,160") and the next open caused an abort with
+  // a misaligned load before the reader repainted: unmapping invalidates
+  // caches that live PSRAM state (framebuffer/page cache) is still using.
+  // Both targets therefore keep the engine mapped for the session; the
+  // deferred-unload plumbing stays wired for a future safe implementation.
   constexpr bool kUnmapEngineOnExit = false;
   if (kUnmapEngineOnExit && workerStopped && pdf_module::openDocuments() == 0) {
     // onExit usually runs on the render task, whose stack is in PSRAM; unmapping

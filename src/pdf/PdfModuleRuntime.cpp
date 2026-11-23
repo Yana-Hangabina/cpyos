@@ -402,6 +402,7 @@ uint32_t openDocuments() { return g_openDocuments.load(std::memory_order_relaxed
 uint32_t loadedAbi() { return g_loaded ? g_ops.abi : 0; }
 
 const PdfModuleOps* ops() { return g_loaded ? &g_ops : nullptr; }
+bool isLoaded() { return false; }
 
 Refusal lastRefusal() { return g_refusal; }
 

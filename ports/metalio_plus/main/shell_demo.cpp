@@ -26,6 +26,11 @@
 #include "DeviceSecret.h"
 #include "PortContentCrypto.h"
 #include "usb_msc.h"
+#if defined(CROSSPOINT_PDF_XIP)
+#include "pdf/PdfAssets.h"
+#include "pdf/PdfEngineUpdate.h"
+#include "pdf/PdfModuleRuntime.h"
+#endif
 #include "web_transfer.h"
 #include "ws_upload.h"
 #include "plus_transfer_hooks.h"
@@ -792,6 +797,17 @@ extern "C" void cpyos_shell_demo(void) {
         LOG_ERR("PLUS", "font decompressor init failed");
     }
     sdFontSystem.begin(renderer);
+#if defined(CROSSPOINT_PDF_XIP_SD)
+    // Read Pico installs the MuPDF font/CMap bundle from its font setup; the
+    // Plus has no app1 carrier, so unpack the SD bundle once here (marker
+    // gated).  Without it non-embedded CJK fonts and CMaps are unavailable to
+    // the PDF engine until the bench-only `pdfassets` command runs.
+    if (ensurePdfAssets()) {
+        ESP_LOGI("PLUS", "PDF font/CMap assets ready");
+    } else {
+        ESP_LOGW("PLUS", "PDF font/CMap assets unavailable (stage /pdf_assets.bin)");
+    }
+#endif
     STEP_MEM("sd fonts ok; emoji");
     // Bundled emoji face from the spiffs partition. A missing pack only leaves
     // emoji as tofu; it never aborts. The reader re-applies its point size.
@@ -924,7 +940,8 @@ void consoleHelp() {
     // Bench/debug hooks (kept on one line so `help` stays scannable).
     printf("          act aikey areatest audio badge btmap cleanrect vcom battlog boothang btaudio cat cellprobe cellular cellularforget clean "
            " confirm cpu dict dns embfont fastturn fbclear fbink flpresent hash httpprobe imgtest logtest ls mkdir open orient "
-           " part plugindemo [path] pluginloop <n> [path] pwrdemo pwrhold reboot resolve retrysd ring rm sdformat sdhealth sdhealthfail sdremount sdpark sdrename "
+           " part pdfassets pdfengineupdate pdfengineurl <https://url> plugindemo [path] pluginloop <n> [path] plugins pluginlaunch <id> putfilefast <path> <bytes> pdfengineinstall <path> "
+           " pwrdemo pwrhold reboot resolve retrysd ring rm sdformat sdhealth sdhealthfail sdremount sdpark sdrename "
            " sdstress sleepbadge slpdiag slpusb standby sync tail textaa touchdown touchup voiceprobe volume vtext wave wifisaved\n");
 }
 
@@ -1419,6 +1436,83 @@ void consolePutFile(const char* args) {
     close(fd);
     printf("putfile: ok %u bytes\n", got);
 }
+
+// Flow-controlled bulk upload for images/assets that are too large for the
+// 64-byte putfile loop (and for when USB MSC/Wi-Fi is unavailable).  The host
+// sends at most one block, then waits for PFB_ACK before sending more, so the
+// USB-Serial/JTAG RX FIFO cannot be overrun; the stream is CRC32-checked and
+// the host compares it before trusting the file.
+void consolePutFileFast(const char* args) {
+    char path[192] = {};
+    unsigned size = 0;
+    if (args == nullptr || sscanf(args, "%191s %u", path, &size) != 2 || path[0] == '\0' || size == 0) {
+        printf("usage: putfilefast </path/on/card> <bytes>\n");
+        return;
+    }
+    char full[224];
+    if (strncmp(path, "/sdcard", 7) == 0) {
+        snprintf(full, sizeof(full), "%s", path);
+    } else {
+        snprintf(full, sizeof(full), "/sdcard%s", path);
+    }
+    const int fd = open(full, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) {
+        printf("putfilefast: cannot open %s\n", full);
+        return;
+    }
+    constexpr size_t kBlock = 2048;
+    uint8_t* buf = static_cast<uint8_t*>(heap_caps_malloc(kBlock, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (buf == nullptr) {
+        printf("putfilefast: no PSRAM\n");
+        close(fd);
+        return;
+    }
+    printf("PFB_READY\n");
+    fflush(stdout);
+    unsigned got = 0;
+    uint32_t crc = 0xffffffffu;
+    uint32_t lastDataMs = millis();
+    while (got < size) {
+        const size_t want = std::min<size_t>(kBlock, size - got);
+        // Drain a complete block before writing/ACKing.  The USB CDC delivers
+        // in small packets (64 B); ACKing each packet turned one 1 KiB block
+        // into sixteen host round trips and made the transfer far slower than
+        // the link allows.
+        size_t filled = 0;
+        while (filled < want) {
+            const size_t n = fread(buf + filled, 1, want - filled, stdin);
+            if (n == 0) {
+                if (millis() - lastDataMs > 20000) {
+                    printf("putfilefast: timeout at %u/%u\n", got, size);
+                    heap_caps_free(buf);
+                    close(fd);
+                    return;
+                }
+                vTaskDelay(pdMS_TO_TICKS(1));
+                continue;
+            }
+            filled += n;
+            lastDataMs = millis();
+        }
+        if (write(fd, buf, want) != static_cast<ssize_t>(want)) {
+            printf("putfilefast: write failed at %u\n", got);
+            heap_caps_free(buf);
+            close(fd);
+            return;
+        }
+        for (size_t i = 0; i < want; ++i) {
+            crc ^= buf[i];
+            for (int bit = 0; bit < 8; ++bit) crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
+        }
+        got += static_cast<unsigned>(want);
+        printf("PFB_ACK %u\n", got);
+        fflush(stdout);
+    }
+    heap_caps_free(buf);
+    close(fd);
+    printf("PFB_DONE %u %08x\n", got, static_cast<unsigned>(~crc));
+}
+
 
 // Direct SecureClient probe: separates TCP/TLS connect from the read path.
 void consoleTlsProbe(const char* args) {
@@ -2833,12 +2927,42 @@ void consoleExec(char* line) {
 #else
         printf("pluginlaunch: runtime not built\n");
 #endif
+#if defined(CROSSPOINT_PDF_XIP)
+    } else if (strcmp(command, "pdfengineurl") == 0) {
+        // Bench: point the engine updater at a local HTTPS server so the full
+        // manifest -> download -> install path can be exercised without
+        // publishing a release.  An empty argument clears the override.
+        pdf_engine::setManifestUrlOverride(args != nullptr && *args != '\0' ? args : nullptr);
+        printf("pdfengineurl: %s\n", pdf_engine::isConfigured() ? "set" : "cleared");
+    } else if (strcmp(command, "pdfengineupdate") == 0) {
+        if (!pdf_engine::startUpdate()) {
+            printf("pdfengineupdate: busy or not configured\n");
+        } else {
+            while (pdf_engine::updateInProgress()) vTaskDelay(pdMS_TO_TICKS(200));
+            const auto state = pdf_engine::pollUpdate();
+            const auto failure = pdf_engine::result().failure;
+            printf("pdfengineupdate: state=%d failure=%d\n", static_cast<int>(state), static_cast<int>(failure));
+            if (state == pdf_engine::State::Done) {
+                printf("pdfengineupdate: install=%d\n", static_cast<int>(pdf_engine::installFromTemp()));
+            }
+        }
+    } else if (strcmp(command, "pdfassets") == 0) {
+        printf("pdfassets: %s\n", ensurePdfAssets() ? "ok" : "fail");
+    } else if (strcmp(command, "pdfengineinstall") == 0) {
+        if (args == nullptr || *args == '\0') {
+            printf("usage: pdfengineinstall </path/to/pdfmod.bin>\n");
+        } else {
+            printf("pdfengineinstall: %d\n", static_cast<int>(pdf_module::installFromSdFile(args)));
+        }
+#endif
     } else if (strcmp(command, "httpprobe") == 0) {
         consoleHttpProbe(args);
     } else if (strcmp(command, "tlsprobe") == 0) {
         consoleTlsProbe(args);
     } else if (strcmp(command, "putfile") == 0) {
         consolePutFile(args);
+    } else if (strcmp(command, "putfilefast") == 0) {
+        consolePutFileFast(args);
     } else if (strcmp(command, "crypto") == 0) {
         printf("crypto: %s\n", freeink::content::portContentCryptoSelfTest() ? "ok" : "FAILED");
     } else if (strcmp(command, "cryptotest") == 0) {
@@ -3455,6 +3579,15 @@ extern "C" void cpyos_shell_loop(void) {
         }
     }
     activityManager.loop();
+#if defined(CROSSPOINT_PDF_XIP)
+    // Read Pico flushes the deferred PDF-engine unmap from its main loop.  The
+    // Plus owns the same loader API and must do the same, otherwise the mapped
+    // engine (code + rodata + data aliases) stays alive for the whole boot
+    // after the reader is left, which is neither parity nor necessary.
+    if (pdf_module::flushScheduledUnload(!activityManager.hasActivityNamed("PdfReader"))) {
+        ESP_LOGI("PLUS", "PDF engine unmapped after leaving the reader");
+    }
+#endif
     // Same network idle window as the reference main loop. Without this the
     // Plus port ignored SETTINGS.wifiIdleTimeoutSeconds completely.
     NetworkStartup::pollIdle(millis());

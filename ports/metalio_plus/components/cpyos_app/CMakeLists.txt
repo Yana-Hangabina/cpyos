@@ -240,10 +240,20 @@ if(CPYOS_JJWXC_ENABLED)
 endif()
 
 if(CPYOS_PDF_ENABLED)
+    # Target-specific engine manifest: one line, appTag = ELF SHA of the paired
+    # app.  Releases pin the exact tag's asset; the default points at the
+    # newest stable release.  CI overrides it so a test build updates from its
+    # own release rather than from "latest".
+    set(CPYOS_PDF_MANIFEST_URL
+        "https://github.com/Yana-Hangabina/cpyos/releases/latest/download/plus-pdf-engine-manifest.txt")
+    if(DEFINED ENV{CPYOS_PDF_ENGINE_MANIFEST_URL})
+        set(CPYOS_PDF_MANIFEST_URL "$ENV{CPYOS_PDF_ENGINE_MANIFEST_URL}")
+    endif()
     target_compile_definitions(${COMPONENT_LIB} PRIVATE
         CROSSPOINT_MUPDF=1
         CROSSPOINT_PDF_XIP=1
-        CROSSPOINT_PDF_XIP_SD=1)
+        CROSSPOINT_PDF_XIP_SD=1
+        "CPYOS_PDF_ENGINE_MANIFEST_URL=\"${CPYOS_PDF_MANIFEST_URL}\"")
     # The module calls these host services by absolute address; --gc-sections
     # would otherwise drop them from the app image.
     target_link_options(${COMPONENT_LIB} INTERFACE

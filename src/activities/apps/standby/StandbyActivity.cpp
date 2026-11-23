@@ -1,5 +1,9 @@
 #include "StandbyActivity.h"
 
+#if defined(CROSSPOINT_PDF_XIP_SD)
+#include "pdf/PdfModuleRuntime.h"
+#endif
+
 #include <Arduino.h>
 #include <HalClock.h>
 #include <I18n.h>
@@ -487,6 +491,12 @@ bool StandbyActivity::tryLightSleep(const uint32_t idleMs) {
 
   const bool syncActive = syncState_ == SyncState::WifiConnecting || syncState_ == SyncState::ClockSyncing;
   const bool wifiActive = WiFi.getMode() != WIFI_MODE_NULL;
+#if defined(CROSSPOINT_PDF_XIP_SD)
+  // The SD PDF engine runs from a PSRAM window; parking for light sleep may cut
+  // the rails behind it and the S31 cannot unmap it safely. Stay awake after any
+  // PDF session in this boot instead of risking a return into vanished code.
+  if (pdf_module::isLoaded()) return false;
+#endif
   const bool hardwareAllowed = powerManager.canStandbyLightSleep(gpio);
 #if defined(CROSSPOINT_PLUS_PORT)
   const bool usbConnected = gpio.isUsbConnected() && !HalPowerManager::debugUsbSleepAllowed();

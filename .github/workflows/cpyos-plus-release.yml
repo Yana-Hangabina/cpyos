@@ -80,6 +80,22 @@ jobs:
           bash patches/freeink-sdk/apply.sh
           bash patches/freeink-sdk-cff/apply.sh
 
+      - name: Check out the private JJWXC component
+        env:
+          JJWXC_DEPLOY_KEY: ${{ secrets.JJWXC_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$JJWXC_DEPLOY_KEY" ]; then
+            echo "::error::secrets.JJWXC_DEPLOY_KEY is not set; the Plus release must contain the JJWXC app"
+            exit 1
+          fi
+          mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"
+          printf '%s\n' "$JJWXC_DEPLOY_KEY" > "$HOME/.ssh/jjwxc"
+          chmod 600 "$HOME/.ssh/jjwxc"
+          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/jjwxc -o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes"
+          git clone --depth 1 git@github.com:Yana-Hangabina/cpyos-jjwxc.git src/jjwxc
+          test -f src/jjwxc/app/JjwxcActivity.cpp
+
       - name: Write the developer resource key
         env:
           CLOUDZAO_RESOURCE_KEY: ${{ secrets.CLOUDZAO_RESOURCE_KEY }}
@@ -96,11 +112,17 @@ jobs:
         run: |
           set -euo pipefail
           . "$IDF_PATH/export.sh"
+          # The PDF reader is part of the release; its engine/assets are shipped
+          # as separate release assets (the app slot cannot hold MuPDF).  The
+          # manifest URL is pinned to this exact tag so a test build updates
+          # from its own release instead of "latest".
+          export CPYOS_PDF=1
+          export CPYOS_PDF_ENGINE_MANIFEST_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/plus-pdf-engine-manifest.txt"
           cd ports/metalio_plus
           rm -rf build_shell sdkconfig
-          CPYOS_SHELL_DEMO=1 CPYOS_ACTIVITY_PROBE=1 CPYOS_UI_PROBE=1 \
+          CPYOS_PDF=1 CPYOS_PLUS_JJWXC=1 CPYOS_SHELL_DEMO=1 CPYOS_ACTIVITY_PROBE=1 CPYOS_UI_PROBE=1 \
             idf.py -B build_shell set-target esp32s31
-          CPYOS_SHELL_DEMO=1 CPYOS_ACTIVITY_PROBE=1 CPYOS_UI_PROBE=1 \
+          CPYOS_PDF=1 CPYOS_PLUS_JJWXC=1 CPYOS_SHELL_DEMO=1 CPYOS_ACTIVITY_PROBE=1 CPYOS_UI_PROBE=1 \
             idf.py -B build_shell -DPROJECT_VER="$APP_VERSION" reconfigure build
           python3 - "$APP_VERSION" <<'PY'
           import struct, sys
@@ -120,13 +142,61 @@ jobs:
           print("app image ok: project=%s version=%s size=%d" % (project, version, len(data)))
           PY
 
+      - name: Build the PDF engine and the asset bundle
+        run: |
+          set -euo pipefail
+          . "$IDF_PATH/export.sh"
+          SRC="$RUNNER_TEMP/mupdf-rv"
+          mkdir -p "$SRC"
+          curl -fsSL -o "$SRC/mupdf-src.tar.gz" \
+            https://mupdf.com/downloads/archive/mupdf-1.26.3-source.tar.gz
+          tar -xzf "$SRC/mupdf-src.tar.gz" -C "$SRC"
+          bash ports/metalio_plus/scripts/build_pdf_artifacts.sh \
+            --build build_shell \
+            --mupdf-src "$SRC/mupdf-1.26.3-source" \
+            --with-assets \
+            --manifest-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/plus-pdfmod.bin"
+
+      - name: Build the data-partition blobs
+        run: |
+          set -euo pipefail
+          python3 -m pip download --no-deps --quiet --dest /tmp/pywheel pypinyin==0.55.0
+          python3 scripts/generate_pinyin_db.py "$(ls /tmp/pywheel/pypinyin-*.whl)"
+          python3 scripts/generate_hyphenation_db.py
+          python3 scripts/build_web_pack.py
+          # The app build writes a pack whose key/content signatures match the
+          # compiled port_i18n header (--builtin-langs en,zh_cn). A pack built
+          # from the source tree's all-language header is rejected at boot.
+          cp ports/metalio_plus/build_shell/i18n_pack.dat build/i18n_pack.dat
+          python3 scripts/generate_data_manifest.py \
+            --partitions ports/metalio_plus/partitions_plus_ota.csv \
+            --out build/data_manifest_plus.txt
+
       - name: Stage the release asset
         run: |
           set -euo pipefail
           mkdir -p "dist/cpyos-plus/$BASE"
           cp ports/metalio_plus/build_shell/cpyos_metalio_plus.bin \
             "dist/cpyos-plus/$BASE/cpyos-plus-$APP_VERSION.bin"
-          (cd "dist/cpyos-plus/$BASE" && sha256sum *.bin > SHA256SUMS)
+          # Engine, assets and the one-line update manifest travel with the
+          # firmware so a Plus user can stage them on the SD card (the reader
+          # and its updater are in the image; MuPDF itself is not).
+          cp build/pdfmod-rv.bin "dist/cpyos-plus/$BASE/plus-pdfmod.bin"
+          cp build/pdf_full_assets.bin "dist/cpyos-plus/$BASE/plus-pdf-assets.bin"
+          cp build/pdf-engine-manifest.txt \
+            "dist/cpyos-plus/$BASE/plus-pdf-engine-manifest.txt"
+          # Data-partition blobs (i18n/web/pinyin/hyphen/emoji/reading core).
+          # The image runs without them, but the UI subset lacks the common
+          # Han reading face and 33 languages fall back to English; flash them
+          # with ports/metalio_plus/scripts/flash_plus_data.py.
+          cp build/pinyin.dat "dist/cpyos-plus/$BASE/pinyin.dat"
+          cp build/web_pack.dat "dist/cpyos-plus/$BASE/web_pack.dat"
+          cp build/hyphen.dat "dist/cpyos-plus/$BASE/hyphen.dat"
+          cp build/i18n_pack.dat "dist/cpyos-plus/$BASE/i18n_pack.dat"
+          cp build/emoji.dat "dist/cpyos-plus/$BASE/emoji.dat"
+          cp build/cjk_core.dat "dist/cpyos-plus/$BASE/cjk_core.dat"
+          cp build/data_manifest_plus.txt "dist/cpyos-plus/$BASE/data_manifest_plus.txt"
+          (cd "dist/cpyos-plus/$BASE" && sha256sum * > SHA256SUMS)
 
       - name: Publish to the CloudZao firmware market
         env:

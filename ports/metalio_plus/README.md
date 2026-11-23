@@ -154,6 +154,44 @@ rm -rf src/jjwxc                                        # before any public comm
 bash scripts/build_all.sh [output-dir]
 ```
 
+### PDF reader (opt-in)
+
+The shell can carry the shared PDF reader while the MuPDF engine stays out of
+app0.  Build with `CPYOS_PDF=1` (configure-time):
+
+```bash
+CPYOS_PDF=1 CPYOS_SHELL_DEMO=1 CPYOS_ACTIVITY_PROBE=1 CPYOS_UI_PROBE=1 \
+  idf.py -B build_shell --preview reconfigure build
+```
+
+Two artifacts must be staged on the SD card; `scripts/stage_pdf_sd.py` copies
+them and verifies the digests:
+
+- `build/pdfmod-rv.bin` - the RISC-V engine, linked against this exact firmware
+  ELF (`scripts/build_pdf_module.py`; the recipe is in AGENTS.md section 67.14).
+- `build/pdf_full_assets.bin` - the font pack + 71 CMaps in one PFPK bundle
+  (`tools/gen_pdf_assets.py`).  The first PDF open expands it to
+  `/.crosspoint/font_pack.dat` + `/.crosspoint/cmaps/`.
+
+```bash
+python3 ports/metalio_plus/scripts/stage_pdf_sd.py --card /Volumes/SD \
+  --engine build/pdfmod-rv.bin --bundle build/pdf_full_assets.bin
+```
+
+The engine is paired with the running image through the ELF SHA at image
+offset `0xb0` (esptool writes it; do not use a version string).  Rebuild the
+engine whenever the app is rebuilt, then re-stage it.
+
+Serial checks: `pdfassets` (expand the bundle), `pdfengineurl <https-url>` (point
+the updater at a test server; empty clears it), `pdfengineupdate` (manifest ->
+download -> install, prints the state and install status).  The production
+manifest URL is pinned per release to
+`https://github.com/Yana-Hangabina/cpyos/releases/download/cpyos-plus-<ver>/plus-pdf-engine-manifest.txt`
+(a test build uses its own tag).  The release workflow builds and uploads
+`plus-pdfmod.bin`, `plus-pdf-assets.bin` and that manifest next to the firmware;
+copy the first two onto the card with `stage_pdf_sd.py` (rename the assets file
+to `pdf_assets.bin` when copying by hand).
+
 - The probe/reader/shell is selected at **configure** time, so toggling
   `CPYOS_UI_PROBE`/`CPYOS_READER_DEMO`/`CPYOS_SHELL_DEMO` needs `reconfigure`;
   a plain `build` keeps the previous choice.
@@ -317,19 +355,56 @@ bring-up banner, restore the 16 MiB backup rather than flashing repeatedly. A
 full install can later write this project's bootloader, but that is a separate,
 riskier step.
 
-**Data packs are not written in vendor layout.** The stock spiffs partitions
-(`model`/`resources`/`font_data`) are vendor-owned, and the CPYOS loaders use
-partition-relative offsets from the CPYOS spiffs base (`0xCD0000` with the
-dual-OTA table, `0x9B0000` with the single-slot table), which does not exist on
-a stock unit. The bring-up/reader images run without them (pinyin,
-hyphenation, non-embedded languages and the bundled emoji face fall back). A
-vendor-layout pack scheme is a documented gap, not implemented here.
+**Data packs use the CPYOS spiffs layout, not the vendor one.** The stock
+spiffs partitions (`model`/`resources`/`font_data`) are vendor-owned and the
+CPYOS loaders read partition-relative offsets from the CPYOS spiffs base
+(`0xCD0000` with the dual-OTA table, `0x9B0000` with the single-slot table).
+The image runs without them, but the UI subset then lacks the common Han
+reading face and the 33 packed languages fall back to English. Build and flash
+them with:
+
+```bash
+python3 scripts/generate_hyphenation_db.py
+python3 scripts/build_web_pack.py
+# the pack the app build itself wrote (matches the port_i18n key signature):
+cp ports/metalio_plus/build_shell/i18n_pack.dat build/i18n_pack.dat
+# pinyin needs the pinned wheel:
+python3 -m pip download --no-deps -d /tmp/pywheel pypinyin==0.55.0
+python3 scripts/generate_pinyin_db.py /tmp/pywheel/pypinyin-*.whl
+python3 scripts/generate_data_manifest.py \
+    --partitions ports/metalio_plus/partitions_plus_ota.csv \
+    --out build/data_manifest_plus.txt
+python3 ports/metalio_plus/scripts/flash_plus_data.py --dry-run   # inspect
+python3 ports/metalio_plus/scripts/flash_plus_data.py             # write
+```
+
+The manifest (also shipped with each release) covers pinyin, web pages,
+hyphenation, the i18n pack, the emoji face and the 1.64 MB compressed reading
+core at spiffs +`0x180000`; 63 KB of the 3.125 MiB partition stay free.
+`flash_plus_data.py` refuses blobs outside the partition and never touches the
+app/bootloader regions. `scripts/flash_plus_parity.sh` runs the whole bring-up
+(app0+app1, the six blobs, the engine upload and the managed install); rebuild
+`build/pdfmod-rv.bin` with `scripts/build_pdf_artifacts.sh` after every app
+build, because the engine is paired to the app ELF SHA at `+0xb0`.
 
 The current shell fits the **dual-OTA** table as well (6,088,592 B against the
 6,684,672 B slot), because the UI font subset moved into app0 and the 8pt CJK
 bitmap is no longer linked. The single-slot `partitions.csv` below is therefore
 optional; it is still useful when a build needs the larger 6.25 MiB spiffs
 partition. The release CI builds against the dual-OTA table.
+
+### Deliberate differences from Read Pico (port audit)
+
+These are design or hardware consequences, not missing ports; everything else
+is meant to behave like Read Pico.
+
+| Area | Read Pico | Plus | Why |
+|---|---|---|---|
+| Bundled games | 2048/sokoban/gomoku/minesweeper/sudoku/chess | not built (`CROSSPOINT_PLUGIN_RUNTIME`) | the upstream catalog swaps built-in games for the plugin runtime on this target; games compiled but unreferenced are gc-sectioned |
+| File transfer | CrossPointWebServer: files, settings, plugins-run, WebDAV, Calibre mode | Plus `web_transfer`: files, fonts, diagnostics, screenshot (+ USB MSC) | board port owns an IDF httpd that matches the vendor's transfer flow; WebDAV/settings/plugins-run and the Calibre STA mode (which reuses CrossPointWebServer) are not implemented |
+| PDF engine | flash XIP `pdfmod` partition | SD file loaded into PSRAM at fixed vaddrs | S31 has no spare flash partition in the CPYOS table; PSRAM is larger |
+| PDF reading font | embedded core carrier + UI subset | same, provisioned through the data partition | identical rule once `flash_plus_data.py` has run |
+| Refresh features | DU/wave/band updates on the E0470 LCD path | panel driver provides its own waveform/refresh policy | different panel/board controller |
 
 ### Font tiers on the Plus
 

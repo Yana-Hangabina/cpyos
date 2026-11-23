@@ -532,6 +532,31 @@ e4plus 必须 `esp32s31` + `partitions_plus_ota.csv`（两 6.375 MiB 槽），re
   运行时过滤已随之移除。
 - **PDF 在 e4plus**：本轮已完成适配（SD 载入 + PSRAM 执行），实现与验证见 §67.14。
 
+### 67.18 双板一致性验收（2026-11-23 晚，Plus 已刷入并实测）
+
+- **数据分区终于齐了**：`flash_plus_data.py` 写入六个 blob 后，启动日志
+  `[I18N] pack: 34 languages, 1868 keys ... ready`、`[CORE] carrier present: 1640274 -> 2555704 bytes`、
+  `[SDFS] Resident TTF /fonts/CPYOSCJKCore/... (2495 KB)`、`[SDFS] core font is the reader face at 16pt`、
+  `PDF font/CMap assets ready`（启动时自动装 assets）。此前“重排缺字/33 语言失效”都是**没刷数据分区**。
+  ★ **语言包必须用 app 构建写出的那份**（`ports/metalio_plus/build_shell/i18n_pack.dat`；
+  CMake 用 `--builtin-langs en,zh_cn` 生成 port_i18n 头），源码树那份 all-language pack 的
+  key/content 签名不同，启动会报 “different key set”。CI 的数据步骤已改为 拷贝构建产物。
+- **核心字体覆盖旧 SD 副本**：`SystemCoreFont::writeFile` 在 `replaceFile` 失败时先显式 remove 再 rename、
+  最后原地覆盖（Plus FAT 与引擎安装同一毛病）。修复后新载体被释放、reader face 切到 16pt 核心面。
+- **CJK 重排真机通过**：`open /cjk.pdf` 截图（`artifacts/plus_parity_resume_20261123/cjk_reflow_core.png`）
+  正文“你好，世界…山重水复疑无路…”完整无缺字；唯一方框是 PDF 里的西文弯引号 U+201C/201D
+  （核心字族没有这两码位，Read Pico 同样如此，属已知限制）。
+- **加密 PDF**：新生成的 RC4-40/user=1234 `/locked2.pdf` 真机弹键盘、输入 1234 后 `opened: pages=1`；
+  旧 `/locked.pdf` 的密码并不是 1234（不是代码问题）。键盘布局：数字 1/2/3/4 位于 (35,103,171,239)@y772，
+  OK (606,1144)，回退 (655,1010)。
+- **300 页长文档**：`/long-300.pdf` 正常识别并渲染（`render 6/300 … step`，每页约 3 s，无错误）。
+- **引擎安装**：同一 app 下 `pdfengineinstall` 连续两次返回 0（第二次走原地覆盖）。
+  换 app 后必须先重建引擎（appTag=ELF SHA），否则返回 3。
+- **待办**：①拔掉 USB 后验证“PDF 引擎已映射时 Standby 拒绝 light sleep”
+  （新增守卫 `StandbyActivity`，插线时 `shouldLightSleep` 本来就不睡，无法观察）；
+  ②网络引擎更新仍被 AP 的 TLS 掐断（`wolfSSL request failed status -1`），需可用网络复测；
+  ③PDF 书签/批注 UI 与晋江 App 入口在 Plus 上的点验（代码为共享实现）。
+
 ## 68. 清缓存不再销毁读者数据（2026-11-19，本树已构建 / 引擎已重新配对 / **未刷机**）
 
 推进 D1 的 EPUB 对齐审计时发现一个**六格式共存的数据丢失缺陷**：每本书的缓存目录
@@ -1910,9 +1935,10 @@ advance 与"到下一个字的 kern"在 **12.4 定点**相加后**只取整一�
   从 libmupdf.a 归档成员发起的引用不会让 PROVIDE 生效，会把 picolibc 的 nano-malloc/sbrk
   拉进来（缺 `__heap_start`）。必须给 link 也传 `-march/-mabi` 以匹配 multilib 的 e_flags，
   否则报 “failed to merge target specific data”。
-- **配对**：Plus 的刷写脚本不写镜像 0xb0 处的 ELF-SHA，运行时的 appTag 比较退回版本字符串；
-  引擎用 `--app-tag <CROSSPOINT_VERSION>` + `CPYOS_PDF_APP_TAG=1` 生成。
-  **app 每次重建后都要重新生成引擎**（宿主符号是绝对地址，版本号不会变化，不会自动拒绝）。
+- **配对（2026-11-23 更正）**：Plus 镜像**同样带** 0xb0 处的 ELF-SHA —— esptool 的 elf2image
+  在 ELF 含 `.flash.appdesc` 段时自动写入（实测 `img@0xb0 == sha256(elf)`）。因此配对规则与
+  Read Pico 完全一致：引擎用默认的 `elf_sha256` 作为 appTag，SD 运行时的 `runningAppTag()` 读
+  运行分区 0xb0。**app 每次重建后必须重新生成引擎**（否则 ELF-SHA 变了会被拒绝，这正是想要的）。
 - **资产**：`/.crosspoint/font_pack.dat`（`tools/generate_font_pack.cpp` 生成，1,317,348 B）、
   `/.crosspoint/cmaps/`（MuPDF `resources/cmaps`，71 个）、`/.crosspoint/pdf_assets_v2` 标记；
   引擎 `/.crosspoint/pdf/pdfmod.bin`（1,928,840 B）。缺 CMaps 时纯拉丁/内嵌字体 PDF 仍可渲染，
@@ -1998,3 +2024,118 @@ ancestry merge（`af94a86c`）把 GitHub 的 "behind" 归零；**没有**整包�
   boundary、bottom align、section LUT、CSS cascade/inherit、book cache prune、
   selection geometry/hold、quote anchor、annotation store×2、settings rows/icons、
   serial shadowing 全绿。**全部只有宿主/构建证据，尚未上屏。**
+### 67.16 e4plus PDF 适配第二轮：配对、CRC、卸载、更新与资产（2026-11-23，分支 `work/e4p-parity`）
+
+这一轮把 §67.13 列出的缺口逐项落实（设备验证有一部分被 USB 传输卡住，见末尾）。
+
+- **配对统一到 ELF-SHA**：见 §67.14 的更正。`PdfModuleRuntimeSd` 用与闪存版相同的
+  `readRunningDigest()`（运行分区 `0xb0`）比较；`runningAppTag()` 现在真的返回摘要，
+  `PdfEngineUpdate` 的清单 tag 检查在 Plus 上生效。
+- **模块完整性**：SD 加载器现在**校验** header 里的 `code/rodata/data CRC32`（之前只验几何），
+  并拒绝写入已被占用的固定虚址（逐页 `mmu_hal_vaddr_to_paddr` 检查）。
+- **生命周期**：`shell_demo.cpp` 主循环调用 `pdf_module::flushScheduledUnload()`，★ **根因之一是
+  main 组件没有 PDF 宏**：`ports/metalio_plus/main/CMakeLists.txt` 原来不定义
+  `CROSSPOINT_PDF_XIP`，shell 里的 flush 与 bench 命令被整段编译掉（已修：`CPYOS_PDF=1` 时给
+  main 定义 `CROSSPOINT_MUPDF/PDF_XIP/PDF_XIP_SD` 并加 `src/pdf` include）。
+  ★ **卸载实验在 S31 上失败，与 Read Pico 同因**：临时把 `kUnmapEngineOnExit` 在 SD 目标打开后，
+  unmap 本身成功（PSRAM free 13,826,160），紧接着一次 open 触发 `Load address misaligned` abort，
+  说明 unmap 使缓存失效时仍有活动 PSRAM 状态（framebuffer/页缓存）在被使用。因此
+  **两个目标的阅读器都保持引擎常驻本会话**（`kUnmapEngineOnExit=false`，README/注释已写明），
+  “只在阅读时驻留”暂未达成；flush 管线保留，等安全实现。
+- **资产引导（Plus）**：`PdfAssets` 增加 **卡上 PFPK 包安装** `/.crosspoint/pdf_assets.bin`
+  （`build/pdf_full_assets.bin`，字体+71 CMaps，1,485,684 B），首次打开 PDF 自动展开；
+  app1 carrier 在 Plus 上禁用（那是固件槽）。两者都支持根目录回退
+  （`/pdf_assets.bin`、`/pdfmod.bin`），因为文件传输页不能写点目录。
+- **引擎更新**：Plus 构建定义 `CPYOS_PDF_ENGINE_MANIFEST_URL`（Pages 的 plus manifest），
+  清单格式与工具不变（appTag 就是 ELF-SHA）。新增串口台架：
+  `pdfengineurl <https-url>`（本地 HTTPS 测试覆盖）、`pdfengineupdate`（清单→下载→安装，
+  打印 state/failure/install）、`pdfassets`（手动展开资产包）。
+- **构建/打包工具**：
+  - `ports/metalio_plus/scripts/build_pdf_artifacts.sh`：MuPDF（首次下载/编译）→ 模块链接 →
+    可选生成 manifest，全部参数化（`--build/--mupdf-src/--manifest-url/--jobs`）。
+  - `ports/metalio_plus/scripts/stage_pdf_sd.py`：把引擎与资产包写到已挂载卡并校验 sha256。
+  - 主机回归 `ports/metalio_plus/test/test_pdf_port.py`（5 项：staging、manifest=ELF-SHA、
+    模块头 appTag/CRC、资产包头），已接入 `run_host_tests.sh`。
+  - 文档：README 新增 “PDF reader (opt-in)”，特性矩阵里的 PDF 行改为已实现（opt-in）。
+- **设备已验证**：新构建包含台架命令（`pdfassets: ok`、`pdfengineupdate: state=3 failure=2`
+  = 无 Wi-Fi）；旧版本字符串引擎被 **WrongApp** 拒绝（`reason=3`），证明 ELF-SHA 配对生效。
+- **设备验证（2026-11-23，MSC 不可用时改走串口）**：USB MSC 在多次刷写后不再枚举，且无可用
+  Wi-Fi；为此新增 **`putfilefast` + `ports/metalio_plus/scripts/putfile_fast.py`**：
+  2 KiB 块、每块一次 ACK（设备先把整块读满再写/回 ACK，否则 USB CDC 的 64 B 包会把一块拆成
+  16 个往返）、CRC32 校验。实测 1.49 MB 资产包 ~30 s、1.93 MB 引擎 ~40 s 写入卡根。
+  - `rm /.crosspoint/pdf_assets_v2` + `rm /.crosspoint/pdf/pdfmod.bin` 后 `pdfassets` →
+    `installing PDF assets from /pdf_assets.bin (1485684 bytes)`；引擎从根回退加载
+    （`using bootstrap engine at /pdfmod.bin`），CRC/ELF-SHA 校验通过，
+    `opened: pages=2`，重排/首帧正常；退出→重开正常（`engine module kept mapped`，无崩溃）。
+  - 串口台架 `pdfassets: ok`、`pdfengineupdate: state=3 failure=2`（已配置、无 Wi-Fi）可用。
+  - **上传偶发丢块**：2048 B 块在一次刷写后的首轮上传于 149,504 B 停住（设备 20 s 超时），
+    重试即成功；`putfile_fast.py` 目前靠调用方重试，尚未内建断点续传。
+- **未完成（发布）**：Plus release workflow 仍未传 `CPYOS_PDF=1`、也未构建/发布引擎与资产包；
+  清单托管（`site/pdf-engine/plus-manifest-v1.txt`）与场景验收矩阵（CJK/加密/批注/长文/待机/并发）待做。
+
+- **发布链路（2026-11-23）**：`cpyos-plus-release.yml` 现在以 `CPYOS_PDF=1` 构建 shell，并在同一
+  job 里下载 MuPDF、运行 `build_pdf_artifacts.sh --with-assets`，把 `plus-pdfmod.bin`、
+  `plus-pdf-assets.bin`、`plus-pdf-engine-manifest.txt` 与固件一起放进 GitHub Release；
+  manifest URL 编译期钉在该 tag（`CPYOS_PDF_ENGINE_MANIFEST_URL` 环境变量，CMake 可覆盖），
+  所以 test 构建从自己的 release 更新而不是 latest。CloudZao 仍只发布固件；卡上资产由用户
+  从 release 取用（`stage_pdf_sd.py`，手工拷贝时把资产文件改名为 `pdf_assets.bin`）。
+
+### 67.17 场景验收与 AP 联调结果（2026-11-23）
+
+- **CJK PDF（已通过）**：用 `cupsfilter` 生成 Type0/CID（PingFangSC、Identity-H）中文 PDF，
+  `open /cjk.pdf` 走启动深链 → `opened: pages=1` → 页面渲染完整（截图
+  `artifacts/plus_pdf_parity_20261123/cjk_device.png`）。中文正文无缺字；重排引擎启动。
+- **加密 PDF（已修复并真机验证）**：Ghostscript 生成 RC4-40/R2、user 密码 `1234`
+  （主机 `gs` 验证：空/错密码打不开，`1234` 可开）。原缺陷是 `PdfDocument::load()` 从不调用
+  `fz_needs_password`/`fz_authenticate_password`，于是空白页直接打开。现在 `load()` 在打开后
+  检查加密：无密码或密码错误时置 `passwordRequired_`（并区分 `passwordWrong_`）后抛错，
+  阅读器据此弹键盘；输入 `1234` 后 `opened: pages=2` 且页面出正文。修复在共享阅读器里，
+  Read Pico 同一代码路径受益。日志/截图在 `artifacts/plus_pdf_parity_20261123/locked_*`。
+- **引擎安装覆盖已有文件（已修复）**：`pdfengineinstall` 第一次返回 0，第二次返回 4（IoError）。
+  两个独立原因：
+  ① **换 app 构建后引擎必然返回 3（Mismatch）** —— 引擎 appTag 是 app ELF 的 SHA-256
+     （运行时从 otadata 指向的 app 槽 `+0xb0` 读），每次重刷 app 都会变。**刷完 app 必须重建
+     引擎再上传**（`scripts/build_pdf_artifacts.sh` 直接从当前 ELF 取 tag；发布流程按 tag 出
+     manifest 正为此）。
+  ② 原子 `replaceFile`（remove+rename）在 Plus 的 FAT 上对已存在的大文件偶发失败；现在
+     `installFromSdFile` 失败时回退为**原地覆盖**（loader 仍校验 size/CRC/tag）。
+  真机：重建引擎后连续两次 `pdfengineinstall /pdfmod.bin` 均返回 **0**（第二次日志
+  `atomic engine replace failed; overwriting in place`），`/.crosspoint/pdf/pdfmod.bin`
+  保持 1,928,840 B。
+- **一次启动期 SHA 校验失败/引导崩溃（未复现）**：某次 `open /locked.pdf` 重启时 ROM 打印
+  `SHA-256 comparison failed ... Attempting to boot anyway`，随后 2nd-stage bootloader 非法指令；
+  之后自动恢复进阅读器。事后 `esptool verify-flash` 对 **app0(0x10000) 与 app1(0x670000)
+  都与当前 bin 逐字节一致**，连续干净重启正常。按一次性事件记录；若再现，先读出 otadata
+  与两槽头再判断（不要盲目重刷）。
+- **AP/更新联调**：设备已连上 AP（10.13.12.128）。Mac 不在该子网（30.128.x），用临时
+  `cloudflared` 隧道把本地 manifest/engine 暴露成 HTTPS：设备 **DNS 解析成功、TLS 连接成功、
+  请求确实到达本地 HTTP 服务（GET /m.txt 200）**，随后 `esp-tls: Software caused connection
+  abort`，更新器按失败归类（state=3 failure=4）。同一 AP 上 `tlsprobe example.com/github.com`
+  也 `connect=0`（15 s）⇒ **是 AP 的互联网/TLS 质量，不是更新器代码**。真实成功路径仍需在能
+  访问 GitHub/Pages 的网络复测；`pdfengineinstall`（下载后的安装步骤）已真机验证为 0。
+- **串口快传**：`putfilefast` 首轮偶发丢块（149,504 B 处 20 s 超时），重试即成功；
+  目前需调用方重试，未内建断点续传。上传后必须 `pdfengineinstall`；直接替换
+  `/.crosspoint/pdf/pdfmod.bin` 也不会出错，但下次 load 才会生效。
+- ★★ **重排缺字 = 数据分区没刷，不是重排 bug**（2026-11-23 晚定位）：启动深链 `open /cjk.pdf`
+  那次重排报 `FCM missing glyph U+597D/U+4E16/U+5C71/U+7591`。根因是**阅读字体只用了 app0 的 UI 子集**
+  （`cpyos_han_sans.def` → 1,512 个码位，`好/世/山/疑` 不在其中），而真正的中文阅读面是
+  **数据分区里的 8,105 字核心载体**（`SystemCoreFont`，spiffs +`0x180000` → 首启释放到
+  `/fonts/CPYOSCJKCore/`）。Plus 之前只刷过 app 槽，spiffs 里没有这份载体，
+  `[CORE] carrier missing or invalid (run a full install)`，`ready()` 为假 ⇒ `getReaderFontId()`
+  落回 `CJK_READER_SIZE_FONT_ID`（日志 `font=0x43E03B10` = 16pt pack 面），常用字缺字。
+  **修法（已就绪）**：`scripts/generate_data_manifest.py --partitions ports/metalio_plus/partitions_plus_ota.csv
+  --out build/data_manifest_plus.txt` + `ports/metalio_plus/scripts/flash_plus_data.py`
+  （六个 blob：pinyin/web/hyphen/i18n/emoji/**core**，只写 data 段、逐文件 sha256 校验）。
+  Plus 发布工作流现在也生成并随包上传这些 blob，并在构建前用
+  `secrets.JJWXC_DEPLOY_KEY` 克隆私有组件、以 `CPYOS_PLUS_JJWXC=1` 强制要求它
+  （缺 secret/目录时构建失败，不再可能发一个没有晋江 App 的 Plus 固件）。
+  ★ CloudZao OTA 只写 app 槽，**不写数据分区**；CJK 阅读面/33 语言/拼音需要用户
+  另行运行 `flash_plus_data.py`（GitHub release 资产里带同样的六个 blob + manifest）。
+  **一键收尾**：`bash ports/metalio_plus/scripts/flash_plus_parity.sh`（app0+app1 → 六个 blob →
+  引擎上传 `/pdfmod.bin` → `pdfengineinstall`，要求返回 0）。★ 每次重刷 app 后**必须**先跑
+  `scripts/build_pdf_artifacts.sh` 重建引擎（appTag = app ELF 的 SHA-256）。
+  Plus 启动时现在也会自动 `ensurePdfAssets()`（从 `/pdf_assets.bin` 装 MuPDF 字体/CMap 包），
+  与 Read Pico 在字体初始化里做的是同一件事。
+  ★ 顺带修了 **UI 子集缺字**：`scripts/build_ui_font_subset.py` 重新生成后
+  `擎/构/染/槽/活/渲/闲` 七个界面用字补齐，`test_system_font_pack` 由 4 项失败回到 **9/9**；
+  `CPYOSHanSansSC-UI.ttf` 298,692 B、`cpyos_han_sans.def` 195,089 B（**app 必须重编**才会嵌入）。

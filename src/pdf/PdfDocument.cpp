@@ -368,6 +368,8 @@ bool PdfDocument::load() {
   // first page render. Never zero anything through an app layout symbol.
 
   close();
+  passwordRequired_ = false;
+  passwordWrong_ = false;
 
   fz_alloc_context alloc{nullptr, psramMalloc, psramRealloc, psramFree};
   LOG_ERR("PDF", "load %s psram free=%u largest=%u", path_.c_str(),
@@ -395,6 +397,19 @@ bool PdfDocument::load() {
     stream_->seek = seekHalFile;
     fz_register_document_handlers(ctx_);
     doc_ = fz_open_document_with_stream(ctx_, "pdf", stream_);
+    // Opening the stream succeeds for an encrypted document; page access then
+    // returns blank content while count_pages still works.  Authenticate here
+    // (empty string when no password was supplied) so the reader can ask for
+    // one instead of showing blank pages.  This was missing entirely: every
+    // password-protected PDF opened "successfully" and rendered white.
+    if (fz_needs_password(ctx_, doc_)) {
+      const char* supplied = password_.empty() ? "" : password_.c_str();
+      if (!fz_authenticate_password(ctx_, doc_, supplied)) {
+        passwordRequired_ = true;
+        passwordWrong_ = !password_.empty();
+        fz_throw(ctx_, FZ_ERROR_GENERIC, "password required");
+      }
+    }
     pageCount_ = fz_count_pages(ctx_, doc_);
     LOG_ERR("PDF", "opened: pages=%d psram free=%u largest=%u", pageCount_,
             static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)),
@@ -402,7 +417,9 @@ bool PdfDocument::load() {
     ok = pageCount_ > 0;
   }
   fz_catch(ctx_) {
-    LOG_ERR("PDF", "load failed: %s", fz_caught_message(ctx_));
+    // A missing/rejected password is not a broken file; the reader turns it
+    // into the password prompt and keeps the message out of the log noise.
+    if (!passwordRequired_) LOG_ERR("PDF", "load failed: %s", fz_caught_message(ctx_));
     ok = false;
   }
   if (!ok) {
