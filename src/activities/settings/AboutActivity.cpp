@@ -4,6 +4,7 @@
 #include <BoardConfig.h>
 #include <GfxRenderer.h>
 #include <HalClock.h>
+#include <HalDisplay.h>
 #include <HalFrontlight.h>
 #include <HalStorage.h>
 #include <HalTiltSensor.h>
@@ -134,7 +135,11 @@ void AboutActivity::onEnter() {
   } else {
     rowValues_[ITEM_SD] = "?";
   }
-  rowValues_[ITEM_DISPLAY] = displayControllerName(BoardConfig::ACTIVE.displayController);
+  if (const char* runtime = display.getControllerName()) {
+    rowValues_[ITEM_DISPLAY] = runtime;
+  } else {
+    rowValues_[ITEM_DISPLAY] = displayControllerName(BoardConfig::ACTIVE.displayController);
+  }
   snprintf(buf, sizeof(buf), "%ux%u", static_cast<unsigned>(BoardConfig::ACTIVE.displayWidth),
            static_cast<unsigned>(BoardConfig::ACTIVE.displayHeight));
   rowValues_[ITEM_RESOLUTION] = buf;
