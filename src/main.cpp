@@ -93,6 +93,7 @@
 #endif
 #endif
 #if defined(CROSSPOINT_MUPDF)
+#include "activities/PowerOffActivity.h"
 #include "activities/reader/PdfReaderActivity.h"
 #include "PdfBenchRoute.h"
 #endif
@@ -2256,6 +2257,12 @@ void loop() {
         logSerial.printf("DARK=%u\n", (unsigned)SETTINGS.screenInverted);
       } else if (cmd == "CONFIRM") {
         if (auto* activity = activityManager.currentActivityPtr()) activity->debugConfirm();
+      } else if (cmd == "CANCEL") {
+        if (auto* activity = activityManager.currentActivityPtr()) activity->debugCancel();
+      } else if (cmd == "PWROFFDEMO") {
+        // Bench: raise the shutdown card without a physical hold.
+        LOG_ERR("PWR", "serial CMD:PWROFFDEMO");
+        activityManager.pushActivity(std::make_unique<PowerOffActivity>(renderer, mappedInputManager));
       } else if (cmd == "FEXTCANCEL") {
         if (auto* activity = activityManager.currentActivityPtr()) activity->debugCancel();
       } else if (cmd == "ROWDOWN" || cmd == "ROWUP") {
@@ -3247,6 +3254,20 @@ void loop() {
                                         SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::SLEEP &&
                                         gpio.getPowerButtonHeldTime() <= X4PRO_POWER_CLICK_MAX_HOLD_MS;
 
+#if FREEINK_DEVICE_READPICO
+  // A 2.5 s hold opens the CPYOS shutdown card (parity with the Metalio Plus
+  // port); its confirm runs the PMU's cooperative power-off.  Pushed early on
+  // purpose: the card's scan needs ~0.4 s, so it is on screen when the user's
+  // 3 s hold ends.  Cancel keeps the device running; a shorter hold is a tap.
+  if (!powerWakeBlocked && powerReleasedSinceWake && millis() >= allowSleepAt &&
+      gpio.isPressed(HalGPIO::BTN_POWER) && gpio.getPowerButtonHeldTime() >= 2500 &&
+      !gpio.isPressed(HalGPIO::BTN_DOWN) && !activityManager.hasActivityNamed("PowerOff") &&
+      !activityManager.isSwitchPending() && !activityManager.isSleepActivity()) {
+    LOG_INF("MAIN", "Power held %lums -> shutdown card", gpio.getPowerButtonHeldTime());
+    activityManager.pushActivity(std::make_unique<PowerOffActivity>(renderer, mappedInputManager));
+    return;
+  }
+#else
   if (!x4ProAwaitingClickWindow && !powerWakeBlocked && powerReleasedSinceWake && millis() >= allowSleepAt &&
       gpio.isPressed(HalGPIO::BTN_POWER) && gpio.getPowerButtonHeldTime() > SETTINGS.getPowerButtonDuration()) {
     // If the screenshot combination is potentially being pressed, don't sleep
@@ -3258,6 +3279,7 @@ void loop() {
     // This should never be hit as `enterDeepSleep` calls esp_deep_sleep_start
     return;
   }
+#endif  // !FREEINK_DEVICE_READPICO
 
   // Short power press = standby overlay. This is the default on Read Pico and
   // works from any screen; the activity below is preserved (reader position,
