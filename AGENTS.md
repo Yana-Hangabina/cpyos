@@ -2202,6 +2202,21 @@ download 模式**（日志止于 `boot:0x48 (DOWNLOAD(USB/UART0/SPI))`，心跳�
 所以与本次合并无关；`test_settings_translations` 的 `STR_THEME_CPY` 是已知漂移。别拿这批用例当回归判据，
 构建与 `ports/metalio_plus` 的 110 项宿主用例才是本线的门禁。
 
+**功能边界的如实记录（完成审计用）**：
+- 已在 Plus 真机验证：i18n 1871 键、CORE 核心字族、PDF 字体/CMap 资产、PDF 打开与 CJK 重排、
+  加密 PDF（1234 → `opened: pages=1`）、书签增删、选区→高亮（`annotations persisted: total=1`）、
+  排版页单行入口→完整文字设置、晋江主菜单、引擎安装（覆盖已有，返回 0）、
+  **网络引擎更新（本地 HTTPS 清单→tag 校验→下载→安装；SD 上引擎的 FNV 与本地构建一致）**、
+  拼音表加载（425 音节）、300 页长文档渲染、300 页后台整本页缓存。
+- **代码已就绪但未上屏确认**：书签行“高亮”标签加宽（96/76 px）后的外观、开机 `HYPH preload` 日志
+  行（同一构建里已编译）、光睡守卫（Standby 与 `slptest` 都会拒绝；插 USB 时系统本就不睡）。
+- **明确的功能边界（非硬件原因，但按上游设计保留）**：
+  ① 内置小游戏在 Plus 上被 `CROSSPOINT_PLUGIN_RUNTIME` 取代（上游目录设计，插件可提供同类）；
+  ② Plus 用自有 web_transfer（文件/字体/诊断/截图 + USB MSC），**没有** CrossPointWebServer 的
+     WebDAV、设置页、插件运行页与 Calibre 无线（CalibreConnectActivity 依赖该服务器）。
+  这两项若必须与 Read Pico 逐功能一致，需要把共享 `CrossPointWebServer(Activity)` +
+   `CalibreConnectActivity` 编进 Plus 并加入口——属下一步的功能移植，不是现有端口缺陷。
+
 **设备状态**：当前 Plus 跑的是 dev 构建镜像（CORE/I18N 均正常），PDF 引擎与 UI 的端到端验证
 仍以先前 `work/e4p-parity` 镜像为准（同一份 PDF 代码）。待办不变：可用网络下的引擎更新、
 拔线后的光睡守卫、书签/批注与晋江入口的 UI 点验。
