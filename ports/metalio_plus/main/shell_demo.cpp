@@ -110,6 +110,8 @@ ISource* privateSource();
 #include <esp_chip_info.h>
 #include <esp_heap_caps.h>
 #include <esp_ota_ops.h>
+#include <esp_cpu.h>
+#include <esp_memory_utils.h>
 #include <esp_sleep.h>
 #include <esp_system.h>
 #include <esp_timer.h>
@@ -2418,6 +2420,15 @@ void consoleExec(char* line) {
     while (*args != '\0' && *args != ' ') ++args;
     if (*args == ' ') *args++ = '\0';
     if (*command == '\0') return;
+    // The console prefers a PSRAM stack (internal RAM is too fragmented for a
+    // 20 KB one). Writing internal flash from PSRAM is a panic, so the few
+    // bench commands that do that refuse here instead of wedging the unit.
+    if (esp_ptr_external_ram(esp_cpu_get_sp()) &&
+        (strcmp(command, "flash") == 0 || strcmp(command, "ota") == 0 ||
+         strcmp(command, "sdformat") == 0)) {
+        printf("%s: refused on the PSRAM console stack; use esptool or the UI\n", command);
+        return;
+    }
     if (strcmp(command, "plugindemo") == 0) {
         consolePlugin(args);
     } else if (strcmp(command, "pluginloop") == 0) {
@@ -3234,7 +3245,24 @@ void plus_console_start() {
     // plus-console); a panic in the middle of a FAT write is what leaves the
     // card needing a power cycle. Nothing here is product code, so give it a
     // comfortable stack.
-    xTaskCreate(consoleTask, "plus-console", 20480, nullptr, 2, nullptr);
+    // The merged UI fragments the internal heap enough that a 20 KB stack can
+    // fail even with ~78 KB free (largest block), and a failed create used to be
+    // silent: heartbeats kept flowing while every command was ignored. Prefer a
+    // PSRAM stack (the depth unit is StackType_t words), then an internal stack.
+    // The flash-writing bench commands must not run on that stack; they check.
+    if (xTaskCreatePinnedToCoreWithCaps(consoleTask, "plus-console",
+                                       20480 / sizeof(StackType_t), nullptr, 2, nullptr, 0,
+                                       MALLOC_CAP_SPIRAM) != pdPASS) {
+      const uint32_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+      if (xTaskCreate(consoleTask, "plus-console", 20480, nullptr, 2, nullptr) != pdPASS &&
+          xTaskCreate(consoleTask, "plus-console", 12288, nullptr, 2, nullptr) != pdPASS) {
+        ESP_LOGE("PLUS", "console task create failed (internal largest=%u); serial commands are unavailable",
+                 static_cast<unsigned>(largest));
+        return;
+      }
+      ESP_LOGW("PLUS", "console on internal stack (PSRAM create failed, largest=%u)",
+               static_cast<unsigned>(largest));
+    }
 }
 
 // ---------------------------------------------------------------------------
