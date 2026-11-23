@@ -392,6 +392,19 @@ bitmap is no longer linked. The single-slot `partitions.csv` below is therefore
 optional; it is still useful when a build needs the larger 6.25 MiB spiffs
 partition. The release CI builds against the dual-OTA table.
 
+### Deliberate differences from Read Pico (port audit)
+
+These are design or hardware consequences, not missing ports; everything else
+is meant to behave like Read Pico.
+
+| Area | Read Pico | Plus | Why |
+|---|---|---|---|
+| Bundled games | 2048/sokoban/gomoku/minesweeper/sudoku/chess | not built (`CROSSPOINT_PLUGIN_RUNTIME`) | the upstream catalog swaps built-in games for the plugin runtime on this target; games compiled but unreferenced are gc-sectioned |
+| File transfer | CrossPointWebServer: files, settings, plugins-run, WebDAV | Plus `web_transfer`: files, fonts, diagnostics, screenshot (+ USB MSC) | board port owns an IDF httpd that matches the vendor's transfer flow; WebDAV/settings/plugins-run are not implemented |
+| PDF engine | flash XIP `pdfmod` partition | SD file loaded into PSRAM at fixed vaddrs | S31 has no spare flash partition in the CPYOS table; PSRAM is larger |
+| PDF reading font | embedded core carrier + UI subset | same, provisioned through the data partition | identical rule once `flash_plus_data.py` has run |
+| Refresh features | DU/wave/band updates on the E0470 LCD path | panel driver provides its own waveform/refresh policy | different panel/board controller |
+
 ### Font tiers on the Plus
 
 The Plus uses the same tiers as Read Pico: a 190 KB CJK UI subset kept in PSRAM
