@@ -2157,8 +2157,11 @@ ancestry merge（`af94a86c`）把 GitHub 的 "behind" 归零；**没有**整包�
    但 Plus 的 CMake 用的是 `src/*.cpp` 非递归 glob → 链接期 `undefined reference`。
    已加 `VOCAB_SRCS` glob 与 include。
 
-**构建**：dev `readpico_pdf` **SUCCESS**（RAM 27.7%、Flash 96.6%）；dev Plus（`CPYOS_PDF=1
-CPYOS_PLUS_JJWXC=1 … idf.py -B build_shell`）**SUCCESS**，镜像 6,386,432 B（2% 余量）。
+**构建**：dev 四个目标现在都 SUCCESS——`readpico`（RAM 27.5%、Flash 82.4%）、
+`readpico_pdf`（27.7%、96.6%）、`readpico_jjwxc`（28.6%、87.5%，验证私有组件迁到 `Rect` API 后
+在 S3 上同样可编）、`default` C3（21.4%、91.1%；先按 §6 把 `sdkconfig.default` 拷回
+`framework-arduinoespressif32-libs/esp32c3/sdkconfig`，旧文件留 `sdkconfig.bak-20261123`），
+以及 Plus（`CPYOS_PDF=1 CPYOS_PLUS_JJWXC=1 … idf.py -B build_shell`，镜像约 6.39 MB，2% 余量）。
 
 **串口工具坑（重要）**：macOS 上 pyserial 的 open/close 会拨 DTR/RTS，**会把 S31 打进 ROM
 download 模式**（日志止于 `boot:0x48 (DOWNLOAD(USB/UART0/SPI))`，心跳消失、命令无响应）。
