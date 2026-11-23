@@ -32,7 +32,8 @@ python3 -m unittest ports.metalio_plus.test.test_package_metalio_plus \
                    ports.metalio_plus.test.test_docs_artifacts \
                    ports.metalio_plus.test.test_analyze_power_log \
                    ports.metalio_plus.test.test_reference_inventory \
-                   ports.metalio_plus.test.test_pdf_port
+                   ports.metalio_plus.test.test_pdf_port \
+                   ports.metalio_plus.test.test_flash_plus_data
 
 bundle="$root/../../artifacts/cpyos-metalio-plus-0.0.0-untested.zip"
 # Only verify a bundle produced from this tree. An older bundle (the 2026-11-09

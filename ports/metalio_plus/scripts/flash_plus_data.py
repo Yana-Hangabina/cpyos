@@ -107,14 +107,15 @@ def main() -> int:
     for row in rows:
         print(f"  0x{row['address']:06x}  {row['size']:>9} B  {row['name']:<7} {row['path']}")
 
+    if args.dry_run:
+        print("dry run: would write",
+              ", ".join(f"{row['name']}@0x{row['address']:06x}" for row in rows))
+        return 0
     port = find_port(args.port)
     cmd = [sys.executable, "-m", "esptool", "--chip", "esp32s31", "-p", port,
            "-b", args.baud, "write_flash"]
     for row in rows:
         cmd += [f"0x{row['address']:x}", row["path"]]
-    if args.dry_run:
-        print("dry run:", " ".join(cmd))
-        return 0
     print(" ".join(cmd))
     return subprocess.call(cmd)
 
