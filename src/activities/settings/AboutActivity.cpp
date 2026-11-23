@@ -91,8 +91,8 @@ const char* touchControllerName(const BoardConfig::TouchController c) {
       return "CST816S";
     case BoardConfig::TouchController::Cst836u:
       return "CST836U";
-    case BoardConfig::TouchController::Tma525c:
-      return "TMA525C";
+    // Tma525c exists in newer freeink-sdk revisions; the pinned submodule in
+    // this tree predates it, so the switch falls through to the "?" default.
   }
   return "?";
 }
