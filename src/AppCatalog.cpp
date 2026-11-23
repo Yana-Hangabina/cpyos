@@ -10,6 +10,7 @@
 #include "OpdsServerStore.h"
 #include "activities/Activity.h"
 #include "activities/ActivityManager.h"
+#include "booksource/BookSource.h"
 
 #if defined(CROSSPOINT_PLUGIN_RUNTIME)
 #include <Arduino.h>
@@ -120,6 +121,25 @@ constexpr app_catalog::Entry kEntries[] = {
 
 constexpr int kCount = static_cast<int>(sizeof(kEntries) / sizeof(kEntries[0]));
 
+// The catalog is compiled from feature flags, but the JJWXC tile is also a
+// component: the public tree builds without the private source, where the
+// opener is a silent no-op. A tile that does nothing when tapped is worse than
+// no tile, so entries with no linked implementation are dropped at runtime
+// (the private source registers itself on first `active()`).
+bool entryAvailable(const app_catalog::Entry& entry) {
+  if (entry.id == AppId::Jjwxc) return booksource::active() != nullptr;
+  return true;
+}
+
+std::vector<app_catalog::Entry> availableEntries() {
+  std::vector<app_catalog::Entry> out;
+  out.reserve(kCount);
+  for (const auto& entry : kEntries) {
+    if (entryAvailable(entry)) out.push_back(entry);
+  }
+  return out;
+}
+
 constexpr bool idsAreUnique() {
   for (int i = 0; i < kCount; ++i) {
     for (int j = i + 1; j < kCount; ++j) {
@@ -212,7 +232,7 @@ app_catalog::Entry pluginEntry(const int index) {
 
 void ensureReady() {
   if (!gReady) {
-    gEntries.assign(kEntries, kEntries + kCount);
+    gEntries = availableEntries();
     gReady = true;
   }
   if (gDirty) app_catalog::refreshPlugins();
@@ -242,7 +262,7 @@ void refreshPlugins() {
   std::sort(gPlugins.begin(), gPlugins.end(),
             [](const PluginRow& a, const PluginRow& b) { return a.id < b.id; });
 
-  gEntries.assign(kEntries, kEntries + kCount);
+  gEntries = availableEntries();
   for (int i = 0; i < static_cast<int>(gPlugins.size()); ++i) {
     gEntries.push_back(pluginEntry(i));
   }
@@ -295,11 +315,20 @@ const Entry& at(const int index) {
 
 #else
 
-int count() { return kCount; }
+const std::vector<Entry>& baseEntries() {
+  static const std::vector<Entry> entries = availableEntries();
+  return entries;
+}
+
+int count() { return static_cast<int>(baseEntries().size()); }
 
 const Entry& at(const int index) {
-  const int clamped = index < 0 ? 0 : (index >= kCount ? kCount - 1 : index);
-  return kEntries[clamped];
+  const auto& entries = baseEntries();
+  const int clamped = index < 0 ? 0
+                                : (index >= static_cast<int>(entries.size())
+                                       ? static_cast<int>(entries.size()) - 1
+                                       : index);
+  return entries[static_cast<size_t>(clamped)];
 }
 
 #endif  // CROSSPOINT_PLUGIN_RUNTIME
@@ -381,7 +410,7 @@ int visibleCount(const uint32_t hiddenMask, const bool hasOpdsServers) {
 #else
   const uint32_t mask = effectiveHiddenMask(hiddenMask, hasOpdsServers);
   int visibleCount = 0;
-  for (const auto& entry : kEntries) {
+  for (const auto& entry : baseEntries()) {
     if ((mask & appBit(entry.id)) == 0) ++visibleCount;
   }
   return visibleCount;
@@ -403,9 +432,10 @@ int visibleToAppIndex(const uint32_t hiddenMask, const bool hasOpdsServers, cons
   return -1;
 #else
   const uint32_t mask = effectiveHiddenMask(hiddenMask, hasOpdsServers);
+  const auto& entries = baseEntries();
   int visible = 0;
-  for (int i = 0; i < kCount; ++i) {
-    if ((mask & appBit(kEntries[i].id)) != 0) continue;
+  for (int i = 0; i < static_cast<int>(entries.size()); ++i) {
+    if ((mask & appBit(entries[static_cast<size_t>(i)].id)) != 0) continue;
     if (visible++ == visibleIndex) return i;
   }
   return -1;
