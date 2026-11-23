@@ -1994,6 +1994,15 @@ void EpubReaderActivity::startPhraseLookup() {
 }
 
 bool EpubReaderActivity::startPhraseLookupWithQuery(selection_text::PhraseQuery&& query) {
+  selectionRestore_ = SelectionRestore{};
+  if (selectionActive && section) {
+    selectionRestore_.valid = true;
+    selectionRestore_.page = static_cast<uint16_t>(section->currentPage);
+    selectionRestore_.startLine = selectionStartLine;
+    selectionRestore_.startWord = selectionStartWord;
+    selectionRestore_.endLine = selectionEndLine;
+    selectionRestore_.endWord = selectionEndWord;
+  }
   endSelection();
   const bool started = startActivityForResultWith<DictionaryWordSelectActivity>(
       [this](const ActivityResult& result) {
@@ -2001,13 +2010,33 @@ bool EpubReaderActivity::startPhraseLookupWithQuery(selection_text::PhraseQuery&
         if (std::holds_alternative<DictionaryPickerRequest>(result.data)) {
           // The whole ladder missed: fall back to the page's word picker, which
           // is the same screen the dictionary menu opens.
+          selectionRestore_.valid = false;
           openDictionaryWordSelect();
           return;
         }
+        // Same page: put the highlight back so the reader can look another word
+        // up or act on the same passage without selecting it again.
+        if (selectionRestore_.valid && section && section->currentPage == selectionRestore_.page) {
+          selectionStartLine = selectionRestore_.startLine;
+          selectionStartWord = selectionRestore_.startWord;
+          selectionEndLine = selectionRestore_.endLine;
+          selectionEndWord = selectionRestore_.endWord;
+          selectionAnchorLine = selectionStartLine;
+          selectionAnchorWord = selectionStartWord;
+          selectionEditingIndex = -1;
+          selectionActive = true;
+          selectionMenuActive = true;
+          selectionMenuChoice = 0;
+          selectionMenuOpenedMs = millis();
+          selectionMenuDrawLogged = false;
+          selectionClosedMs = 0;
+        }
+        selectionRestore_.valid = false;
         requestUpdate();
       },
       std::move(query));
   if (!started) {
+    selectionRestore_.valid = false;
     toast_.show(tr(STR_NOT_AVAILABLE), millis());
     requestUpdate();
   }

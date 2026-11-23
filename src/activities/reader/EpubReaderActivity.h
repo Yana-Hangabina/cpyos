@@ -377,6 +377,17 @@ class EpubReaderActivity final : public ReaderActivity {
   uint16_t selectionEndLine = 0;
   uint16_t selectionEndWord = 0;
   int selectionAnchorX = 0;  // keeps the column when moving between lines
+  // Returning from a dictionary lookup restores the highlight it was started
+  // from, provided the page did not change while the child activity was up.
+  struct SelectionRestore {
+    bool valid = false;
+    uint16_t page = 0;
+    uint16_t startLine = 0;
+    uint16_t startWord = 0;
+    uint16_t endLine = 0;
+    uint16_t endWord = 0;
+  };
+  SelectionRestore selectionRestore_;
   std::vector<AnnoWordRect> layoutPageWords(const Page& page, int fontId, int marginLeft, int marginTop);
   void beginSelection(int x, int y);
   void endSelection();

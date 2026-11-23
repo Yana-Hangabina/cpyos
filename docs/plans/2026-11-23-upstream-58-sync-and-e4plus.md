@@ -392,3 +392,9 @@ selection_hold、quote_anchor、annotation_store(×2)、settings row mapping/ico
 `NetworkStartup` 使用的 `esp_cpu_get_sp`/`MALLOC_CAP_*` 等。后两者在外部仓库
 （`platformio.ini:404` 固定 commit），**不是本轮改动**，需要升级/打补丁该外部包补齐。
 真机目标不受影响。
+
+### 9.7 查词返回恢复选区（参考项 #2，已构建）
+
+从选区点“查词”进入字典后返回时，若页码未变，阅读器会恢复原来的高亮与动作条
+（`selectionRestore_`）；从字典里继续递归查词不受影响；若返回时打开了“整词未命中→
+词选择器”分支，则不恢复，避免两个覆盖层同时存在。**未上机验证**。
