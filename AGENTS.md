@@ -2183,6 +2183,11 @@ download 模式**（日志止于 `boot:0x48 (DOWNLOAD(USB/UART0/SPI))`，心跳�
   `kBookmarkValueW` 64→80/44→56）；`jjwxc` 控制台命令打开晋江主菜单（截图 `dev_jjwxc.png`，
   在线书架/发现/搜索/收藏夹/已下载/缓存队列/每日签到/账号）。
   `pdfengineinstall` 连续安装返回 0（含原地覆盖回退）；300 页长文档与后台整本页缓存此前已验证。
+- **PDF 「文字设置」面板修正**：工具栏的 Text 页在 EPUB 是固定 2x4 网格，而 PDF 只提供一行
+  “文字设置”（点开进 `TextSettingsActivity`），于是网格把同一标签画了 8 遍、两列控件互相压住。
+  新增 `Model::textGrid`（默认 true），PDF 置 false 后按普通列表渲染；PDF 的重排实际跟随
+  字号/行距压缩/首行缩进/段距/页边距/智能断行这些共享设置，点该行进入完整文字设置页。
+  （`PdfReaderActivity` 的 `focusedTool==1` 原本就调 `openTextSettings()`，缺的只是渲染形态。）
 - 仍未验证：**拔线**后的 light-sleep 守卫（插 USB 时本就不睡）、可用网络下的引擎**下载**更新
   （该 AP 掐 GitHub TLS）、PDF 选区/批注的保存回放（选区只在重排文本上成立，当前样本是图片页）。
 - **清理**：`work/e4p-parity` 工作树已删除、分支已合并后删除；更早的 `work/e4p-pdf` /
