@@ -416,8 +416,17 @@ class GfxRenderer {
 
   // Idle rail release; the main loop calls it once per pass under a try-lock.
   // True when the panel's HV rails were dropped (image stays; next push re-raises).
+#if defined(SIMULATOR)
+  // The native panel stub has no rails to drop and no scan statistics.
+  bool idlePowerTick(uint32_t) const { return false; }
+  void takePanelPushStats(uint32_t* frames, uint64_t* us) const {
+    if (frames) *frames = 0;
+    if (us) *us = 0;
+  }
+#else
   bool idlePowerTick(uint32_t nowMs) const { return display.idlePowerTick(nowMs); }
   void takePanelPushStats(uint32_t* frames, uint64_t* us) const { display.takePanelPushStats(frames, us); }
+#endif
   // Presentation epoch: bumped when the activity (screen) changes. A gray commit
   // may only be skipped when the frame did not change AND we already presented a
   // frame for this screen -- otherwise a preempted paint leaves a stale snapshot
