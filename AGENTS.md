@@ -2184,7 +2184,10 @@ download 模式**（日志止于 `boot:0x48 (DOWNLOAD(USB/UART0/SPI))`，心跳�
   在线书架/发现/搜索/收藏夹/已下载/缓存队列/每日签到/账号）。
   `pdfengineinstall` 连续安装返回 0（含原地覆盖回退）；300 页长文档与后台整本页缓存此前已验证。
 - 仍未验证：**拔线**后的 light-sleep 守卫（插 USB 时本就不睡）、可用网络下的引擎**下载**更新
-  （该 AP 掐 GitHub TLS）、PDF 选区/批注的保存回放。
+  （该 AP 掐 GitHub TLS）、PDF 选区/批注的保存回放（选区只在重排文本上成立，当前样本是图片页）。
+- **清理**：`work/e4p-parity` 工作树已删除、分支已合并后删除；更早的 `work/e4p-pdf` /
+  `work/plugin-runtime-e4p` 也已确认并入 dev 并删除。MuPDF 源码缓存从工作树救回
+  `repos/crossmux/.scratch/mupdf-rv`（261 MB，引擎重建要用）。
 
 **设备状态**：当前 Plus 跑的是 dev 构建镜像（CORE/I18N 均正常），PDF 引擎与 UI 的端到端验证
 仍以先前 `work/e4p-parity` 镜像为准（同一份 PDF 代码）。待办不变：可用网络下的引擎更新、
