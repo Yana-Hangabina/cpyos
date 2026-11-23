@@ -7,11 +7,13 @@
 # on first use (proxy-aware: run through `gg` if the direct fetch fails).
 #
 #   bash ports/metalio_plus/scripts/build_pdf_artifacts.sh \
-#       [--build build_shell] [--mupdf-src DIR] [--manifest-url URL] [--jobs N]
+#       [--build build_shell] [--mupdf-src DIR] [--manifest-url URL] \
+#       [--with-assets] [--jobs N]
 #
 # Outputs:
 #   build/pdfmod-rv.bin            engine module (appTag = sha256(app ELF))
 #   build/pdf-engine-manifest.txt  only when --manifest-url is given
+#   build/pdf_full_assets.bin      only with --with-assets (font pack + CMaps)
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")/.." && pwd)"
@@ -19,6 +21,7 @@ repo="$(cd "$here/../.." && pwd)"
 build="build_shell"
 mupdf_src=""
 manifest_url=""
+with_assets=0
 jobs="${JOBS:-8}"
 
 while [[ $# -gt 0 ]]; do
@@ -26,6 +29,7 @@ while [[ $# -gt 0 ]]; do
     --build) build="$2"; shift 2 ;;
     --mupdf-src) mupdf_src="$2"; shift 2 ;;
     --manifest-url) manifest_url="$2"; shift 2 ;;
+    --with-assets) with_assets=1; shift ;;
     --jobs) jobs="$2"; shift 2 ;;
     -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
@@ -80,6 +84,17 @@ PDF_MODULE_LINK_SPECS="$specs" \
   python3 "$repo/scripts/build_pdf_module.py" \
     --firmware-elf "$elf" --compile-db "$compile_db" \
     --mupdf-libs "$libs" --out "$repo/build/pdfmod-rv.bin"
+
+if [[ "$with_assets" == 1 ]]; then
+  echo "building the PDF asset bundle (font pack + CMaps)"
+  g++ -std=c++20 -O2 -I"$repo/lib/EpdFont" "$repo/tools/generate_font_pack.cpp" \
+    -o "$repo/build/generate_font_pack"
+  "$repo/build/generate_font_pack" "$repo/build/font_pack.dat"
+  rm -rf "$repo/build/cmaps"
+  mkdir -p "$repo/build/cmaps"
+  cp "$mupdf_src/resources/cmaps/"* "$repo/build/cmaps/"
+  python3 "$repo/tools/gen_pdf_assets.py"
+fi
 
 if [[ -n "$manifest_url" ]]; then
   python3 "$repo/scripts/build_pdf_engine_manifest.py" \

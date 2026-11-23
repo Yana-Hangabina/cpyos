@@ -96,11 +96,17 @@ jobs:
         run: |
           set -euo pipefail
           . "$IDF_PATH/export.sh"
+          # The PDF reader is part of the release; its engine/assets are shipped
+          # as separate release assets (the app slot cannot hold MuPDF).  The
+          # manifest URL is pinned to this exact tag so a test build updates
+          # from its own release instead of "latest".
+          export CPYOS_PDF=1
+          export CPYOS_PDF_ENGINE_MANIFEST_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/plus-pdf-engine-manifest.txt"
           cd ports/metalio_plus
           rm -rf build_shell sdkconfig
-          CPYOS_SHELL_DEMO=1 CPYOS_ACTIVITY_PROBE=1 CPYOS_UI_PROBE=1 \
+          CPYOS_PDF=1 CPYOS_SHELL_DEMO=1 CPYOS_ACTIVITY_PROBE=1 CPYOS_UI_PROBE=1 \
             idf.py -B build_shell set-target esp32s31
-          CPYOS_SHELL_DEMO=1 CPYOS_ACTIVITY_PROBE=1 CPYOS_UI_PROBE=1 \
+          CPYOS_PDF=1 CPYOS_SHELL_DEMO=1 CPYOS_ACTIVITY_PROBE=1 CPYOS_UI_PROBE=1 \
             idf.py -B build_shell -DPROJECT_VER="$APP_VERSION" reconfigure build
           python3 - "$APP_VERSION" <<'PY'
           import struct, sys
@@ -120,13 +126,35 @@ jobs:
           print("app image ok: project=%s version=%s size=%d" % (project, version, len(data)))
           PY
 
+      - name: Build the PDF engine and the asset bundle
+        run: |
+          set -euo pipefail
+          . "$IDF_PATH/export.sh"
+          SRC="$RUNNER_TEMP/mupdf-rv"
+          mkdir -p "$SRC"
+          curl -fsSL -o "$SRC/mupdf-src.tar.gz" \
+            https://mupdf.com/downloads/archive/mupdf-1.26.3-source.tar.gz
+          tar -xzf "$SRC/mupdf-src.tar.gz" -C "$SRC"
+          bash ports/metalio_plus/scripts/build_pdf_artifacts.sh \
+            --build build_shell \
+            --mupdf-src "$SRC/mupdf-1.26.3-source" \
+            --with-assets \
+            --manifest-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/plus-pdfmod.bin"
+
       - name: Stage the release asset
         run: |
           set -euo pipefail
           mkdir -p "dist/cpyos-plus/$BASE"
           cp ports/metalio_plus/build_shell/cpyos_metalio_plus.bin \
             "dist/cpyos-plus/$BASE/cpyos-plus-$APP_VERSION.bin"
-          (cd "dist/cpyos-plus/$BASE" && sha256sum *.bin > SHA256SUMS)
+          # Engine, assets and the one-line update manifest travel with the
+          # firmware so a Plus user can stage them on the SD card (the reader
+          # and its updater are in the image; MuPDF itself is not).
+          cp build/pdfmod-rv.bin "dist/cpyos-plus/$BASE/plus-pdfmod.bin"
+          cp build/pdf_full_assets.bin "dist/cpyos-plus/$BASE/plus-pdf-assets.bin"
+          cp build/pdf-engine-manifest.txt \
+            "dist/cpyos-plus/$BASE/plus-pdf-engine-manifest.txt"
+          (cd "dist/cpyos-plus/$BASE" && sha256sum * > SHA256SUMS)
 
       - name: Publish to the CloudZao firmware market
         env:

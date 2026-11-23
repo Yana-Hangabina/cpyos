@@ -2017,3 +2017,10 @@ advance 与"到下一个字的 kern"在 **12.4 定点**相加后**只取整一�
     重试即成功；`putfile_fast.py` 目前靠调用方重试，尚未内建断点续传。
 - **未完成（发布）**：Plus release workflow 仍未传 `CPYOS_PDF=1`、也未构建/发布引擎与资产包；
   清单托管（`site/pdf-engine/plus-manifest-v1.txt`）与场景验收矩阵（CJK/加密/批注/长文/待机/并发）待做。
+
+- **发布链路（2026-11-23）**：`cpyos-plus-release.yml` 现在以 `CPYOS_PDF=1` 构建 shell，并在同一
+  job 里下载 MuPDF、运行 `build_pdf_artifacts.sh --with-assets`，把 `plus-pdfmod.bin`、
+  `plus-pdf-assets.bin`、`plus-pdf-engine-manifest.txt` 与固件一起放进 GitHub Release；
+  manifest URL 编译期钉在该 tag（`CPYOS_PDF_ENGINE_MANIFEST_URL` 环境变量，CMake 可覆盖），
+  所以 test 构建从自己的 release 更新而不是 latest。CloudZao 仍只发布固件；卡上资产由用户
+  从 release 取用（`stage_pdf_sd.py`，手工拷贝时把资产文件改名为 `pdf_assets.bin`）。

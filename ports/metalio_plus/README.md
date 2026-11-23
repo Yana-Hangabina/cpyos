@@ -185,8 +185,12 @@ engine whenever the app is rebuilt, then re-stage it.
 Serial checks: `pdfassets` (expand the bundle), `pdfengineurl <https-url>` (point
 the updater at a test server; empty clears it), `pdfengineupdate` (manifest ->
 download -> install, prints the state and install status).  The production
-manifest URL is `https://yana-hangabina.github.io/cpyos/pdf-engine/plus-manifest-v1.txt`
-(publication pending).
+manifest URL is pinned per release to
+`https://github.com/Yana-Hangabina/cpyos/releases/download/cpyos-plus-<ver>/plus-pdf-engine-manifest.txt`
+(a test build uses its own tag).  The release workflow builds and uploads
+`plus-pdfmod.bin`, `plus-pdf-assets.bin` and that manifest next to the firmware;
+copy the first two onto the card with `stage_pdf_sd.py` (rename the assets file
+to `pdf_assets.bin` when copying by hand).
 
 - The probe/reader/shell is selected at **configure** time, so toggling
   `CPYOS_UI_PROBE`/`CPYOS_READER_DEMO`/`CPYOS_SHELL_DEMO` needs `reconfigure`;
