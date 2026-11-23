@@ -393,6 +393,22 @@ bitmap is no longer linked. The single-slot `partitions.csv` below is therefore
 optional; it is still useful when a build needs the larger 6.25 MiB spiffs
 partition. The release CI builds against the dual-OTA table.
 
+### Release assets (what a Plus install needs)
+
+Every `cpyos-plus-*` release carries, next to the firmware:
+
+| Asset | Purpose | Where it goes |
+|---|---|---|
+| `cpyos-plus-<ver>.bin` | app image | app slot (CloudZao OTA writes this only) |
+| `plus-pdfmod.bin` | MuPDF engine, paired to that image's ELF SHA | `/.crosspoint/pdf/pdfmod.bin` on the card (or install from Settings) |
+| `plus-pdf-assets.bin` | font/CMap bundle for the engine | card root `/pdf_assets.bin`; installed at boot |
+| `plus-pdf-engine-manifest.txt` | one manifest line for this exact tag | consumed by the in-reader updater |
+| `pinyin.dat`, `web_pack.dat`, `hyphen.dat`, `i18n_pack.dat`, `emoji.dat`, `cjk_core.dat` | data partition blobs | spiffs via `flash_plus_data.py` / `data_manifest_plus.txt` |
+
+CloudZao OTA writes **only** the app slot: languages other than EN/ZH, pinyin,
+hyphenation, the emoji face and the 8,105-glyph reading core stay absent until
+the data partition is flashed once (and again whenever those blobs change).
+
 ### Deliberate differences from Read Pico (port audit)
 
 These are design or hardware consequences, not missing ports; everything else
