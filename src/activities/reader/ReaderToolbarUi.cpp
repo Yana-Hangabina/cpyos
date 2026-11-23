@@ -387,7 +387,7 @@ void ReaderToolbarUi::buildPanel(UiScreen& screen) {
   const auto& tokens = screen.theme();
   const fui::Rect safe = screen.frame().safeRect();
   const int16_t side = tokens.spaceLg;
-  const bool textPanel = model_.activeTool == kTextTool;
+  const bool textPanel = model_.activeTool == kTextTool && model_.textGrid;
   const bool contents = model_.panel && model_.activeTool == 0;
 
   // refreshed UI frame 05: 20 px top corners, a 48x4 grabber 9 px below the free

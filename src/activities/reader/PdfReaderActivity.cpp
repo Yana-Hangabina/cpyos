@@ -1523,6 +1523,7 @@ void PdfReaderActivity::renderToolbarOverlay() {
       }
     } else if (focusedTool == 1) {
       model.panelTitle = tr(STR_TOOL_TYPESETTING);
+      model.textGrid = false;
       model.itemCount = 1;
       model.rowText = [](int) { return std::string(tr(STR_TEXT_SETTINGS)); };
       model.rowValue = [](int) { return std::to_string(SETTINGS.fontPointSize) + "pt"; };
