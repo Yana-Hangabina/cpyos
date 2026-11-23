@@ -67,6 +67,11 @@ bool flushScheduledUnload(bool readerIdle);
 
 const PdfModuleOps* ops();
 
+/// True while the engine image is mapped into the external-memory window.
+/// Light sleep that powers the mapped storage down would make the next return
+/// into engine code fatal, so sleep paths consult this instead of guessing.
+bool isLoaded();
+
 /// Reports what an SD engine image at `path` is without changing the partition,
 /// so a mismatch can be explained before the good engine is erased.
 InstallStatus checkSdImage(const char* path);

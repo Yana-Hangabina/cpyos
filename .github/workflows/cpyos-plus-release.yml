@@ -164,7 +164,10 @@ jobs:
           python3 scripts/generate_pinyin_db.py "$(ls /tmp/pywheel/pypinyin-*.whl)"
           python3 scripts/generate_hyphenation_db.py
           python3 scripts/build_web_pack.py
-          python3 scripts/gen_i18n.py --pack-only lib/I18n/translations lib/I18n/
+          # The app build writes a pack whose key/content signatures match the
+          # compiled port_i18n header (--builtin-langs en,zh_cn). A pack built
+          # from the source tree's all-language header is rejected at boot.
+          cp ports/metalio_plus/build_shell/i18n_pack.dat build/i18n_pack.dat
           python3 scripts/generate_data_manifest.py \
             --partitions ports/metalio_plus/partitions_plus_ota.csv \
             --out build/data_manifest_plus.txt

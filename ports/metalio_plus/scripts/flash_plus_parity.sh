@@ -40,7 +40,7 @@ if (( size > 0x660000 )); then
   echo "app is $size B; the slot is 0x660000 (6692864) B" >&2
   exit 2
 fi
-[[ -n "$port" ]] || port=$(ls /dev/cu.usbmodem* /dev/ttyUSB* 2>/dev/null | head -1)
+[[ -n "$port" ]] || port=$(ls /dev/cu.usbmodem* 2>/dev/null | head -1 || true)
 [[ -n "$port" ]] || { echo "no USB serial port found" >&2; exit 2; }
 
 echo "== app0 + app1 ($size B) on $port"
@@ -63,8 +63,11 @@ echo "== installing the managed engine (update-flow target)"
 "$py" - "$port" <<'PY'
 import sys, time, serial
 port = sys.argv[1]
-d = serial.Serial(port, 115200, timeout=0.3)
-d.open()                      # do not touch DTR/RTS: that resets the SoC
+d = serial.Serial()
+d.port = port
+d.baudrate = 115200
+d.timeout = 0.3
+d.open()  # do not touch DTR/RTS: that resets the SoC
 time.sleep(0.6)
 d.write(b"pdfengineinstall /pdfmod.bin\n")
 deadline = time.time() + 25

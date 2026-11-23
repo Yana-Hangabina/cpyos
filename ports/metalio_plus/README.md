@@ -366,7 +366,8 @@ them with:
 ```bash
 python3 scripts/generate_hyphenation_db.py
 python3 scripts/build_web_pack.py
-python3 scripts/gen_i18n.py --pack-only lib/I18n/translations lib/I18n/
+# the pack the app build itself wrote (matches the port_i18n key signature):
+cp ports/metalio_plus/build_shell/i18n_pack.dat build/i18n_pack.dat
 # pinyin needs the pinned wheel:
 python3 -m pip download --no-deps -d /tmp/pywheel pypinyin==0.55.0
 python3 scripts/generate_pinyin_db.py /tmp/pywheel/pypinyin-*.whl

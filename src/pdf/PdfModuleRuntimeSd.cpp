@@ -378,6 +378,7 @@ void noteDocumentClosed() {
 uint32_t openDocuments() { return g_openDocuments.load(std::memory_order_relaxed); }
 uint32_t loadedAbi() { return g_loaded ? g_ops.abi : 0; }
 const PdfModuleOps* ops() { return g_loaded ? &g_ops : nullptr; }
+bool isLoaded() { return g_loaded; }
 Refusal lastRefusal() { return g_refusal; }
 
 const char* defaultSdImagePath() { return kModulePathRoot; }
