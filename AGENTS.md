@@ -506,3 +506,36 @@ e4plus 必须 `esp32s31` + `partitions_plus_ota.csv`（两 6.375 MiB 槽），re
   `4373d57d91b5a2d8ad8a207a85f313f3566f884f37313e074046227d445e7643`。
   e4plus 构建通过（**6,021,504 B**），但本轮设备是 readpico，**未刷 e4plus**；
   其 SD 上的 RISC-V 六包仍是旧文案，连接后需重新安装 `plugins/native/*/dist` 或在插件页安装更新。
+
+### 67.13 e4plus 回归：六包重装实测、死瓦片修复与 PDF 现状（2026-11-23）
+
+- **设备与刷写**：ESP32-S31（`/dev/cu.usbmodem101`），CPYOS dual-OTA 表。先整片 16 MiB 备份
+  （`flash_metalio_plus.py --backup .scratch/plus_full_16m_20261123.bin`，只在本地不入库），
+  再把**同一镜像写入 app0/app1**（`--layout port-ota --slot both --no-data --allow-versioned`），
+  两槽 `verify_flash` 与分区表预检均通过。镜像 **6,021,616 B**（槽 6,684,672 B，余 ≈663 KB）。
+- **六个游戏包按当前源码重建**：`plugins/native/build_games.sh`（RISC-V 2,352–3,308 B、
+  Xtensa 2,704–3,788 B）。经 `mkdir` + 64 B ACK-paced `putfile` 写入
+  `/.crosspoint/plugins/<id>/{manifest.json,plugin.elf}`（共 12 个文件，全部 `putfile: ok`）。
+  插件页显示 6 行「已安装」且**名字本地化**（2048 / 中国象棋 / 五子棋 / 扫雷 / 推箱子 / 数独，
+  `riscv32`），第三行是远程目录地址。
+- **逐个启动 + 一次输入**：`pluginlaunch <id>` 启动 Sokoban/Gomoku/Minesweeper/Sudoku/
+  Chinese-Chess/2048，分别做上移、落子、挖格、落子、走子、方向键；六个都打印
+  `plugin: <id> finished`，无 panic、无重启；`scripts/plugin_back_smoke.py --target e4plus`
+  **PASS**。截帧确认棋盘、光标与本地化提示（如 2048「得分 0 / 方向键：移动」、
+  五子棋「落子 · 白方」、中国象棋「红方 · 走子」）。
+- **工具页与隐藏应用**：工具页出现六个插件瓦片 +「插件」+「插件目录」；把
+  `PXHV1\n2048\n` 写入 `/.crosspoint/plugins/.visibility` 后 2048 瓦片消失
+  （日志 `[APPS] catalog: 6 plugins, 1 hidden`），删除文件后恢复。
+- **修复死瓦片（`0c8ede02`）**：晋江瓦片只按 `ENABLE_CHINESE_VERSION` + PSRAM 编入目录，
+  而打开器需要私有组件；没有 `src/jjwxc` 的构建里它点了**毫无反应**。`AppCatalog` 现在在
+  构建条目表时剔除「没有实现」的条目（`booksource::active()==nullptr` 的 JJWXC），
+  工具页、隐藏应用页与索引映射共用这份表。重刷后工具页已无晋江瓦片，插件瓦片不受影响。
+- **PDF 在 e4plus 尚未适配（有证据，不是遗漏）**：`CROSSPOINT_MUPDF` 未定义，
+  `PdfReaderActivity.cpp` 整体被 `#if` 掉（空 TU，ELF 中 PDF 符号为 **0**），
+  `LibraryBuilder`/`FileBrowserActivity`/`ReaderActivity` 同样按该宏隐藏并拒绝 `.pdf`。
+  没有 RISC-V 版 pdfmod，16 MB flash 也已分满；app 槽余量 **663 KB**，而 MuPDF（PDF-only、
+  `NO_CJK`、CMaps 走 SD）链接后 **1,697,503 B** ⇒ **放不进镜像**。可行路线只有
+  「SD 载入 + PSRAM 执行模块」：IDF 6.1 对 S31 提供 `mmu_hal_map_region`/`esp_mmu_map`
+  （含 `MMU_TARGET_PSRAM0`），插件运行器已在 PSRAM 中执行 RISC-V ELF；仍缺 MuPDF 的
+  RISC-V 交叉编译、模块固定 vaddr/ABI 移植与 SD 载入器。本轮**未开工**，不要在发布文案里
+  宣称 e4plus 支持 PDF。
