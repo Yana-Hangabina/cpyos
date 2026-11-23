@@ -2024,3 +2024,28 @@ advance 与"到下一个字的 kern"在 **12.4 定点**相加后**只取整一�
   manifest URL 编译期钉在该 tag（`CPYOS_PDF_ENGINE_MANIFEST_URL` 环境变量，CMake 可覆盖），
   所以 test 构建从自己的 release 更新而不是 latest。CloudZao 仍只发布固件；卡上资产由用户
   从 release 取用（`stage_pdf_sd.py`，手工拷贝时把资产文件改名为 `pdf_assets.bin`）。
+
+### 67.17 场景验收与 AP 联调结果（2026-11-23）
+
+- **CJK PDF（已通过）**：用 `cupsfilter` 生成 Type0/CID（PingFangSC、Identity-H）中文 PDF，
+  `open /cjk.pdf` 走启动深链 → `opened: pages=1` → 页面渲染完整（截图
+  `artifacts/plus_pdf_parity_20261123/cjk_device.png`）。中文正文无缺字；重排引擎启动。
+- **加密 PDF（发现缺陷，未修）**：Ghostscript 生成 RC4-40/R2、user 密码 `1234`
+  （主机 `gs` 验证：空/错密码打不开，`1234` 可开）。Plus 阅读器却 **直接 `opened: pages=2`、
+  没有弹出密码框、页面空白** —— 说明共享阅读器把“已打开但未认证”的 MuPDF 文档当成可读
+  （`pdf_needs_password` 没有被当作失败/提示条件），Read Pico 很可能同样受影响，需要在
+  `PdfDocument`/`PdfReaderActivity` 里修并双端验证。截图/log 在
+  `artifacts/plus_pdf_parity_20261123/locked_*`。
+- **一次启动期 SHA 校验失败/引导崩溃（未复现）**：某次 `open /locked.pdf` 重启时 ROM 打印
+  `SHA-256 comparison failed ... Attempting to boot anyway`，随后 2nd-stage bootloader 非法指令；
+  之后自动恢复进阅读器。事后 `esptool verify-flash` 对 **app0(0x10000) 与 app1(0x670000)
+  都与当前 bin 逐字节一致**，连续干净重启正常。按一次性事件记录；若再现，先读出 otadata
+  与两槽头再判断（不要盲目重刷）。
+- **AP/更新联调**：设备已连上 AP（10.13.12.128）。Mac 不在该子网（30.128.x），用临时
+  `cloudflared` 隧道把本地 manifest/engine 暴露成 HTTPS：设备 **DNS 解析成功、TLS 连接成功、
+  请求确实到达本地 HTTP 服务（GET /m.txt 200）**，随后 `esp-tls: Software caused connection
+  abort`，更新器按失败归类（state=3 failure=4）。同一 AP 上 `tlsprobe example.com/github.com`
+  也 `connect=0`（15 s）⇒ **是 AP 的互联网/TLS 质量，不是更新器代码**。真实成功路径仍需在能
+  访问 GitHub/Pages 的网络复测；`pdfengineinstall`（下载后的安装步骤）已真机验证为 0。
+- **串口快传**：`putfilefast` 首轮偶发丢块（149,504 B 处 20 s 超时），重试即成功；
+  目前需调用方重试，未内建断点续传。
