@@ -32,6 +32,9 @@ file(GLOB NATIVE_PLUGIN_SRCS "${REPO_ROOT}/src/plugins/*.cpp")
 list(FILTER ACTIVITY_SRCS EXCLUDE REGEX "/apps/(2048|sokoban|gomoku|minesweeper|sudoku|chinese-chess)/")
 list(FILTER ACTIVITY_SRCS EXCLUDE REGEX "/network/CrossPointWebServerActivity\\.cpp$")
 list(FILTER ACTIVITY_SRCS EXCLUDE REGEX "/network/CalibreConnectActivity\\.cpp$")
+# Read Pico's shutdown-confirm activity calls BoardReadPico's PMU handoff; the
+# Plus owns its own power card (power_off_activity.cpp) and never pushes this.
+list(FILTER ACTIVITY_SRCS EXCLUDE REGEX "/PowerOffActivity\\.cpp$")
 list(FILTER THEME_SRCS EXCLUDE REGEX "/UITheme\\.cpp$")
 list(FILTER THEME_SRCS EXCLUDE REGEX "/BaseTheme\\.cpp$")
 list(FILTER THEME_SRCS EXCLUDE REGEX "/CpyTheme\\.cpp$")
@@ -62,6 +65,7 @@ set(APP_SOURCES
     "plus_voice_client.cpp"
     "plus_voice_memo_activity.cpp"
     "power_off_activity.cpp"
+    "ui_font_refresh.cpp"
     ${ACTIVITY_SRCS}
     ${COMPONENT_SRCS}
     ${THEME_SRCS}
@@ -77,6 +81,28 @@ set(APP_SOURCES
     ${OPDS_SRCS}
     ${CATALOG_SRCS}
     ${NATIVE_PLUGIN_SRCS})
+
+# PDF reader.  The engine itself is NOT linked: it is a MuPDF module built for
+# RISC-V from the same firmware ELF (scripts/build_pdf_module.py) and loaded
+# from the SD card into PSRAM.  CPYOS_PDF=1 at configure time turns the reader
+# on; the default shell keeps the PDF code out of the image.
+set(CPYOS_PDF_ENABLED 0)
+if(DEFINED ENV{CPYOS_PDF} AND NOT "$ENV{CPYOS_PDF}" STREQUAL "0")
+    set(CPYOS_PDF_ENABLED 1)
+endif()
+if(CPYOS_PDF_ENABLED)
+    list(APPEND APP_SOURCES
+        "${REPO_ROOT}/src/pdf/PdfAssets.cpp"
+        "${REPO_ROOT}/src/pdf/PdfAssetDownload.cpp"
+        "${REPO_ROOT}/src/pdf/PdfFontCache.cpp"
+        "${REPO_ROOT}/src/pdf/PdfDocument.cpp"
+        "${REPO_ROOT}/src/pdf/PdfDocumentXip.cpp"
+        "${REPO_ROOT}/src/pdf/PdfModuleEntry.cpp"
+        "${REPO_ROOT}/src/pdf/PdfModuleRuntime.cpp"
+        "${REPO_ROOT}/src/pdf/PdfModuleRuntimeSd.cpp"
+        "${REPO_ROOT}/src/pdf/PdfEngineUpdate.cpp")
+    message(STATUS "CPYOS Plus: PDF reader enabled (SD engine)")
+endif()
 
 set(APP_INCLUDES
     "${CMAKE_CURRENT_LIST_DIR}"
@@ -98,11 +124,13 @@ set(APP_INCLUDES
     "${REPO_ROOT}/lib/OpdsParser"
     "${REPO_ROOT}/lib/Pinyin"
     "${REPO_ROOT}/lib/DeviceSecret"
+    "${REPO_ROOT}/lib/miniz/src"
     "${REPO_ROOT}/freeink-sdk/libs/hardware/Imu/include"
     "${REPO_ROOT}/freeink-sdk/libs/hardware/Rtc/include"
     "${REPO_ROOT}/freeink-sdk/libs/hardware/FrontlightManager/include"
     "${REPO_ROOT}/lib/HttpHeader"
     "${REPO_ROOT}/lib/AsciiText"
+    "${REPO_ROOT}/src/pdf"
     "${REPO_ROOT}/lib/KOReaderSync"
     "${REPO_ROOT}/lib/WebBrowser/src"
     "${REPO_ROOT}/lib/WeReadWebApi/src"
@@ -197,6 +225,10 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
     DESTRUCTOR_CLOSES_FILE=1
     CROSSPOINT_VERSION="${PROJECT_VER}"
     CROSSPOINT_PORT_NO_NETWORK_SHELL=1
+    # Native ELF plugin host: the shell's main component already defines this;
+    # the shared activity layer needs the same view or ActivityManager keeps
+    # the built-in game calls that this component deliberately excludes.
+    CROSSPOINT_PLUGIN_RUNTIME=1
     # Shared CrossMux OTA manifests are Read Pico only. The Plus uses plus_ota
     # (CloudZao protocol 1.1) and must not consume those manifests.
     CPYOS_OTA_DISABLED=1
@@ -205,6 +237,21 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
 
 if(CPYOS_JJWXC_ENABLED)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE CROSSPOINT_BOOKSOURCE_JJWXC=1)
+endif()
+
+if(CPYOS_PDF_ENABLED)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE
+        CROSSPOINT_MUPDF=1
+        CROSSPOINT_PDF_XIP=1
+        CROSSPOINT_PDF_XIP_SD=1)
+    # The module calls these host services by absolute address; --gc-sections
+    # would otherwise drop them from the app image.
+    target_link_options(${COMPONENT_LIB} INTERFACE
+        "-Wl,--undefined=crosspoint_cmap_load"
+        "-Wl,--undefined=cp_pdf_font_cache_begin" "-Wl,--undefined=cp_pdf_font_cache_write"
+        "-Wl,--undefined=cp_pdf_font_cache_commit" "-Wl,--undefined=cp_pdf_font_cache_abort"
+        "-Wl,--undefined=cp_pdf_font_cache_open" "-Wl,--undefined=cp_pdf_font_cache_size"
+        "-Wl,--undefined=cp_pdf_font_cache_read" "-Wl,--undefined=cp_pdf_font_cache_close")
 endif()
 
 target_compile_options(${COMPONENT_LIB} PRIVATE

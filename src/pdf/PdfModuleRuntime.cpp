@@ -1,7 +1,10 @@
 #include "PdfModuleRuntime.h"
 #include "PdfModuleHeaderCheck.h"
 
-#if defined(CROSSPOINT_PDF_XIP)
+// The flash-partition loader.  The S31 port keeps the same ABI but loads the
+// image from SD into PSRAM (PdfModuleRuntimeSd.cpp); the guards are exclusive so
+// exactly one translator unit defines the pdf_module API.
+#if defined(CROSSPOINT_PDF_XIP) && !defined(CROSSPOINT_PDF_XIP_SD)
 
 #include <HalStorage.h>
 #include <Logging.h>

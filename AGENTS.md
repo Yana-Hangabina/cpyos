@@ -526,19 +526,11 @@ e4plus 必须 `esp32s31` + `partitions_plus_ota.csv`（两 6.375 MiB 槽），re
 - **工具页与隐藏应用**：工具页出现六个插件瓦片 +「插件」+「插件目录」；把
   `PXHV1\n2048\n` 写入 `/.crosspoint/plugins/.visibility` 后 2048 瓦片消失
   （日志 `[APPS] catalog: 6 plugins, 1 hidden`），删除文件后恢复。
-- **修复死瓦片（`0c8ede02`）**：晋江瓦片只按 `ENABLE_CHINESE_VERSION` + PSRAM 编入目录，
-  而打开器需要私有组件；没有 `src/jjwxc` 的构建里它点了**毫无反应**。`AppCatalog` 现在在
-  构建条目表时剔除「没有实现」的条目（`booksource::active()==nullptr` 的 JJWXC），
-  工具页、隐藏应用页与索引映射共用这份表。重刷后工具页已无晋江瓦片，插件瓦片不受影响。
-- **PDF 在 e4plus 尚未适配（有证据，不是遗漏）**：`CROSSPOINT_MUPDF` 未定义，
-  `PdfReaderActivity.cpp` 整体被 `#if` 掉（空 TU，ELF 中 PDF 符号为 **0**），
-  `LibraryBuilder`/`FileBrowserActivity`/`ReaderActivity` 同样按该宏隐藏并拒绝 `.pdf`。
-  没有 RISC-V 版 pdfmod，16 MB flash 也已分满；app 槽余量 **663 KB**，而 MuPDF（PDF-only、
-  `NO_CJK`、CMaps 走 SD）链接后 **1,697,503 B** ⇒ **放不进镜像**。可行路线只有
-  「SD 载入 + PSRAM 执行模块」：IDF 6.1 对 S31 提供 `mmu_hal_map_region`/`esp_mmu_map`
-  （含 `MMU_TARGET_PSRAM0`），插件运行器已在 PSRAM 中执行 RISC-V ELF；仍缺 MuPDF 的
-  RISC-V 交叉编译、模块固定 vaddr/ABI 移植与 SD 载入器。本轮**未开工**，不要在发布文案里
-  宣称 e4plus 支持 PDF。
+- **死瓦片修复的演进**：晋江瓦片原先只按 `ENABLE_CHINESE_VERSION` + PSRAM 编入目录，没有
+  私有组件时点了毫无反应。本树先用运行时过滤修过（`0c8ede02`），随后合并 `work/plugin-runtime`
+  时采用了上游的**编译期**门控（`#if defined(CROSSPOINT_BOOKSOURCE_JJWXC)`），后者更彻底，
+  运行时过滤已随之移除。
+- **PDF 在 e4plus**：本轮已完成适配（SD 载入 + PSRAM 执行），实现与验证见 §67.14。
 
 ## 68. 清缓存不再销毁读者数据（2026-11-19，本树已构建 / 引擎已重新配对 / **未刷机**）
 
@@ -1884,3 +1876,70 @@ advance 与"到下一个字的 kern"在 **12.4 定点**相加后**只取整一�
   短按要求 ≥50 ms；关机卡在场时绝不开待机。**不要退回 `wasReleased(Power)` 的裸判断。**
 - 台架：`CMD:PWROFFDEMO`（弹卡）、`CMD:CONFIRM`（确认关机）、`CMD:CANCEL`（取消）。
 - 设备验证：取消回原页且无 `Power tap` 行；确认后 USB 掉线（EN 拉低），长按约 1 秒开机。
+
+### 67.14 e4plus：JJWXC 私有组件 + SD 载入的 PDF 引擎（2026-11-23）
+
+**分支**：`work/e4p-pdf`（本树新增），基线为 e4plus 分支，先 `merge work/plugin-runtime`
+（Read Pico 的 PDF 栈 + 后续 dev 修复；冲突只有 5 个文件，AppCatalog 取上游编译期门控，
+分页探针取上游版本，`platformio.ini` 保留 PDF env，AGENTS 保留 67.13）。
+
+**JJWXC（已真机验证）**
+- 私有组件从 dev 树复制到 `src/jjwxc`（未跟踪、已 gitignore）；`cpyos_app` 的 CMake 在目录存在时
+  自动启用（`CPYOS_PLUS_JJWXC=1` 可显式要求）。
+- 镜像 6,377,568 B（含私有组件，5% 槽余量）；两槽刷入并校验。设备上工具页出现「晋江文学城」，
+  点击进入 App，`WAP session restored: 6 cookies, readerId=17289484`（SD 上原有会话可直接用）。
+- 合并后该 App 的打开路径与 Read Pico 相同（`booksource::active()` 注册的私有源）。
+
+**PDF：同一套读者，引擎从 SD 载入 PSRAM 执行**
+- 架构：`CROSSPOINT_MUPDF=1` + `CROSSPOINT_PDF_XIP=1` + 新增 `CROSSPOINT_PDF_XIP_SD=1`。
+  `PdfReaderActivity`/`PdfDocumentXip`/`PdfAssets`/`PdfFontCache`/`PdfEngineUpdate` 与 Read Pico
+  完全共用一个源码；只有 `PdfModuleRuntimeSd.cpp` 代替了闪存分区版加载器。
+- 模块地址（S31 EXTRAM 窗口 `0x50000000..0x54000000`）：`.text 0x53800000`、
+  `.rodata 0x53A00000`、`.data 0x53B00000`、`.bss 0x53B20000`。`PdfModuleApi.h` 在
+  `CROSSPOINT_PDF_XIP_SD` 下选用这组常量，`build_pdf_module.py` 从同一头文件解析全部四个地址。
+- **S31 必须用 PSRAM 的 MMU 表（id=1）**；用 flash 的 id=0 映射 PSRAM 物理页会让访问走线性
+  PSRAM 路径，MSPI 报 `psram read address invalid` 后 abort（实测）。
+- **代码写入顺序**：经映射别名 memcpy → `msync(C2M|DATA)`（回写 D-cache）→
+  `msync(C2M|INST)` → `cache_hal_invalidate_addr`。只做 C2M|INST 时部分代码行没回写，
+  第一次跳进未取指的函数（`floorf`）就是非法指令（实测）。
+- **模块里禁止 TLS**：app 的 TP 只覆盖 app 自己的 TLS 块。MuPDF 用 picolibc 头编译时必须
+  `-D__PICOLIBC_ERRNO_FUNCTION=__errno`，`__errno`/`localtime`/`gmtime`/`strtok`/`rand`
+  由模块 stub 提供（模块静态变量）；`build_pdf_module.py` 会在 `.tbss/.tdata` 非空时报错。
+- **模块链接**：RISC-V 工具链 + IDF 的 `picolibc.specs`（`-nostartfiles`、`-T module.ld`
+  直接传给 driver 以免 specs 再插入 picolibc.ld）。宿主符号改为**无条件定义**（不是 PROVIDE）：
+  从 libmupdf.a 归档成员发起的引用不会让 PROVIDE 生效，会把 picolibc 的 nano-malloc/sbrk
+  拉进来（缺 `__heap_start`）。必须给 link 也传 `-march/-mabi` 以匹配 multilib 的 e_flags，
+  否则报 “failed to merge target specific data”。
+- **配对**：Plus 的刷写脚本不写镜像 0xb0 处的 ELF-SHA，运行时的 appTag 比较退回版本字符串；
+  引擎用 `--app-tag <CROSSPOINT_VERSION>` + `CPYOS_PDF_APP_TAG=1` 生成。
+  **app 每次重建后都要重新生成引擎**（宿主符号是绝对地址，版本号不会变化，不会自动拒绝）。
+- **资产**：`/.crosspoint/font_pack.dat`（`tools/generate_font_pack.cpp` 生成，1,317,348 B）、
+  `/.crosspoint/cmaps/`（MuPDF `resources/cmaps`，71 个）、`/.crosspoint/pdf_assets_v2` 标记；
+  引擎 `/.crosspoint/pdf/pdfmod.bin`（1,928,840 B）。缺 CMaps 时纯拉丁/内嵌字体 PDF 仍可渲染，
+  CJK 文本提取会退化。
+- **构建命令**（app）：
+  `CPYOS_PDF=1 CPYOS_PLUS_JJWXC=1 CPYOS_SHELL_DEMO=1 CPYOS_ACTIVITY_PROBE=1 CPYOS_UI_PROBE=1 idf.py -B build_shell --preview reconfigure build`
+  → 镜像 **6,480,080 B（槽 6,684,672，余 3%）**。
+- **模块构建**（在仓库根）：
+  ```
+  SPECS=$PWD/ports/metalio_plus/build_shell/specs/picolibc.specs
+  ARCH="-mabi=ilp32f -march=rv32imafc_zicsr_zifencei_zaamo_zalrsc_xesploop_xespv -mtune=esp-base"
+  CPYOS_PDF_APP_TAG=<version> PDF_MODULE_LINK_FLAGS="$ARCH" PDF_MODULE_LINK_SPECS=$SPECS \
+    PDF_MODULE_TOOLCHAIN=~/.espressif/tools/riscv32-esp-elf/esp-15.2.0_20251204/riscv32-esp-elf/bin \
+    PDF_MODULE_TOOL_PREFIX=riscv32-esp-elf- PDF_MODULE_STUB_CFLAGS="$ARCH" \
+    python3 scripts/build_pdf_module.py --firmware-elf ports/metalio_plus/build_shell/cpyos_metalio_plus.elf \
+      --compile-db ports/metalio_plus/build_shell/compile_commands.json \
+      --mupdf-libs <mupdf>/build/rv32_nocjk --app-tag <version> --out build/pdfmod-rv.bin
+  ```
+  MuPDF 1.26.3 官方源码（含 thirdparty）+ `patches/mupdf/source` 两个覆盖文件，`-DNO_CJK`、
+  `-msmall-data-limit=0`、`-specs=<picolibc.specs>`、`-D__PICOLIBC_ERRNO_FUNCTION=__errno`。
+- **SD 写入**：`usbmsc on` 暴露 SD；`cp -R` 大目录可能中途触发宿主释放（设备会按 APP-mount
+  事件重启），逐文件循环 71 个 CMap 成功；拷完 `sync` + `diskutil eject`，设备自动重启。
+  校验：本地与卡上的 `pdfmod.bin` sha256 必须一致（本轮一致）。
+- **真机结果**：文件浏览器可见 `probe.pdf` → 进入 `PdfReader`；日志
+  `PDFM code/rodata mapped` → `engine loaded from SD` → `opened: pages=2` →
+  `renderPage ok page=1`（16 级灰阶显示，截图见会话记录）→ 文本重排 `reflow build 5171ms
+  (132 lines, 6 screens)` → `key right` 翻页正常 → `key back` 回到 `InxRecent`，无崩溃、
+  PSRAM 从 12.9 MB 回落到 11.0 MB。
+- **尚未做**：e4plus 的引擎更新页下载源/清单（`PdfEngineUpdate` 走共享路径，但站点还没有
+  riscv 引擎条目）；CMaps 缺失时的 CJK 降级验证；PDF 的快速翻页/水波纹在 Plus 上的观感验收。

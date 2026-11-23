@@ -80,6 +80,7 @@ def _parse_vaddr(name: str) -> int:
 # .bss is also derived from the header: the loader memsets bssSize bytes at
 # kPdfModuleDataVaddr + kPdfModuleDataBssGap, so the two must never drift apart
 # (see verify_bss_coverage).
+RODATA_VADDR = _parse_vaddr("kPdfModuleRodataVaddr")
 DATA_VADDR = _parse_vaddr("kPdfModuleDataVaddr")
 BSS_VADDR = DATA_VADDR + _parse_vaddr("kPdfModuleDataBssGap")
 
@@ -90,8 +91,13 @@ def run(cmd: list[str], cwd: str = ROOT) -> None:
 
 
 def tool(name: str) -> str:
-    tc = os.environ.get("XTENSA_TOOLCHAIN", os.path.expanduser("~/.platformio/packages/toolchain-xtensa-esp-elf/bin"))
-    return os.path.join(tc, "xtensa-esp32s3-elf-" + name)
+    # The module is built for the running SoC, so the toolchain cannot be
+    # hardcoded: Read Pico uses the Xtensa esp32s3 compiler, the Plus uses the
+    # RISC-V esp32s31 one from the ESP-IDF export.
+    tc = os.environ.get("PDF_MODULE_TOOLCHAIN") or os.environ.get(
+        "XTENSA_TOOLCHAIN", os.path.expanduser("~/.platformio/packages/toolchain-xtensa-esp-elf/bin"))
+    prefix = os.environ.get("PDF_MODULE_TOOL_PREFIX", "xtensa-esp32s3-elf-")
+    return os.path.join(tc, prefix + name)
 
 
 def compile_source(compile_db: str, source: str, out_obj: str, extra: list[str]) -> None:
@@ -102,6 +108,7 @@ def compile_source(compile_db: str, source: str, out_obj: str, extra: list[str])
         raise SystemExit("compile command missing for " + source)
     cmd = entry["command"]
     cmd = cmd.replace(" -DCROSSPOINT_PDF_XIP=1", "")
+    cmd = cmd.replace(" -DCROSSPOINT_PDF_XIP_SD=1", "")
     cmd = cmd.replace(" -c ", " " + " ".join(extra) + " -c ", 1)
     cmd = re.sub(r"-o \S+", "-o " + out_obj, cmd, count=1)
     run(["/bin/sh", "-c", cmd])
@@ -134,6 +141,11 @@ def verify_bss_coverage(elf: str, bss: int, data: int) -> None:
         fields = line.split()
         if len(fields) >= 2 and fields[0].startswith(".ext_ram"):
             raise SystemExit(f"module has a separate {fields[0]} section; it would never be zeroed")
+        if len(fields) >= 2 and fields[0] in (".tbss", ".tdata") and int(fields[1]) > 0:
+            # The loader maps only .text/.rodata/.data and zeroes .bss.  The
+            # app's thread pointer covers the app's TLS block, not the module's,
+            # so a TLS variable here would be read/written at a bogus offset.
+            raise SystemExit(f"module has a {fields[0]} section ({fields[1]} bytes); TLS cannot cross images")
     names = subprocess.check_output([tool("nm"), "-S", "--defined-only", elf], text=True)
     windows = {"b": (BSS_VADDR, BSS_VADDR + bss), "d": (DATA_VADDR, DATA_VADDR + data)}
     for line in names.splitlines():
@@ -202,7 +214,13 @@ def host_provides(firmware_elf: str) -> list[str]:
         if layout.match(name):
             skipped.append(name)
             continue
-        lines.append("PROVIDE(%s = 0x%08x);" % (name, app[name]))
+        # Unconditional, not PROVIDE: GNU ld only honours PROVIDE for
+        # references from regular objects, and every MuPDF reference comes
+        # from an archive member.  With PROVIDE, libc's nano-malloc was pulled
+        # in (and with it picolibc's sbrk, whose __heap_start does not exist in
+        # a module), instead of the app's heap.  --allow-multiple-definition is
+        # already on, so a duplicate with a bundled symbol is not a hazard.
+        lines.append("%s = 0x%08x;" % (name, app[name]))
     if skipped:
         print("host symbols: %d linker layout symbols withheld" % len(skipped))
     print("host symbols: %d provided, %d bundled by the module" % (len(lines), len(bundled)))
@@ -241,8 +259,13 @@ def main() -> int:
     try:
         doc_o = os.path.join(work, "PdfDocument.o")
         entry_o = os.path.join(work, "PdfModuleEntry.o")
+        # The module must link at the same fixed window the app's loader maps.
+        # CROSSPOINT_PDF_XIP_SD selects the SD/PSRAM layout in PdfModuleApi.h;
+        # CROSSPOINT_PDF_XIP stays OFF so PdfDocument.cpp compiles its body.
         common = [
             "-DCROSSPOINT_PDF_MODULE=1",
+            "-DCROSSPOINT_PDF_XIP_SD=1",
+            "-D__PICOLIBC_ERRNO_FUNCTION=__errno",
             "-DPdfDocument=PdfModuleDocument",
             "-I" + MUPDF_INCLUDE,
         ]
@@ -253,9 +276,23 @@ def main() -> int:
         with open(stub, "w", encoding="utf-8") as f:
             f.write(
                 """#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <dirent.h>
+/* No TLS in the module: the app's thread pointer only covers the app's own
+   TLS block, so a module-local thread_local would sit at an offset the task
+   never initialized.  errno is a module-static (the engine is single-threaded)
+   and MuPDF is compiled with __PICOLIBC_ERRNO_FUNCTION=__errno so it calls
+   this accessor instead of touching TLS. */
+int *__errno(void){static int e;return &e;}
+struct tm *localtime(const time_t *t){static struct tm out;return localtime_r(t,&out);}
+struct tm *gmtime(const time_t *t){static struct tm out;return gmtime_r(t,&out);}
+char *strtok(char *s,const char *d){static char *p;return strtok_r(s,d,&p);}
+int rand(void){static unsigned r=1;r=r*1103515245u+12345u;return (int)((r>>16)&0x7fff);}
+void srand(unsigned seed){(void)seed;}
 long ftello(FILE *f){(void)f;return -1;}
 int unlink(const char *p){(void)p;return -1;}
 int remove(const char *p){(void)p;return -1;}
@@ -280,7 +317,9 @@ int setvbuf(FILE *f,char *b,int m,size_t s){(void)f;(void)b;(void)m;(void)s;retu
 """
             )
         stub_o = os.path.join(work, "stubs.o")
-        run([tool("gcc"), "-Os", "-mlongcalls", "-mtext-section-literals", "-ffunction-sections", "-fdata-sections",
+        arch_flags = os.environ.get("PDF_MODULE_STUB_CFLAGS",
+                                    "-mlongcalls -mtext-section-literals").split()
+        run([tool("gcc"), "-Os", *arch_flags, "-ffunction-sections", "-fdata-sections",
              "-c", stub, "-o", stub_o])
 
         ld = os.path.join(work, "module.ld")
@@ -291,16 +330,31 @@ int setvbuf(FILE *f,char *b,int m,size_t s){(void)f;(void)b;(void)m;(void)s;retu
             f.write(
                 f"""SECTIONS {{
   .text 0x{CODE_VADDR:08X} : {{ *(.literal .literal.* .text .text.*) }}
-  .rodata 0x3DF00000 : {{ *(.rodata .rodata.*) }}
-  .data 0x3D800000 : {{ *(.data .data.*) }}
-  .bss 0x3D820000 (NOLOAD) : {{ *(.bss .bss.*) *(.ext_ram.bss .ext_ram.bss.*) *(COMMON) }}
+  .rodata 0x{RODATA_VADDR:08X} : {{ *(.rodata .rodata.* .srodata .srodata.*) }}
+  .data 0x{DATA_VADDR:08X} : {{ *(.data .data.* .sdata .sdata.*) }}
+  .bss 0x{BSS_VADDR:08X} (NOLOAD) : {{ *(.bss .bss.* .sbss .sbss.*) *(.ext_ram.bss .ext_ram.bss.*) *(COMMON) }}
   /DISCARD/ : {{ *(.comment) *(.xtensa.info) *(.xt.prop) *(.debug*) *(.xt.lit) }}
 }}
 """
             )
         elf = os.path.join(work, "pdfmod.elf")
+        # The Xtensa toolchain links the module with no startup files at all.
+        # A picolibc target needs the picolibc specs instead: the toolchain's
+        # default libm is the newlib build and references `__errno`, which a
+        # picolibc app does not export.  -nostartfiles keeps crt0 out while
+        # letting the specs resolve -lm/-lc to the matching multilib.
+        link_mode = ["-nostdlib"]
+        link_specs = os.environ.get("PDF_MODULE_LINK_SPECS")
+        # The specs replace the default linker script only when the driver sees
+        # `-T` itself; passing -Wl,-T would leave picolibc.ld in the command and
+        # its MEMORY regions would fight the module's fixed SECTIONS.
+        link_script = ["-Wl,-T," + ld]
+        if link_specs:
+            link_mode = ["-nostartfiles", "-specs=" + link_specs]
+            link_script = ["-T", ld]
         link = [
-            tool("gcc"), "-nostdlib", "-Wl,-T," + ld, "-Wl,--gc-sections", "-Wl,--allow-multiple-definition",
+            tool("gcc"), *os.environ.get("PDF_MODULE_LINK_FLAGS", "").split(),
+            *link_mode, *link_script, "-Wl,--gc-sections", "-Wl,--allow-multiple-definition",
             "-Wl,--undefined=pdfmod_entry", "-Wl,--undefined=pdfmod_open", "-Wl,--undefined=pdfmod_close",
             "-Wl,--undefined=pdfmod_page_count", "-Wl,--undefined=pdfmod_page_has_text",
             "-Wl,--undefined=pdfmod_extract_text", "-Wl,--undefined=pdfmod_outline_count",
@@ -311,6 +365,9 @@ int setvbuf(FILE *f,char *b,int m,size_t s){(void)f;(void)b;(void)m;(void)s;retu
             os.path.join(args.mupdf_libs, "libmupdf.a"), os.path.join(args.mupdf_libs, "libmupdf-third.a"),
             "-Wl,--end-group", "-lm", "-o", elf,
         ]
+        trace = os.environ.get("PDF_MODULE_LD_TRACE")
+        if trace:
+            link[1:1] = ["-Wl,--trace-symbol=" + name for name in trace.split(",")]
         run(link)
 
         code_bin = os.path.join(work, "code.bin")
@@ -365,7 +422,10 @@ int setvbuf(FILE *f,char *b,int m,size_t s){(void)f;(void)b;(void)m;(void)s;retu
               (len(code), len(rodata), len(data), bss, entry_offset, len(out), len(out), args.out))
         return 0
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        if os.environ.get("PDF_MODULE_KEEP_TEMP"):
+            print("temp kept:", work)
+        else:
+            shutil.rmtree(work, ignore_errors=True)
 
 
 if __name__ == "__main__":

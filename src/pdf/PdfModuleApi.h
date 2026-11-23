@@ -30,6 +30,15 @@ constexpr uint32_t kPdfModuleVersion = 1;
 // paragraphing behaviour.
 constexpr uint32_t kPdfModuleAbiVersion = 3;
 constexpr uint32_t kPdfModuleHeaderBytes = 0x10000;
+#if defined(CROSSPOINT_PDF_XIP_SD)
+// S31 (Metalio E-Plus): the engine image lives on the SD card and is copied
+// into PSRAM, so all three windows are arbitrary slots inside the
+// 0x50000000..0x54000000 external-RAM window.  They sit above the app's static
+// ext_ram and the PSRAM heap; the loader maps fresh physical pages there.
+constexpr uint32_t kPdfModuleCodeVaddr = 0x53800000;
+constexpr uint32_t kPdfModuleRodataVaddr = 0x53A00000;
+constexpr uint32_t kPdfModuleDataVaddr = 0x53B00000;
+#else
 constexpr uint32_t kPdfModuleCodeVaddr = 0x42D30000;
 constexpr uint32_t kPdfModuleRodataVaddr = 0x3DF00000;
 // The mutable window lives high in the external-RAM VA space.  The allocator
@@ -38,6 +47,7 @@ constexpr uint32_t kPdfModuleRodataVaddr = 0x3DF00000;
 // it.  ~14 MB in is well past the app's static ext_ram and the PSRAM heap, and
 // is mapped raw by the loader.
 constexpr uint32_t kPdfModuleDataVaddr = 0x3D800000;
+#endif
 constexpr uint32_t kPdfModuleDataBssGap = 0x20000;
 constexpr const char* kPdfModulePartition = "pdfmod";
 
