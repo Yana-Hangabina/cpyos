@@ -820,6 +820,14 @@ void SdCardFontSystem::loadTtfFamily(const SdCardFontFamilyInfo& family, GfxRend
   if (!registryWasDirty && ttf_ && ttfFamily_ == family.name && ttfPreviewBudget_ == previewBudget) {
     renderer.unregisterTtfFont(ttfFontId_);
     renderer.removeFont(ttfFontId_);
+    // UI fallbacks now borrow the reader face's FreeType faces; drop them
+    // before the resize deinits/re-inits those faces, then rebuild them.
+    for (const int id : ttfUiIds_) {
+      renderer.unregisterTtfFont(id);
+      renderer.removeFont(id);
+    }
+    ttfUiIds_.clear();
+    ttfUi_.clear();
     if (ttf_->load(size, /*twoBit=*/true, cacheBytes, maxGlyphs, fourBit)) {
       ttf_->build(" ");
       ttfFontId_ = computeTtfFontId(family.name.c_str(), size);
@@ -828,6 +836,7 @@ void SdCardFontSystem::loadTtfFamily(const SdCardFontFamilyInfo& family, GfxRend
       ttfPointSize_ = size;
       ttfFourBit_ = fourBit;
       ttfPreviewBudget_ = previewBudget;
+      setupTtfUiFallbacks(renderer);
       LOG_DBG("SDFS", "Reader TTF face resized: %u KB cache / %u glyphs (%s)", static_cast<unsigned>(cacheBytes / 1024),
               static_cast<unsigned>(maxGlyphs), previewBudget ? "preview budget" : "reading budget");
       return;
