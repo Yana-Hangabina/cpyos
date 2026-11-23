@@ -329,6 +329,9 @@ class BaseTheme {
   // Only called when drawsHeaderBatteryCapsule() is true; showPercent honours
   // SETTINGS.hideBatteryPercentage.
   virtual void drawHeaderBatteryCapsule(const GfxRenderer& renderer, Rect band, bool showPercent) const {}
+  // Width drawStatusBarBattery() will occupy, for a right-aligned cluster (the
+  // sub-page date header) that must place text before drawing.
+  virtual int statusBarBatteryWidth(const GfxRenderer& renderer, bool showPercent) const;
   virtual void fillBatteryIcon(const GfxRenderer& renderer, Rect rect, uint16_t percentage) const;
   void drawButtonHintsWithStyle(GfxRenderer& renderer, const char* btn1, const char* btn2, const char* btn3,
                                 const char* btn4, bool upstreamStyle) const;

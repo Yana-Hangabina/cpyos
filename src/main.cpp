@@ -129,6 +129,7 @@
 #include "activities/apps/minesweeper/MinesweeperGameActivity.h"
 #endif
 #endif
+#include "activities/apps/reading-stats/ReadingHeatmapActivity.h"
 #include "activities/settings/LanguageSelectActivity.h"
 #include "activities/settings/SdFirmwareUpdateActivity.h"
 #include "components/UITheme.h"
@@ -1841,6 +1842,23 @@ void loop() {
         uint8_t* buf = display.getFrameBuffer();
         logSerial.write(buf, bufferSize);
         logSerial.printf("SCREENSHOT_END\n");
+      } else if (cmd.startsWith("TAP ")) {
+        // CMD:TAP <logicalX> <logicalY>: queue one synthetic tap for the next
+        // frame. Touch-only controls (drawn rect == hit rect) can then be driven
+        // from the console without a finger, including through FreeInkUI.
+        const int sp1 = cmd.indexOf(' ');
+        const int sp2 = sp1 > 0 ? cmd.indexOf(' ', sp1 + 1) : -1;
+        if (sp2 > sp1) {
+          const int lx = cmd.substring(sp1 + 1, sp2).toInt();
+          const int ly = cmd.substring(sp2 + 1).toInt();
+          float tnx = 0.0f;
+          float tny = 0.0f;
+          renderer.logicalToTap(lx, ly, tnx, tny);
+          gpio.debugQueueTouchTap(tnx, tny);
+          LOG_INF("TAP", "inject logical %d,%d -> %.4f,%.4f", lx, ly, tnx, tny);
+        } else {
+          LOG_INF("TAP", "usage: CMD:TAP <x> <y>");
+        }
       }
 #if defined(CROSSPOINT_PDF_XIP)
       else if (cmd == "PDFMODTEST") {
@@ -2359,6 +2377,11 @@ void loop() {
             renderer, mappedInputManager, std::string(path.c_str()), false));
       } else if (cmd == "STATS") {
         activityManager.goToReadingStatsMenu();
+      } else if (cmd == "STATSPAGE") {
+        // The heatmap always draws the dated sub-page header (the stats dashboard
+        // switches to the tab-bar header when it is opened as a main tab), and the
+        // menus in front of either need a touch the host cannot send.
+        activityManager.pushActivity(std::make_unique<ReadingHeatmapActivity>(renderer, mappedInputManager));
       } else if (cmd == "TRANSFER") {
         activityManager.goToFileTransfer();
       } else if (cmd == "JJWXC") {
@@ -2759,6 +2782,35 @@ void loop() {
         if (auto* activity = activityManager.currentActivityPtr()) activity->debugPageTurn(false);
       } else if (cmd == "PAGEDUMP") {
         if (auto* activity = activityManager.currentActivityPtr()) activity->debugDumpPage();
+      } else if (cmd.startsWith("DICTSELECT ")) {
+        // Serial hook for the phrase-lookup smoke test: the reader reads the
+        // dictionary folder from settings, so pick one explicitly instead of
+        // walking Settings with injected taps.
+        const String name = cmd.substring(11);
+        snprintf(SETTINGS.dictionaryName, sizeof(SETTINGS.dictionaryName), "%s", name.c_str());
+        SETTINGS.saveToFile();
+        LOG_INF("DICT", "dictionary selected: %.31s", SETTINGS.dictionaryName);
+      } else if (cmd.startsWith("LANG ")) {
+        // CMD:LANG <index>: the same side effects as picking the language in
+        // Settings, so a translation can be checked on glass without walking the list.
+        const int index = cmd.substring(5).toInt();
+        if (index >= 0 && index < static_cast<int>(Language::_COUNT)) {
+          SETTINGS.applyLanguageSelection(static_cast<uint8_t>(index));
+          if (SETTINGS.saveToFile()) {
+            I18N.setLanguage(static_cast<Language>(index));
+            bootlang::remember(static_cast<uint8_t>(index));
+            activityManager.requestUpdate(true);
+            LOG_INF("LANG", "language index %d applied", index);
+          } else {
+            LOG_ERR("LANG", "language save failed");
+          }
+        }
+      } else if (cmd.startsWith("PHRASELOOKUP ")) {
+        // Serial hook for the dictionary phrase ladder: same path as the lookup
+        // chip, but with a caller-given word instead of a long-press selection.
+        if (auto* activity = activityManager.currentActivityPtr()) {
+          activity->debugLookupPhrase(cmd.substring(13).c_str());
+        }
       } else if (cmd == "PHRASE") {
         // Serial hook for the reader's three-chip selection bar (look up /
         // highlight / note), which otherwise needs a 650 ms long press.

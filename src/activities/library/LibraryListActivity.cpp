@@ -322,6 +322,9 @@ bool LibraryListActivity::rebuildIndex() {
           static_cast<unsigned>(stats.enriched), static_cast<unsigned>(stats.duplicatesDropped),
           static_cast<unsigned>(stats.unreadableSkipped));
   if (stats.dedupDegraded) LOG_ERR("LIB", "rebuild completed without duplicate detection");
+  // Files may have been added, removed or replaced; a memoised conversion
+  // failure for one of them must not survive the rebuild.
+  BookCoverLoader::clearCoverFailures();
   return true;
 }
 

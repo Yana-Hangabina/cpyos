@@ -25,6 +25,7 @@
 #include <SdCardFontCache.h>
 #include <SdCardFontSystem.h>
 #if defined(CROSSPOINT_SYSTEM_FONT_PACK)
+#include "ReaderBlockFonts.h"
 #include "SystemFontPack.h"
 #include "Typography.h"
 #endif
@@ -410,6 +411,12 @@ void EpubReaderActivity::onExit() {
   // A5: drop the book's embedded font (if any) before anything else is torn down,
   // so the renderer never keeps a pointer to a freed face.
   releaseEmbeddedFont();
+#if defined(CROSSPOINT_SYSTEM_FONT_PACK)
+  // M2 pinned up to three block-size faces for this session's cached sections.
+  // Clearing the pins lets the next configure() (reader re-entry or a UI scale
+  // change) release them.
+  system_font_pack::releasePinnedPointSizes();
+#endif
   if (footnoteDepth > 0 && epub) {
     const SavedPosition& origin = savedPositions[0];
     saveProgress(origin.spineIndex, origin.pageNumber, 0);
@@ -1974,6 +1981,10 @@ void EpubReaderActivity::startPhraseLookup() {
           static_cast<unsigned>(snapshot.phrase.size()));
   // Drop the overlay before the child takes the screen (same contract as the
   // word picker), so Back returns to a plain page at the same position.
+  startPhraseLookupWithQuery(std::move(query));
+}
+
+bool EpubReaderActivity::startPhraseLookupWithQuery(selection_text::PhraseQuery&& query) {
   endSelection();
   const bool started = startActivityForResultWith<DictionaryWordSelectActivity>(
       [this](const ActivityResult& result) {
@@ -1991,6 +2002,26 @@ void EpubReaderActivity::startPhraseLookup() {
     toast_.show(tr(STR_NOT_AVAILABLE), millis());
     requestUpdate();
   }
+  return started;
+}
+
+void EpubReaderActivity::debugLookupPhrase(const char* text) {
+  // Serial-only (CMD:PHRASELOOKUP): the same ladder the selection chip runs, on a
+  // caller-given word, so a real dictionary hit needs no long press.
+  if (text == nullptr || *text == '\0') return;
+  std::string dictionaryBase;
+  if (!DictionaryRegistry::resolveBasePath(SETTINGS.dictionaryName, dictionaryBase)) {
+    showDictionaryMessage = true;
+    dictionaryMessageTime = millis();
+    LOG_DBG("ERS", "phrase: debug lookup but no usable dictionary");
+    requestUpdate();
+    return;
+  }
+  selection_text::PhraseQuery query;
+  query.text = selection_text::normalizePhrase(text);
+  if (!selection_text::hasLookupContent(query.text)) return;
+  LOG_DBG("ERS", "phrase: debug lookup of %u bytes", static_cast<unsigned>(query.text.size()));
+  startPhraseLookupWithQuery(std::move(query));
 }
 
 void EpubReaderActivity::drawSelectionMenu() {
@@ -3720,6 +3751,12 @@ void EpubReaderActivity::renderBook() {
       showBuildError();
       return;
     }
+    // CSS font-size at block level (layout M2). Created after the reader face is
+    // loaded (ReaderActivity::onEnter) so it can tell the pack from an SD family.
+    if (!blockFonts) {
+      blockFonts = makeUniqueNoThrow<ReaderBlockFonts>(renderer);
+    }
+    section->setBlockFontProvider(blockFonts.get());
 
 #if FREEINK_DEVICE_READPICO
     ++sectionGeneration_;
@@ -6267,6 +6304,13 @@ void EpubReaderActivity::debugActivateContentsRow(const int row) {
 }
 
 void EpubReaderActivity::debugConfirm() {
+  // Selection bar: CMD:PHRASE opens it, and a second Confirm activates the
+  // focused chip -- the only way to reach the dictionary from the host, since a
+  // 650 ms long press and a touch cannot be produced over serial.
+  if (selectionMenuActive) {
+    activateSelectionMenuChoice(selectionMenuChoice);
+    return;
+  }
   // Text grid: cells 1..4 open their value picker on Confirm, which is the
   // same path the device takes; nothing else is reproducible from serial.
   if (overlay == Overlay::Text && panelIndex >= 1 && panelIndex <= 4) {
@@ -7096,7 +7140,13 @@ void EpubReaderActivity::applyReaderTextSettings() {
   RenderLock lock;
   sdFontSystem.ensureLoaded(renderer);
   emoji_font::setPointSize(renderer, SETTINGS.fontPointSize);
+  // The section's cached per-line font ids were resolved against the old reader
+  // face; the next section build must resolve against the new one.
+  blockFonts.reset();
 #if defined(CROSSPOINT_SYSTEM_FONT_PACK)
+  // Drop the old block-size pins so the configure() below can release those faces;
+  // the next section build re-pins the sizes it actually needs.
+  system_font_pack::releasePinnedPointSizes();
   // A new point size needs its vector face before the page is laid out.
   typography::apply(renderer, SETTINGS.uiFontScale);
 #endif

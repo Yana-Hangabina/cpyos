@@ -19,6 +19,7 @@
 #include "EpubReaderMenuActivity.h"
 #include "ProgressMapper.h"
 #include "ReaderActivity.h"
+#include "ReaderBlockFonts.h"
 #include "ReaderFontPreview.h"
 #include "ReaderPageCache.h"
 #include "ReaderToolbarUi.h"
@@ -30,15 +31,20 @@
 #include "JjwxcSignInReminderPopup.h"
 #endif
 #include "components/OptionPopup.h"
+#include "util/SelectionText.h"
 #ifdef BOARD_HAS_PSRAM
 #include "booksource/PsramAllocator.h"
 #endif
 
 class TtfEpdFont;
+class ReaderBlockFonts;
 
 class EpubReaderActivity final : public ReaderActivity {
   std::shared_ptr<Epub> epub;
   std::unique_ptr<Section> section = nullptr;
+  // M2 block font-size resolver. Created with the first section of a reading
+  // session and dropped when the font settings (base size/family) change.
+  std::unique_ptr<ReaderBlockFonts> blockFonts;
   int currentSpineIndex = 0;
   int nextPageNumber = 0;
   // Memo for currentTocIndex()'s sub-chapter lookup, which reads the section's
@@ -361,6 +367,10 @@ class EpubReaderActivity final : public ReaderActivity {
   };
   bool snapshotSelection(SelectionSnapshot& out);
   void startPhraseLookup();
+  // Shared tail of a phrase lookup: close the overlay and hand the query to the
+  // word-select ladder. Both the selection chip and CMD:PHRASELOOKUP use it, so a
+  // serial check exercises the same path a finger does.
+  bool startPhraseLookupWithQuery(selection_text::PhraseQuery&& query);
   void extendSelectionTo(const AnnoWordRect& word);
   uint16_t selectionStartLine = 0;
   uint16_t selectionStartWord = 0;
@@ -770,6 +780,7 @@ class EpubReaderActivity final : public ReaderActivity {
   jjwxc_signin::ReminderPopup signInReminder_;
   bool signInReminderChecked_ = false;
 #endif
+  void debugLookupPhrase(const char* text) override;
   void debugDismissHint() override;
   void debugOpenJjwxcComment() override;
   void debugOpenFakeJjwxcComment() override;

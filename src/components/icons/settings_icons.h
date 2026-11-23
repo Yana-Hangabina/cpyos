@@ -122,6 +122,7 @@ inline const freeink::Icon* forSetting(const StrId id) {
     case StrId::STR_ORIENTATION:
     case StrId::STR_PAGE_TURN_DIRECTION:
     case StrId::STR_FRONT_BTN_FOLLOW_ORIENTATION:
+    case StrId::STR_SIDE_BTN_FOLLOW_ORIENTATION:
     case StrId::STR_TILT_PAGE_TURN:
     case StrId::STR_MOTION_PAGE_TURN:
       return &icon_rotate_cw_48;

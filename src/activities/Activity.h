@@ -154,6 +154,9 @@ class Activity {
   // Serial-only: open the reader's selection bar on the current page, so the
   // [look up][highlight][note] chips can be inspected without a long press.
   virtual void debugOpenPhraseSelection() {}
+  // Serial-only: run the reader's real phrase ladder on a caller-given word, so a
+  // dictionary hit can be checked without a long-press selection.
+  virtual void debugLookupPhrase(const char*) {}
   virtual void debugDumpPage() {}
   virtual void debugOpenStressComment() {}
   virtual void debugOpenSearch() {}

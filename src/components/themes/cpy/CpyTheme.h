@@ -213,6 +213,7 @@ class CpyTheme final : public UpstreamStyleTheme {
   // percentage label beside it.
   bool drawsHeaderBatteryCapsule() const override { return true; }
   void drawHeaderBatteryCapsule(const GfxRenderer& renderer, Rect band, bool showPercent) const override;
+  int statusBarBatteryWidth(const GfxRenderer& renderer, bool showPercent) const override;
 
  private:
   static Rect tabChipRect(const GfxRenderer& renderer, const Rect& band, const std::vector<TabInfo>& tabs, int index);

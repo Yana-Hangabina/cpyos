@@ -193,6 +193,29 @@ mode** (`Page::setVertical` has no column mapping for boxes) and must not distur
 
 Effort: **8–11 dev-days** (borders ≈ 3, orphans/widows ≈ 3, tables ≈ 3–4, plus soak).
 
+**Implementation notes measured on the current tree (2026-11-09):**
+
+- `CssPropertyFlags` is now at **29/32 bits** (0..28): M4a took 24..28 for
+  `borderTop/Right/Bottom/Left` + `shaded`. `small-caps` (bit 20) is already parsed and
+  cache-serialized by M1, so L3c only has to apply it. Three bits remain; the next property
+  needs a second word and a CSS cache bump.
+- The TextBlock arena layout is verified as documented at `TextBlock.h:14-30`
+  (`textOff`, `xpos`, optional `focusSplitX`, `styles`, optional `focusBoundary`, `text`).
+  L3b's per-word slots must therefore go **before** the text region and the optional regions
+  stay conditional on a presence flag, or every resident page grows by `numWords` bytes for
+  books that never vary the font.
+- `Page::render` iterates elements in insertion order, so a `TAG 5` border box added at block
+  start renders its background before the lines that follow it *only if* backgrounds are drawn
+  first; the portable shape is a pre-pass over `elements` for shade, then the normal order for
+  borders (two loops in `Page::render`).
+- Observed `TAG_PageLine` walkers that must keep skipping unknown tags (verify after M3 land):
+  `EpubReaderActivity.cpp` selection/word layout (2), bookmark `guideLine` scan, overlay chrome,
+  `PAGEDUMP`; `DictionaryWordSelectActivity.cpp`; `Section.cpp` visible-offset LUT;
+  `Page.cpp` `setVertical` / `hasImages` / serialize order.
+- Device-side pagination gate for both M3 and M6 is `exp/pagination_soak.py` (walks
+  `CMD:PAGEDUMP`): page-index step, strictly increasing y, paragraph index never moving backwards,
+  and exactly one paragraph-final per paragraph in the sample.
+
 ### 3.3 L3 — typography
 
 Split into four independently shippable pieces, ordered by value/risk.
@@ -205,6 +228,17 @@ this at `0305aaa6 blocks/TextBlock.cpp` `serialize`). Plus the parser-only `Inli
 heuristic so `<p><span class="big">Chapter One</span></p>` still sizes the block.
 This covers headings, `.title{font-size:2em}`, `<small>` blocks — most real-world usage — with
 **no per-word runs and no arena change**.
+
+**L3c — small caps (2–3 dd).** `EpdFontFamily::SMALL_CAPS` (bit 128) and
+`utf8UppercaseForSmallCaps()` are in tree with host tests. The renderer half must keep
+measurement and drawing byte-identical: `getTextAdvanceX` and `drawText` have several
+branches today (SD advance table, resident 1/2/4-bit faces, 16-level coverage, focus runs), so
+the contained shape is **one early branch in each**: a small-caps string is walked
+codepoint-by-codepoint with `utf8UppercaseForSmallCaps`, each glyph drawn by
+`drawScaledCodepoint(..., 192, ...)` and advanced by `advanceX * 3 / 4` with no kerning and no
+Arabic shaping. Kerning is deliberately dropped (pair metrics would have to be rescaled in both
+paths, and small caps is a Latin-only decoration); tracking still applies. Anything else in the
+string keeps the normal path.
 
 **L3b — per-word runs (7–9 dd).** Only after L3a.
 - Model: extend the TextBlock arena with a slots region instead of upstream's second allocation:
@@ -1207,7 +1241,7 @@ Verdicts: `ABSORB_NOW` / `ABSORB_PARTIAL` / `PLAN_LATER` / `REJECT`.
 | `cac12269` | `ActivityManager` ctor/dtor moved out of the header (incomplete `Activity` type); renames `HomeActivity::onSelectBook` → `onRecentBookSelected` | **partial** — CPYOS still has both inline (`ActivityManager.h:100` dtor, ctor inline) and a legacy `HomeActivity` | yes for the move — an inline dtor instantiating `unique_ptr<Activity>` requires a complete type in every TU that includes the header; that is a latent build break with no upside | **ABSORB_PARTIAL** | Move ctor/dtor to `ActivityManager.cpp` + `#include "Activity.h"`; skip the `onSelectBook` rename (CPY home is `InxRecentActivity`; renaming the retired page adds churn). |
 | `944b741e` | clang-format of one `Rect menuRect{...}` initializer in `HomeActivity.cpp` | no (pure formatting) | no, as a cherry-pick — CPYOS's file has diverged and the hunk would not land cleanly | **PLAN_LATER** | Fold into a single tree-wide clang-format 21 run on a machine that has it (AGENTS: local box has none); never hand-apply upstream formatting hunks. |
 | `31480212` | clang-format of two ternaries + trailing blank lines in `TapZoneSettingsActivity.cpp` | no | no, as a cherry-pick (same reason) | **PLAN_LATER** | Same batch as `944b741e`. |
-| `d52fc820` | Deletes `MappedInputManager::wasTapInRect()` ("unused") and its doc row | **yes** — CPYOS still has ~20 callers (`ImageViewerActivity`, `FullScreenMessageActivity`, `Game2048Activity`, `MinesweeperGameActivity`, …) | direction is right (one hit-test source) but the deletion is premature; migrating those 1-bit pages to FreeInkUI hit-testing is its own job | **PLAN_LATER** | Plan: migrate the four hand-rolled 1-bit surfaces to `fui` row/button hit-tests, then delete the helper. Until then keep it — it is the only shared geometry source for those pages (Gold Rule 14). |
+| `d52fc820` | Deletes `MappedInputManager::wasTapInRect()` ("unused") and its doc row | **yes** — CPYOS still has ~20 callers (`ImageViewerActivity`, `FullScreenMessageActivity`, `Game2048Activity`, `MinesweeperGameActivity`, …) | direction is right (one hit-test source) but the deletion is premature; migrating those 1-bit pages to FreeInkUI hit-testing is its own job | **KEEP_REJECTED**（2026-11-09 复核） | 27 处调用逐一核对：命中矩形与绘制矩形同源（`gameTouchActionRect` / `*Rect(renderer)` 同一表达式喂给 `GUI.drawActionButton`），FreeInkUI 化不改变几何一致性、只移除桥接层。因此保留该 helper，并把签名收敛为 `wasTapInRect(const Rect&)`（命中与绘制传同一矩形对象）；真机验证用新增的 `CMD:TAP` 注入器（见完成度审计 §4）。 |
 | `4ef42ee1` | Guards debug-only prep (`next`/`body` in library paging, `HalMemory::getInternalHeap()` in the dictionary) with `#if defined(ENABLE_SERIAL_LOG) && LOG_LEVEL >= 2` | **no** — CPYOS has the same pattern already (`WifiSelectionActivity.cpp:758`) | yes — CPYOS's `LibraryListActivity.cpp:1398-1405` has the identical unused `next`/`body` in release builds; release-config cppcheck fails on it | **ABSORB_PARTIAL** | Apply the guard to CPYOS's own `buildRows()` debug block; run a release-config cppcheck pass to find siblings. The dictionary hunk has no CPYOS counterpart (no heap logging there). |
 | `052d481a` | Test pinning DISABLED(stored 4) through the real load path + real tap classifier, with a stored-3 neighbour as the anti-vacuous control | **partial** — the file lives in upstream's `test/touch_page_turn` (absent here) and its premise (row 3 ≠ value 4) does not exist in CPYOS | yes as intent — "a stored 4 must survive the load and leave the tap branch quiet, a stored 3 must still turn" is a good end-to-end pin for CPYOS too | **ABSORB_PARTIAL** | Write the case in CPYOS's own gesture suite against `ReaderUtils::detectTouchPageTurn()` + `CrossPointSettings::loadSettingsDocument()`; drop the DynamicEnum/`enumValueCount` scaffolding. |
 | `5eb498b0` | Regression tests that a mixed gesture pair survives migration (next=Inverted, prev=Disabled stays as saved) | **partial** — upstream's migration rewrites pairs, CPYOS's does not (`CrossPointSettings.cpp:578-589`) | yes as intent — it pins CPYOS's "only expand when both keys are absent / never overwrite a stored pair" guard | **ABSORB_PARTIAL** | Add to CPYOS's own suite: load a pair-era save with mixed values and assert both directions are unchanged and `touchReaderControls`/`tapZones` are untouched. |
