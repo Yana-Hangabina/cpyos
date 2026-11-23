@@ -78,7 +78,7 @@ constexpr int16_t kContentsBadgeGlyph = 16;
 constexpr int16_t kContentsBadgeGap = 6;
 // Bookmarks: the tail is "45%  [x]" — the progress keeps its own column just
 // left of the delete button, so it needs a fixed reserve wide enough for 100%.
-constexpr int16_t kBookmarkValueW = UiHighDpiProfile::enabled ? 80 : 56;
+constexpr int16_t kBookmarkValueW = UiHighDpiProfile::enabled ? 96 : 76;
 // Fixed maintenance strip above the Contents list (604 x 88 in the design).
 constexpr int16_t kContentsUpdateH = UiHighDpiProfile::enabled ? 88 : 56;
 constexpr int16_t kContentsUpdateGap = UiHighDpiProfile::enabled ? 12 : 6;

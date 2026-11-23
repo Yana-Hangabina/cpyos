@@ -819,7 +819,10 @@ extern "C" void cpyos_shell_demo(void) {
     // HalSystem::begin(); the Plus port never did, so a section layout that
     // needed hyphenation read the data partition from the PSRAM render stack
     // and the loader refused it ("partition index read refused: PSRAM stack").
-    hyphenation::HyphenationStore::shared().preloadAll();
+    auto& hyph = hyphenation::HyphenationStore::shared();
+    hyph.preloadAll();
+    ESP_LOGI("PLUS", "HYPH preload done; loaded language: %s",
+             hyph.loadedLanguage() ? hyph.loadedLanguage() : "-");
 #endif
     STEP_MEM("emoji ok; clock/frontlight");
     halClock.begin();
