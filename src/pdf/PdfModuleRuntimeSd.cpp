@@ -435,9 +435,33 @@ InstallStatus installFromSdFile(const char* path) {
   }
   src.close();
   dst.close();
-  if (!ok || !Storage.replaceFile(tmp.c_str(), kModulePath)) {
+  bool replaced = ok && Storage.replaceFile(tmp.c_str(), kModulePath);
+  if (!replaced) {
+    // Observed on the Plus: the remove+rename pair can fail right after a large
+    // write (the second install over an existing engine returned IoError while
+    // the first one succeeded).  Never leave an update half-applied: fall back
+    // to an in-place overwrite, which the loader's CRC/size/tag checks still
+    // validate on the next load.
+    LOG_ERR("PDFM", "atomic engine replace failed; overwriting in place");
     Storage.remove(tmp.c_str());
-    return InstallStatus::IoError;
+    HalFile src2;
+    HalFile out;
+    if (!Storage.openFileForRead("PDFM", path, src2) || !Storage.openFileForWrite("PDFM", kModulePath, out)) {
+      if (src2) src2.close();
+      return InstallStatus::IoError;
+    }
+    uint8_t buffer2[4096];
+    bool copied = true;
+    int n2 = 0;
+    while ((n2 = src2.read(buffer2, sizeof(buffer2))) > 0) {
+      if (out.write(buffer2, static_cast<size_t>(n2)) != n2) {
+        copied = false;
+        break;
+      }
+    }
+    src2.close();
+    out.close();
+    if (!copied) return InstallStatus::IoError;
   }
   // Do NOT unload here: on S31 an unmap invalidates caches that live PSRAM
   // state (framebuffer, page cache) is still using, and the same experiment
