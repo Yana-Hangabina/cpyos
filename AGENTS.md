@@ -1967,3 +1967,34 @@ advance 与"到下一个字的 kern"在 **12.4 定点**相加后**只取整一�
 - 验收：移除遮蔽后在本地 `platformio.local.ini` 生效的情况下
   `pio run -e readpico_pdf` **SUCCESS**（180 s）；`pio project config` 显示
   `env:readpico_pdf extends = readpico_hardware`。
+
+## 86. 上游 58 提交吸纳 + 排版线合并（2026-11-23，dev 已构建、**未刷机**）
+
+计划与逐项分诊见 `docs/plans/2026-11-23-upstream-58-sync-and-e4plus.md`（含执行记录）。
+`upstream/main` 的 58 个提交（`a6fd569f..27d54817`）已逐项处置，并用一次 `-s ours` 的
+ancestry merge（`af94a86c`）把 GitHub 的 "behind" 归零；**没有**整包合入其内容。
+
+- **低风险批**（`699e071a`）：WebDAV 拒绝 PROPFIND 敏感路径并识别 8.3 别名（白名单加入
+  `jjwxc/{cookies,device,account,credentials,signin,paykey,cachekey}` 与字体安装状态）、
+  插件 token 原子写、PageLink 全量清零、OPDS 长按 Back 回主页、按键重映射在释放后收尾、
+  截图按实时朝向、字典定义页滑动翻页、新增「侧按键随方向翻转」、bidi 括号先镜像、
+  文库跳过 fonts/dictionaries/plugins/sleep 根目录、标题不断词、TTF advance 单次取整、
+  封面缺失时从 EPUB 源重建、Pop/Replace 丢弃同一次触摸、CI libpcre3 归档回退、
+  安装分段上限校验。
+- **排版线**（`57c550c6`）：`work/upstream-sync` 的 M2–M6（块级字号、分页/孤寡行、
+  边框/表格、逐词字体/small caps、drop caps）已合入；`SECTION_FILE_VERSION` 98/97。
+  分支与 worktree 已删除，归档 tag `archive/upstream-sync-18a5a244`。
+- **阅读**（`5fe76c58` + `2c723e1e`）：字典定义原位转纯文本（去掉第二份缓冲与堆闸门）；
+  脚注选择改为描边高亮，参考文字不再被黑块盖住。
+- **功能**（`6c1eca29` + `abdf1c29`）：关于页显示存储卡占用；Plus Wi-Fi 采用 S31 profile
+  （`WIFI_PS_NONE`、11b/g/n、15 dBm）；可选「保存查词记录」把成功查词写入 `/Vocabulary.txt`
+  （JSONL，默认关）。
+- **i18n**：英文词条先做可读性精简（EN blob 余量 4 B → 421 B），再加 3 个键后仍有余量；
+  **未**启用放宽偏移格式的方案 A。数据分区需随该固件重刷。
+- **未采纳**：proportional scaling（列为后续参考）、clippings/BLE 子系统、SDK pin 升级、
+  上游 Plus 的 PlatformIO env（继续用 `ports/metalio_plus`）、Vocabulary 的独立查看 UI、
+  目录"可更新"排序、EEGO 几何、Niqqud/Harakat（字体不覆盖）、FtFont 跨字号共享（结构不同）。
+- **验证**：`readpico` 与 `readpico_nosource` 构建 SUCCESS；M2–M6、line spacing、token
+  boundary、bottom align、section LUT、CSS cascade/inherit、book cache prune、
+  selection geometry/hold、quote anchor、annotation store×2、settings rows/icons、
+  serial shadowing 全绿。**全部只有宿主/构建证据，尚未上屏。**

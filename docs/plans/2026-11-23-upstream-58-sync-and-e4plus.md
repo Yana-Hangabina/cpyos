@@ -339,7 +339,7 @@
 page_bottom_align、section_lut、css_cascade、css_inherit、book_cache_prune、selection_geometry、
 selection_hold、quote_anchor、annotation_store(×2)、settings row mapping/icons、serial shadowing 全绿。
 
-### 9.3 仍待办（按计划）
+### 9.3 仍待办（参考项，按价值排期）
 
 1. ~~脚注选择高亮保墨~~ → 改成**描边高亮**（不新增 renderer 原语，参考文字保持可读），已构建。
 2. ~~生词本历史~~ → 已移植 `VocabularyStore`（`/Vocabulary.txt` JSONL），阅读器查词成功后按设置写盘；
