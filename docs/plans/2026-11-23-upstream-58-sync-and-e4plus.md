@@ -383,3 +383,10 @@ selection_hold、quote_anchor、annotation_store(×2)、settings row mapping/ico
   共享包已备份到 `artifacts/platformio-recovery/`（lib 与 sdkconfig.crosspoint）。
 - 设备：仍只有 `/dev/cu.usbmodem101`（ESP32-S31/e4plus），Read Pico 未枚举；dev 上另一
   agent 的 `ReaderToolbarUi.cpp` 仍未提交。**未刷写。**
+
+### 9.6 模拟器目标的既有缺口（与本轮无关）
+
+`pio run -e simulator_readpico` 失败于外部 pin 的 `crosspoint-simulator` 桩缺
+`HalDisplay::idlePowerTick / takePanelPushStats / waitForScanIdle`（这三个是 dev 早先
+Read Pico 专用实现引入的接口）。模拟器源码在外部仓库（`platformio.ini:404` 固定 commit），
+**不是本轮改动**；修复需要升级/打补丁到该外部包，或给 native 桩加 no-op。真机不受影响。
