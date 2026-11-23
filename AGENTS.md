@@ -1978,11 +1978,15 @@ advance 与"到下一个字的 kern"在 **12.4 定点**相加后**只取整一�
   `PdfEngineUpdate` 的清单 tag 检查在 Plus 上生效。
 - **模块完整性**：SD 加载器现在**校验** header 里的 `code/rodata/data CRC32`（之前只验几何），
   并拒绝写入已被占用的固定虚址（逐页 `mmu_hal_vaddr_to_paddr` 检查）。
-- **生命周期**：`shell_demo.cpp` 主循环调用 `pdf_module::flushScheduledUnload()`，退出阅读器后
-  引擎会被卸载（不再整场开机常驻 ~2 MB PSRAM）。★ **根因之一是 main 组件没有 PDF 宏**：
-  `ports/metalio_plus/main/CMakeLists.txt` 原来不定义 `CROSSPOINT_PDF_XIP`，于是 shell 里的
-  flush 与 bench 命令被整段编译掉。现在 `CPYOS_PDF=1` 时为 main 定义
-  `CROSSPOINT_MUPDF/PDF_XIP/PDF_XIP_SD` 并加入 `src/pdf` include。
+- **生命周期**：`shell_demo.cpp` 主循环调用 `pdf_module::flushScheduledUnload()`，★ **根因之一是
+  main 组件没有 PDF 宏**：`ports/metalio_plus/main/CMakeLists.txt` 原来不定义
+  `CROSSPOINT_PDF_XIP`，shell 里的 flush 与 bench 命令被整段编译掉（已修：`CPYOS_PDF=1` 时给
+  main 定义 `CROSSPOINT_MUPDF/PDF_XIP/PDF_XIP_SD` 并加 `src/pdf` include）。
+  ★ **卸载实验在 S31 上失败，与 Read Pico 同因**：临时把 `kUnmapEngineOnExit` 在 SD 目标打开后，
+  unmap 本身成功（PSRAM free 13,826,160），紧接着一次 open 触发 `Load address misaligned` abort，
+  说明 unmap 使缓存失效时仍有活动 PSRAM 状态（framebuffer/页缓存）在被使用。因此
+  **两个目标的阅读器都保持引擎常驻本会话**（`kUnmapEngineOnExit=false`，README/注释已写明），
+  “只在阅读时驻留”暂未达成；flush 管线保留，等安全实现。
 - **资产引导（Plus）**：`PdfAssets` 增加 **卡上 PFPK 包安装** `/.crosspoint/pdf_assets.bin`
   （`build/pdf_full_assets.bin`，字体+71 CMaps，1,485,684 B），首次打开 PDF 自动展开；
   app1 carrier 在 Plus 上禁用（那是固件槽）。两者都支持根目录回退
@@ -2000,8 +2004,16 @@ advance 与"到下一个字的 kern"在 **12.4 定点**相加后**只取整一�
   - 文档：README 新增 “PDF reader (opt-in)”，特性矩阵里的 PDF 行改为已实现（opt-in）。
 - **设备已验证**：新构建包含台架命令（`pdfassets: ok`、`pdfengineupdate: state=3 failure=2`
   = 无 Wi-Fi）；旧版本字符串引擎被 **WrongApp** 拒绝（`reason=3`），证明 ELF-SHA 配对生效。
-- **未完成（设备）**：本机 USB MSC 在多次刷写后不再枚举（SD 已 detach、主机仍看到 CDC），
-  Wi-Fi 又无可用 AP，无法把新引擎/资产包写进卡；**需要一次 USB 拔插后**用
-  `stage_pdf_sd.py` 落卡，才能验收：新引擎加载、CRC、退出卸载、卡包展开、真实下载更新。
+- **设备验证（2026-11-23，MSC 不可用时改走串口）**：USB MSC 在多次刷写后不再枚举，且无可用
+  Wi-Fi；为此新增 **`putfilefast` + `ports/metalio_plus/scripts/putfile_fast.py`**：
+  2 KiB 块、每块一次 ACK（设备先把整块读满再写/回 ACK，否则 USB CDC 的 64 B 包会把一块拆成
+  16 个往返）、CRC32 校验。实测 1.49 MB 资产包 ~30 s、1.93 MB 引擎 ~40 s 写入卡根。
+  - `rm /.crosspoint/pdf_assets_v2` + `rm /.crosspoint/pdf/pdfmod.bin` 后 `pdfassets` →
+    `installing PDF assets from /pdf_assets.bin (1485684 bytes)`；引擎从根回退加载
+    （`using bootstrap engine at /pdfmod.bin`），CRC/ELF-SHA 校验通过，
+    `opened: pages=2`，重排/首帧正常；退出→重开正常（`engine module kept mapped`，无崩溃）。
+  - 串口台架 `pdfassets: ok`、`pdfengineupdate: state=3 failure=2`（已配置、无 Wi-Fi）可用。
+  - **上传偶发丢块**：2048 B 块在一次刷写后的首轮上传于 149,504 B 停住（设备 20 s 超时），
+    重试即成功；`putfile_fast.py` 目前靠调用方重试，尚未内建断点续传。
 - **未完成（发布）**：Plus release workflow 仍未传 `CPYOS_PDF=1`、也未构建/发布引擎与资产包；
   清单托管（`site/pdf-engine/plus-manifest-v1.txt`）与场景验收矩阵（CJK/加密/批注/长文/待机/并发）待做。
