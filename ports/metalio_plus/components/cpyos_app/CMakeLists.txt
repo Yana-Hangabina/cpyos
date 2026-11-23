@@ -30,8 +30,8 @@ file(GLOB NATIVE_PLUGIN_SRCS "${REPO_ROOT}/src/plugins/*.cpp")
 # Native plugin builds ship the games as ELF packages; exclude the in-tree
 # game activities so the firmware image actually shrinks.
 list(FILTER ACTIVITY_SRCS EXCLUDE REGEX "/apps/(2048|sokoban|gomoku|minesweeper|sudoku|chinese-chess)/")
-# list(FILTER ACTIVITY_SRCS EXCLUDE REGEX "/network/CrossPointWebServerActivity\\.cpp$")  (parity with Read Pico: WebDAV/Calibre)
-# list(FILTER ACTIVITY_SRCS EXCLUDE REGEX "/network/CalibreConnectActivity\\.cpp$")  (parity with Read Pico: WebDAV/Calibre)
+list(FILTER ACTIVITY_SRCS EXCLUDE REGEX "/network/CrossPointWebServerActivity\\.cpp$")
+list(FILTER ACTIVITY_SRCS EXCLUDE REGEX "/network/CalibreConnectActivity\\.cpp$")
 # Read Pico's shutdown-confirm activity calls BoardReadPico's PMU handoff; the
 # Plus owns its own power card (power_off_activity.cpp) and never pushes this.
 list(FILTER ACTIVITY_SRCS EXCLUDE REGEX "/PowerOffActivity\\.cpp$")
@@ -42,8 +42,8 @@ list(FILTER THEME_SRCS EXCLUDE REGEX "/UpstreamStyleTheme\\.cpp$")
 list(FILTER APP_SRCS EXCLUDE REGEX "/main\\.cpp$")
 list(FILTER APP_SRCS EXCLUDE REGEX "/CrossPointSettings\\.cpp$")
 list(FILTER APP_SRCS EXCLUDE REGEX "/RecentBooksStore\\.cpp$")
-# list(FILTER NET_SRCS EXCLUDE REGEX "/CrossPointWebServer\\.cpp$")  (parity with Read Pico: WebDAV/Calibre)
-# list(FILTER NET_SRCS EXCLUDE REGEX "/WebDAVHandler\\.cpp$")  (parity with Read Pico: WebDAV/Calibre)
+list(FILTER NET_SRCS EXCLUDE REGEX "/CrossPointWebServer\\.cpp$")
+list(FILTER NET_SRCS EXCLUDE REGEX "/WebDAVHandler\\.cpp$")
 list(FILTER WEREAD_SRCS EXCLUDE REGEX "/WeReadStore\\.cpp$")
 list(FILTER WEREAD_SRCS EXCLUDE REGEX "/WeReadProtocol\\.cpp$")
 
@@ -223,7 +223,6 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
     ENABLE_SERIAL_LOG
     LOG_LEVEL=2
     CROSSPOINT_VECTOR_FONTS=1
-    CROSSPOINT_WEB_ASSETS_FROM_PARTITION=1
     ENABLE_CHINESE_VERSION=1
     USE_UTF8_LONG_NAMES=1
     DESTRUCTOR_CLOSES_FILE=1
