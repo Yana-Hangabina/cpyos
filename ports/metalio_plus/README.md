@@ -355,13 +355,33 @@ bring-up banner, restore the 16 MiB backup rather than flashing repeatedly. A
 full install can later write this project's bootloader, but that is a separate,
 riskier step.
 
-**Data packs are not written in vendor layout.** The stock spiffs partitions
-(`model`/`resources`/`font_data`) are vendor-owned, and the CPYOS loaders use
-partition-relative offsets from the CPYOS spiffs base (`0xCD0000` with the
-dual-OTA table, `0x9B0000` with the single-slot table), which does not exist on
-a stock unit. The bring-up/reader images run without them (pinyin,
-hyphenation, non-embedded languages and the bundled emoji face fall back). A
-vendor-layout pack scheme is a documented gap, not implemented here.
+**Data packs use the CPYOS spiffs layout, not the vendor one.** The stock
+spiffs partitions (`model`/`resources`/`font_data`) are vendor-owned and the
+CPYOS loaders read partition-relative offsets from the CPYOS spiffs base
+(`0xCD0000` with the dual-OTA table, `0x9B0000` with the single-slot table).
+The image runs without them, but the UI subset then lacks the common Han
+reading face and the 33 packed languages fall back to English. Build and flash
+them with:
+
+```bash
+python3 scripts/generate_hyphenation_db.py
+python3 scripts/build_web_pack.py
+python3 scripts/gen_i18n.py --pack-only lib/I18n/translations lib/I18n/
+# pinyin needs the pinned wheel:
+python3 -m pip download --no-deps -d /tmp/pywheel pypinyin==0.55.0
+python3 scripts/generate_pinyin_db.py /tmp/pywheel/pypinyin-*.whl
+python3 scripts/generate_data_manifest.py \
+    --partitions ports/metalio_plus/partitions_plus_ota.csv \
+    --out build/data_manifest_plus.txt
+python3 ports/metalio_plus/scripts/flash_plus_data.py --dry-run   # inspect
+python3 ports/metalio_plus/scripts/flash_plus_data.py             # write
+```
+
+The manifest (also shipped with each release) covers pinyin, web pages,
+hyphenation, the i18n pack, the emoji face and the 1.64 MB compressed reading
+core at spiffs +`0x180000`; 63 KB of the 3.125 MiB partition stay free.
+`flash_plus_data.py` refuses blobs outside the partition and never touches the
+app/bootloader regions.
 
 The current shell fits the **dual-OTA** table as well (6,088,592 B against the
 6,684,672 B slot), because the UI font subset moved into app0 and the 8pt CJK
