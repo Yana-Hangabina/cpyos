@@ -36,8 +36,16 @@ idf_component_register(SRCS ${MAIN_SRCS}
     "${CMAKE_CURRENT_LIST_DIR}/../../../src"
     "${CMAKE_CURRENT_LIST_DIR}/../../../src/util"
     "${CMAKE_CURRENT_LIST_DIR}/../../../src/network"
+    "${CMAKE_CURRENT_LIST_DIR}/../../../src/pdf"
     REQUIRES ${MAIN_REQUIRES})
 target_compile_definitions(${COMPONENT_LIB} PRIVATE CPYOS_PLUS_BSP=1 CPYOS_PLUS_BOARD_PROFILE=1 FREEINK_DEVICE_READPICO=1 ARDUINO=10800 CROSSPOINT_PLUGIN_RUNTIME=1)
+# The shell's own main loop owns the PDF engine lifecycle and bench hooks, so it
+# needs the same feature macros as cpyos_app; without them the defer/unload
+# flush was compiled out of the port entirely.
+if(DEFINED ENV{CPYOS_PDF} AND NOT "$ENV{CPYOS_PDF}" STREQUAL "0")
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE
+        CROSSPOINT_MUPDF=1 CROSSPOINT_PDF_XIP=1 CROSSPOINT_PDF_XIP_SD=1)
+endif()
 
 if(DEFINED ENV{CPYOS_UI_PROBE})
     target_compile_definitions(${COMPONENT_LIB} PRIVATE CPYOS_UI_PROBE=1)

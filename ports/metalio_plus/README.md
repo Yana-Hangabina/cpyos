@@ -154,6 +154,40 @@ rm -rf src/jjwxc                                        # before any public comm
 bash scripts/build_all.sh [output-dir]
 ```
 
+### PDF reader (opt-in)
+
+The shell can carry the shared PDF reader while the MuPDF engine stays out of
+app0.  Build with `CPYOS_PDF=1` (configure-time):
+
+```bash
+CPYOS_PDF=1 CPYOS_SHELL_DEMO=1 CPYOS_ACTIVITY_PROBE=1 CPYOS_UI_PROBE=1 \
+  idf.py -B build_shell --preview reconfigure build
+```
+
+Two artifacts must be staged on the SD card; `scripts/stage_pdf_sd.py` copies
+them and verifies the digests:
+
+- `build/pdfmod-rv.bin` - the RISC-V engine, linked against this exact firmware
+  ELF (`scripts/build_pdf_module.py`; the recipe is in AGENTS.md section 67.14).
+- `build/pdf_full_assets.bin` - the font pack + 71 CMaps in one PFPK bundle
+  (`tools/gen_pdf_assets.py`).  The first PDF open expands it to
+  `/.crosspoint/font_pack.dat` + `/.crosspoint/cmaps/`.
+
+```bash
+python3 ports/metalio_plus/scripts/stage_pdf_sd.py --card /Volumes/SD \
+  --engine build/pdfmod-rv.bin --bundle build/pdf_full_assets.bin
+```
+
+The engine is paired with the running image through the ELF SHA at image
+offset `0xb0` (esptool writes it; do not use a version string).  Rebuild the
+engine whenever the app is rebuilt, then re-stage it.
+
+Serial checks: `pdfassets` (expand the bundle), `pdfengineurl <https-url>` (point
+the updater at a test server; empty clears it), `pdfengineupdate` (manifest ->
+download -> install, prints the state and install status).  The production
+manifest URL is `https://yana-hangabina.github.io/cpyos/pdf-engine/plus-manifest-v1.txt`
+(publication pending).
+
 - The probe/reader/shell is selected at **configure** time, so toggling
   `CPYOS_UI_PROBE`/`CPYOS_READER_DEMO`/`CPYOS_SHELL_DEMO` needs `reconfigure`;
   a plain `build` keeps the previous choice.

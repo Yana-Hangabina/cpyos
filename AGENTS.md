@@ -1910,9 +1910,10 @@ advance 与"到下一个字的 kern"在 **12.4 定点**相加后**只取整一�
   从 libmupdf.a 归档成员发起的引用不会让 PROVIDE 生效，会把 picolibc 的 nano-malloc/sbrk
   拉进来（缺 `__heap_start`）。必须给 link 也传 `-march/-mabi` 以匹配 multilib 的 e_flags，
   否则报 “failed to merge target specific data”。
-- **配对**：Plus 的刷写脚本不写镜像 0xb0 处的 ELF-SHA，运行时的 appTag 比较退回版本字符串；
-  引擎用 `--app-tag <CROSSPOINT_VERSION>` + `CPYOS_PDF_APP_TAG=1` 生成。
-  **app 每次重建后都要重新生成引擎**（宿主符号是绝对地址，版本号不会变化，不会自动拒绝）。
+- **配对（2026-11-23 更正）**：Plus 镜像**同样带** 0xb0 处的 ELF-SHA —— esptool 的 elf2image
+  在 ELF 含 `.flash.appdesc` 段时自动写入（实测 `img@0xb0 == sha256(elf)`）。因此配对规则与
+  Read Pico 完全一致：引擎用默认的 `elf_sha256` 作为 appTag，SD 运行时的 `runningAppTag()` 读
+  运行分区 0xb0。**app 每次重建后必须重新生成引擎**（否则 ELF-SHA 变了会被拒绝，这正是想要的）。
 - **资产**：`/.crosspoint/font_pack.dat`（`tools/generate_font_pack.cpp` 生成，1,317,348 B）、
   `/.crosspoint/cmaps/`（MuPDF `resources/cmaps`，71 个）、`/.crosspoint/pdf_assets_v2` 标记；
   引擎 `/.crosspoint/pdf/pdfmod.bin`（1,928,840 B）。缺 CMaps 时纯拉丁/内嵌字体 PDF 仍可渲染，
@@ -1967,3 +1968,40 @@ advance 与"到下一个字的 kern"在 **12.4 定点**相加后**只取整一�
 - 验收：移除遮蔽后在本地 `platformio.local.ini` 生效的情况下
   `pio run -e readpico_pdf` **SUCCESS**（180 s）；`pio project config` 显示
   `env:readpico_pdf extends = readpico_hardware`。
+
+### 67.16 e4plus PDF 适配第二轮：配对、CRC、卸载、更新与资产（2026-11-23，分支 `work/e4p-parity`）
+
+这一轮把 §67.13 列出的缺口逐项落实（设备验证有一部分被 USB 传输卡住，见末尾）。
+
+- **配对统一到 ELF-SHA**：见 §67.14 的更正。`PdfModuleRuntimeSd` 用与闪存版相同的
+  `readRunningDigest()`（运行分区 `0xb0`）比较；`runningAppTag()` 现在真的返回摘要，
+  `PdfEngineUpdate` 的清单 tag 检查在 Plus 上生效。
+- **模块完整性**：SD 加载器现在**校验** header 里的 `code/rodata/data CRC32`（之前只验几何），
+  并拒绝写入已被占用的固定虚址（逐页 `mmu_hal_vaddr_to_paddr` 检查）。
+- **生命周期**：`shell_demo.cpp` 主循环调用 `pdf_module::flushScheduledUnload()`，退出阅读器后
+  引擎会被卸载（不再整场开机常驻 ~2 MB PSRAM）。★ **根因之一是 main 组件没有 PDF 宏**：
+  `ports/metalio_plus/main/CMakeLists.txt` 原来不定义 `CROSSPOINT_PDF_XIP`，于是 shell 里的
+  flush 与 bench 命令被整段编译掉。现在 `CPYOS_PDF=1` 时为 main 定义
+  `CROSSPOINT_MUPDF/PDF_XIP/PDF_XIP_SD` 并加入 `src/pdf` include。
+- **资产引导（Plus）**：`PdfAssets` 增加 **卡上 PFPK 包安装** `/.crosspoint/pdf_assets.bin`
+  （`build/pdf_full_assets.bin`，字体+71 CMaps，1,485,684 B），首次打开 PDF 自动展开；
+  app1 carrier 在 Plus 上禁用（那是固件槽）。两者都支持根目录回退
+  （`/pdf_assets.bin`、`/pdfmod.bin`），因为文件传输页不能写点目录。
+- **引擎更新**：Plus 构建定义 `CPYOS_PDF_ENGINE_MANIFEST_URL`（Pages 的 plus manifest），
+  清单格式与工具不变（appTag 就是 ELF-SHA）。新增串口台架：
+  `pdfengineurl <https-url>`（本地 HTTPS 测试覆盖）、`pdfengineupdate`（清单→下载→安装，
+  打印 state/failure/install）、`pdfassets`（手动展开资产包）。
+- **构建/打包工具**：
+  - `ports/metalio_plus/scripts/build_pdf_artifacts.sh`：MuPDF（首次下载/编译）→ 模块链接 →
+    可选生成 manifest，全部参数化（`--build/--mupdf-src/--manifest-url/--jobs`）。
+  - `ports/metalio_plus/scripts/stage_pdf_sd.py`：把引擎与资产包写到已挂载卡并校验 sha256。
+  - 主机回归 `ports/metalio_plus/test/test_pdf_port.py`（5 项：staging、manifest=ELF-SHA、
+    模块头 appTag/CRC、资产包头），已接入 `run_host_tests.sh`。
+  - 文档：README 新增 “PDF reader (opt-in)”，特性矩阵里的 PDF 行改为已实现（opt-in）。
+- **设备已验证**：新构建包含台架命令（`pdfassets: ok`、`pdfengineupdate: state=3 failure=2`
+  = 无 Wi-Fi）；旧版本字符串引擎被 **WrongApp** 拒绝（`reason=3`），证明 ELF-SHA 配对生效。
+- **未完成（设备）**：本机 USB MSC 在多次刷写后不再枚举（SD 已 detach、主机仍看到 CDC），
+  Wi-Fi 又无可用 AP，无法把新引擎/资产包写进卡；**需要一次 USB 拔插后**用
+  `stage_pdf_sd.py` 落卡，才能验收：新引擎加载、CRC、退出卸载、卡包展开、真实下载更新。
+- **未完成（发布）**：Plus release workflow 仍未传 `CPYOS_PDF=1`、也未构建/发布引擎与资产包；
+  清单托管（`site/pdf-engine/plus-manifest-v1.txt`）与场景验收矩阵（CJK/加密/批注/长文/待机/并发）待做。

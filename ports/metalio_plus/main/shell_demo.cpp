@@ -26,6 +26,11 @@
 #include "DeviceSecret.h"
 #include "PortContentCrypto.h"
 #include "usb_msc.h"
+#if defined(CROSSPOINT_PDF_XIP)
+#include "pdf/PdfAssets.h"
+#include "pdf/PdfEngineUpdate.h"
+#include "pdf/PdfModuleRuntime.h"
+#endif
 #include "web_transfer.h"
 #include "ws_upload.h"
 #include "plus_transfer_hooks.h"
@@ -2833,6 +2838,28 @@ void consoleExec(char* line) {
 #else
         printf("pluginlaunch: runtime not built\n");
 #endif
+#if defined(CROSSPOINT_PDF_XIP)
+    } else if (strcmp(command, "pdfengineurl") == 0) {
+        // Bench: point the engine updater at a local HTTPS server so the full
+        // manifest -> download -> install path can be exercised without
+        // publishing a release.  An empty argument clears the override.
+        pdf_engine::setManifestUrlOverride(args != nullptr && *args != '\0' ? args : nullptr);
+        printf("pdfengineurl: %s\n", pdf_engine::isConfigured() ? "set" : "cleared");
+    } else if (strcmp(command, "pdfengineupdate") == 0) {
+        if (!pdf_engine::startUpdate()) {
+            printf("pdfengineupdate: busy or not configured\n");
+        } else {
+            while (pdf_engine::updateInProgress()) vTaskDelay(pdMS_TO_TICKS(200));
+            const auto state = pdf_engine::pollUpdate();
+            const auto failure = pdf_engine::result().failure;
+            printf("pdfengineupdate: state=%d failure=%d\n", static_cast<int>(state), static_cast<int>(failure));
+            if (state == pdf_engine::State::Done) {
+                printf("pdfengineupdate: install=%d\n", static_cast<int>(pdf_engine::installFromTemp()));
+            }
+        }
+    } else if (strcmp(command, "pdfassets") == 0) {
+        printf("pdfassets: %s\n", ensurePdfAssets() ? "ok" : "fail");
+#endif
     } else if (strcmp(command, "httpprobe") == 0) {
         consoleHttpProbe(args);
     } else if (strcmp(command, "tlsprobe") == 0) {
@@ -3455,6 +3482,15 @@ extern "C" void cpyos_shell_loop(void) {
         }
     }
     activityManager.loop();
+#if defined(CROSSPOINT_PDF_XIP)
+    // Read Pico flushes the deferred PDF-engine unmap from its main loop.  The
+    // Plus owns the same loader API and must do the same, otherwise the mapped
+    // engine (code + rodata + data aliases) stays alive for the whole boot
+    // after the reader is left, which is neither parity nor necessary.
+    if (pdf_module::flushScheduledUnload(!activityManager.hasActivityNamed("PdfReader"))) {
+        ESP_LOGI("PLUS", "PDF engine unmapped after leaving the reader");
+    }
+#endif
     // Same network idle window as the reference main loop. Without this the
     // Plus port ignored SETTINGS.wifiIdleTimeoutSeconds completely.
     NetworkStartup::pollIdle(millis());

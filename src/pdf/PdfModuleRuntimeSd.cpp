@@ -25,6 +25,8 @@
 #include <esp_cpu.h>
 #include <esp_heap_caps.h>
 #include <esp_memory_utils.h>
+#include <esp_ota_ops.h>
+#include <esp_partition.h>
 #include <esp_mmu_map.h>
 #include <hal/cache_hal.h>
 #include <hal/cache_ll.h>
@@ -47,6 +49,10 @@ constexpr uint32_t kPsramMmuId = 1;
 constexpr uint32_t kCodeReserve = 0x200000;
 constexpr uint32_t kDataReserve = 0x40000;
 constexpr const char* kModulePath = "/.crosspoint/pdf/pdfmod.bin";
+// Bootstrap path: the file-transfer page cannot write dot directories, so a
+// card-side upload of the engine lands at the root.  The loader falls back to
+// it only when the managed copy is absent (validated identically).
+constexpr const char* kModulePathRoot = "/pdfmod.bin";
 
 Refusal g_refusal = Refusal::None;
 PdfModuleOps g_ops{};
@@ -63,7 +69,27 @@ uint32_t g_dataMapSize = 0;
 
 uint32_t alignUp(const uint32_t value, const uint32_t alignment) { return (value + alignment - 1u) & ~(alignment - 1u); }
 
+// esptool patches every flash-built app image with the SHA-256 of the linked
+// ELF at offset 0xb0 (elf2image does this when the ELF has a `.flash.appdesc`
+// segment; the Plus image carries it too -- verified on the 2026-11-23 build).
+// That makes the pairing rule identical to the flash-partition loader instead
+// of a version string that does not change across rebuilds.
+constexpr uint32_t kElfSha256Offset = 0xb0;
+
+bool readRunningDigest(uint8_t out[32]) {
+  const esp_partition_t* running = esp_ota_get_running_partition();
+  if (running == nullptr || esp_partition_read(running, kElfSha256Offset, out, 32) != ESP_OK) return false;
+  for (int i = 0; i < 32; ++i) {
+    if (out[i] != 0u) return true;
+  }
+  return false;
+}
+
 bool appTagMatchesRunningImage(const PdfModuleHeader& h) {
+  uint8_t digest[32] = {};
+  if (readRunningDigest(digest)) return std::memcmp(digest, h.appTag, sizeof(digest)) == 0;
+  // Legacy image without the ELF-SHA field: fall back to the version stamp so
+  // an engine built before this change is still explainable, never silently run.
 #ifdef CROSSPOINT_VERSION
   return h.appTag[0] == '\0' || std::strncmp(h.appTag, CROSSPOINT_VERSION, sizeof(h.appTag)) == 0;
 #else
@@ -103,14 +129,35 @@ void enableCacheBus(const uint32_t vaddr, const uint32_t size) {
 #endif
 }
 
-bool readSpan(HalFile& file, const uint32_t offset, const uint32_t length, uint8_t* dst) {
+uint32_t crc32Update(uint32_t crc, const uint8_t* data, const size_t len) {
+  for (size_t i = 0; i < len; ++i) {
+    crc ^= data[i];
+    for (int bit = 0; bit < 8; ++bit) crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
+  }
+  return crc;
+}
+
+// Reads a module section and, when `wantCrc` is non-null, verifies it against
+// the header's CRC.  The image is user-writable (SD card), so a torn copy must
+// be refused instead of executed; the header's CRC fields were previously
+// written but never checked on this path.
+bool readSpan(HalFile& file, const uint32_t offset, const uint32_t length, uint8_t* dst,
+              const uint32_t wantCrc, const char* what) {
   if (length == 0) return true;
   if (!file.seek(offset)) return false;
+  uint32_t crc = 0xffffffffu;
   size_t done = 0;
   while (done < length) {
     const int got = file.read(dst + done, length - done);
     if (got <= 0) return false;
+    crc = crc32Update(crc, dst + done, static_cast<size_t>(got));
     done += static_cast<size_t>(got);
+  }
+  crc = ~crc;
+  if (crc != wantCrc) {
+    LOG_ERR("PDFM", "%s CRC mismatch (image 0x%08x, expected 0x%08x)", what, static_cast<unsigned>(crc),
+            static_cast<unsigned>(wantCrc));
+    return false;
   }
   return true;
 }
@@ -130,6 +177,18 @@ bool mapWindow(const uint32_t vaddr, const uint32_t mapSize, uint8_t** mem) {
     heap_caps_free(*mem);
     *mem = nullptr;
     return false;
+  }
+  // Refuse to overwrite an existing mapping: a fixed virtual window is only
+  // safe when nothing else owns it.  Every page must be unmapped first.
+  for (uint32_t off = 0; off < mapSize; off += kPage) {
+    uint32_t existing = 0;
+    mmu_target_t existingTarget = MMU_TARGET_FLASH0;
+    if (mmu_hal_vaddr_to_paddr(kPsramMmuId, vaddr + off, &existing, &existingTarget)) {
+      LOG_ERR("PDFM", "virtual window 0x%08x is already mapped; refusing", static_cast<unsigned>(vaddr + off));
+      heap_caps_free(*mem);
+      *mem = nullptr;
+      return false;
+    }
   }
   uint32_t mapped = 0;
   mmu_hal_map_region(kPsramMmuId, MMU_TARGET_PSRAM0, vaddr, paddr, mapSize, &mapped);
@@ -157,7 +216,7 @@ bool loadImage(HalFile& file, const PdfModuleHeader& h) {
     return false;
   }
   auto* codeAlias = reinterpret_cast<uint8_t*>(kPdfModuleCodeVaddr);
-  if (!readSpan(file, h.codeOffset, h.codeSize, codeAlias)) {
+  if (!readSpan(file, h.codeOffset, h.codeSize, codeAlias, h.codeCrc32, "code")) {
     LOG_ERR("PDFM", "code read failed");
     return false;
   }
@@ -179,7 +238,7 @@ bool loadImage(HalFile& file, const PdfModuleHeader& h) {
     return false;
   }
   auto* rodataAlias = reinterpret_cast<uint8_t*>(kPdfModuleRodataVaddr);
-  if (!readSpan(file, h.rodataOffset, h.rodataSize, rodataAlias)) {
+  if (!readSpan(file, h.rodataOffset, h.rodataSize, rodataAlias, h.rodataCrc32, "rodata")) {
     LOG_ERR("PDFM", "rodata read failed");
     return false;
   }
@@ -199,7 +258,7 @@ bool loadImage(HalFile& file, const PdfModuleHeader& h) {
     return false;
   }
   auto* dataAlias = reinterpret_cast<uint8_t*>(kPdfModuleDataVaddr);
-  if (!readSpan(file, h.dataOffset, h.dataSize, dataAlias)) {
+  if (!readSpan(file, h.dataOffset, h.dataSize, dataAlias, h.dataCrc32, "data")) {
     LOG_ERR("PDFM", "module data read failed");
     return false;
   }
@@ -245,10 +304,15 @@ bool ensureLoadedFromSd() {
     return false;
   }
   HalFile file;
-  if (!Storage.openFileForRead("PDFM", kModulePath, file)) {
-    g_refusal = Refusal::NoPartition;  // "engine not installed" on this port
-    LOG_ERR("PDFM", "engine image missing: %s", kModulePath);
-    return false;
+  const char* source = kModulePath;
+  if (!Storage.openFileForRead("PDFM", source, file)) {
+    source = kModulePathRoot;
+    if (!Storage.openFileForRead("PDFM", source, file)) {
+      g_refusal = Refusal::NoPartition;  // "engine not installed" on this port
+      LOG_ERR("PDFM", "engine image missing: %s (and %s)", kModulePath, kModulePathRoot);
+      return false;
+    }
+    LOG_INF("PDFM", "using bootstrap engine at %s", source);
   }
   const uint64_t bytes = file.fileSize64();
   PdfModuleHeader h{};
@@ -316,12 +380,12 @@ uint32_t loadedAbi() { return g_loaded ? g_ops.abi : 0; }
 const PdfModuleOps* ops() { return g_loaded ? &g_ops : nullptr; }
 Refusal lastRefusal() { return g_refusal; }
 
-const char* defaultSdImagePath() { return kModulePath; }
+const char* defaultSdImagePath() { return kModulePathRoot; }
 
 bool runningAppTag(uint8_t out[32]) {
   if (out == nullptr) return false;
   std::memset(out, 0, 32);
-  return false;  // no ELF-SHA field on this port; the version stamp is the pairing
+  return readRunningDigest(out);
 }
 
 InstallStatus checkSdImage(const char* path) {

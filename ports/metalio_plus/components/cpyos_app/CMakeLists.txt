@@ -243,7 +243,11 @@ if(CPYOS_PDF_ENABLED)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE
         CROSSPOINT_MUPDF=1
         CROSSPOINT_PDF_XIP=1
-        CROSSPOINT_PDF_XIP_SD=1)
+        CROSSPOINT_PDF_XIP_SD=1
+        # Target-specific engine manifest: one line, appTag = ELF SHA of the
+        # paired app (the update flow compares it with the running image's
+        # 0xb0 digest, exactly like Read Pico).
+        CPYOS_PDF_ENGINE_MANIFEST_URL="https://yana-hangabina.github.io/cpyos/pdf-engine/plus-manifest-v1.txt")
     # The module calls these host services by absolute address; --gc-sections
     # would otherwise drop them from the app image.
     target_link_options(${COMPONENT_LIB} INTERFACE
