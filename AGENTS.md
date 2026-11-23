@@ -2072,6 +2072,11 @@ advance 与"到下一个字的 kern"在 **12.4 定点**相加后**只取整一�
   --out build/data_manifest_plus.txt` + `ports/metalio_plus/scripts/flash_plus_data.py`
   （六个 blob：pinyin/web/hyphen/i18n/emoji/**core**，只写 data 段、逐文件 sha256 校验）。
   Plus 发布工作流现在也生成并随包上传这些 blob。
+  **一键收尾**：`bash ports/metalio_plus/scripts/flash_plus_parity.sh`（app0+app1 → 六个 blob →
+  引擎上传 `/pdfmod.bin` → `pdfengineinstall`，要求返回 0）。★ 每次重刷 app 后**必须**先跑
+  `scripts/build_pdf_artifacts.sh` 重建引擎（appTag = app ELF 的 SHA-256）。
+  Plus 启动时现在也会自动 `ensurePdfAssets()`（从 `/pdf_assets.bin` 装 MuPDF 字体/CMap 包），
+  与 Read Pico 在字体初始化里做的是同一件事。
   ★ 顺带修了 **UI 子集缺字**：`scripts/build_ui_font_subset.py` 重新生成后
   `擎/构/染/槽/活/渲/闲` 七个界面用字补齐，`test_system_font_pack` 由 4 项失败回到 **9/9**；
   `CPYOSHanSansSC-UI.ttf` 298,692 B、`cpyos_han_sans.def` 195,089 B（**app 必须重编**才会嵌入）。
