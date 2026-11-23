@@ -118,6 +118,7 @@ inline const freeink::Icon* forSetting(const StrId id) {
       return &icon_ruler_48;
     case StrId::STR_HYPHENATION:
     case StrId::STR_SAVE_VOCABULARY_LOOKUPS:
+    case StrId::STR_VIEW_VOCABULARY:
     case StrId::STR_CHAPTER_PAGE_COUNT:
       return &icon_book_48;
     case StrId::STR_ORIENTATION:

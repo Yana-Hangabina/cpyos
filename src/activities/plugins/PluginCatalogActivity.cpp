@@ -854,6 +854,12 @@ bool PluginCatalogActivity::parseBrowseResponse() {
   }
   hasMore = window.hasMore(paging);
   computeInstallStatus();
+  // Updates first, otherwise keep the feed's order (upstream #4319). A larger
+  // catalogue can put the update on a later page upstream; our in-memory rows
+  // are one page, so a stable partition is enough here.
+  std::stable_sort(items.begin(), items.end(), [](const Item& a, const Item& b) {
+    return a.hasUpdate && !b.hasUpdate;
+  });
   return true;
 }
 
@@ -882,8 +888,8 @@ void PluginCatalogActivity::computeInstallStatus() {
     if (deserializeJson(doc, raw, DeserializationOption::Filter(filter)) == DeserializationError::Ok) {
       installed = doc["version"] | "";
     }
-    item.status =
-        PluginLocations::isNewerVersion(item.version, installed) ? tr(STR_UPDATE_AVAILABLE) : tr(STR_INSTALLED);
+    item.hasUpdate = PluginLocations::isNewerVersion(item.version, installed);
+    item.status = item.hasUpdate ? tr(STR_UPDATE_AVAILABLE) : tr(STR_INSTALLED);
   }
 }
 

@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstring>
 #include <string_view>
+#include <strings.h>
 
 #include "LibraryIndexFile.h"
 #include "LibraryText.h"
@@ -1095,6 +1096,8 @@ bool isLibraryBookFile(const std::string_view path) {
   // The walk skips hidden (dot-prefixed) names and library-only root folders,
   // so it never lists a file inside a hidden folder or a font/plugin tree.
   const std::string_view relativePath = normalizeLibraryRootAliases(path);
+  // The dictionary's export lives at the card root but is not a book.
+  if (relativePath.size() == 13 && strncasecmp(relativePath.data(), "Vocabulary.txt", 13) == 0) return false;
   if (isLibrarySkipped(relativePath, true)) return false;
   size_t start = 0;
   while (start < relativePath.size()) {

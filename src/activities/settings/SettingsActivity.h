@@ -36,6 +36,7 @@ enum class SettingAction {
   DownloadFonts,
   DownloadFontExtras,
   ManageDictionaries,
+  VocabularyHistory,
   TextSettings,
   About,
   Plugins,

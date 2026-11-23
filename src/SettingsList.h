@@ -541,6 +541,7 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
                           StrId::STR_CAT_READER),
         SettingInfo::Toggle(StrId::STR_SAVE_VOCABULARY_LOOKUPS, &CrossPointSettings::vocabularyHistoryEnabled,
                             "vocabularyHistoryEnabled", StrId::STR_CAT_READER),
+        SettingInfo::Action(StrId::STR_VIEW_VOCABULARY, SettingAction::VocabularyHistory),
         // 翻页方向（左右对调）。枚举而不是开关：两个选项各自有名字，"从左到右 / 从右到左"
         // 比"开 / 关"更能说明对调后是什么样子 —— 同样按 imageScaling 的写法。
         // 放在阅读分类而不是控制分类：它是"这本书怎么翻"的阅读行为，和它旁边的阅读菜单样式

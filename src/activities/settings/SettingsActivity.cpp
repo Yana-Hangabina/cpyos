@@ -34,6 +34,7 @@
 #include <cstring>
 
 #include "AboutActivity.h"
+#include "VocabularyActivity.h"
 #include "AppVisibilitySettingsActivity.h"
 #include "BluetoothSettingsActivity.h"
 #include "ButtonRemapActivity.h"
@@ -139,6 +140,7 @@ SettingsGroup groupForSetting(const SettingInfo& setting) {
     case SettingAction::DownloadFonts:
     case SettingAction::DownloadFontExtras:
     case SettingAction::ManageDictionaries:
+    case SettingAction::VocabularyHistory:
       return {StrId::STR_SET_GROUP_FONTS_DICTS, 4};
     case SettingAction::CustomiseStatusBar:
     case SettingAction::ReadingStatsSettings:
@@ -1313,6 +1315,9 @@ void SettingsActivity::toggleCurrentSetting() {
         break;
       case SettingAction::About:
         startActivityForResultWith<AboutActivity>(resultHandler);
+        break;
+      case SettingAction::VocabularyHistory:
+        startActivityForResultWith<VocabularyActivity>(resultHandler);
         break;
       case SettingAction::Plugins: {
         // The Plugins row is the global on/off switch for the SD plugin
