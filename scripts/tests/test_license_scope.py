@@ -74,6 +74,7 @@ class LicenseScopeTest(unittest.TestCase):
         # upstream CrossMux notices.
         vendored = {
             "ArduinoJson": "ArduinoJson",
+            "elf_loader": "elf_loader",
             "expat_lib": "Expat",
             "freeink_font": "FreeType",
             "imgcodecs": "JPEGDEC",
