@@ -48,6 +48,7 @@ list(FILTER WEREAD_SRCS EXCLUDE REGEX "/WeReadStore\\.cpp$")
 list(FILTER WEREAD_SRCS EXCLUDE REGEX "/WeReadProtocol\\.cpp$")
 
 file(GLOB UI_SRCS "${REPO_ROOT}/freeink-sdk/libs/ui/FreeInkUI/src/*.cpp")
+file(GLOB VOCAB_SRCS "${REPO_ROOT}/src/vocabulary/*.cpp")
 
 set(APP_SOURCES
     "bluetooth_activity_stub.cpp"
@@ -66,6 +67,7 @@ set(APP_SOURCES
     "plus_voice_memo_activity.cpp"
     "power_off_activity.cpp"
     "ui_font_refresh.cpp"
+    ${VOCAB_SRCS}
     ${ACTIVITY_SRCS}
     ${COMPONENT_SRCS}
     ${THEME_SRCS}
@@ -109,6 +111,7 @@ set(APP_INCLUDES
     "${CMAKE_CURRENT_LIST_DIR}/../cpyos_ui/compat"
     "${REPO_ROOT}/src"
     "${REPO_ROOT}/src/activities"
+    "${REPO_ROOT}/src/vocabulary"
     "${REPO_ROOT}/src/components"
     "${REPO_ROOT}/src/plugins"
     "${REPO_ROOT}/lib/AvatarGen"
