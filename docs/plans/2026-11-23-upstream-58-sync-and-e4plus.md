@@ -368,3 +368,18 @@ selection_hold、quote_anchor、annotation_store(×2)、settings row mapping/ico
 - **刷机阻塞**：当前只有 `/dev/cu.usbmodem101`，`esptool chip-id` 报 **ESP32-S31**（e4plus，
   归其他 agent），Read Pico 未枚举。**未刷任何设备**；Read Pico 重新接入后再按 §D7 刷
   app0+app1+数据分区并跑 soak。
+
+### 9.5 刷机前最后一次核对（设备仍未接入）
+
+- 数据包已重新生成并与 manifest 一致：pinyin `0xcd0000`、web `0xd26000`、hyphen `0xd60000`、
+  i18n `0xdd0000`（354,379 B）、emoji `0xe30000`、core `0xe50000`；spiffs 余 63,630 B；
+  `generate_data_manifest.py --check` 通过；`exp/flash_device.sh --dry-run` 的计划与 manifest 一致。
+- 构建环境全绿：`readpico`、`readpico_nightly`（RAM 89,096 / 27.2%，Flash 88.6%）、
+  `readpico_nosource`、`default`(C3)、`readpico_plugins`、`readpico_pdf`。
+- ★ **版本串仍是 `archive/upstream-sync-18a5a244-`**：它被烘进共享的
+  `libesp_app_format.a`（历史构建时该 tag 存在）。tag 已改为普通分支
+  `archive/upstream-sync-18a5a244`，但共享库只在 core/libs 重建时刷新，本机最后一次
+  core 复用未刷新它。**仅影响 About/OTA 版本显示，不影响功能**；CI 干净构建会是正确串。
+  共享包已备份到 `artifacts/platformio-recovery/`（lib 与 sdkconfig.crosspoint）。
+- 设备：仍只有 `/dev/cu.usbmodem101`（ESP32-S31/e4plus），Read Pico 未枚举；dev 上另一
+  agent 的 `ReaderToolbarUi.cpp` 仍未提交。**未刷写。**
