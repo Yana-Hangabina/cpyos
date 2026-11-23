@@ -814,6 +814,13 @@ extern "C" void cpyos_shell_demo(void) {
     // Bundled emoji face from the spiffs partition. A missing pack only leaves
     // emoji as tofu; it never aborts. The reader re-applies its point size.
     emoji_font::begin(renderer, SETTINGS.fontPointSize);
+#if !defined(CROSSPOINT_EMBED_HYPHENATION)
+    // Read Pico warms every hyphenation trie on the main task right after
+    // HalSystem::begin(); the Plus port never did, so a section layout that
+    // needed hyphenation read the data partition from the PSRAM render stack
+    // and the loader refused it ("partition index read refused: PSRAM stack").
+    hyphenation::HyphenationStore::shared().preloadAll();
+#endif
     STEP_MEM("emoji ok; clock/frontlight");
     halClock.begin();
     halClock.setUseChinaServers(SETTINGS.contentProfile == CrossPointSettings::ContentProfile::China);
