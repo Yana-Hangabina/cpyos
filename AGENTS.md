@@ -540,7 +540,7 @@ e4plus 必须 `esp32s31` + `partitions_plus_ota.csv`（两 6.375 MiB 槽），re
   `PDF font/CMap assets ready`（启动时自动装 assets）。此前“重排缺字/33 语言失效”都是**没刷数据分区**。
   ★ **语言包必须用 app 构建写出的那份**（`ports/metalio_plus/build_shell/i18n_pack.dat`；
   CMake 用 `--builtin-langs en,zh_cn` 生成 port_i18n 头），源码树那份 all-language pack 的
-  key/content 签名不同，启动会报 “different key set”。CI 的数据步骤已改为 cop y 构建产物。
+  key/content 签名不同，启动会报 “different key set”。CI 的数据步骤已改为 拷贝构建产物。
 - **核心字体覆盖旧 SD 副本**：`SystemCoreFont::writeFile` 在 `replaceFile` 失败时先显式 remove 再 rename、
   最后原地覆盖（Plus FAT 与引擎安装同一毛病）。修复后新载体被释放、reader face 切到 16pt 核心面。
 - **CJK 重排真机通过**：`open /cjk.pdf` 截图（`artifacts/plus_parity_resume_20261123/cjk_reflow_core.png`）
