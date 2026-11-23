@@ -92,8 +92,10 @@
 #include "activities/apps/webbrowser/WebBrowserActivity.h"
 #endif
 #endif
-#if defined(CROSSPOINT_MUPDF)
+// The shutdown-confirm card is not a PDF feature: the power-key state
+// machine uses it in every Read Pico build, with or without the PDF reader.
 #include "activities/PowerOffActivity.h"
+#if defined(CROSSPOINT_MUPDF)
 #include "activities/reader/PdfReaderActivity.h"
 #include "PdfBenchRoute.h"
 #endif
