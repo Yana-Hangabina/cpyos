@@ -35,6 +35,9 @@ class RawPort:
         attrs[2] &= ~(termios.CSIZE | termios.PARENB)
         attrs[2] |= termios.CS8 | termios.CREAD | termios.CLOCAL
         attrs[3] &= ~(termios.ICANON | termios.ECHO | termios.ECHOE | termios.ISIG | termios.IEXTEN)
+        # HUPCL drops DTR on close, which resets the S31 (and can leave it in ROM
+        # download mode). Clearing it keeps the app running across uploads.
+        attrs[4] &= ~getattr(termios, "HUPCL", 0)
         attrs[6][termios.VMIN] = 0
         attrs[6][termios.VTIME] = 0
         termios.tcsetattr(self.fd, termios.TCSANOW, attrs)

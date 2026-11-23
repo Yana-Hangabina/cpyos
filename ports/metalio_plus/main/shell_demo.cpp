@@ -2546,6 +2546,13 @@ void consoleExec(char* line) {
                Storage.canParkForLightSleep() ? 1 : 0, static_cast<unsigned>(SETTINGS.sleepStateBadge),
                static_cast<unsigned>(SETTINGS.lightSleepStyle),
                static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
+    } else if (strcmp(command, "jjwxc") == 0) {
+#if defined(CROSSPOINT_BOOKSOURCE_JJWXC)
+        activityManager.goToJjwxc();
+        printf("jjwxc: opened\n");
+#else
+        printf("jjwxc: this build has no private book source\n");
+#endif
     } else if (strcmp(command, "standby") == 0) {
         activityManager.goToStandby();
     } else if (strcmp(command, "sleepbadge") == 0) {
@@ -2962,6 +2969,26 @@ void consoleExec(char* line) {
     } else if (strcmp(command, "pdfengineinstall") == 0) {
         if (args == nullptr || *args == '\0') {
             printf("usage: pdfengineinstall </path/to/pdfmod.bin>\n");
+        } else if (esp_ptr_external_ram(esp_cpu_get_sp())) {
+            // installFromSdFile reads the running app's SHA from internal flash;
+            // doing that on the PSRAM console stack trips the cache-disable
+            // assert. Run it on a short internal-stack task and wait for it.
+            struct Ctx {
+                const char* path;
+                volatile int status;
+            } ctx{args, -1};
+            auto runner = [](void* raw) {
+                auto* c = static_cast<Ctx*>(raw);
+                c->status = static_cast<int>(pdf_module::installFromSdFile(c->path));
+                vTaskDelete(nullptr);
+            };
+            TaskHandle_t task = nullptr;
+            if (xTaskCreate(runner, "pdfinstall", 12288, &ctx, 4, &task) != pdPASS) {
+                printf("pdfengineinstall: task create failed\n");
+            } else {
+                while (ctx.status < 0) vTaskDelay(pdMS_TO_TICKS(20));
+                printf("pdfengineinstall: %d\n", ctx.status);
+            }
         } else {
             printf("pdfengineinstall: %d\n", static_cast<int>(pdf_module::installFromSdFile(args)));
         }

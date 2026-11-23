@@ -2168,6 +2168,24 @@ download 模式**（日志止于 `boot:0x48 (DOWNLOAD(USB/UART0/SPI))`，心跳�
 **PSRAM 栈**建 `plus-console`，失败的写入 flash 的命令（`flash/ota/sdformat`）在 PSRAM 栈上
 明确拒绝，内部栈作回退。
 
+**dev 镜像上的真机复验（2026-11-23 深夜）**：
+- **控制台不响应的真正原因**是 dev 的 `ports/metalio_plus/sdkconfig` 被生成成
+  `CONFIG_ESP_CONSOLE_UART_DEFAULT=y`（UART 主控制台），USB-Serial/JTAG 只是 secondary（只出不吃）；
+  worktree 那份是 USB 主控制台，所以同一份 `shell_demo.cpp` 一边能收命令一边不能。已把 dev 的
+  `sdkconfig`/`sdkconfig.shell` 改回 USB 主控制台（`sdkconfig.defaults` 本来就是对的一个）。
+  ★ 判断方法：`info` 无回复但心跳不断 ⇒ 先看项目 `sdkconfig` 的 CONSOLE 段，不要怀疑串口线。
+- 控制台任务在并入后的碎片化内部堆上可能创建失败：现在优先 **PSRAM 栈**建 `plus-console`，
+  内部栈兜底；`pdfengineinstall` 在 PSRAM 栈上会**另起一个内部栈任务**执行（它要读内部 flash 的
+  appTag，PSRAM 栈会触发 cache-disable 断言并重启），`flash/ota/sdformat` 则直接拒绝。
+- **真机通过**：`/cjk.pdf` 重排完整中文（截图 `artifacts/plus_parity_resume_20261123/dev_cjk.png`）；
+  `/locked2.pdf` 弹键盘、输入 1234 后 `opened: pages=1`（截图 `dev_menu.png`）；
+  书签页可添加/移除，行尾 `100%  [×]` 不再截断（截图 `dev_bm5.png`；宽度常量
+  `kBookmarkValueW` 64→80/44→56）；`jjwxc` 控制台命令打开晋江主菜单（截图 `dev_jjwxc.png`，
+  在线书架/发现/搜索/收藏夹/已下载/缓存队列/每日签到/账号）。
+  `pdfengineinstall` 连续安装返回 0（含原地覆盖回退）；300 页长文档与后台整本页缓存此前已验证。
+- 仍未验证：**拔线**后的 light-sleep 守卫（插 USB 时本就不睡）、可用网络下的引擎**下载**更新
+  （该 AP 掐 GitHub TLS）、PDF 选区/批注的保存回放。
+
 **设备状态**：当前 Plus 跑的是 dev 构建镜像（CORE/I18N 均正常），PDF 引擎与 UI 的端到端验证
 仍以先前 `work/e4p-parity` 镜像为准（同一份 PDF 代码）。待办不变：可用网络下的引擎更新、
 拔线后的光睡守卫、书签/批注与晋江入口的 UI 点验。
