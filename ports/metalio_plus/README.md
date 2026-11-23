@@ -393,6 +393,18 @@ bitmap is no longer linked. The single-slot `partitions.csv` below is therefore
 optional; it is still useful when a build needs the larger 6.25 MiB spiffs
 partition. The release CI builds against the dual-OTA table.
 
+### WebDAV / Calibre smoke test
+
+The Plus file-transfer server speaks WebDAV on port 80 and the Calibre plugin's
+WebSocket upload on 81. With the unit on the same LAN:
+
+```bash
+python3 ports/metalio_plus/scripts/webdav_smoke.py <device-ip>
+```
+
+It checks OPTIONS, PROPFIND depth 0, the forbidden 8.3/case aliases of
+`/.crosspoint`, a PUT/GET/DELETE round-trip and that port 81 is listening.
+
 ### Release assets (what a Plus install needs)
 
 Every `cpyos-plus-*` release carries, next to the firmware:
