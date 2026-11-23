@@ -499,6 +499,8 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t sideButtonLayout = PREV_NEXT;
   uint8_t frontButtonFollowOrientation = 0;
   uint8_t sideButtonFollowOrientation = 0;
+  // Append successful dictionary lookups to /Vocabulary.txt (upstream #4294).
+  uint8_t vocabularyHistoryEnabled = 0;
   // Front button remap (logical -> hardware)
   // Used by MappedInputManager to translate logical buttons into physical front buttons.
   uint8_t frontButtonBack = FRONT_HW_BACK;

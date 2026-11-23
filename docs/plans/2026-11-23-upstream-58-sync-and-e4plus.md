@@ -341,9 +341,9 @@ selection_hold、quote_anchor、annotation_store(×2)、settings row mapping/ico
 
 ### 9.3 仍待办（按计划）
 
-1. **脚注选择高亮保墨**（跳过项复查后的部分吸收）：需要给 `GfxRenderer` 增加
-   `DitherMode::PreserveInk` 并上屏核对（当前实现会黑块盖住参考文字后重画编号）。
-2. **生词本历史**（参考项，高价值但工作量大）：`src/vocabulary` + 设置入口 + 键预算。
+1. ~~脚注选择高亮保墨~~ → 改成**描边高亮**（不新增 renderer 原语，参考文字保持可读），已构建。
+2. ~~生词本历史~~ → 已移植 `VocabularyStore`（`/Vocabulary.txt` JSONL），阅读器查词成功后按设置写盘；
+   设置 → 阅读 →「保存查词记录」（默认关）。
 3. **目录"可更新"排序**、**EEGO 进度条几何**、**Niqqud/Harakat**：参考项，需实屏/语种判断。
 4. **e4plus P0/P1 剩余**：SD 4-bit 写压力测试（需真机硬件）、`loadVariantOf` 共享 face、
    关机兜底复测（电池）、打包断言已加。

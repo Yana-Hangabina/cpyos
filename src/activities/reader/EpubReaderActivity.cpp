@@ -923,12 +923,21 @@ void EpubReaderActivity::openDictionaryWordSelect() {
   orientedMarginTop = selectionMarginTop();
   orientedMarginLeft += SETTINGS.screenMargin;
 
+  VocabularyContext vocabulary;
+  if (epub) {
+    vocabulary.title = epub->getTitle();
+    vocabulary.author = epub->getAuthor();
+  }
+  vocabulary.chapter = currentChapterTitle();
+  vocabulary.page = static_cast<uint16_t>(section->currentPage + 1);
+  vocabulary.spine = static_cast<uint16_t>(currentSpineIndex);
+  if (currentPageVisibleOffset) vocabulary.startOffset = *currentPageVisibleOffset;
   startActivityForResultWith<DictionaryWordSelectActivity>(
       [this](const ActivityResult&) {
         READING_STATS.resumeSession();
         requestUpdate();
       },
-      std::move(page), orientedMarginLeft, orientedMarginTop);
+      std::move(page), orientedMarginLeft, orientedMarginTop, /*selectOnly=*/false, std::move(vocabulary));
 }
 
 #ifdef ENABLE_CHINESE_VERSION
