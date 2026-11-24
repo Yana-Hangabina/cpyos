@@ -1956,9 +1956,28 @@ void GfxRenderer::fillRectShade(const int x, const int y, const int width, const
     fillRect(x, y, width, height, true);
     return;
   }
-  const int step = level <= 2 ? 8 : level <= 5 ? 4 : level <= 8 ? 3 : 2;
-  for (int px = x; px < x + width; px += step) {
-    fillRect(px, y, 1, height, true);
+  const int x0 = std::max(x, clipLeft_), y0 = std::max(y, clipTop_);
+  const int x1 = std::min(x + width, clipRight_), y1 = std::min(y + height, clipBottom_);
+  if (x0 >= x1 || y0 >= y1) return;
+  if (grayscale16Buffer != nullptr) {
+    // A 16-level canvas takes the tone itself. The previous full-height stripe
+    // fill overlaid text with a vertical barcode and read far darker than the
+    // "light gray" the book asked for.
+    const uint8_t gray = static_cast<uint8_t>(level * 17);
+    for (int py = y0; py < y1; ++py) {
+      for (int px = x0; px < x1; ++px) drawGrayscale16Pixel(px, py, gray);
+    }
+    return;
+  }
+  // 1-bit pages: halftone dots. Continuous vertical lines look like a barcode
+  // and darken glyph strokes they cross, so every level is a dot lattice whose
+  // period follows the ink level (25% matches the LightGray dither elsewhere).
+  const int period = level <= 2 ? 4 : level <= 5 ? 3 : level <= 8 ? 2 : 0;
+  for (int py = y0; py < y1; ++py) {
+    for (int px = x0; px < x1; ++px) {
+      const bool ink = period == 0 ? ((px + py) & 1) == 0 : (px % period == 0 && py % period == 0);
+      if (ink) drawPixel(px, py, true);
+    }
   }
 }
 
