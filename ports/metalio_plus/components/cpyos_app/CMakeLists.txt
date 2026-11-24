@@ -102,6 +102,7 @@ if(CPYOS_PDF_ENABLED)
         "${REPO_ROOT}/src/pdf/PdfModuleEntry.cpp"
         "${REPO_ROOT}/src/pdf/PdfModuleRuntime.cpp"
         "${REPO_ROOT}/src/pdf/PdfModuleRuntimeSd.cpp"
+        "${REPO_ROOT}/src/pdf/PdfModuleHostServices.cpp"
         "${REPO_ROOT}/src/pdf/PdfEngineUpdate.cpp")
     message(STATUS "CPYOS Plus: PDF reader enabled (SD engine)")
 endif()
@@ -197,20 +198,6 @@ idf_component_register(
              espressif__esp_websocket_client espressif__cjson 78__esp-opus-encoder 78__esp-opus
              esp_psram nvs_flash esp_hw_support)
 
-# Developer resource key (CloudZao). Protocol 1.1 uses this one credential for
-# the resource popup and the community firmware OTA check (X-Resource-Key); there
-# is no separate X-OTA-Key on the Plus. Kept in a gitignored file so it is never
-# committed or logged.
-set(PLUS_RESOURCE_KEY_FILE "${CMAKE_CURRENT_LIST_DIR}/plus_resource_key.local")
-if(EXISTS "${PLUS_RESOURCE_KEY_FILE}")
-    file(READ "${PLUS_RESOURCE_KEY_FILE}" PLUS_RESOURCE_KEY_VALUE)
-    string(STRIP "${PLUS_RESOURCE_KEY_VALUE}" PLUS_RESOURCE_KEY_VALUE)
-    if(PLUS_RESOURCE_KEY_VALUE)
-        message(STATUS "CPYOS Plus: developer resource key loaded from plus_resource_key.local")
-        target_compile_definitions(${COMPONENT_LIB} PRIVATE PLUS_RESOURCE_KEY="${PLUS_RESOURCE_KEY_VALUE}")
-    endif()
-endif()
-
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
     ARDUINO=10800
     CPYOS_PLUS_VENDOR_OTA=1
@@ -247,8 +234,11 @@ if(CPYOS_PDF_ENABLED)
     # app.  Releases pin the exact tag's asset; the default points at the
     # newest stable release.  CI overrides it so a test build updates from its
     # own release rather than from "latest".
+    # Rolling index release: the asset is replaced on every engine publish, so
+    # a device compiled today keeps finding engines for its own compatibility
+    # class tomorrow.  Never point this at a single version's asset.
     set(CPYOS_PDF_MANIFEST_URL
-        "https://github.com/Yana-Hangabina/cpyos/releases/latest/download/plus-pdf-engine-manifest.txt")
+        "https://github.com/Yana-Hangabina/cpyos/releases/download/pdf-engine/plus-manifest-v2.txt")
     if(DEFINED ENV{CPYOS_PDF_ENGINE_MANIFEST_URL})
         set(CPYOS_PDF_MANIFEST_URL "$ENV{CPYOS_PDF_ENGINE_MANIFEST_URL}")
     endif()
@@ -257,14 +247,8 @@ if(CPYOS_PDF_ENABLED)
         CROSSPOINT_PDF_XIP=1
         CROSSPOINT_PDF_XIP_SD=1
         "CPYOS_PDF_ENGINE_MANIFEST_URL=\"${CPYOS_PDF_MANIFEST_URL}\"")
-    # The module calls these host services by absolute address; --gc-sections
-    # would otherwise drop them from the app image.
-    target_link_options(${COMPONENT_LIB} INTERFACE
-        "-Wl,--undefined=crosspoint_cmap_load"
-        "-Wl,--undefined=cp_pdf_font_cache_begin" "-Wl,--undefined=cp_pdf_font_cache_write"
-        "-Wl,--undefined=cp_pdf_font_cache_commit" "-Wl,--undefined=cp_pdf_font_cache_abort"
-        "-Wl,--undefined=cp_pdf_font_cache_open" "-Wl,--undefined=cp_pdf_font_cache_size"
-        "-Wl,--undefined=cp_pdf_font_cache_read" "-Wl,--undefined=cp_pdf_font_cache_close")
+    # The host table references the font-cache and CMap services, so they stay
+    # linked; no --undefined= pins are needed any more.
 endif()
 
 target_compile_options(${COMPONENT_LIB} PRIVATE

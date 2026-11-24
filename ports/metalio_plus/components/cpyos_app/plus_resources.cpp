@@ -4,6 +4,7 @@
 #include <ArduinoJson.h>
 #include <HalStorage.h>
 #include <Logging.h>
+#include <ObfuscationUtils.h>
 #include <SecureHttpClient.h>
 #include <mbedtls/sha256.h>
 
@@ -11,95 +12,214 @@
 #include <cctype>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <strings.h>
 #include <sys/stat.h>
 
 #include "FontInstaller.h"
 #include "SdCardFontRegistry.h"
 #include "SdCardFontSystem.h"
+#include "plus_cloudzao_ids.h"
 #include "plus_ota.h"
-
-#ifndef PLUS_RESOURCE_KEY
-#define PLUS_RESOURCE_KEY ""
-#endif
 
 namespace plus_resources {
 namespace {
 
-constexpr const char* kBaseUrl = "https://admin.metalio.world/xiaozhi";
-constexpr const char* kBindPath = "/api/firmware-resources/ota";
-constexpr const char* kListPath = "/api/firmware-resources/push-resources/next";
-constexpr const char* kAckPath = "/api/firmware-resources/push-resources";
-constexpr const char* kSdKeyPath = "/.crosspoint/resource_key";
+constexpr const char* kPairPath = "/pairings";
+constexpr const char* kTokenPath = "/device-tokens";
+constexpr const char* kRefreshPath = "/device-tokens/refresh";
+constexpr const char* kListPath = "/deliveries";
+constexpr const char* kTokenFile = "/.crosspoint/cloudzao.json";
 constexpr size_t kMaxListBodyBytes = 32768;
 constexpr size_t kMaxResources = 48;
 constexpr size_t kMaxFileNameBytes = 180;
+constexpr int kRefreshLeadSeconds = 60;
 
-std::string g_key;
-std::string g_key_source = "none";
-bool g_key_loaded = false;
+struct Tokens {
+  std::string access;
+  std::string refresh;
+  int64_t access_exp = 0;
+  int64_t refresh_exp = 0;
+  std::string device_code;
+  std::string activation_code;
+  int64_t pairing_exp = 0;
+  int poll_seconds = 5;
+  uint32_t last_poll_ms = 0;
+  bool loaded = false;
+};
 
-const char* trimmedKey(const char* begin, size_t len) {
-  while (len > 0 && (begin[len - 1] == '\n' || begin[len - 1] == '\r' || begin[len - 1] == ' ' ||
-                     begin[len - 1] == '\t'))
-    --len;
-  size_t start = 0;
-  while (start < len && (begin[start] == ' ' || begin[start] == '\t' || begin[start] == '\n' ||
-                         begin[start] == '\r'))
-    ++start;
-  if (start >= len) return nullptr;
-  static std::string value;
-  value.assign(begin + start, len - start);
-  return value.c_str();
+Tokens g_tokens;
+
+int64_t epochNow() {
+  const time_t now = time(nullptr);
+  return now > 1700000000 ? static_cast<int64_t>(now) : 0;
 }
 
-const char* activeKey() {
-  if (g_key_loaded) return g_key.c_str();
-  g_key_loaded = true;
+std::string urlFor(const char* path) { return std::string(plus_cloudzao::kBaseUrl) + path; }
 
-  const char* compiled = trimmedKey(PLUS_RESOURCE_KEY, std::strlen(PLUS_RESOURCE_KEY));
-  if (compiled != nullptr && std::strncmp(compiled, "mpr_", 4) == 0) {
-    g_key = compiled;
-    g_key_source = "build";
-    LOG_INF("RES", "using the compiled developer resource key (%u chars)", static_cast<unsigned>(g_key.size()));
-    return g_key.c_str();
+std::string readSmallFile(const char* path) {
+  HalFile file;
+  if (!Storage.openFileForRead("RES", path, file)) return {};
+  std::string out;
+  char buf[512];
+  int n = 0;
+  while ((n = file.read(buf, sizeof(buf))) > 0) {
+    out.append(buf, static_cast<size_t>(n));
+    if (out.size() > 8192) break;
   }
-  if (std::strlen(PLUS_RESOURCE_KEY) > 0) {
-    LOG_ERR("RES", "ignoring PLUS_RESOURCE_KEY: not an mpr_ key");
-  }
-
-  if (Storage.exists(kSdKeyPath)) {
-    HalFile f = Storage.open(kSdKeyPath, O_RDONLY);
-    if (f) {
-      char buf[192] = {0};
-      const int n = f.read(buf, sizeof(buf) - 1);
-      f.close();
-      if (n > 0) {
-        const char* sd = trimmedKey(buf, static_cast<size_t>(n));
-        if (sd != nullptr && std::strncmp(sd, "mpr_", 4) == 0) {
-          g_key = sd;
-          g_key_source = "sd";
-          LOG_INF("RES", "using the developer resource key from %s (%u chars)", kSdKeyPath,
-                  static_cast<unsigned>(g_key.size()));
-          return g_key.c_str();
-        }
-      }
-    }
-    LOG_ERR("RES", "ignoring %s: not an mpr_ key", kSdKeyPath);
-  }
-  return "";
+  file.close();
+  return out;
 }
 
-std::string urlFor(const char* path) { return std::string(kBaseUrl) + path; }
+bool writeSmallFile(const char* path, const std::string& text) {
+  Storage.ensureDirectoryExists("/.crosspoint");
+  const std::string tmp = std::string(path) + ".tmp";
+  HalFile file;
+  if (!Storage.openFileForWrite("RES", tmp.c_str(), file)) return false;
+  const bool ok = file.write(text.data(), text.size()) == text.size();
+  file.close();
+  if (!ok) return false;
+  return Storage.replaceFile(tmp.c_str(), path);
+}
 
-void addCommonHeaders(freeink::SecureHttpClient& http) {
-  http.addHeader("X-Resource-Key", activeKey());
-  http.addHeader("Device-Id", plus_ota::deviceId());
-  http.addHeader("Client-Id", plus_ota::deviceId());
+bool loadTokens() {
+  if (g_tokens.loaded) return true;
+  g_tokens.loaded = true;
+  const std::string raw = readSmallFile(kTokenFile);
+  if (raw.empty()) return false;
+  JsonDocument doc;
+  if (deserializeJson(doc, raw) != DeserializationError::Ok) return false;
+  bool ok = false;
+  g_tokens.access = obfuscation::deobfuscateFromBase64(doc["access"] | "", 4096, &ok, nullptr);
+  if (!ok) g_tokens.access.clear();
+  ok = false;
+  g_tokens.refresh = obfuscation::deobfuscateFromBase64(doc["refresh"] | "", 4096, &ok, nullptr);
+  if (!ok) g_tokens.refresh.clear();
+  ok = false;
+  g_tokens.device_code = obfuscation::deobfuscateFromBase64(doc["device"] | "", 2048, &ok, nullptr);
+  if (!ok) g_tokens.device_code.clear();
+  g_tokens.activation_code = doc["activation"] | "";
+  g_tokens.access_exp = doc["access_exp"] | static_cast<int64_t>(0);
+  g_tokens.refresh_exp = doc["refresh_exp"] | static_cast<int64_t>(0);
+  g_tokens.pairing_exp = doc["pair_exp"] | static_cast<int64_t>(0);
+  g_tokens.poll_seconds = doc["poll"] | 5;
+  return true;
+}
+
+bool saveTokens() {
+  JsonDocument doc;
+  doc["access"] = obfuscation::obfuscateToBase64(g_tokens.access);
+  doc["refresh"] = obfuscation::obfuscateToBase64(g_tokens.refresh);
+  doc["device"] = obfuscation::obfuscateToBase64(g_tokens.device_code);
+  doc["activation"] = g_tokens.activation_code;
+  doc["access_exp"] = g_tokens.access_exp;
+  doc["refresh_exp"] = g_tokens.refresh_exp;
+  doc["pair_exp"] = g_tokens.pairing_exp;
+  doc["poll"] = g_tokens.poll_seconds;
+  std::string text;
+  serializeJson(doc, text);
+  return writeSmallFile(kTokenFile, text);
+}
+
+void clearTokens() {
+  g_tokens = Tokens{};
+  g_tokens.loaded = true;
+  Storage.remove(kTokenFile);
+}
+
+bool accessValid() {
+  loadTokens();
+  if (g_tokens.access.empty()) return false;
+  const int64_t now = epochNow();
+  if (now == 0) return true;  // no clock: use it, a 401 triggers a refresh
+  return g_tokens.access_exp == 0 || now + kRefreshLeadSeconds < g_tokens.access_exp;
+}
+
+void parseTokenResponse(const JsonDocument& doc) {
+  const char* access = doc["accessToken"] | "";
+  const char* refresh = doc["refreshToken"] | "";
+  if (access[0] != '\0') g_tokens.access = access;
+  if (refresh[0] != '\0') g_tokens.refresh = refresh;
+  const int64_t now = epochNow();
+  const int access_in = doc["expiresIn"] | 0;
+  const int refresh_in = doc["refreshExpiresIn"] | 0;
+  if (now != 0 && access_in > 0) g_tokens.access_exp = now + access_in;
+  if (now != 0 && refresh_in > 0) g_tokens.refresh_exp = now + refresh_in;
+  g_tokens.device_code.clear();
+  g_tokens.activation_code.clear();
+  g_tokens.pairing_exp = 0;
+  saveTokens();
+}
+
+struct HttpResult {
+  int status = 0;
+  std::string body;
+  std::string error;
+};
+
+HttpResult httpRequest(const char* method, const std::string& url, const std::string& payload, const char* token,
+                       const size_t max_body = kMaxListBodyBytes) {
+  HttpResult out;
+  freeink::SecureHttpClient http;
+  http.setInsecure();
+  http.setTimeout(25000);
+  http.setFollowRedirects(2);
+  http.setReuse(false);
+  if (!http.begin(url.c_str())) {
+    out.error = "cannot open the endpoint";
+    return out;
+  }
   http.addHeader("Accept", "application/json");
   char ua[80];
   std::snprintf(ua, sizeof(ua), "CPYOS-Plus/%s", plus_ota::currentVersion());
   http.addHeader("User-Agent", ua);
+  if (token != nullptr && token[0] != '\0') {
+    http.addHeader("Authorization", std::string("Bearer ") + token);
+  }
+  if (!payload.empty()) http.addHeader("Content-Type", "application/json");
+  const auto sink = [&out, max_body](const uint8_t* data, const size_t len) {
+    if (out.body.size() + len > max_body) return false;
+    out.body.append(reinterpret_cast<const char*>(data), len);
+    return true;
+  };
+  if (strcmp(method, "GET") == 0) {
+    out.status = http.sendRequest("GET", nullptr, 0, sink);
+  } else if (strcmp(method, "POST") == 0) {
+    out.status = http.sendRequest("POST", reinterpret_cast<const uint8_t*>(payload.data()), payload.size(), sink);
+  } else {
+    out.status = http.sendRequest(method, reinterpret_cast<const uint8_t*>(payload.data()), payload.size(), sink);
+  }
+  http.end();
+  return out;
+}
+
+bool refreshAccess() {
+  loadTokens();
+  if (g_tokens.refresh.empty()) return false;
+  const int64_t now = epochNow();
+  if (now != 0 && g_tokens.refresh_exp != 0 && now >= g_tokens.refresh_exp) {
+    clearTokens();
+    return false;
+  }
+  JsonDocument req;
+  req["refreshToken"] = g_tokens.refresh;
+  std::string payload;
+  serializeJson(req, payload);
+  const HttpResult r = httpRequest("POST", urlFor(kRefreshPath), payload, nullptr, 8192);
+  LOG_INF("RES", "token refresh: http=%d body=%u B", r.status, static_cast<unsigned>(r.body.size()));
+  if (r.status != 200) {
+    if (r.status == 401) clearTokens();
+    return false;
+  }
+  JsonDocument doc;
+  if (deserializeJson(doc, r.body) != DeserializationError::Ok) return false;
+  parseTokenResponse(doc);
+  return !g_tokens.access.empty();
+}
+
+bool ensureAccess() {
+  if (accessValid()) return true;
+  return refreshAccess();
 }
 
 std::string jsonError(const JsonDocument& doc, const char* fallback) {
@@ -338,43 +458,23 @@ bool fileMatches(const Item& item) {
 
 bool ackItem(const Item& item, std::string& error) {
   if (item.task_id.empty()) {
-    error = "missing taskId";
+    error = "missing deliveryId";
     return false;
   }
-  JsonDocument request;
-  request["taskId"] = item.task_id.c_str();
-  std::string payload;
-  serializeJson(request, payload);
-
-  freeink::SecureHttpClient http;
-  http.setInsecure();
-  http.setTimeout(20000);
-  http.setFollowRedirects(2);
-  http.setReuse(false);
-  if (!http.begin(urlFor(kAckPath))) {
-    error = "cannot open the acknowledgement endpoint";
+  if (!ensureAccess()) {
+    error = "device token is missing or expired";
     return false;
   }
-  addCommonHeaders(http);
-  http.addHeader("Content-Type", "application/json");
-  const int status = http.sendRequest("DELETE", payload);
-  const std::string body = http.getString();
-  http.end();
-  if (status < 200 || status >= 300) {
-    error = "acknowledgement HTTP " + std::to_string(status);
+  const std::string path = std::string("/deliveries/") + item.task_id.c_str() + "/acknowledgements";
+  auto post = [&]() { return httpRequest("POST", urlFor(path.c_str()), "", g_tokens.access.c_str(), 1024); };
+  HttpResult r = post();
+  if (r.status == 401 && refreshAccess()) r = post();
+  if (r.status < 200 || r.status >= 300) {
+    if (r.status == 401) clearTokens();
+    error = "acknowledgement HTTP " + std::to_string(r.status);
     return false;
   }
-  JsonDocument response;
-  if (deserializeJson(response, body) != DeserializationError::Ok) {
-    error = "bad acknowledgement response";
-    return false;
-  }
-  const int code = response["code"] | -1;
-  if (code != 0) {
-    error = jsonError(response, "acknowledgement rejected");
-    return false;
-  }
-  LOG_INF("RES", "acknowledged taskId=%s", item.task_id.c_str());
+  LOG_INF("RES", "acknowledged deliveryId=%s", item.task_id.c_str());
   return true;
 }
 
@@ -389,146 +489,155 @@ std::string listError(const std::string& body, int status) {
 
 }  // namespace
 
-bool configured() { return activeKey()[0] != '\0'; }
-const char* keySource() { activeKey(); return g_key_source.c_str(); }
-const char* keyValue() { return activeKey(); }
+bool configured() { return true; }
+const char* keySource() { return "partner"; }
+const char* keyValue() { return ""; }
 const char* deviceId() { return plus_ota::deviceId(); }
 const char* currentVersion() { return plus_ota::currentVersion(); }
 
 BindResult bindDevice() {
   BindResult result;
-  if (!configured()) {
-    result.error = "no developer resource key";
+  loadTokens();
+  if (accessValid()) {
+    result.ok = true;
+    result.already_bound = true;
     return result;
   }
 
-  // The resource and OTA services register this board under different strings.
-  // Keep the resource payload here instead of borrowing the OTA display names.
-  constexpr const char* kResourceBoard = "metalio-e-ink4-plus";
-  constexpr const char* kResourceChip = "esp32s31";
-  constexpr const char* kResourceApp = "cpyos";
-  JsonDocument request;
-  request["application"]["name"] = kResourceApp;
-  request["application"]["version"] = plus_ota::currentVersion();
-  request["board"]["type"] = kResourceBoard;
-  request["board"]["mac"] = plus_ota::deviceId();
-  request["chip_model_name"] = kResourceChip;
-  std::string payload;
-  serializeJson(request, payload);
-
-  freeink::SecureHttpClient http;
-  http.setInsecure();
-  http.setTimeout(20000);
-  http.setFollowRedirects(2);
-  http.setReuse(false);
-  if (!http.begin(urlFor(kBindPath))) {
-    result.error = "cannot open the binding endpoint";
-    return result;
-  }
-  addCommonHeaders(http);
-  http.addHeader("Content-Type", "application/json");
-  result.http = http.POST(payload);
-  const std::string body = http.getString();
-  http.end();
-  LOG_INF("RES", "binding check: http=%d body=%u B", result.http, static_cast<unsigned>(body.size()));
-  if (result.http != 200) {
-    result.error = listError(body, result.http);
-    return result;
-  }
-
-  JsonDocument response;
-  if (deserializeJson(response, body) != DeserializationError::Ok) {
-    result.error = "bad JSON from the binding service";
-    return result;
-  }
-  const char* error = response["error"] | "";
-  if (error[0] != '\0') {
-    result.error = error;
-    return result;
-  }
-  const JsonVariantConst activation = response["activation"];
-  if (activation.is<JsonObjectConst>()) {
-    const char* code = activation["code"] | "";
-    const char* message = activation["message"] | "";
-    if (code[0] != '\0') {
-      result.code = code;
-      result.message = message;
-      // The documented activation.message is the binding entry (often a URL
-      // line followed by the same code). Keep only the URL for the QR, never
-      // the code, and never log the value.
-      const std::string text(message);
-      const size_t http = text.find("http://");
-      const size_t https = text.find("https://");
-      const size_t start = http == std::string::npos ? https : (https == std::string::npos ? http : std::min(http, https));
-      if (start != std::string::npos) {
-        size_t end = start;
-        while (end < text.size() && text[end] != '\r' && text[end] != '\n' && text[end] != ' ' && text[end] != '\t') ++end;
-        result.bind_url = text.substr(start, end - start);
-      }
+  const int64_t now = epochNow();
+  const bool pairing_live = !g_tokens.device_code.empty() &&
+                            (g_tokens.pairing_exp == 0 || now == 0 || now < g_tokens.pairing_exp);
+  if (pairing_live) {
+    // The UI re-enters every few seconds; respect the service's poll interval
+    // without a request, and keep showing the same activation code.
+    const uint32_t wait_ms = static_cast<uint32_t>(std::max(1, g_tokens.poll_seconds)) * 1000u;
+    if (g_tokens.last_poll_ms != 0 && millis() - g_tokens.last_poll_ms < wait_ms) {
       result.ok = true;
-      LOG_INF("RES", "binding code received (%u chars, url=%d)", static_cast<unsigned>(result.code.size()),
-              result.bind_url.empty() ? 0 : 1);
+      result.code = g_tokens.activation_code;
+      return result;
+    }
+    g_tokens.last_poll_ms = millis();
+    JsonDocument req;
+    req["deviceCode"] = g_tokens.device_code;
+    std::string payload;
+    serializeJson(req, payload);
+    const HttpResult r = httpRequest("POST", urlFor(kTokenPath), payload, nullptr, 8192);
+    LOG_INF("RES", "token poll: http=%d body=%u B", r.status, static_cast<unsigned>(r.body.size()));
+    if (r.status == 200) {
+      JsonDocument doc;
+      if (deserializeJson(doc, r.body) == DeserializationError::Ok) {
+        parseTokenResponse(doc);
+        if (!g_tokens.access.empty()) {
+          result.ok = true;
+          LOG_INF("RES", "device token received");
+          return result;
+        }
+      }
+      result.error = "bad token response";
+      return result;
+    }
+    if (r.status == 409) {
+      result.ok = true;  // authorization_pending: keep the guide open
+      result.code = g_tokens.activation_code;
+      return result;
+    }
+    if (r.status == 429) {
+      g_tokens.poll_seconds = std::min(60, std::max(5, g_tokens.poll_seconds + 5));
+      saveTokens();
+      result.ok = true;
+      result.code = g_tokens.activation_code;
+      return result;
+    }
+    if (r.status == 410) {
+      g_tokens.device_code.clear();
+      g_tokens.activation_code.clear();
+      g_tokens.pairing_exp = 0;
+      saveTokens();
+      // Fall through to a fresh pairing request.
+    } else {
+      result.http = r.status;
+      result.error = listError(r.body, r.status);
       return result;
     }
   }
+
+  JsonDocument req;
+  req["integrationId"] = plus_cloudzao::kIntegrationId;
+  req["deviceMac"] = plus_ota::deviceId();
+  req["currentVersion"] = plus_ota::currentVersion();
+  std::string payload;
+  serializeJson(req, payload);
+  const HttpResult r = httpRequest("POST", urlFor(kPairPath), payload, nullptr, 8192);
+  result.http = r.status;
+  LOG_INF("RES", "pairing: http=%d body=%u B", r.status, static_cast<unsigned>(r.body.size()));
+  if (r.status != 200) {
+    result.error = listError(r.body, r.status);
+    if (r.status == 409) result.error = "设备已绑定，或暂时无法生成验证码；请在小程序中检查绑定";
+    return result;
+  }
+  JsonDocument doc;
+  if (deserializeJson(doc, r.body) != DeserializationError::Ok) {
+    result.error = "bad JSON from the pairing service";
+    return result;
+  }
+  const char* code = doc["activationCode"] | "";
+  const char* device = doc["deviceCode"] | "";
+  if (code[0] == '\0' || device[0] == '\0') {
+    result.error = "pairing response is missing the activation code";
+    return result;
+  }
+  g_tokens.activation_code = code;
+  g_tokens.device_code = device;
+  const int expires = doc["expiresIn"] | 0;
+  const int poll = doc["pollInterval"] | 5;
+  g_tokens.pairing_exp = (now != 0 && expires > 0) ? now + expires : 0;
+  g_tokens.poll_seconds = std::max(1, poll);
+  g_tokens.last_poll_ms = millis();
+  saveTokens();
   result.ok = true;
-  result.already_bound = true;
-  LOG_INF("RES", "binding check returned no activation code (device may already be bound)");
+  result.code = code;
+  LOG_INF("RES", "activation code received (%u chars)", static_cast<unsigned>(result.code.size()));
   return result;
 }
 
 FetchResult fetchResources() {
   FetchResult result;
-  if (!configured()) {
-    result.error = "no developer resource key";
+  if (!ensureAccess()) {
+    result.http = 401;
+    result.business_code = 401;
+    result.error = "设备未绑定或登录已过期";
     return result;
   }
 
-  PsramString body;
-  freeink::SecureHttpClient http;
-  http.setInsecure();
-  http.setTimeout(30000);
-  http.setFollowRedirects(2);
-  http.setReuse(false);
-  if (!http.begin(urlFor(kListPath))) {
-    result.error = "cannot open the resource endpoint";
+  auto get = [&]() { return httpRequest("GET", urlFor(kListPath), "", g_tokens.access.c_str()); };
+  HttpResult r = get();
+  if (r.status == 401 && refreshAccess()) r = get();
+  result.http = r.status;
+  LOG_INF("RES", "deliveries: http=%d body=%u B", r.status, static_cast<unsigned>(r.body.size()));
+  if (r.status == 401) {
+    clearTokens();
+    result.business_code = 401;
+    result.error = "设备未绑定或登录已过期，请在小程序中重新绑定";
     return result;
   }
-  addCommonHeaders(http);
-  const auto sink = [&body](const uint8_t* data, const size_t len) {
-    if (body.size() + len > kMaxListBodyBytes) return false;
-    body.append(reinterpret_cast<const char*>(data), len);
-    return true;
-  };
-  result.http = http.sendRequest("POST", nullptr, 0, sink);
-  http.end();
-  LOG_INF("RES", "resource list: http=%d body=%u B", result.http, static_cast<unsigned>(body.size()));
-  if (result.http < 200 || result.http >= 300) {
-    result.error = listError(std::string(body.c_str(), body.size()), result.http);
-    return result;
-  }
-  if (body.empty()) {
-    result.error = "empty resource response";
+  if (r.status < 200 || r.status >= 300) {
+    result.error = listError(r.body, r.status);
     return result;
   }
 
   JsonDocument response;
-  if (deserializeJson(response, body.c_str(), body.size()) != DeserializationError::Ok) {
-    result.error = "bad JSON from the resource service";
+  if (deserializeJson(response, r.body) != DeserializationError::Ok) {
+    result.error = "bad JSON from the delivery service";
     return result;
   }
-  result.business_code = response["code"] | -1;
-  if (result.business_code != 0) {
-    result.error = jsonError(response, "resource request rejected");
-    return result;
-  }
-  const JsonVariantConst data = response["data"];
+  result.business_code = 0;
+  const JsonVariantConst data = response["items"];
   if (data.isNull()) {
     result.ok = true;
     return result;
   }
   if (!data.is<JsonArrayConst>()) {
-    result.error = "resource data is not an array";
+    result.error = "delivery items is not an array";
     return result;
   }
 
@@ -537,42 +646,37 @@ FetchResult fetchResources() {
     if (!object.is<JsonObjectConst>()) continue;
     if (items.size() >= kMaxResources) break;
     Item item;
-    const char* type = object["resourceType"] | "";
-    const char* task = object["taskId"] | "";
+    const char* kind = object["kind"] | "";
+    const char* delivery = object["deliveryId"] | "";
     const char* name = object["name"] | "";
     const char* url = object["downloadUrl"] | "";
-    if (type[0] == '\0' || task[0] == '\0' || name[0] == '\0' || url[0] == '\0') continue;
-    if (std::strcmp(type, "BOOK") == 0) {
+    if (kind[0] == '\0' || delivery[0] == '\0' || name[0] == '\0' || url[0] == '\0') continue;
+    if (strcasecmp(kind, "book") == 0) {
       item.type = Type::Book;
-    } else if (std::strcmp(type, "BADGE") == 0) {
+    } else if (strcasecmp(kind, "badge") == 0) {
       item.type = Type::Badge;
-    } else if (std::strcmp(type, "FONT") == 0) {
+    } else if (strcasecmp(kind, "font") == 0) {
       item.type = Type::Font;
     } else {
       continue;
     }
-    item.task_id = task;
-    item.resource_id = object["resourceId"] | "";
+    item.task_id = delivery;
+    item.resource_id = delivery;
     item.name = name;
-    const char* display = object["resourceName"] | "";
-    item.display_name = display[0] != '\0' ? display : name;
-    item.content_type = object["contentType"] | "";
-    item.community_type = object["communityResourceType"] | "";
+    const char* title = object["title"] | "";
+    item.display_name = title[0] != '\0' ? title : name;
+    item.content_type = object["mediaType"] | "";
+    item.community_type = object["imageUsage"] | "";
     item.download_url = url;
     item.format = object["format"] | "";
-    item.font_style = object["fontStyle"] | "";
     item.sha256 = object["sha256"] | "";
-    parseU64(object["fileSize"], item.file_size);
-    const int page_count = object["pageCount"] | 0;
-    item.page_count = page_count;
-    const int font_weight = object["fontWeight"] | 0;
-    item.font_weight = font_weight;
+    parseU64(object["sizeBytes"], item.file_size);
     prepareItem(item);
     items.push_back(std::move(item));
   }
   result.ok = true;
   result.items = std::move(items);
-  LOG_INF("RES", "resource list parsed: %u item(s)", static_cast<unsigned>(result.items.size()));
+  LOG_INF("RES", "deliveries parsed: %u item(s)", static_cast<unsigned>(result.items.size()));
   return result;
 }
 

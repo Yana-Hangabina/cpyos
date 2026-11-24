@@ -841,6 +841,11 @@ extern "C" void cpyos_shell_demo(void) {
         SETTINGS.saveToFile();
     }
     probeFrontlightOnce();
+    // Battery policy: start the vendor settle window and take the boot sample
+    // (the log line is the proof the gauge is actually being read). The Plus
+    // app never called this before, so the chrome's battery capsule could only
+    // ever show the "no reading" placeholder.
+    powerManager.begin();
     // The speaker path is deliberately NOT warmed here: the BH1098 reset writes
     // the shared TCA9555 ports, and it was racing display.begin()'s TPS power-on
     // (log: "TPS probe failed" x3, rails off) so the first boot frame scanned
@@ -3797,6 +3802,37 @@ extern "C" void cpyos_shell_loop(void) {
         }
     }
     activityManager.loop();
+    // Battery sampling: the SoC policy averages one accepted sample per second,
+    // so the gauge must be read from the loop, never from the renderer (that
+    // inversion is why this port's capsule sat at the "no reading" placeholder
+    // forever). Repaint a tab page when the shown level/validity/charging state
+    // changes; the reader redraws on page turns, and a full scan mid-reading
+    // would cost more than a slightly stale number.
+    {
+        static unsigned long lastBatteryCheckMs = 0;
+        static uint16_t lastBatteryPercent = 0xFFFF;
+        static bool lastBatteryKnown = false;
+        static bool lastBatteryCharging = false;
+        const unsigned long nowMs = millis();
+        if (nowMs - lastBatteryCheckMs >= 1000) {
+            lastBatteryCheckMs = nowMs;
+            const uint16_t level = powerManager.getBatteryPercentage();
+            const bool known = powerManager.batteryPercentageKnown();
+            const bool charging = powerManager.isBatteryCharging();
+            if (level != lastBatteryPercent || known != lastBatteryKnown ||
+                charging != lastBatteryCharging) {
+                lastBatteryPercent = level;
+                lastBatteryKnown = known;
+                lastBatteryCharging = charging;
+                const Activity* batteryActivity = activityManager.currentActivityPtr();
+                if (batteryActivity != nullptr && batteryActivity->mainTab() != MainTab::None &&
+                    !activityManager.isReaderActivity() && !activityManager.isStandbyActivity() &&
+                    !activityManager.isSwitchPending()) {
+                    activityManager.requestUpdate();
+                }
+            }
+        }
+    }
 #if defined(CROSSPOINT_PDF_XIP)
     // Read Pico flushes the deferred PDF-engine unmap from its main loop.  The
     // Plus owns the same loader API and must do the same, otherwise the mapped

@@ -598,7 +598,7 @@ void PlusResourcesActivity::pollWorker() {
   }
   if (finished == Job::Fetch || finished == Job::Probe) {
     if (!fetch_result_.ok) {
-      if (fetch_result_.business_code == 500) {
+      if (fetch_result_.business_code == 500 || fetch_result_.business_code == 401) {
         // The resource service uses business code 500 for "no binding" (not a
         // transient HTTP error). Keep the server text instead of replacing it
         // with a generic label: it tells the user whether the device is

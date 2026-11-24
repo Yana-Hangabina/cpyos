@@ -14,12 +14,12 @@
 
 #include "network/FirmwareFlasher.h"
 #include "network/HttpDownloader.h"
-#include "plus_resources.h"
+#include "plus_cloudzao_ids.h"
 
 namespace plus_ota {
 namespace {
 
-constexpr const char* kCheckUrl = "https://admin.metalio.world/xiaozhi/api/firmware-ota/check";
+constexpr const char* kCheckPath = "/updates/check";
 // The OTA service registers the Plus under the vendor board name and the
 // esp32s3 chip model (the platform's hardware-model row), even though the
 // silicon is ESP32-S31. The resource/binding service uses different strings;
@@ -117,7 +117,7 @@ bool versionIsNewer(const std::string& remote, const std::string& local) {
 
 }  // namespace
 
-bool configured() { return plus_resources::configured(); }
+bool configured() { return plus_cloudzao::kIntegrationId[0] != '\0' && plus_cloudzao::kFirmwareId[0] != '\0'; }
 const char* currentVersion() {
   const esp_app_desc_t* app = esp_app_get_description();
   return app ? app->version : "?";
@@ -129,38 +129,33 @@ const char* appName() { return kApp; }
 
 Info check(const Channel channel) {
   Info info;
+  (void)channel;  // the partner API only serves reviewed stable versions
   if (!configured()) {
-    info.error = "this build has no developer resource key (plus_resource_key.local)";
+    info.error = "this build has no CloudZao integration id";
     return info;
   }
-  // The OTA endpoint is deliberately smaller than the binding payload: the
-  // service selects a product by board + chip + firmware name. Do not add
-  // application.version here, or the query becomes an exact-version lookup.
-  JsonDocument doc;
-  doc["chip_model_name"] = kChip;
-  doc["board"]["type"] = kBoard;
-  doc["application"]["name"] = kApp;
+  JsonDocument request;
+  request["integrationId"] = plus_cloudzao::kIntegrationId;
+  request["firmwareId"] = plus_cloudzao::kFirmwareId;
+  request["currentVersion"] = currentVersion();
   std::string payload;
-  serializeJson(doc, payload);
+  serializeJson(request, payload);
 
   freeink::SecureHttpClient http;
   http.setInsecure();
   http.setTimeout(20000);
-  if (!http.begin(kCheckUrl)) {
+  const std::string url = std::string(plus_cloudzao::kBaseUrl) + kCheckPath;
+  if (!http.begin(url.c_str())) {
     info.error = "cannot open the OTA endpoint";
     return info;
   }
   http.addHeader("Accept", "application/json");
   http.addHeader("Content-Type", "application/json");
-  http.addHeader("X-Resource-Key", plus_resources::keyValue());
-  http.addHeader("Device-Id", deviceIdCached());
-  if (channel == Channel::Test) http.addHeader("X-OTA-Channel", "test");
   const int code = http.POST(payload);
   const std::string body = http.getString();
   http.end();
   info.http = code;
-  LOG_INF("OTA", "check: http=%d body=%u B channel=%s", code, static_cast<unsigned>(body.size()),
-          channel == Channel::Test ? "test" : "stable");
+  LOG_INF("OTA", "partner check: http=%d body=%u B", code, static_cast<unsigned>(body.size()));
   if (code != 200) {
     info.error = describeHttp(code, body);
     return info;
@@ -172,16 +167,17 @@ Info check(const Channel channel) {
     info.error = std::string("bad JSON from the OTA service: ") + err.c_str();
     return info;
   }
-  info.version = resp["firmware"]["version"] | "";
-  info.url = resp["firmware"]["url"] | "";
-  info.firmwareName = resp["firmware"]["firmware_name"] | "";
-  info.productName = resp["product"]["name"] | "";
-  info.versionStatus = resp["firmware"]["version_status"] | "";
-  info.remark = resp["firmware"]["remark"] | "";
-  info.firmwareId = resp["firmware"]["firmware_id"] | "";
-  info.versionId = resp["firmware"]["version_id"] | "";
-  info.size = resp["firmware"]["size"] | 0;
-  const bool advertised = resp["has_update"] | false;
+  const bool advertised = resp["updateAvailable"] | false;
+  const JsonVariantConst release = resp["release"];
+  if (release.is<JsonObjectConst>()) {
+    info.version = release["version"] | "";
+    info.url = release["downloadUrl"] | "";
+    info.size = release["sizeBytes"] | 0;
+  }
+  info.versionStatus = "latest";
+  info.firmwareName = kApp;
+  info.productName = kApp;
+  info.firmwareId = plus_cloudzao::kFirmwareId;
   info.ok = true;
   info.hasUpdate = advertised && !info.version.empty() && versionIsNewer(info.version, currentVersion());
   if (info.hasUpdate) {
@@ -203,11 +199,11 @@ Info check(const Channel channel) {
     }
   }
   if (!info.hasUpdate) {
-    LOG_INF("OTA", "no update: remote=%s local=%s has_update=%d", info.version.c_str(), currentVersion(),
+    LOG_INF("OTA", "no update: remote=%s local=%s advertised=%d", info.version.c_str(), currentVersion(),
             advertised ? 1 : 0);
   } else {
-    LOG_INF("OTA", "update available: %s -> %s (%u B, %s)", currentVersion(), info.version.c_str(),
-            static_cast<unsigned>(info.size), info.versionStatus.c_str());
+    LOG_INF("OTA", "update available: %s -> %s (%u B)", currentVersion(), info.version.c_str(),
+            static_cast<unsigned>(info.size));
   }
   if (info.hasUpdate && info.url.empty()) {
     info.hasUpdate = false;

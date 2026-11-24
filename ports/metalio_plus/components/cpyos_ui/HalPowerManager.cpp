@@ -31,6 +31,11 @@ unsigned long s_lastPollMs = 0;
 // settle window. No use of the gauge's own (uncalibrated) SOC register.
 plus_battery::SocDisplayPolicy s_soc;
 bool s_lowWarned = false;
+// Chrome state: the last level the policy actually reported, and whether one
+// has ever been reported this session. The renderer reads these (never the
+// gauge), so a repaint can no longer decide whether sampling happens at all.
+int s_lastShownLevel = 100;
+bool s_everKnown = false;
 
 uint8_t s_lastFailure = static_cast<uint8_t>(HalPowerManager::LightSleepFailure::None);
 int s_lastError = 0;
@@ -176,6 +181,8 @@ bool readPowerKeyLowAtWake() {
 HalPowerManager powerManager;
 
 void HalPowerManager::begin() {
+    s_lastShownLevel = 100;
+    s_everKnown = false;
     plus_battery_sample_t sample{};
     // Boot: the vendor policy waits 3 s for the load to settle before it shows a
     // level, so start the window here even before the first sample.
@@ -216,11 +223,16 @@ uint16_t HalPowerManager::getBatteryPercentage() const {
         }
     }
     if (!s_soc.known()) {
-        // Chrome shows "--" through batteryPercentageKnown(); the number is only
-        // read by threshold checks (OTA/low battery), where "not low" is safe.
-        return 100;
+        // Not known yet (boot settle, or the gauge has missed three polls).
+        // Keep the last measured level: threshold checks see an honest value,
+        // and batteryPercentageKnown() (latched) decides whether the chrome
+        // draws it. Never substitute a fabricated 100 here: during the 3 s
+        // wake recalibration that would flash "100 %" on a half-empty pack.
+        return static_cast<uint16_t>(s_lastShownLevel < 0 ? 0 : s_lastShownLevel);
     }
     const int level = s_soc.level();
+    s_lastShownLevel = level;
+    s_everKnown = true;
     if (level <= 3 && !s_soc.charging()) {
         if (!s_lowWarned) {
             s_lowWarned = true;
@@ -232,9 +244,13 @@ uint16_t HalPowerManager::getBatteryPercentage() const {
     return static_cast<uint16_t>(level);
 }
 
-bool HalPowerManager::batteryPercentageKnown() const { return s_soc.known(); }
+uint16_t HalPowerManager::batteryDisplayPercent() const {
+    return static_cast<uint16_t>(s_lastShownLevel < 0 ? 0 : (s_lastShownLevel > 100 ? 100 : s_lastShownLevel));
+}
 
-bool HalPowerManager::isBatteryCharging() const { return s_soc.known() && s_soc.charging(); }
+bool HalPowerManager::batteryPercentageKnown() const { return s_everKnown; }
+
+bool HalPowerManager::isBatteryCharging() const { return s_everKnown && s_soc.charging(); }
 
 uint8_t HalPowerManager::lastLightSleepFailure() { return s_lastFailure; }
 

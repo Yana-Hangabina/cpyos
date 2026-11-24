@@ -83,11 +83,14 @@ class EngineManifestTest(unittest.TestCase):
             blob = tmpdir / "pdfmod.bin"
             out = tmpdir / "manifest.txt"
             elf.write_bytes(b"\x7fELF" + os.urandom(2048))
-            # The manifest builder refuses a blob whose header appTag (bytes
-            # 60..92) is not sha256(ELF); a synthetic blob must carry it too.
-            tag = hashlib.sha256(elf.read_bytes()).digest()
+            # The manifest builder refuses a blob whose v2 header does not carry
+            # this ELF's build id (bytes 68..100) and the tree's compatibility class.
+            build = hashlib.sha256(elf.read_bytes()).digest()
             blob_data = bytearray(os.urandom(4096))
-            blob_data[60:92] = tag
+            blob_data[0:16] = struct.pack("<IHHII", 0x31504D43, 2, 4, 0x00010000, 0xEE4B634F)
+            blob_data[16:68] = struct.pack("<13I", 0x10000, 0x10000, 0x40, 0x200, 0, 0x20000, 0x100,
+                                           0, 0x30000, 0x100, 0, 0x100, 12)
+            blob_data[68:100] = build
             blob.write_bytes(bytes(blob_data))
             subprocess.check_call(
                 [
@@ -104,12 +107,17 @@ class EngineManifestTest(unittest.TestCase):
                 ],
                 stdout=subprocess.DEVNULL,
             )
-            fields = out.read_text().strip().split("\t")
-            self.assertEqual(len(fields), 4)
+            lines = out.read_text().strip().splitlines()
+            self.assertEqual(lines[0], "PDFENG2")
+            fields = lines[1].split("\t")
+            self.assertEqual(len(fields), 9)
             self.assertEqual(fields[0], "https://example.invalid/pdfmod.bin")
             self.assertEqual(int(fields[1]), blob.stat().st_size)
             self.assertEqual(fields[2], sha256(blob))
-            self.assertEqual(fields[3], sha256(elf))
+            self.assertEqual((fields[3], fields[4], fields[5]), ("4", "1", "0"))
+            self.assertEqual(fields[6], "0xEE4B634F")
+            self.assertEqual(int(fields[7]), 12)
+            self.assertEqual(fields[8], sha256(elf))
 
 
 class BuiltArtifactsTest(unittest.TestCase):
@@ -122,15 +130,15 @@ class BuiltArtifactsTest(unittest.TestCase):
             self.skipTest("build artifacts absent")
         data = module.read_bytes()
         self.assertGreater(len(data), 128)
-        magic, version, abi = struct.unpack_from("<IHH", data, 0)
+        magic, version, abi, host_api, layout = struct.unpack_from("<IHHII", data, 0)
         self.assertEqual(magic, 0x31504D43)
-        self.assertEqual(version, 1)
-        self.assertEqual(abi, 3)
-        # appTag sits after 15 u32 fields (56 bytes) + the 4-byte reserved slot.
-        self.assertEqual(data[60:92], hashlib.sha256(elf.read_bytes()).digest())
+        self.assertEqual((version, abi), (2, 4))
+        self.assertEqual(host_api, 0x00010000)
+        self.assertEqual(layout, 0xEE4B634F)  # Plus SD/PSRAM mapping
+        self.assertEqual(data[68:100], hashlib.sha256(elf.read_bytes()).digest())
         # The CRC fields must describe the images the loader will verify.
-        (code_size,) = struct.unpack_from("<I", data, 20)
-        (code_crc,) = struct.unpack_from("<I", data, 24)
+        (code_size,) = struct.unpack_from("<I", data, 28)
+        (code_crc,) = struct.unpack_from("<I", data, 32)
         self.assertEqual(data[0x10000:0x10000 + code_size].__len__(), code_size)
         import zlib
 

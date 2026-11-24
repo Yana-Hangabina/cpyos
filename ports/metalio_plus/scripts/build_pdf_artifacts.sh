@@ -82,7 +82,7 @@ PDF_MODULE_TOOLCHAIN="$tc" PDF_MODULE_TOOL_PREFIX=riscv32-esp-elf- \
 PDF_MODULE_STUB_CFLAGS="$arch" PDF_MODULE_LINK_FLAGS="$arch" \
 PDF_MODULE_LINK_SPECS="$specs" \
   python3 "$repo/scripts/build_pdf_module.py" \
-    --firmware-elf "$elf" --compile-db "$compile_db" \
+    --firmware-elf "$elf" --compile-db "$compile_db" --layout sd \
     --mupdf-libs "$libs" --out "$repo/build/pdfmod-rv.bin"
 
 if [[ "$with_assets" == 1 ]]; then

@@ -174,6 +174,14 @@ constexpr unsigned long READING_STATS_CHECKPOINT_IDLE_MS = 15UL * 1000UL;
 static unsigned long lastX4ProPowerClickAt = 0;
 static bool g_debugNoSleep = false;  // CMD:NOSLEEP (serial soaks only)
 
+// Bench-only serial hooks (card access, fixture pages, demo screens). Dev
+// images enable them from platformio.ini; a release image defines nothing and
+// they answer with a single log line instead. Without this, CMD:CAT could dump
+// /ACCOUNT.txt or the JJWXC cookie jar over serial on a shipped device.
+#ifndef CROSSPOINT_SERIAL_BENCH
+#define CROSSPOINT_SERIAL_BENCH 0
+#endif
+
 // Scan watchdog for the windowed (area) push. That path has no bounded wait
 // inside epdiy -- a scan that never completes blocks its caller forever, and this
 // board has no reset button. Callers that use the area push arm a deadline; if it
@@ -1239,6 +1247,11 @@ void setup() {
 #endif
 
   HalSystem::begin();
+#if defined(CROSSPOINT_PDF_XIP)
+  // Read-only: says whether the installed engine is for this app contract before
+  // any document is opened (the board's console cannot be driven).
+  pdf_module::debugLogImageHeader();
+#endif
 #if !defined(CROSSPOINT_EMBED_HYPHENATION)
   // The hyphenation loader reads the data partition.  Warm every trie here, on
   // the main task, before the PSRAM-stack render task exists; otherwise loading
@@ -2390,11 +2403,17 @@ void loop() {
 #endif
       } else if (cmd.startsWith("DETAIL")) {
 #if defined(BOARD_HAS_PSRAM) && defined(CROSSPOINT_BOOKSOURCE_JJWXC)
-        String id = "4465668";
+        // The novel id is required: a baked-in sample id would ship a test book
+        // reference in a release image.
         const int space = cmd.indexOf(' ');
-        if (space > 0) id = cmd.substring(space + 1);
-        JjwxcActivity::requestDeepLink(id.c_str(), JjwxcActivity::DeepLinkAction::OpenBookDetail);
-        activityManager.goToJjwxc();
+        String id = space > 0 ? cmd.substring(space + 1) : String();
+        id.trim();
+        if (id.isEmpty()) {
+          LOG_ERR("DBG", "DETAIL needs a novel id");
+        } else {
+          JjwxcActivity::requestDeepLink(id.c_str(), JjwxcActivity::DeepLinkAction::OpenBookDetail);
+          activityManager.goToJjwxc();
+        }
 #endif
       } else if (cmd == "JJSIGNIN") {
 #if defined(BOARD_HAS_PSRAM) && defined(CROSSPOINT_BOOKSOURCE_JJWXC)
@@ -3461,27 +3480,34 @@ void loop() {
   }
 #endif
 
-  // Battery chrome: the pill is painted at render time, so a level change while
-  // a main-tab page just sits there would go unnoticed until the next unrelated
-  // repaint -- and two tabs could keep showing the levels they were painted
-  // with. Poll every 15 s (the HAL caches samples for 1.5 s) and repaint only
-  // main pages: the reader refreshes on every page turn, and a surprise full
-  // scan mid-reading would be worse than a slightly stale number.
+  // Battery sampling lives here, not in the pill: the SoC filters on both S31
+  // and Read Pico average one accepted sample per second, so the renderer must
+  // not be the thing that decides whether the gauge is read (that dead-locked
+  // the Plus chrome at "--", and made Read Pico depend on a 15 s poll plus an
+  // unrelated repaint). Sample at ~1 Hz; the HAL throttles its own I2C reads.
+  // Repaint only main pages when the shown state changes: the reader refreshes
+  // on every page turn, and a surprise full scan mid-reading would be worse
+  // than a slightly stale number.
   {
     static uint16_t lastBatteryPercent = 0xFFFF;
     static bool lastBatteryKnown = false;
+    static bool lastBatteryCharging = false;
     static unsigned long lastBatteryCheckMs = 0;
     const unsigned long nowMs = millis();
-    if (nowMs - lastBatteryCheckMs >= 15000) {
+    if (nowMs - lastBatteryCheckMs >= 1000) {
       lastBatteryCheckMs = nowMs;
       const uint16_t battery = powerManager.getBatteryPercentage();
       const bool known = powerManager.batteryPercentageKnown();
-      const bool firstSample = lastBatteryPercent == 0xFFFF;
-      if (battery != lastBatteryPercent || known != lastBatteryKnown) {
+      const bool charging = powerManager.isBatteryCharging();
+      if (battery != lastBatteryPercent || known != lastBatteryKnown || charging != lastBatteryCharging) {
         lastBatteryPercent = battery;
         lastBatteryKnown = known;
+        lastBatteryCharging = charging;
         const Activity* activity = activityManager.currentActivityPtr();
-        if (!firstSample && activity != nullptr && activity->mainTab() != MainTab::None &&
+        // The first valid sample must repaint too: the boot frame was painted
+        // while the level was still unknown (empty capsule), and waiting for an
+        // unrelated repaint is what left a static home screen showing nothing.
+        if (activity != nullptr && activity->mainTab() != MainTab::None &&
             !activityManager.isReaderActivity() && !activityManager.isStandbyActivity() &&
             !activityManager.isSwitchPending()) {
           activityManager.requestUpdate();

@@ -8,7 +8,7 @@ cmake_minimum_required(VERSION 3.16)
 if(NOT DEFINED PROJECT_VER)
     # AGENTS §66.4: every device image carries its own tag so a version string
     # identifies the hardware without the About/crash pages lying.
-    set(PROJECT_VER "0.3.1-plus-test1-e4p")
+    set(PROJECT_VER "0.8.0-e4p")
 endif()
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)

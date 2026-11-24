@@ -106,11 +106,17 @@ public:
   // Should be called inside main loop() to handle the currentLockMode
   void startDeepSleep(HalGPIO &gpio) const;
 
-  // Get battery percentage (range 0-100)
+  // Get battery percentage (range 0-100). Polls the gauge when the 1 s throttle
+  // allows; the UI loop is its normal caller. The chrome must use
+  // batteryDisplayPercent() so sampling never depends on a repaint.
   uint16_t getBatteryPercentage() const;
 
-  // False during the post-boot/post-wake settle window and while the gauge has
-  // not answered for a few consecutive polls; the chrome shows "--" then.
+  // Cached display level, no sampling: safe to call from the render task.
+  uint16_t batteryDisplayPercent() const;
+
+  // False only until the first valid level has been seen in this session (or a
+  // standby wake is recalibrating after a level was already shown). The chrome
+  // then draws an empty capsule with no digits instead of a placeholder.
   bool batteryPercentageKnown() const;
 
   // True while the gauge reports a charging current and the pack is not full
