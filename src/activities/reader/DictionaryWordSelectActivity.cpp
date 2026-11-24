@@ -355,6 +355,15 @@ void DictionaryWordSelectActivity::performLookup() {
   requestUpdate();
 }
 
+void DictionaryWordSelectActivity::debugBack() {
+  if (selectOnly) {
+    ActivityResult result;
+    result.isCancelled = true;
+    setResult(std::move(result));
+  }
+  finish();
+}
+
 void DictionaryWordSelectActivity::loop() {
   if (phraseMode) {
     if (lookupPending) {

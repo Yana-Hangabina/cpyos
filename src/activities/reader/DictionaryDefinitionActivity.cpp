@@ -463,6 +463,15 @@ void DictionaryDefinitionActivity::navigateDefinition(const bool back) {
   requestUpdate();
 }
 
+void DictionaryDefinitionActivity::debugBack() {
+  // Short Back: step one definition back; the first one exits to the picker.
+  if (lookup && lookup->depth > 0) {
+    navigateDefinition(true);
+  } else {
+    finish();
+  }
+}
+
 void DictionaryDefinitionActivity::loop() {
   if (initialLayoutFailed) {
     if (millis() - messageTime >= MESSAGE_DURATION_MS) finish();
