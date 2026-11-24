@@ -394,27 +394,68 @@ selection_hold、quote_anchor、annotation_store(×2)、settings row mapping/ico
 累积的 native 桩缺口，**不是本轮改动**，要修需要为该外部 simulator 包做一次系统性升级/补丁。
 **真机目标不受影响**；本轮到此为止。
 
-### 9.7 查词返回恢复选区（参考项 #2，已构建）
+### 9.7 查词返回恢复选区（参考项 #2，已构建，已真机验证）
 
 从选区点“查词”进入字典后返回时，若页码未变，阅读器会恢复原来的高亮与动作条
 （`selectionRestore_`）；从字典里继续递归查词不受影响；若返回时打开了“整词未命中→
-词选择器”分支，则不恢复，避免两个覆盖层同时存在。**未上机验证**。
+词选择器”分支，则不恢复，避免两个覆盖层同时存在。**真机已验**（见 9.8）：查词未命中后
+两次 Back 回到同一页，动作条与原来的词仍高亮；查看词成功定义同理。
+
+### 9.8 真机验收第一轮（2026-11-24，clean HEAD 构建，已刷一槽 + 已验）
+
+用干净 worktree（`.worktrees/flash-head2`，只读 HEAD + 软链 SDK + 拷贝 `src/jjwxc`）构建
+`readpico`，`exp/flash_device.sh --skip-data` 写 app0；otadata 未初始化，app0 生效。镜像
+`5,521,632 B`，sha256 `1e00d6b3…60ab2`；每次刷写后启动 0 个 `[ERR]`，`refresh_soak.py` 36/36。
+
+**真机抓到并修掉的三处回归/缺陷（都已构建、刷入并复验）：**
+
+1. **设置表行数失配**（`74dc6fe5`）：`entryCount` 仍写 107 之前的值（Read Pico 预留 111，实际 115），
+   启动日志 `[SETTINGS] base settings has 115 rows but entryCount reserves 111`；同时两个 append 批次
+   涨到 5/6 行，超过 C3 栈上限。把两个批次拆回 ≤4 行（表格顺序不变）、基线上调到 107、删掉合并留下的
+   一行重复注释；`test_settings_api_keys.py` 现在 4096 种能力组合全过。复刷后该行日志消失。
+2. **CSS 64 KB 门槛让本轮排版增强在真机上全部失效**（`11bf5950`）：书从书库打开时内部堆 ~57 KB，
+   原 64 KB 硬门槛直接跳过 CSS 解析，于是边框/底纹、`page-break-before`、`::first-letter` 首字下沉、
+   small-caps 这些**纯 CSS 驱动**的效果全部静默消失（不是解析器错）。改成
+   `16 KB + 4 B/源字节`、上限仍 64 KB；未知大小时沿用旧门槛。真机日志从
+   `Insufficient heap … need 65536` 变成 `Parsed 6 rules from 296 bytes`。
+3. **底纹是竖条纹**（`6d4cb119`）：`fillRectShade` 原来画整列高度 1 px 竖线，“浅灰底纹”在 300 PPI
+   下像条形码，还切断字形笔画。16 级画布改为直接填目标灰阶；1-bit 页改为点阵（4/3/2/1 周期），
+   25% 与别处的 LightGray 抖动一致。真机对比截图：竖条纹 → 细点阵，文字清晰。
+
+**真机验收结果（截图在 `artifacts/verify-20261124/`）：**
+- 首页/设置四 tab/阅读器目录照常；新行「侧按键随方向翻转」「保存查词记录/查看生词本」可见可读。
+- 版式样例书（串口 `PUTFILE` 推入，验完已删）：M2 标题层级正常；**M4 `page-break-before`
+  在第 2 页顶端生效**；**M6 首字下沉跨 3 行且文字绕排**；**small-caps 生效**；M3 边框 + 点阵底纹正常。
+- 词典：`PHRASELOOKUP hello` → 定义页；Back 回同一页且动作条恢复（9.7）。
+- 关于页、WebDAV、插件排序、侧键朝向、截图横屏方向仍需人工（见 §10 更新）。
+
+**工具侧两个真机事故（都已修，`e496443`，防止再打错设备/进错模式）：**
+- `exp/verify_device_packs.py` 在两次读之间重新 glob 端口，把 hyphen 头的 `read-flash` 发给了
+  另一台 **ESP32-S31**（e4plus）。现在统一用 `serial_port.find_s3_port()`（esptool 退出码 + 排除
+  `ESP32-S31`），显式端口也先验证。
+- 串口脚本 open 时 pyserial 默认拉 DTR/RTS；在闪写后的复位窗口打开会把设备顶进 ROM 下载模式
+  （`waiting for download`）。新增 `serial_port.open_serial()`，打开后立刻清 DTR/RTS，四个客户端
+  （monitor/qcmd/shot/shot_raw）统一使用；另支持 `CPYOS_SERIAL_PORT` 固定已验过的 S3 节点，
+  避免每次探测都复位设备。
+- 顺带：`CMD:BACK` 在词典两个页面上是空实现，已补 `debugBack`（短 Back 语义），否则主机无法
+  走完查词返回链（`7a77ea11`）。
 
 ## 10. 交付前人工验收清单（Read Pico）
 
-> 我会先完成 1–3（刷写、soak、截图自查），4 起需要你的眼睛。
+> 9.8 已完成 1–3 与 4 的 M2/M3/M4/M6 部分、6 的“返回恢复动作条”部分；下面标 ✅ 的已在真机过目，
+> 其余需要你的眼睛/手指（或需要电脑/插件素材）。
 
-1. **刷写**：`exp/flash_device.sh`（自动识别 ESP32-S3；写 app0+app1+数据分区），
-   要求出现 `Hash of data verified.`，启动 0 个 `[ERR]`，界面语言仍为中文。
-2. **面板预算**：`CMD:SCANSTATS` 每帧 < 900 ms 且欠载 0；`exp/refresh_soak.py` 36/36。
-3. **截图自查**：`CMD:SCREENSHOT` 取首页、阅读器、目录、设置、关于页、查词记录页。
-4. **排版 M2–M6**：打开一本中文书，检查标题字号层级、分页不以孤行开头/结尾、标题跟随、
-   边框/底纹、首字下沉、small-caps；翻 20 页无整屏闪（默认已关闭周期全刷）。
+1. ✅ **刷写/回归**：app0 + `--skip-data` 预检通过，`Hash of data verified.`，启动 0 `[ERR]`，
+   `refresh_soak.py` 36/36（2026-11-24，clean HEAD）。
+2. ✅ **面板预算**：soak 记录 0 欠载 / 0 Frame failed / 0 未对齐 band。
+3. ✅ **截图自查**：首页、设置四 tab、阅读器、词典、版式样例见 `artifacts/verify-20261124/`。
+4. ✅/⚠️ **排版 M2–M6**：标题层级、`page-break-before`、首字下沉、small-caps、边框+点阵底纹已过目；
+   **仍需你翻一本真实中文书 20 页**，确认没有孤行感、字号跳变与残影观感。
 5. **字体共享（高风险）**：设置页进出、切换阅读字号 12→18→12 后，UI 字（标题/列表/状态栏）
    大小与基线一致；阅读正文无跳字号或方框。异常 → `git revert 9e2fadde 6f66dfb6 ba95c886`。
-6. **字典**：长按选字 → 查词 → 返回后原高亮与动作条恢复；定义页左右滑动翻页；
-   打开「保存查词记录」后查两个词，「查看查词记录」能看到（最新在前）；卡根 `Vocabulary.txt`
-   不出现在书库。
+6. ✅/⚠️ **字典**：查词返回后原高亮与动作条恢复（已验）。**仍需你手动**：打开「保存查词记录」
+   （当前已恢复为关）→ 选一个 testdict 收录的英文词查一次 → 「查看查词记录」能看到；
+   卡根 `Vocabulary.txt` 不出现在书库。
 7. **脚注**：带脚注的书，选择脚注时是**描边**而非黑块，参考文字保持可读。
 8. **关于页**：出现「存储卡 已用/总量」；显示控制器名来自运行时探测。
 9. **WebDAV**（需电脑）：`PROPFIND /` 正常；`PROPFIND /CROSSP~1`、`/%20.crosspoint` 返回 403；
