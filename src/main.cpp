@@ -2944,7 +2944,7 @@ void loop() {
         activityManager.goToFullScreenMessage("Emoji 😀👍❤️🚀 中文", EpdFontFamily::BOLD,
                                               "Noto Emoji subset / fallback", false);
       }
-#if defined(CROSSPOINT_MUPDF)
+#if defined(CROSSPOINT_MUPDF) && CROSSPOINT_SERIAL_BENCH
       else if (cmd.startsWith("HYPH")) {
         // Serial bench hook for PDF reflow typography; persists like the UI.
         const int space = cmd.indexOf(' ');
