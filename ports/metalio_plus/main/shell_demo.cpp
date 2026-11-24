@@ -951,7 +951,7 @@ void consoleHelp() {
            "          wipe <dir> | ota [check|url <u>|channel 0|1] | resources | pageturn 0|1 | pwroff\n");
     // Bench/debug hooks (kept on one line so `help` stays scannable).
     printf("          act aikey areatest audio badge btmap cleanrect vcom battlog boothang btaudio cat cellprobe cellular cellularforget clean "
-           " confirm cpu dict dns embfont fastturn fbclear fbink flpresent hash httpprobe imgtest jjwxc logtest ls mkdir open orient "
+           " confirm readerpanel cpu dict dns embfont fastturn fbclear fbink flpresent hash httpprobe imgtest jjwxc logtest ls mkdir open orient "
            " part pdfassets pdfengineupdate pdfengineurl <https://url> plugindemo [path] pluginloop <n> [path] plugins pluginlaunch <id> putfilefast <path> <bytes> pdfengineinstall <path> "
            " pwrdemo pwrhold reboot resolve retrysd ring rm sdformat sdhealth sdhealthfail sdremount sdpark sdrename "
            " sdstress sleepbadge slpdiag slpusb standby sync tail textaa touchdown touchup voiceprobe volume vtext wave wifisaved\n");
@@ -2310,6 +2310,8 @@ void runPendingBenchAction() {
         a->debugInstallUrl(s_benchStr);
     } else if (action == 10) {
         a->debugSetChannel(s_benchArg);
+    } else if (action == 11) {
+        a->debugOpenPanel(s_benchArg);
     }
     activityManager.requestUpdate();
 }
@@ -2325,6 +2327,18 @@ void consoleRing(const char* args) {
 void consoleConfirm() {
     s_benchAction = 2;
     printf("confirm\n");
+}
+
+
+// Serial-only: open a reader toolbar panel by tool index (0 contents, 1 text,
+// 2 bookmarks, 3 more). The toolbar itself switches tools with Left/Right, but
+// injected keys race the panel render; calling the hook directly is the
+// deterministic path a bench needs.
+void consoleReaderPanel(const char* args) {
+    const int tool = args != nullptr ? atoi(args) : 0;
+    s_benchArg = tool;
+    s_benchAction = 11;
+    printf("readerpanel %d\n", tool);
 }
 
 void consoleSelect(const char* args) {
@@ -2507,6 +2521,8 @@ void consoleExec(char* line) {
         consoleRing(args);
     } else if (strcmp(command, "confirm") == 0) {
         consoleConfirm();
+    } else if (strcmp(command, "readerpanel") == 0) {
+        consoleReaderPanel(args);
     } else if (strcmp(command, "sel") == 0) {
         consoleSelect(args);
     } else if (strcmp(command, "settings") == 0) {

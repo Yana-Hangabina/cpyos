@@ -888,13 +888,23 @@ void ReaderToolbarUi::buildPanel(UiScreen& screen) {
       // tail owns both the text and the button.
       const std::string progress = model_.rowValue ? model_.rowValue(index) : std::string();
       if (!progress.empty()) {
-        fui::TextStyle progressStyle = tokens.bodyText;
+        // "45%" fits bodyText; a CJK kind label ("高亮"/"笔记") is wider per
+        // glyph and ellipsized, so it uses the small face in the same column.
+        const bool percent = progress.back() == '%';
+        fui::TextStyle progressStyle = percent ? tokens.bodyText : tokens.smallText;
         progressStyle.bold = true;
         progressStyle.align = fui::TextAlign::Right;
         progressStyle.color = selected ? fui::Color::White : fui::Color::Black;
-        screen.target().text(
-            fui::Rect{static_cast<int16_t>(slotX - gap - kBookmarkValueW), rowY, kBookmarkValueW, rowH},
-            progress.c_str(), progressStyle);
+        // Size the column to the text, not to a constant: "45%" and a CJK kind
+        // label have very different advances, and a fixed width ellipsized one
+        // of them. Clamp so a very long kind never runs into the title.
+        int16_t valueW = std::max<int16_t>(
+            kBookmarkValueW,
+            static_cast<int16_t>(screen.target().measureText(progressStyle.font, progress.c_str(), progressStyle).width + 8));
+        const int16_t maxValueW = static_cast<int16_t>(slotX - gap - rowAreaX - 24);
+        valueW = std::min(valueW, std::max<int16_t>(kBookmarkValueW, maxValueW));
+        screen.target().text(fui::Rect{static_cast<int16_t>(slotX - gap - valueW), rowY, valueW, rowH},
+                             progress.c_str(), progressStyle);
       }
       const int16_t buttonY = static_cast<int16_t>(rowY + (rowH - buttonSize) / 2);
       screen.target().stroke(fui::Rect{slotX, buttonY, buttonSize, buttonSize}, ink, kContentsButtonBorder,
