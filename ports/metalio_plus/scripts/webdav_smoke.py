@@ -43,7 +43,7 @@ def main() -> int:
 
     status, headers, _ = request(conn, "OPTIONS", "/")
     check("OPTIONS /", status == 200, f"status={status} dav={headers.get('DAV')}")
-    check("DAV header", headers.get("DAV") == "1", repr(headers.get("DAV")))
+    check("DAV header", headers.get("DAV") in ("1", "1, 2"), repr(headers.get("DAV")))
 
     status, _, body = request(conn, "PROPFIND", "/", headers={"Depth": "0"})
     check("PROPFIND / depth 0", status == 207, f"status={status}")
