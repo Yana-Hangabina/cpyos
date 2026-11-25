@@ -114,5 +114,40 @@ class RequiredDataRolesTest(unittest.TestCase):
             self.assertIn("no longer matches", stderr.getvalue())
 
 
+
+class ReleaseContentsTest(unittest.TestCase):
+    """The image must actually contain what this release is named for.
+
+    A build of the wrong environment (readpico_nosource, or a checkout without the private
+    src/jjwxc) succeeds and boots -- it just has no JJWXC app and no PDF engine. Nothing in
+    the version, size or SHA checks would notice, so the bundle step reads the bytes.
+    """
+
+    def test_both_markers_present_is_accepted(self):
+        blob = b"".join(bundle.REQUIRED_IMAGE_MARKERS)
+        bundle.check_release_contents(blob)
+
+    def test_missing_jjwxc_is_refused(self):
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit):
+            bundle.check_release_contents(b"not a CPYOS PDF engine image")
+        self.assertIn("VIP chain ok:", stderr.getvalue())
+
+    def test_missing_pdf_loader_is_refused(self):
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit):
+            bundle.check_release_contents(b"VIP chain ok:")
+        self.assertIn("PDF engine image", stderr.getvalue())
+
+    def test_markers_exist_in_a_real_image(self):
+        """Guard against a check that can never pass because a string was reworded."""
+        elf = ROOT / ".pio/build/readpico_pdf_jjwxc/firmware.bin"
+        if not elf.is_file():
+            self.skipTest("no local build; the marker strings are unverified here")
+        blob = elf.read_bytes()
+        for marker in bundle.REQUIRED_IMAGE_MARKERS:
+            self.assertIn(marker, blob, f"{marker!r} is not in the image anyone built today")
+
+
 if __name__ == "__main__":
     unittest.main()

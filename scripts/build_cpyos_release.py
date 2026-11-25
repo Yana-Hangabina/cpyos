@@ -75,6 +75,28 @@ def fail(message: str) -> None:
     raise SystemExit(1)
 
 
+# The release is defined as the XIP PDF environment with the private book source linked.
+# Both halves can go missing while the build still succeeds: building readpico_nosource (or
+# a checkout without src/jjwxc) produces an image with no JJWXC app, and a link filter or a
+# reverted build_src_filter can drop the PDF loader -- and in each case the device boots and
+# the app menu just has fewer things in it. Checking bytes in the bundle is the only way the
+# release pipeline notices, because every other check here compares metadata.
+REQUIRED_IMAGE_MARKERS = (
+    b'VIP chain ok:',                  # lib/JjwxcApi WAP path, from src/jjwxc
+    b'not a CPYOS PDF engine image',    # src/pdf module-load path
+)
+
+
+def check_release_contents(blob: bytes) -> None:
+    missing = [marker.decode() for marker in REQUIRED_IMAGE_MARKERS if marker not in blob]
+    if missing:
+        fail('the firmware does not contain: ' + ', '.join(missing)
+             + '. That means it was built without the private book source or without the XIP '
+               'PDF loader (wrong environment, or src/jjwxc absent) -- shipping it would put '
+               'a firmware on the release page that quietly lacks the two features this '
+               'release is named for. Build readpico_pdf_jjwxc with src/jjwxc cloned.')
+
+
 def sha256_file(path: Path) -> str:
     return package_nightly_target.sha256(path)
 
@@ -130,9 +152,6 @@ def read_data_manifest(root: Path, spiffs: tuple | None = None) -> list[dict]:
         })
     if not rows:
         fail('the data manifest contains no blobs')
-    missing = {'pinyin', 'hyphen', 'i18n', 'web', 'emoji'} - {row['role'] for row in rows}
-    if missing:
-        fail('the data manifest is missing required blobs: ' + ', '.join(sorted(missing)))
     if spiffs is not None:
         line = next((l for l in path.read_text(encoding='utf-8').splitlines()
                      if l.startswith('partition\tspiffs\t')), None)
@@ -145,11 +164,19 @@ def read_data_manifest(root: Path, spiffs: tuple | None = None) -> list[dict]:
                  'firmware was built with 0x%06x size 0x%x; regenerate it with '
                  '--env <the environment you built>' % (found[0], found[1], spiffs[0], spiffs[1]))
 
+    if not rows:
+        fail('the data manifest contains no blobs')
+    # This list used to be {'pinyin','hyphen','i18n','web','emoji'} -- coreless on purpose
+    # or by omission, and a release assembled through it shipped no reading font while every
+    # size and SHA check still passed. REQUIRED_DATA_ROLES is now the only place that says
+    # what a complete partition is.
     missing = [role for role in REQUIRED_DATA_ROLES if role not in {r['role'] for r in rows}]
     if missing:
-        fail('build/data_manifest.txt has no ' + ', '.join(missing)
-             + ' row; the release would ship a partition those features read from. Re-run '
-             'python3 scripts/generate_data_manifest.py --env readpico_pdf_jjwxc')
+        fail('the data manifest is missing required blobs: ' + ', '.join(missing)
+             + '. Each absent role fails silently on the device (no i18n row means 33 '
+               'languages fall back to English, no core row means Han in book titles and '
+               'shelf rows draws boxes), so the bundle step refuses instead. Re-run '
+               'python3 scripts/generate_data_manifest.py --env ' + ENVIRONMENT)
     return rows
 
 
@@ -287,6 +314,7 @@ def build(version: str, root: Path, build_dir: Path, output: Path, notes: dict,
     # esp_app_desc.version is the git revision (dirty builds end in -dirty), not
     # CROSSPOINT_VERSION. The UI and OTA compare CROSSPOINT_VERSION, which is a
     # literal in the image; check that instead.
+    check_release_contents(blob)
     expected_build_version = f'{version}-rp'
     if expected_build_version.encode() not in blob:
         fail(f'{firmware_source.name} does not contain CROSSPOINT_VERSION {expected_build_version!r}')
