@@ -841,3 +841,30 @@ grep -E "\[(SUCCESS|FAILED)\]|SystemCoreFont" /tmp/rp_core.log | tail
 其中 1–2 需要改 `SdCardFontSystem.cpp` 的 3 处 `kFamilyName` 比较（`isFamily()` 化），
 3 需要同时改 `site/fonts` 与 Pages 清单，5–6 需要 `main.cpp` 与 i18n 键 ——
 **都不适合在没有构建的情况下堆**，故按上表顺序，等树空闲时一批一批做。
+
+## 15.9 阶段 2 命名分层之外的一半 + F-B 收口（2026-11-26）
+
+`3a2c5222` / 外层 `2dd65e0`。**仍未构建前**做的事都有宿主测试；构建在同一天稍后启动，见 15.10。
+
+| 改动 | 为什么 | 判据 |
+|---|---|---|
+| 载体改名为 `build/cjk_core_<tier>.dat`（+ 兼容别名 `cjk_core.dat`） | 15.6 的 tier 选择留下了新坑：两台共用一个文件名，后生成的 manifest 会描述一个已被前者覆盖的文件。载体本身仍是合法 CPFZ，头部检查全过 —— **只是阅读字体少了 4,600 字**。 | `test_system_font_pack` +4（含 tierless 路径仍是歧义别名的反向对照） |
+| Plus 打包/刷机脚本按 manifest 解析核心 blob | `package_metalio_plus.py` / `flash_metalio_plus.py` 原先硬编码 `build/cjk_core.dat` | `test_data_layout` +4（含「把 3,500 塞进 core 行必须 SystemExit」） |
+| Plus 打包输出的 flash 地址改为读 manifest | 打印的 `i18n 0xDD0000 / emoji 0xE30000 / core 0xE50000` 里有 **3 个是错的**（真值 0xDB6000 / 0xE0D000 / 0xE2C000） | 同一测试类断言「不得再出现 `flash at 0x…` 字面量」 |
+| `generate_data_manifest.py --env <pio env>` | 表由 `nightly_targets.env_partition_csv()` 从 `platformio.ini` 解析；`flash_device.sh` 丢掉「env 名含 pdf ⇒ XIP」的子串猜测 | 实测：`readpico_pdf_jjwxc` → spiffs `0xdf0000`/2.0 MiB/tier 3500；`readpico_jjwxc` → `partitions_readpico.csv`/tier 8105 |
+| F-B 关闭 | `build/data_manifest_plus.txt` 先前是**自洽的陈旧产物**（旧偏移 + 旧别名文件仍在，所以没有任何检查会红） | 重新生成后 6 行地址全部等于 header 推导值 |
+
+### §5 命名分层的剩余部分（仍未做，需要构建）
+
+`cjk_core_<tier>.dat` 消除了**产物文件**的同名冲突；**SD 上的 family 目录**仍叫
+`CPYOSCJKCore`（与 FontExtras 下载包同名）。2a 的「绝不覆盖外来脸」已经挡住了数据损坏，
+剩下的 `CPYOSCore3500/8105` 目录改名要动 `SdCardFontSystem.cpp` 的三处 `kFamilyName`
+比较 + `font-extras/packs.json` + 站点清单（`manifest-v2.txt`），必须与站点资产同批改，
+否则会造出「代码说 v2、Pages 只有 v1」的新漂移。
+
+### 别的 agent 的脏文件里我看到的过时陈述（不动，留给作者）
+
+- `docs/file-formats.md:1153` 仍写核心在 **spiffs +0x180000**（真值 `0x15C000`，
+  `src/SystemCoreFont.h:20`）。该文件在别人的工作树里，按 §38 不去改。
+- `.github/workflows/cpyos-plus-release.yml:216` 仍 `cp build/cjk_core.dat`；别名仍由
+  生成器写，所以功能正确，但改用 manifest 路径会更贴合 15.9。
