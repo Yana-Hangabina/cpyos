@@ -696,9 +696,13 @@ bootloader rollback。
 
 0.8.1 的「OTA 放行」不是一句意图，它有四个必须逐条做完的动作（否则 OTA 仍在）：
 
-1. **`cpyos-release.yml` 去掉 `--full-install-only`**（今天在第 149 行）。留着它，
+1. **`cpyos-release.yml` 去掉 `--full-install-only`**（在工作树里约第 140 行；另一个会话正在重写
+   这个文件的安装步骤，**行号一直在动**，发版轮以内容为准而不是行号）。留着它，
    release 只有 `manifest-install.json`，设备端 OTA 检查永远看不到新版本 —— 而把 core
-   补到缺字设备上的正是这条 OTA。该文件此刻在别人工作树里，发版轮再改。
+   补到缺字设备上的正是这条 OTA。
+   **15.22 之后这条从「应该做」变成「不做就发不出去」**：装配阶段会拒绝在
+   布局仍等于 `OTA_LAYOUT` 时静默带该旗子，必须显式给 `--no-ota-reason`（或环境变量
+   `CPYOS_NO_OTA_REASON`）。这正是目的 —— 0.8.0 就是这样把 OTA 路径悄悄带进了下一个版本。
 2. **装配必须过 `check_ota_layout()` 的新基线**（`OTA_LAYOUT` = XIP app1 `0x610000` /
    spiffs `0xDF0000`，15.17）。旧常量会让 0.8.1 直接被拒绝发 OTA。
 3. **`readpico-packs.txt` 六包齐全且与发布目录逐行同名同哈希**（15.13 已修 + 已测）。
@@ -1052,6 +1056,41 @@ Mac Roman 是 8 位遗留表，同一个槽位映射到不同字符，**不能�
 
 任务 #11（全量 discover 的 CI 结果）现在更值得做：**契约第一次真正进 CI**，
 如果 CI 上那些模块仍然红，需要能区分「本计划的闸门红」与「既有漂移红」。
+
+## 15.22 --full-install-only 不再能静默通过 + 构建窗口的真实门槛（2026-11-26）
+
+### 闸门
+
+`check_ota_layout()` 在 `--full-install-only` 时**按设计沉默**（换布局本就该只发完整包）。
+这正是 0.8.0 把「没有 OTA」悄悄带进下一版的机制：旗子在，守卫就不说话。
+新增 `check_full_install_claim()`：**布局仍等于 `OTA_LAYOUT` 时**带该旗子必须给
+`--no-ota-reason`（或 `CPYOS_NO_OTA_REASON`），否则装配失败；真换布局时不需要第二条理由
+（那是 `check_ota_layout` 的地盘）。理由写进构建日志。
+测试 34 项 OK；三条变异都被抓（删掉 `build()` 里的调用 / 去掉 `strip()` / 把闸门改成 no-op），
+其中「whitespace 不算理由」这条是测试先红、暴露我把 `strip()` 只放在 CLI 默认值里。
+
+**后果（必须在发版轮处理，别当成 CI 挂了）**：dev 与 public 的 `cpyos-release.yml` 现在都带
+`--full-install-only`，0.8.1 若照旧跑会**故意失败**。两条出路二选一，且都要显式：
+删掉旗子（0.8.1 的本意，§12 第 1 条），或给出真实理由。
+`cpyos-release.yml` 此刻在别的会话工作树里被重写（uv→pip 等），本轮**没有改它**，
+只在此记录依赖；§12 第 1 条已升级成「不做就发不出去」。
+
+### 构建窗口的真实门槛（纠正 15.15 的口径）
+
+`df -h /` 只剩 **475 MiB**，但「不能构建 = 需要 4.5 GB」这个说法**不准确**，实测：
+
+- `framework-arduinoespressif32-libs/esp32s3/lib/libframework-arduinoespressif32.a` **在**（11.9 MB，11-25）
+  ⇒ core 已编好，不需要 §24 那 390 s 重装；
+- 包内 `sdkconfig.crosspoint` 时间戳 **11-26 03:48**，比 `platformio.ini`（11-25 00:02）与
+  `platformio.local.ini`（11-24）都新 ⇒ pioarduino 会认为配置已烘进 core，**不触发重装**；
+- `~/.platformio` 本会话**可写**（与 §27 记的旧沙箱状态不同，别再照抄那条绕过方案）。
+
+所以剩下的门槛只是「**编译 + 链接自己的增量空间**」而不是「整棵树重建」。但本轮仍**不启动构建**，
+理由与磁盘无关而与他人有关：工作树里 `src/main.cpp`、`src/pdf/*`、两个 release workflow 都是
+别人的未提交改动，一次 `pio run` 会连带编译它们（§58.3 就因此 C3 被挡），失败原因不是本计划的，
+而我不能为让它通过去动别人的文件。⇒ **构建轮的前置条件是「dev 工作树里除我的文件外没有编译错误」**，
+这句话比「磁盘要 6 GB」更准确，请按它排期（磁盘也需要，但量级是几百 MB 而非 4.5 GB）。
+
 
 
 ### 同轮的工具与环境事实

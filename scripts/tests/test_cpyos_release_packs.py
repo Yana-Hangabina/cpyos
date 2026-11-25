@@ -447,5 +447,60 @@ class OtaLayoutBaselineTest(unittest.TestCase):
         self.assertIn('check_pack_manifest_agreement(data_rows, packs_text)', source)
 
 
+class FullInstallClaimTest(unittest.TestCase):
+    """--full-install-only hides the layout guard, so it has to be justified.
+
+    0.8.0 published no upgrade manifest at all. With the flag set, check_ota_layout stays
+    silent by design, so a release could keep inheriting that choice forever and nobody would
+    see a question asked. The gate below only fires in the case where nothing forces the
+    flag -- a layout that still matches OTA_LAYOUT, which is exactly what 0.8.1 has.
+    """
+
+    def xip(self):
+        csv = bundle.nightly_targets.env_partition_csv(ROOT, bundle.ENVIRONMENT)
+        return bundle.package_nightly_target.verify_partition_csv(ROOT, csv)
+
+    def test_matching_layout_with_the_flag_and_no_reason_is_refused(self):
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit):
+            bundle.check_full_install_claim(self.xip(), full_install_only=True, reason='')
+        self.assertIn('--no-ota-reason', stderr.getvalue())
+        self.assertIn('manifest-upgrade.json', stderr.getvalue())
+
+    def test_whitespace_is_not_a_reason(self):
+        with self.assertRaises(SystemExit):
+            bundle.check_full_install_claim(self.xip(), full_install_only=True, reason='   ')
+
+    def test_a_stated_reason_is_accepted_and_echoed(self):
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            bundle.check_full_install_claim(self.xip(), full_install_only=True,
+                                            reason='data pack offsets moved')
+        self.assertIn('data pack offsets moved', stdout.getvalue())
+
+    def test_a_real_migration_needs_no_second_justification(self):
+        old = {'app1': (0x740000, 0x640000), 'spiffs': (0xE70000, 0x180000)}
+        bundle.check_full_install_claim(old, full_install_only=True, reason='')
+
+    def test_an_ota_release_is_unaffected(self):
+        bundle.check_full_install_claim(self.xip(), full_install_only=False, reason='')
+
+    def test_the_guard_runs_during_assembly(self):
+        source = inspect.getsource(bundle.build)
+        self.assertIn('check_full_install_claim(partitions, full_install_only, no_ota_reason)',
+                      source)
+
+    def test_the_cli_still_builds_its_parser(self):
+        """Catches a parser that references an unimported module.
+
+        Importing this script does not execute argparse's defaults, so a NameError on os.environ
+        survived an "imports fine" check; --help is the cheapest way to run that code.
+        """
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout), self.assertRaises(SystemExit):
+            bundle.main(['--version', '0.0.0', '--help'])
+        self.assertIn('--no-ota-reason', stdout.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

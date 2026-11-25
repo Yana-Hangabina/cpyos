@@ -31,6 +31,7 @@ from __future__ import annotations
 import argparse
 import configparser
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -142,6 +143,31 @@ def check_ota_layout(partitions: dict, full_install_only: bool) -> None:
              'devices on the previous layout do not have, and can corrupt their app1 slot. '
              'Publish with --full-install-only; later app-only OTA releases from the new '
              'layout are safe.')
+
+
+def check_full_install_claim(partitions: dict, full_install_only: bool, reason: str) -> None:
+    """--full-install-only has to be a stated decision, not a flag someone left behind.
+
+    The layout guard above is silent while --full-install-only is set, which is correct for a
+    real transition but means a stale flag hides it forever: 0.8.0 shipped no upgrade manifest
+    at all, and the next release would have inherited that invisibly. Requiring a reason in
+    the one case where nothing forces the flag turns "did we mean to drop OTA?" into a line in
+    the build log instead of a question asked by a user who cannot update.
+    """
+    if not full_install_only:
+        return
+    if any(partitions[role][0] != OTA_LAYOUT[role] for role in OTA_LAYOUT):
+        return  # a layout move forces this; check_ota_layout owns that case
+    reason = (reason or '').strip()
+    if not reason:
+        fail('--full-install-only was passed but this tree still matches OTA_LAYOUT '
+             '(app1 0x%06x, spiffs 0x%06x), so nothing forces it: this release would ship no '
+             'manifest-upgrade.json, no manifest-app.json and no OTA manifest, and devices on '
+             'the previous version could only be upgraded by reflashing from a computer. If '
+             'that is deliberate, pass --no-ota-reason "<why>"; if not, drop '
+             '--full-install-only (0.8.1 is the release meant to restore OTA).'
+             % (OTA_LAYOUT['app1'], OTA_LAYOUT['spiffs']))
+    print(f'  full install by explicit choice: {reason}')
 
 
 def published_asset_name(role: str, blob: Path) -> str:
@@ -362,7 +388,8 @@ strongly recommended.
 
 
 def build(version: str, root: Path, build_dir: Path, output: Path, notes: dict,
-          pages_base: str, allow_dirty: bool = False, full_install_only: bool = False) -> dict:
+          pages_base: str, allow_dirty: bool = False, full_install_only: bool = False,
+          no_ota_reason: str = '') -> dict:
     configured = read_config_version(root)
     if configured != version:
         fail(f'platformio.ini version is {configured}, but --version is {version}')
@@ -435,6 +462,7 @@ def build(version: str, root: Path, build_dir: Path, output: Path, notes: dict,
     # app1 range, so an OTA written from a moved table lands in a slot the device still
     # boots from. 0.8.0 is the release that moved it; the baseline now lives in OTA_LAYOUT.
     check_ota_layout(partitions, full_install_only)
+    check_full_install_claim(partitions, full_install_only, no_ota_reason)
 
     for part in app_parts:
         limit = package_nightly_target.full_install_segment_limit(part['role'])
@@ -586,6 +614,9 @@ def main(argv=None) -> int:
     parser.add_argument('--pages-base', default=PAGES_BASE)
     parser.add_argument('--full-install-only', action='store_true',
                         help='emit the full-install bundle but no OTA/upgrade manifest (layout transition)')
+    parser.add_argument('--no-ota-reason', default=os.environ.get('CPYOS_NO_OTA_REASON', '').strip(),
+                        help='why this release blocks app-only OTA; required with --full-install-only '
+                             'when the partition layout still matches the OTA baseline')
     parser.add_argument('--allow-dirty', action='store_true',
                         help='local dry runs only; CI releases must use a clean tree')
     args = parser.parse_args(argv)
@@ -611,7 +642,7 @@ def main(argv=None) -> int:
             ],
         })
     build(args.version, root, build_dir, output, notes, args.pages_base, args.allow_dirty,
-          args.full_install_only)
+          args.full_install_only, args.no_ota_reason)
     return 0
 
 
