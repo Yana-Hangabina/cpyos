@@ -124,8 +124,8 @@ derive vertical anchors from `bodyRect()` / `getScreenHeight()`:
 ## Verification status (2026-11-25)
 
 - `readpico_jjwxc` (the table the device runs: `partitions_readpico.csv`, 6.375 MiB
-  slots, 3 MiB spiffs): SUCCESS, RAM 93,608 B (28.6%), linked Flash 5,869,906 B
-  (87.8% of the 6,684,672 B slot), `firmware.bin` 5,875,168 B. New symbols
+  slots, 3 MiB spiffs): SUCCESS, RAM 93,608 B (28.6%), linked Flash 5,870,006 B
+  (87.8% of the 6,684,672 B slot), `firmware.bin` 5,875,264 B. New symbols
   (`MyActivity::recordsLayout`, `CpyTheme::uiDesignSpec`) are linked.
   `UiViewport` host test ALL PASS (incl. empty-spec zoom cases); settings row/icon
   tests pass.
