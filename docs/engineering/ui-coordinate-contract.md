@@ -143,21 +143,21 @@ derive vertical anchors from `bodyRect()` / `getScreenHeight()`:
   tabs, text settings, keyboard, 2048, Sokoban, tools, browser, Wi-Fi, standby all
   rendered without overflow/regression.
 - **Read Pico 125%**: rebuilt, flashed to both slots + data, and swept 23
-  screens (`artifacts/ui-scale/125`, longer settle): Home, My (tools/records/
-  settings), four settings categories, text settings, keyboard, 2048, Sokoban,
+  screens (`artifacts/ui-scale/125`): Home, My (tools/records/settings),
+  four settings categories, text settings, keyboard, 2048, Sokoban,
   apps, browser fixture, Wi-Fi, JJWXC, standby, stats, plugins, app visibility.
-  Fixed in this round after the captures: the records header now stacks by real
-  line heights (the serif total printed through the delta line and the month
-  title sat on the weekday labels), the lower sections follow that push, and
-  the keyboard drops its horizontal gap above 100% because ten columns overflowed
-  the right edge (pending one last flash + capture: the unit went to sleep
-  before it could be written). Reading-stats cards sit tight against the bottom
-  hint band at 125% and need an adaptive height pass.
-- **125% device sweep is blocked**: the unit stopped answering USB-Serial/JTAG after the
-  first `CMD:UISCALE 125` on a build that did not yet hold `RenderLock` during the face
-  reload. The final image adds that lock; the unit needs a physical USB replug / PMU power
-  cycle before the 125% screenshots can be captured. This is an evidence gap, not a
-  conclusion that the path works.
+  Fixed after that first sweep: the records header now stacks by real line
+  heights (the serif total printed through the delta line and the month title
+  sat on the weekday labels), the lower sections follow that push, the keyboard
+  drops its horizontal gap above 100% because ten columns overflowed the right
+  edge, the reading-stats cards derive their height from the space above the
+  hint band, and their titles truncate before the chevron. The re-captured
+  125% keyboard fills the width without clipping, and the 125% stats cards all
+  fit above the hint band (device frames, 2026-11-26).
+- The XIP PDF table in this worktree was stale (5.5/5.375 MiB slots) when the
+  first estimate said the UI build did not fit; the dev table is 6.0 MiB app
+  slots with a 2.0 MiB spiffs, and dev's own XIP image is 5,928,928 B, leaving
+  ~362 KiB. The UI build is therefore tested on `readpico_pdf_jjwxc` too.
 - `Metalio Plus` (S31, shell + JJWXC, 684x1216): 100% and 125% sweeps captured
   from the board (`artifacts/plus-ui-scale/{100,125}`, console `uiscale`).
   At 125% the 21-tile tools drawer (seven rows) used to slide under the tab

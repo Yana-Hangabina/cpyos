@@ -10,6 +10,7 @@ exp/ui_scale_shots_png.py (system python + PIL).
 """
 import os
 import re
+import time
 import sys
 import time
 
@@ -142,6 +143,7 @@ def main():
                 for cmd in commands[:-1]:
                     d.push(cmd)
                 d.push(commands[-1], timeout=20.0)
+                time.sleep(2.0)  # let the pushed activity paint its first frame
                 d.shot(os.path.join(outdir, name + ".bin"))
                 if name == "20_standby":
                     d.send("CMD:WAKE", 2.0)
