@@ -21,7 +21,10 @@ What it does NOT prove, and where the plan's own lesson applies (§11 rule 10):
 
 Usage:
   python3 scripts/check_compilation.py src/SystemCoreFont.cpp src/SdCardFontSystem.cpp
-  python3 scripts/check_compilation.py --db .pio/build/readpico/compile_commands.json src/foo.cpp
+  python3 scripts/check_compilation.py --db ports/metalio_plus/build_shell/compile_commands.json src/foo.cpp
+
+``compiledb`` writes the database to the repository root, not under ``.pio/build/<env>/``;
+that root file is the default, and it describes whichever environment was built last.
 """
 
 from __future__ import annotations
@@ -75,6 +78,18 @@ def describe(entries: list[dict]) -> str:
         ' '.join(sorted(flag[2:] for flag in flags)) or '(none of the interesting set)')
 
 
+# Flags that make the compiler write something next to the object file. A syntax check must
+# not create files in a tree other sessions are working in, so every one of them is dropped,
+# in both the attached (``-MFout.d``) and separate (``-MF out.d``) forms.
+#
+# This is not defensive padding: ``-MMD`` was once missing from this list, and the entry it
+# came from had ``-o .../a-SystemCoreFont.cpp.o``, so gcc derived the depfile name from the
+# object and wrote ``a-SystemCoreFont.d`` into the repository root -- five untracked files in
+# a shared tree, none of which looked connected to this script.
+_DEP_FLAGS_WITHOUT_VALUE = frozenset({'-MD', '-MMD', '-MG', '-MP', '-MV'})
+_DEP_FLAGS_WITH_VALUE = ('-MF', '-MJ', '-MT', '-MQ')
+
+
 def command_for(entry: dict, source: str) -> list[str]:
     tokens = shlex.split(entry['command']) if 'command' in entry else list(entry['args'])
     args: list[str] = []
@@ -88,7 +103,11 @@ def command_for(entry: dict, source: str) -> list[str]:
             continue
         if token == '-c':
             continue
-        if token in {'-MD', '-MG', '-MP', '-MT'}:   # dependency output would write files
+        if token in _DEP_FLAGS_WITHOUT_VALUE:
+            continue
+        if token.startswith(_DEP_FLAGS_WITH_VALUE):
+            # -MFpath stays dropped as-is; a bare -MF means the next token is its path.
+            skip = len(token) == 3
             continue
         args.append(token)
     args += ['-fsyntax-only', source]
