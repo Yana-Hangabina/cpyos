@@ -164,7 +164,13 @@ derive vertical anchors from `bodyRect()` / `getScreenHeight()`:
   lookup surface, the browser page menu and bookmark list, the per-book reading
   stats detail (78h 15m / ring / counts) and the plugin/visibility lists. All
   keep their content inside the card or sheet; the one observed nit is a long
-  body line in the missing-glyph prompt ending in an ellipsis.
+  body line in the missing-glyph prompt ending in an ellipsis. Settings value
+  pickers were captured too (`33`–`41`): the option popup draws its 12.5 %
+  style scrim, the white card with the 2 px outline, and outlines the value in
+  force (`39_sys_wifi.png` shows 提示音音调 with 柔和 outlined). Navigation in
+  that batch is row-relative (the settings ring starts on the first row), so a
+  few frames show a neighbouring picker rather than the page named in the file
+  name; the surface class being verified is the popup itself.
 - The XIP PDF table in this worktree was stale (5.5/5.375 MiB slots) when the
   first estimate said the UI build did not fit; the dev table is 6.0 MiB app
   slots with a 2.0 MiB spiffs, and dev's own XIP image is 5,928,928 B, leaving
