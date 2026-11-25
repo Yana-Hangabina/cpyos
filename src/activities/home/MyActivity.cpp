@@ -47,7 +47,6 @@ constexpr int kCardH = 296;
 constexpr int kCardGapX = 20;
 constexpr int kCardGapY = 20;
 constexpr int kCardHeader = 56;
-constexpr int kCardRow = 80;
 constexpr int kToolW = 139;
 constexpr int kToolH = 120;
 constexpr int kToolGap = 16;
@@ -196,6 +195,34 @@ Rect MyActivity::bodyRect() const {
   return Rect{content.x, content.y + kTabH, content.width, std::max(0, content.height - kTabH)};
 }
 
+MyActivity::RecordsLayout MyActivity::recordsLayout() const {
+  const Rect body = bodyRect();
+  RecordsLayout l;
+  l.barsTop = body.y + 150;
+  const int bottomLimit = body.y + body.height - 52 - 8;  // session line + air
+  // The absolute stack (baseline 104, 24 px heat cells, three book rows and the
+  // achievements row) needs 872 px plus the 52 px session line. Keep it
+  // byte-identical when the logical viewport is at least that tall.
+  constexpr int kBaseNeed = 872 + 52 + 8;
+  if (body.height >= kBaseNeed) {
+    l.heatTop = body.y + 300;
+    l.listTop = body.y + 508;
+    l.moreY = body.y + 816;
+    return l;
+  }
+  const int deficit = kBaseNeed - body.height;
+  l.barMaxH = std::clamp(96 - deficit / 3, 36, 96);
+  l.cellPitch = std::clamp(24 - deficit / 24, 16, 24);
+  l.heatTop = l.barsTop + l.barMaxH + 8 + 46;
+  l.listTop = l.heatTop + 34 + 7 * l.cellPitch + 6;
+  l.moreY = std::min(body.y + 816, bottomLimit - 56);
+  const int rowsTop = l.listTop + 32;
+  if (l.moreY <= rowsTop + 44) l.moreY = 0;
+  const int rowsBottom = l.moreY > 0 ? l.moreY - 12 : bottomLimit;
+  l.rows = std::clamp((rowsBottom - rowsTop) / 88, 0, 3);
+  return l;
+}
+
 Rect MyActivity::cardRect(const int index) const {
   const Rect body = bodyRect();
   // Quick pills (14), search row (52), then 18 px of air before the cards.
@@ -205,13 +232,20 @@ Rect MyActivity::cardRect(const int index) const {
   // inside a 594 content band, so the grid ended 9-10 px past the right margin
   // (left 45 / right 36 on a 684 px screen).
   const int w = (body.width - kMargin * 2 - kCardGapX) / 2;
+  // A UI scale above 100% shrinks the logical viewport, so the 296 px tiles
+  // plus the about row no longer fit. Keep 296 whenever it does, and shrink the
+  // tiles (their rows follow) instead of drawing under the tab bar.
+  constexpr int kAboutBlock = 16 + 64;
+  const int avail = body.y + body.height - 8 - top - kAboutBlock - kCardGapY;
+  const int h = std::clamp(avail / 2, kCardHeader + 3 * 48, kCardH);
   return Rect{body.x + kMargin + (index % 2) * (w + kCardGapX),
-              top + (index / 2) * (kCardH + kCardGapY), w, kCardH};
+              top + (index / 2) * (h + kCardGapY), w, h};
 }
 
 Rect MyActivity::cardRowRect(const int card, const int row) const {
   const Rect r = cardRect(card);
-  return Rect{r.x, r.y + kCardHeader + row * kCardRow, r.width, kCardRow};
+  const int rowH = std::max(48, (r.height - kCardHeader) / 3);
+  return Rect{r.x, r.y + kCardHeader + row * rowH, r.width, rowH};
 }
 
 Rect MyActivity::quickPillRect(const int index) const {
@@ -236,7 +270,7 @@ Rect MyActivity::searchRowRect() const {
 Rect MyActivity::aboutRect() const {
   const Rect body = bodyRect();
   const Rect last = cardRect(3);
-  return Rect{body.x + kMargin, last.y + kCardH + 16, body.width - kMargin * 2, 64};
+  return Rect{body.x + kMargin, last.y + last.height + 16, body.width - kMargin * 2, 64};
 }
 
 Rect MyActivity::toolCellRect(const int index) const {
@@ -335,8 +369,9 @@ void MyActivity::drawRecords() {
   drawWaveLine(x, body.y + 122, w);
 
   // Seven day columns.
-  const int barsTop = body.y + 150;
-  const int baseline = barsTop + 104;
+  const RecordsLayout layout = recordsLayout();
+  const int barsTop = layout.barsTop;
+  const int baseline = barsTop + layout.barMaxH + 8;
   const int colW = w / 7;
   std::array<uint64_t, 7> weekMsDays{};
   uint64_t maxMs = 1;
@@ -351,7 +386,7 @@ void MyActivity::drawRecords() {
   for (int i = 0; i < 7; ++i) {
     const size_t daysAgo = 6 - static_cast<size_t>(i);
     const uint64_t ms = clock ? weekMsDays[daysAgo] : 0;
-    const int h = ms == 0 ? 4 : 4 + static_cast<int>(ms * 96 / maxMs);
+    const int h = ms == 0 ? 4 : 4 + static_cast<int>(ms * layout.barMaxH / maxMs);
     const int bx = x + i * colW + (colW - 44) / 2;
     if (i == 6) {
       renderer.fillRoundedRect(bx, baseline - h, 44, h, 4, Color::Black);
@@ -372,8 +407,10 @@ void MyActivity::drawRecords() {
     }
   }
 
-  // Month heatmap: 7 rows (Sun..Sat) x week columns, 20 px cells.
-  const int hmTop = body.y + 300;
+  // Month heatmap: 7 rows (Sun..Sat) x week columns.
+  const int hmTop = layout.heatTop;
+  const int cellPitch = layout.cellPitch;
+  const int cellSize = cellPitch - 4;
   renderer.drawText(UI_10_FONT_ID, x, hmTop, tr(STR_HEATMAP_MONTH), true, EpdFontFamily::BOLD);
   {
     const char* less = tr(STR_LESS);
@@ -401,7 +438,7 @@ void MyActivity::drawRecords() {
     const uint32_t days = ordinalDaysInMonth(first);
     const int firstWeekday = weekdayOf(first);
     const int columns = (firstWeekday + static_cast<int>(days) + 6) / 7;
-    const int gridW = columns * 20 + (columns - 1) * 4;
+    const int gridW = columns * cellSize + (columns - 1) * 4;
     const int gx = x + (w - gridW) / 2;
     const int gy = hmTop + 34;
     for (uint32_t d = 0; d < days; ++d) {
@@ -419,22 +456,22 @@ void MyActivity::drawRecords() {
           break;
         }
       }
-      const int cx = gx + col * 24;
-      const int cy = gy + row * 24;
+      const int cx = gx + col * cellPitch;
+      const int cy = gy + row * cellPitch;
       if (minutes == 0) {
-        renderer.drawRoundedRect(cx, cy, 20, 20, 2, 2, true);
+        renderer.drawRoundedRect(cx, cy, cellSize, cellSize, 2, 2, true);
       } else if (minutes < 15) {
-        renderer.fillRoundedRect(cx, cy, 20, 20, 2, Color::LightGray);
+        renderer.fillRoundedRect(cx, cy, cellSize, cellSize, 2, Color::LightGray);
       } else if (minutes < 45) {
-        renderer.fillRoundedRect(cx, cy, 20, 20, 2, Color::DarkGray);
+        renderer.fillRoundedRect(cx, cy, cellSize, cellSize, 2, Color::DarkGray);
       } else {
-        renderer.fillRoundedRect(cx, cy, 20, 20, 2, Color::Black);
+        renderer.fillRoundedRect(cx, cy, cellSize, cellSize, 2, Color::Black);
       }
     }
   }
 
   // Books with reading time this week.
-  const int listTop = body.y + 508;
+  const int listTop = layout.listTop;
   renderer.drawText(UI_10_FONT_ID, x, listTop, tr(STR_BOOK_BREAKDOWN), true, EpdFontFamily::BOLD);
   std::vector<std::pair<uint64_t, const ReadingBookStats*>> weekly;
   const uint32_t weekStart = clock ? today - 6 : 0;
@@ -446,7 +483,8 @@ void MyActivity::drawRecords() {
     if (ms > 0) weekly.push_back({ms, &book});
   }
   std::sort(weekly.begin(), weekly.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
-  if (weekly.size() > 3) weekly.resize(3);
+  const size_t maxRows = static_cast<size_t>(std::max(0, layout.rows));
+  if (weekly.size() > maxRows) weekly.resize(maxRows);
   const int listHeaderY = listTop;
   {
     char count[32];
@@ -475,8 +513,8 @@ void MyActivity::drawRecords() {
 
   // Achievements and the reading profile live behind their own page; this
   // quiet row keeps them reachable from the chart without another card.
-  const int moreY = body.y + 816;
-  if (moreY + 56 < body.y + body.height) {
+  const int moreY = layout.moreY;
+  if (moreY > 0 && moreY + 56 <= body.y + body.height - 52) {
     renderer.drawLine(x, moreY, x + w, moreY, true);
     drawMaskIcon(renderer, icon_trophy_48, x, moreY + 12, 24);
     renderer.drawText(UI_10_FONT_ID, x + 36, moreY + 14, tr(STR_ACHIEVEMENTS_PROFILE), true,
@@ -772,21 +810,24 @@ bool MyActivity::handleTabTouch(const int x, const int y) {
 
 bool MyActivity::handleRecordTouch(const int x, const int y) {
   const Rect body = bodyRect();
+  const RecordsLayout layout = recordsLayout();
   const int contentX = body.x + kMargin;
   const int contentW = body.width - kMargin * 2;
-  if (y >= body.y + 290 && y <= body.y + 430) {
+  const int baseline = layout.barsTop + layout.barMaxH + 8;
+  const int rowsTop = layout.listTop + 32;
+  if (y >= layout.heatTop - 6 && y <= layout.heatTop + 34 + 7 * layout.cellPitch + 6) {
     activityManager.pushActivity(std::make_unique<ReadingHeatmapActivity>(renderer, mappedInput));
     return true;
   }
-  if (y >= body.y + 816 && y <= body.y + 872) {
+  if (layout.rows > 0 && y >= rowsTop && y <= rowsTop + layout.rows * 88) {
     openBookList();
     return true;
   }
-  if (y >= body.y + 500 && y <= body.y + 815) {
+  if (layout.moreY > 0 && y >= layout.moreY && y <= layout.moreY + 56) {
     openBookList();
     return true;
   }
-  if (y >= body.y + 130 && y <= body.y + 280) {
+  if (y >= layout.barsTop - 20 && y <= baseline + 30) {
     const time_t now = time(nullptr);
     if (validClock()) {
       const uint32_t today = dayOrdinalFor(now);

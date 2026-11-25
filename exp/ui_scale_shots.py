@@ -117,6 +117,9 @@ def main():
         ("18_wifi", ["CMD:HOME", "CMD:WIFI"]),
         ("19_jjwxc", ["CMD:HOME", "CMD:JJWXC"]),
         ("20_standby", ["CMD:HOME", "CMD:STANDBY"]),
+        ("23_stats", ["CMD:HOME", "CMD:STATS"]),
+        ("24_plugins", ["CMD:HOME", "CMD:PLUGINS"]),
+        ("25_appvis", ["CMD:HOME", "CMD:APPVIS"]),
     ]
     if BOOK:
         steps.append(("21_reader", ["CMD:HOME", "CMD:READ " + BOOK]))

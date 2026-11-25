@@ -26,8 +26,14 @@ must not require editing individual draw sites.
 
 `lib/GfxRenderer/UiViewport.h` is pure integer math:
 
-- `DesignSpec{width,height}` is the portrait design size reported by the theme.
-  Empty means native. `CpyTheme` reports `684x1216` on high-DPI builds.
+- `DesignSpec{width,height}` is the portrait design size the theme's artwork was
+  authored against. Empty means "design == the device's own logical size", which
+  is the correct default for every panel whose screens lay out from
+  `getScreenWidth()/getScreenHeight()`.
+  `CpyTheme` names `684x1216` **only** on Read Pico; other panels (e.g. the
+  Metalio Plus 800x480) must not inherit that portrait spec, or `resolve()`
+  letterboxes the whole UI into a 1600x960 space. UI scale still applies with an
+  empty spec: the viewport shrinks exactly by the user percent.
 - `resolve()` composes the panel's oriented native size with the user percent
   (`SETTINGS.uiScalePercent`, 75..125) into a rational permille.
 - `Viewport::toNative()` / `toDesign()` map points; rectangles must map **both
@@ -84,17 +90,44 @@ byte-identical to the pre-contract path.
 - `Section`/page caches key on the native content viewport, so a UI scale or
   chrome change that alters the content rect invalidates them naturally.
 
+## Fixed-height screens
+
+Scaling shrinks the logical viewport (125% on Read Pico is 547x973), so a stack
+of absolute offsets tuned for 1216 px can run under the tab bar. Screens must
+derive vertical anchors from `bodyRect()` / `getScreenHeight()`:
+
+- `MyActivity` records tab: `recordsLayout()` keeps the original absolute stack
+  (bars 96, 24 px heat cells, three book rows, achievements row) whenever the
+  body is at least 932 px tall — byte-identical at 100% — and otherwise shrinks
+  the bar height and heat cells and drops book rows/achievements until they fit.
+  Drawing and hit zones both read it.
+- `MyActivity` settings tab: the 2x2 cards stay 296 px when they fit, otherwise
+  the tile height (and its row height) shrinks; the about row follows the tile's
+  real height instead of `kCardH`.
+- A new screen with a fixed stack should follow the same pattern: one layout
+  struct used by drawing and hit testing, base branch that reproduces the
+  authored geometry, compressed branch that only shrinks flexible blocks.
+
 ## Debug
 
 - `CMD:UISCALE <75..125>` changes the percent, applies geometry/type changes and
   repaints.
 - `CMD:UIVIEWPORT` prints activity, active space, native/design size and scale.
 - Host test: `src/UiViewportTest.cpp` (see `src/ui_viewport/run_ui_viewport_test.sh`).
+- Device sweep: `exp/ui_scale_shots.py` (raw frames per scale), `exp/ui_scale_shots_png.py`
+  (PNG for review) and `exp/ui_scale_report.py` (ink bbox / edge ink, to spot content
+  clipped at a viewport edge or a letterboxed screen).
 
 ## Verification status (2026-11-25)
 
-- `readpico`: SUCCESS, RAM 90,048 B (27.5%), linked Flash 5,528,782 B, bin 5,534,048 B
-  (XIP app0 5,767,168 B). `UiViewport` host test ALL PASS; settings row/icon tests pass.
+- `readpico_jjwxc` (the table the device runs: `partitions_readpico.csv`, 6.375 MiB
+  slots, 3 MiB spiffs): SUCCESS, RAM 93,608 B (28.6%), linked Flash 5,869,906 B
+  (87.8% of the 6,684,672 B slot), `firmware.bin` 5,875,168 B. New symbols
+  (`MyActivity::recordsLayout`, `CpyTheme::uiDesignSpec`) are linked.
+  `UiViewport` host test ALL PASS (incl. empty-spec zoom cases); settings row/icon
+  tests pass.
+  The XIP env (`readpico_pdf_jjwxc`) links the same UI but is 5,928,911 B and does
+  not fit its 5,767,168 B app0; that layout is for the PDF engine builds only.
 - `ports/metalio_plus` (ESP32-S31, JJWXC, UI/activity probe, no PDF): SUCCESS,
   `cpyos_metalio_plus.bin` 6,461,040 B (slot 6,684,672 B). Shared renderer/theme/touch
   code compiles on both targets.
@@ -113,6 +146,10 @@ byte-identical to the pre-contract path.
 
 - Reader content, image viewer, boot and sleep screens are native by design;
   they are content, not chrome.
+- The standby clock face is full-bleed art sized for the panel, so it is native
+  too: UI scale must not shrink it into a letterbox.
+- Bench/measurement pages (`PhotoDemoActivity`, `FontCompareActivity`) are
+  native: their pixel counts and font samples are compared against the glass.
 - `displayWindow`/`displayPanelWindow` remain physical because epdiy's changed
   band is computed from framebuffer rows.
 - Games are canvas UI: their pixel-art geometry scales with the UI viewport;

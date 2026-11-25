@@ -93,6 +93,14 @@ void testZeroDesignFallsBackToNative() {
   CHECK(v.scalePermille == 1000);
   CHECK(v.width == 1000 && v.height == 700);
   CHECK(v.identity());
+  // Panels without an authored design (e.g. the 800x480 Metalio Plus) must
+  // still get a plain user zoom instead of a letterboxed readpico spec.
+  const Viewport plus = ui_viewport::resolve(DesignSpec{}, 800, 480, 125);
+  CHECK(plus.scalePermille == 1250);
+  CHECK(plus.width == 640 && plus.height == 384);
+  CHECK(plus.toNative(96) == 120);
+  const Viewport plusSmall = ui_viewport::resolve(DesignSpec{}, 800, 480, 75);
+  CHECK(plusSmall.width == 1066 && plusSmall.height == 640);
 }
 
 }  // namespace
