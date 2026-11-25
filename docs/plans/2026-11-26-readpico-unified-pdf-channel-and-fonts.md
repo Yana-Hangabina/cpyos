@@ -1773,6 +1773,33 @@ assets/fonts/cpyos_han_sans.def        dev 195,205 B / public 194,554 B
 `scripts/build_cpyos_release.py` 对无害关键词给出 3 ⇒ 这次的 0 才算证据。
 ⇒ §13.4 的那条 `git grep --cached` 预提交扫描同理：**先证明它读到了文件**，再谈它报告干净。
 
+**F. B 类里唯一"提交内容干净、工作树不干净"的文件（实测）**
+
+`docs/file-formats.md` 对 public 的差异是 **`+11/-2`、全部属于我的 CPFZ 那一段**
+（按别人的关键词扫新增行：0 命中），所以它**属于 B 类**。但它的工作树版本此刻还带着别的会话
+未提交的「CloudZao installed-resource record」一节 —— 我用的是**部分暂存**（只提交我那 11 行，
+别人的段落留在工作树）。
+⇒ **同步这个文件必须从提交里取, 不能从磁盘拷**：
+
+```bash
+git -C repos/crossmux show dev:docs/file-formats.md > repos/cpyos-public/docs/file-formats.md
+```
+
+直接 `cp` 会把别人**尚未提交**的段落一起搬进 public —— 那是替别人做决定。
+这条不是一次性结论：**发版轮开头要重跑下面两句**，因为工作树的脏状态一直在变：
+
+```bash
+# 1) B 类里现在哪些文件在工作树是脏的
+for f in $(sed -n '/^\*\*B\./,/^```$/p' docs/plans/2026-11-26-*.md | grep -oE '[a-z0-9_./-]+\.(py|cpp|h|md)'); do
+  [ -n "$(git status --porcelain -- "$f")" ] && echo "DIRTY $f"
+done
+# 2) 每个 B/A 类文件对 public 的差异是否仍然 100% 属于本计划
+git diff cpyos..dev --numstat -- <file>
+```
+
+（实测 2026-11-26：20 个 B 类文件里只有 `docs/file-formats.md` 一条命中。）
+
+
 **E. 其余差异文件属别的会话，发版轮逐个判、不由本计划同步**
 
 同一次扫描里未列在 A/B/C/D 且与本计划关键词相撞的，都是别人的线：
