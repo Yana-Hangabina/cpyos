@@ -652,7 +652,7 @@ bootloader rollback。
 
 **真机（新功能必须上机，不以构建/宿主测试代替）**
 
-5. 全新完整安装 → `CMD:FONTSTATUS` 全行 OK → 晋江列表出现 `拟/勾/综`；
+5. 全新完整安装 →（**先 `--verify-data` 证明六个包在位**，见 15.18）→ `CMD:FONTSTATUS` 全行 OK → 晋江列表出现 `拟/勾/综`；
 6. **0.8.0 → 0.8.1 app-only OTA** → core 被补齐、不缺字、无需全刷（这条是 §8.1 的立论依据，必须真做）；
 7. 故意造「分区无 core」→ 字体门出现、能下载、能回退中英、不出现静默方框；
 8. 字体回收（阶段 3）前后截图矩阵一致：16 级 + 快速翻页两套 ×
@@ -1492,3 +1492,39 @@ dist / build        31 MB   0.8.0 的发布产物
 在 dev 与那个 worktree 里是**两个不同版本**，说明 PDF 会话跨树编辑。同步 public 时若把 dev 的
 那份搬过去，会**静默回退**那个 worktree 里更晚的改动 —— 任何 `build_pdf_*` 的同步都必须先与该
 会话确认哪一份是真源，不能按 mtime 猜（§11 第 5 条）。
+
+## 15.18 ★ 这台 bench 设备的 core 缺失最可能是「只刷 app」造成的，所以设备轮的第一步是只读校验（2026-11-26）
+
+顺着 15.14 往下问「如果 core 一直在分区里，用户为什么还缺字」，把发布链与本机刷写史对齐后得到一条
+比「打包漏了 core」更可信的链条：
+
+1. **0.8.0 的官方完整安装清单确实写了 core**。从 release 资产 `manifest-install.json` 实测段表：
+   `0x0 bootloader / 0x8000 partitions / 0xe000 boot_app0 / 0x10000 firmware /
+   0xc10000 pdfmod / 0xdf0000 pinyin / 0xe46000 web / 0xe80000 hyphen /
+   0xed6000 i18n / 0xf2d000 emoji / 0xf4c000 cjk_core`
+   —— `0xf4c000` 正是 `src/SystemCoreFont.h` 要的 `spiffs(0xdf0000)+0x15c000`。
+2. 0.8.0 是 **full-install-only**（release 资产里没有 `manifest-app.json`，也没有面向旧设备的
+   OTA 清单），所以**走官方路径的设备必然带上 core**。
+3. 但本仓库的开发机不是走官方路径装 0.8.0 的：AGENTS.md §51/§55/§56/§58 一路记着
+   **`exp/flash_device.sh --skip-data` 只刷 app0/app1**（0.8.0 之后又刷了无数轮 app-only）。
+   旧 app 时代数据分区按**旧布局**写；换成 XIP 后固件到 `0xdf0000+0x15c000` 找载体，
+   而那里躺着的是**旧布局在该偏移上的别的 blob 或 0xFF** ⇒ `BadCarrier` / `NotInstalled`
+   ⇒ `ready()` 为假 ⇒ core 不作为 supplement 参与渲染 ⇒ UI（晋江列表、书名、作者）缺字。
+4. 15.7/15.13 之前**没有任何一道闸会为此报错**：§69.3 才把 `--skip-data` 改成先比对六个包头、
+   不匹配就拒刷；这条改动本身就是为这个形状写的，但它写在这台机器已经刷成混合状态之后。
+
+### 对设备轮（任务 #5）的硬约束
+
+**在做任何“缺字/RTL 是否修好”的判读之前，先只读校验数据分区**：
+
+```bash
+python3 exp/flash_device.sh --verify-data      # 只读六个包头，与本机 build 比对
+python3 exp/verify_device_packs.py --manifest repos/crossmux/build/data_manifest.txt
+```
+
+- 六包全 OK ⇒ 设备状态干净，缺字才是代码问题，15.7/15.13 的判读有效；
+- 任一包不匹配/缺失 ⇒ **先完整刷一次数据分区**（需要用户授权刷写），否则设备轮会把
+  「分区里根本没有载体」误读成「修复无效」——这正是本项目反复出现过的误诊形状（§7 四轮误诊）。
+
+★ 顺带说明为什么这条只能在**发版/设备轮**处理而不是现在：`--verify-data` 与刷写都要占串口，
+而设备此刻归 ui-contract 会话使用（用户明确禁止刷写，也意味着不要抢占端口）。
