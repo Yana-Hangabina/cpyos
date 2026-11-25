@@ -628,7 +628,15 @@ bootloader rollback。
 **数据与工具**
 
 3. `data_manifest` 含 core；CI 在缺失时硬失败；`verify_device_packs.py` 六包全核对；
-4. 构建期内断言：manifest 的 core 偏移 == `SystemCoreFont::kPartitionOffset`。
+   发布装配器另有两道：`REQUIRED_DATA_ROLES` 六角色齐全 + `check_release_contents()`
+   断言镜像里真的有晋江与 PDF 加载器（`38cd2440`）；
+4. **manifest 偏移 == C++ 头里的常量**：readpico 侧由
+   `scripts/tests/test_cpyos_release_packs.py::ManifestMatchesFirmwareConstantsTest` 钉住
+   （web/hyphen/i18n/emoji/core 逐条比 header，另含不重叠、不碰 `0x80000` 保留字节、
+   两种 readpico 布局分别选 3500/8105 载体）；Plus 侧由
+   `ports/metalio_plus/test/test_data_layout.py::ManifestDrivenAddressesTest` 钉住。
+   —— §11 原写的「构建期内断言」已由这两条宿主断言取代（它们比编译期内断言更早失败，
+   且不需要构建设备镜像）。
 
 **真机（新功能必须上机，不以构建/宿主测试代替）**
 
@@ -637,7 +645,9 @@ bootloader rollback。
 7. 故意造「分区无 core」→ 字体门出现、能下载、能回退中英、不出现静默方框；
 8. 字体回收（阶段 3）前后截图矩阵一致：16 级 + 快速翻页两套 ×
    Home/设置/晋江列表/阅读器/象棋/计算器/浏览器；行高、基线、数字等宽、截断位置逐项看；
-9. 语言门：越南语/俄语闭环 OK；阿拉伯语/希伯来语拒绝；
+9. ~~语言门：越南语/俄语闭环~~ → **按 C9 改判**：越南语/俄语 app0 自足，无需闭环；
+   改为验证 **阿拉伯语/波斯语在 RTL 链修复后真的出字**（截帧，判据见 15.8），
+   希伯来语保持可选（它不需要 shaping 脸）；
 10. `exp/refresh_soak.py` 36/36；无 `RLCK`、无 canary、无欠载。
 
 **宿主**

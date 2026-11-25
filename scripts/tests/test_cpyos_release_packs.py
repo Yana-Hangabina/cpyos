@@ -12,7 +12,10 @@ release time, against whatever file happens to be on disk.
 import contextlib
 import hashlib
 import io
+import re
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -21,6 +24,7 @@ ROOT = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
 
 import build_cpyos_release as bundle  # noqa: E402
+import data_manifest  # noqa: E402
 
 
 def write_manifest(root: Path, roles) -> Path:
@@ -147,6 +151,74 @@ class ReleaseContentsTest(unittest.TestCase):
         blob = elf.read_bytes()
         for marker in bundle.REQUIRED_IMAGE_MARKERS:
             self.assertIn(marker, blob, f"{marker!r} is not in the image anyone built today")
+
+
+
+class ManifestMatchesFirmwareConstantsTest(unittest.TestCase):
+    """The release manifest must agree with the offsets the firmware actually reads.
+
+    These numbers live in C++ headers (SystemCoreFont.h, I18nPack.h, WebPackFormat.h,
+    EmojiPackFormat.h, HyphenationStore.h) because the loader is the truth, and the
+    generator parses them out rather than restating them. This test is the other half: it
+    checks the generated manifest against the headers on the current tree, so a stale
+    build/data_manifest.txt -- left over from another partition table, or from before an
+    offset moved -- fails here instead of on a user's reader. The Plus layout has the same
+    assertion in ports/metalio_plus/test/test_data_layout.py.
+    """
+
+    CONSTANTS = {
+        'web': ('src/network/WebPackFormat.h', 'WEB_PACK_PARTITION_OFFSET'),
+        'hyphen': ('lib/Epub/Epub/hyphenation/HyphenationStore.h', 'HYPN_PARTITION_OFFSET'),
+        'i18n': ('lib/I18n/I18nPack.h', 'I18N_PACK_PARTITION_OFFSET'),
+        'emoji': ('src/EmojiPackFormat.h', 'kPartitionOffset'),
+        'core': ('src/SystemCoreFont.h', 'kPartitionOffset'),
+    }
+
+    def read_constant(self, rel, name):
+        text = (ROOT / rel).read_text(encoding='utf-8')
+        m = re.search(rf"{name}\s*=\s*(0x[0-9A-Fa-f]+|\d+)", text)
+        self.assertIsNotNone(m, f"{name} not found in {rel}")
+        return int(m.group(1), 0)
+
+    def rows_for(self, env):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / 'manifest.txt'
+            subprocess.run([sys.executable, str(ROOT / 'scripts' / 'generate_data_manifest.py'),
+                            '--env', env, '--out', str(out)], check=True,
+                           capture_output=True, text=True, cwd=str(ROOT))
+            return data_manifest.rows(out)
+
+    def test_shipped_manifest_offsets_match_the_headers(self):
+        rows = {r['name']: r for r in self.rows_for('readpico_pdf_jjwxc')}
+        for role, (header, const) in self.CONSTANTS.items():
+            self.assertIn(role, rows, f"manifest has no {role} row")
+            want = self.read_constant(header, const)
+            self.assertEqual(rows[role]['offset'], want,
+                             f"{role}: manifest says partition offset 0x{rows[role]['offset']:X}, "
+                             f"but {header} says 0x{want:X}")
+
+    def test_pinyin_is_at_partition_zero(self):
+        # PinyinDb.cpp reads from offset 0 unconditionally, so the manifest cannot choose.
+        rows = {r['name']: r for r in self.rows_for('readpico_pdf_jjwxc')}
+        self.assertEqual(rows['pinyin']['offset'], 0)
+
+    def test_rows_are_ordered_and_do_not_overlap(self):
+        rows = sorted(self.rows_for('readpico_pdf_jjwxc'), key=lambda r: r['offset'])
+        for prev, nxt in zip(rows, rows[1:]):
+            self.assertLessEqual(prev['offset'] + prev['size'], nxt['offset'],
+                                 f"{prev['name']} overlaps {nxt['name']}")
+        reserved = 0x80000
+        for row in rows:
+            end = row['offset'] + row['size']
+            self.assertFalse(row['offset'] < reserved < end,
+                             f"{row['name']} would overwrite the reserved factory bytes")
+
+    def test_the_two_readpico_layouts_select_different_tiers(self):
+        xip = {r['name']: r for r in self.rows_for('readpico_pdf_jjwxc')}['core']
+        wide = {r['name']: r for r in self.rows_for('readpico_jjwxc')}['core']
+        self.assertGreater(wide['size'], xip['size'])
+        self.assertTrue(xip['path'].endswith('cjk_core_3500.dat'), xip['path'])
+        self.assertTrue(wide['path'].endswith('cjk_core_8105.dat'), wide['path'])
 
 
 if __name__ == "__main__":
