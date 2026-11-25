@@ -1394,40 +1394,61 @@ C++ 侧留到「磁盘 ≥6 GB 且用户同意清理」的那一轮。
 ⇒ 15.17 的 `OTA_LAYOUT` 基线对 public 同样成立；0.8.1 恢复 OTA 在 public 侧就是
 **删掉 `:159` 那个旗子**这一行，不需要别的改动。
 
-### 16.2 文件分类（30 个，全部属于本计划）
+### 16.2 文件分类（按**内容差异**判，不按提交历史判）
 
-**A. public 里根本不存在，直接拷（9 个）**
+我先前这一节写的是「整文件拷贝安全，因为 dev 侧最后一次提交属于本计划」——
+**那个判据是错的**：`git log cpyos..dev -- file` 显示 `src/SdCardFontSystem.cpp` 有 9 个
+dev-only 提交（含 `pdf:`、`feat(plus):`、`perf(font):` 等别人的工作），
+但**内容上** `git diff cpyos..dev -- src/SdCardFontSystem.cpp` 只有 `+6/-1`，正是我改的那一处
+（public 早已通过自己的线拿到了其余改动）。反过来，提交数少的文件也可能夹着别人的内容。
+⇒ 判据换成逐文件比内容，命令：
+
+```bash
+git diff cpyos..dev --numstat -- <file>      # 差多少
+git diff cpyos..dev -- <file> | grep '^+' | grep -icE "usb ?download|pcre|webdav|calibre|plugin|plus_resource|CloudZao|bionic|standby|notif"
+```
+
+**A. public 里不存在，直接拷（9 个新增文件）**
 
 ```text
-scripts/data_manifest.py                 scripts/font_cmap.py
-scripts/build_language_font_coverage.py  src/LanguageFontCoverage.h
-src/SystemCoreFontCheck.h                src/UiRtlFontId.h
-scripts/tests/test_cpyos_release_packs.py
+scripts/data_manifest.py                  scripts/font_cmap.py
+scripts/build_language_font_coverage.py   src/LanguageFontCoverage.h
+src/SystemCoreFontCheck.h                 src/UiRtlFontId.h
+scripts/check_compilation.py              scripts/tests/test_cpyos_release_packs.py
 scripts/tests/test_language_font_coverage.py  scripts/tests/test_rtl_fallback.py
 test/system_core_font_check/{run_system_core_font_check_test.sh,CoreCheckTest.cpp}
 ```
 
-★ `scripts/data_manifest.py` 必须**先**同步：现在有 **6 个消费者** import 它 ——
-`generate_pack_manifest.py`、`build_cpyos_release.py`、`build_cpyos_site.py`、
-`flash_metalio_plus.py`、`package_metalio_plus.py` 加 `test_cpyos_release_packs.py`（15.13），
-漏了它 CI 与本地发版校验都起不来。
+★ `scripts/data_manifest.py` 必须最先拷：`generate_pack_manifest.py`、`build_cpyos_release.py`、
+`build_cpyos_site.py`、`flash_metalio_plus.py`、`package_metalio_plus.py`
+加 `test_cpyos_release_packs.py` 共 **6 个消费者** import 它。
 
-**B. 整文件拷贝是安全的（20 个）** —— 逐个查过 dev 侧最后一次提交都属于本计划
-（`3a2c5222` / `ab6e5022` / `3421878b` / `9c1cd28e` / `f94a84af` / `2e7053d9` /
-`98964db9` / `3c5f4d26` / `faecf5d2`），不含别的会话的在途改动：
-`generate_data_manifest.py` `generate_pack_manifest.py` `build_cpyos_release.py`
-`build_cpyos_site.py` `nightly_targets.py` `package_nightly_target.py`
-`build_ui_font_subset.py` `test_system_font_pack.py` `test_plus_flash_manifest.py`
-`SystemCoreFont.{h,cpp}` `Typography.cpp` `font-tiers.md` `testing-and-debugging.md`
-`ci.yml` `package_metalio_plus.py` `flash_metalio_plus.py` `test_data_layout.py`
+**B. 整文件拷贝安全（内容与 public 之差 100% 属于本计划，已按上面两条命令逐文件核对）**
 
-**C. 只能手工合并，不能整文件覆盖（1 个）**
+```text
+scripts/generate_data_manifest.py     scripts/generate_pack_manifest.py
+scripts/build_cpyos_release.py        scripts/build_cpyos_site.py
+scripts/nightly_targets.py            scripts/package_nightly_target.py
+scripts/build_ui_font_subset.py       scripts/tests/test_system_font_pack.py
+scripts/tests/test_plus_flash_manifest.py
+src/SystemCoreFont.{h,cpp}            src/SdCardFontSystem.cpp
+src/Typography.cpp                    font-extras/README.md
+ports/metalio_plus/scripts/package_metalio_plus.py
+ports/metalio_plus/scripts/flash_metalio_plus.py
+ports/metalio_plus/test/test_data_layout.py
+docs/engineering/font-tiers.md        docs/engineering/testing-and-debugging.md
+```
 
-- `docs/cpyos/release.md`：dev 版比 public 多 57 行，多出来的主要是**另一个会话写的**
-  「★ 破坏性布局变更：合并回 public 前必须补的设备侧门禁」一节（内容还带着
-  app 槽 5.5/5.375 MiB 的旧尺寸）。发版轮只把我改的两段搬过去
-  （`check_ota_layout/OTA_LAYOUT` 段 + 两条已失效的「已知缺口」），
-  其余留给该节作者决定要不要进 public。
+（`src/SystemCoreFont.cpp` 的 `+180/-21` 与 `test_system_font_pack.py` 的 `+237/-2` 都是本计划
+15.7/15.19 的体量；扫描出的 `pdfmod` 命中全部来自我自己写的注释，不是别人的改动。）
+
+**C. 必须逐块合并，不能整文件覆盖（2 个）**
+
+- `.github/workflows/ci.yml`：dev 侧除我加的 `Run font and data-layout gates` 一步之外，
+  还有一段**别人的** cppcheck 依赖兜底（`libpcre3` apt 失败时按固定 SHA-256 装 deb）。
+  整文件覆盖会把那段一起带进 public —— 可能是想要的，但**不由本计划决定**；
+- `docs/cpyos/release.md`：dev 侧多出「★ 破坏性布局变更：合并回 public 前必须补的设备侧门禁」
+  一节（PDF 会话写的，里面还是 5.5/5.375 MiB 的旧尺寸）。只把我改的两段搬过去。
 
 ### 16.3 同步后必须在 public 里跑的命令（不是 discover）
 
