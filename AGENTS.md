@@ -2230,3 +2230,30 @@ download 模式**（日志止于 `boot:0x48 (DOWNLOAD(USB/UART0/SPI))`，心跳�
 **设备状态**：当前 Plus 跑的是 dev 构建镜像（CORE/I18N 均正常），PDF 引擎与 UI 的端到端验证
 仍以先前 `work/e4p-parity` 镜像为准（同一份 PDF 代码）。待办不变：可用网络下的引擎更新、
 拔线后的光睡守卫、书签/批注与晋江入口的 UI 点验。
+
+## 71. UI 坐标契约（2026-11-25，分支 `work/ui-contract`）
+
+所有自绘界面（Home/书架/设置/我的/应用/晋江/微信读书/游戏/弹窗与卡片）现在画在**逻辑设计空间**里，
+由渲染器统一映射到面板像素；阅读器正文、图片查看、开机/睡眠/待机画面保持**原生像素**。
+
+- **设计空间**：`lib/GfxRenderer/UiViewport.h`。`DesignSpec` 为空 = 设计尺寸等于本机逻辑尺寸
+  （即 100% 时逐像素不变的默认），CPY 主题只在 Read Pico 上显式声明 `684x1216`。
+  `SETTINGS.uiScalePercent` 现为 **100..125**；75% 因运行期字面重建会混排字号而暂缓。
+- **活动空间**：`Activity::uiLayoutMode()`（默认 `Canvas`），`ActivityManager` 在
+  onEnter/loop/render/renderIdle/onExit 安装作用域；`ReaderActivity`、`ImageViewer`、
+  `Sleep`、`Standby`、`Boot` 及 `PhotoDemo`/`FontCompare` 返回 `Native`。
+- **绘制规则**：所有绘制/度量走 `renderer.getScreenWidth/Height`（当前空间）；物理操作
+  (`displayWindow/displayPanelWindow`) 用 `getNativeWidth/Height`；`RoundedClipScope` 保存/恢复原生边。
+- **文字**：字号按原生 pt 加载（`Typography::pointsForCurrent`，下限 10pt），不做位图缩放。
+- **触摸**：`tapToLogical` 与 FreeInkUI `DeviceContext` 都回映射到当前空间；125% 真手指尚未实测。
+- **换缩放必须整帧重画**：渲染器在 viewport 变化时置 full-redraw 请求，渲染循环清屏后再画；
+  灰阶页（My/Home/书架）每帧白填 4bpp 画布并清 1-bit 代理，避免上一布局的残影。
+- **布局要跟视口走**：记录页头部按真实行高堆叠（`RecordsLayout`），工具抽屉行高按 body 高度压缩，
+  统计卡片标题按 chevron 左侧宽度截断；新增固定高度堆叠时照此模式，绘制与命中读同一份布局。
+- **验证**：`bash src/ui_viewport/run_ui_viewport_test.sh`；
+  模拟器 `pio run -e simulator_readpico` 后 `python3 exp/sim_ui_shots.py --scales 100,125`
+  （产物 `artifacts/sim-ui-scale`，需 `CPYOS_SIM_HEADLESS`/`CPYOS_SIM_START_AT`，SD 用
+  `CROSSPOINT_SIM_SD`）；实机 `exp/ui_scale_shots.py` + `exp/ui_scale_shots_png.py`；
+  滚动说明见 `docs/engineering/ui-coordinate-contract.md`。
+- **已知边界**：75% 暂停；125% 真手指触摸未验；`readpico_nightly`/C3 仍走原来的位图/单面路径；
+  文件传输入口需要可用 AP 才能截到 125% 页面。
