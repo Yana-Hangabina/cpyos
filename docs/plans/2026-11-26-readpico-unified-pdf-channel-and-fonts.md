@@ -738,3 +738,31 @@ bootloader rollback。
   ★ 判据：`git diff cpyos-release.yml` 里应仍有去掉 `--no-core` 的那一行。
 - `ports/metalio_plus/README.md` 里 `plus-pdfmod.bin` 那一行属于 PDF 线，
   与我的 tier 段落同文件；本轮一并提交并在提交信息中注明来源。
+
+## 15.7 阶段 2a 已落地：core 安装判据变成可测的纯规则（2026-11-25/26）
+
+| 改动 | 落点 | 验证 |
+|---|---|---|
+| 纯判据头（`Verdict` / `Facts` / `classify` / `mayInstall` / `usable`） | [src/SystemCoreFontCheck.h](../../src/SystemCoreFontCheck.h) | 无 HAL/ESP 依赖，可主机编译 |
+| 宿主规则测试 + 4 个变异 | [test/system_core_font_check/](../../test/system_core_font_check/run_system_core_font_check_test.sh) | `bash test/system_core_font_check/run_system_core_font_check_test.sh` → 12 checks + 4 变异全检出，且 harness 证明正本 sha 未变 |
+| `ready()` 改为收集事实→交给规则；**sidecar 丢失时用内容 CRC 自愈**（原实现直接把好字体判成不存在） | [src/SystemCoreFont.cpp](../../src/SystemCoreFont.cpp) | 规则由宿主测覆盖；固件侧待构建 |
+| **不再覆盖外来字体**（下载的 8,105 与本机 3,500 同名同路径）：`mayInstall` 只在 `NotInstalled/Unreadable` 时安装 | 同上 | 变异 3（允许覆盖外来面）会变红 |
+| sidecar 写入检查返回值（原来直接丢弃返回值） | 同上 | — |
+| 失败可见化：`Status`/`problemName()` 三态（没刷 / 刷了没装上 / 装上被拒），关键路径由 `LOG_INF` 升为 `LOG_ERR` | `src/SystemCoreFont.h` | 供 §6.4 状态页与 `CMD:FONTSTATUS` 消费 |
+
+★ **本轮没有构建**：`crossmux-ui-contract` 正在跑 `pio run -e readpico_pdf_jjwxc`（上一轮 4804 s），
+§38.2 要求树空闲才动手。因此 `src/SystemCoreFont.*` 的 C++ 改动**只有宿主规则证据，没有编译证据**。
+下一次树空闲时必须先跑：
+
+```bash
+pgrep -fl "pio run|scons.py"                      # 必须为空
+PLATFORMIO_BUILD_CACHE_DIR=/tmp/cpyos_core_<topic>_$(date +%s) \
+  pio run -e readpico_pdf_jjwxc > /tmp/rp_core.log 2>&1
+grep -E "\[(SUCCESS|FAILED)\]|SystemCoreFont" /tmp/rp_core.log | tail
+# 判据：SUCCESS + 该 TU 0 warning + nm 里有 system_core_font::status()/problemName
+```
+
+未刷写任何设备（用户要求）。真机判据（刷写后）：
+`[CORE] repaired the core CRC marker from a content check` /
+`[CORE] <path> is not this build's core size …; keeping the installed face`
+两条新日志即证明规则在线上生效。

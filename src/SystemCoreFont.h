@@ -35,4 +35,40 @@ bool releaseToSd();
 // True when the installed SD file matches the carrier (size + CRC sidecar).
 bool ready();
 
+// Why the reading core is not in use, in one machine-readable place.
+//
+// Until now every failure on this path only produced an SD-sized absence of a
+// font: the UI fell back to the embedded subset and drew tofu for characters the
+// data partition demonstrably carried (or that a full install never wrote at all).
+// Each stage below distinguishes "not flashed" from "flashed but not installed"
+// from "installed and rejected", which are three different user answers.
+struct Status {
+  enum class Problem : uint8_t {
+    None,            // ready, or nothing tried yet
+    NoPartition,     // no data/spiffs partition at all
+    BadCarrier,      // header absent/wrong magic/wrong version/implausible sizes
+    PsramShort,      // the carrier could not be inflated
+    SdUnavailable,   // no SD card, or the install write failed
+    NotInstalled,    // carrier is fine, no matching SD file yet
+    SidecarStale,    // size matches, marker missing or wrong (repaired when possible)
+    ForeignCopy,     // /fonts/CPYOSCJKCore holds a different font; never overwritten
+  };
+
+  bool carrierPresent = false;
+  bool sdFilePresent = false;
+  bool ready = false;
+  uint32_t compressedSize = 0;
+  uint32_t rawSize = 0;
+  uint32_t rawCrc = 0;
+  uint32_t sdSize = 0;
+  Problem problem = Problem::None;
+};
+
+// Cheap: one partition header read plus one file stat. Safe to call from a render
+// path; it never inflates and never writes.
+Status status();
+
+// "carrier-present" / "foreign-copy" / ... for logs and the font status page.
+const char* problemName(Status::Problem problem);
+
 }  // namespace system_core_font

@@ -1,5 +1,7 @@
 #include "SystemCoreFont.h"
 
+#include "SystemCoreFontCheck.h"
+
 #if defined(CROSSPOINT_FONT_PACK_EMBEDDED) && defined(BOARD_HAS_PSRAM) && defined(ESP_PLATFORM)
 
 #include <HalStorage.h>
@@ -14,6 +16,12 @@
 #include <cstring>
 
 namespace {
+
+using system_core_font::classify;
+using system_core_font::Facts;
+using system_core_font::mayInstall;
+using system_core_font::Status;
+using system_core_font::Verdict;
 
 constexpr char kMagic[4] = {'C', 'P', 'F', 'Z'};
 constexpr uint16_t kVersion = 1;
@@ -36,6 +44,8 @@ bool g_probed = false;
 bool g_present = false;
 bool g_ready = false;
 bool g_readyChecked = false;
+Verdict g_verdict = Verdict::NotInstalled;
+Status::Problem g_problem = Status::Problem::None;
 
 uint32_t crc32Update(uint32_t crc, const uint8_t* data, size_t length) {
   crc = ~crc;
@@ -54,31 +64,57 @@ bool probe() {
   if (g_probed) return g_present;
   g_probed = true;
   g_present = false;
+  g_problem = Status::Problem::None;
   const esp_partition_t* partition = spiffsPartition();
   if (partition == nullptr) {
-    LOG_INF("CORE", "no data/spiffs partition");
+    g_problem = Status::Problem::NoPartition;
+    LOG_ERR("CORE", "no data/spiffs partition; this image cannot have a reading core");
     return false;
   }
   if (system_core_font::kPartitionOffset + kHeaderSize > partition->size) {
-    LOG_INF("CORE", "core offset is outside the data partition");
+    g_problem = Status::Problem::BadCarrier;
+    LOG_ERR("CORE", "core offset 0x%x is outside the %u byte data partition",
+            static_cast<unsigned>(system_core_font::kPartitionOffset), static_cast<unsigned>(partition->size));
     return false;
   }
   CarrierHeader header{};
   if (esp_partition_read(partition, system_core_font::kPartitionOffset, &header, sizeof(header)) != ESP_OK) {
-    LOG_INF("CORE", "cannot read the core header");
+    g_problem = Status::Problem::BadCarrier;
+    LOG_ERR("CORE", "cannot read the core header");
     return false;
   }
   const size_t blobSize = partition->size - system_core_font::kPartitionOffset;
   if (std::memcmp(header.magic, kMagic, sizeof(kMagic)) != 0 || header.version != kVersion ||
       header.headerSize != kHeaderSize || header.rawSize == 0 || header.rawSize > kMaxRawBytes ||
       header.compressedSize == 0 || header.compressedSize > blobSize - kHeaderSize) {
-    LOG_INF("CORE", "core carrier missing or invalid (run a full install)");
+    g_problem = Status::Problem::BadCarrier;
+    // The usual cause is exactly what it says: an app-only update over a partition
+    // that never received the carrier. The reader silently drops to the UI subset,
+    // so this has to be loud enough to find in a log.
+    LOG_ERR("CORE", "core carrier missing or invalid (run a full install)");
     return false;
   }
   g_header = header;
   g_present = true;
   LOG_INF("CORE", "carrier present: %u -> %u bytes", static_cast<unsigned>(header.compressedSize),
           static_cast<unsigned>(header.rawSize));
+  return true;
+}
+
+// Stream the installed face through CRC-32 without buffering it. Used only when the
+// sidecar disagrees, i.e. to tell "half-installed by us" from "a different font".
+bool fileCrc(uint32_t* out) {
+  HalFile file;
+  if (!Storage.openFileForRead("CORE", system_core_font::kTtfPath, file)) return false;
+  uint32_t crc = 0;
+  uint8_t buffer[4096];
+  int got = 0;
+  while ((got = file.read(buffer, sizeof(buffer))) > 0) {
+    crc = crc32Update(crc, buffer, static_cast<size_t>(got));
+  }
+  file.close();
+  if (got < 0) return false;
+  *out = crc;
   return true;
 }
 
@@ -148,36 +184,102 @@ bool ready() {
   if (g_readyChecked) return g_ready;
   g_readyChecked = true;
   g_ready = false;
+  g_verdict = Verdict::NotInstalled;
   if (!probe()) return false;
-  if (!Storage.ready() || !Storage.exists(kTtfPath)) return false;
-  HalFile file;
-  if (!Storage.openFileForRead("CORE", kTtfPath, file)) return false;
-  const size_t size = file.fileSize();
-  file.close();
-  if (size != g_header.rawSize) {
-    LOG_INF("CORE", "installed core has %u bytes, expected %u", static_cast<unsigned>(size),
-            static_cast<unsigned>(g_header.rawSize));
-    return false;
+
+  // Gather what is knowable, then let one pure rule decide. The rule lives in
+  // SystemCoreFontCheck.h because every branch of it has been wrong on a real
+  // device: an unchecked marker write made a good face read as absent, and a size
+  // comparison alone made the installer overwrite the user's wider downloaded core.
+  Facts facts;
+  uint32_t fileSize = 0;
+  facts.storageReady = Storage.ready();
+  facts.fileExists = facts.storageReady && Storage.exists(kTtfPath);
+  if (facts.fileExists) {
+    HalFile file;
+    if (Storage.openFileForRead("CORE", kTtfPath, file)) {
+      fileSize = static_cast<uint32_t>(file.fileSize());
+      facts.sizeMatches = fileSize == g_header.rawSize;
+      file.close();
+    } else {
+      facts.fileExists = false;
+    }
   }
-  uint32_t crc = 0;
-  if (!readSidecarCrc(&crc) || crc != g_header.rawCrc) {
-    LOG_INF("CORE", "installed core CRC marker is missing or stale");
-    return false;
+  if (facts.sizeMatches) {
+    uint32_t marker = 0;
+    facts.markerPresent = readSidecarCrc(&marker);
+    facts.markerMatches = facts.markerPresent && marker == g_header.rawCrc;
+    if (!facts.markerMatches) {
+      uint32_t content = 0;
+      facts.contentReadable = fileCrc(&content);
+      facts.contentMatches = facts.contentReadable && content == g_header.rawCrc;
+      if (facts.contentReadable && !facts.contentMatches) {
+        LOG_ERR("CORE", "installed core is %u bytes with CRC 0x%08x, expected CRC 0x%08x: not this build's core",
+                static_cast<unsigned>(g_header.rawSize), static_cast<unsigned>(content),
+                static_cast<unsigned>(g_header.rawCrc));
+      }
+    }
   }
-  g_ready = true;
-  return true;
+  g_verdict = classify(facts);
+
+  switch (g_verdict) {
+    case Verdict::Ready:
+      g_problem = Status::Problem::None;
+      g_ready = true;
+      return true;
+    case Verdict::RepairMarker: {
+      // The bytes are the carrier's; only the record was lost. Rewrite it and keep
+      // the font instead of declaring the reader fontless.
+      char crcText[16];
+      std::snprintf(crcText, sizeof(crcText), "%08x\n", static_cast<unsigned>(g_header.rawCrc));
+      if (!writeFile(kCrcPath, crcText, std::strlen(crcText))) {
+        LOG_ERR("CORE", "verified the core by content but could not rewrite its marker");
+      }
+      g_problem = Status::Problem::None;
+      g_ready = true;
+      LOG_INF("CORE", "repaired the core CRC marker from a content check");
+      return true;
+    }
+    case Verdict::ForeignSize:
+    case Verdict::ForeignContent:
+      // Not our face: most likely the downloaded 8,105 pack on the same family name
+      // and path (docs/plans/2026-11-26 section 5 tracks the rename that ends the
+      // collision). Leaving it in place is the safer half of the trade -- the
+      // downloaded family is still discovered and registered from /fonts/.
+      g_problem = Status::Problem::ForeignCopy;
+      if (g_verdict == Verdict::ForeignSize) {
+        LOG_ERR("CORE", "%s holds a %u-byte face, this build's core is %u; keeping the installed face",
+                kTtfPath, static_cast<unsigned>(fileSize), static_cast<unsigned>(g_header.rawSize));
+      }
+      return false;
+    case Verdict::NotInstalled:
+      g_problem = facts.storageReady ? Status::Problem::NotInstalled : Status::Problem::SdUnavailable;
+      return false;
+    case Verdict::Unreadable:
+      g_problem = Status::Problem::SidecarStale;
+      LOG_ERR("CORE", "cannot read back the installed core to verify it");
+      return false;
+  }
+  return false;
 }
 
 bool releaseToSd() {
   if (ready()) return true;
   if (!probe()) return false;
+  if (!mayInstall(g_verdict)) {
+    // ready() logged why the face on the card is not ours; re-installing would
+    // delete a font the user downloaded deliberately.
+    return false;
+  }
   if (!Storage.ready()) {
-    LOG_INF("CORE", "no SD card; the reader will use the UI subset and offer the download pack");
+    g_problem = Status::Problem::SdUnavailable;
+    LOG_ERR("CORE", "no SD card; the reader stays on the UI subset and offers the download pack");
     return false;
   }
   const size_t need = g_header.rawSize + 256u * 1024u;
   const size_t freePsram = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
   if (freePsram < need) {
+    g_problem = Status::Problem::PsramShort;
     LOG_ERR("CORE", "not enough PSRAM to inflate the core (%u free, need %u)", static_cast<unsigned>(freePsram),
             static_cast<unsigned>(need));
     return false;
@@ -240,18 +342,59 @@ bool releaseToSd() {
   const bool wrote = Storage.ensureDirectoryExists(kDir) && writeFile(kTtfPath, raw, g_header.rawSize);
   heap_caps_free(raw);
   if (!wrote) {
+    g_problem = Status::Problem::SdUnavailable;
     LOG_ERR("CORE", "could not install the core on SD");
     return false;
   }
 
+  // The marker is what ready() trusts, so a silently failed write used to leave a
+  // perfectly good face marked unusable -- and the log above already claimed success.
   char crcText[16];
   std::snprintf(crcText, sizeof(crcText), "%08x\n", static_cast<unsigned>(g_header.rawCrc));
-  writeFile(kCrcPath, crcText, std::strlen(crcText));
+  if (!writeFile(kCrcPath, crcText, std::strlen(crcText))) {
+    g_problem = Status::Problem::SidecarStale;
+    LOG_ERR("CORE", "installed the core but could not write its CRC marker");
+  }
   writeFile(kMarkerPath, "", 0);
 
   g_readyChecked = false;
   LOG_INF("CORE", "released the %u-byte core to %s", static_cast<unsigned>(g_header.rawSize), kTtfPath);
   return ready();
+}
+
+const char* problemName(Status::Problem problem) {
+  switch (problem) {
+    case Status::Problem::NoPartition: return "no-partition";
+    case Status::Problem::BadCarrier: return "bad-carrier";
+    case Status::Problem::PsramShort: return "psram-short";
+    case Status::Problem::SdUnavailable: return "no-sd";
+    case Status::Problem::NotInstalled: return "not-installed";
+    case Status::Problem::SidecarStale: return "marker-stale";
+    case Status::Problem::ForeignCopy: return "foreign-copy";
+    case Status::Problem::None: break;
+  }
+  return "ok";
+}
+
+Status status() {
+  Status out;
+  out.carrierPresent = probe();
+  out.compressedSize = g_header.compressedSize;
+  out.rawSize = g_header.rawSize;
+  out.rawCrc = g_header.rawCrc;
+  out.sdFilePresent = Storage.ready() && Storage.exists(kTtfPath);
+  if (out.sdFilePresent) {
+    HalFile file;
+    if (Storage.openFileForRead("CORE", kTtfPath, file)) {
+      out.sdSize = static_cast<uint32_t>(file.fileSize());
+      file.close();
+    } else {
+      out.sdFilePresent = false;
+    }
+  }
+  out.ready = ready();
+  out.problem = out.ready ? Status::Problem::None : g_problem;
+  return out;
 }
 
 }  // namespace system_core_font
@@ -262,6 +405,12 @@ namespace system_core_font {
 bool carrierPresent() { return false; }
 bool releaseToSd() { return false; }
 bool ready() { return false; }
+const char* problemName(Status::Problem) { return "unsupported"; }
+Status status() {
+  Status out;
+  out.problem = Status::Problem::NoPartition;
+  return out;
+}
 }  // namespace system_core_font
 
 #endif
