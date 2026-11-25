@@ -402,6 +402,7 @@ Status status() {
     }
   }
   out.ready = ready();
+  out.faceInUse = faceOnSd();  // reuses the cached verdict; no second probe
   out.problem = out.ready ? Status::Problem::None : g_problem;
   return out;
 }

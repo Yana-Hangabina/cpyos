@@ -58,12 +58,17 @@ struct Status {
     SdUnavailable,   // no SD card, or the install write failed
     NotInstalled,    // carrier is fine, no matching SD file yet
     SidecarStale,    // size matches, marker missing or wrong (repaired when possible)
-    ForeignCopy,     // /fonts/CPYOSCJKCore holds a different font; never overwritten
+    ForeignCopy,     // /fonts/CPYOSCJKCore holds a different font; never overwritten, but used
   };
 
   bool carrierPresent = false;
   bool sdFilePresent = false;
   bool ready = false;
+  // True when a core face is registered as a reading supplement, whether or not it is this
+  // build's carrier. ready() alone would report "no core" on a device that is happily using
+  // a wider downloaded or older face, which is exactly the confusion this struct exists to
+  // remove (see facePresent() in SystemCoreFontCheck.h).
+  bool faceInUse = false;
   uint32_t compressedSize = 0;
   uint32_t rawSize = 0;
   uint32_t rawCrc = 0;
