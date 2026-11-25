@@ -38,7 +38,10 @@ must not require editing individual draw sites.
   future panel from inheriting the wrong spec. UI scale still applies with an
   empty spec: the viewport shrinks exactly by the user percent.
 - `resolve()` composes the panel's oriented native size with the user percent
-  (`SETTINGS.uiScalePercent`, 75..125) into a rational permille.
+  (`SETTINGS.uiScalePercent`) into a rational permille. The setting is 100..125:
+  a 75% downscale produced mixed-size glyphs after a runtime 125->75 change on
+  the Plus (fresh boot at 75 was clean), which points at face reconfiguration,
+  so the option is parked until that path is fixed.
 - `Viewport::toNative()` / `toDesign()` map points; rectangles must map **both
   edges** so adjacent controls share a boundary.
 - Length mapping keeps a non-zero source at least one native pixel, so a 1px
@@ -113,8 +116,10 @@ derive vertical anchors from `bodyRect()` / `getScreenHeight()`:
 
 ## Debug
 
-- `CMD:UISCALE <75..125>` changes the percent, applies geometry/type changes and
-  repaints.
+- `CMD:UISCALE <100..125>` changes the percent, applies geometry/type changes and
+  repaints. A viewport change marks a full-redraw request; the render loop clears
+  the retained frame (and gray pages white-fill their canvas) before the first
+  frame at the new scale, so no previous-layout pixels survive.
 - `CMD:UIVIEWPORT` prints activity, active space, native/design size and scale.
 - Host test: `src/UiViewportTest.cpp` (see `src/ui_viewport/run_ui_viewport_test.sh`).
 - Device sweep: `exp/ui_scale_shots.py` (raw frames per scale), `exp/ui_scale_shots_png.py`
@@ -154,7 +159,9 @@ derive vertical anchors from `bodyRect()` / `getScreenHeight()`:
   pre-existing 100% bugs (the model row ran through the card border and both
   action labels were centred across the whole screen, printing on top of each
   other); the value column now truncates and each capsule centres its own
-  label. File transfer needs a reachable AP, so it returned to home in both
+  label. At 75% (before the option was parked) a runtime 125->75 change left
+  mixed-size glyph fragments in the cards while a fresh boot at 75 rendered
+  cleanly; the range is now 100..125. File transfer needs a reachable AP, so it returned to home in both
   sweeps and its own layout is still unverified. A plain EPUB uploaded to
   `/books` opened at 100% and 125%: reader chrome keeps its design metrics while
   the text viewport stays native, and the Contents panel scales with the UI.

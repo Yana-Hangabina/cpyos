@@ -20,7 +20,10 @@ uint16_t g_layoutScalePermille = 1000;
 
 uint8_t scalePoint(uint8_t designPoint, const uint16_t permille) {
   const int scaled = (static_cast<int>(designPoint) * permille + 500) / 1000;
-  return static_cast<uint8_t>(std::clamp(scaled, 8, 40));
+  // The system pack registers 10..34pt faces. A 75% UI scale used to ask for
+  // 8/9pt and fell back per glyph to different faces (mixed sizes inside one
+  // label, an 8pt caption beside a 12pt core glyph). Never go below 10.
+  return static_cast<uint8_t>(std::clamp(scaled, 10, 40));
 }
 }  // namespace
 

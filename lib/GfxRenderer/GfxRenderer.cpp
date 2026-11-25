@@ -3000,6 +3000,17 @@ bool GfxRenderer::beginGrayscale16() {
   if (!grayscale16Buffer) return false;
   setRenderMode(BW);
   clearScreen();  // Retain a B/W proxy for popup drawing and subsequent AA.
+  // A new UI viewport invalidates the retained canvas: pages only draw their
+  // content, so the previous scale's pixels would survive in the gaps. Clear
+  // both the 4bpp canvas and the proxy once per viewport change.
+  const auto vp = uiViewport();
+  if (vp.scalePermille != lastGrayScale_ || vp.width != lastGrayWidth_ || vp.height != lastGrayHeight_) {
+    const ScopedCoordSpace native(*this);
+    fillRect(0, 0, getNativeWidth(), getNativeHeight(), false);
+    lastGrayScale_ = vp.scalePermille;
+    lastGrayWidth_ = vp.width;
+    lastGrayHeight_ = vp.height;
+  }
   return true;
 }
 

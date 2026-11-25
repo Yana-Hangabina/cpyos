@@ -1881,7 +1881,7 @@ void loop() {
       cmd.trim();
       if (cmd.startsWith("UISCALE")) {
         const int value = cmd.substring(7).toInt();
-        if (value >= 75 && value <= 125) {
+        if (value >= 100 && value <= 125) {
           SETTINGS.uiScalePercent = static_cast<uint8_t>(value);
           {
             // Face reloads replace maps the render task may be measuring from;
@@ -1895,7 +1895,7 @@ void loop() {
                   renderer.getScreenWidth(), renderer.getScreenHeight(), renderer.uiViewport().scalePermille);
           activityManager.requestUpdate();
         } else {
-          LOG_ERR("UI", "usage: CMD:UISCALE <75..125>");
+          LOG_ERR("UI", "usage: CMD:UISCALE <100..125>");
         }
       } else if (cmd == "UIVIEWPORT") {
         const auto vp = renderer.uiViewport();

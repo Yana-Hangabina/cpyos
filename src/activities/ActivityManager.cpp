@@ -230,6 +230,13 @@ void ActivityManager::renderTaskLoop() {
         display.setInverted(SETTINGS.screenInverted != 0);
         const uint32_t renderStart = millis();
         {
+          // A UI-scale change invalidates the retained frame (and the retained
+          // 4bpp canvas): start the first frame at the new viewport from white
+          // instead of compositing over the previous layout.
+          if (renderer.takeFullRedrawRequest()) {
+            renderer.clearScreen();
+            renderer.noteContentSwitch();
+          }
           const GfxRenderer::ScopedCoordSpace renderSpace(renderer, coordSpaceFor(currentActivity.get()));
           currentActivity->render(std::move(lock));
         }

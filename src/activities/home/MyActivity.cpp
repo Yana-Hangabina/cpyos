@@ -1012,7 +1012,19 @@ void MyActivity::render(RenderLock&&) {
   // by Home would otherwise force a whole-screen GC16 on the way here (a visible
   // flash), and the tabs must be able to trade places without one.
   const bool gray = renderer.beginGrayscale16();
-  if (!gray) renderer.clearScreen();
+  if (gray) {
+    // The gray canvas is retained between pages: without this fill, a page that
+    // came from another activity keeps the previous layout's lines in the gaps
+    // My never paints (seen after a UI-scale change left the settings list's
+    // row dividers crossing the dashboard labels).
+    renderer.fillRect(0, 0, renderer.getScreenWidth(), renderer.getScreenHeight(), false);
+    // fillRect's nibble fast path does not always bring the 1-bit proxy along;
+    // the proxy is what overlays and screenshot dumps read, and it kept the
+    // previous scale's icons. Clear it explicitly after the white fill.
+    renderer.clearScreen();
+  } else {
+    renderer.clearScreen();
+  }
   const auto& metrics = UITheme::getInstance().getMetrics();
   drawPageHeader(Rect{0, metrics.topPadding, renderer.getScreenWidth(), metrics.headerHeight}, tr(STR_MINE));
   drawTabs();

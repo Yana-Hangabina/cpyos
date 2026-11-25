@@ -67,9 +67,22 @@ class GfxRenderer {
   // Theme/panel data for the logical viewport. A zero design size means the
   // theme is authored in native pixels (CPY); a non-zero portrait design size
   // lets one theme adapt to other panels/DPIs.
-  void setUiDesignSpec(const ui_viewport::DesignSpec& spec) { uiDesignSpec_ = spec; }
+  void setUiDesignSpec(const ui_viewport::DesignSpec& spec) {
+    if (spec.width != uiDesignSpec_.width || spec.height != uiDesignSpec_.height) fullRedrawPending_ = true;
+    uiDesignSpec_ = spec;
+  }
   ui_viewport::DesignSpec uiDesignSpec() const { return uiDesignSpec_; }
-  void setUiScalePercent(uint16_t percent) { uiScalePercent_ = percent; }
+  void setUiScalePercent(uint16_t percent) {
+    if (percent != uiScalePercent_) fullRedrawPending_ = true;
+    uiScalePercent_ = percent;
+  }
+  // A viewport change invalidates every retained pixel; the render loop consumes
+  // this once before the next activity render and starts from a cleared buffer.
+  bool takeFullRedrawRequest() {
+    const bool pending = fullRedrawPending_;
+    fullRedrawPending_ = false;
+    return pending;
+  }
   uint16_t uiScalePercent() const { return uiScalePercent_; }
   ui_viewport::Viewport uiViewport() const;
   CoordSpace coordSpace() const;
@@ -173,6 +186,13 @@ class GfxRenderer {
   // (reader chrome over native text) restore the previous value.
   ui_viewport::DesignSpec uiDesignSpec_{};
   uint16_t uiScalePercent_ = 100;
+  // Last viewport the 4bpp canvas was cleared for. A scale change must repaint
+  // every pixel; gray pages otherwise keep the previous layout's leftovers in
+  // the areas the new page leaves blank.
+  bool fullRedrawPending_ = false;
+  mutable uint16_t lastGrayScale_ = 0;
+  mutable int16_t lastGrayWidth_ = 0;
+  mutable int16_t lastGrayHeight_ = 0;
   static thread_local const GfxRenderer* tlsUiOwner_;
   static thread_local CoordSpace tlsUiSpace_;
   int toNativeUi(int value) const;

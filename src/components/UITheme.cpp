@@ -70,7 +70,7 @@ UITheme::UITheme() {
 
 void UITheme::applyRendererGeometry(GfxRenderer& renderer) const {
   renderer.setUiDesignSpec(currentTheme->uiDesignSpec());
-  renderer.setUiScalePercent(std::clamp<uint16_t>(SETTINGS.uiScalePercent, 75, 125));
+  renderer.setUiScalePercent(std::clamp<uint16_t>(SETTINGS.uiScalePercent, 100, 125));
 }
 
 void UITheme::reload() {

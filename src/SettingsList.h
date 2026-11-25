@@ -390,7 +390,7 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
                           "uiFontScale", StrId::STR_CAT_DISPLAY),
 #endif
 #ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
-        SettingInfo::Value(StrId::STR_UI_SCALE, &CrossPointSettings::uiScalePercent, {75, 125, 5}, "uiScalePercent",
+        SettingInfo::Value(StrId::STR_UI_SCALE, &CrossPointSettings::uiScalePercent, {100, 125, 5}, "uiScalePercent",
                            StrId::STR_CAT_DISPLAY),
 #endif
     });
