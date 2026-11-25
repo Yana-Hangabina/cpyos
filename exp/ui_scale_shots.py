@@ -94,6 +94,9 @@ def main():
     scales = [100, 125]
     if "--scales" in sys.argv:
         scales = [int(x) for x in sys.argv[sys.argv.index("--scales") + 1].split(",")]
+    only = None
+    if "--only" in sys.argv:
+        only = sys.argv[sys.argv.index("--only") + 1].split(",")
     d = Dev()
     d.send("CMD:NOSLEEP 1", 0.8)
     steps = [
@@ -133,6 +136,8 @@ def main():
             outdir = os.path.join(RAW_ROOT, str(scale))
             os.makedirs(outdir, exist_ok=True)
             for name, commands in steps:
+                if only and name not in only:
+                    continue
                 print(f"-- {name}")
                 for cmd in commands[:-1]:
                     d.push(cmd)
