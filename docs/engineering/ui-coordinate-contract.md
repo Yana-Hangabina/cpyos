@@ -139,8 +139,19 @@ derive vertical anchors from `bodyRect()` / `getScreenHeight()`:
   reload. The final image adds that lock; the unit needs a physical USB replug / PMU power
   cycle before the 125% screenshots can be captured. This is an evidence gap, not a
   conclusion that the path works.
-- `simulator_readpico` is blocked by pre-existing dev HEAD port stub gaps
-  (`BoardReadPico.h`, `HalPowerManager::Lock` etc.), unrelated to this change.
+- `simulator_readpico`: the host shim gaps were narrowed from eight classes to
+  the network/driver layer by `scripts/patch_simulator_shim.py` (missing power,
+  motion, scan-barrier, HalSystem and reader-face API) plus dropping the browser
+  and FontExtras UIs, which need FreeRTOS task / secure-HTTP APIs. It still does
+  not link: WebServer middleware + WebSocketsClient drift, BoardProfile corner
+  radii and an `EpdiyLcd.h` reachability from the readpico include path remain.
+  These are dev-HEAD shim gaps, not this contract.
+- 125% device capture also depends on the unit: the first `CMD:UISCALE 125` run
+  saved 125 into `settings.json`, and the pre-fix firmware can hang before the
+  console comes up on that setting. Flash the RenderLock build before raising the
+  scale; if the unit is silent at boot with 125 saved, clear
+  `/.crosspoint/settings.json` on the card (or reflash and lower the scale from
+  the UI).
 
 ## Intentional exceptions
 
