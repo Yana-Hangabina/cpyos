@@ -636,9 +636,12 @@ bootloader rollback。
 **数据与工具**
 
 3. `data_manifest` 含 core；CI 在缺失时硬失败；`verify_device_packs.py` 六包全核对；
-   发布装配器另有三道：`REQUIRED_DATA_ROLES` 六角色齐全 + `check_release_contents()`
+   发布装配器另有四道：`REQUIRED_DATA_ROLES` 六角色齐全 + `check_release_contents()`
    断言镜像里真的有晋江与 PDF 加载器（`38cd2440`）+ `check_pack_manifest_agreement()`
-   断言发布目录与 `readpico-packs.txt` 的名字/偏移/大小/SHA 逐行相同（`98964db9`，见 15.13）；
+   断言发布目录与 `readpico-packs.txt` 的名字/偏移/大小/SHA 逐行相同（`98964db9`，见 15.13）
+   + `check_ota_layout()` 断言布局没相对 `OTA_LAYOUT` 迁移（`faecf5d2`，见 15.17）。
+   四道都由 `test_cpyos_release_packs` 的 `inspect.getsource(bundle.build)` 断言**确实在流程里**
+   ——测过函数不等于函数被调用；
 4. **manifest 偏移 == C++ 头里的常量**：readpico 侧由
    `scripts/tests/test_cpyos_release_packs.py::ManifestMatchesFirmwareConstantsTest` 钉住
    （web/hyphen/i18n/emoji/core 逐条比 header，另含不重叠、不碰 `0x80000` 保留字节、
@@ -663,13 +666,19 @@ bootloader rollback。
 
 11. font pack / i18n pack / webpack / coverage 表 / settings icons / row mapping /
     touch network / Jjwxc 全套；关键用例做变异测试。
+    本轮的可信集（不依赖 fontTools、不依赖 GfxRenderer 桩，118→124 项全过）：
+    `test_system_font_pack` `test_nightly_release` `test_release_artifacts`
+    `test_cpyos_release_packs` `test_plus_flash_manifest` `test_emoji_pack`
+    `test_language_font_coverage` `test_rtl_fallback` + `ports/metalio_plus/test/test_data_layout.py`；
+    `scripts/tests` 的 discover 仍红（15.11），**发版判据用上面这组命令，不用 discover 的绿**。
 
 **发布**
 
 12. `SHA256SUMS` 在 zip 之后生成、覆盖全部资产（含 Plus 固件与 PDF 资产）；
 13. Pages 部署后的 `latest.json` / `flash-*.json` / `manifest-v2.txt` 实测为新版
     （§50.4 的 Pages 同 commit 去重坑）；
-14. release notes 写明「0.8.1 支持 OTA；0.9.0 需网页全刷」。
+14. release notes 写明「0.8.1 支持 OTA；0.9.0 需网页全刷」，且缺字口径按 15.14 分两类写
+    （常用字随 0.8.1 恢复 ≠ 生僻字自带；XIP 只有 3,500 档）。
 
 ---
 
