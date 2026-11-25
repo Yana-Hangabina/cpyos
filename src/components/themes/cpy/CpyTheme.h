@@ -126,6 +126,13 @@ inline constexpr ThemeMetrics values = makeValues();
 
 class CpyTheme final : public UpstreamStyleTheme {
  public:
+  ui_viewport::DesignSpec uiDesignSpec() const override {
+#ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
+    return {684, 1216};
+#else
+    return {};
+#endif
+  }
   void fillBatteryIcon(const GfxRenderer& renderer, Rect rect, uint16_t percentage) const override;
   void drawHeader(const GfxRenderer& renderer, Rect rect, const char* title, const char* subtitle = nullptr,
                   bool backButton = true) const override;

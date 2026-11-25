@@ -212,6 +212,9 @@ class EpubReaderActivity final : public ReaderActivity {
     int footerHeight = 0;
   };
   ReaderChromeMetrics readerChromeMetrics() const;
+  // Same geometry in the logical viewport (design units). Reader content stays
+  // native; chrome draws in this space and reserves converted native bands.
+  ReaderChromeMetrics readerChromeMetricsUi() const;
   // The content top used by renderContents()/drawSelection(): viewable top plus
   // screenMargin, pushed below the reader chrome header. Word hit-testing must
   // use this same value or a long-press selects the line below the finger.

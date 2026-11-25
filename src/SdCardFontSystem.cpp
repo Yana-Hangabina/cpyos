@@ -977,7 +977,7 @@ bool SdCardFontSystem::loadSupplementFonts(GfxRenderer& renderer, uint8_t reader
   // follow the UI scale; elsewhere the SD UI-size table is still the truth.
   std::array<typography::UiRolePoint, typography::kMaxUiRolePoints> uiRoles{};
   size_t uiRoleCount = typography::uiRolePointsFor(
-      typography::pointsFor(SETTINGS.uiFontScale < static_cast<uint8_t>(typography::Scale::Count)
+      typography::pointsForCurrent(SETTINGS.uiFontScale < static_cast<uint8_t>(typography::Scale::Count)
                                 ? static_cast<typography::Scale>(SETTINGS.uiFontScale)
                                 : typography::Scale::Standard),
       uiRoles.data(), uiRoles.size());

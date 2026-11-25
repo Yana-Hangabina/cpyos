@@ -389,6 +389,10 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
                            StrId::STR_FONT_SCALE_LARGE, StrId::STR_FONT_SCALE_XLARGE},
                           "uiFontScale", StrId::STR_CAT_DISPLAY),
 #endif
+#ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
+        SettingInfo::Value(StrId::STR_UI_SCALE, &CrossPointSettings::uiScalePercent, {75, 125, 5}, "uiScalePercent",
+                           StrId::STR_CAT_DISPLAY),
+#endif
     });
     v.insert(v.end(), {
         SettingInfo::Toggle(StrId::STR_SUNLIGHT_FADING_FIX, &CrossPointSettings::fadingFix, "fadingFix",

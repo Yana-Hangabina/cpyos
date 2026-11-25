@@ -1072,6 +1072,16 @@ void SettingsActivity::toggleCurrentSetting() {
     } else {
       SETTINGS.*(setting.valuePtr) = currentValue + setting.valueRange.step;
     }
+    if (setting.valuePtr == &CrossPointSettings::uiScalePercent) {
+      // Geometry and native font faces both follow the new viewport. Keep this
+      // in the UI task: the render task must never resize faces mid-frame.
+      UITheme::getInstance().applyRendererGeometry(renderer);
+      RenderLock lock;
+      typography::apply(renderer, SETTINGS.uiFontScale);
+#if CROSSPOINT_VECTOR_FONTS
+      sdFontSystem.loadSupplementFonts(renderer, SETTINGS.fontPointSize);
+#endif
+    }
   } else if (setting.type == SettingType::ACTION) {
     // Every child page returns here through ActivityManager's Pop; make sure the
     // settings list is both rebuilt (values may have changed) and repainted.
@@ -1641,6 +1651,9 @@ std::string SettingsActivity::settingValueText(const SettingInfo& setting) {
       snprintf(valueBuffer, sizeof(valueBuffer), tr(STR_SLEEP_TIMER_VALUE_FORMAT),
                static_cast<unsigned int>(SETTINGS.*(setting.valuePtr)));
       return valueBuffer;
+    }
+    if (setting.valuePtr == &CrossPointSettings::uiScalePercent) {
+      return std::to_string(SETTINGS.uiScalePercent) + "%";
     }
     if (setting.valuePtr == &CrossPointSettings::readerLineSpacingPercent) {
       // The raw field is a percentage where 0 means "keep the level factors";

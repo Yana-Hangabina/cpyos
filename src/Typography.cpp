@@ -15,6 +15,15 @@
 
 namespace typography {
 
+namespace {
+uint16_t g_layoutScalePermille = 1000;
+
+uint8_t scalePoint(uint8_t designPoint, const uint16_t permille) {
+  const int scaled = (static_cast<int>(designPoint) * permille + 500) / 1000;
+  return static_cast<uint8_t>(std::clamp(scaled, 8, 40));
+}
+}  // namespace
+
 Points pointsFor(const Scale scale) {
   switch (scale) {
     case Scale::Compact:
@@ -28,6 +37,12 @@ Points pointsFor(const Scale scale) {
     default:
       return {14, 16, 16, 16};
   }
+}
+
+Points pointsForCurrent(const Scale scale) {
+  const Points design = pointsFor(scale);
+  return {scalePoint(design.caption, g_layoutScalePermille), scalePoint(design.body, g_layoutScalePermille),
+          scalePoint(design.title, g_layoutScalePermille), scalePoint(design.display, g_layoutScalePermille)};
 }
 
 std::size_t uiRolePointsFor(const Points points, UiRolePoint* out, const std::size_t capacity) {
@@ -74,6 +89,9 @@ int cjkFontIdForPointSize(const uint8_t pointSize) {
     case 18:
       return CJK_UI_18_FONT_ID;
     default:
+      // The system pack registers a reader id for every 10..34pt face; UI
+      // roles at a scaled size bind through it.
+      if (pointSize >= 10 && pointSize <= 34) return CJK_READER_SIZE_FONT_ID(pointSize);
       return 0;
   }
 }
@@ -82,7 +100,7 @@ size_t roleFontsFor(const uint8_t scaleIndex, RoleFont* out, const size_t capaci
   if (out == nullptr || capacity == 0) return 0;
   const Scale scale =
       scaleIndex < static_cast<uint8_t>(Scale::Count) ? static_cast<Scale>(scaleIndex) : Scale::Standard;
-  const Points p = pointsFor(scale);
+  const Points p = pointsForCurrent(scale);
   // NOTOSERIF_TITLE keeps its built-in serif design (Latin titles); it is a
   // supplement target only, so a Chinese title falls back to the reading core
   // instead of switching the whole line to the CJK sans.
@@ -125,7 +143,10 @@ void apply(GfxRenderer& renderer, const uint8_t scaleIndex) {
 #else
   if (!system_font_pack::ready()) return;
   const Scale scale = scaleIndex < static_cast<uint8_t>(Scale::Count) ? static_cast<Scale>(scaleIndex) : Scale::Standard;
-  const Points points = pointsFor(scale);
+  // The theme's design point sizes scale with the renderer viewport; the
+  // vector pack then supplies the matching native face for each role.
+  g_layoutScalePermille = renderer.uiViewport().scalePermille;
+  const Points points = pointsForCurrent(scale);
 
   // Load only the faces this target needs. A FreeType face keeps its own copy
   // of the font's cmap/loca/hmtx tables, so registering all six sizes at boot

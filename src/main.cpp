@@ -1247,9 +1247,10 @@ void setup() {
 #endif
 
   HalSystem::begin();
-#if defined(CROSSPOINT_PDF_XIP)
+#if defined(CROSSPOINT_PDF_XIP) && defined(CROSSPOINT_PDF_DEBUG_LOG_HEADER)
   // Read-only: says whether the installed engine is for this app contract before
-  // any document is opened (the board's console cannot be driven).
+  // any document is opened (the board's console cannot be driven). The dev HEAD
+  // build does not link this helper; enable the define in the PDF WIP tree.
   pdf_module::debugLogImageHeader();
 #endif
 #if !defined(CROSSPOINT_EMBED_HYPHENATION)
@@ -1421,6 +1422,10 @@ void setup() {
   KOREADER_STORE.loadFromFile();
   OPDS_STORE.loadFromFile();
   UITheme::getInstance().reload();
+  UITheme::getInstance().applyRendererGeometry(renderer);
+  // setupDisplayAndFonts() ran before the theme pushed its design size; rebind
+  // the type scale now that the viewport (and its native point sizes) is known.
+  typography::apply(renderer, SETTINGS.uiFontScale);
   ButtonNavigator::setMappedInputManager(mappedInputManager);
   pluginevents::refreshSubscriptions();
   // Seed the system clock from the battery-backed RTC: on RTC boards it is the
@@ -1870,7 +1875,31 @@ void loop() {
     if (line.startsWith("CMD:")) {
       String cmd = line.substring(4);
       cmd.trim();
-      if (cmd == "BACK") {
+      if (cmd.startsWith("UISCALE")) {
+        const int value = cmd.substring(7).toInt();
+        if (value >= 75 && value <= 125) {
+          SETTINGS.uiScalePercent = static_cast<uint8_t>(value);
+          {
+            // Face reloads replace maps the render task may be measuring from;
+            // hold the render lock exactly like the settings-page path does.
+            RenderLock lock;
+            UITheme::getInstance().applyRendererGeometry(renderer);
+            typography::apply(renderer, SETTINGS.uiFontScale);
+          }
+          SETTINGS.saveToFile();
+          LOG_INF("UI", "ui scale %u%% (viewport %dx%d, permille %u)", static_cast<unsigned>(SETTINGS.uiScalePercent),
+                  renderer.getScreenWidth(), renderer.getScreenHeight(), renderer.uiViewport().scalePermille);
+          activityManager.requestUpdate();
+        } else {
+          LOG_ERR("UI", "usage: CMD:UISCALE <75..125>");
+        }
+      } else if (cmd == "UIVIEWPORT") {
+        const auto vp = renderer.uiViewport();
+        LOG_INF("UI", "activity=%s space=%s native=%dx%d design=%dx%d scale=%u/1000",
+                activityManager.currentActivityPtr() ? activityManager.currentActivityPtr()->debugName() : "(none)",
+                renderer.isUiSpace() ? "ui" : "native", renderer.getNativeWidth(), renderer.getNativeHeight(),
+                vp.width, vp.height, vp.scalePermille);
+      } else if (cmd == "BACK") {
         if (auto* activity = activityManager.currentActivityPtr()) activity->debugBack();
       } else if (cmd == "SCREENSHOT") {
         const uint32_t bufferSize = display.getBufferSize();
