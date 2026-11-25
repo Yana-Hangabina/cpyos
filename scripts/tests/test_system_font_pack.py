@@ -26,6 +26,8 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 ROOT = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
 
+import font_cmap  # noqa: E402
+
 FONT_CORE = ROOT / "assets" / "fonts" / "CPYOSHanSansSC-Core.ttf"
 FONT_8105 = ROOT / 'assets' / 'fonts' / 'CPYOSHanSansSC-Regular-8105.ttf'
 UI_TTF = ROOT / 'assets' / 'fonts' / 'CPYOSHanSansSC-UI.ttf'
@@ -334,6 +336,53 @@ class CarrierCheckWithoutFontToolsTest(unittest.TestCase):
             finally:
                 self.sub.UI_TTF, self.sub.UI_DEF = saved
             self.assertEqual(rc, 0, out.getvalue())
+
+class DocumentedCoverageTest(unittest.TestCase):
+    """Pins the coverage numbers the plan and the font-extras README now assert in prose.
+
+    15.14's whole argument -- that the field report is a registration failure, and that
+    self-shipping 8,105 is a separate layout decision -- rests on which face contains which
+    character. If a future subset run changes those sets, the docs go quiet-wrong; this makes
+    them loud-wrong instead. The subset relation is the load-bearing one for the decision not
+    to rename the SD family: 8,105 supersedes 3,500 in place only because it is a superset.
+    """
+
+    def cps(self, path):
+        return set(font_cmap.cmap_codepoints(path))
+
+    def test_face_sizes_match_the_documented_table(self):
+        self.assertEqual(len(self.cps(UI_TTF)), 1520)
+        self.assertEqual(len(self.cps(EXT_TTF)), 438)
+        self.assertEqual(len(self.cps(FONT_CORE)), 3639)
+        self.assertEqual(len(self.cps(FONT_8105)), 9044)
+
+    def test_reported_glyphs_are_core_only(self):
+        ui = self.cps(UI_TTF)
+        narrow = self.cps(FONT_CORE)
+        wide = self.cps(FONT_8105)
+        for ch in '拟勾综':
+            self.assertNotIn(ord(ch), ui, f'{ch} must not be in the UI face')
+            self.assertIn(ord(ch), narrow, f'{ch} must be in the 3,500 carrier')
+            self.assertIn(ord(ch), wide, f'{ch} must be in the 8,105 carrier')
+        for ch in '璐曦玥':
+            self.assertIn(ord(ch), wide)
+            self.assertNotIn(ord(ch), narrow,
+                             'if this flips, Read Pico no longer needs the download for '
+                             'name characters and 15.14/release notes must be rewritten')
+
+    def test_the_wide_tier_is_a_superset_of_the_narrow_one(self):
+        narrow = self.cps(FONT_CORE)
+        wide = self.cps(FONT_8105)
+        missing = sorted(narrow - wide)
+        self.assertFalse(missing,
+                         'the 8,105 pack would remove coverage: '
+                         + ', '.join(f'U+{c:04X}' for c in missing[:8]))
+
+    def test_cmap_reader_accepts_a_path_as_well_as_bytes(self):
+        from_path = font_cmap.cmap_codepoints(UI_TTF)
+        from_bytes = font_cmap.cmap_codepoints(UI_TTF.read_bytes())
+        self.assertEqual(from_path, from_bytes)
+
 
 if __name__ == '__main__':
     unittest.main()

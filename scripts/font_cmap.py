@@ -111,8 +111,15 @@ def _fmt12(data: bytes, off: int) -> set[int]:
 _FORMATS = {4: _fmt4, 6: _fmt6, 12: _fmt12}
 
 
-def cmap_codepoints(data: bytes) -> set[int]:
-    """Every codepoint any Unicode subtable maps to a non-zero glyph."""
+def cmap_codepoints(data: "bytes | pathlib.Path") -> set[int]:
+    """Every codepoint any Unicode subtable maps to a non-zero glyph.
+
+    Accepts a path as well as bytes: every caller starts from a file, and a
+    ``TypeError: 'PosixPath' object is not subscriptable`` from inside the parser is a
+    confusing way to report that.
+    """
+    if isinstance(data, pathlib.PurePath):
+        data = data.read_bytes()
     tables = _tables(data)
     if (b"cmap" not in tables) or (b"glyf" not in tables and b"CFF " not in tables):
         raise CmapError("no cmap or no glyph outline table")

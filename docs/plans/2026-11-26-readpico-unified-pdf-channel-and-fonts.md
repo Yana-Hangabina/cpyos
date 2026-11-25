@@ -1458,7 +1458,7 @@ python3 scripts/build_ui_font_subset.py --check-carriers
 | 判据 | 实测 |
 |---|---|
 | 归属 | `git worktree list` 里它是共享仓库的**在册 worktree**（分支 `work/release-0.8.0`）⇒ 要动只能 `git worktree remove`，`rm -rf` 会留下悬挂元数据（§4.5 的原话） |
-| 是否唯一副本 | **是**：它的 `scripts/build_pdf_module.py` 从 dev 的**改后** blob `9ec3efb9` 再改到 `6bdc5cd9`，而 dev 停在 `9ec3efb9` ⇒ 这份 worktree 里的 WIP **比 dev 的更新、且不在别处存在** |
+| 是否唯一副本 | **是**（内容级核对，不只是 blob 号）：它的 `scripts/build_pdf_module.py` 是 dev 版的**严格超集**—— 在 dev 已有的改动之上再加 `compile_commands.json` 兜底与更安全的命令重写；mtime `11-25 03:45` vs dev 的 `11-24 22:12`，24,983 B vs 24,101 B ⇒ 这份更新且不在别处存在 |
 | 活跃度 | 6 小时内无文件写入（最后一次 11-25 04:09），但「idle」不等于「可删」——§4.6 闸 3 说的是时机，不是归属 |
 
 占用构成（决定能安全回收多少）：
