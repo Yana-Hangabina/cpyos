@@ -393,10 +393,21 @@ class DocumentedCoverageTest(unittest.TestCase):
     """
 
     def cps(self, path):
-        return set(font_cmap.cmap_codepoints(path))
+        return set(font_cmap.rendered_codepoints(path))
 
     def test_face_sizes_match_the_documented_table(self):
-        self.assertEqual(len(self.cps(UI_TTF)), 1520)
+        # The UI face is expressed against chars_ui.txt rather than an absolute count.
+        # The two shipping trees legitimately differ there: dev's source scan picks up four
+        # characters (吴/宇/恩/陈) that exist only because dev's main.cpp hardcodes private
+        # test book titles, which public must not contain (§13.4). Pinning 1,520 would have
+        # made public's own CI fail on the difference that is the correct one -- and would
+        # have tempted the sync to carry those glyphs into the public tree to make it green.
+        chars = {ord(c) for c in CHARSET.read_text(encoding='utf-8') if c.strip()}
+        self.assertEqual(self.cps(UI_TTF), chars | {0x0020, 0x3000, 0x3007},
+                         'the UI face must be exactly what this tree needs, plus space, '
+                         'ideographic space and 〇 (U+3007, used in dates and numbers)')
+        # The shared faces are byte-identical across the trees (verified 2026-11-26), so the
+        # documented absolute counts are meaningful there.
         self.assertEqual(len(self.cps(EXT_TTF)), 438)
         self.assertEqual(len(self.cps(FONT_CORE)), 3639)
         self.assertEqual(len(self.cps(FONT_8105)), 9044)

@@ -1644,6 +1644,40 @@ docs/engineering/font-tiers.md        docs/engineering/testing-and-debugging.md
 - `docs/cpyos/release.md`：dev 侧多出「★ 破坏性布局变更：合并回 public 前必须补的设备侧门禁」
   一节（PDF 会话写的，里面还是 5.5/5.375 MiB 的旧尺寸）。只把我改的两段搬过去。
 
+**D. 明确不同步的字体资产（实测，2026-11-26）**
+
+`git diff cpyos..dev --name-only` 里这三个属本计划范围，但**必须留在 public 的原样**：
+
+```text
+assets/fonts/CPYOSHanSansSC-UI.ttf     dev 298,808 B / public 297,828 B
+assets/fonts/chars_ui.txt              dev   5,721 B / public   5,705 B
+assets/fonts/cpyos_han_sans.def        dev 195,205 B / public 194,554 B
+```
+
+差集**只有 4 个码位**：`U+5434 吴 / U+5B87 宇 / U+6069 恩 / U+9648 陈`，public 一个都不缺
+（`public-only = ∅`）。这四个只因为 dev 的 `src/main.cpp` 硬编码了私有测试书名
+（§13.4 明令禁止进 public）才被 `chars_ui.txt` 的源码扫描收进来。
+⇒ **把 dev 的字体资产拷过去 = 把私有书名的字形带进开源树**；不拷则两树各自自洽
+（两边都满足 `face == chars ∪ {U+0020, U+3000, U+3007}`，实测均为真）。
+
+由此得到一条同步期间的硬规则：**B 类测试文件同步前，先看它有没有把 dev 私有内容写成常量。**
+我原先在 `test_system_font_pack.py` 里钉的 `len(UI face) == 1520` 正是这种断言 ——
+同步到 public 后那边是 1,516，**public 自己的 CI 会因为我而红**，
+而最容易犯的"修法"是把 dev 的字体资产也拷过去，正好造成上面那个泄漏。
+现改成关系式（对两树都成立、去掉任一允许的附加码位实测变红），
+共享资产（EXT 438 / Core 3,639 / 8,105 档 9,044）因**两树逐字节相同**（实测 `cmp` 一致）才保留绝对数。
+
+**E. 其余差异文件属别的会话，发版轮逐个判、不由本计划同步**
+
+同一次扫描里未列在 A/B/C/D 且与本计划关键词相撞的，都是别人的线：
+`src/pdf/*`、`test/annotation_*`、`test/pdf_*`、`site/pdf-engine*/manifest-v1.txt`、
+`lib/I18n/translations/{english,chinese}.yaml`、`docs/releases/0.8.0.ota.json`、
+`docs/releases/plus-0.8.0.cloudzao.txt`、`docs/engineering/ota-data-packs.md`、
+两个 release workflow，
+以及 `scripts/verify_release_artifacts.py` + 它的两个测试（§16.1 说过
+`PROJECT_NAMES` 已核对一致 —— 那指的是**该常量**，文件其余部分仍有别人的改动，
+同步时按 C 类逐块合并处理，不要整文件覆盖）。
+
 ### 16.3 同步后必须在 public 里跑的命令（不是 discover）
 
 ```bash
