@@ -164,12 +164,26 @@ void ReadingStatsMenuActivity::drawCard(const Rect& rect, const int index, const
   drawStatsIcon(renderer, *icons[index], rect.x + 20, rect.y + 18, iconSize);
   const int titleY = rect.y + 26;
   const int chevW = renderer.getTextWidth(UI_10_FONT_ID, ">");
-  const int titleX = rect.x + 20 + iconSize + 12;
-  const int titleMax = std::max(20, rect.x + rect.width - 20 - chevW - 8 - titleX);
-  const std::string title = renderer.truncatedText(UI_12_FONT_ID, I18N.get(kEntries[index].titleId), titleMax,
-                                                   EpdFontFamily::BOLD);
+  const int titleX = rect.x + 16 + iconSize + 10;
+  const int innerRight = rect.x + rect.width - 12;
+  const int roomNoChev = std::max(20, innerRight - titleX);
+  const char* fullTitle = I18N.get(kEntries[index].titleId);
+  const int fullW = renderer.getTextWidth(UI_12_FONT_ID, fullTitle, EpdFontFamily::BOLD);
+  // The chevron is an affordance, not a requirement: localized titles such as
+  // "阅读统计" are wider than "阅读…" but still fit the card, and the previous
+  // code reserved chevron space unconditionally, ellipsizing titles that used
+  // to render in full. Keep the full title and drop the chevron instead; only
+  // ellipsize when the string really cannot fit inside the card.
+  const bool withChevron = fullW <= roomNoChev - chevW - 6;
+  const int titleMax = withChevron ? roomNoChev - chevW - 6 : roomNoChev;
+  const std::string title = fullW <= titleMax
+                                ? std::string(fullTitle)
+                                : renderer.truncatedText(UI_12_FONT_ID, fullTitle, titleMax,
+                                                         EpdFontFamily::BOLD);
   renderer.drawText(UI_12_FONT_ID, titleX, titleY, title.c_str(), true, EpdFontFamily::BOLD);
-  renderer.drawText(UI_10_FONT_ID, rect.x + rect.width - 20 - chevW, titleY, ">");
+  if (withChevron) {
+    renderer.drawText(UI_10_FONT_ID, innerRight - chevW, titleY, ">");
+  }
 
   std::string value;
   std::string label;
