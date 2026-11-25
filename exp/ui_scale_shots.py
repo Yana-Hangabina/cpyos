@@ -54,7 +54,7 @@ class Dev:
         self.ser.flush()
         return self.pump(wait)
 
-    def push(self, text, timeout=15.0, settle=0.5):
+    def push(self, text, timeout=15.0, settle=1.5):
         self.ser.write((text + "\n").encode())
         self.ser.flush()
         self.wait(r"first frame|Page render:|Entering activity", timeout)
