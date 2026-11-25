@@ -1119,6 +1119,41 @@ strings .pio/build/readpico_pdf_jjwxc/firmware.elf | grep -E "tier %s|carrier pr
 且 §15.15 的常驻兜底本轮**仍未实现**（不是漏做, 是计划要求先有设备窗口）。
 若构建因 ENOSPC 失败：先 `df -h`, 别顺着报错查工具链（§4.5）。
 
+### 实测结果（同一轮完成, 1067 s）
+
+| 判据 | 实测 |
+|---|---|
+| 成败 | `[SUCCESS] Took 1067.15 seconds` |
+| RAM | **94,264 B / 327,680 (28.8%)** |
+| Flash | **5,927,847 / 6,291,456 (94.2%)** —— 分母 0x600000 正是 XIP 表的 app0 槽, 口径自洽; **app0 余 363,609 B** |
+| `firmware.bin` | 5,933,104 B |
+| `esp_app_desc` | `project_name=cpyos-public`、`version=cpyos-0.8.0-7-g09de40fd-dirty` |
+| §6 vendor-core 失效？ | **否**：日志里 `arduino-lib-builder` 出现 **0 次**；`project_name` 落在 `verify_release_artifacts.PROJECT_NAMES` 内 |
+| 我的 C++ 是否真在镜像里 | `nm`：`system_core_font::faceOnSd()` = **T** @0x42146854、`system_core_font::tierLabel()` = **T** @0x42146074（不是未定义、不是被 gc-sections 丢掉） |
+| 日志串是否编进去 | `strings firmware.elf`：`carrier present: %u -> %u bytes, tier %s` 与 `%s holds a %u-byte face, this build's core is %u (tier %s); keeping the installed face` 都在 |
+
+`esp_app_desc` 的字符串来自**共享的 `libesp_app_format.a`**（最后一次由 public 树生成）, 这是
+§23.6g 记录过的元数据现象, 两棵树 `custom_sdkconfig` 逐段相同 ⇒ 行为是 dev 的。
+**但这条也界定了本次构建不能声称的东西**：日志里
+`Archiving … libframework-arduinoespressif32.a` 出现 **0 次** ⇒ 本次**复用了预编译 core 归档,
+没有重编 core**。§6 的验收要求（"必须看到 Archiving 才算 core 是自家配置"）在这里**不成立**,
+我不能拿这次构建声称 core 配置刚被重烘过。发布镜像由 CI 从干净 `cpyos` 检出构建, 描述符会是
+`cpyos` + tag 版本号, 那个判据归发版轮。
+
+由此这次构建**证明**：出货配置（XIP + PDF + SYSTEM_FONT_PACK + JJWXC）下 core 链 C++ 编译并
+链接进镜像、日志串与符号都在; **不证明**：设备上三条路径的实际行为（SD 释放 / 外来脸 / 拔卡）,
+也**没有实现** 15.15 的常驻兜底（按计划要等设备窗口）。
+
+### 顺带被闸门抓住的一处真实漂移
+
+构建前 `generate_data_manifest.py --env readpico_pdf_jjwxc --check` 报
+**`build/data_manifest.txt is stale`**：别的会话把 i18n 从 1789 键加到 **1878 键 / 354,379 B**,
+而清单还记着旧包的哈希。重新生成后 `--check` 通过（`core tier: 3500 … 28857 bytes left`、
+`reserved 0x080000..0x08000c untouched`）, 并复跑 `test_cpyos_release_packs`（34 OK）确认
+别名 `cjk_core.dat` 与源 blob `build/cjk_core_3500.dat`（自带 `3500` 标签, 实测字节）在
+清单/发布两条路上仍一致。⇒ 设备轮之前必须重跑这条 `--check`, 它抓的是真东西。
+
+
 
 ## 15.22 --full-install-only 不再能静默通过 + 构建窗口的真实门槛（2026-11-26）
 
