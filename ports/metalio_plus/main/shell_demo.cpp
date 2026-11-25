@@ -180,6 +180,8 @@ extern "C" void plus_boot_hang_request(void);
 #include "activities/home/MyActivity.h"
 #include "activities/apps/standby/StandbyActivity.h"
 #include "plus_ota_activity.h"
+#include "plus_transfer_activity.h"
+#include "plus_voice_memo_activity.h"
 #include "plus_resources_activity.h"
 #include "power_off_activity.h"
 #include "cpyos_sd.h"
@@ -952,7 +954,7 @@ void consoleHelp() {
     printf("commands: help info dmaheap cryptotest tracetext batt rtc sd imu touch keys slpinfo i2c sdwrite haptic [ms] panel [fast] window screenshot screenshotgray browser <url> tlsprobe <host> putfile <path> <bytes> flash <sd path> lang <zh|en> tap <lx> <ly> key <name> swipe <x0> <y0> <x1> <y1> crypto pinyin hyphen wifi light <0-100> [warm 0-100]\n"
            "          ap <ssid> [pass] | apoff | radiooff | web [ssid] [pass] | weboff | usbmsc on|off\n"
            "          wificonnect <ssid> <password> | wificonnect_saved <ssid> | selftest | touchraw | rtcset <epoch> | bt on|off|scan [seconds]\n"
-           "          settings [tab] | my [tab] | uiscale <75..125> | camera | slptest [s] | stats | stab <tab> | saction <n> | slist\n"
+           "          settings [tab] | my [tab] | uiscale <75..125> | camera | transfer | voicememo | aivoice | otaui | slptest [s] | stats | stab <tab> | saction <n> | slist\n"
            "          wipe <dir> | ota [check|url <u>|channel 0|1] | resources | pageturn 0|1 | pwroff\n");
     // Bench/debug hooks (kept on one line so `help` stays scannable).
     printf("          act aikey areatest audio badge btmap cleanrect vcom battlog boothang btaudio cat cellprobe cellular cellularforget clean "
@@ -2555,6 +2557,14 @@ void consoleExec(char* line) {
         consoleUiScale(args);
     } else if (strcmp(command, "camera") == 0) {
         activityManager.goToCamera();
+    } else if (strcmp(command, "transfer") == 0) {
+        activityManager.replaceActivityWith<PlusTransferActivity>();
+    } else if (strcmp(command, "voicememo") == 0) {
+        activityManager.replaceActivityWith<PlusVoiceMemoActivity>();
+    } else if (strcmp(command, "aivoice") == 0) {
+        activityManager.replaceActivityWith<PlusVoiceActivity>();
+    } else if (strcmp(command, "otaui") == 0) {
+        activityManager.replaceActivityWith<PlusOtaActivity>();
     } else if (strcmp(command, "btaudio") == 0) {
         activityManager.pushActivity(
             std::make_unique<PlusBtAudioActivity>(renderer, mappedInputManager));
