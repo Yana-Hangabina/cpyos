@@ -23,7 +23,7 @@ def patch(path, anchor, insert, present=None):
     if present is not None:
         if present in text:
             return
-    elif MARK in text:
+    elif insert.replace("MARK", MARK) in text:
         return
     if anchor not in text:
         print(f"[sim-shim] anchor not found in {path}")
@@ -36,6 +36,47 @@ def patch(path, anchor, insert, present=None):
 def run(project, env_name):
     src = os.path.join(project, ".pio", "libdeps", env_name, "simulator", "src")
 
+    patch(
+        os.path.join(src, "BoardConfig.h"),
+        "  uint8_t grayscaleLevels = 4;",
+        "  // MARK: firmware board geometry for rounded UI corners.\n"
+        "  uint8_t cornerRadius = 0;\n"
+        "  uint8_t bottomCornerRadius = 0;",
+    )
+    patch(
+        os.path.join(src, "WebServer.h"),
+        "class WebServer;",
+        "// MARK: firmware middleware hook (request/response tap).\n"
+        "class Middleware {\n"
+        " public:\n"
+        "  using Callback = std::function<void()>;\n"
+        "};",
+    )
+    patch(
+        os.path.join(src, "WebServer.h"),
+        "  void addHandler(RequestHandler *handler);",
+        "  // MARK: firmware middleware registration.\n"
+        "  template <typename F> void addMiddleware(F &&) {}",
+    )
+    patch(
+        os.path.join(src, "WebServer.h"),
+        "  long clientContentLength();",
+        "  // MARK: response taps the firmware server overrides.\n"
+        "  virtual size_t _currentClientWrite(const char *, size_t l) { return l; }\n"
+        "  virtual size_t _currentClientWrite_P(const char *, size_t l) { return l; }",
+    )
+    patch(
+        os.path.join(src, "WebSocketsServer.h"),
+        "class WebSocketsServer {",
+        "#define WEBSOCKETS_SERVER_CLIENT_MAX 4",
+    )
+    patch(
+        os.path.join(src, "WebSocketsServer.h"),
+        "  void close();",
+        "  // MARK: firmware connection bookkeeping.\n"
+        "  bool clientIsConnected(uint8_t) { return false; }\n"
+        "  void disconnect(uint8_t) {}",
+    )
     patch(
         os.path.join(src, "HalPowerManager.h"),
         "  uint16_t getBatteryPercentage() const;",
@@ -56,6 +97,47 @@ def run(project, env_name):
   };
   BatteryTelemetry readBatteryTelemetry() const { return {}; }
   const char* debugModeMutexHolderName() const { return "(sim)"; }""",
+    )
+    patch(
+        os.path.join(src, "BoardConfig.h"),
+        "  uint8_t grayscaleLevels = 4;",
+        "  // MARK: firmware board geometry for rounded UI corners.\n"
+        "  uint8_t cornerRadius = 0;\n"
+        "  uint8_t bottomCornerRadius = 0;",
+    )
+    patch(
+        os.path.join(src, "WebServer.h"),
+        "class WebServer;",
+        "// MARK: firmware middleware hook (request/response tap).\n"
+        "class Middleware {\n"
+        " public:\n"
+        "  using Callback = std::function<void()>;\n"
+        "};",
+    )
+    patch(
+        os.path.join(src, "WebServer.h"),
+        "  void addHandler(RequestHandler *handler);",
+        "  // MARK: firmware middleware registration.\n"
+        "  template <typename F> void addMiddleware(F &&) {}",
+    )
+    patch(
+        os.path.join(src, "WebServer.h"),
+        "  long clientContentLength();",
+        "  // MARK: response taps the firmware server overrides.\n"
+        "  virtual size_t _currentClientWrite(const char *, size_t l) { return l; }\n"
+        "  virtual size_t _currentClientWrite_P(const char *, size_t l) { return l; }",
+    )
+    patch(
+        os.path.join(src, "WebSocketsServer.h"),
+        "class WebSocketsServer {",
+        "#define WEBSOCKETS_SERVER_CLIENT_MAX 4",
+    )
+    patch(
+        os.path.join(src, "WebSocketsServer.h"),
+        "  void close();",
+        "  // MARK: firmware connection bookkeeping.\n"
+        "  bool clientIsConnected(uint8_t) { return false; }\n"
+        "  void disconnect(uint8_t) {}",
     )
     patch(
         os.path.join(src, "HalPowerManager.h"),
@@ -93,9 +175,32 @@ def run(project, env_name):
     )
 
 
-try:
-    Import("env")  # noqa: F821 - defined by the PlatformIO SCons runner.
+def ensure_epdiy_header(src):
+    path = os.path.join(src, "EpdiyLcd.h")
+    if os.path.exists(path):
+        return
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("""#pragma once
+// CPYOS_SIM_OVERLAY: firmware-only epdiy facade; the host renderer is the panel.
+namespace freeink {
+inline void epdiyLcdSetAaRealDiagonal(bool) {}
+}  // namespace freeink
+""")
+    print(f"[sim-shim] wrote {path}")
 
-    run(env.subst("$PROJECT_DIR"), env.subst("$PIOENV"))
-except NameError:
-    run(os.environ["PROJECT_DIR"], os.environ["PIOENV"])
+
+def patch_all_simulator_envs(project):
+    libdeps = os.path.join(project, ".pio", "libdeps")
+    if not os.path.isdir(libdeps):
+        print("[sim-shim] no libdeps yet; build once to install the shim")
+        return
+    for env_name in sorted(os.listdir(libdeps)):
+        src = os.path.join(libdeps, env_name, "simulator", "src")
+        if os.path.isdir(src):
+            run(project, env_name)
+            ensure_epdiy_header(src)
+
+
+# PlatformIO runs pre-scripts from the project root; scanning every installed
+# simulator env avoids depending on SCons-only variables.
+patch_all_simulator_envs(os.getcwd())

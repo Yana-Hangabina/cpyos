@@ -167,8 +167,10 @@ derive vertical anchors from `bodyRect()` / `getScreenHeight()`:
   motion, scan-barrier, HalSystem and reader-face API) plus dropping the browser
   and FontExtras UIs, which need FreeRTOS task / secure-HTTP APIs. It still does
   not link: WebServer middleware + WebSocketsClient drift, BoardProfile corner
-  radii and an `EpdiyLcd.h` reachability from the readpico include path remain.
-  These are dev-HEAD shim gaps, not this contract.
+  radii and an `EpdiyLcd.h` reachability from the readpico include path remain;
+  the next wave (SecureHttpClient header/status/content-length, HalDisplay gray
+  counters, HalSystem reboot reason, HalGPIO queued taps, a few esp_* helpers)
+  is listed in the build log. These are dev-HEAD shim gaps, not this contract.
 - 125% device capture also depends on the unit: the first `CMD:UISCALE 125` run
   saved 125 into `settings.json`, and the pre-fix firmware can hang before the
   console comes up on that setting. Flash the RenderLock build before raising the

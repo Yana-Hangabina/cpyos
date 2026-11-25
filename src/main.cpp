@@ -18,7 +18,9 @@
 #include "network/OtaUpdater.h"
 #include <HalPowerManager.h>
 #include <HalStorage.h>
+#if !defined(SIMULATOR)
 #include <SDCardManager.h>
+#endif
 #include <HalSystem.h>
 #include <HalTiltSensor.h>
 #include <I18n.h>
@@ -2804,6 +2806,9 @@ void loop() {
                   Storage.rename(from.c_str(), to.c_str()) ? "ok" : "failed");
         }
       } else if (cmd.startsWith("UNLOCK ")) {
+#if defined(SIMULATOR)
+        LOG_ERR("DBG", "UNLOCK is a device-only FAT recovery helper");
+#else
         // Serial-only recovery: clear the FAT read-only attribute on one file.
         // A write opened with O_RDWR/O_WRONLY is refused outright while that bit
         // is set, and vol().remove() opens O_WRONLY, so such a file can be read
@@ -2825,6 +2830,7 @@ void loop() {
                     ok ? "rw" : "failed");
           }
         }
+#endif
       } else if (cmd.startsWith("CAT ")) {
         String path = cmd.substring(4);
         path.trim();
