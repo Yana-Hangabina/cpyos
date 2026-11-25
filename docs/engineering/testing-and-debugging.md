@@ -282,6 +282,42 @@ GitHub publish job can continue.
 
 ---
 
+### Which host suites give trustworthy signal today
+
+`python3 -m unittest discover -s scripts/tests` is the entry point CI uses, but on a tree
+carrying several agents' in-flight work it is not a pass/fail oracle. Measured on 2026-11-25
+with 100 dirty files: `Ran 325 tests ... FAILED (failures=15, errors=57, skipped=7)`, and the
+majority of those errors are the tests' own host stubs failing to compile, not product code.
+Treat a red discovery run as three different problems:
+
+1. **Stub drift** -- the test embeds a private copy of `GfxRenderer`/`SdCardFont`/activity
+   internals, and the real class moved (missing `supplementalFontMap_`, changed
+   `SdCardFontFileInfo` signatures). Fix the stub in the same commit as the production change;
+   do not delete the assertion.
+2. **Toolchain difference** -- Apple clang turns on `-Wnon-c-typedef-for-linkage`, which the
+   suites compile with `-Werror`. CI runs ubuntu runners, so this is local noise; reproduce it
+   there before "fixing" code for it.
+3. **Real regression** -- an `AssertionError` about behaviour. That is the case the suite
+   exists for.
+
+Suites that need no fontTools and no compiled stubs, and therefore read the same on any
+machine, are the ones to trust when the tree is mid-flight:
+
+```bash
+python3 -m unittest scripts.tests.test_language_font_coverage   # coverage table + it compiles the header
+python3 -m unittest scripts.tests.test_rtl_fallback             # the RTL/shaping chain
+python3 -m unittest scripts.tests.test_system_font_pack         # carriers, tiers, spiffs budget
+python3 -m unittest scripts.tests.test_cpyos_release_packs      # release bundle completeness
+python3 -m unittest scripts.tests.test_nightly_release scripts.tests.test_release_artifacts
+python3 ports/metalio_plus/test/test_data_layout.py             # Plus partition/pack addresses
+python3 scripts/build_language_font_coverage.py --check          # and --check for the other generators
+```
+
+A test that skips because a dependency is missing is not a pass: `test_system_font_pack`
+skips five assertions wherever fontTools is absent, which includes CI, because `ci.yml`
+installs only pioarduino. That gap is why `--check-carriers` and the cmap-reading coverage
+generator exist (see [font tiers](font-tiers.md)).
+
 ## Serial Monitoring and Live Debugging
 
 ### Serial Monitor Options

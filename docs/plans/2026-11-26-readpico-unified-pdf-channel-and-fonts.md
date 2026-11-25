@@ -1022,3 +1022,35 @@ python3 scripts/build_ui_font_subset.py --check
 配对正确必须 0）。写这三项时顺带暴露并修掉一个真缺陷：`carriers_only_check()` 用
 `relative_to(ROOT)` 打印路径，对仓库外的路径直接抛 `ValueError` —— 报告代码自己崩掉，
 正是「闸门在最需要说话时沉默」的形状，已改成 `_rel()` 回退绝对路径。
+
+## 15.12 磁盘见底：本轮已回收的与必须由用户授权的（2026-11-26 20:14）
+
+发现时 **Container Free = 1.2 GB**，而 `crossmux-ui-contract` 正在跑 build #19
+（`pio run -e readpico_pdf_jjwxc`）。§4.5 记过这个形状：卷见底时构建失败**长得像编译器 bug**，
+本轮开始前它已经把我的构建逼到过一次 ENOSPC（§24 需 ~4.5 GB 峰值才能重装 Arduino core）。
+`tmutil listlocalsnapshots /` 为空，没有可清理的本地快照。
+
+**已删（只删能证明归属、且纯可再生的）**：
+
+| 对象 | 大小 | 归属判据 |
+|---|---:|---|
+| `/private/tmp/cpyos_dev_core_2b_1795635409` | 586 MB | 本轮我自己 40 分钟前建的 SCons 缓存 |
+| `repos/crossmux/.cache` | 748 MB | dev 树的 SCons 内容缓存；删前 `lsof +D` 确认**没有任何进程打开其中的文件**（正在跑的是 ui-contract 自己的树/缓存），`disk_hygiene.sh` 自己就把它标为「regenerable, safe to delete」 |
+| 本轮探测残留（`i18n_probe/`、三个 `*_manifest_probe.txt`、`*.bak`、`langcov_syntax`） | 数十 MB | 本会话产物 |
+
+结果：**1.2 GB → 2.3 GB 可用**。代价只是下一次 dev 构建慢一些（SCons 缓存需重建）。
+
+**没有删、需要用户点头才能动的（归属不属于本会话）**：
+
+| 对象 | 大小 | 为什么没动 |
+|---|---:|---|
+| `/private/tmp/dev_readpico_cache` | 2.9 GB | 名字不像本会话建的，很可能是 Wi-Fi 会话的构建缓存 |
+| `/private/tmp/cpyos_uicontract_cache` | 2.7 GB | ui-contract 会话的缓存（#18 用的），它随时可能复用 |
+| `/private/tmp/cpyos_v2_cache` | 1.8 GB | §50.6 那轮**特意保留**的最新缓存 |
+| `/private/tmp/cpyos_release_final` | 1.3 GB | 同上（0.8.0 发版留底） |
+| `cpyos_dev_bench / cpyos_*_20261124 / cpyos_uicontract_sim_cache` 等 | ≈3.9 GB | 都是 idle 的 SCons 缓存，但不是本会话建的 |
+| `repos/crossmux/.pio` 1.8 GB、`.scratch` 2.8 GB、`~/.platformio` 7.2 GB | — | 正在用/不可再生代价高（§4.6 闸 2） |
+
+⇒ 若要为 0.8.1 的发布构建腾出安全余量（目标 ≥6 GB），最便宜的一刀是把上面 idle 的
+`/private/tmp/cpyos_*` 旧缓存删掉（约 8–9 GB），**这需要用户确认这些不属于还在跑的其他会话**。
+命令：`bash exp/disk_hygiene.sh`（只报告）、`du -sh /private/tmp/* | sort -rh | head`。
