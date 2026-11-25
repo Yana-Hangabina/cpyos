@@ -1057,6 +1057,69 @@ Mac Roman 是 8 位遗留表，同一个槽位映射到不同字符，**不能�
 任务 #11（全量 discover 的 CI 结果）现在更值得做：**契约第一次真正进 CI**，
 如果 CI 上那些模块仍然红，需要能区分「本计划的闸门红」与「既有漂移红」。
 
+## 15.24 构建轮开跑（2026-11-26）+ 完成后的验收清单
+
+### 前置假设被证伪（这是本轮真正推进的东西）
+
+15.23 说构建轮的阻塞是"别人的未提交代码可能编不过"。实测把**工作树里 37 个脏的 readpico 侧
+源文件**逐个用发布旗标编译：`xargs python3 scripts/check_compilation.py` → **rc=0、37 个全 OK**。
+⇒ 该阻塞今天不存在, 剩下的只有磁盘。于是启动了增量构建。
+
+过程中的两个自己的错, 都是 §11「计数为 0 先证明对象存在」的变体：
+- `FILES=$(...)` 后 `$FILES` 传参在 zsh 里**不做词分割**, 37 个文件名变成一个不存在的参数,
+  报 "not in DB" → 我一度读成"有文件编不过"（假失败）;
+- 上一轮把 `--quiet` 下"无输出"直接读成"成功", 也没验 exit code。
+- 顺手记一条平台差异: macOS 的 `xargs` **没有 `-a`**, 要 `xargs cmd < file`。
+
+### 构建怎么起的（可复现）
+
+```bash
+cd repos/crossmux
+pgrep -fl "pio run|scons.py"            # 必须为空（§38.2）
+df -h /                                 # 当时 2.6 GiB
+nohup ~/.platformio/penv/bin/pio run -e readpico_pdf_jjwxc \
+      > build/incremental_20261126.log 2>&1 &
+```
+
+**不套 `gg`**：没有下载需求, 而那层包装会吞退出码（§4.2）。
+**日志写 `build/`（gitignore）而不是 `/tmp`**（§4.6: 承重的东西不留 /tmp）。
+**不切 env、不换 `PLATFORMIO_BUILD_CACHE_DIR`**：切 env 或换缓存目录会触发全量重编 +
+framework 重装, 峰值 ~4.5 GB（§69.5 实测）, 而这个卷只剩 1.5–2.6 GB。
+注意 `.cache` 早先已被删过, 所以这次实际上是"几乎全量重编 app 对象"（数百个 .o）,
+但 Arduino core 归档在位 ⇒ 不重装、不重编 core。
+
+### 完成后的验收（一次做完, 别只说"构建通过"）
+
+判据按 §6/§11 的规矩, 逐条给命令：
+
+```bash
+L=build/incremental_20261126.log
+grep -E "\[(SUCCESS|FAILED)\]" $L | tail -1                    # 成败只看这行, 不看 $?
+grep -E "Archiving .*libframework-arduinoespressif32.a" $L     # 有=重编过 core; 无=用了预编译归档
+grep -E "^RAM:|^Flash:" $L | tail -2                            # 数字要报出来
+
+# 1) 镜像归属: 必须读 esp_app_desc, 不能用 mtime/体积（§11）
+python3 -c "
+import sys, pathlib; sys.path.insert(0,'scripts')
+import verify_release_artifacts as v
+d = v.parse_app_desc(pathlib.Path('.pio/build/readpico_pdf_jjwxc/firmware.bin').read_bytes())
+print(d['project_name'], d['version'])"
+#    project_name ∈ {crossmux, cpyos, cpyos-public}; 出现 arduino-lib-builder = §6 的静默失效
+
+# 2) 本次 C++ 改动是否真的进了镜像（§11 第 10 条: 编过 != 在里面）
+NM=~/.platformio/packages/toolchain-xtensa-esp32s3/bin/xtensa-esp32s3-elf-nm
+[ -x "$NM" ] || NM=$(ls ~/.platformio/packages/*/bin/xtensa-esp32s3-elf-nm | head -1)
+"$NM" .pio/build/readpico_pdf_jjwxc/firmware.elf | grep -E "tierLabel|faceOnSd|readTierLabel"
+strings .pio/build/readpico_pdf_jjwxc/firmware.elf | grep -E "tier %s|carrier present"
+```
+
+**这次构建能证明的**：core 链的 C++（`faceOnSd` 注册闸门、`facePresent`/`tierLabel`、
+`Status.faceInUse/tier`）在出货配置里真的编译进目标文件并链接进镜像。
+**不能证明的**：设备上 SD 释放/外来脸/拔卡三种路径的实际行为 —— 那是设备轮（#5/#10）,
+且 §15.15 的常驻兜底本轮**仍未实现**（不是漏做, 是计划要求先有设备窗口）。
+若构建因 ENOSPC 失败：先 `df -h`, 别顺着报错查工具链（§4.5）。
+
+
 ## 15.22 --full-install-only 不再能静默通过 + 构建窗口的真实门槛（2026-11-26）
 
 ### 闸门
