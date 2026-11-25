@@ -189,8 +189,9 @@ derive vertical anchors from `bodyRect()` / `getScreenHeight()`:
   headless run keeps looping without an SDL window. `CPYOS_SIM_START_AT`
   (`my`+`CPYOS_SIM_MY_TAB`, `settings`, `library`, `stats`, `keyboard`) jumps to
   a screen, and `CROSSPOINT_SIM_SCREENSHOTS='ms:/path.bmp'` saves frames.
-  Captured at 100% and 125%: Home, My records/tools/settings, reading stats and
-  the keyboard. The stats cards' English titles were clipped by the card edge
+  `python3 exp/sim_ui_shots.py --scales 100,125` reproduces the whole matrix:
+  Home, My records/tools/settings, Settings, Library, reading stats and the
+  keyboard at both scales. The stats cards' English titles were clipped by the card edge
   and now truncate to the space left of the chevron.
 - The native build still needs the simulator's own wolfSSL user_settings; the
   current run uses the flags added to `[env:simulator]` (TLS13, SP maths,
