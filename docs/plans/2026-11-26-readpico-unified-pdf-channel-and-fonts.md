@@ -995,6 +995,65 @@ grep -E "\[(SUCCESS|FAILED)\]|SystemCoreFont" /tmp/rp_core.log | tail
 - `exp/verify_device_packs.py` 每行 core 末尾 `tier=…`，必须与 `data_manifest.txt` 选的 tier 一致；
 - 拔卡开机（15.15 的常驻兜底验证）时该日志仍应出现，因为它在 `probe()` 里、不依赖 SD。
 
+## 15.21 UI 覆盖契约此前在 CI 上从未运行（2026-11-26）
+
+`d91bae48`。**未构建、未刷写**；验证 = 宿主测试 + 生成物字节比对。
+
+### 事实
+
+`test_system_font_pack.py` 里承担「UI 每个码位都有脸」这条契约的四个测试
+（`test_charset_is_covered` / `test_byline_punctuation_is_covered` /
+`test_every_ui_codepoint_has_a_face` / `test_non_cjk_ui_is_in_the_supplement`）
+全部 `skipTest('fontTools not installed')`。本机 `python3`、PIO venv、homebrew python
+**都没有 fontTools**，CI 只装 pioarduino ⇒ **这条契约在任何地方都没跑过**。
+而它正是 0.8.0 缺字报告（15.14 的「拟/勾/综」）本该拦住的那一类断言。
+
+改法：四个测试改用 `scripts/font_cmap`（只用标准库）。该文件现在**跳过数 7 → 2**：
+剩下的 2 个是 `test_committed_assets_match_the_generator`（真要跑生成器）与
+新增的 `CmapParserEquivalenceTest`（有 fontTools 的机器才比对，消息里明说「本机没验过等价性」）。
+
+### 「declared」不等于「drawn」
+
+`cmap_codepoints()` 把所有 Unicode ish 子表**取并集**（含 Mac Roman `1/0`）。
+Mac Roman 是 8 位遗留表，同一个槽位映射到不同字符，**不能算设备画得出来**。
+新增 `rendered_codepoints()` 只取 FreeType 在 `FT_ENCODING_UNICODE` 下会用的
+`(0,3)/(0,4)/(3,1)/(3,10)`。实测四个出货字体：
+
+| 字体 | 子表 | rendered | union | 差 |
+|---|---|---:|---:|---:|
+| `CPYOSHanSansSC-UI.ttf` | (0,3)=1520 (3,1)=1520 | 1520 | 1520 | 0 |
+| `CPYOSWorldScripts-UI.ttf` | (3,1)=438 | 438 | 438 | 0 |
+| `CPYOSHanSansSC-Core.ttf` | (0,3)/(3,1)=3639 | 3639 | 3639 | 0 |
+| `CPYOSHanSansSC-Regular-8105.ttf` | (0,3)=8848 (0,4)=9044 (3,1)=8848 (3,10)=9044 | 9044 | 9044 | 0 |
+
+⇒ **1520 / 438 / 3639 / 9044 这些已写进文档的数字不变**，但现在是有依据的而不是碰巧；
+且 `build_language_font_coverage.py`（决定语言门的那张表）改用同一口径后
+**重新生成的 `src/LanguageFontCoverage.h` 与提交版逐字节相同**（`git status` 干净）——
+即今天的行为没变，只是判据站到了正确一侧。
+
+顺量到一条值得记的不对称：**宽档字体的 astral 码位只在 (3,10)/(0,4) 里**（(3,1) 只有 8,848），
+而 `src/JjwxcFontMap.cpp` 走的是「format-4 platform 3/1」那条只读 BMP 的路。
+新增测试按**单字体**钉住：任何字体自己声明的 BMP 码位不得缺于其 (3,1) 表，且 UI 用字不得超出 BMP。
+
+### 本轮又由自己的测试抓到的自己的错
+
+那条新测试第一版**失败**：我拿「UI 脸 + 补充脸两个集合的并」去比「UI 单字的 (3,1) 表」，
+于是一批拉丁重音/阿拉伯/希伯来码位被报成缺失 —— 它们本来就只属于 `CPYOSWorldScripts-UI.ttf`。
+改成逐字体比较才对。⇒ 与 §15.13/15.20 同一课的第三种形态：**口径写错方向时，测试会先假装成功或假装失败**，
+两种都要靠"失败信息里点名是谁的码位"来发现。
+
+### 另两处重复的 cmap 解析（未改，记此避免再漂）
+
+`scripts/build_emoji_subset.py:91` 与 `scripts/build_font_extras_assets.py:83` 各有一份自己的
+`cmap_of()`（外加 `test_emoji_pack.py` 里第三份内联解析）。同一个「这个字体有哪些码位」的问题
+现在有 4 份实现。**发版轮之前**建议合并到 `font_cmap`（属别人的脚本，本轮不动以免撞车）。
+
+### CI 侧的连带结论
+
+任务 #11（全量 discover 的 CI 结果）现在更值得做：**契约第一次真正进 CI**，
+如果 CI 上那些模块仍然红，需要能区分「本计划的闸门红」与「既有漂移红」。
+
+
 ### 同轮的工具与环境事实
 
 - `check_compilation.py`（15.19a）**会在共享树里写文件**：它剥依赖旗标的集合漏了 `-MMD`，
