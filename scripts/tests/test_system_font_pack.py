@@ -12,8 +12,12 @@ from the translation catalogs and hard-coded UI strings.
 """
 
 import csv
+import hashlib
+import re
 import struct
+import subprocess
 import sys
+import tempfile
 import unittest
 import zlib
 from pathlib import Path
@@ -196,6 +200,77 @@ class SystemFontPackTest(unittest.TestCase):
             recovered = inflate_carrier(on_disk)
             self.assertTrue(recovered[:4] in (b'\x00\x01\x00\x00', b'OTTO', b'true', b'ttcf'),
                             'the core carrier does not decompress to a sfnt')
+
+
+class CoreTierArtifactsTest(unittest.TestCase):
+    """Each reading-core tier gets its own artifact, and manifests name it.
+
+    One filename for two tiers was a real hazard: Read Pico's XIP layout takes the
+    3,500-glyph carrier and the Plus (and the wider Read Pico layout) take the 8,105 one,
+    both at the same partition offset. Generating one manifest and then the other left
+    build/cjk_core.dat holding whichever ran last, so the first manifest described a blob
+    that no longer existed on disk -- and the surviving file is still a valid CPFZ pack,
+    so a header check would happily pass the wrong coverage.
+    """
+
+    def _manifest(self, env):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / f'data_manifest_{env}.txt'
+            subprocess.run([sys.executable, str(ROOT / 'scripts' / 'generate_data_manifest.py'),
+                            '--env', env, '--out', str(out)], check=True,
+                           capture_output=True, text=True, cwd=str(ROOT))
+            return out.read_text(encoding='utf-8')
+
+    def test_each_tier_has_its_own_blob(self):
+        sys.path.insert(0, str(ROOT / 'scripts'))
+        import build_ui_font_subset as sub
+
+        paths = {tier: sub.core_tier_path(tier) for tier in sub.CORE_TIERS}
+        self.assertEqual(sorted(path.name for path in paths.values()),
+                         ['cjk_core_3500.dat', 'cjk_core_8105.dat'])
+        for tier, path in paths.items():
+            self.assertEqual(path.read_bytes(), sub.core_carriers()[tier],
+                             f'{path.name} is not the {tier} carrier')
+        self.assertNotEqual(paths['3500'].read_bytes(), paths['8105'].read_bytes())
+
+    def test_manifests_for_two_layouts_point_at_different_files(self):
+        xip = self._manifest('readpico_pdf_jjwxc')
+        wide = self._manifest('readpico_jjwxc')
+        row = re.compile(r'^data\tcore\t(\S+)\t(\S+)\t(\d+)\t(\S+)\t(\S+)$', re.M)
+        a, b = row.search(xip).groups(), row.search(wide).groups()
+        self.assertEqual(a[4], 'build/cjk_core_3500.dat')
+        self.assertEqual(b[4], 'build/cjk_core_8105.dat')
+        self.assertNotEqual(a[2], b[2], 'both layouts describe the same carrier size')
+        for cells in (a, b):
+            blob = ROOT / cells[4]
+            self.assertEqual(blob.stat().st_size, int(cells[2]))
+            self.assertEqual(hashlib.sha256(blob.read_bytes()).hexdigest(), cells[3],
+                             f'{cells[4]} does not match the manifest that names it')
+
+    def test_tier_selection_follows_the_partition(self):
+        # The XIP partition leaves 2,097,152 - 0x15c000 bytes behind the other blobs,
+        # which only the smaller carrier fits; assert the choice, not just the arithmetic.
+        sys.path.insert(0, str(ROOT / 'scripts'))
+        import generate_data_manifest as gen
+
+        offset = gen.read_cpp_constant(str(ROOT / 'src' / 'SystemCoreFont.h'), 'kPartitionOffset')
+        sizes = gen.core_tier_sizes(str(ROOT))
+        self.assertEqual(gen.choose_core_tier(sizes, offset, 2 * 1024 * 1024), '3500')
+        self.assertEqual(gen.choose_core_tier(sizes, offset, 3125 * 1024), '8105')
+        self.assertIsNone(gen.choose_core_tier(sizes, offset, 700 * 1024))
+
+    def test_no_tier_would_fall_back_to_the_ambiguous_alias(self):
+        """Negative control: without a tier the path is the single shared name.
+
+        That is exactly the shape that allowed one target's build to overwrite the other
+        target's carrier, so it must stay visible in the code rather than accidental.
+        """
+        sys.path.insert(0, str(ROOT / 'scripts'))
+        import generate_data_manifest as gen
+
+        self.assertEqual(gen.core_blob_path(str(ROOT), None), str(ROOT / 'build' / 'cjk_core.dat'))
+        self.assertNotEqual(gen.core_blob_path(str(ROOT), '3500'),
+                            gen.core_blob_path(str(ROOT), '8105'))
 
 
 if __name__ == '__main__':

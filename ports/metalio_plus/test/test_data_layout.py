@@ -85,5 +85,68 @@ class DataLayoutTest(unittest.TestCase):
         self.assertLess(reserved, size)
 
 
+class ManifestDrivenAddressesTest(unittest.TestCase):
+    """Plus packaging/flasher must read addresses from the manifest, not remember them.
+
+    package_metalio_plus.py used to print pinyin 0xCD0000 / i18n 0xDD0000 / emoji
+    0xE30000 / core 0xE50000 as literals, and three of those were wrong once the i18n
+    pack and the core tier moved -- a user following the bundle notes would write packs
+    where nothing reads them, which is the same silent failure as flashing the wrong
+    partition map. These tests need build artifacts, so they skip on a bare checkout.
+    """
+
+    MANIFEST = ROOT / "build/data_manifest_plus.txt"
+
+    def setUp(self) -> None:
+        if not self.MANIFEST.is_file():
+            self.skipTest("no build/data_manifest_plus.txt; run scripts/generate_data_manifest.py")
+        import sys
+
+        for path in (ROOT / "scripts", ROOT / "ports/metalio_plus/scripts"):
+            if str(path) not in sys.path:
+                sys.path.insert(0, str(path))
+        import data_manifest
+        import flash_metalio_plus
+        import package_metalio_plus
+
+        self.dm = data_manifest
+        self.flash = flash_metalio_plus
+        self.pack = package_metalio_plus
+        self.rows = package_metalio_plus.manifest_rows(ROOT)
+
+    def test_addresses_match_the_headers(self) -> None:
+        base, _size = spiffs()
+        for name in CONSTANTS:
+            row = next((r for r in self.rows if r["name"] == name), None)
+            self.assertIsNotNone(row, f"manifest has no {name} row")
+            want = base + offset(HEADERS[name], CONSTANTS[name])
+            self.assertEqual(int(row["address"]), want,
+                             "%s: manifest says 0x%X, headers say 0x%X"
+                             % (name, int(row["address"]), want))
+
+    def test_core_resolves_to_the_tiered_carrier(self) -> None:
+        core = self.dm.blob(ROOT, self.MANIFEST, "core")
+        self.assertIsNotNone(core, "manifest names no readable core blob")
+        self.assertEqual(core.name, "cjk_core_8105.dat",
+                         "the Plus partition holds the wide carrier; the alias cannot prove it")
+        self.assertEqual(self.flash.core_blob(None), core)
+
+    def test_pack_address_refuses_a_mismatched_blob(self) -> None:
+        # Negative control: hand the packer the other tier under the core row. It is a
+        # valid CPFZ carrier, so a header check would pass it -- only size/sha against the
+        # manifest catches it.
+        other = ROOT / "build/cjk_core_3500.dat"
+        if not other.is_file():
+            self.skipTest("no cjk_core_3500.dat to test the guard against")
+        with self.assertRaises(SystemExit):
+            self.pack.pack_address(self.rows, other, "core")
+
+    def test_no_hardcoded_pack_addresses_remain(self) -> None:
+        text = (ROOT / "ports/metalio_plus/scripts/package_metalio_plus.py").read_text(encoding="utf-8")
+        for stale in ("flash at 0xDD0000", "flash at 0xE30000", "flash at 0xE50000",
+                      "flash at 0xCD0000", "flash at 0xD60000"):
+            self.assertNotIn(stale, text, "%s came back; addresses come from the manifest" % stale)
+
+
 if __name__ == "__main__":
     unittest.main()

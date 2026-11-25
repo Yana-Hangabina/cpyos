@@ -415,7 +415,7 @@ Every `cpyos-plus-*` release carries, next to the firmware:
 | `plus-pdfmod.bin` | MuPDF engine, paired to that image's ELF SHA | `/.crosspoint/pdf/pdfmod.bin` on the card (or the pinned **PDF engine** row on the Plugins page) |
 | `plus-pdf-assets.bin` | font/CMap bundle for the engine | card root `/pdf_assets.bin`; installed at boot |
 | `plus-pdf-engine-manifest.txt` | one manifest line for this exact tag | consumed by the in-reader updater |
-| `pinyin.dat`, `web_pack.dat`, `hyphen.dat`, `i18n_pack.dat`, `emoji.dat`, `cjk_core.dat` | data partition blobs | spiffs via `flash_plus_data.py` / `data_manifest_plus.txt` |
+| `pinyin.dat`, `web_pack.dat`, `hyphen.dat`, `i18n_pack.dat`, `emoji.dat`, `cjk_core_8105.dat` | data partition blobs | spiffs via `flash_plus_data.py` / `data_manifest_plus.txt` (the core carrier is named after its tier; `cjk_core.dat` is only the last-built alias) |
 
 CloudZao OTA writes **only** the app slot: languages other than EN/ZH, pinyin,
 hyphenation, the emoji face and the 8,105-glyph reading core stay absent until

@@ -60,6 +60,20 @@ EXT_TTF = ROOT / "assets" / "fonts" / "CPYOSWorldScripts-UI.ttf"
 EXT_DEF = ROOT / "assets" / "fonts" / "cpyos_ui_ext.def"
 CORE_DAT = ROOT / "build" / "cjk_core.dat"
 
+
+def core_tier_path(tier: str) -> pathlib.Path:
+    """The blob for one specific tier.
+
+    Two targets read the same SystemCoreFont offset but fit different tiers: the Read
+    Pico XIP layout takes 3,500, the Plus layout takes 8,105. With a single filename the
+    second manifest generated on a machine described a blob the first one had already
+    overwritten, so flashing the Plus from an older manifest would write the smaller core
+    at the Plus offset -- and the partition would still pass every header check, just with
+    less Han coverage. Naming the artifact after its tier makes that impossible rather
+    than merely detectable; CORE_DAT stays as an alias for the last one built.
+    """
+    return ROOT / "build" / f"cjk_core_{tier}.dat"
+
 # Tier-1 reading core, by name of what it covers. The carrier is one file at one
 # partition offset, but the partition is not the same size on every target: the
 # Read Pico XIP layout has 2.0 MiB of spiffs behind five other blobs, which only
@@ -277,6 +291,12 @@ def _carrier(raw: bytes) -> bytes:
     return header + packed
 
 
+def core_outputs(tier: str) -> dict[str, bytes]:
+    """The tiered blob plus the compatibility alias."""
+    blob = core_carriers()[tier]
+    return {str(core_tier_path(tier)): blob, str(CORE_DAT): blob}
+
+
 def core_carriers() -> dict[str, bytes]:
     """Every tier's compressed carrier, largest coverage first.
 
@@ -293,7 +313,7 @@ def build(*, core: bool = True, core_only: bool = False,
         raise SystemExit(f"unknown --core-tier {core_tier!r}; expected one of "
                          + ", ".join(sorted(CORE_TIERS)))
     if core_only:
-        return {str(CORE_DAT): core_carriers()[core_tier]}
+        return core_outputs(core_tier)
     from fontTools.ttLib import TTFont
 
     cjk = TTFont(str(CJK_SOURCE))
@@ -332,7 +352,7 @@ def build(*, core: bool = True, core_only: bool = False,
     if core:
         # The reader face tier is the caller's decision (see CORE_TIERS); a full
         # build defaults to the tier that fits the tightest shipping layout.
-        outputs[str(CORE_DAT)] = core_carriers()[core_tier]
+        outputs.update(core_outputs(core_tier))
     return outputs
 
 
@@ -353,11 +373,16 @@ def check(outputs: dict[str, bytes]) -> int:
             print(f"MISSING {path.relative_to(ROOT)}")
             failed = True
             continue
+        if name == str(core_tier_path(core_tier)):
+            # Tiered names are unambiguous, so this is a byte-exact comparison again --
+            # which it could not be while one file served two targets.
+            if path.read_bytes() != carriers[core_tier]:
+                print(f"STALE {path.relative_to(ROOT)}; re-run scripts/generate_data_manifest.py")
+                failed = True
+            continue
         if name == str(CORE_DAT):
-            # The on-disk carrier belongs to whichever partition last asked for it,
-            # so any supported tier is current. A byte-for-byte match against one
-            # tier would make the Plus manifest look stale on a Read Pico checkout
-            # -- and a check that fails for a correct file trains people to ignore it.
+            # The alias is whatever was built last on this machine; only require that it
+            # is some current tier, never that it matches a particular target.
             if path.read_bytes() not in carriers.values():
                 print(f"STALE {path.relative_to(ROOT)}; it is not the compressed form "
                       "of any tier in CORE_TIERS -- re-run scripts/generate_data_manifest.py")
