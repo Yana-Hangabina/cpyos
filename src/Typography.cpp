@@ -180,7 +180,8 @@ void apply(GfxRenderer& renderer, const uint8_t scaleIndex) {
   // Arabic text is shaped by lib/MiniBidi into presentation forms that neither app0 face
   // contains (0 codepoints in U+FB50-U+FDFF / U+FE70-U+FEFF), and the only face in the
   // image that does is the built-in RTL family -- so losing this binding does not merely
-  // change a font, it boxes every Arabic/Persian/Hebrew string. See src/UiRtlFontId.h.
+  // change a font, it boxes Arabic and Persian copy. Hebrew is unaffected: its letters
+  // are drawn as stored. See src/UiRtlFontId.h.
   const int emergency = CJK_UI_8_FONT_ID;
   const int shaping = hasFace(renderer, ui_rtl::kFontId) ? ui_rtl::kFontId : 0;
   for (const int id : {SMALL_FONT_ID, UI_10_FONT_ID, UI_12_FONT_ID, CONTROL_18_FONT_ID, NOTOSANS_18_FONT_ID,

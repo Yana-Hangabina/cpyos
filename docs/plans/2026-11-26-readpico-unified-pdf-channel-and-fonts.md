@@ -36,6 +36,9 @@
 | C4 | 「把 UI-contract rebase 到统一 XIP 基线」 | 移出本方案；ui-contract 的「XIP 塞不下」本身是旧表误判（§2.4） | 用户指示 + 分区数字 |
 | C5 | 「旧 NotoSans/Ubuntu 位图是动态国际文字的兜底」 | `kRtlFontId`（ubuntu_12）在 pack 路径下**没有任何 id 回退到它**，是真死重；非汉 UI 覆盖实际来自 `cpyos_ui_ext.def`（438 码位 supplement） | §3.3 |
 | C6 | 「扩展字体列表里没有 core」 | 线上 Pages 清单**含** `cjk-core`；当时看到的更可能是 Pages/CDN 旧缓存或同名覆盖造成的显示混乱；仍需 §4.4 的状态页才能定案 | §4.4 / §5 |
+| C7 | 「`kRtlFontId`（ubuntu_12）没有任何 id 回退到它 ⇒ 真死重，可删 124,658 B」（= 本表 C5 的结论） | **错。** `main.cpp:1042` 明确 `setFallbackFont(CJK_UI_12_FONT_ID, kRtlFontId)`；它在 `SystemFontPack::addFaceId() → removeFont()` 时被擦除（`GfxRenderer::removeFont` 会 erase 以该 id 为 key 的 fallback 项），**typography::apply() 只重建了 emergency、没重建 RTL** —— 所以它是「活的但被断开」的脸，不是死重。删掉 `ubuntu_12` 会永久消灭阿拉伯/波斯语唯一能画 shaping 结果的字体。**阶段 3 第 2 步作废。** | `src/main.cpp:555-557,1041-1042`、`lib/GfxRenderer/GfxRenderer.h:271-288`、`lib/EpdFont/builtinFonts/ubuntu_12_regular.h:6` 的构建命令（NotoSansArabic + `--additional-intervals 0xFE80,0xFEFC` 等） |
+| C8 | 「渲染层不做 shaping，所以阿拉伯/希伯来/波斯必须永久拒绝下载门」（§6.3 与 font-tiers.md 的前提） | **错。** `lib/MiniBidi` 做 UAX#9 **和** `do_shape`（阿拉伯上下文变形 + Lam-Alef 连字）；真正的缺口是 **app0 两片字体一个 presentation form 都没有**（实测 0 个 U+FB50-U+FDFF / U+FE70-U+FEFF），shaping 产物只能由内置 RTL 脸画。⇒ 阿拉伯语的问题不是「要下载」，而是「RTL fallback 链被擦掉」，已在 §15.8 修复；希伯来字母按原样绘制且 app0 覆盖，**不该被拒绝**。 | `lib/MiniBidi/minibidi.h:9,120-143`、`GfxRenderer.cpp:131-160,209` 的 `appendShapedRtlTokens` |
+| C9 | 「语言字体门（§6.3）是 0.8.1 要做的功能」 | **前提被实测否定**：编译期覆盖表算出 **36 种语言系统文案缺字均为 0**（app0 的两片字体正是从这 35 套目录子集出来的）。今天没有语言需要「先下载才能读」。门保留为**防漂移闸门**（新增文案带进 app0 没有的码位时，测试立刻红），不是用户流程。 | `scripts/build_language_font_coverage.py --report`、`src/LanguageFontCoverage.h` |
 
 ---
 
@@ -390,20 +393,38 @@ roles: SMALL=vector12 UI_10=vector14 UI_12=vector16 TITLE=serif-bitmap RTL=(none
 
 ### 阶段 3 —— flash 回收（0.8.1，逐族独立 commit）
 
-1. 先跑 §3.4 的前置证明；
-2. 删 `ubuntu_12`（124,658）；
-3. 删 `notosans_14/16` 及 bold（216,335），保留 `notosans_12_regular` 安全网；
-4. `notoserif_title` 子集重导（约 −50 KB，§6.1）；
-5. `chinese_chess_16` 从 OFL 源重生成 + 脚本入库（§6.2）；
-6. 目标：app0 余量 **362,528 → ≈703,000 B**。
+★ **§3.2/§3.3 的可达性判定方法已被 C7 证伪，整个阶段先停下重做。**
+原方法只看「源码里有没有引用这个符号」，而内置位图脸是**通过 fallback/preferred 图**
+被使用的：`main.cpp` 把 `ubuntu_12` 接成 `CJK_UI_12` 的后备，`UITheme.cpp:37-51` 把
+`notosans_14/16` 接成 UI_10/UI_12/UI_18 的实体 —— 符号名层面全都「无引用」。
 
-### 阶段 4 —— 语言字体门（0.8.1 或 0.8.2，视 EN blob 余量）
+修订后的做法（顺序不能颠倒）：
 
-1. 编译期覆盖表 + 宿主测试；
+1. **先让设备自己报告字体图**：新增 `CMD:FONTGRAPH`，遍历 `getFontMap()` /
+   `fallbackFontMap_` / `supplementalFontMap_` / preferred 绑定，打印「每个 id 的实际可达链」。
+   只有这份运行时输出才算 §3.4 的前置证明；grep 不再算证据。
+2. 逐族判「在**每个出货配置**里都不可达」才允许删（readpico pack / 非 pack / C3 / Plus 四个配置
+   的 `#if` 分支不同，`UITheme.cpp:36-45` 就是一例）。
+3. `notoserif_title` 子集重导（约 −50 KB，§6.1）—— 这条不受影响，纯编译期数据。
+4. `chinese_chess_16` 从 OFL 源重生成 + `build-chess-font.sh` 入库（§6.2）—— 需要真机棋盘 A/B，
+   设备现在归 ui-contract 使用，**排到设备空窗**。
+5. 目标余量在 1–2 步出结果前不写数字（原「≈703,000 B」是建立在 C5 错判上的推算）。
+
+### 阶段 4 —— 语言字体门（按 C9 降级为「防漂移闸门 + 条件实现」）
+
+已完成（§15.8）：编译期覆盖表 `src/LanguageFontCoverage.h` + 生成器 + 18 项宿主检查
+（含枚举顺序对齐 `I18nKeys.h`、逐位重算、编译期 `constexpr` 断言、4 个变异）。
+
+实测结论：**36 种语言的系统文案缺字都是 0**，`gateNeeded()` 全为 false —— 今天没有语言
+需要「先下载才能读」。因此下面 1–5 是**条件步骤**，只有当覆盖表出现非零行、或用户明确
+要求为动态内容（书名/作者/文件名/SSID）加门时才做：
+
+1. ~~编译期覆盖表 + 宿主测试~~ → 已做，并把 `--check` 接进 CI（与 `gen_i18n.py` 同批）；
 2. `Purpose::LanguageGate` 模态页（Wi-Fi 未连时先静默连已保存网络，失败再走 Wi-Fi 页）；
-3. `pendingLanguage` 持久化；
-4. shaping 语言继续拒绝，注释写明原因；
-5. 真机验证：越南语/俄语走下载闭环，阿拉伯语/希伯来语走 `NOT_AVAILABLE`。
+3. `pendingLanguage` 持久化（字体没装好之前不写 `SETTINGS.language`，这条不变量照旧）；
+4. 只把 `kNeedsShapingFace`（阿拉伯/波斯）列为「下载不解决」，**希伯来语不再列为不可用**（C8）；
+5. 真机验证改判：越南语/俄语**无需**闭环验证（app0 自足），改为验证阿拉伯语在修好 RTL 链后
+   确实出字（§15.8 的设备侧判据）。
 
 ### 阶段 5 —— PDF 资产与引擎闭环（0.8.1 或 0.8.2）
 
@@ -617,7 +638,10 @@ bootloader rollback。
 
 1. **语言门是否对非中文语言默认开启**：若目标用户主要是中文，门可以先只对「已装 Tier1 仍不足」
    的语言生效；若面向国际用户，需先补齐 shaping 决策。
-2. **shaping 语言的最终态度**：永久 `NOT_AVAILABLE`，还是接受「无连字形式」的降级显示？
+2. **阿拉伯/波斯语的态度（因 C8 改写）**：字形与连字都由内置 RTL 脸 + MiniBidi 提供，
+   §15.8 已把断掉的链修回；剩下的问题不是「要不要拒绝」，而是
+   **(a)** 要不要在设置里把阿拉伯/波斯标为「实验性」，**(b)** `ubuntu_12_*`（124,658 + 粗体）
+   作为**唯一的 RTL 脸**是否从此不可删（阶段 3 已按此重做）。希伯来语 app0 自足，无需标注。
 3. **衬线标题是否值得走 vector**（省 flash 换 PSRAM）——取决于 0.9.0 的 app 余量实测。
 4. **`CPYOSCore8105` 是否直接进 spiffs**：2.5 MiB 表下理论放得下（8105 包压缩约 1.6 MB），
    但会把自由空间压到约 0；需要决定「自动到位」与「留增长空间」哪个优先。
@@ -766,3 +790,54 @@ grep -E "\[(SUCCESS|FAILED)\]|SystemCoreFont" /tmp/rp_core.log | tail
 `[CORE] repaired the core CRC marker from a content check` /
 `[CORE] <path> is not this build's core size …; keeping the installed face`
 两条新日志即证明规则在线上生效。
+
+
+## 15.8 阶段 2 的一部分 + 阶段 4.1 + C7/C8 的修复（2026-11-26）
+
+本轮仍**没有构建、没有刷写**（ui-contract 在跑 `pio run -e readpico_pdf_jjwxc`，设备归它使用）。
+做的事全部有宿主证据。
+
+| 改动 | 落点 | 验证 |
+|---|---|---|
+| 语言字体覆盖表：逐语言（含 EN 回退键）算缺字、映射到 Tier1/可下载包、标 `kNeedsShapingFace` / `kRtlScript` | [scripts/build_language_font_coverage.py](../../scripts/build_language_font_coverage.py) → [src/LanguageFontCoverage.h](../../src/LanguageFontCoverage.h) | `python3 -m unittest scripts.tests.test_language_font_coverage` **10 项**；`--report` 36 语言全 0 missing |
+| 无 fontTools 依赖的 sfnt cmap 读取（第四份重复实现收敛成一份） | [scripts/font_cmap.py](../../scripts/font_cmap.py) | 计数与文档一致（UI 1,520 / ext 438 / core 3,639 / 8105 9,044 / world 27,267） |
+| ★ **C7/C8 的修复**：`typography::apply()` 重建角色 fallback 时把 RTL 脸接回 backup 槽 | [src/Typography.cpp](../../src/Typography.cpp)、[src/UiRtlFontId.h](../../src/UiRtlFontId.h) | `scripts.tests.test_rtl_fallback` **8 项**（含 id 与 main.cpp 对齐、注册顺序、以及「app0 一个 presentation form 都没有 / RTL 构建命令确实带那些 interval」两条前提实测） |
+| 宿主侧把生成头**真的编译**一遍 | 同上（`test_header_compiles_and_its_predicates_are_constexpr`） | 用 g++ 编 `constexpr` 断言；手工破坏头部 → 该项变红（已验），证明不是空断言 |
+| 文档纠错 | [docs/engineering/font-tiers.md](../../docs/engineering/font-tiers.md)（426→438；删掉「渲染层无 shaping」的错误前提；写清 do_shape 产物与 RTL 脸）、[docs/engineering/generated-files.md](../../docs/engineering/generated-files.md)（登记新生成头） | 文本审查 |
+
+### 为什么 RTL 这条比覆盖表更要紧
+
+阿拉伯语/波斯语文案在 0.8.x 里**必然出方框**，而且没有任何日志会说明原因：
+
+1. `main.cpp:1042` 把 `CJK_UI_12 → kRtlFontId` 接好；
+2. `SystemFontPack::addFaceId()` 为装矢量面而 `removeFont(CJK_UI_12)`；
+3. `GfxRenderer::removeFont()`（`GfxRenderer.h:277-282`）把以该 id 为 key 的 fallback 项**整条 erase**；
+4. `typography::apply()` 注释里已经写着「removeFont 清了 fallbacks」，但它只补了 emergency；
+5. `resolveTextFontId()` 在 `fallbackFontMap_` 没有条目时**直接返回**（`GfxRenderer.cpp:371-372`），
+   于是候选链里根本没有 RTL 脸；
+6. app0 两片字体对 U+FB50-U+FDFF / U+FE70-U+FEFF 的覆盖是 **0**（实测），shaping 产物无处可画。
+
+⇒ 修复是把 RTL 脸放回 backup 槽（`setFallbackFont(id, emergency, shaping)`，两处循环都放），
+并用 `hasFace()` 保住未注册该脸的构建（C3/非 high-DPI 分支）。
+
+**仍需设备确认（本轮禁止刷写）**：阿拉伯语 UI 出字。判据不是日志而是截帧：
+选阿拉伯语 → 设置页应显示连字形式的阿拉伯文而不是方框；`REFRESHMAP`/字体状态行里
+`RTL=` 不再是 `(none)`（§6.4 的状态页尚未实现，先用截帧判定）。
+
+### 阶段 3 的状态
+
+按 C7 重写（见 §7）：`ubuntu_12` 不可删；`notosans_14/16` 的判定也必须改用运行时字体图，
+新增 `CMD:FONTGRAPH` 作为 §3.4 的唯一可接受证据。**在设备空窗之前不删任何内置位图族。**
+
+### 阶段 2 剩下的（按依赖排序）
+
+1. `core-<crc8>.ttf` 自描述文件名 + CPFZ reserved 里的 tier 标签（纯函数进 `SystemCoreFontCheck.h`，可宿主测）；
+2. 命名分层 `CPYOSCore3500/8105` + 旧 `CPYOSCJKCore` 共存/迁移；
+3. FontExtras 清单 `manifest-v2.txt`（**与站点资产同批改**，否则代码与线上清单会新造一处漂移）；
+4. 分区直读注册（不依赖 SD）；
+5. 字体状态页 + `CMD:FONTSTATUS`（`main.cpp` 归 Wi-Fi agent，命令入口留到构建轮）；
+6. core 不可用时的开机门（与 阶段 4 的条件步骤合并判断）。
+
+其中 1–2 需要改 `SdCardFontSystem.cpp` 的 3 处 `kFamilyName` 比较（`isFamily()` 化），
+3 需要同时改 `site/fonts` 与 Pages 清单，5–6 需要 `main.cpp` 与 i18n 键 ——
+**都不适合在没有构建的情况下堆**，故按上表顺序，等树空闲时一批一批做。

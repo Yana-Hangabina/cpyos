@@ -213,16 +213,32 @@ until the next reader/app entry.
 
 The CJK family never contained Vietnamese tone marks, Czech/Polish/Turkish
 diacritics or Arabic/Hebrew. `ui_script_font` registers a 25 KB supplement whose
-426 codepoints are exactly the non-CJK UI vocabulary. `resolveTextFontId` picks
+438 codepoints are exactly the non-CJK UI vocabulary. `resolveTextFontId` picks
 it for a Czech or Vietnamese label and keeps Chinese labels on the CJK face.
+
+Coverage is compiled in, not guessed: `scripts/build_language_font_coverage.py`
+reads every catalogue (including the English keys a language falls back to) and
+writes `src/LanguageFontCoverage.h`. Today it reports **zero missing codepoints for
+all 36 languages** — app0's two faces were subset from these very catalogues — so
+there is currently no language that needs a font download before it can be read.
+That is a property to keep, not to assume: the accompanying test fails if a future
+translation introduces a script the subset does not carry.
 
 Limits:
 
-* Arabic/Persian render the correct glyphs but **not joined**: the renderer has
-  no GSUB/shaping engine. Thai/Devanagari would need mark positioning and
-  reordering; there are no translations for them yet.
-* Hebrew relies on the existing bidi pass; letters are not shaped, which is
-  correct for Hebrew.
+* Arabic/Persian are drawn through **`lib/MiniBidi`**, which applies UAX#9 reordering
+  and contextual shaping (`do_shape`, including Lam-Alef ligation). The shaped output
+  uses Arabic Presentation Forms (U+FB50–U+FDFF, U+FE70–U+FEFF): **neither app0 face
+  contains a single one of them** (measured 0), and the only face in the image that
+  does is the built-in RTL family — `ubuntu_12_regular.h`, built from Ubuntu +
+  NotoSansHebrew + NotoSansArabic with those intervals added. So Arabic needs no
+  download but does need that fallback reachable, and `SystemFontPack::addFaceId()`
+  clears it as a side effect of `removeFont()`. `typography::apply()` rebinds it;
+  `src/UiRtlFontId.h` and `scripts/tests/test_rtl_fallback.py` hold the details.
+  A static catalogue scan cannot see this class of gap, because the codepoints appear
+  at draw time.
+* Hebrew relies on the same bidi pass; its letters are not shaped, which is correct
+  for Hebrew, and app0 covers them — so it is not in the table's shaping flag.
 * A mixed string such as "中文 Česky" may still choose one face for the whole
   run and draw tofu for the other script. Mixed-script UI labels are avoided;
   per-codepoint fallback is a larger layout change.
@@ -234,7 +250,10 @@ Limits:
 python3 scripts/build_ui_font_subset.py          # UI TTF/.def, ext TTF/.def, chars_ui.txt, build/cjk_core.dat
 python3 scripts/build_ui_font_subset.py --check  # fail when an asset is stale
 python3 scripts/generate_data_manifest.py         # adds the core row, verifies the partition layout
+python3 scripts/build_language_font_coverage.py    # src/LanguageFontCoverage.h
+python3 scripts/build_language_font_coverage.py --check
 python3 -m unittest scripts.tests.test_system_font_pack
+python3 -m unittest scripts.tests.test_language_font_coverage scripts.tests.test_rtl_fallback
 ```
 
 `build_ui_font_subset.py` fails if a UI codepoint has no face. The test suite
