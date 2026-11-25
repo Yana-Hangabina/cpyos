@@ -1057,6 +1057,42 @@ Mac Roman 是 8 位遗留表，同一个槽位映射到不同字符，**不能�
 任务 #11（全量 discover 的 CI 结果）现在更值得做：**契约第一次真正进 CI**，
 如果 CI 上那些模块仍然红，需要能区分「本计划的闸门红」与「既有漂移红」。
 
+## 15.23 阶段 1 七条逐项复核（2026-11-26，用命令而不是凭记忆）
+
+任务 #1 早先标了「完成」，本轮逐条重验，结论：**七条都成立，但两条的落点与本节原话不同**，
+照原话去找会以为没做。
+
+| 条 | 计划原话 | 实测落点 |
+|---|---|---|
+| 1 | dev workflow 去掉 `--no-core` | `.github/workflows/` 里 `--no-core` **0 命中** ✓ |
+| 2 | `generate_data_manifest.py`：声明 SYSTEM_FONT_PACK 却无 core → 硬失败 | **不在生成器里**。生成器只按分区容量选 tier（放不下且显式 `--no-core` 才 warn/fail）；真正的硬失败在 `build_cpyos_release.py:280`（`REQUIRED_DATA_ROLES` 含 core，缺任一角色即 fail，报错文案点名「书标题/书架汉字变方框」），且 `test_cpyos_release_packs.py:81` 逐个角色都测过 ⇒ 语义达成，位置不同 |
+| 3 | `verify_device_packs.py` 六包一律必核对 | `required = (pinyin, hyphen, i18n, web, emoji, core)` ✓ |
+| 4 | `flash_device.sh --skip-data` 缺 core 拒绝 | `--skip-data` 前做包头比对预检 + `--allow-stale-data` 仅调试（`:113` 还拒绝误用）✓ |
+| 5 | 注释与 `nightly_targets` 漂移 | 注释已改成「Full flash is the release path…」；`nightly_targets.py:108/111` 明确 `readpico_nightly` 的扩展关系 ✓ |
+| 6 | 文档/AGENTS 同步，删除 `readpico_jjwxc` 发布描述 | `private-book-source.md:138` 已写「only Read Pico release target = XIP」；**外层 `AGENTS.md` 今天才修**（`39e380c`，11 行命令/散文）——它此前一直指挥 agent 去构建 `.pio/build/readpico_jjwxc`，而 bundler 的 `ENVIRONMENT`/`OTA_LAYOUT`/六包描述的是 `readpico_pdf_jjwxc`。**还剩 1 处未改**：该文件第 8242 行仍在别的会话未提交的段落里（见下） |
+| 7 | CI 断言三条 | 「packs 必含 core」= 第 2 条；「SHA256SUMS 必含 cjk_core」= **传递成立**（`verify_release_artifacts.py:227` 要求 SHA256SUMS 覆盖 manifest 里每个资产，而 core 是必需资产）；「镜像必含 PDF 符号」= 同一文件 `:260+` 校验 CPM1 magic/ABI/host-API/layoutKey（属 PDF 会话，正在被改） |
+
+### 遗留（发版轮）
+
+`AGENTS.md:8242` 仍写「`readpico_jjwxc`（发布目标）」，但那行**在别的会话未追加完的段落里**，
+不由我改。要么他们自己改，要么发版轮在同步 public 时一并纠正 —— **不要为了统一口径去动别人
+正在写的段落**。
+
+### ★ 共享树里做部分暂存的教训（本轮差点提交别人的工作）
+
+第一次我给 `AGENTS.md` 挑「只属于我的 hunk」，用的是「新增行里含 `readpico_pdf_jjwxc`」这个
+子串判据 —— 结果 **7 个 hunk 全保留、暂存区出现 206/11**：别人那段新写的 §69.9 内容里**也提到
+这个 env 名**，子串判据根本区分不了「我改的 env 名」和「别人提到这个 env 名」。
+按行号范围筛（跳过 old line 40 与 8084 两个 hunk）拼 patch 又报 `corrupt patch`。
+
+**可靠做法是不碰 patch**：用 `git show HEAD:AGENTS.md` 拿到正本，在内存里只做我那 11 行的替换，
+`git hash-object -w` + `git update-index --cacheinfo` 把这个 blob 直接写进索引。
+判据是**数字本身**：暂存应为 `11/11`（一行改一行 = 一加一删），出现 `206/11` 就说明裹进了别人
+整段新增。提交后再验 `git diff --numstat` = 他们那 195 行仍未暂存、工作树内容完好、`git stash` 空。
+⇒ 通则：**在共享树里做部分暂存，用「blob 重建 + 计数校验」，别用「按文本内容筛 hunk」**；
+文本内容正是别人也会写的东西，计数不会撒谎。
+
+
 ## 15.22 --full-install-only 不再能静默通过 + 构建窗口的真实门槛（2026-11-26）
 
 ### 闸门
