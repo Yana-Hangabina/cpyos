@@ -1,35 +1,38 @@
 # 脆皮鸭 CPYOS
 
-面向 **Read Pico（小纸 Pico，RDP-G01-W）** 墨水屏的阅读系统，基于 [CrossMux](https://github.com/0x1abin/crossmux) 开发。
+面向 **Read Pico（小纸 Pico，RDP-G01-W）** 与 **Metalio E-INK4 Plus（无名 4.7″，ESP32-S31）** 两款墨水屏的阅读系统，基于 [CrossMux](https://github.com/0x1abin/crossmux) 开发。
 
 官网与网页刷机：<https://yana-hangabina.github.io/cpyos/><br>
 发布、完整安装包与校验和：<https://github.com/Yana-Hangabina/cpyos/releases>
 
 ## 这是什么
 
-CPYOS 只面向 Read Pico，目标是让这块 4.7 英寸墨水屏能舒服地读中文网络小说、本地书和网页。
+CPYOS 面向 Read Pico 与 Metalio E-INK4 Plus，目标是让墨水屏能舒服地读中文网络小说、本地书和网页。
 
 它在 CrossMux 的基础上做了这些事：
 
 - 重做界面，首页、书架、找书、我的和阅读器按墨水屏重新排版；
 - 内置晋江文学城客户端和网页阅读；
 - 统一中文字体、拼音输入、断词和 emoji 回退；
-- 针对这块面板做局部刷新、抗锯齿和翻页效果；
-- 提供设备内 OTA 与网页刷机。
+- 针对两块面板做局部刷新、抗锯齿和翻页效果；
+- 提供设备内 OTA、网页刷机（Read Pico）与完整安装脚本（Plus）。
 
-> **Metalio E-INK4 Plus（4.7″，ESP32-S31，1216×684 并口墨水屏）是实验性移植：尚未实机验证，也没有预编译包。**
-> 独立的 ESP-IDF 6.1 工程在 `ports/metalio_plus/`：显示（E0470A14-AF / GC16）、
-> TPS65185/TCA9555、FT6336U、4-bit SD、BQ27220 电量计与 PCF8563 RTC 已链接；提供四种构建——
-> 纯 BSP、bring-up 状态页（`CPYOS_UI_PROBE=1`）、**端到端阅读 demo**（`CPYOS_READER_DEMO=1`：
-> SD 扫描 → EPUB 解析 → 排版 → 上屏，触摸/盖板键翻页与跨章），以及 **完整 CPYOS Activity 壳**
-> （`CPYOS_SHELL_DEMO=1`：首页/书架/设置/应用/阅读器/文件浏览/睡眠，主题、字体、i18n、
-> 真实 `esp_wifi` + `esp_tls`）。16 级文字与窗口局部刷新已实现，但**全部未经实机验证**。
-> 受 app0 7.19 MiB 限制，目前只编 EN+ZH、CJK 共用 12pt 字面，游戏/AirPage/PixelSwitch 与
-> 网页服务/Calibre 页面不编入；**OTA 发布通道、USB MSC、BLE 尚未移植**（受保护 EPUB 与字体扩展已接入）。
-> 它使用另一套 SoC 与显示/电源拓扑，不在本项目的预编译目标内。源码树中的 `metalio_eink4`
-> 环境对应的是 3.97″ 的 Metalio E-Ink 4（ESP32-S3 + SSD1677 SPI），与 Plus 不是同一台设备。
-> **请勿把 Read Pico 固件刷到 Plus 上。** 移植分析见
+> **Metalio E-INK4 Plus（4.7″，ESP32-S31，1216×684 并口墨水屏）自 0.8.0-e4p 起正式支持。**
+> 它与 Read Pico 共用同一套 Activity、阅读器、字体与数据包，但 SoC 与显示/电源拓扑不同，
+> 固件和分区表**不可互换**。独立工程在 `ports/metalio_plus/`（ESP-IDF 6.1，`esp32s31` target），
+> 源码、构建与刷写说明见 [`ports/metalio_plus/README.md`](ports/metalio_plus/README.md) 与
 > [`docs/engineering/metalio-eink4-plus.md`](docs/engineering/metalio-eink4-plus.md)。
+>
+> **安装方式**（详见下文「安装」）：
+> - 在官网刷机页选择设备后执行完整安装；Plus 会写入分区表、两个应用槽和六个数据包（含阅读字库）；
+> - 也可以从发布页下载 `cpyos-plus-0.8.0-e4p.bin`、分区表与六个数据包，用仓库脚本
+>   `ports/metalio_plus/scripts/flash_metalio_plus.py --layout port-ota --full-install` 手动写入；
+>   不要只写 app 分区，否则会缺少语言包/emoji/阅读字库；
+> - **CloudZao 固件市场只写一个 app 镜像**，只能在已完成完整安装的设备上做后续应用更新，
+>   不能把原厂设备变成 CPYOS（它不写分区表和数据分区）。两条更新通道不要在同一次更新中混用。
+>
+> `metalio_eink4` 环境对应的是 3.97″ 的 Metalio E-Ink 4（ESP32-S3 + SSD1677 SPI），
+> 与 Plus 不是同一台设备。**请勿把 Read Pico 固件刷到 Plus 上，反之亦然。**
 
 ## 相对 CrossMux 上游的新增与改进
 
@@ -57,7 +60,7 @@ CPYOS 只面向 Read Pico，目标是让这块 4.7 英寸墨水屏能舒服地�
 ### 中文与字体
 
 - 一套覆盖 8,105 个通用规范汉字 + GB2312 的可缩放中文字体，界面、书名、晋江与正文共用。
-- 界面字号与阅读字号分开设置（阅读 10–40pt，按屏幕尺寸自动收窄；固定 .cpfont 只列自带字号，并在两端提供一个内置字体档）；生僻字可放 SD 卡完整字体。
+- 界面字号与阅读字号分开设置（阅读 10–34pt）；生僻字可放 SD 卡完整字体。
 - 离线拼音书名搜索与连续拼音输入；11 种语言断词按需加载。
 - 内置部分 emoji 字形；Wi-Fi 名称、书名和正文里的常见 emoji 不再显示方框。
 - 可选扩展字体包（完整 Emoji、扩展中文、多语言文字）按需下载到 SD 卡，缺字时自动提示；字体不占固件空间。
@@ -78,53 +81,58 @@ CPYOS 只面向 Read Pico，目标是让这块 4.7 英寸墨水屏能舒服地�
 
 ## 安装
 
-预编译包**只面向 Read Pico**。**不要**把这里的固件刷到 Metalio E-INK4 Plus 或其它 ESP32 设备上：Plus 使用 ESP32-S31，分区表、面板接口和电源拓扑都不同。第一次安装前先做整片 16 MiB 备份，并把备份放到另一台机器上：
+预编译包覆盖 **Read Pico** 与 **Metalio E-INK4 Plus**，但两者的安装方式不同，固件与分区表不可互换。
+
+### Read Pico（小纸 Pico）
+
+Read Pico 没有 BOOT/RESET 按钮，第一次安装前先做 16 MiB 整片备份，并把备份放到另一台机器上：
 
 ```bash
 python -m esptool --chip esp32s3 read_flash 0x0 0x1000000 readpico-backup.bin
 ```
 
-然后用桌面版 Chrome 或 Edge 打开[官网刷机页](https://yana-hangabina.github.io/cpyos/#install)：
+然后用桌面版 Chrome 或 Edge 打开[官网刷机页](https://yana-hangabina.github.io/cpyos/#install)：先选择「小纸 Pico」，再点完整安装。
 
 - **首次安装 / 恢复**：从出厂固件或 CrossMux 1.6.5 切换时使用，会重建分区表；
 - **从 CPYOS 升级**：已经在跑 CPYOS 的设备使用，保留设置和数据分区。
 
-设备内 OTA 在 **设置 → 系统 → 检查更新**。OTA 只写非活动的 app 槽和需要更新的数据包，不动 SD 卡、书库和设置。
+0.8.0 更换了 Read Pico 的分区布局（XIP PDF 引擎 + 2.0 MiB 数据分区），**0.7.0 及更早版本必须用网页
+完整安装**，不能用 OTA。设备内 OTA 在 **设置 → 系统 → 检查更新**，只写非活动的 app 槽和需要更新的
+数据包，不动 SD 卡、书库和设置。
 
 **0.2.1 及更早版本**的设备 OTA 清单在 GitHub Pages，部分网络无法访问，请先用官网网页刷机升级一次。
 
-设备 OTA 会同时更新 app 与数据包；只有分区表或包格式发生破坏性变化时，才需要完整安装或网页刷机。完整包的偏移量、校验和与手动命令见包内 `FLASH.md` 和 `SHA256SUMS`。
+### Metalio E-INK4 Plus（无名 4.7″）
 
-### PDF / XIP 构建（本分支）
+Plus 使用 ESP32-S31。在刷机页选择该设备后执行完整安装：
 
-带 MuPDF 引擎的构建使用独立的 `pdfmod` 分区，分区表与普通固件**不同**：
-app0 5.5 MiB、app1 5.375 MiB、`pdfmod` 1.875 MiB（普通固件是 6.375 MiB 双槽）。
-因此在普通固件与 PDF/XIP 固件之间切换时：
+1. 先自行备份整片 16 MiB Flash（网页安装器不自动备份；手动脚本可加 `--backup plus-16m.bin`）；
+2. 从发布页下载 `cpyos-plus-0.8.0-e4p.bin`（应用）、`cpyos-plus-0.8.0-e4p-partition-table.bin`
+   （分区表）和六个数据包（`pinyin.dat`、`web_pack.dat`、`hyphen.dat`、`i18n_pack.dat`、
+   `emoji.dat`、`cjk_core.dat`）；
+3. 也可以手动执行同一安装流程（官网一键刷机失败时的备用路径）：
 
-- **必须使用「首次安装 / 恢复」完整刷写**（网页刷机，或 `python3 scripts/flash_pdf_xip.py --first-install`），
-  不能使用设备内 OTA，也不能点网页上的「从 CPYOS 升级」——布局不同，app1/数据分区会重叠。
-- **更新 PDF 引擎不需要刷机**：设置 → **PDF 引擎**（与「应用」「WiFi 网络」「日期与时间」同一列表，
-  仅 XIP 构建有这一行）→ **检查更新**。设备会静默连接已保存的
-  Wi-Fi、取引擎清单、下载，并在**擦写之前**校验大小、SHA-256 与「这份引擎是否配当前固件」，
-  三项都对才写 `pdfmod` 分区；SD 卡、书库与设置都不受影响，下载过程显示真实进度且可取消。
-- 没有网络时的兜底：把 `pdfmod.bin` 拷到 TF 卡根目录，同一菜单选「从 /pdfmod.bin 安装？」。
-- 三种提示都是**保护**而不是故障：「SD 卡无 /pdfmod.bin」、
-  「引擎与固件不匹配」（那份引擎是按另一版固件的符号地址链接的）、以及正开着 PDF 时拒绝安装
-  （不能替换正在执行的引擎）。
-- 上述「检查更新」依赖维护者把引擎清单与二进制发布到站点（配方见
-  `docs/engineering/pdf-xip.md`）；未发布时该菜单只会报无法获取列表。
-- 刷机侧：PDF 引擎是单独的 `build/pdfmod.bin`，`scripts/flash_pdf_xip.py --pdfmod-only`
-  只重写引擎、不动 app；`--first-install/--full` 会**先读设备真实的分区表**，如果这次改表会把
-  数据分区挪位就直接拒绝（否则设备照常启动、而拼音/断词/语言包/web/emoji 全部静默失效）。
-- app 本身一旦改动，模块必须按新固件重建并一起刷入（模块按 app 的绝对符号地址链接）。
-- 文本页按 EPUB 阅读器设置重排（字体、字号、页边距、行距、段距、首行缩进、对齐）；
-  开启断词后英文长词按读音断行并带行尾连字符。图片、表格与多栏页保留位图渲染；
-  图片页会自动裁掉白边并按阅读器页边距等比适配。
-- 加密 PDF 会在设备上弹出密码键盘；密码只留在内存中，不写 SD、不写日志。
-  书签、批注和高亮会保存在书的缓存目录，PDF 自带目录会出现在阅读器 Contents 面板。
-- 阅读器工具栏的「排版」打开文字设置；面板切换只重绘 chrome，不再每次重排页面。
-  长按文本可选中文字并使用与 EPUB 阅读器相同的动作栏创建高亮或批注。
-- 依赖外部 CMap 的中文 PDF 需要先把 CMaps 放到 SD 的 `/.crosspoint/cmaps`。
+```bash
+python3 ports/metalio_plus/scripts/flash_metalio_plus.py --layout port-ota --slot both \
+  --full-install --allow-versioned --backup plus-16m.bin \
+  --firmware cpyos-plus-0.8.0-e4p.bin \
+  --partition-table cpyos-plus-0.8.0-e4p-partition-table.bin \
+  --pinyin pinyin.dat --web web_pack.dat --hyphen hyphen.dat \
+  --i18n i18n_pack.dat --emoji emoji.dat --core cjk_core.dat
+```
+
+若串口里找不到设备：先长按电源彻底断电，再上电重试。CPYOS 没有「设置 → 升级与恢复 → BOOT 刷机」入口；要切换到 kiikoread 等第三方固件，可先执行 `python -m esptool --chip esp32s31 --no-stub --before usb_reset --after no_reset chip-id` 让设备停在 ROM 下载模式，再打开对方的刷机页。第三方刷机失败后设备可能停在下载/Stub 模式，屏幕保持最后一帧且触摸无效，长按电源断电再上电即可。详细参数与恢复方法见 [`ports/metalio_plus/README.md`](ports/metalio_plus/README.md)。
+
+**CloudZao 固件市场**（搜索「脆皮鸭CPYOS」）只能写一个 app 镜像（`0x10000`），
+**仅适用于已经完成完整安装的设备**做后续应用更新；它不会写分区表、bootloader 或数据分区，
+因此不能让原厂设备变成 CPYOS，也不能用来补齐缺失的语言包/阅读字库。设备内「系统更新」写的是
+非活动槽并切换 otadata，与市场更新是两条通道，**不要在同一次更新里混用**。
+
+### 数据包与校验
+
+设备 OTA 会同时更新 app 与数据包；只有分区表或包格式发生破坏性变化时，才需要完整安装或网页刷机。
+完整包的偏移量、校验和与手动命令见包内 `FLASH.md` 和 `SHA256SUMS`；Plus 另见
+`ports/metalio_plus/README.md`。
 
 ## 从源码构建
 

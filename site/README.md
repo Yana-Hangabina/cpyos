@@ -35,11 +35,19 @@ first paint by the inline script in `<head>`.
 
 ## Flashing
 
-The install and upgrade buttons are `esp-web-install-button` elements from
-esp-web-tools 10.4.0, vendored under `vendor/esp-web-tools/` so the flasher
-does not depend on `unpkg.com` (unreachable on some networks). Their manifests
-are set from `latest.json` at runtime. Browsers must support Web Serial and the
-page must be served over https (or localhost for development).
+The Read Pico install button is an `esp-web-install-button` from esp-web-tools
+10.4.0, vendored under `vendor/esp-web-tools/` so the flasher does not depend on
+`unpkg.com`. Its manifest is set from `latest.json` at runtime. `flasher-ui.js`
+translates the English dialog (the CPYOS page forces Chinese) and adds the
+four-step progress tracker.
+
+The E-INK4 Plus uses `plus-flasher.js` and the unmodified esptool-js 0.7.0 in
+`vendor/plus-flasher/` (the first release with an ESP32-S31 chip class). It
+reads the generated `downloads/<version>/flash-plus.json`, writes the partition
+table, both app slots and the six data packs, and verifies every range with the
+flash MD5 command. `scripts/build_cpyos_site.py` generates that manifest from
+the release assets; it never hardcodes offsets. Browsers must support Web Serial
+and the page must be served over https (or localhost for development).
 
 If the vendored module cannot load, `main.js` reveals `#install-loader` and the
 slot text stays hidden, so users see a download fallback rather than an
@@ -54,20 +62,3 @@ For the duration of one connection attempt, `main.js` wraps that call with:
 
 That is the Read Pico's native USB-Serial/JTAG device, so the browser chooser no
 longer lists unrelated serial adapters.
-
-## Flasher language and stages
-
-esp-web-tools renders its install dialog in open shadow roots with English
-copy. `flasher-ui.js` (loaded before the vendored module) translates both that
-dialog and the separate "No port selected" dialog at runtime when the browser
-language is Chinese (`?lang=zh|en` overrides the detection) and leaves them
-English otherwise. It also adds a four-step tracker under the progress circle —
-connect, prepare/erase, write, done — plus a one-line hint ("keep the page open
-and do not unplug USB"), because the vendor dialog otherwise offers nothing but
-a moving bar.
-
-The script is shared with `scripts/build_web_flasher.py`, which inlines it into
-the standalone nightly flashing page. Keep it dependency-free and avoid
-touching vendored files: the dialog is matched by its rendered text, so a
-future esp-web-tools upgrade only needs the string table refreshed. Host checks
-for the string table and stage classifier: `node scripts/tests/flasher-ui.test.mjs`.

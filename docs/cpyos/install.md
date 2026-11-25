@@ -1,45 +1,18 @@
 # 安装与更新 / Install and update
 
-本文只面向 **Read Pico（小纸 Pico，RDP-G01-W）**。CPYOS 的预编译包不适用于 Xteink、Sticky、Metalio E-Ink 4（3.97″，ESP32-S3）、**Metalio E-INK4 Plus（4.7″，ESP32-S31）** 或其它 CrossMux 目标。Plus 的 SoC、分区表、面板接口和电源拓扑都与 Read Pico 不同，刷错会变砖。
+本文说明 **Read Pico（小纸 Pico，RDP-G01-W）** 的安装。CPYOS 同时支持 **Metalio E-INK4 Plus（4.7″，ESP32-S31）**，但 SoC、分区表、面板接口和电源拓扑都不同，固件不可互换；Plus 的首次安装（分区表 + 两个应用槽 + 数据分区）可在刷机页选择设备后完成，手动方式见 `ports/metalio_plus/README.md`。CPYOS 的镜像也不适用于 Xteink、Sticky、Metalio E-Ink 4（3.97″，ESP32-S3）或其它 CrossMux 目标。
 
-## 0. 字体分层版本（app0 6.375 MiB 槽 + 3 MiB 数据分区）必须完整安装
+## 0. 0.8.0 的 XIP 布局必须完整安装
 
-从这一版起，Read Pico 的 app0/app1 槽从 7.19 MiB 缩到 6.375 MiB，数据分区从 1.5 MiB 扩到
-3 MiB，新增的压缩阅读字体 `cjk_core.dat` 位于数据分区 `+0x180000`。分区表变了，**不能**用
-OTA 升级：新布局的数据地址会落在旧设备 app1 槽内。请使用网页完整安装（或
-`exp/flash_device.sh`）刷写一次；完成后的后续版本可以继续 OTA（应用槽偏移不再变化）。
+Read Pico 的 0.8.0 使用新分区：app0/app1 各 **6.0 MiB**、独立 PDF 引擎分区 `pdfmod`
+（1.875 MiB）、数据分区 **2.0 MiB**。分区表变了，**不能**用 OTA 升级：新布局的数据地址会落在
+旧设备 app1 槽内，只写 app0 会“显示成功但设备仍从 app1 启动旧固件”。请使用官网的网页
+完整安装；从源码刷写时用
+`python3 scripts/flash_pdf_xip.py --port /dev/cu.usbmodemXXXX --full`（写分区表、app0、PDF
+引擎与全部数据包）。安装完成后的后续版本可以继续 OTA（应用槽偏移不再变化）。
 
-没有 SD 卡也能完成安装：系统 UI 使用 app0 内的 190 KB 字形子集，阅读器在找不到核心字体时
-会回落到 UI 子集，并通过缺字提示提供 `cjk-core` 字体扩展下载。插入 SD 卡后首次开机，固件会
-把核心字体释放到 `/fonts/CPYOSCJKCore/`。
-
-## 0. PDF / XIP 构建同样必须完整安装
-
-带 MuPDF 引擎的构建（`readpico_pdf`，本仓库的 PDF/XIP 分支）使用独立的 `pdfmod` 分区和
-**另一张分区表**：app0 5.5 MiB、app1 5.375 MiB、`pdfmod` 1.875 MiB。本仓库这两张表的
-数据分区同为 `0xCD0000`，但★ **这句话只关于文件，不关于设备**：blob 是按绝对偏移读的，
-而设备上的表是「上一次刷机的人写进去的那张」。实测过的一台真机：它的 `spiffs` 在
-`0xE70000`（1.5 MiB），而本分支的 XIP 表把它放在 `0xCD0000`（3.2 MiB）——**基址与大小都会变**。
-`scripts/flash_pdf_xip.py` 因此在改表之前先读设备的真实分区表，若这一下会挪动数据分区就直接拒绝
-（`--skip-layout-check` 可强行越过）。不拦会是什么样：设备照常启动、esptool 逐条
-`Hash of data verified.`，而拼音 / 断词 / 语言包 / web 资源 / emoji 全部静默失效。
-
-普通固件与 XIP 固件之间互相切换时：
-
-- 必须使用网页刷机的「首次安装 / 恢复」，或
-  `python3 scripts/flash_pdf_xip.py --first-install`（完整安装再加数据包用 `--full`）；
-- 不能使用设备内 OTA，也不能用网页的「从 CPYOS 升级」：布局不同，app1 会压到数据分区；
-- **PDF 引擎的日常更新根本不需要刷机**：设置 → **PDF 引擎**（与「应用」「WiFi 网络」
-  「日期与时间」同一列表；这一行只在带 XIP 引擎的构建里出现）→ **检查更新**；设备自己联网取清单、下载，并在擦写前校验大小、
-  SHA-256 与「这份引擎是否配当前固件」。离线时把 `pdfmod.bin` 放 TF 卡根，同一菜单选
-  「从 /pdfmod.bin 安装？」。「SD 卡无 /pdfmod.bin」「引擎与固件不匹配」与正开着 PDF 时的拒绝，
-  都是保护而不是故障。
-- 开发侧仍可 `scripts/flash_pdf_xip.py --pdfmod-only` 或 `CMD:PDFMODINSTALL` 只重写引擎，不动 app；
-- app 改动后必须按新固件重建模块并一起刷入；依赖外部 CMap 的 PDF 需先把 CMaps
-  放到 SD 的 `/.crosspoint/cmaps`。
-
-发版工具尚未带“破坏性更新”标记；把该分支合回 public 时，需要在 release 清单/网页刷机与
-设备 OTA 中补上阻塞 OTA 的标记（见 `docs/engineering/pdf-xip.md` 的 OTA notes）。
+app0 内只有系统 UI 子集；常用阅读字库 `cjk_core.dat` 位于 2.0 MiB 数据分区，首次开机自动释放到
+`/fonts/CPYOSCJKCore`。完整安装必须同时写入六个数据包，只刷 app 会缺字库；更生僻的字可安装字体扩展包。
 
 ## 0. 刷机前：整片备份
 
@@ -74,7 +47,7 @@ python -m esptool --chip esp32s3 --port /dev/cu.usbmodemXXXX \
 | **首次安装 / 恢复** | 出厂固件、CrossMux 1.6.5、分区表不是 CPYOS 布局 | 写 bootloader、分区表、boot_app0、app 和五个数据包；要求擦除芯片 |
 | **从 CPYOS 升级** | 已经在运行 CPYOS 0.1.0 或更新版本 | 只写 app 和五个数据包；保留 NVS 与分区表 |
 
-首次安装会重建分区表（7.19 MiB app 槽 + 1.5 MiB 数据分区）。网页刷机不会删除 SD 卡里的书和 `/.crosspoint` 设置，但会擦除芯片上的 NVS（Wi-Fi 凭据等）。
+首次安装会重建分区表（6.0 MiB app 槽 + 1.875 MiB PDF 引擎分区 + 2.0 MiB 数据分区）。网页刷机不会删除 SD 卡里的书和 `/.crosspoint` 设置，但会擦除芯片上的 NVS（Wi-Fi 凭据等）。
 
 ## 2. 完整安装包
 
@@ -86,12 +59,14 @@ python -m esptool --chip esp32s3 --port /dev/cu.usbmodemXXXX \
 | `readpico-partitions.bin` | `0x8000` |
 | `readpico-boot_app0.bin` | `0xE000` |
 | `readpico-firmware.bin` | `0x10000` |
-| `readpico-app1.bin` | `0x740000`（升级/仅 app 清单会写） |
-| `pinyin.dat` | `0xE70000` |
-| `web_pack.dat` | `0xEC6000` |
-| `hyphen.dat` | `0xF00000` |
-| `i18n_pack.dat` | `0xF70000` |
-| `emoji.dat` | `0xFD0000` |
+| `readpico-app1.bin` | `0x610000`（本版完整安装不写，留作手动恢复） |
+| `readpico-pdfmod.bin` | `0xC10000`（PDF 引擎分区） |
+| `pinyin.dat` | `0xDF0000` |
+| `web_pack.dat` | `0xE46000` |
+| `hyphen.dat` | `0xE80000` |
+| `i18n_pack.dat` | `0xED6000` |
+| `emoji.dat` | `0xF2D000` |
+| `cjk_core.dat` | `0xF4C000`（阅读字体核心，首次开机释放到 SD） |
 
 偏移量以包内 `FLASH.md` 和 `build/data_manifest.txt` 为准；分区表或数据包布局变化时本文档会过时。校验：
 
@@ -106,17 +81,20 @@ python -m esptool --chip esp32s3 --port /dev/cu.usbmodemXXXX --baud 921600 \
   write_flash \
   0x0 readpico-bootloader.bin 0x8000 readpico-partitions.bin \
   0xE000 readpico-boot_app0.bin 0x10000 readpico-firmware.bin \
-  0x740000 readpico-app1.bin \
-  0xE70000 pinyin.dat 0xEC6000 web_pack.dat \
-  0xF00000 hyphen.dat 0xF70000 i18n_pack.dat \
-  0xFD0000 emoji.dat
+  0xC10000 readpico-pdfmod.bin \
+  0xDF0000 pinyin.dat 0xE46000 web_pack.dat \
+  0xE80000 hyphen.dat 0xED6000 i18n_pack.dat \
+  0xF2D000 emoji.dat 0xF4C000 cjk_core.dat
 ```
 
-★ **升级时两个 app 槽都要写**：设备做过 OTA 后 otadata 会选中 app1，而网页刷机无法读取 otadata 判断活动槽；只写 app0 会“显示成功但设备仍从 app1 启动旧固件”。`manifest-upgrade.json` / `manifest-app.json` 已经同时写 app0 与 app1，手动刷写也要照做。首次安装由 `boot_app0.bin` 选中 app0，不需要 app1。
+★ **0.8.0 的完整安装不写 app1**（由 `boot_app0.bin` 选中 app0）；从下一个版本起，升级清单会同时写 app0 与 app1，手动刷写也要照做：设备做过 OTA 后 otadata 会选中 app1，只写 app0 会“显示成功但设备仍从 app1 启动旧固件”。
 
 成功判据是日志里的 **`Hash of data verified.`**，不是退出码。
 
 ## 3. 设备内 OTA
+
+★ **0.8.0 是布局迁移版本，没有 OTA 清单**：请使用第 1、2 节的完整安装。安装 0.8.0 之后，
+下一个版本会恢复正常 OTA（其清单同时写 app0 与 app1）。
 
 ★ **0.2.1 及更早版本请使用官网网页刷机升级到 0.7.0 或更新版本**，不要依赖设备内 OTA：这些版本的清单仍在 GitHub Pages，部分网络无法访问，设备会一直显示检查更新失败或极慢。网页刷机「从 CPYOS 升级」/完整包会同时写 app0、app1 与五个数据包；升级一次后即可正常使用设备 OTA。
 
@@ -143,6 +121,7 @@ https://gh-proxy.com/https://github.com/Yana-Hangabina/cpyos/releases/latest/dow
 - `pinyin.dat`：拼音输入与书名搜索；
 - `hyphen.dat`：11 种语言断词；
 - `i18n_pack.dat`：33 种 UI 语言；
+- `cjk_core.dat`：3,500 常用字阅读字体核心（压缩），首次开机释放到 `/fonts/CPYOSCJKCore`；
 - `web_pack.dat`：文件传输 / 设置网页；
 - `emoji.dat`：Noto Emoji 单色子集，正文与段评的 emoji 回退。
 
