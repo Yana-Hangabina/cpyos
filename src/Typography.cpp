@@ -9,6 +9,7 @@
 #include "CrossPointSettings.h"
 #include "ReaderFontSizes.h"
 #include "SystemFontPack.h"
+#include "UiRtlFontId.h"
 #include "UiScriptFont.h"
 #include "components/themes/BaseTheme.h"
 #include "fontIds.h"
@@ -174,17 +175,24 @@ void apply(GfxRenderer& renderer, const uint8_t scaleIndex) {
   // removeFont() cleared the fallbacks that pointed at the placeholder ids.
   // Re-point every role at the 8pt built-in emergency face so an unusual
   // codepoint still draws something instead of an empty family.
+  //
+  // The backup slot restores the RTL/shaping chain that main.cpp wired before this ran.
+  // Arabic text is shaped by lib/MiniBidi into presentation forms that neither app0 face
+  // contains (0 codepoints in U+FB50-U+FDFF / U+FE70-U+FEFF), and the only face in the
+  // image that does is the built-in RTL family -- so losing this binding does not merely
+  // change a font, it boxes every Arabic/Persian/Hebrew string. See src/UiRtlFontId.h.
   const int emergency = CJK_UI_8_FONT_ID;
+  const int shaping = hasFace(renderer, ui_rtl::kFontId) ? ui_rtl::kFontId : 0;
   for (const int id : {SMALL_FONT_ID, UI_10_FONT_ID, UI_12_FONT_ID, CONTROL_18_FONT_ID, NOTOSANS_18_FONT_ID,
                        BaseTheme::STATUS_NUMERIC_FONT_ID,
                        NOTOSERIF_18_FONT_ID, CJK_UI_18_FONT_ID, READER_STATUS_FONT_ID, READER_ESTIMATE_FONT_ID,
                        NOTOSANS_12_FONT_ID, NOTOSANS_14_FONT_ID, NOTOSANS_16_FONT_ID, NOTOSERIF_12_FONT_ID,
                        NOTOSERIF_14_FONT_ID, NOTOSERIF_16_FONT_ID}) {
-    if (hasFace(renderer, id)) renderer.setFallbackFont(id, emergency);
+    if (hasFace(renderer, id)) renderer.setFallbackFont(id, emergency, shaping);
   }
   for (uint8_t pt = 10; pt <= READER_MAX_POINT_SIZE; ++pt) {
     const int id = CJK_READER_SIZE_FONT_ID(pt);
-    if (hasFace(renderer, id)) renderer.setFallbackFont(id, emergency);
+    if (hasFace(renderer, id)) renderer.setFallbackFont(id, emergency, shaping);
   }
 #endif
 #if CROSSPOINT_VECTOR_FONTS
