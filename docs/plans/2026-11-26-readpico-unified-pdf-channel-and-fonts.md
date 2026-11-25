@@ -1448,3 +1448,36 @@ python3 scripts/build_ui_font_subset.py --check-carriers
   在 dev 与 public 完全一致（`verify_release_artifacts.py:63`）。发版轮要么不碰它，
   要么先与那位作者确认后再单独合。
 - 绝不 `git add src/jjwxc`（私有组件，§53）。
+
+## 15.12b 磁盘缺口的真相：那 4 GB 不是垃圾，是别人更新的在途工作（2026-11-26 实测）
+
+发版轮需要 ≥4.5 GB 余量（§24：换 env 会重装 Arduino core）。本机现在只有 **2.1 GiB**，
+最大的一块疑似冗余是 `repos/cpyos-public/repos/cpyos-release-0.8/`（**4.0 GB**，未跟踪）。
+按 §4.6 的三道闸量完，结论是**不能删**：
+
+| 判据 | 实测 |
+|---|---|
+| 归属 | `git worktree list` 里它是共享仓库的**在册 worktree**（分支 `work/release-0.8.0`）⇒ 要动只能 `git worktree remove`，`rm -rf` 会留下悬挂元数据（§4.5 的原话） |
+| 是否唯一副本 | **是**：它的 `scripts/build_pdf_module.py` 从 dev 的**改后** blob `9ec3efb9` 再改到 `6bdc5cd9`，而 dev 停在 `9ec3efb9` ⇒ 这份 worktree 里的 WIP **比 dev 的更新、且不在别处存在** |
+| 活跃度 | 6 小时内无文件写入（最后一次 11-25 04:09），但「idle」不等于「可删」——§4.6 闸 3 说的是时机，不是归属 |
+
+占用构成（决定能安全回收多少）：
+
+```text
+ports              1.6 GB   Plus 的 IDF 构建目录（§38.9：端口开发期间不动）
+.cache             1.0 GB   SCons 内容缓存，纯可再生
+.pio               759 MB   其中 build/readpico_pdf_jjwxc 644 MB
+managed_components 444 MB   ESP-IDF 依赖
+compile_commands.json 49 MB compiledb 产物，可再生
+dist / build        31 MB   0.8.0 的发布产物
+```
+
+⇒ 只有在**作者明确同意**的前提下，才能回收 `.cache` + `compile_commands.json` ≈ **1.05 GB**；
+其余都在别人手上。也就是说：**0.8.1 的构建窗口不是我能靠清理打开的**，需要用户
+①向 PDF/Plus 会话要它们各自 ~1–2 GB 的 idle 缓存，或 ②把 `~/.espressif` +
+`.scratch/esp-idf-6.1`（合计 ~6 GB，§38.9）挪到外置盘。在此之前本计划只做不需要构建的事。
+
+★ 顺带记一条**协作事实**（不是我的判断，留给发版轮核对）：同一个 `scripts/build_pdf_module.py`
+在 dev 与那个 worktree 里是**两个不同版本**，说明 PDF 会话跨树编辑。同步 public 时若把 dev 的
+那份搬过去，会**静默回退**那个 worktree 里更晚的改动 —— 任何 `build_pdf_*` 的同步都必须先与该
+会话确认哪一份是真源，不能按 mtime 猜（§11 第 5 条）。
