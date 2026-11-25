@@ -42,7 +42,7 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from font_cmap import CmapError, cmap_of  # noqa: E402
+from font_cmap import CmapError, rendered_codepoints  # noqa: E402
 
 TRANSLATIONS = ROOT / "lib" / "I18n" / "translations"
 OUT = ROOT / "src" / "LanguageFontCoverage.h"
@@ -215,7 +215,12 @@ def compute() -> tuple[list[dict[str, object]], dict[str, set[int]]]:
     layers: dict[str, set[int]] = {}
     for name, path in ALL_ASSETS.items():
         try:
-            layers[name] = cmap_of(path)
+            # rendered_codepoints(), not the union of every subtable: this table decides
+            # which languages the device blocks, so a legacy Mac Roman table whose slot means
+            # a different character must not count as coverage. Measured on the current
+            # assets the two are identical (none of them ships a (1,0) table), so this is a
+            # basis correction, not a behaviour change.
+            layers[name] = rendered_codepoints(path)
         except CmapError as exc:
             raise SystemExit(f"{path}: {exc}")
     app0 = layers["tier0"] | layers["tier0b"]

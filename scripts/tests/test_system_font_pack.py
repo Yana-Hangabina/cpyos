@@ -79,11 +79,7 @@ class SystemFontPackTest(unittest.TestCase):
         self.assertLess(len(font) + 32, spiffs_size() * 0.9)
 
     def test_charset_is_covered(self):
-        try:
-            from fontTools.ttLib import TTFont
-        except ImportError:  # host test run without the font toolchain
-            self.skipTest('fontTools not installed')
-        cmap = TTFont(UI_TTF).getBestCmap()
+        cmap = font_cmap.rendered_codepoints(UI_TTF)
         chars = {c for c in CHARSET.read_text(encoding='utf-8') if c.strip()}
         self.assertGreater(len(chars), 1000)
         self.assertLess(len(chars), 2500)
@@ -95,37 +91,52 @@ class SystemFontPackTest(unittest.TestCase):
         # system face misses it, resolveTextFontId falls the whole string back
         # to a smaller emergency face, which is the "small author/date"
         # regression seen on device.
-        try:
-            from fontTools.ttLib import TTFont
-        except ImportError:
-            self.skipTest('fontTools not installed')
-        cmap = TTFont(UI_TTF).getBestCmap()
+        cmap = font_cmap.rendered_codepoints(UI_TTF)
         for codepoint in (0x00B7, 0x30FB, 0x00AB, 0x00BB, 0x2039, 0x203A, 0x2212):
             self.assertIn(codepoint, cmap)
 
     def test_every_ui_codepoint_has_a_face(self):
-        try:
-            from fontTools.ttLib import TTFont
-        except ImportError:
-            self.skipTest('fontTools not installed')
         import build_ui_font_subset
 
         ui = build_ui_font_subset.ui_codepoints()
-        covered = set(TTFont(UI_TTF).getBestCmap()) | set(TTFont(EXT_TTF).getBestCmap())
+        covered = font_cmap.rendered_codepoints(UI_TTF) | font_cmap.rendered_codepoints(EXT_TTF)
         missing = sorted(ui - covered)
         self.assertEqual(missing, [], 'no face can draw ' + ', '.join(f'U+{c:04X}' for c in missing[:20]))
 
     def test_non_cjk_ui_is_in_the_supplement(self):
-        try:
-            from fontTools.ttLib import TTFont
-        except ImportError:
-            self.skipTest('fontTools not installed')
         import build_ui_font_subset
 
-        ext = set(TTFont(EXT_TTF).getBestCmap())
+        ext = font_cmap.rendered_codepoints(EXT_TTF)
         non_cjk = {cp for cp in build_ui_font_subset.ui_codepoints()
                    if not build_ui_font_subset.is_cjk(cp)}
         self.assertEqual(sorted(non_cjk - ext), [])
+
+    def test_a_platform31_only_reader_still_covers_the_ui(self):
+        # The 8,105 face keeps astral codepoints only in its (3,10)/(0,4) subtables: measured
+        # 8,848 under (3,1) against 9,044 overall. FreeType reads both, but a consumer that
+        # walks only format-4 platform 3/1 -- src/JjwxcFontMap.cpp does exactly that for the
+        # watermark fonts -- must see everything that face is responsible for within the BMP.
+        # Checked per face: comparing one face's subtable against another face's coverage is
+        # how the first version of this test "failed" on perfectly correct Latin-1/Arabic
+        # codepoints that only ever lived in the world-scripts supplement.
+        import build_ui_font_subset
+
+        for path in (UI_TTF, EXT_TTF, FONT_CORE):
+            if not path.is_file():
+                continue
+            subtables = font_cmap.cmap_subtables(path)
+            narrow = subtables.get((3, 1), set())
+            broad = font_cmap.rendered_codepoints(path)
+            bmp_only_gaps = sorted(cp for cp in broad - narrow if cp <= 0xFFFF)
+            self.assertFalse(bmp_only_gaps,
+                             f'{path.name}: (3,1) misses BMP codepoints its Unicode subtables '
+                             f'declare: {["U+%04X" % c for c in bmp_only_gaps[:10]]}')
+
+        # And the UI copy itself must stay inside the BMP, or no single format-4 table can
+        # serve it and the fallback chain silently picks a smaller face.
+        astral = sorted(cp for cp in build_ui_font_subset.ui_codepoints() if cp > 0xFFFF)
+        self.assertFalse(astral, 'app0 UI copy grew an astral codepoint: '
+                                 + ', '.join(f'U+{c:04X}' for c in astral[:10]))
 
     def test_committed_assets_match_the_generator(self):
         try:
@@ -416,6 +427,31 @@ class DocumentedCoverageTest(unittest.TestCase):
         from_path = font_cmap.cmap_codepoints(UI_TTF)
         from_bytes = font_cmap.cmap_codepoints(UI_TTF.read_bytes())
         self.assertEqual(from_path, from_bytes)
+
+
+class CmapParserEquivalenceTest(unittest.TestCase):
+    """The stdlib parser carries assertions that used to skip without fontTools.
+
+    Making the coverage contract run everywhere is only honest if the parser it now relies
+    on agrees with the reference implementation. This test compares them where both exist
+    and says plainly when it cannot -- it must never be read as "the contract was verified"
+    on a machine that skipped it.
+    """
+
+    def test_matches_fontTools_on_the_shipping_faces(self):
+        try:
+            from fontTools.ttLib import TTFont
+        except ImportError:
+            self.skipTest('fontTools is absent here; the contract still runs through '
+                          'font_cmap, but parser equivalence was not checked on this host')
+        for path in (UI_TTF, EXT_TTF, FONT_CORE, FONT_8105):
+            if not path.is_file():
+                continue
+            best = set(TTFont(path).getBestCmap())
+            rendered = font_cmap.rendered_codepoints(path)
+            self.assertEqual(best, rendered,
+                             f'{path.name}: font_cmap and getBestCmap disagree; coverage '
+                             'assertions built on the parser would be measuring a different set')
 
 
 if __name__ == '__main__':

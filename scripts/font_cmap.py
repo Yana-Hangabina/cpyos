@@ -16,7 +16,8 @@ from __future__ import annotations
 import pathlib
 import struct
 
-__all__ = ["cmap_of", "cmap_codepoints", "CmapError"]
+__all__ = ["cmap_of", "cmap_codepoints", "cmap_subtables", "UNICODE_SUBTABLES",
+           "rendered_codepoints", "CmapError"]
 
 
 class CmapError(ValueError):
@@ -110,14 +111,15 @@ def _fmt12(data: bytes, off: int) -> set[int]:
 
 _FORMATS = {4: _fmt4, 6: _fmt6, 12: _fmt12}
 
+# Subtables a renderer will actually consult for a Unicode codepoint. FreeType maps
+# FT_ENCODING_UNICODE onto the Microsoft/Unicode platform pairs (it prefers 3/1 and takes
+# 3/10 for astral planes); Mac Roman (1/0) is a legacy 8-bit map whose slots mean different
+# characters, so including it in a *coverage* claim overstates what the device can draw.
+UNICODE_SUBTABLES = ((0, 3), (0, 4), (3, 1), (3, 10))
 
-def cmap_codepoints(data: "bytes | pathlib.Path") -> set[int]:
-    """Every codepoint any Unicode subtable maps to a non-zero glyph.
 
-    Accepts a path as well as bytes: every caller starts from a file, and a
-    ``TypeError: 'PosixPath' object is not subscriptable`` from inside the parser is a
-    confusing way to report that.
-    """
+def cmap_subtables(data: "bytes | pathlib.Path") -> dict[tuple[int, int], set[int]]:
+    """Every encoding subtable this face ships, keyed by (platform, encoding)."""
     if isinstance(data, pathlib.PurePath):
         data = data.read_bytes()
     tables = _tables(data)
@@ -125,25 +127,46 @@ def cmap_codepoints(data: "bytes | pathlib.Path") -> set[int]:
         raise CmapError("no cmap or no glyph outline table")
     cmap_off = tables[b"cmap"][0]
     count = struct.unpack_from(">H", data, cmap_off + 2)[0]
-    cps: set[int] = set()
-    seen: set[tuple[int, int]] = set()
+    out: dict[tuple[int, int], set[int]] = {}
     for i in range(count):
         platform, encoding, offset = struct.unpack_from(">HHI", data, cmap_off + 4 + i * 8)
-        # Unicode (0), Windows Unicode (3/1) and Mac Roman (1/0) are the ones
-        # that carry our UI copy; 3/0 (symbol) is deliberately skipped because
-        # our renderer never requests the symbol plane.
-        if (platform, encoding) not in ((0, 3), (0, 4), (3, 1), (3, 10), (1, 0)):
-            continue
-        sub = (offset, platform)
-        if sub in seen:
-            continue
-        seen.add(sub)
         off = cmap_off + offset
         fmt = struct.unpack_from(">H", data, off)[0]
         reader = _FORMATS.get(fmt)
         if reader is None:
             continue
-        cps |= reader(data, off)
+        key = (platform, encoding)
+        if key not in out:
+            out[key] = reader(data, off)
+    if not out:
+        raise CmapError("no readable Unicode subtable")
+    return out
+
+
+def rendered_codepoints(data: "bytes | pathlib.Path") -> set[int]:
+    """What the device can draw: the union over UNICODE_SUBTABLES only."""
+    if isinstance(data, pathlib.PurePath):
+        data = data.read_bytes()
+    cps: set[int] = set()
+    for key in UNICODE_SUBTABLES:
+        cps |= cmap_subtables(data).get(key, set())
+    return cps
+
+
+def cmap_codepoints(data: "bytes | pathlib.Path") -> set[int]:
+    """Every codepoint any Unicode subtable maps to a non-zero glyph.
+
+    Accepts a path as well as bytes: every caller starts from a file, and a
+    ``TypeError: 'PosixPath' object is not subscriptable`` from inside the parser is a
+    confusing way to report that.
+
+    Note for coverage assertions: this union includes Mac Roman (1/0) because some OFL
+    sources ship only legacy maps. For "can this device draw it", use
+    rendered_codepoints() -- an 8-bit legacy table's slot is not the same character.
+    """
+    cps: set[int] = set()
+    for subtable in cmap_subtables(data).values():
+        cps |= subtable
     if not cps:
         raise CmapError("no readable Unicode subtable")
     return cps
