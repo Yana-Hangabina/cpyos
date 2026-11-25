@@ -1768,6 +1768,49 @@ fallback / preferred 绑定表（`main.cpp`、`UITheme.cpp`）引用的，不是
 结果两条断言都红——**红的都是我的假设，不是代码**：工具只跟踪数据段，缺失 map 是
 `return 1`。已改成断言真实契约，而不是把实现改得迎合测试。
 
+## 15.26 cmap 解析"四份合并"的实际边界（2026-11-26）
+
+任务清单里写的是"4 份 cmap 解析合并为一份"。**实测下来这个描述是错的**，
+逐函数看过之后只有 1 份是真重复：
+
+| 位置 | 形态 | 判定 |
+|---|---|---|
+| `scripts/build_emoji_subset.py:91` | `TTFont(...).['cmap'].tables` 取并集 | **fontTools 包装**，该脚本本来就要 fontTools 做子集化；换成手写 sfnt 反而增加风险 |
+| `scripts/build_font_extras_assets.py:83` | 同上 | 同上（还要 wght 实例化） |
+| `scripts/tests/test_emoji_pack.py:32` | 手写 sfnt（fmt4/fmt12，stdlib） | **真重复**，与 `font_cmap` 同一依赖层级 ⇒ 已删除，改调 `font_cmap.rendered_codepoints(TTF)` |
+| `scripts/font_cmap.py` | 手写 sfnt + `cmap_subtables` / `rendered_codepoints` / `cmap_codepoints` | 正本 |
+
+合并前先对拍，而不是直接改 import：三份在**三个出货资产**上结果逐位相同
+（emoji 250 / UI 1,520 / Core 3,639 码位，`==canon:True ==rendered:True`），
+所以这次替换是行为中性的。顺带量到一个有用的事实：**自有字体上 canonical 与
+rendered 完全相等**（没有 Mac Roman (1/0) 子表），⇒ §15.21 引入的
+`rendered_codepoints` 口径差异只在**第三方 SD 字体**上才起作用，
+对我们自己的覆盖契约不构成回归。
+
+### 顺手修掉正本的一个真缺陷
+
+`font_cmap` 的三个入口只认 `pathlib.PurePath`，**传 `str` 会一路掉进
+`TypeError: a bytes-like object is required, not 'str'`**（在 `_tables()` 里），
+读起来像"这不是字体"而不是"参数类型不对"。已加 `_as_bytes()` 统一接受
+bytes / Path / str，三个入口共用。这是我做对拍时被咬到才发现的——
+之前所有调用方都恰好传 Path，所以从没暴露。
+
+### ★ 变异测试的这次险情要记进纪律
+
+第一次验证"改完 import 之后测试还咬不咬"时，我用
+`src.replace('    return cps\n\n\ndef cmap_of', ...)` 做破坏，`assert bad != keep` 通过、
+跑测试 rc=0 无红——**看起来像"测试是摆设"**。真因是文件里有 **5 个 `return cps`**，
+我的锚点命中的是 `cmap_codepoints` 那个（`test_emoji_pack` 根本不调它），
+破坏没进到被测函数。改成**先按函数名定位、断言替换发生在该函数体内**，
+再跑 ⇒ 正确变红 `test_user_visible_codepoints_are_covered`
+（`missing emoji: U+1F600, U+1F34E, ...`），恢复后 3/3 绿。
+
+⇒ 与 §15.13/15.20/15.21 同一族的第四种形态：**"文件变了"不等于"改到了被断言的那段"**。
+变异步骤必须断言*落点*（在哪个函数里），否则一次错位的破坏会把一个有效的门禁
+误判成装饰性的——这比没有变异测试更糟，因为它会让你去"修"一个没坏的测试。
+
+`test_system_font_pack` 与 `test_font_extras_manifest` 共 **31 项**在改动后仍全过。
+
 ## 16. 0.8.1 发版轮的 dev → public 同步清单（2026-11-26 逐文件实测）
 
 按 §38，public 树本轮**一个字都没改**。下面这张表是给发版轮用的，

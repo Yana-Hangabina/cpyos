@@ -118,10 +118,22 @@ _FORMATS = {4: _fmt4, 6: _fmt6, 12: _fmt12}
 UNICODE_SUBTABLES = ((0, 3), (0, 4), (3, 1), (3, 10))
 
 
-def cmap_subtables(data: "bytes | pathlib.Path") -> dict[tuple[int, int], set[int]]:
+def _as_bytes(data) -> bytes:
+    """Accept bytes, a path, or a path string.
+
+    Every caller starts from a file, and ``TypeError: a bytes-like object is
+    required, not 'str'`` from inside the parser is a bad way to say that --
+    it reads like "this is not a font" rather than "I was handed the wrong
+    argument type".
+    """
+    if isinstance(data, (str, pathlib.PurePath)):
+        return pathlib.Path(data).read_bytes()
+    return data
+
+
+def cmap_subtables(data: "bytes | pathlib.Path | str") -> dict[tuple[int, int], set[int]]:
     """Every encoding subtable this face ships, keyed by (platform, encoding)."""
-    if isinstance(data, pathlib.PurePath):
-        data = data.read_bytes()
+    data = _as_bytes(data)
     tables = _tables(data)
     if (b"cmap" not in tables) or (b"glyf" not in tables and b"CFF " not in tables):
         raise CmapError("no cmap or no glyph outline table")
@@ -143,17 +155,16 @@ def cmap_subtables(data: "bytes | pathlib.Path") -> dict[tuple[int, int], set[in
     return out
 
 
-def rendered_codepoints(data: "bytes | pathlib.Path") -> set[int]:
+def rendered_codepoints(data: "bytes | pathlib.Path | str") -> set[int]:
     """What the device can draw: the union over UNICODE_SUBTABLES only."""
-    if isinstance(data, pathlib.PurePath):
-        data = data.read_bytes()
+    data = _as_bytes(data)
     cps: set[int] = set()
     for key in UNICODE_SUBTABLES:
         cps |= cmap_subtables(data).get(key, set())
     return cps
 
 
-def cmap_codepoints(data: "bytes | pathlib.Path") -> set[int]:
+def cmap_codepoints(data: "bytes | pathlib.Path | str") -> set[int]:
     """Every codepoint any Unicode subtable maps to a non-zero glyph.
 
     Accepts a path as well as bytes: every caller starts from a file, and a
