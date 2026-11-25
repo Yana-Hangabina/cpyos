@@ -1542,3 +1542,54 @@ pinyin 96 / hyphen 64 / i18n 64 / web 32 / emoji 32 / core 32 B），与本地 b
   `core carrier CRC mismatch`），所以这条缺口有兜底，只是**发生在设备上而不是发版机上**；
 - `--skip-data` 的拒绝逻辑用同一道判据，因此 15.18 那条「app-only 刷成混合状态」的路径
   从下一次起会被挡在刷写之前，而不是等设备开机后靠日志发现。
+
+## 15.19 ★ 15.7 的「不覆盖外来脸」顺带把外来脸**禁用**了（2026-11-26 已修）
+
+修 15.7 时我在 `SystemCoreFontCheck.h` 写了这句注释：
+「外来脸留着不动没关系，因为 font-extra 路径自己会把那个 family 注册上」——
+**这句话是错的，而且是那种「注释解释了一个不存在的机制」的错**：
+
+- `SdCardFontSystem::loadSupplementFonts()` 把 core family 插进 supplement 列表的**唯一入口**
+  是 `if (system_core_font::ready())`（旧第 970 行）；
+- 而 `ready()` 对 `ForeignSize` / `ForeignContent` 返回 **false**（这正是 15.7 故意做的）；
+- `font_extras::installedFallbackFamilies()` 只列**经 FontExtras 安装**的包。
+
+⇒ 于是存在一类设备状态：卡上有 8,105 脸，但**不是**通过 FontExtras 装上去的
+（更早的宽档固件释放的、从备份拷回的、手工放的），
+`mayInstall()` 正确地拒绝覆盖它，`ready()` 又正确地否认它是本构建的载体，
+结果**没人去读它** —— 屏幕照常出方框，而卡上躺着比本构建更强的字体。
+15.7 修掉的是「覆盖掉用户的东西」，代价是「把用户的东西当不存在」。
+
+### 改法（`994aa40f`）
+
+把两个问题拆开，两个判据都保持纯粹：
+
+```text
+mayInstall(v)   = NotInstalled | Unreadable          写不写
+facePresent(v)  = Ready | RepairMarker | ForeignSize | ForeignContent   用不用（新增）
+```
+
+`SystemCoreFont.h` 新增 `faceOnSd()`（内部先跑 `ready()` 复用同一份缓存判定，避免二次探测），
+`loadSupplementFonts()` 的闸门从 `ready()` 换成 `faceOnSd()`。
+宿主测试新增三条不变量并逐条变异验证：
+
+1. `usable ⇒ facePresent`（认证过的脸一定可用）；
+2. `mayInstall ∧ facePresent` 永不同时成立（写与用互斥，这才叫拆开）；
+3. `facePresent ⇒ 卡上确有文件`（无卡/无文件绝不谎报有脸）；
+4. 显式表测试 + 「把 `ForeignSize` 从 `facePresent` 里删掉」必须变红 ✓ 已实测红。
+
+结果：**18 项检查全过、4 条变异全红**，且三个被改的 TU 用 `compile_commands.json` 里
+`readpico_pdf_jjwxc` 的真实旗标（`CROSSPOINT_PDF_XIP=1 / CROSSPOINT_SYSTEM_FONT_PACK=1 /
+BOARD_HAS_PSRAM`）**逐文件 `-fsyntax-only` 编译通过** —— 见下条工具。
+
+### 15.19a 顺带得到的能力：不发构建也能验 C++
+
+磁盘只剩 2.1 GiB、`pio run` 峰值要 ~4.5 GB（§24），而 `compile_commands.json` 已经把
+**发布环境的完整旗标**记在盘上。新增 `scripts/check_compilation.py <file...>`：
+重放该文件的编译命令但只 `-fsyntax-only`，秒级、不动共享包、不删别的 env 的产物。
+三条边界写进了 `docs/engineering/testing-and-debugging.md`：不链接（缺定义照样过）、
+**不在 DB 里的文件按错误处理**（新文件必须真构建，静默跳过会被读成通过）、
+DB 是快照（改了 `platformio.ini` 旗标就过期，所以脚本会打印它来自哪个编译器与哪些 define）。
+
+⇒ 这让 §38.5「一次改完再构建」在磁盘紧张时仍然可执行：改完先逐文件验语法与包含，
+真正的镜像验证留到构建窗口，但**镜像级的判据一条都不能省**（§11.10 依旧成立）。

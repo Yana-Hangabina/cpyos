@@ -332,6 +332,33 @@ name is downloaded as a 404 and then **skipped without failing the update** -- s
 [font tiers](font-tiers.md) and `docs/plans/2026-11-26-readpico-unified-pdf-channel-and-fonts.md`
 §15.13.
 
+### Compile-checking one file without a PlatformIO build
+
+`python3 scripts/check_compilation.py src/Foo.cpp [more...]` replays the recorded
+`compile_commands.json` entry for each file with `-fsyntax-only`. It is the cheap answer to
+"does this still compile in the shipping configuration" when a full `pio run` is
+inappropriate: no writable `~/.platformio` needed, no Arduino-core reinstall (which costs
+minutes and several GB of peak disk, and rewrites shared packages other sessions may be
+building against), nothing deleted from another environment's build directory, and seconds
+instead of ~19 minutes. Run from the repo root; `--db` selects a different database.
+
+The printed header line identifies what the flags came from (compiler plus the interesting
+defines such as `CROSSPOINT_PDF_XIP` / `CROSSPOINT_SYSTEM_FONT_PACK` / `BOARD_HAS_PSRAM`),
+because a compile database belongs to whichever environment was built last and that is the
+only way to know which configuration you just validated.
+
+Three limits, so it is not mistaken for a build:
+
+* it does not link -- a symbol declared but never defined still passes;
+* a source that the recorded build never compiled is reported as an **error**, not skipped:
+  a new file needs a real build, and a silent skip would read as a pass;
+* the database is a snapshot. After a `platformio.ini` flag change it is stale, so the
+  defines line must be read, not assumed.
+
+Use it as a pre-flight, not as the release gate: `pio run -e readpico_pdf_jjwxc` plus the
+`esp_app_desc`/`strings` checks (AGENTS.md 38.6, 11.10) remain the only proof that code
+reached an image.
+
 A test that skips because a dependency is missing is not a pass: `test_system_font_pack`
 skips five assertions wherever fontTools is absent, which includes CI, because `ci.yml`
 installs only pioarduino. That gap is why `--check-carriers` and the cmap-reading coverage
