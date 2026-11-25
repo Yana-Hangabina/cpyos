@@ -12,6 +12,7 @@
 #include <cstdint>
 
 using system_core_font::classify;
+using system_core_font::facePresent;
 using system_core_font::Facts;
 using system_core_font::mayInstall;
 using system_core_font::usable;
@@ -126,6 +127,21 @@ void testSafetyProperties() {
       ++failures;
       std::printf("FAIL bits=%u: verdict out of range\n", bits);
     }
+    // (3) Registering and installing are disjoint, and a certified face is always
+    // registerable. Getting this pair wrong is how a device ends up with a wider font
+    // sitting on the card that nothing reads (15.19).
+    if (usable(verdict) && !facePresent(verdict)) {
+      ++failures;
+      std::printf("FAIL bits=%u: a certified face is not registerable\n", bits);
+    }
+    if (mayInstall(verdict) && facePresent(verdict)) {
+      ++failures;
+      std::printf("FAIL bits=%u: the rule would both write and reuse a face\n", bits);
+    }
+    if (facePresent(verdict) && !(facts.storageReady && facts.fileExists)) {
+      ++failures;
+      std::printf("FAIL bits=%u: reported a face with no file on a ready card\n", bits);
+    }
   }
   ++checks;
   if (combinations != 128u) {
@@ -148,12 +164,37 @@ void testInstallPolicy() {
   }
 }
 
+void testRegisterPolicy() {
+  // The regression this pins: ForeignSize/ForeignContent used to leave the family out of
+  // the supplement list entirely, so a device holding an 8,105 face released by an older
+  // build -- or copied there by hand -- rendered tofu for glyphs that font covers, because
+  // the firmware was busy refusing to overwrite it.
+  const Verdict registerable[] = {Verdict::Ready, Verdict::RepairMarker, Verdict::ForeignSize,
+                                  Verdict::ForeignContent};
+  for (Verdict v : registerable) {
+    ++checks;
+    if (!facePresent(v)) {
+      ++failures;
+      std::printf("FAIL verdict %d must still be used as a font\n", static_cast<int>(v));
+    }
+  }
+  const Verdict absent[] = {Verdict::NotInstalled, Verdict::Unreadable};
+  for (Verdict v : absent) {
+    ++checks;
+    if (facePresent(v)) {
+      ++failures;
+      std::printf("FAIL verdict %d must not claim a face\n", static_cast<int>(v));
+    }
+  }
+}
+
 }  // namespace
 
 int main() {
   testNamedCases();
   testSafetyProperties();
   testInstallPolicy();
+  testRegisterPolicy();
   if (failures != 0) {
     std::printf("FAILED: %d of %d checks\n", failures, checks);
     return 1;

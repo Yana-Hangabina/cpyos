@@ -49,15 +49,30 @@ constexpr Verdict classify(const Facts& facts) {
 }
 
 // True when the carrier may be written over what is on the card. Foreign faces are
-// left alone even though the reader then has no *certified* core: keeping a wider
-// download working beats restoring a narrower one, and the font-extra path already
-// registers that family on its own.
+// left alone: keeping a wider download working beats restoring a narrower one.
+//
+// The earlier comment here claimed the font-extra path "already registers that family on
+// its own", which is only true for a face installed *through* FontExtras. A face that got
+// onto the card another way -- released by a firmware build with a wider tier, restored from
+// a backup, copied by hand -- is in neither the installed list nor the carrier verdict, so
+// refusing to overwrite it used to also mean refusing to read it, and the device drew tofu
+// while holding a better font than the one it wanted. facePresent() below is what closes
+// that hole: never overwrite, but always use.
 constexpr bool mayInstall(Verdict verdict) {
   return verdict == Verdict::NotInstalled || verdict == Verdict::Unreadable;
 }
 
 constexpr bool usable(Verdict verdict) {
   return verdict == Verdict::Ready || verdict == Verdict::RepairMarker;
+}
+
+// True when the card holds a readable core face under /fonts/CPYOSCJKCore, whether or not
+// it is this build's carrier. This is the gate for *registering* it as a supplement; the
+// gate for writing it is mayInstall(). The two sets are disjoint by construction: a verdict
+// never both installs and reports a face it refuses to overwrite.
+constexpr bool facePresent(Verdict verdict) {
+  return verdict == Verdict::Ready || verdict == Verdict::RepairMarker ||
+         verdict == Verdict::ForeignSize || verdict == Verdict::ForeignContent;
 }
 
 }  // namespace system_core_font

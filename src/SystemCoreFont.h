@@ -35,6 +35,13 @@ bool releaseToSd();
 // True when the installed SD file matches the carrier (size + CRC sidecar).
 bool ready();
 
+// True when /fonts/CPYOSCJKCore holds a face worth registering as a supplement,
+// including one this build did not release (a wider downloaded or older core).
+// ready() means "this build's carrier is in place"; it is the wrong gate for
+// *using* a font, and using the wrong gate silently discarded a better face than
+// the build could supply. See SystemCoreFontCheck.h facePresent().
+bool faceOnSd();
+
 // Why the reading core is not in use, in one machine-readable place.
 //
 // Until now every failure on this path only produced an SD-sized absence of a

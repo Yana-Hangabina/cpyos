@@ -243,11 +243,12 @@ bool ready() {
     case Verdict::ForeignSize:
     case Verdict::ForeignContent:
       // Not our face: most likely the downloaded 8,105 pack on the same family name
-      // and path (docs/plans/2026-11-26 section 5 tracks the rename that ends the
-      // collision). Leaving it in place is the safer half of the trade -- the
-      // downloaded family is still discovered and registered from /fonts/.
+      // and path. Leaving it in place is the safer half of the trade -- and it is only
+      // half, because nothing else would use it: SdCardFontSystem gates the core family
+      // on faceOnSd(), not ready(), so the wider face is still registered (15.19).
       g_problem = Status::Problem::ForeignCopy;
       if (g_verdict == Verdict::ForeignSize) {
+        // ForeignContent already logged the observed versus expected CRC above.
         LOG_ERR("CORE", "%s holds a %u-byte face, this build's core is %u; keeping the installed face",
                 kTtfPath, static_cast<unsigned>(fileSize), static_cast<unsigned>(g_header.rawSize));
       }
@@ -261,6 +262,14 @@ bool ready() {
       return false;
   }
   return false;
+}
+
+bool faceOnSd() {
+  // ready() is the evaluation: it probes the card, repairs a lost marker and caches the
+  // verdict. Its return value answers "is this our carrier", which is the wrong question for
+  // registration -- a wider face left on the card by any other route must still be used.
+  ready();
+  return facePresent(g_verdict);
 }
 
 bool releaseToSd() {

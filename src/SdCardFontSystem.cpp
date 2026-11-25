@@ -967,7 +967,12 @@ bool SdCardFontSystem::loadSupplementFonts(GfxRenderer& renderer, uint8_t reader
   // The core released from the data partition is not an installed font-extra,
   // but it behaves exactly like one: reader-grade budgets, plus UI faces for
   // titles/authors. Prefer it when no explicit reader family was selected.
-  if (system_core_font::ready() &&
+  //
+  // faceOnSd(), not ready(): the card may hold a *wider* face this build refuses to
+  // overwrite (an older release's core, or a downloaded pack that is not in the
+  // installed list). Refusing to clobber it is right; refusing to read it would leave
+  // the device drawing tofu while holding a better font than it can ship.
+  if (system_core_font::faceOnSd() &&
       std::find(families.begin(), families.end(), system_core_font::kFamilyName) == families.end()) {
     families.insert(families.begin(), system_core_font::kFamilyName);
   }
