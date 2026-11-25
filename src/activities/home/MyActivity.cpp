@@ -277,11 +277,27 @@ Rect MyActivity::toolCellRect(const int index) const {
   const Rect body = bodyRect();
   const int column = index % kToolColumns;
   const int row = index / kToolColumns;
-  const int top = body.y + 12 + row * (kToolH + 16);
+  const int total = toolCount();
+  const int rows = (total + kToolColumns - 1) / kToolColumns;
+  // A larger UI scale shrinks the logical height while the catalogue keeps
+  // growing (18 tiles = six rows). Compress the row pitch instead of letting
+  // the last row slide under the tab bar. 100% keeps kToolH (body ~940 px).
+  int gap = kToolGap;
+  int cellH = kToolH;
+  if (rows > 0) {
+    const int avail = body.height - 12 - 8;
+    int fit = (avail - (rows - 1) * kToolGap) / rows;
+    if (fit < kToolH) {
+      if (fit < 96) gap = 8;
+      fit = (avail - (rows - 1) * gap) / rows;
+      cellH = std::clamp(fit, 80, kToolH);
+    }
+  }
+  const int top = body.y + 12 + row * (cellH + gap);
   // Fill the content axis: 4 * 139 + 3 * 16 = 604 was 10 px wider than the
   // 594 px band, so the last column ran under the right margin.
   const int w = (body.width - kMargin * 2 - (kToolColumns - 1) * kToolGap) / kToolColumns;
-  return Rect{body.x + kMargin + column * (w + kToolGap), top, w, kToolH};
+  return Rect{body.x + kMargin + column * (w + kToolGap), top, w, cellH};
 }
 
 int MyActivity::toolCount() const {
@@ -522,8 +538,9 @@ void MyActivity::drawRecords() {
     drawChevron(renderer, x + w - 10, moreY + 18);
   }
 
-  // Session line at the foot.
-  const int sessionY = body.y + body.height - 52;
+  // Session line at the foot. A compressed viewport puts it right against the
+  // tab bar's duck/ripple art, so lift it by the ornament's overhang.
+  const int sessionY = body.y + body.height - 52 - (body.height < 932 ? 20 : 0);
   drawMaskIcon(renderer, icon_clock_48, x, sessionY + 2, 20);
   renderer.drawText(UI_10_FONT_ID, x + 28, sessionY + 4, tr(STR_SESSION_READING));
   const auto& session = READING_STATS.getLastSessionSnapshot();
@@ -749,10 +766,14 @@ void MyActivity::drawAboutRow() {
   drawChevron(renderer, r.x + r.width - 18, r.y + r.height / 2 - 6);
 
   const int noteY = r.y + r.height + 8;
-  if (noteY + 24 < body.y + body.height) {
+  const bool noteVisible = noteY + 24 < body.y + body.height;
+  if (noteVisible) {
     renderer.drawText(SMALL_FONT_ID, r.x, noteY, tr(STR_SETTINGS_EFFECT_NOTE));
   }
-  drawRipples(body.x + body.width - 100, body.y + body.height - 60, 62);
+  // The ripples are a footer ornament: when the compressed layout pushes the
+  // about row down to the body edge they would paint over its version label,
+  // so they only appear when the note row still leaves room for them.
+  if (noteVisible) drawRipples(body.x + body.width - 100, body.y + body.height - 60, 62);
 }
 
 void MyActivity::drawSettings() {
