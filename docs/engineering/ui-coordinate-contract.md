@@ -158,6 +158,10 @@ derive vertical anchors from `bodyRect()` / `getScreenHeight()`:
   sweeps and its own layout is still unverified. A plain EPUB uploaded to
   `/books` opened at 100% and 125%: reader chrome keeps its design metrics while
   the text viewport stays native, and the Contents panel scales with the UI.
+  The JJWXC app (menu + downloaded list) also renders inside its card at 125%.
+  Touch at 125% is only covered by the Viewport round-trip test and FreeInkUI
+  mapping: the bench injects logical coordinates, so it does not exercise the
+  native->design inverse from a real finger.
 - `simulator_readpico`: the host shim gaps were narrowed from eight classes to
   the network/driver layer by `scripts/patch_simulator_shim.py` (missing power,
   motion, scan-barrier, HalSystem and reader-face API) plus dropping the browser
