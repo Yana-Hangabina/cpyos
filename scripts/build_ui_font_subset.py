@@ -364,20 +364,67 @@ def write(outputs: dict[str, bytes]) -> None:
         print(f"{path.relative_to(ROOT)}: {len(data)} B  sha256={hashlib.sha256(data).hexdigest()[:16]}")
 
 
+def _rel(path: pathlib.Path) -> str:
+    """Repo-relative for readability, absolute when the path is outside the repo.
+
+    A staleness report must never be the thing that crashes: relative_to() raises for any
+    path outside ROOT, which is exactly what a caller passing an alternate --out dir does.
+    """
+    try:
+        return str(path.relative_to(ROOT))
+    except ValueError:
+        return str(path)
+
+
+def carriers_only_check() -> int:
+    """Verify the committed carriers without fontTools, and say what it did not cover.
+
+    Neither CI (ci.yml installs only pioarduino) nor a bare checkout has fontTools, so the
+    full `--check` was unrunnable there -- which meant the "committed .def matches the
+    committed .ttf" guarantee no automated step enforced. The carrier comparison needs
+    nothing but zlib and the committed TTFs, so it can run anywhere; the subset byte
+    comparison genuinely cannot, and this function refuses to pretend otherwise: callers get
+    a nonzero exit so a green result always means the whole check actually ran.
+    """
+    failed = False
+    carriers = core_carriers()
+    for tier in sorted(CORE_TIERS):
+        path = core_tier_path(tier)
+        if not path.exists():
+            print(f"MISSING {_rel(path)}")
+            failed = True
+        elif path.read_bytes() != carriers[tier]:
+            print(f"STALE {_rel(path)}; re-run scripts/generate_data_manifest.py")
+            failed = True
+    for ttf, carrier in ((UI_TTF, UI_DEF), (EXT_TTF, EXT_DEF)):
+        if not ttf.exists() or not carrier.exists():
+            print(f"MISSING {_rel(ttf)} or {_rel(carrier)}")
+            failed = True
+            continue
+        if _carrier(ttf.read_bytes()) != carrier.read_bytes():
+            print(f"STALE {_rel(carrier)}; it is not the compressed form of "
+                  f"{_rel(ttf)} -- re-run scripts/build_ui_font_subset.py")
+            failed = True
+    if not failed:
+        print("carriers match their committed TTFs "
+              "(subset byte-comparison still needs fontTools)")
+    return 1 if failed else 0
+
+
 def check(outputs: dict[str, bytes]) -> int:
     failed = False
     carriers = core_carriers()
     for name, data in outputs.items():
         path = pathlib.Path(name)
         if not path.exists():
-            print(f"MISSING {path.relative_to(ROOT)}")
+            print(f"MISSING {_rel(path)}")
             failed = True
             continue
         if name == str(core_tier_path(core_tier)):
             # Tiered names are unambiguous, so this is a byte-exact comparison again --
             # which it could not be while one file served two targets.
             if path.read_bytes() != carriers[core_tier]:
-                print(f"STALE {path.relative_to(ROOT)}; re-run scripts/generate_data_manifest.py")
+                print(f"STALE {_rel(path)}; re-run scripts/generate_data_manifest.py")
                 failed = True
             continue
         if name == str(CORE_DAT):
@@ -407,12 +454,24 @@ def main() -> None:
                              "(default: %(default)s, the tier the tightest layout fits)")
     parser.add_argument("--core-sizes", action="store_true",
                         help="print '<tier> <bytes>' for every core tier and exit without writing")
+    parser.add_argument("--check-carriers", action="store_true",
+                        help="verify only the carrier/asset pairs, which needs no fontTools")
     args = parser.parse_args()
+    if args.check_carriers:
+        raise SystemExit(carriers_only_check())
     if args.core_sizes:
         for tier, blob in sorted(core_carriers().items()):
             print(f"{tier} {len(blob)}")
         return
-    outputs = build(core=not args.no_core, core_only=args.core_only, core_tier=args.core_tier)
+    try:
+        outputs = build(core=not args.no_core, core_only=args.core_only, core_tier=args.core_tier)
+    except ModuleNotFoundError as exc:
+        if args.check and exc.name and exc.name.startswith("fontTools"):
+            print(f"error: --check needs {exc.name}; it cannot say whether the subsets are "
+                  "current. Run --check-carriers for the part that works without it, or "
+                  "install fontTools. Exiting nonzero rather than reporting a partial pass.")
+            raise SystemExit(1)
+        raise
     if args.check:
         raise SystemExit(check(outputs))
     write(outputs)

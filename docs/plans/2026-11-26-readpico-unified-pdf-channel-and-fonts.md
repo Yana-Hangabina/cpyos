@@ -955,3 +955,70 @@ Flash 5,927,483 B / 6,291,456 (94.2%)      # app0 余 363,973 B
 ★ **没有刷写任何设备**（用户要求；设备归 ui-contract）。因此下面这些还只是「能编译」：
 core 自愈/不覆盖外来脸、`typography::apply()` 的 RTL 恢复、语言覆盖表头文件（无人 include，
 按计划留给 阶段 4 的门与状态页）。
+
+## 15.11 `scripts/tests` 全量发现跑在本树是红的（发版判据必须换）
+
+`python3 -m unittest discover -s scripts/tests`（CI 用的正是这条，ci.yml:217，ubuntu runner）
+在本机脏树（100 个未提交文件，多数属于 Wi-Fi/PDF/ui-contract 三个会话）的结果：
+
+```
+Ran 325 tests in 389.4 s
+FAILED (failures=15, errors=57, skipped=7)
+```
+
+按模块：`test_reading_ui_regressions` 13、`test_ui_font_fallback` 11、
+`test_ble_chapter_lifecycle` 8、`test_ui_chrome_icons` 6、`test_vector_gray_fallback` 3 …
+按成因（抽样归类）：
+
+| 数量 | 成因 |
+|---:|---|
+| 37 | 测试自带的宿主 stub **编译失败**（`CalledProcessError`）：真实 `GfxRenderer` 已有 `supplementalFontMap_`、`SdCardFontSystem` 签名已变，stub 没跟上 |
+| 15 | 断言失败（源码文案/几何改了，测试桩仍是旧的） |
+| 9 | stub 里 `#include <cassert>` 之类的 Apple clang 差异（`-Werror,-Wnon-c-typedef-for-linkage`，CI 的 ubuntu 不一定复现） |
+| 5 | 依赖缺失文件（`FileNotFoundError`，本机没有该构建产物） |
+| 2 + 1 | 解析源码的测试用 `substring not found`；`WifiSelectionActivity::showNetworkError()` 签名被 Wi-Fi 会话改动 |
+
+★ **与我本轮提交无关**（逐个自证）：`test_system_font_pack`、`test_cpyos_release_packs`、
+`test_language_font_coverage`、`test_rtl_fallback`、`test_nightly_release`、
+`test_release_artifacts`、`test_plus_flash_manifest`、`ports/metalio_plus/test/test_data_layout`
+**全部单独通过**；这 72 项里没有一项涉及我改过的文件（`lib/EpdFont/builtinFonts/*.h`、
+`lib/GfxRenderer/**`、`src/activities/**` 我都没动）。
+
+★ **对发版的后果（写进 §70.4 检查单）**：在这批 stub 修好之前，「CI 全绿」既不是充分条件
+也不是必要条件 —— 发版判据必须是**具体命令 + 具体数字**：
+
+```bash
+python3 -m unittest scripts.tests.test_system_font_pack scripts.tests.test_language_font_coverage \
+    scripts.tests.test_rtl_fallback scripts.tests.test_cpyos_release_packs \
+    scripts.tests.test_nightly_release scripts.tests.test_release_artifacts \
+    scripts.tests.test_plus_flash_manifest scripts.tests.test_emoji_pack
+python3 ports/metalio_plus/test/test_data_layout.py
+python3 scripts/generate_data_manifest.py --env readpico_pdf_jjwxc --check
+python3 scripts/build_language_font_coverage.py --check
+python3 scripts/build_ui_font_subset.py --check
+```
+本轮新增的四套宿主测试刻意**不依赖 fontTools、不依赖 GfxRenderer 桩**（自己读 sfnt cmap、
+自己编译纯规则头），所以它们在 mac 与 CI runner 上结果一致 —— 这是它们能在红的总榜里
+单独可信的原因。
+★ 另一条待办：把这四套 + `--check` 三条写进 `docs/engineering/testing-and-debugging.md`
+（若该文件被别人占用则留给发版轮），否则下一个人仍然只会跑 discover 然后被噪声误导。
+
+### 15.11a CI 里从没跑过的字体资产闸门（同日补）
+
+顺着上面那条发现：`ci.yml` 只装 pioarduino，**从不装 fontTools** ⇒
+`build_ui_font_subset.py --check` 与 `test_system_font_pack` 的 5 项断言在 CI 永远跳过，
+「提交的 `.def` 确实是提交 TTF 的压缩形态」这条保证其实没有任何自动步骤在执行。
+
+补法（都能在本机跑，无需 fontTools）：
+
+1. `build_ui_font_subset.py --check-carriers`：只用 zlib 比对
+   `cpyos_han_sans.def ↔ CPYOSHanSansSC-UI.ttf`、`cpyos_ui_ext.def ↔ CPYOSWorldScripts-UI.ttf`
+   与 `cjk_core_<tier>.dat ↔ 两个 core 源`；
+2. `--check` 在缺 fontTools 时**明确退出 1** 并说明只跑了部分 —— 不把部分通过粉饰成全通过；
+3. 逐语言 UI 覆盖契约（原本也要 fontTools）由 15.8 的
+   `build_language_font_coverage.py --check` 用 stdlib sfnt 读取器承担，已实测在 CI 环境可跑。
+
+测试：`CarrierCheckWithoutFontToolsTest` 3 项（真实树通过、篡改 carrier 必须 STALE+退出 1、
+配对正确必须 0）。写这三项时顺带暴露并修掉一个真缺陷：`carriers_only_check()` 用
+`relative_to(ROOT)` 打印路径，对仓库外的路径直接抛 `ValueError` —— 报告代码自己崩掉，
+正是「闸门在最需要说话时沉默」的形状，已改成 `_rel()` 回退绝对路径。

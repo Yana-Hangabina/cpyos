@@ -273,5 +273,67 @@ class CoreTierArtifactsTest(unittest.TestCase):
                             gen.core_blob_path(str(ROOT), '8105'))
 
 
+class CarrierCheckWithoutFontToolsTest(unittest.TestCase):
+    """`--check-carriers` must work where CI cannot install fontTools, and must still bite.
+
+    ci.yml installs only pioarduino, so the full `--check` has never run in CI: the promise
+    that cpyos_han_sans.def is the compressed form of the committed UI TTF was enforced by
+    nobody. The dependency-free half closes that, provided it actually fails on a mismatch.
+    """
+
+    def setUp(self):
+        try:
+            import build_ui_font_subset
+        except ImportError:  # pragma: no cover
+            self.skipTest('build_ui_font_subset unavailable')
+        self.sub = build_ui_font_subset
+
+    def test_real_tree_passes(self):
+        self.assertEqual(self.sub.carriers_only_check(), 0)
+
+    def test_a_carrier_that_does_not_match_its_ttf_is_reported_stale(self):
+        import contextlib
+        import io
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ttf = root / 'face.ttf'
+            carrier = root / 'face.def'
+            ttf.write_bytes(b'true type bytes')
+            carrier.write_bytes(b'someone elses carrier')
+            saved = (self.sub.UI_TTF, self.sub.UI_DEF)
+            try:
+                self.sub.UI_TTF, self.sub.UI_DEF = ttf, carrier
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    rc = self.sub.carriers_only_check()
+            finally:
+                self.sub.UI_TTF, self.sub.UI_DEF = saved
+            self.assertEqual(rc, 1, 'a mismatched carrier passed the check')
+            self.assertIn('STALE', out.getvalue())
+
+    def test_a_matching_carrier_pair_passes(self):
+        import contextlib
+        import io
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ttf = root / 'face.ttf'
+            carrier = root / 'face.def'
+            raw = b'true type bytes ' * 400
+            ttf.write_bytes(raw)
+            carrier.write_bytes(self.sub._carrier(raw))
+            saved = (self.sub.UI_TTF, self.sub.UI_DEF)
+            try:
+                self.sub.UI_TTF, self.sub.UI_DEF = ttf, carrier
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    rc = self.sub.carriers_only_check()
+            finally:
+                self.sub.UI_TTF, self.sub.UI_DEF = saved
+            self.assertEqual(rc, 0, out.getvalue())
+
 if __name__ == '__main__':
     unittest.main()
