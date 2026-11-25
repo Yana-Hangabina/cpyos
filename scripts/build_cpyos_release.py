@@ -46,7 +46,11 @@ import package_nightly_target  # noqa: E402
 import verify_release_artifacts  # noqa: E402
 
 TARGET_ID = 'readpico'
-ENVIRONMENT = 'readpico'
+# The CPYOS Read Pico image is the XIP one: app slots, the pdfmod partition and the
+# data-pack offsets all come from [env:readpico_pdf_jjwxc]. 'readpico' alone builds the
+# non-XIP layout, whose spiffs base is different -- bundling that table into an XIP
+# release is how a device ends up booting fine with an unreadable language pack.
+ENVIRONMENT = 'readpico_pdf_jjwxc'
 PRODUCT = '脆皮鸭 CPYOS'
 PAGES_BASE = 'https://yana-hangabina.github.io/cpyos'
 # Device OTA downloads the GitHub release asset, not the Pages copy: Pages is
@@ -81,8 +85,22 @@ def read_config_version(root: Path) -> str:
     return config.get('crosspoint', 'version')
 
 
-def read_data_manifest(root: Path) -> list[dict]:
-    """Rows of build/data_manifest.txt, with absolute flash addresses."""
+# Every one of these has a reader in the firmware, and each one that is absent degrades
+# a different part of the device silently: no i18n means 33 languages fall back to English,
+# no web pack means the file-transfer page is a recovery stub, no core means ordinary Han
+# in dynamic UI strings draws boxes. The generator refuses to describe a layout that omits
+# the core when it fits (scripts/generate_data_manifest.py), so an incomplete manifest here
+# means someone wrote the file by hand or ran the generator for another partition table.
+REQUIRED_DATA_ROLES = ('pinyin', 'web', 'hyphen', 'i18n', 'emoji', 'core')
+
+
+def read_data_manifest(root: Path, spiffs: tuple | None = None) -> list[dict]:
+    """Rows of build/data_manifest.txt, with absolute flash addresses.
+
+    `spiffs` is the (base, size) the firmware's own partition table gives. A manifest can
+    be regenerated for any layout, so comparing them here is what stops a bundle from
+    carrying Read Pico's non-XIP offsets into an XIP image.
+    """
     path = root / 'build' / 'data_manifest.txt'
     if not path.is_file():
         fail(f'no {path}; run scripts/generate_data_manifest.py after building the packs')
@@ -115,6 +133,23 @@ def read_data_manifest(root: Path) -> list[dict]:
     missing = {'pinyin', 'hyphen', 'i18n', 'web', 'emoji'} - {row['role'] for row in rows}
     if missing:
         fail('the data manifest is missing required blobs: ' + ', '.join(sorted(missing)))
+    if spiffs is not None:
+        line = next((l for l in path.read_text(encoding='utf-8').splitlines()
+                     if l.startswith('partition\tspiffs\t')), None)
+        if line is None:
+            fail('build/data_manifest.txt has no partition/spiffs row')
+        fields = line.split('\t')
+        found = (int(fields[2], 0), int(fields[3], 0))
+        if found != tuple(spiffs):
+            fail('build/data_manifest.txt describes spiffs at 0x%06x size 0x%x, but this '
+                 'firmware was built with 0x%06x size 0x%x; regenerate it with '
+                 '--env <the environment you built>' % (found[0], found[1], spiffs[0], spiffs[1]))
+
+    missing = [role for role in REQUIRED_DATA_ROLES if role not in {r['role'] for r in rows}]
+    if missing:
+        fail('build/data_manifest.txt has no ' + ', '.join(missing)
+             + ' row; the release would ship a partition those features read from. Re-run '
+             'python3 scripts/generate_data_manifest.py --env readpico_pdf_jjwxc')
     return rows
 
 
@@ -225,13 +260,30 @@ def build(version: str, root: Path, build_dir: Path, output: Path, notes: dict,
         fail(f'platformio.ini version is {configured}, but --version is {version}')
 
     target = nightly_targets.TARGETS[TARGET_ID]
-    partitions = package_nightly_target.verify_partition_csv(root, target['partitionsCsv'])
     firmware_source = build_dir / 'firmware.bin'
     if not firmware_source.is_file():
         fail(f'no {firmware_source}; run pio run -e {ENVIRONMENT} first')
 
+    # The table comes from the environment that produced this image, not from what a
+    # target declaration remembers. Read Pico ships two layouts (partitions_readpico.csv
+    # and the XIP one readpico_pdf_jjwxc uses), and a bundle written from the wrong one
+    # places every data pack in a partition the firmware never reads -- the device still
+    # boots, which is why 0.8.0's language pack surfaced as "unusable: built for a
+    # different number of keys" rather than as a failed release.
+    env = nightly_targets.environment_from_firmware(firmware_source)
+    if env and env != ENVIRONMENT:
+        fail(f'{firmware_source} came from env {env!r}, but this release is defined for '
+             f'{ENVIRONMENT!r}; their partition tables and data packs differ')
+    csv_name = nightly_targets.env_partition_csv(root, ENVIRONMENT) or target.get('partitionsCsv')
+    if not csv_name:
+        fail(f'neither [env:{ENVIRONMENT}] nor TARGETS[{TARGET_ID!r}] declares '
+             'board_build.partitions; the data-pack addresses cannot be derived')
+    partitions = package_nightly_target.verify_partition_csv(root, csv_name)
+
+    # Pass the table this image was actually built with, so the artifact checker cannot
+    # validate the image against one layout while the bundle is written for another.
     blob, desc, notes_lines = verify_release_artifacts.check_image(
-        root, firmware_source, target, release=not allow_dirty)
+        root, firmware_source, dict(target, partitionsCsv=csv_name), release=not allow_dirty)
     # esp_app_desc.version is the git revision (dirty builds end in -dirty), not
     # CROSSPOINT_VERSION. The UI and OTA compare CROSSPOINT_VERSION, which is a
     # literal in the image; check that instead.
@@ -305,7 +357,7 @@ def build(version: str, root: Path, build_dir: Path, output: Path, notes: dict,
     if app1_part['sha256'] != firmware_asset['sha256']:
         fail('the app1 copy is not byte-identical to the app0 firmware')
 
-    data_rows = read_data_manifest(root)
+    data_rows = read_data_manifest(root, spiffs=partitions.get('spiffs'))
     for row in data_rows:
         copy(row['source'], output / row['name'])
         print(f'  data {row["role"]:<6} 0x{row["offset"]:06x} {row["size"]:>8} B  {row["name"]}')

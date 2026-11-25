@@ -473,6 +473,36 @@ roles: SMALL=vector12 UI_10=vector14 UI_12=vector16 TITLE=serif-bitmap RTL=(none
 因此 0.8.1 的 release notes 写「支持 OTA 升级；若升级后仍缺字，请用官网完整安装一次」，
 而不是强制全刷。
 
+### 8.1a 语言包差异的实测口径（2026-11-26，别再用「键数没变」当直觉）
+
+比较两个版本的 `build/i18n_pack.dat` 头部即可判定升级要求（JILP v2）：
+
+```bash
+python3 - <<'EOF'
+import struct, pathlib, hashlib
+def head(p):
+    d = pathlib.Path(p).read_bytes()
+    magic, ver, hsize, flags, keys, ksig, langs, esize, ioff, icrc, hcrc, total, csig = \
+        struct.unpack_from("<4sBBHIIHHIIIII", d, 0)
+    return magic.decode(), ver, keys, langs, f"{ksig:08x}", f"{csig:08x}", len(d), hashlib.sha256(d).hexdigest()[:16]
+print(head("build/i18n_pack.dat"))
+EOF
+```
+
+实测（本机 2026-11-26）：
+
+| 来源 | keys | langs | keySig | contentSig | size | sha |
+|---|---:|---:|---|---|---:|---|
+| dev 工作树 | 1878 | 34 | `1fcefd28` | `85e0e972` | 354,379 | `1ee1706a7878` |
+| public 0.8.0 构建 | 1877 | 34 | `a4360735` | `438febe6` | 354,379 | `a09e451d7fd8` |
+
+⇒ 0.8.1 的语言包与 0.8.0 **不同**（键数 +1、内容签名不同）。这不是「要全刷」的信号，
+而是「**OTA 清单必须带上 i18n 包**」的信号：只刷 app 的升级会让 33 种语言被判
+`built for a different number of keys` 而回退英文（§29.1 同一个坑的正面用例）。
+`package_nightly_target.py` 的数据资产里确有 i18n，`verify_release_artifacts.py`
+比对 size+sha，所以这条已成立 —— 但每次发版都要重新跑上面的头部对比，
+**格式（version）变了才是全刷条件，内容变只是必须随包发布。**
+
 ### 8.2 0.9.0：**必须阻塞 OTA、要求网页全刷**
 
 换分区表时（§9）app0/app1/pdfmod/spiffs 基址全变，`readpico-packs.txt` 偏移全变，
@@ -868,3 +898,34 @@ grep -E "\[(SUCCESS|FAILED)\]|SystemCoreFont" /tmp/rp_core.log | tail
   `src/SystemCoreFont.h:20`）。该文件在别人的工作树里，按 §38 不去改。
 - `.github/workflows/cpyos-plus-release.yml:216` 仍 `cp build/cjk_core.dat`；别名仍由
   生成器写，所以功能正确，但改用 manifest 路径会更贴合 15.9。
+
+### 15.9a 发布装配器原本按「另一个布局」写地址（同日实测）
+
+`scripts/build_cpyos_release.py` 用 `ENVIRONMENT = 'readpico'` 与
+`TARGETS['readpico'].partitionsCsv` 决定 FLASH.md / install manifest 里的地址，而 CI 实际
+构建与打包的是 `readpico_pdf_jjwxc`（XIP：spiffs `0xDF0000/0x200000`、core `0xF4C000`）。
+dev 树里这两个值都指向**非 XIP** 表（spiffs `0xCD0000/0x320000`），public 树则是把
+`TARGETS['readpico'].partitionsCsv` 直接改成了 xip 才让 0.8.0 的地址对上 —— 也就是
+「一处真实知识被复制成两处、每台树各自修自己的」。
+
+现在（同一提交）：
+
+1. `ENVIRONMENT = 'readpico_pdf_jjwxc'`，并且**校验 build-dir 里的镜像确实来自该 env**
+   （`.pio/build/<env>/firmware.bin` 反推），否则拒绝装配；
+2. 分区表来自 `[env:…]` 的 `board_build.partitions`（`nightly_targets.env_partition_csv`），
+   不再来自 target 声明；
+3. `build/data_manifest.txt` 的 `partition/spiffs` 行必须等于该表的 spiffs base/size，
+   否则 fail（实测：旧的 0xCD0000 manifest 被拒绝，`--env readpico_pdf_jjwxc` 重新生成后通过）；
+4. `verify_release_artifacts.check_image()` 收到的是同一个 csv（`dict(target,
+   partitionsCsv=csv_name)`），所以不依赖别人工作树里那份未提交的改动。
+
+测试：`scripts/tests/test_cpyos_release_packs.py` 5 项 —— 六个角色齐全、逐个缺角色都必须
+被拒（防止只检查第一个的循环）、blob 被换掉时 size+sha 报错、spiffs 不匹配时报错、
+齐全时地址逐条等于 manifest。
+
+★ **同步 public 时要处理的一件事**：public 的 `TARGETS['readpico'].partitionsCsv` 是
+`partitions_readpico_xip.csv`，而它的 `readpico_nightly` env 派生出什么表还没有在 dev 侧
+验证过（public 没有 15.1 的 `partition_layout_conflicts()`）。同步后第一次跑
+`test_nightly_release`/`verify_release_artifacts` 若报 target/env 表不一致，**以 env 为准**
+改 target 声明，不要反过来把 `[readpico_pdf_jjwxc]` 的 `board_build.partitions` 改掉 ——
+后者是 0.8.0 真机在用的 XIP 布局。
