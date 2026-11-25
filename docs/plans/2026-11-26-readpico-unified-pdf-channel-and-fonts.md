@@ -929,3 +929,29 @@ dev 树里这两个值都指向**非 XIP** 表（spiffs `0xCD0000/0x320000`）�
 `test_nightly_release`/`verify_release_artifacts` 若报 target/env 表不一致，**以 env 为准**
 改 target 声明，不要反过来把 `[readpico_pdf_jjwxc]` 的 `board_build.partitions` 改掉 ——
 后者是 0.8.0 真机在用的 XIP 布局。
+
+## 15.10 构建轮：15.7 的 C++ 改动已编译并进镜像（2026-11-26）
+
+`pgrep -fl "pio run|scons.py"` 为空后启动（ui-contract 的 build #18 已 SUCCESS 结束），
+独立缓存 `PLATFORMIO_BUILD_CACHE_DIR=/tmp/cpyos_dev_core_2b_1795635409`：
+
+```
+readpico_pdf_jjwxc  [SUCCESS] Took 1135.40 seconds
+RAM   94,256 B / 327,680 (28.8%)
+Flash 5,927,483 B / 6,291,456 (94.2%)      # app0 余 363,973 B
+```
+
+判据不是「构建通过」而是「代码在镜像里」（§11 第 10 条）：
+
+| 断言 | 方法 | 结果 |
+|---|---|---|
+| 15.7 的 core 判据四行日志真的被链进去 | `strings firmware.elf` | `repaired the core CRC marker from a content check`、`%s holds a %u-byte face, this build's core is %u; keeping the installed face`、`installed the core but could not write its CRC marker`、`installed core is %u bytes with CRC …` **全部命中** |
+| RTL backup 改动进了目标文件 | `Typography.cpp.o` 里搜 `0x52544C0C` 的小端字节 | 目标文件 **2** 处、`firmware.elf` **6** 处 |
+| 不是 §6 的 vendor-core 失效 | `esp_app_desc` | magic `0xABCD5432`、`project_name=cpyos-public`（共享 `libesp_app_format.a` 的元数据现象，§23.6g/§37），**不是** `arduino-lib-builder`；RAM 94,256 在 dev 正常区间 |
+
+★ 这次构建**同时编进了别人工作树里未提交的改动**（`src/main.cpp`、`src/NetworkStartup.*`、
+`lib/hal/HalPowerManager.*`、`src/activities/network/*`、PDF/i18n 一整套），所以它只是
+**编译验证**，不是可发布镜像；`version=cpyos-0.8.0-7-g09de40fd-dirty` 也说明树是脏的。
+★ **没有刷写任何设备**（用户要求；设备归 ui-contract）。因此下面这些还只是「能编译」：
+core 自愈/不覆盖外来脸、`typography::apply()` 的 RTL 恢复、语言覆盖表头文件（无人 include，
+按计划留给 阶段 4 的门与状态页）。
