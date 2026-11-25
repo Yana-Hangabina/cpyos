@@ -321,9 +321,14 @@ bool StandbyActivity::tryNextSilentCandidate() {
     delay(50);
     // The Plus compatibility layer returns int from begin(); Arduino returns
     // wl_status_t. Keep the value as int so both targets compile.
+#if defined(SIMULATOR)
+    const int beginStatus = static_cast<int>(
+        WiFi.begin(candidate.first.c_str(), candidate.second.empty() ? nullptr : candidate.second.c_str()));
+#else
     const int beginStatus =
         WiFi.begin(candidate.first.c_str(), candidate.second.empty() ? nullptr : candidate.second.c_str(),
                    /*channel=*/0, /*bssid=*/nullptr, /*connect=*/false);
+#endif
     LOG_DBG("STANDBY", "Silent WiFi attempt: %s (%s)", candidate.first.c_str(),
             beginStatus == static_cast<int>(WL_CONNECT_FAILED) ? "begin failed" : "started");
     if (beginStatus == static_cast<int>(WL_CONNECT_FAILED)) continue;

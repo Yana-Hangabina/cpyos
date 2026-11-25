@@ -45,7 +45,9 @@
 #ifdef ENABLE_CHINESE_VERSION
 #ifdef BOARD_HAS_PSRAM
 #include "booksource/BookSource.h"
+#if !defined(SIMULATOR)
 #include "apps/webbrowser/WebBrowserActivity.h"
+#endif
 #endif
 #include "apps/weread/WeReadActivity.h"
 #endif
@@ -1030,7 +1032,14 @@ void ActivityManager::goToJjwxc() {
   }
   replaceActivity(std::move(activity));
 }
-void ActivityManager::goToWebBrowser() { replaceActivityWith<WebBrowserActivity>(); }
+void ActivityManager::goToWebBrowser() {
+#if defined(SIMULATOR)
+  // The browser needs FreeRTOS task and secure-HTTP APIs the host shim lacks.
+  LOG_INF("ACT", "web browser is not available in simulator builds");
+#else
+  replaceActivityWith<WebBrowserActivity>();
+#endif
+}
 #endif
 #endif
 
@@ -1207,6 +1216,11 @@ void ActivityManager::requestUpdateAndWait() {
 }
 
 void ActivityManager::debugDumpTaskStates() {
+#if defined(SIMULATOR)
+  // The native shim has no FreeRTOS task table or HAL mutex diagnostics.
+  logSerial.printf("TASKS unavailable in simulator builds\n");
+  return;
+#else
   static const char* kStateNames[] = {"run", "ready", "block", "susp", "del", "invalid"};
   TaskStatus_t tasks[24];
   const UBaseType_t count = uxTaskGetSystemState(tasks, 24, nullptr);
@@ -1220,6 +1234,7 @@ void ActivityManager::debugDumpTaskStates() {
     logSerial.printf("TASK %-20s st=%s prio=%u stackFree=%u\n", tasks[i].pcTaskName, state,
                      (unsigned)tasks[i].uxCurrentPriority, (unsigned)tasks[i].usStackHighWaterMark);
   }
+#endif
 }
 
 // RenderLock

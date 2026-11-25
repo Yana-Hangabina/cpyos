@@ -89,7 +89,9 @@
 #include "TlsProbe.h"
 #endif
 #if defined(ENABLE_CHINESE_VERSION)
+#if !defined(SIMULATOR)
 #include "activities/apps/webbrowser/WebBrowserActivity.h"
+#endif
 #endif
 #endif
 // The shutdown-confirm card is not a PDF feature: the power-key state
@@ -1979,8 +1981,10 @@ void loop() {
         const int space = cmd.indexOf(' ');
         String url;
         if (space > 0) url = cmd.substring(space + 1);
+#if !defined(SIMULATOR)
         WebBrowserActivity::requestOpen(url.c_str());
         activityManager.goToWebBrowser();
+#endif
         LOG_INF("WEB", "serial open %.90s", url.c_str());
       } else if (cmd == "BNEXT" || cmd == "BPREV") {
         if (auto* activity = activityManager.currentActivityPtr())
@@ -1994,8 +1998,10 @@ void loop() {
       } else if (cmd == "BBOOKMARKS") {
         if (auto* activity = activityManager.currentActivityPtr()) activity->debugBrowserBookmarks();
       } else if (cmd == "BFIXTURE") {
+#if !defined(SIMULATOR)
         WebBrowserActivity::requestFixture();
         activityManager.goToWebBrowser();
+#endif
         LOG_INF("WEB", "serial open offline fixture");
       } else if (cmd == "BOPENPLACE" || cmd.startsWith("BOPENPLACE ")) {
         if (auto* activity = activityManager.currentActivityPtr()) {

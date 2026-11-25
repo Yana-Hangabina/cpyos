@@ -49,7 +49,9 @@
 #endif
 #include "DictionaryDownloadActivity.h"
 #include "FontDownloadActivity.h"
+#if !defined(SIMULATOR)
 #include "FontExtrasActivity.h"
+#endif
 #include "HomeButtonSettingsActivity.h"
 #include "InxItemLayout.h"
 #include "KOReaderSettingsActivity.h"
@@ -1295,12 +1297,17 @@ void SettingsActivity::toggleCurrentSetting() {
         }
         break;
       case SettingAction::DownloadFontExtras:
+#if defined(SIMULATOR)
+        // Font Extras streams vector packs from SD; the host shim has no faces.
+        break;
+#else
         releaseListsForMemoryHungryChild();
         if (!startActivityForResultWith<FontExtrasActivity>(resultHandler)) {
           rebuildSettingsLists();
           requestUpdate();
         }
         break;
+#endif
       case SettingAction::ManageDictionaries:
         startActivityForResultWith<DictionaryDownloadActivity>([this](const ActivityResult&) {
           SETTINGS.saveToFile();
