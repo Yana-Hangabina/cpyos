@@ -113,7 +113,8 @@ def sha256(path):
     return digest.hexdigest()
 
 
-def collect(root, base, partition_size, hyphen_offset, i18n_offset, web_offset, emoji_offset, core_offset):
+def collect(root, base, partition_size, hyphen_offset, i18n_offset, web_offset, emoji_offset, core_offset,
+            no_core=False):
     """Build the row list from whatever data blobs actually exist.
 
     pinyin/hyphen/i18n degrade to a note when absent. The web pack does not:
@@ -135,6 +136,24 @@ def collect(root, base, partition_size, hyphen_offset, i18n_offset, web_offset, 
     ]
     rows = []
     for name, offset, path, required in candidates:
+        if name == "core":
+            # The carrier is what keeps 3,500 common Han characters readable in
+            # dynamic UI strings (book titles, authors, shelf rows). Omitting it
+            # used to be justified by a 1.6 MiB blob that genuinely did not fit
+            # the 2.0 MiB XIP partition; the committed core is now 642,887 B and
+            # does fit. Refuse the flag whenever it would fit, so "no core" can
+            # only ever mean "there is no room", never "someone passed a flag".
+            if no_core:
+                if os.path.exists(path) and offset + os.path.getsize(path) <= partition_size:
+                    fail("--no-core asked to drop %s (%d bytes at partition offset 0x%x), but it "
+                         "fits: the partition is %d bytes. Shipping without the reading core is how "
+                         "a release ends up drawing tofu for ordinary Chinese in the UI. Drop the "
+                         "flag, or shrink the carrier in scripts/build_ui_font_subset.py if the "
+                         "layout really has no room."
+                         % (os.path.relpath(path, root), os.path.getsize(path), offset, partition_size))
+                print("warning: the data partition cannot hold cjk_core.dat; the reader falls back "
+                      "to the embedded UI subset and the font-extras download prompt.")
+                continue
         if not os.path.exists(path):
             if required:
                 fail("%s is absent (%s). Read Pico's web server reads its pages from that pack; "
@@ -210,6 +229,9 @@ def main():
     parser.add_argument("--partitions", default=PARTITIONS_CSV,
                         help="partition CSV relative to --repo (default: %(default)s); "
                              "pass ports/metalio_plus/partitions_plus_ota.csv for the Plus")
+    parser.add_argument("--no-core", action="store_true",
+                        help="omit cjk_core.dat, for a layout whose data partition genuinely "
+                             "cannot hold it; refused when the blob would fit")
     args = parser.parse_args()
 
     base, partition_size = read_spiffs_partition(args.repo, args.partitions)
@@ -244,7 +266,7 @@ def main():
     subprocess.run([sys.executable, os.path.join(args.repo, "scripts", "build_ui_font_subset.py"),
                     "--core-only"], check=True)
     rows = collect(args.repo, base, partition_size, hyphen_offset, i18n_offset, web_offset, emoji_offset,
-                   core_offset)
+                   core_offset, args.no_core)
     text = render(base, partition_size, rows)
 
     out = args.out or os.path.join(args.repo, "build", "data_manifest.txt")

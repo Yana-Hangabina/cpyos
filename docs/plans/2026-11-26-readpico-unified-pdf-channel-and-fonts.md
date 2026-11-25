@@ -1,0 +1,715 @@
+# Read Pico 单一 PDF/XIP 渠道收敛 + 字体分层修复（权威方案）
+
+- 起草：2026-11-25（渠道差异与分区初判）
+- 修订：**2026-11-26**（合并 dev 树逐符号实测、core 激活链故障模型、语言字体门、衬线/象棋结论）
+- 实施范围：**只在 dev 树 `repos/crossmux`（分支 `dev`）**；完成并验证后同步 public 发 **0.8.1**
+- 明确不在本方案内：**ui-contract worktree 的合并**（未完成，留到 0.9.0，见 §9）
+
+本文件是这条线的唯一真源。任何后续执行以本文为准；与本文冲突的旧对话结论一律作废，
+冲突点集中记在 §1 的变更记录里，防止再次漂移。
+
+---
+
+## 0. 决策摘要
+
+| 议题 | 结论 |
+|---|---|
+| Read Pico 正式渠道 | 只保留 `readpico_pdf_jjwxc`；`readpico_jjwxc` 降级为无 PDF 的开发目标，不再出现在发布路径 |
+| 0.8.1 是否阻塞 OTA | **不阻塞**。分区表与 pack 偏移不变，app-only 与 app+packs 两种 OTA 都安全 |
+| 何时必须网页全刷 | **0.9.0**（换分区表 + ui-contract 合并），以及任何 pack 偏移变化的版本 |
+| core 字体 | 继续 spiffs 外置，但**注册不得依赖 SD 释放成功**；缺字必须可见、可修、可验证；命名与下载包分层 |
+| 位图字体 | 不是「551 KiB 一把删」。实测 594,458 B 中约 **124.7 KB 完全不可达**、**216.3 KB 仅剩 pack 失败兜底**；serif 与象棋是 live 资产 |
+| 衬线标题 | 保留，做编译期精确子集（当前带整段 kana/半角），预计 203 KB → 约 150 KB |
+| 象棋棋子字体 | 来源疑似中易黑体、仓库内不可复现；**从 OFL 源重生成 + 补脚本**，不插件化（1.8 KB，且插件 ABI 不能带字体） |
+| 超范围语言 | 新增**阻塞式字体门**：字体未就位前不切换语言，系统界面留在上一个确实可读的语言 |
+| e4plus | 已有 A/B app OTA，缺组件 OTA；同命名问题；app 余量仅约 143 KB，先回收再谈新功能 |
+
+---
+
+## 1. 变更记录（推翻/修正过的结论）
+
+| # | 曾经的结论 | 现在的结论 | 依据 |
+|---|---|---|---|
+| C1 | 「0.8.0 public 有 core，所以设备已有 core」 | 发布资产确有 `cjk_core.dat`（`0xF4C000`），**但运行时启用与否是另一件事**；真机 `拟/勾/综` 方框证明链断 | §4 |
+| C2 | 「内置位图字体约 551 KiB 可以砍掉换 spiffs」 | 实测该构建内置位图 **594,458 B**，且 `notosans_cjk_*` 早已未链入；逐族判定见 §3.2，其中只有部分可删且必须截图核对 | `.pio/build/readpico_pdf_jjwxc/firmware.elf` nm |
+| C3 | 「下次发版应阻塞 OTA 全刷一次」 | **0.8.1 不阻塞**（core 已在现表内，链路修复不动偏移）；阻塞推迟到 0.9.0 换表时 | §8 |
+| C4 | 「把 UI-contract rebase 到统一 XIP 基线」 | 移出本方案；ui-contract 的「XIP 塞不下」本身是旧表误判（§2.4） | 用户指示 + 分区数字 |
+| C5 | 「旧 NotoSans/Ubuntu 位图是动态国际文字的兜底」 | `kRtlFontId`（ubuntu_12）在 pack 路径下**没有任何 id 回退到它**，是真死重；非汉 UI 覆盖实际来自 `cpyos_ui_ext.def`（438 码位 supplement） | §3.3 |
+| C6 | 「扩展字体列表里没有 core」 | 线上 Pages 清单**含** `cjk-core`；当时看到的更可能是 Pages/CDN 旧缓存或同名覆盖造成的显示混乱；仍需 §4.4 的状态页才能定案 | §4.4 / §5 |
+
+---
+
+## 2. Read Pico 两渠道的实际差异
+
+### 2.1 构建目标差异
+
+相关文件：[platformio.ini:1370](../../platformio.ini)、[platformio.ini:1392](../../platformio.ini)、[platformio.ini:1419](../../platformio.ini)
+
+| 项目 | `readpico_jjwxc` | `readpico_pdf_jjwxc` |
+|---|---|---|
+| 分区表 | `partitions_readpico.csv` | `partitions_readpico_xip.csv` |
+| app0/app1 | 6.375 MiB ×2 | **6.0 MiB ×2**（实测镜像 5,928,928 B，余 **362,528 B**） |
+| pdfmod | 无 | 1.875 MiB |
+| spiffs | 3.125 MiB @ `0xCD0000` | **2.0 MiB @ `0xDF0000`** |
+| MuPDF host / `CROSSPOINT_MUPDF` / `CROSSPOINT_PDF_XIP` | 否 | 是 |
+| `CROSSPOINT_SYSTEM_FONT_PACK` + `CROSSPOINT_FONT_PACK_EMBEDDED` | 是 | **是**（继承 `readpico_hardware`，AGENTS.md §43 里「pdf env 取消 SYSTEM/EMBEDDED」的描述已过时） |
+| PDF engine manifest URL | 无 | 有 |
+| OTA manifest 数据基址 | `0xCD0000` | `0xDF0000` |
+| full install 段数 | bootloader/table/app0/app1/spiffs | 额外必须写 pdfmod |
+| release workflow 使用 | 否 | 是 |
+
+**关键更正**：两渠道在字体架构上**并没有分叉**（都是 embedded 系统包 + spiffs core），
+分叉点是分区偏移、core 是否进 manifest、以及 PDF 资产链路是否完整。
+
+### 2.2 core 是否进 manifest：dev 与 public 已分叉
+
+- dev：[cpyos-release.yml:135](../../.github/workflows/cpyos-release.yml) 仍
+  `generate_data_manifest.py --partitions partitions_readpico_xip.csv --no-core`
+- public：不带 `--no-core`；0.8.0 release 的 `readpico-packs.txt` 含
+  `cjk_core.dat 0x15c000 642887 …`
+- [exp/flash_device.sh:49,95](../../../exp/flash_device.sh) 注释仍写「XIP 布局里字体在 app0 内，
+  不生成也不读 cjk_core.dat」——**代码路径已经不传 `--no-core`，注释在说谎**
+- 代码侧一直会找 core：[SystemCoreFont.h:18](../../src/SystemCoreFont.h) `kPartitionOffset = 0x15C000`
+
+⇒ dev 与 public 用同一张表却生成两套 manifest，是这类「静默少一个包」问题的温床。
+
+### 2.3 nightly target 与 env 漂移
+
+[nightly_targets.py:100](../../scripts/nightly_targets.py) 把 `readpico` target 的
+`partitionsCsv` 指到 `partitions_readpico_xip.csv`，但 nightly env 仍是
+`readpico_nightly`（继承 `readpico_hardware`，**普通表**）。
+即 target 自称 XIP、env 不是 XIP，且 core 角色与偏移对不上。
+
+### 2.4 UI-contract「塞不下」是旧表误判
+
+ui-contract worktree 的 [partitions_readpico_xip.csv:11](../../../crossmux-ui-contract/partitions_readpico_xip.csv)
+仍是旧布局 `app0 0x580000 (5,767,168)` / `app1 0x560000` / `pdfmod 0x1E0000` / `spiffs 0x320000 @0xCD0000`。
+其文档 [ui-coordinate-contract.md:131](../../../crossmux-ui-contract/docs/engineering/ui-coordinate-contract.md) 记录
+`readpico_pdf_jjwxc 5,928,911 B does not fit its 5,767,168 B app0`。
+
+对照：dev 现表 app0 = **6,291,456 B**，同一镜像余 362,528 B。
+所以结论是「旧表塞不下」，不是「XIP 塞不下」。ui-contract 合并留到 §9。
+
+---
+
+## 3. 字体与 flash：逐符号实测
+
+### 3.1 测量方法（复跑命令）
+
+```bash
+cd repos/crossmux
+~/.platformio/packages/toolchain-xtensa-esp-elf/bin/xtensa-esp32s3-elf-nm \
+    --print-size .pio/build/readpico_pdf_jjwxc/firmware.elf > /tmp/syms.txt
+# 按家族求和（bitmaps + glyphs + intervals + kern + groups）
+```
+
+### 3.2 内置位图字体实测占用（dev `readpico_pdf_jjwxc`）
+
+| 家族 | 字节 | 绑定的 id | pack 就绪时是否可达 | 判定 |
+|---|---:|---|---|---|
+| `notoserif_title` | 203,099 | `NOTOSERIF_TITLE_FONT_ID`（[main.cpp:1030](../../src/main.cpp)） | **可达**（`bindPreferred=false`，[font-tiers.md:195](../../docs/engineering/font-tiers.md)） | live 设计资产，见 §6.1 |
+| `ubuntu_12` | 124,658 | 仅 `kRtlFontId`（[main.cpp:558,1025,1026](../../src/main.cpp)） | **不可达**（§3.3） | 0.8.1 删除 |
+| `notosans_16` | 112,981 | `UI_12_FONT_ID` / `ui18FontFamily`（[UITheme.cpp:39,50](../../src/components/UITheme.cpp)） | 重绑为 vector 面 | 删（保留安全网除外） |
+| `notosans_14` | 103,354 | `UI_10_FONT_ID`（[UITheme.cpp:37](../../src/components/UITheme.cpp)） | 重绑 | 删 |
+| `notosans_12` | 45,113 | `SMALL_FONT_ID`（[main.cpp:505](../../src/main.cpp)） | 重绑 | **保留**，作 pack 失败安全网 |
+| `calculator_18` | 3,426 | 计算器 | 可达 | 不动 |
+| `chinese_chess_16` | 1,827 | `CHINESE_CHESS_FONT_ID` | 可达 | 重生成（§6.2） |
+| **合计** | **594,458** | | | 回收 341,000 |
+
+`notosans_cjk_*` **未链入**：[all.h:8](../../lib/EpdFont/builtinFonts/all.h) 在
+`CROSSPOINT_SYSTEM_FONT_PACK` 分支已排除，注释还写明「embedded 构建里 3,500 字位图没有角色，
+C3/spiffs 构建保留它」。因此**这批位图与中文缺字无关**，删它们不会让 `拟/勾/综` 回来，
+留着也救不了 core 失败。
+
+### 3.3 `ubuntu_12` 不可达的证据链
+
+1. [main.cpp:1025-1026](../../src/main.cpp)：`insertFont(kRtlFontId, rtlFontFamily)` +
+   `setFallbackFont(CJK_UI_12_FONT_ID, kRtlFontId)`。
+2. [SystemFontPack.cpp:173-181](../../src/SystemFontPack.cpp) `addFaceId()`：
+   `renderer.removeFont(id)` —— 注释明确「removeFont 会清掉指向它的 fallback」。
+3. [Typography.cpp:176-190](../../src/Typography.cpp)：随后只把这些 id 的 fallback 重新指到
+   `CJK_UI_8_FONT_ID`；emergency 列表里**没有** `kRtlFontId`。
+4. 全仓 grep `kRtlFontId` / `0x52544C0C`：仅 main.cpp 那两行，无其它消费者
+   （RTL 走的是 `BidiUtils`，与该 font id 无关）。
+
+⇒ 结论：`kRtlFontId` 注册后成为孤儿。真正的非汉 UI 覆盖来自
+[UiScriptFont.h](../../src/UiScriptFont.h) 的 `cpyos_ui_ext.def`（Tier 0b，438 码位）。
+**这 124,658 B 买不到任何兜底，只会让「谁在兜底」的分析继续出错。**
+
+### 3.4 删除动作的前置证明（不接受「编译过了就算」）
+
+`notosans_14/16` 的「重绑」有两种可能机制（`removeFont`+`insertFont`，或
+`setPreferredFont` 重定向，见 [Typography.cpp:165-172](../../src/Typography.cpp)）。
+两者对结果的影响不同：前者让位图彻底不可达，后者在某些码位缺失时仍可能回落到原面。
+
+因此 §7 的阶段 3 要求：
+
+1. 先加 `CMD:FONTSTATUS`（§5）打印每个 UI 角色**实际命中的 face 指针/来源**；
+2. 真机核对 Home/设置/晋江列表/阅读器/象棋/计算器/浏览器 的 16 级 + 快速翻页两套截图；
+3. **每删一族一个独立 commit**，出现回归就单点回退；
+4. 只有 `pack 就绪` 状态被证明后，才把 `ubuntu_12` 一并删除。
+
+---
+
+## 4. core 激活链的真实故障模型
+
+### 4.1 三个字的归属（实测 cmap）
+
+| 字体层 | cmap | `拟 U+62DF` | `勾 U+52FE` | `综 U+7EFC` |
+|---|---:|---|---|---|
+| app0 UI 子集 `CPYOSHanSansSC-UI.ttf` | 1,516 | 缺 | 缺 | 缺 |
+| spiffs core `CPYOSHanSansSC-Core.ttf`（3,500 + GB2312-1 + UI 码位） | 3,639 | **有** | **有** | **有** |
+| Pages 下载 `CPYOSCJKCore.ttf`（8,105） | 9,031 | **有** | **有** | **有** |
+
+设计意图也印证：[build_ui_font_subset.py:1-25](../../scripts/build_ui_font_subset.py) 说明
+Tier 0 覆盖「35 套翻译 + 硬编码 UI 串 + 农历」，**书名正文 Rare 字符由 core 承担**。
+所以晋江列表里的中文属于「必须由 core 提供」的动态内容，不该指望 Tier 0。
+
+### 4.2 链路与每一环的失败模式
+
+```text
+spiffs cjk_core.dat (CPFZ)
+  → SystemCoreFont 读头 + size + CRC
+  → releaseToSd() inflate 到 /fonts/CPYOSCJKCore/CPYOSCJKCore.ttf (.tmp → replaceFile)
+  → 写 .core-crc sidecar
+  → ready() = SD 文件 size 且 .core-crc 匹配
+  → SdCardFontSystem 发现该家族并加载 UI 面
+  → resolver 才会在 UI 缺字时选它
+```
+
+已知可静默失败点：
+
+| 环节 | 位置 | 症状 |
+|---|---|---|
+| 数据分区没有 core | dev workflow `--no-core`（§2.2） | `[CORE] core carrier missing or invalid (run a full install)` |
+| core 可选化 | [verify_device_packs.py:76,166](../../../exp/verify_device_packs.py) 把 core 当可选包；`--skip-data` 不核对 | 「刷写成功」不等于「core 在场」 |
+| sidecar 写失败 | [SystemCoreFont.cpp:249](../../src/SystemCoreFont.cpp) **未检查返回值** | 日志已打「released」，下次 `ready()` 仍 false；反复 `installed core CRC marker is missing or stale` |
+| SD 不可用/空间不足/替换失败 | `releaseToSd()` | 只有 TTF、没有 sidecar → 判 not ready |
+| 未注册 supplement | [SdCardFontSystem.cpp:970](../../src/SdCardFontSystem.cpp) 只在 `ready()` 时加入 | 缺 `font supplements: N families … UI roles` |
+| UI 面加载失败 | [SdCardFontSystem.cpp:1079](../../src/SdCardFontSystem.cpp) | `font supplement …: UI face failed` |
+
+### 4.3 结构性修法（0.8.1）
+
+1. **注册与 SD 解耦**：core 面直接以 spiffs 分区为流式源注册
+   （照 [SystemFontPack.cpp:160-171](../../src/SystemFontPack.cpp) 的 `readSource`，
+   它已同时支持文件与分区），SD 释放降级为「让字体选择器能看到该家族」的附加动作。
+   顺带去掉 `StorageLock` 的 SD 竞争面。
+2. **自证文件名**：`/fonts/CPYOSCore3500/core-<crc8>.ttf`，让「存在」等价于「正确」，
+   消灭 sidecar 这个可失败写入，也顺手解决 §5 的同名覆盖。
+3. **写完即回读校验**，任何一步失败都记录可 grep 的 `reason=`。
+4. **不可用时必须响**：完整安装后 core 仍不可用 → 进入 §7 的字体状态/下载门，
+   不允许继续静默画方框。
+5. **工具闸门**（§7 阶段 1）。
+
+---
+
+## 5. core 命名分层（消灭同名覆盖）
+
+现状冲突：spiffs 小包与 FontExtras 大包**同名同路径**。
+
+```cpp
+// SystemCoreFont.h
+kFamilyName = "CPYOSCJKCore";  kTtfPath = "/fonts/CPYOSCJKCore/CPYOSCJKCore.ttf";
+```
+```json
+// font-extras/packs.json
+{"id":"cjk-core","family":"CPYOSCJKCore","file":"CPYOSCJKCore.ttf", size≈2553580}
+```
+
+后果：用户下载 8,105 → 下次开机 `releaseToSd()` 见 CRC 不符 → 覆盖回 3,500 →
+用户认为「下载没生效」。**这不是显示问题，是数据互相踩踏。**
+
+目标分层：
+
+| 层 | family | 位置 | 来源 | 用户可见 |
+|---|---|---|---|---|
+| Tier 0 | `CPYOSHanSansSC-UI`（内部 id，不暴露） | app0 `cpyos_han_sans.def` | 内置 | 否 |
+| Tier 0b | `CPYOSWorldScripts-UI` | app0 `cpyos_ui_ext.def`（438 码位） | 内置 | 否 |
+| Tier 1 | `CPYOSCore3500` | spiffs carrier → `/fonts/CPYOSCore3500/core-<crc8>.ttf` | 完整安装自带 | 静默管理 |
+| Tier 2 | `CPYOSCore8105` | FontExtras `cjk-core-8105` | 用户/门下载 | 是 |
+| Tier 3 | `CPYOSCJK` / `CPYOSWorld` / emoji | FontExtras | 用户下载 | 是 |
+
+规则：
+
+- 旧设备上已存在的 `/fonts/CPYOSCJKCore/**` 一次性迁移或忽略，**自动层永不覆盖非本 carrier 文件**；
+- 阅读字体优先级：用户所选 → `CPYOSCore8105` → `CPYOSCore3500` → Tier 0；
+- 缺字提示：Tier 1 不足才提 Tier 2；Tier 2 已装不再重复提示；
+- FontExtras 清单升 **`manifest-v2.txt`**，并在页面上显示当前缓存清单版本
+  （同时解决 Pages/CDN 旧缓存命中，见 C6）。
+
+---
+
+## 6. 三个专题结论
+
+### 6.1 衬线标题：保留，但可做编译期精确子集
+
+[build-title-serif-font.sh](../../lib/EpdFont/scripts/build-title-serif-font.sh) 现状：
+源是 `Noto Serif SC Bold`（OFL，vendored，LICENSE 在 `scripts/LICENSE.NotoSerifSC.txt`），
+`fontTools.subset --text-file=cn_title_chars.txt
+--unicodes="U+0020-007E,U+00A0-00FF,U+2010-2026,U+3000-303F,U+FF00-FF9F,U+FFA1-FFEF,U+FFFD"`。
+
+实测 795 字形 / 191,467 B bitmaps ⇒ 平均 241 B/字形，23 px、2-bit、未压缩。
+
+CPY 的标题串里不会出现半角片假名（`U+FF61-FF9F`）与全角假名区，
+因此可按「真实调用站点 + 35 套 `*_TITLE` + 书名常用标点」重导码位表：
+
+| 动作 | 预期收益 |
+|---|---:|
+| 去掉 `U+FF00-FF9F,U+FFA1-FFEF` 中未使用部分（约 200 码位） | ≈ −48 KB |
+| 收窄 `U+2010-2026` 到实际用到的破折号/省略号 | ≈ −5 KB |
+| 保留 ASCII/Latin-1/CJK 标点/`cn_title_chars.txt` | — |
+| **合计** | **203,099 → 约 150,000 B，零视觉变化** |
+
+再省只有两条路，都属产品决策、不进 0.8.1：
+
+- **1-bit 渲染**（约 −50%）：16 级页面上的标题会变锯齿，与 §45/§51 的 AA 方向相反，不建议；
+- **改走 vector face**（省 flash、多花一份 PSRAM + 首次光栅化）：若 0.9.0 需要 app 余量再测，
+  必须核对 48 px 标题的视觉重量与基线不变。
+
+### 6.2 象棋棋子字体：不是我们的，但不能靠插件化解决
+
+[chinese_chess_16.h:1-6](../../lib/EpdFont/builtinFonts/chinese_chess_16.h) 头部命令：
+
+```
+fontconvert.py chinese_chess_16 16 /tmp/sthei_chess_subset.ttf --2bit --compress
+  --additional-intervals 0x4ED5 … 0x9A6C      （15 个 interval：14 个汉字 + U+007C）
+```
+
+- `sthei` 指向中易黑体系列；仓库内**没有该源、没有 LICENSE、没有任何 builder 提到 `sthei`**
+  （`lib/EpdFont/scripts/` 只有 title / calculator / cn-builtin 三个 builder）。
+- 对开源固件这是两个独立问题：**再分发授权不明** + **不可复现**。
+
+「塞进象棋插件」不成立：
+
+1. Plus 确实把游戏外置成 ELF 插件
+   （[CMakeLists.txt:30-32](../../ports/metalio_plus/components/cpyos_app/CMakeLists.txt) 排除
+   `2048|sokoban|gomoku|minesweeper|sudoku|chinese-chess`）；
+2. 但插件 ABI 只有 `draw_text(x,y,font,text,black)` / `text_width(font,…)`
+   （[cpyos_plugin_api.h:123-124](../../src/plugins/cpyos_plugin_api.h)）——
+   **没有注册字体的入口**，插件只能用固件已注册的 id；为 1.8 KB 增加一类字体注册 ABI
+   是明显的负收益；
+3. 1,827 B 对 app0 余量没有影响。
+
+正确处置：
+
+- 从已 vendor 的 OFL 源（`lib/EpdFont/source/NotoSansSC` 或 `NotoSerifSC`）重生成同一组码位；
+- 提交 `lib/EpdFont/scripts/build-chess-font.sh` 使产物可复现；
+- 真机棋盘截图 A/B 确认笔画粗细、圆形棋子框内居中与 `getTextWidth/Height` 未变；
+- 顺带把 `ChineseChessGameActivity` 用到的 `NOTOSERIF_16` / `NOTOSANS_16`
+  （现均指向 vector 面）纳入 §3.4 的回归。
+
+### 6.3 语言字体门（阻塞式）
+
+**触发**：
+
+- 用户在 [LanguageSelectActivity](../../src/activities/settings/LanguageSelectActivity.cpp) 选了
+  「静态翻译码位无法被已装面覆盖」的语言；
+- 或开机恢复设置后发现当前语言已不可覆盖（旧设备/删了字体/数据包被回退）。
+
+**核心不变量**：**字体没装好之前不切换语言。** `SETTINGS.language` 只在字体装好并通过校验后才写，
+所以系统界面始终停留在「上一个确实能读的语言」，门本身不可能变方框。
+
+流程：
+
+```text
+选中目标语言
+  ├─ 覆盖表判定 OK → 正常应用
+  └─ 覆盖不足 → FontExtrasActivity(Purpose::LanguageGate)   ← 阻塞
+        文案用「当前语言」绘制
+        目标语言只显示拉丁/ISO 名 + 语言码（它的原生名正是画不出的那个东西）
+        动作只有三个：连接 Wi-Fi / 下载字体 / 改用 中文 或 English
+        Back 与 Confirm 都不能回到系统界面；下载失败回到同一页
+        下载+校验成功 → 写 SETTINGS.language → I18N.setLanguage() → typography::apply() → 回设置页
+        pendingLanguage 单独持久化，重启后若仍未覆盖 → 重新进门
+```
+
+**必须诚实排除的语言**：阿拉伯语 / 希伯来语 / 波斯语还需要 GSUB 连字与 bidi shaping，
+本项目渲染层不做 shaping（§59 已记录区域指示符不会合成旗帜）。装完字体只会得到
+「孤立形式的字母」，不是可用排版。→ 这些语言继续走现有 `STR_NOT_AVAILABLE` 拒绝路径，
+**不进字体门**。门只用于「字体是唯一缺口」的语言（越南语、捷克/波兰/斯洛伐克、土耳其、
+西里尔系、匈牙利、葡语变音等）。这条区分必须写进代码注释，否则下一个人会以为
+装了 `CPYOSWorldScripts` 就支持阿拉伯语。
+
+**编译期覆盖表（门的数据来源，不做运行时全量扫描）**：扩
+[build_ui_font_subset.py](../../scripts/build_ui_font_subset.py)：
+
+- 逐语言收集该翻译目录 + 该语言相关的日期/农历/单位动态码位；
+- 与 Tier 0 / Tier 0b / Tier 1 / FontExtras 各包 cmap 求差；
+- 产出 `src/LanguageFontCoverage.h`：每语言一个位掩码
+  （`NEED_CORE | NEED_WORLD_SCRIPT | NEED_SHAPING | UNFIXABLE`）+ 缺失码位数；
+- `--check` 断言：EN/ZH 必须 0 缺失；任何 `UNFIXABLE` 语言在选择列表里必须被拒绝；
+- 宿主测试含变异步骤（例如抹掉某语言的 world-script 依赖必须变红）。
+
+**i18n 容量红线**：EN blob 有 15-bit 偏移上限（历史上加文案曾触发
+`blob size exceeds 15-bit offset limit`，AGENTS.md §65）。本方案新增键较多，
+**每个新键先跑 `gen_i18n.py` 看余量**，必要时缩短文案或复用现有键。
+
+### 6.4 字体状态页（把「装没装上」变成可查询事实）
+
+设置 → 阅读 → 扩展字体 顶部固定状态区，同时提供 `CMD:FONTSTATUS` 读取：
+
+```text
+Tier0 UI subset      app0  OK 1516
+Tier0b UI scripts     app0  OK 438
+Tier1 core 3500       carrier OK · partition-registered OK · supplements 3 sizes
+Tier2 core 8105       installed / 未安装
+emoji                 SD / partition / 未安装
+serif title           embedded 795 glyphs
+roles: SMALL=vector12 UI_10=vector14 UI_12=vector16 TITLE=serif-bitmap RTL=(none)
+```
+
+最后一行的 `RTL=(none)` 就是 §3.3 的直接证据；这一页存在的意义是让 C1/C5 这类
+「我们以为生效其实没生效」的问题在 30 秒内可判定，而不是靠猜。
+
+---
+
+## 7. 执行计划（按阶段，每阶段独立可验证）
+
+### 阶段 1 —— 闸门与事实（0.8.1，最先做）
+
+1. dev workflow 去掉 `--no-core`；
+2. `generate_data_manifest.py`：目标固件定义了 `CROSSPOINT_SYSTEM_FONT_PACK` 却无 core → **硬失败**；
+3. `verify_device_packs.py`：manifest 里出现的包一律必核对（core 从「可选」改「必需」）；
+4. `flash_device.sh --skip-data`：设备缺 core 时拒绝（`--allow-stale-data` 留给调试）；
+5. 修 `flash_device.sh` 过时注释；修 `nightly_targets.py` 的 XIP/`readpico_nightly` 漂移；
+6. `readpico_pdf_jjwxc` 成为唯一发布目标；文档/AGENTS/`private-book-source.md`/
+   `metalio-eink4-plus-gaps.md` 同步，删除 `readpico_jjwxc` 的发布路径描述；
+7. CI 断言：release 镜像必含 PDF 符号、`readpico-packs.txt` 必含 core、`SHA256SUMS` 必含 `cjk_core.dat`。
+
+**产出**：任何人再问「core 到底有没有进包」，命令能回答，不靠读人。
+
+### 阶段 2 —— core 链正确性（0.8.1）
+
+1. 分区流式注册（不依赖 SD）；
+2. 自证文件名 `core-<crc8>.ttf`，废弃 `.core-crc` sidecar 或改为写后回读校验；
+3. 命名分层（§5）+ 旧 `CPYOSCJKCore` 路径迁移/忽略；
+4. `FontExtras` 清单升 `manifest-v2.txt`；
+5. 字体状态页 + `CMD:FONTSTATUS`；
+6. core 不可用时开机进入字体门，不再静默方框；
+7. 宿主测试：carrier 缺失/CRC 不符/只刷 app/用户装 8105 后不被覆盖（含变异）。
+
+### 阶段 3 —— flash 回收（0.8.1，逐族独立 commit）
+
+1. 先跑 §3.4 的前置证明；
+2. 删 `ubuntu_12`（124,658）；
+3. 删 `notosans_14/16` 及 bold（216,335），保留 `notosans_12_regular` 安全网；
+4. `notoserif_title` 子集重导（约 −50 KB，§6.1）；
+5. `chinese_chess_16` 从 OFL 源重生成 + 脚本入库（§6.2）；
+6. 目标：app0 余量 **362,528 → ≈703,000 B**。
+
+### 阶段 4 —— 语言字体门（0.8.1 或 0.8.2，视 EN blob 余量）
+
+1. 编译期覆盖表 + 宿主测试；
+2. `Purpose::LanguageGate` 模态页（Wi-Fi 未连时先静默连已保存网络，失败再走 Wi-Fi 页）；
+3. `pendingLanguage` 持久化；
+4. shaping 语言继续拒绝，注释写明原因；
+5. 真机验证：越南语/俄语走下载闭环，阿拉伯语/希伯来语走 `NOT_AVAILABLE`。
+
+### 阶段 5 —— PDF 资产与引擎闭环（0.8.1 或 0.8.2）
+
+1. `readpico-pdf-assets.bin` + `readpico-pdf-assets.txt` 进 release 资产；
+2. `CPYOS_PDF_ASSETS_MANIFEST_URL`；
+3. [PdfAssetDownload.cpp:5](../../src/pdf/PdfAssetDownload.cpp) 由占位改真实现
+   （下载到 SD `.part` → size+SHA+sfnt 校验 → `replaceFile` → 原子展开
+   `font_pack.dat` / `cmaps/`）；
+4. **移除 app1 asset carrier 依赖**：双 OTA 会覆盖 app1，
+   [PdfAssets.cpp `installFromApp1()`](../../src/pdf/PdfAssets.cpp) 的 readpico 分支注定漂移；
+5. Plus 侧同样版本化：`plus-pdf-assets.txt` / `plus-pdf-assets.bin`
+   （现在只有「开机展开」，没有「发现 bundle 版本变化并更新」）。
+
+### 阶段 6 —— e4plus 组件 OTA
+
+1. `plus-packs.txt`（含 core），复用 Read Pico 的 pack manifest 语义；
+2. `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y` + 新 app `esp_ota_mark_app_valid_cancel_rollback()`；
+3. 抽共享组件更新器（不要复制两份）：
+   ```text
+   src/network/ComponentUpdater.{h,cpp}
+   src/network/DataPackUpdater.{h,cpp}
+   src/pdf/PdfEngineUpdate.{h,cpp}
+   src/pdf/PdfAssetsUpdate.{h,cpp}
+   ```
+4. Plus 的位图可达性需**单独实测**（它不是 embedded-pack 构建，§3.2 的判定不能直接搬用）；
+5. CI 硬门：`cpyos_metalio_plus.bin ≤ 6.375 MiB − 128 KiB`（当前 6,541,712 B，余约 143 KB，太薄）。
+
+### 阶段 7 —— 0.9.0（换表 + ui-contract，一次全刷）
+
+见 §9。
+
+---
+
+## 8. 发版与 OTA 门策（修正版）
+
+### 8.1 0.8.1：**不阻塞 OTA**
+
+理由：core 已经在当前 XIP 表的 2.0 MiB spiffs 内（`0xDF0000 + 0x15C000 = 0xF4C000`，
+与 0.8.0 的 install manifest 一致）。本方案阶段 1-5 **不改分区表、不改 pack 偏移**，
+所以：
+
+- 0.8.0 → 0.8.1 可走普通 OTA（清单仍带 app0/app1 + 六个 pack）；
+- **像用户这台 core 从未落地的设备，正是靠这次 OTA 把 core 补齐**；
+- 阶段 3 的回收让 app 余量变宽，但表不变。
+
+因此 0.8.1 的 release notes 写「支持 OTA 升级；若升级后仍缺字，请用官网完整安装一次」，
+而不是强制全刷。
+
+### 8.2 0.9.0：**必须阻塞 OTA、要求网页全刷**
+
+换分区表时（§9）app0/app1/pdfmod/spiffs 基址全变，`readpico-packs.txt` 偏移全变，
+OTA 客户端无法安全跨这种布局迁移（尤其 pdfmod 与 spiffs base 同时移动）。
+
+发版时必须：
+
+- `build_cpyos_release.py --full-install-only`；
+- 不生成 `manifest-upgrade.json` / `manifest-app.json` / `readpico-ota.json`；
+- 官网只显示完整安装/网页刷机；
+- release notes 明确「本版本改变分区布局，必须网页完整刷机一次，之后恢复普通 OTA」；
+- 沿用 §69.3 的规则：`flash_metalio_plus.py` / `flash_device.sh` 不得静默只写 app。
+
+### 8.3 通用阻塞判据（照 §70.3，任何版本都适用）
+
+必须完整安装：分区表/app 槽/spiffs 基址或大小变、pdfmod 布局变、core 包格式或偏移不兼容、
+eFuse/secure boot 策略变、目标槽装不下、i18n 键集合变化却不带数据包。
+可以 OTA：只改 app 代码；pack 格式与偏移兼容且清单带上；引擎 ABI/layout 不变。
+
+### 8.4 e4plus 单独判断
+
+只要仍用 `partitions_plus_ota.csv` 且 app ≤6.375 MiB，**不需要因布局变化阻塞**；
+CloudZao 继续只写 app，GitHub/Pages 组件清单负责 packs/engine/assets，
+首次安装仍必须官网完整包（§69.4 的边界不变）。
+
+---
+
+## 9. 分区表规划（留给 0.9.0，与 ui-contract 同时换）
+
+### 9.1 目标表（Read Pico）
+
+```text
+nvs      0x009000 0x005000
+otadata  0x00E000 0x002000
+app0     0x010000 0x5C0000   5.75 MiB
+app1     0x5D0000 0x5C0000   5.75 MiB
+pdfmod   0xB90000 0x1E0000   1.875 MiB
+spiffs   0xD70000 0x280000   2.5 MiB
+coredump 0xFF0000 0x010000   → 正好 16 MiB
+```
+
+成立前提（缺一不可，否则退 9.2）：
+
+- app 镜像 ≤ `6,029,312 − 100,000`：阶段 3 回收后当前代码约 5.59 MB，给 ui-contract 约 370 KB 预算；
+- spiffs 2.0 → 2.5 MiB，pack 尾部自由 **28,857 → 约 553,145 B**。
+
+### 9.2 回退表
+
+```text
+app0     0x010000 0x5E0000   5.875 MiB
+app1     0x5F0000 0x5E0000   5.875 MiB
+pdfmod   0xBD0000 0x1E0000   1.875 MiB
+spiffs   0xDB0000 0x240000   2.25 MiB
+```
+
+→ spiffs 自由约 291,000 B，app 槽比现表还小 128 KiB。选它就必须把
+「回收后镜像 ≤5.95 MB」当硬门。
+
+### 9.3 当前 pack 预算（解释为什么 2.0 MiB 太紧）
+
+```text
+pinyin   349,500 @ 0x000000
+web      124,263 @ 0x056000
+hyphen   351,756 @ 0x090000
+i18n     354,379 @ 0x0E6000
+emoji    126,544 @ 0x13D000
+core     642,887 @ 0x15C000   → 止于 2,068,295
+spiffs   2,097,152           → 自由 28,857
+```
+
+任何 i18n 增长（一个键 × 33 语言约 +230 B）、core 重生成、对齐变化都可能炸包。
+
+### 9.4 明确不做
+
+- **不用** `app 6.0 ×2 + spiffs 2.0` 长期迭代（28,857 B 余量太脆）；
+- **不把 Read Pico 改成 SD/PSRAM 引擎**：8 MB PSRAM 下会回到 §7/§49 那类
+  PSRAM 见底导致的崩溃与性能问题，XIP 是正确妥协；
+- **不把 e4plus 改成 XIP**：16 MB PSRAM 下 SD 引擎更合适。
+
+### 9.5 e4plus 表
+
+保持 `partitions_plus_ota.csv`（`app0/app1 0x660000 ×2`、`spiffs 0x320000 @0xCD0000`），
+只加 CI 容量硬门与 §3 的可达性实测。若回收后仍逼近上限，再单独立项换表。
+
+### 9.6 共享代码纪律
+
+共享层每加一个 HAL 方法，Plus compat 必须同步补桩
+（§67.2 的 `getControllerName()` 已打穿一次 Plus 构建）。
+写进工程文档，并在 `scripts/run_host_tests.sh` 加一条静态检查。
+
+---
+
+## 10. 统一组件更新事务（两台设备共用）
+
+技术前提：**PDF 引擎兼容性只能由新 app 判定** —— `kPdfModuleLayoutKey` 含新 app 的
+`kPdfModuleCodeVaddr/RodataVaddr/DataVaddr` 与 ABI/hostApi，旧 app 无从替新 app 选引擎。
+所以「app + 引擎原子切换」在架构上不成立，安全边界来自「新 app 先活下来，再补组件」+
+bootloader rollback。
+
+```text
+旧 app：下载 app → 下载 packs/engine/assets 到 SD 暂存 → 写非活动槽 → 切 otadata
+新 app：自检 → mark_app_valid_cancel_rollback()
+        → 提交 packs（CRC 校验后写分区/释放 SD）
+        → 校验 core 并注册（§4.3，分区流式，不依赖 SD）
+        → 校验 PDF engine layoutKey/abi → 安装（先备份旧引擎到 SD）
+        → 展开 PDF assets → 完成或「组件 X 未更新」提示
+```
+
+- packs 的提交点从「切换前」移到「确认后」，回滚更干净；
+- 任一组件失败只影响该组件，不影响系统启动；
+- 引擎写失败恢复旧引擎，PDF 明确失败而不是打开崩溃。
+
+---
+
+## 11. 验收清单
+
+**构建**
+
+1. `readpico_pdf_jjwxc` / `readpico_nosource`（`nm` 里 `JjwxcActivity` 必须为 0）/
+   `default`(C3) / Plus shell 四路 SUCCESS；
+2. `esp_app_desc.project_name` 与 `version` 按 §38 判据核对，不用 mtime/体积归因。
+
+**数据与工具**
+
+3. `data_manifest` 含 core；CI 在缺失时硬失败；`verify_device_packs.py` 六包全核对；
+4. 构建期内断言：manifest 的 core 偏移 == `SystemCoreFont::kPartitionOffset`。
+
+**真机（新功能必须上机，不以构建/宿主测试代替）**
+
+5. 全新完整安装 → `CMD:FONTSTATUS` 全行 OK → 晋江列表出现 `拟/勾/综`；
+6. **0.8.0 → 0.8.1 app-only OTA** → core 被补齐、不缺字、无需全刷（这条是 §8.1 的立论依据，必须真做）；
+7. 故意造「分区无 core」→ 字体门出现、能下载、能回退中英、不出现静默方框；
+8. 字体回收（阶段 3）前后截图矩阵一致：16 级 + 快速翻页两套 ×
+   Home/设置/晋江列表/阅读器/象棋/计算器/浏览器；行高、基线、数字等宽、截断位置逐项看；
+9. 语言门：越南语/俄语闭环 OK；阿拉伯语/希伯来语拒绝；
+10. `exp/refresh_soak.py` 36/36；无 `RLCK`、无 canary、无欠载。
+
+**宿主**
+
+11. font pack / i18n pack / webpack / coverage 表 / settings icons / row mapping /
+    touch network / Jjwxc 全套；关键用例做变异测试。
+
+**发布**
+
+12. `SHA256SUMS` 在 zip 之后生成、覆盖全部资产（含 Plus 固件与 PDF 资产）；
+13. Pages 部署后的 `latest.json` / `flash-*.json` / `manifest-v2.txt` 实测为新版
+    （§50.4 的 Pages 同 commit 去重坑）；
+14. release notes 写明「0.8.1 支持 OTA；0.9.0 需网页全刷」。
+
+---
+
+## 12. 发版顺序
+
+```text
+0.8.1  阶段 1 + 2 + 3（分区不变，OTA 放行，两台设备都发）
+0.8.2  阶段 4 + 5（语言门、PDF 资产闭环）＋可选阶段 6（Plus 组件 OTA + rollback）
+0.9.0  ui-contract 合并 + 新分区表（§9.1）→ 阻塞 OTA，官网完整刷机一次
+```
+
+---
+
+## 13. 待决问题（需要用户拍板，不要替用户决定）
+
+1. **语言门是否对非中文语言默认开启**：若目标用户主要是中文，门可以先只对「已装 Tier1 仍不足」
+   的语言生效；若面向国际用户，需先补齐 shaping 决策。
+2. **shaping 语言的最终态度**：永久 `NOT_AVAILABLE`，还是接受「无连字形式」的降级显示？
+3. **衬线标题是否值得走 vector**（省 flash 换 PSRAM）——取决于 0.9.0 的 app 余量实测。
+4. **`CPYOSCore8105` 是否直接进 spiffs**：2.5 MiB 表下理论放得下（8105 包压缩约 1.6 MB），
+   但会把自由空间压到约 0；需要决定「自动到位」与「留增长空间」哪个优先。
+5. **旧 `/fonts/CPYOSCJKCore/` 的处置**：静默忽略、迁移改名，还是提示用户删除。
+6. **象棋字体的 OFL 替身选择**：Noto Sans SC（接近现观感）vs Noto Serif SC（更像传统棋子字）
+   ——需要真机棋盘 A/B 图后再定。
+
+---
+
+## 14. 本文引用的实测数据来源
+
+- 位图字体占用：`.pio/build/readpico_pdf_jjwxc/firmware.elf` 的
+  `xtensa-esp32s3-elf-nm --print-size`（2026-11-26）；
+- app 镜像 5,928,928 B / slot 6,291,456 B：同次构建 `firmware.bin`；
+- pack 尺寸与偏移：`scripts/generate_data_manifest.py --partitions partitions_readpico_xip.csv`；
+- 三个字在各层的归属：0.8.0 release 资产的 cmap 解析（`CPYOSHanSansSC-UI.ttf` 1,516 /
+  `CPYOSHanSansSC-Core.ttf` 3,639 / `CPYOSCJKCore.ttf` 9,031）；
+- Plus 镜像 6,541,712 B / slot 6,684,672 B：`ports/metalio_plus/build_shell/`；
+- ui-contract 数字：`repos/crossmux-ui-contract` 的分区表与 `docs/engineering/ui-coordinate-contract.md`。
+
+---
+
+# 15. 执行记录（2026-11-25/26，dev 分支）
+
+## 15.1 阶段 1 已完成
+
+| 闸门 | 落点 | 实测证据 |
+|---|---|---|
+| 发布不再静默丢 core | [.github/workflows/cpyos-release.yml](../../.github/workflows/cpyos-release.yml) 去掉 `--no-core` | 六包全部落位，`28,857 bytes of partition left free` |
+| `--no-core` 只在真的放不下时才允许 | [scripts/generate_data_manifest.py](../../scripts/generate_data_manifest.py) `collect()` | 现表 + `--no-core` → **exit 1** 并点名 `build/cjk_core.dat 642887 @0x15c000`；人造 1.5 MiB spiffs → 放行并打 warning、manifest 无 core 行 |
+| manifest 里列出的包一律必核对 | [exp/verify_device_packs.py](../../../exp/verify_device_packs.py) `required` 含 emoji/core | `--skip-data` 的设备若缺 core，预检直接拒 |
+| 过时注释/文案 | [exp/flash_device.sh](../../../exp/flash_device.sh) 四处（含「four data blobs」） | 现在写的是「六个 blob、28,857 B 余量、app0 内只有 UI 子集」 |
+| target 声明的分区表 == env 实际编译的表 | [scripts/nightly_targets.py](../../scripts/nightly_targets.py) `partition_layout_conflicts()` + `package_target()`/`check_image()` 调用 | 见 15.2；`conflicts -> []` |
+| 一个 target 两种布局 | `partitions_csv_for()` / `environment_from_firmware()`：从 `.pio/build/<env>/` **推导**而不是再声明一份 | `readpico_pdf_jjwxc` 镜像 → XIP 表；`readpico_nightly` 镜像 → 普通表 |
+| 回归 | [scripts/tests/test_nightly_release.py](../../scripts/tests/test_nightly_release.py) 新增 `PartitionLayoutGateTest` 5 项 | 33 → **38 全绿**；变异（把 readpico 改回 XIP 声明）**3 条变红**，还原后回绿 |
+
+## 15.2 闸门当场抓到的三处既有漂移（不是我引入的）
+
+1. `readpico` target 声明 XIP 表，但它的 env 是 `readpico_nightly`（普通表）
+   → nightly 完整安装包刷的是**固件没按它编译的表**；已改回 `partitions_readpico.csv`。
+2. `eego_a4` 与 `metalio_eink4` 声明 `partitions_readpico.csv`（注释写「7.19 MiB，和 Read Pico 共享」），
+   但 `[env:eego_a4_nightly]` / `[env:metalio_eink4_nightly]` **从未选择该表**（都是 `partitions.csv`）。
+   这两台的发布包因此一直用错 app0 尺寸做 fit 检查。已改为 `partitions.csv` 并在注释里写明：
+   **要更大槽位就改 env 并上机验证，不能只改这里的声明**。
+
+## 15.3 新发现的缺陷（进入阶段 2，优先级高）
+
+### F-A ★ 共享的 `SystemCoreFont::kPartitionOffset` 把 Plus 的 core 覆盖度悄悄降级了
+
+- `c47c48cd fonts: ship the compressed reading core…` 把这一个常量从 `0x180000` 改成 `0x15C000`，
+  同时把载体从 **8,105 字（1,640,306 → 释放 2,555,704 B）** 换成 **3,500 字（642,887 → 971,556 B）**。
+- Read Pico 必须换（2.0 MiB spiffs 只装得下 3,500）；**e4plus 装得下 8,105**：
+  `0x15C000 + 1,640,306 = 3,065,714 ≤ 3,276,800`，Plus 侧仍余 **211,086 B**。
+- 因为两台共用一个常量与一个 `build/cjk_core.dat`，Plus 的覆盖度是**被动降级**的，
+  而 `docs/engineering/font-tiers.md:327-330` 与 `ports/metalio_plus/README.md:441,463`
+  还写着旧的 `0x180000` / `2553580-byte core` —— **文档与代码已经分叉**（真机判据行都对不上）。
+
+**修法（阶段 2）**：载体按目标分层，而不是让一个常量代表两台设备。
+
+1. `scripts/build_ui_font_subset.py --core-only --core-tier {3500,8105}`：输出同一 CPFZ 容器、
+   不同内容，并打印 raw/crc；默认 3500 保持 readpico 行为不变。
+2. `scripts/generate_data_manifest.py` 按 `--partitions` 选择 tier（Plus 用 8105、
+   readpico 用 3500），并在**写入 manifest 前**断言 `offset + size ≤ partition_size`；
+   放不下时报错并指出该降哪一档，而不是静默换成小载体。
+3. 偏移仍只有一个（`0x15C000`），所以 `ports/metalio_plus/test/test_data_layout.py`
+   与 `flash_metalio_plus.py` 现有「从头部读常量」的做法继续成立，不新增第二份知识。
+4. 修正 `ports/metalio_plus/README.md` 与 `docs/engineering/font-tiers.md` 的地址与
+   真机判据日志串（`[CORE] released the <N>-byte core`）。
+5. 加一条断言：`cjk_core.dat` 的 cmap 字数必须等于该目标声明的 tier，
+   否则 release 校验失败（否则「换了 tier 名、没换字体」这种错只能靠肉眼看缺字）。
+
+### F-B Plus 的 `build/data_manifest_plus.txt` 是陈旧产物
+
+本地 `build/` 里那份仍写 `core 0x180000 1640306`，而按现头文件重生成得到
+`core 0x15c000 642887`。`build/` 不入库，所以只有「本机产物」可信度问题；
+但 15.3 的 tier 改动必须连同重新生成它，否则 `flash_plus_parity.sh` 会按旧偏移写新载体。
+
+## 15.4 尚未开始的阶段
+
+阶段 2（core 链正确性 + F-A/F-B）、阶段 3（字体回收，需先做 §3.4 的可达性证明）、
+阶段 4（语言字体门，**依赖 `lib/I18n/translations/*.yaml` 目前被另一 agent 占用**）、
+阶段 5（PDF 资产闭环）、阶段 6（Plus 组件 OTA）。
+
+## 15.5 本轮协作与环境约束（实际生效的）
+
+- 构建被 `crossmux-ui-contract` 的 `pio run -e readpico_pdf_jjwxc` 占用（§38.2），
+  因此本轮**只做了 python 工具链与文档改动 + 宿主测试**，没有触发任何 `pio run`。
+- 未刷写任何设备（用户要求：ui-contract 正在用设备）。
+- 避让的脏文件（其他 agent 在改）：`src/main.cpp`、`src/NetworkStartup.*`、
+  `src/activities/network/Wifi*`、`lib/hal/HalPowerManager.*`、
+  `lib/I18n/translations/{english,chinese}.yaml`、`lib/I18n/key_order.txt`、
+  `src/activities/settings/SettingsActivity.cpp`、`src/pdf/*`。
+  因此 `CMD:FONTSTATUS` 的**串口钩子**（要动 main.cpp）与**新 i18n 键**留到后续轮次，
+  阶段 2 的注册/校验改动全部落在当前干净的 `src/SystemCoreFont.*`、
+  `src/SdCardFontSystem.*`、`scripts/*` 上。

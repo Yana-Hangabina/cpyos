@@ -133,8 +133,12 @@ returns `0` for the public image.
   branch `main`). Its tree is exactly the content of this repository's
   `src/jjwxc/`.
 - The release workflow clones it with a **read-only deploy key** stored as
-  `secrets.JJWXC_DEPLOY_KEY`, then builds `pio run -e readpico_jjwxc`. A missing
-  secret or a failed clone fails the release on purpose.
+  `secrets.JJWXC_DEPLOY_KEY`, then builds `pio run -e readpico_pdf_jjwxc`. A missing
+  secret or a failed clone fails the release on purpose. Since 2026-11-24 that is the
+  **only** Read Pico release target: it carries the XIP PDF engine, and `readpico_jjwxc`
+  (the non-PDF layout on `partitions_readpico.csv`) is a development convenience, not a
+  shippable image. Two release envs would mean two partition maps, two data-manifest
+  offset sets and two web-flasher manifests for one device.
 - `pio run -e readpico` is the public/no-source target (the CI default), so a
   plain clone builds with no private checkout.
 - Public history was rewritten on 2026-11-04 to remove `lib/JjwxcApi`,
