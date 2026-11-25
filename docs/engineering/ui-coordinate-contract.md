@@ -142,6 +142,17 @@ derive vertical anchors from `bodyRect()` / `getScreenHeight()`:
 - 100% device sweep completed before the later 125% run: home, library, four settings
   tabs, text settings, keyboard, 2048, Sokoban, tools, browser, Wi-Fi, standby all
   rendered without overflow/regression.
+- **Read Pico 125%**: rebuilt, flashed to both slots + data, and swept 23
+  screens (`artifacts/ui-scale/125`, longer settle): Home, My (tools/records/
+  settings), four settings categories, text settings, keyboard, 2048, Sokoban,
+  apps, browser fixture, Wi-Fi, JJWXC, standby, stats, plugins, app visibility.
+  Fixed in this round after the captures: the records header now stacks by real
+  line heights (the serif total printed through the delta line and the month
+  title sat on the weekday labels), the lower sections follow that push, and
+  the keyboard drops its horizontal gap above 100% because ten columns overflowed
+  the right edge (pending one last flash + capture: the unit went to sleep
+  before it could be written). Reading-stats cards sit tight against the bottom
+  hint band at 125% and need an adaptive height pass.
 - **125% device sweep is blocked**: the unit stopped answering USB-Serial/JTAG after the
   first `CMD:UISCALE 125` on a build that did not yet hold `RenderLock` during the face
   reload. The final image adds that lock; the unit needs a physical USB replug / PMU power
