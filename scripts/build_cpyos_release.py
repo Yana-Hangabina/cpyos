@@ -52,6 +52,9 @@ TARGET_ID = 'readpico'
 # non-XIP layout, whose spiffs base is different -- bundling that table into an XIP
 # release is how a device ends up booting fine with an unreadable language pack.
 ENVIRONMENT = 'readpico_pdf_jjwxc'
+# The partition layout of the last release that every user full-installed (0.8.0). An OTA
+# only makes sense to a device already on it; see check_ota_layout().
+OTA_LAYOUT = {'app1': 0x610000, 'spiffs': 0xDF0000}
 PRODUCT = '脆皮鸭 CPYOS'
 PAGES_BASE = 'https://yana-hangabina.github.io/cpyos'
 # Device OTA downloads the GitHub release asset, not the Pages copy: Pages is
@@ -113,6 +116,32 @@ def read_config_version(root: Path) -> str:
 # the core when it fits (scripts/generate_data_manifest.py), so an incomplete manifest here
 # means someone wrote the file by hand or ran the generator for another partition table.
 REQUIRED_DATA_ROLES = ('pinyin', 'web', 'hyphen', 'i18n', 'emoji', 'core')
+
+
+def check_ota_layout(partitions: dict, full_install_only: bool) -> None:
+    """Refuse an OTA manifest when this release moves the partition layout.
+
+    An OTA writes the data packs at the offsets in *this* release's table, and a device
+    still on the previous layout has no such space there: the flasher reports success while
+    the firmware reads a different partition, and if the app slots moved it can keep booting
+    the old app. That is the 0.8.0 'written but still the old version' shape, so a layout
+    change must be published as a full install only.
+
+    The baseline is the layout 0.8.0 shipped (readpico_pdf_jjwxc, i.e. the XIP table), not
+    the numbers this function used to hardcode: those predated the XIP migration and matched
+    *neither* current Read Pico table, so every release looked like a layout move and the
+    guard only survived because CI always passed --full-install-only. The next release that
+    wants OTA -- 0.8.1 -- would have been blocked by it. Bump OTA_LAYOUT only together with a
+    release whose notes tell every user to full-install.
+    """
+    moved = [f'{role}: 0x{partitions[role][0]:06x} (baseline 0x{OTA_LAYOUT[role]:06x})'
+             for role in OTA_LAYOUT if partitions[role][0] != OTA_LAYOUT[role]]
+    if moved and not full_install_only:
+        fail('this tree moved the partition layout versus the last full-installed release ('
+             + ', '.join(moved) + '); an OTA manifest would write data packs at offsets '
+             'devices on the previous layout do not have, and can corrupt their app1 slot. '
+             'Publish with --full-install-only; later app-only OTA releases from the new '
+             'layout are safe.')
 
 
 def published_asset_name(role: str, blob: Path) -> str:
@@ -402,16 +431,10 @@ def build(version: str, root: Path, build_dir: Path, output: Path, notes: dict,
     elif full_install_only:
         fail('build/pdfmod.bin is missing; build the paired PDF engine before a full install')
 
-    # The font tiers moved app1 and spiffs. An OTA/manifest written at the new
-    # addresses would land inside an old device's app1 slot (the new spiffs base
-    # is the old app1 range), so the transition release must be a full install.
-    layout_moved = partitions['app1'][0] != 0x740000 or partitions['spiffs'][0] != 0xE70000
-    if layout_moved and not full_install_only:
-        fail('this tree moved app1/spiffs for the font tiers (app1=0x%x, spiffs=0x%x); '
-             'an OTA manifest would write at offsets an older device does not have and can '
-             'corrupt its app1 slot. Publish with --full-install-only; later app-only OTA '
-             'releases from the new layout are safe.'
-             % (partitions['app1'][0], partitions['spiffs'][0]))
+    # A layout migration must be a full install: the new spiffs base is inside the old
+    # app1 range, so an OTA written from a moved table lands in a slot the device still
+    # boots from. 0.8.0 is the release that moved it; the baseline now lives in OTA_LAYOUT.
+    check_ota_layout(partitions, full_install_only)
 
     for part in app_parts:
         limit = package_nightly_target.full_install_segment_limit(part['role'])

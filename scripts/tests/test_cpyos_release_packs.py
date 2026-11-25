@@ -11,6 +11,7 @@ release time, against whatever file happens to be on disk.
 
 import contextlib
 import hashlib
+import inspect
 import io
 import re
 import subprocess
@@ -386,6 +387,64 @@ class PackManifestAgreementTest(unittest.TestCase):
                 with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit):
                     bundle.check_pack_manifest_agreement(rows, bad + '\n')
                 self.assertIn('malformed', stderr.getvalue())
+
+
+class OtaLayoutBaselineTest(unittest.TestCase):
+    """0.8.1 is meant to be OTA-able, and the previous baseline forbade exactly that.
+
+    The guard compared app1/spiffs against 0x740000/0xE70000 -- the pre-XIP layout that
+    0.8.0 replaced. Neither current Read Pico table matches it, so every release looked like
+    a migration: only CI's --full-install-only kept the build alive, and the first release
+    that wanted an OTA manifest (0.8.1, per the plan) would have been refused by a check
+    that no longer described anything real.
+    """
+
+    def xip(self):
+        csv = bundle.nightly_targets.env_partition_csv(ROOT, bundle.ENVIRONMENT)
+        self.assertEqual(csv, 'partitions_readpico_xip.csv',
+                         f'{bundle.ENVIRONMENT} now builds {csv}; OTA_LAYOUT and the release '
+                         'notes OTA claim have to move together with it')
+        return bundle.package_nightly_target.verify_partition_csv(ROOT, csv)
+
+    def test_baseline_is_the_table_this_release_builds(self):
+        partitions = self.xip()
+        for role, offset in bundle.OTA_LAYOUT.items():
+            self.assertEqual(partitions[role][0], offset,
+                             f'OTA_LAYOUT says {role} at 0x{bundle.OTA_LAYOUT[role]:x} but '
+                             f'{bundle.ENVIRONMENT} builds it at 0x{partitions[role][0]:x}')
+
+    def test_the_shipped_layout_allows_an_ota_manifest(self):
+        bundle.check_ota_layout(self.xip(), full_install_only=False)
+
+    def test_both_older_layouts_are_refused_as_migrations(self):
+        for label, partitions in (
+            ('pre-XIP (0.7.0 and earlier)',
+             {'app1': (0x740000, 0x640000), 'spiffs': (0xE70000, 0x180000)}),
+            ('the non-XIP readpico table',
+             {'app1': (0x670000, 0x660000), 'spiffs': (0xCD0000, 0x320000)}),
+        ):
+            with self.subTest(label):
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit):
+                    bundle.check_ota_layout(partitions, full_install_only=False)
+                self.assertIn('moved the partition layout', stderr.getvalue())
+                self.assertIn('spiffs', stderr.getvalue())
+
+    def test_a_migration_is_fine_as_a_full_install(self):
+        old = {'app1': (0x740000, 0x640000), 'spiffs': (0xE70000, 0x180000)}
+        bundle.check_ota_layout(old, full_install_only=True)
+        bundle.check_ota_layout(self.xip(), full_install_only=True)
+
+    def test_the_guard_is_actually_called_during_assembly(self):
+        """The direct calls above prove nothing about the release path itself.
+
+        Deleting the call from build() keeps every other test here green while a real
+        release ships an OTA manifest it should have refused -- the same shape as a
+        conditional-compile fix that never made it into the image.
+        """
+        source = inspect.getsource(bundle.build)
+        self.assertIn('check_ota_layout(partitions, full_install_only)', source)
+        self.assertIn('check_pack_manifest_agreement(data_rows, packs_text)', source)
 
 
 if __name__ == "__main__":

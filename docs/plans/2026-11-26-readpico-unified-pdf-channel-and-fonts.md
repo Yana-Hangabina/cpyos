@@ -681,6 +681,17 @@ bootloader rollback。
 0.9.0  ui-contract 合并 + 新分区表（§9.1）→ 阻塞 OTA，官网完整刷机一次
 ```
 
+0.8.1 的「OTA 放行」不是一句意图，它有四个必须逐条做完的动作（否则 OTA 仍在）：
+
+1. **`cpyos-release.yml` 去掉 `--full-install-only`**（今天在第 149 行）。留着它，
+   release 只有 `manifest-install.json`，设备端 OTA 检查永远看不到新版本 —— 而把 core
+   补到缺字设备上的正是这条 OTA。该文件此刻在别人工作树里，发版轮再改。
+2. **装配必须过 `check_ota_layout()` 的新基线**（`OTA_LAYOUT` = XIP app1 `0x610000` /
+   spiffs `0xDF0000`，15.17）。旧常量会让 0.8.1 直接被拒绝发 OTA。
+3. **`readpico-packs.txt` 六包齐全且与发布目录逐行同名同哈希**（15.13 已修 + 已测）。
+4. **release notes 按 15.14 的字表口径写**：常用字恢复 ≠ 生僻字自带；
+   XIP 的 3,500 档缺璐/曦/玥，要么下载 8,105 包，要么等 0.9.0 换表（15.16 的 226 KB 冲突）。
+
 ---
 
 ## 13. 待决问题（需要用户拍板，不要替用户决定）
@@ -1307,3 +1318,42 @@ C++ 侧留到「磁盘 ≥6 GB 且用户同意清理」的那一轮。
 
 判断依据要写清楚：**选 3 就是接受「人名生僻字需要用户联网下载一次」**（15.14：XIP 的 3,500 档
 缺璐/曦/玥，5,405 个字在 8,105 里才有），选 1/2 才是「自带」。这是产品取舍，留给用户拍板。
+
+## 15.17 OTA 布局守卫的基线本身就是陈旧的（2026-11-26 实测并修）
+
+`check_ota_layout` 之前那两行硬比较的是 `app1 != 0x740000 or spiffs != 0xE70000`
+——**0.8.0 之前的布局**。而当前两张 readpico 表都不等于它：
+
+| 表 | app1 | spiffs |
+|---|---:|---:|
+| `partitions_readpico_xip.csv`（`readpico_pdf_jjwxc`，0.8.0 实际发布） | 0x610000 | 0xDF0000 |
+| `partitions_readpico.csv`（非 XIP） | 0x670000 | 0xCD0000 |
+| 守卫里的常量 | 0x740000 | 0xE70000 |
+
+⇒ 任何一次装配都被判成「布局迁移」。它没炸只有一个原因：CI 一直传
+`--full-install-only`（`cpyos-release.yml:149`），旗子把守卫短路了。
+所以 0.8.1 想按 §8.1 放行 OTA 时，会在装配第一步就被拒绝，而且报错信息说的是
+「this tree moved app1/spiffs」——一句对当时状态**正确但对现在毫无意义**的话。
+
+改法（本轮提交，见 `git log -- scripts/build_cpyos_release.py`）：基线抽成 **`OTA_LAYOUT`** 常量并注明「等于上一次要求人人完整安装的
+版本真正发布的布局；只有在随一次『所有人都要完整安装』的发版时才允许改」。
+`check_ota_layout()` 成为纯函数，`OtaLayoutBaselineTest` 四条：
+
+- 基线必须等于 `[env:readpico_pdf_jjwxc]` 真正解析出的表（防「改了表忘了搬基线」，
+  也反向防「改了基线却没改表」）；
+- XIP 表 → 允许 OTA；
+- 旧 0x740000 表与非 XIP 表 → 都按迁移拒绝（两个都得红，否则循环只检查第一项）；
+- `--full-install-only` 时任何布局都放行。
+
+★ **还补了一条“守卫真的被调用”的断言**：把 `check_ota_layout(...)` 从 `build()` 里删掉时，
+其余测试**全绿**（它们直接调函数），也就是说发版流程可以悄悄失去这道闸。
+现在用 `inspect.getsource(bundle.build)` 钉住两处调用（布局闸 + 15.13 的 pack 一致性闸），
+两条删除变异都变红。这与 §11 第 10 条「条件编译的修复必须证明那条分支真的被编进去」同源：
+**测过函数 ≠ 函数在流程里**。
+
+顺带清掉 `docs/cpyos/release.md` 里两条已经不成立的“已知缺口”（守卫常量、
+以及「Pages 会因缺 `manifest-upgrade.json` 失败」—— `build_cpyos_site.py:310`
+的 `OTA_MANIFESTS` 跳过早已支持无 OTA 清单的发版）。
+
+验证：`test_cpyos_release_packs` **27 项全过**；三条变异（基线回退、布局闸删除、
+一致性闸删除）分别红 3 / 1 / 1。
