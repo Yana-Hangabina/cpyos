@@ -30,9 +30,12 @@ must not require editing individual draw sites.
   authored against. Empty means "design == the device's own logical size", which
   is the correct default for every panel whose screens lay out from
   `getScreenWidth()/getScreenHeight()`.
-  `CpyTheme` names `684x1216` **only** on Read Pico; other panels (e.g. the
-  Metalio Plus 800x480) must not inherit that portrait spec, or `resolve()`
-  letterboxes the whole UI into a 1600x960 space. UI scale still applies with an
+  `CpyTheme` names `684x1216` **only** on Read Pico; other panels must not
+  inherit that portrait spec merely because they share the high-DPI metrics —
+  on a different logical shape `resolve()` would letterbox the whole UI. The
+  Metalio Plus reports 684x1216 at runtime (its E0470 panel is the same
+  1216x684 scan frame), so it renders identically today; the split keeps a
+  future panel from inheriting the wrong spec. UI scale still applies with an
   empty spec: the viewport shrinks exactly by the user percent.
 - `resolve()` composes the panel's oriented native size with the user percent
   (`SETTINGS.uiScalePercent`, 75..125) into a rational permille.
@@ -139,6 +142,15 @@ derive vertical anchors from `bodyRect()` / `getScreenHeight()`:
   reload. The final image adds that lock; the unit needs a physical USB replug / PMU power
   cycle before the 125% screenshots can be captured. This is an evidence gap, not a
   conclusion that the path works.
+- `Metalio Plus` (S31, shell + JJWXC, 684x1216): 100% and 125% sweeps captured
+  from the board (`artifacts/plus-ui-scale/{100,125}`, console `uiscale`).
+  At 125% the 21-tile tools drawer (seven rows) used to slide under the tab
+  bar; it now derives its row pitch from the body height, the records session
+  line lifts clear of the tab-bar art, and the about-row ripples only paint
+  when the note row leaves room. Camera, device resources, standby (native),
+  settings categories, stats and the library/My surfaces all rendered without
+  clipped content. The transfer/voice tiles still need a touch tap (the bench
+  ring/confirm hook did not open them in this session).
 - `simulator_readpico`: the host shim gaps were narrowed from eight classes to
   the network/driver layer by `scripts/patch_simulator_shim.py` (missing power,
   motion, scan-barrier, HalSystem and reader-face API) plus dropping the browser

@@ -127,9 +127,10 @@ inline constexpr ThemeMetrics values = makeValues();
 class CpyTheme final : public UpstreamStyleTheme {
  public:
   // The CPY artwork and metrics were authored against Read Pico's 684x1216
-  // logical frame, so name it explicitly there. Other panels (e.g. the
-  // Metalio Plus 800x480) lay out from their own logical size; reusing this
-  // portrait spec there would letterbox the whole UI. An empty spec means
+  // logical frame, so name it explicitly there. Any other panel lays out from
+  // its own logical size; reusing this spec on a panel with a different logical
+  // shape would letterbox the UI (the Metalio Plus happens to report the same
+  // 684x1216 today, but its theme must not depend on that). An empty spec means
   // "design size == native size", which still honours the user scale.
   ui_viewport::DesignSpec uiDesignSpec() const override {
 #if defined(CROSSMUX_UI_PROFILE_HIGH_DPI) && FREEINK_DEVICE_READPICO
