@@ -1701,6 +1701,73 @@ C++ 侧留到「磁盘 ≥6 GB 且用户同意清理」的那一轮。
 验证：`test_cpyos_release_packs` **27 项全过**；三条变异（基线回退、布局闸删除、
 一致性闸删除）分别红 3 / 1 / 1。
 
+## 15.25 位图字体回收的实测口径：`absent` 有三种含义（2026-11-26）
+
+阶段 3 的第一次尝试（C7）用源码 grep 判"未使用"，结论是错的：内置位图字面是被
+fallback / preferred 绑定表（`main.cpp`、`UITheme.cpp`）引用的，不是被自己的名字引用。
+本轮换成**链接图**：新增 `scripts/font_flash_cost.py`，把 GNU ld map 解析成
+`section -> [{bytes, object}]`，按族汇总实际进镜像的 `.rodata` 字节。
+
+### 实测（两份 map，都来自本机今天的构建，非估算）
+
+| 族 | `readpico_pdf_jjwxc` | `metalio_plus` |
+|---|---:|---:|
+| `notosans_cjk (UI bitmaps)` | **0（未编译）** | 0（编译但被 gc） |
+| `notosans (latin bitmaps)` | 261,448 B / 65 段 | 261,173 B / 64 段 |
+| `ubuntu_12` | **124,658 B / 24 段** | 0 |
+| `notoserif_title` | **203,099 B / 4 段** | 0 |
+| `chinese_chess_16` | **1,827 B / 5 段** | 0 |
+| `calculator fonts` | 3,426 B / 10 段 | 3,426 B / 10 段 |
+| `cn ui charset tables` | 0 | 0 |
+
+对得上既有记录，因此解析本身可信：`notoserif_title_23.h:11` 的
+`notoserif_titleBitmaps[190955]` = map 里的 `0x2e9eb`，正是 §6.1 记的 191,467 B 总量
+（位图 + 区间/字形表），chess 1,827 B 与 §6.2 一致。
+
+### ★ 关键口径：**0 字节不等于"可以删"**
+
+同一个"0"有三种成因，删不删的结论完全不同：
+
+1. **根本没编译**——`notosans_cjk_*` 在 readpico 侧属于这一类。`lib/EpdFont/builtinFonts/all.h:8-22`
+   在 `CROSSPOINT_SYSTEM_FONT_PACK` **且** `CROSSPOINT_FONT_PACK_EMBEDDED` 时不 include
+   任何 `notosans_cjk_*.h`，注释直接写了原因（"the 3,500-glyph bitmap is unreachable and not
+   linked (it cost 341 KB)"）。⇒ **删头文件从 readpico 一个字节都省不出来**；而且
+   `[c3_hardware]`（platformio.ini:332）只定义 `SYSTEM_FONT_PACK`、不定义 `EMBEDDED`，
+   走 `#if !defined(...EMBEDDED)` 那条，**故意保留 8pt 位图**（all.h 注释：app-only OTA 之后
+   它们的包可能不在，"a readable 8pt UI beats tofu"）。
+2. **编译了但被 `--gc-sections` 丢掉**——Plus 侧的 `ubuntu_12`/`notoserif_title`/`chinese_chess_16`
+   属于这一类，判据不是猜测：`all.h` 只被 `src/main.cpp` include，而这三者的 include
+   **不在任何 `#if` 里**（`chinese_chess_16.h`、`ubuntu_*.h` 是无条件行），
+   Plus 的 map 里又确实有 `notosans_8_regular`、`calculator_18` ⇒ Plus 确实编了 all.h 的
+   `#else` 分支，却没有任何保留段引用它们。
+3. **模式没命中**——`cn ui charset tables` 两边都是 0，但 `cn_i18n_chars`/`cn_common_chars`
+   不一定以 `.rodata.<sym>` 形态存在（可能并进字符串池或以别的符号名前缀），
+   所以这一行是**测量缺口，不是"免费"**。别把它当成可删证据。
+
+### 对阶段 3 的直接结论
+
+- 出货的 readpico 配置上，真实可回收候选是 **`notoserif_title` 203,099 B**、
+  **`ubuntu_12` 124,658 B**、latin `notosans` 261,448 B；chess 只有 1,827 B（§6.2 已判定
+  它是厂商 `sthei` 子集、插件化拿不到字体注册 ABI，收益太小）。
+- **删任何位图族的前置条件没变**：阶段 3 第 2 条要求"逐族判在**每个出货配置**里都不可达"。
+  现在有两个配置（readpico_pdf_jjwxc、Plus），还缺 **C3/`readpico` 无源目标的 map**，
+  而 C3 恰好是唯一被注释点名"要保留 8pt"的那个。⇒ **本轮不删任何字体头文件**，
+  只把口径和数字钉在这里；C3 map 需要一次 C3 构建（§6 配方 + `sdkconfig.default` 兜拷），
+  留给下一个纯构建窗口，不与本轮的 core 链改动混在一起。
+- Plus 侧不需要任何动作：它已经在 gc 掉这些表，回收收益为 0。
+
+### 工具的测试与被咬到的地方
+
+`scripts/tests/test_font_flash_cost.py` **7 项**，两条变异各红在正确的断言上：
+把 `/DISCARD/` 区域忽略 ⇒ `test_discarded_sections_are_not_counted` 红；
+让 `.text` 行清掉 pending 段名 ⇒ `test_a_code_line_does_not_drop_a_pending_data_section` 红。
+两条都是**真实形状**：ld 对长段名换行（名字一行、地址/大小/对象下一行），
+`/DISCARD/` 里放的是链接脚本自己的模式而不是 gc 结果（把它当镜像成本会虚高），
+以及"名字行与大小行之间可能插进别的段"。
+写测试时先按记忆假设了实现（`head/parts` 状态机、缺失 map 会 `SystemExit`），
+结果两条断言都红——**红的都是我的假设，不是代码**：工具只跟踪数据段，缺失 map 是
+`return 1`。已改成断言真实契约，而不是把实现改得迎合测试。
+
 ## 16. 0.8.1 发版轮的 dev → public 同步清单（2026-11-26 逐文件实测）
 
 按 §38，public 树本轮**一个字都没改**。下面这张表是给发版轮用的，
