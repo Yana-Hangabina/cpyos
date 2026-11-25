@@ -65,6 +65,10 @@ class MyActivity final : public Activity {
   // stack must compress instead of running under the tab bar. Drawing and hit
   // zones both read this, so they cannot drift apart.
   struct RecordsLayout {
+    int titleY = 0;
+    int bigY = 0;
+    int deltaY = 0;
+    int waveY = 0;
     int barsTop = 0;
     int barMaxH = 96;
     int heatTop = 0;

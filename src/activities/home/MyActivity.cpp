@@ -197,17 +197,31 @@ Rect MyActivity::bodyRect() const {
 
 MyActivity::RecordsLayout MyActivity::recordsLayout() const {
   const Rect body = bodyRect();
+  const uint16_t uiPermille = renderer.uiViewport().scalePermille;
+  const auto scaled = [uiPermille](const int value) { return value * uiPermille / 1000; };
   RecordsLayout l;
-  l.barsTop = body.y + 150;
+  // Header block stacked by real line heights: the serif "9h34" is taller than
+  // the fixed 52/82 offsets assumed, so the delta line and the wave used to be
+  // painted through the digits whenever there was weekly reading time.
+  const int line10 = renderer.getLineHeight(UI_10_FONT_ID);
+  const int bigLine = renderer.getLineHeight(NOTOSERIF_TITLE_FONT_ID);
+  l.titleY = body.y + scaled(28);
+  l.bigY = l.titleY + line10 + 4;
+  l.deltaY = l.bigY + bigLine - 2;
+  l.waveY = l.deltaY + line10 + 8;
+  l.barsTop = std::max(body.y + scaled(150), l.waveY + 16);
   const int bottomLimit = body.y + body.height - 52 - 8;  // session line + air
   // The absolute stack (baseline 104, 24 px heat cells, three book rows and the
   // achievements row) needs 872 px plus the 52 px session line. Keep it
   // byte-identical when the logical viewport is at least that tall.
   constexpr int kBaseNeed = 872 + 52 + 8;
+  // The header stack can push the bars below the authored 150 px; everything
+  // below moves with it so the month title never lands on the weekday labels.
+  const int headerPush = l.barsTop - (body.y + scaled(150));
   if (body.height >= kBaseNeed) {
-    l.heatTop = body.y + 300;
-    l.listTop = body.y + 508;
-    l.moreY = body.y + 816;
+    l.heatTop = body.y + scaled(300) + headerPush;
+    l.listTop = body.y + scaled(508) + headerPush;
+    l.moreY = body.y + scaled(816) + headerPush;
     return l;
   }
   const int deficit = kBaseNeed - body.height;
@@ -215,7 +229,7 @@ MyActivity::RecordsLayout MyActivity::recordsLayout() const {
   l.cellPitch = std::clamp(24 - deficit / 24, 16, 24);
   l.heatTop = l.barsTop + l.barMaxH + 8 + 46;
   l.listTop = l.heatTop + 34 + 7 * l.cellPitch + 6;
-  l.moreY = std::min(body.y + 816, bottomLimit - 56);
+  l.moreY = std::min(body.y + scaled(816) + headerPush, bottomLimit - 56);
   const int rowsTop = l.listTop + 32;
   if (l.moreY <= rowsTop + 44) l.moreY = 0;
   const int rowsBottom = l.moreY > 0 ? l.moreY - 12 : bottomLimit;
@@ -354,7 +368,8 @@ void MyActivity::drawRecords() {
   const bool clock = validClock();
   const uint32_t today = clock ? dayOrdinalFor(now) : 0;
 
-  renderer.drawText(UI_10_FONT_ID, x, body.y + 28, tr(STR_READING_WEEKLY), true, EpdFontFamily::BOLD);
+  const RecordsLayout layout = recordsLayout();
+  renderer.drawText(UI_10_FONT_ID, x, layout.titleY, tr(STR_READING_WEEKLY), true, EpdFontFamily::BOLD);
   if (clock) {
     struct tm local {};
     localtime_r(&now, &local);
@@ -367,12 +382,12 @@ void MyActivity::drawRecords() {
         TimeUtils::getDateFromDayOrdinal(today, y2, m2, d2)) {
       std::snprintf(range, sizeof(range), "%u.%u – %u.%u", m1, d1, m2, d2);
       const int rw = renderer.getTextWidth(UI_10_FONT_ID, range);
-      renderer.drawText(UI_10_FONT_ID, x + w - rw, body.y + 28, range);
+      renderer.drawText(UI_10_FONT_ID, x + w - rw, layout.titleY, range);
     }
   }
 
   const std::string big = compactDuration(weekMs);
-  renderer.drawText(NOTOSERIF_TITLE_FONT_ID, x, body.y + 52, big.c_str(), true, EpdFontFamily::BOLD);
+  renderer.drawText(NOTOSERIF_TITLE_FONT_ID, x, layout.bigY, big.c_str(), true, EpdFontFamily::BOLD);
   const int bigW = renderer.getTextWidth(NOTOSERIF_TITLE_FONT_ID, big.c_str(), EpdFontFamily::BOLD);
   if (prevMs > 0) {
     const int delta = static_cast<int>(static_cast<int64_t>(weekMs - prevMs) * 100 / static_cast<int64_t>(prevMs));
@@ -380,12 +395,11 @@ void MyActivity::drawRecords() {
     std::snprintf(deltaText, sizeof(deltaText), "%+d%%", delta);
     char vs[64];
     std::snprintf(vs, sizeof(vs), I18N.get(StrId::STR_VS_LAST_WEEK_FMT), deltaText);
-    renderer.drawText(UI_10_FONT_ID, x + bigW + 18, body.y + 82, vs);
+    renderer.drawText(UI_10_FONT_ID, x + bigW + 18, layout.deltaY, vs);
   }
-  drawWaveLine(x, body.y + 122, w);
+  drawWaveLine(x, layout.waveY, w);
 
   // Seven day columns.
-  const RecordsLayout layout = recordsLayout();
   const int barsTop = layout.barsTop;
   const int baseline = barsTop + layout.barMaxH + 8;
   const int colW = w / 7;
