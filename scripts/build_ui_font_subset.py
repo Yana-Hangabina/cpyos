@@ -282,11 +282,25 @@ def _subset(src: pathlib.Path, cps: set[int], *, layout: bool = False,
     return data
 
 
-def _carrier(raw: bytes) -> bytes:
+def _carrier(raw: bytes, tier: str | None = None) -> bytes:
+    """Wrap a TTF in the CPFZ container the device reads.
+
+    ``tier`` is written into the header's reserved field as an ASCII label. The published
+    blob name is the same for every tier (cjk_core.dat, because devices on 0.8.0 ask for
+    that name), so without a label nothing downstream can tell which coverage a given set of
+    bytes carries -- not the device, not exp/verify_device_packs.py, not the person holding
+    the file. The device treats it as a label only; size, CRC and version still decide use.
+    """
     crc = zlib.crc32(raw) & 0xFFFFFFFF
     compressor = zlib.compressobj(9, zlib.DEFLATED, -15)
     packed = compressor.compress(raw) + compressor.flush()
-    header = MAGIC + struct.pack("<HHIII", VERSION, HEADER_SIZE, len(raw), crc, len(packed)) + bytes(12)
+    tag = bytes(12)
+    if tier is not None:
+        encoded = tier.encode("ascii")
+        if len(encoded) > 8:
+            raise SystemExit(f"core tier label {tier!r} does not fit the 8-byte field")
+        tag = encoded.ljust(8, b"\0") + bytes(4)
+    header = MAGIC + struct.pack("<HHIII", VERSION, HEADER_SIZE, len(raw), crc, len(packed)) + tag
     assert len(header) == HEADER_SIZE
     return header + packed
 
@@ -304,7 +318,7 @@ def core_carriers() -> dict[str, bytes]:
     costs two zlib passes and needs no fontTools -- which is what lets the manifest
     generator measure the options before it commits to one.
     """
-    return {tier: _carrier(path.read_bytes()) for tier, path in CORE_TIERS.items()}
+    return {tier: _carrier(path.read_bytes(), tier) for tier, path in CORE_TIERS.items()}
 
 
 def build(*, core: bool = True, core_only: bool = False,

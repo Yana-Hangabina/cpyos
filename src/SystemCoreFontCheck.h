@@ -75,4 +75,64 @@ constexpr bool facePresent(Verdict verdict) {
          verdict == Verdict::ForeignSize || verdict == Verdict::ForeignContent;
 }
 
+// --- carrier self-description ---------------------------------------------------------
+//
+// The published blob is named cjk_core.dat for every tier, because devices on 0.8.0 ask
+// for that name and the tier that fits depends on the partition table (§15.13, §15.9). A
+// name shared by two contents is exactly the shape that produced the earlier incident, so
+// the generator also writes the tier into the header's reserved field: the blob then says
+// what it is, and any reader -- the device, exp/verify_device_packs.py, a person with a
+// hexdump -- can check the content against the manifest instead of trusting which script
+// ran last.
+//
+// Reporting only. A carrier with a missing or absurd label is still the same bytes, and the
+// size/CRC/version checks already decide whether to use it; making a label load-bearing
+// would let a bad tag turn a working font into "no core", which is the bug this whole file
+// exists to fix.
+
+inline constexpr uint32_t kTierFieldSize = 8;
+
+// Where the label sits in a CPFZ carrier. The generator writes it, docs/file-formats.md
+// documents it, and exp/verify_device_packs.py reads it; a test compares all three against
+// this value, because a device reading the wrong four bytes would report "untagged" for a
+// perfectly labelled font -- a quiet, harmless-looking failure of exactly the kind this
+// section of the plan exists to remove.
+inline constexpr uint32_t kTierFieldOffset = 0x14;
+
+struct TierLabel {
+  char text[kTierFieldSize + 1] = {};
+  bool known = false;
+};
+
+inline constexpr bool isTierChar(char c) {
+  return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+         c == '.' || c == '_' || c == '-';
+}
+
+// Accepts an ASCII label NUL-padded to kTierFieldSize. Empty, unpadded, or non-printable
+// content yields known=false: carriers written before the tag existed are all zero, and
+// those must read as "unknown", never as a tier and never as a fault.
+//
+// uint32_t rather than size_t on purpose: this header is included by a host test and by
+// firmware alike and carries no <cstddef>.
+constexpr TierLabel readTierLabel(const uint8_t* field) {
+  TierLabel out;
+  if (!field) return out;
+  uint32_t length = 0;
+  while (length < kTierFieldSize && field[length] != 0) ++length;
+  if (length == 0) return out;
+  for (uint32_t i = 0; i < kTierFieldSize; ++i) {
+    // The label bytes must be label characters; the padding must be zero. Checking the
+    // padding for printability instead would reject every real carrier.
+    if (i >= length) {
+      if (field[i] != 0) return out;
+      continue;
+    }
+    if (!isTierChar(static_cast<char>(field[i]))) return out;
+  }
+  for (uint32_t i = 0; i < length; ++i) out.text[i] = static_cast<char>(field[i]);
+  out.known = true;
+  return out;
+}
+
 }  // namespace system_core_font

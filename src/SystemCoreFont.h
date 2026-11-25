@@ -42,6 +42,11 @@ bool ready();
 // the build could supply. See SystemCoreFontCheck.h facePresent().
 bool faceOnSd();
 
+// The tier this build's carrier declares ("3500", "8105"), or "unknown" for a carrier
+// written before the field existed. Reporting only: nothing on this path branches on it.
+// Meaningful after the evaluation has run (ready()/releaseToSd()/status()).
+const char* tierLabel();
+
 // Why the reading core is not in use, in one machine-readable place.
 //
 // Until now every failure on this path only produced an SD-sized absence of a
@@ -73,6 +78,9 @@ struct Status {
   uint32_t rawSize = 0;
   uint32_t rawCrc = 0;
   uint32_t sdSize = 0;
+  // The carrier's own tier label, so a status page or log can say "this build ships the 3,500
+  // core" without a size table. Static storage; safe to keep the pointer.
+  const char* tier = "unknown";
   Problem problem = Problem::None;
 };
 

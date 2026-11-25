@@ -167,15 +167,19 @@ class SystemFontPackTest(unittest.TestCase):
         self.assertEqual(gen.choose_core_tier(sizes, 201, 400), '3500')
 
     def test_core_carrier_round_trips_to_the_reading_font(self):
-        # Deliberately does not import the generator: the core carrier is plain
-        # zlib, so this test runs on hosts without fontTools (the release
-        # manifest rebuilds the core the same way).
-        raw = FONT_CORE.read_bytes()
-        crc = zlib.crc32(raw) & 0xFFFFFFFF
-        compressor = zlib.compressobj(9, zlib.DEFLATED, -15)
-        packed = compressor.compress(raw) + compressor.flush()
-        blob = (b'CPFZ' + struct.pack('<HHIII', 1, 32, len(raw), crc, len(packed)) + bytes(12) + packed)
-        self.assertEqual(inflate_carrier(blob), raw)
+        # The candidates are the generator's own blobs. This test used to rebuild the
+        # container by hand "because the host may lack fontTools", but core_carriers() needs
+        # only zlib -- and the hand-built header is how a test kept passing after the carrier
+        # grew a tier label in the bytes the duplicate wrote as zeros.
+        sys.path.insert(0, str(ROOT / 'scripts'))
+        import build_ui_font_subset as sub
+
+        carriers = sub.core_carriers()
+        for tier, source in sub.CORE_TIERS.items():
+            if not source.is_file():
+                continue
+            self.assertEqual(inflate_carrier(carriers[tier]), source.read_bytes(),
+                             f'the {tier} carrier does not inflate back to its source TTF')
         if CORE.exists():
             # The carrier on disk belongs to whichever partition was described last:
             # the 2.0 MiB Read Pico spiffs takes the 3,500 tier, the Plus' 3.125 MiB
@@ -183,17 +187,7 @@ class SystemFontPackTest(unittest.TestCase):
             # of valid tier carriers -- comparing against one tier would make a valid
             # Plus manifest look stale and teach people to ignore this check.
             on_disk = CORE.read_bytes()
-            candidates = [blob]
-            for source in (ROOT / 'assets' / 'fonts' / 'CPYOSHanSansSC-Regular-8105.ttf',):
-                if not source.is_file():
-                    continue
-                big = source.read_bytes()
-                crc = zlib.crc32(big) & 0xFFFFFFFF
-                packer = zlib.compressobj(9, zlib.DEFLATED, -15)
-                packed = packer.compress(big) + packer.flush()
-                candidates.append(b'CPFZ' + struct.pack('<HHIII', 1, 32, len(big), crc, len(packed))
-                                  + bytes(12) + packed)
-            self.assertIn(on_disk, candidates,
+            self.assertIn(on_disk, list(carriers.values()),
                           'build/cjk_core.dat is neither core tier; re-run '
                           'scripts/generate_data_manifest.py')
             # Whichever tier is installed must actually inflate to a TrueType face
@@ -212,7 +206,9 @@ class CoreTierArtifactsTest(unittest.TestCase):
     both at the same partition offset. Generating one manifest and then the other left
     build/cjk_core.dat holding whichever ran last, so the first manifest described a blob
     that no longer existed on disk -- and the surviving file is still a valid CPFZ pack,
-    so a header check would happily pass the wrong coverage.
+    so a header shape check cannot tell the two coverages apart. The tier label in the
+    header (test_carrier_declares_its_own_tier) is what makes the wrong blob identifiable
+    by content; the manifest's size and sha are what make it a release failure.
     """
 
     def _manifest(self, env):
@@ -234,6 +230,44 @@ class CoreTierArtifactsTest(unittest.TestCase):
             self.assertEqual(path.read_bytes(), sub.core_carriers()[tier],
                              f'{path.name} is not the {tier} carrier')
         self.assertNotEqual(paths['3500'].read_bytes(), paths['8105'].read_bytes())
+
+    def test_carrier_declares_its_own_tier(self):
+        """The blob says which tier it holds, so the shared alias name cannot hide it.
+
+        cjk_core.dat is one name for two contents, chosen by the target's partition. Name
+        agreement was fixed in 15.13, but that only proves the manifest and the bundler point
+        at the same file -- not that the file holds the tier the writer meant. The header's
+        reserved field carries the tier, so any consumer (the device log,
+        exp/verify_device_packs.py, a hexdump) can tell them apart from the bytes.
+        """
+        sys.path.insert(0, str(ROOT / 'scripts'))
+        import build_ui_font_subset as sub
+        import generate_data_manifest as gen
+
+        # One offset, three consumers: the writer here, the struct the device reads, and the
+        # host tool that prints it. Reading it out of the C++ header is what makes a move by
+        # any one of them a failure rather than a silent "untagged".
+        offset = gen.read_cpp_constant(str(ROOT / 'src' / 'SystemCoreFontCheck.h'),
+                                        'kTierFieldOffset')
+        size = gen.read_cpp_constant(str(ROOT / 'src' / 'SystemCoreFontCheck.h'),
+                                     'kTierFieldSize')
+        self.assertEqual((offset, size), (0x14, 8), 'the documented label field moved')
+        end = offset + size
+
+        carriers = sub.core_carriers()
+        self.assertEqual({tier: blob[offset:end] for tier, blob in carriers.items()},
+                         {'3500': b'3500\x00\x00\x00\x00', '8105': b'8105\x00\x00\x00\x00'},
+                         'the tier label is not where SystemCoreFontCheck.h reads it')
+        for tier, blob in carriers.items():
+            self.assertEqual(sub.core_outputs(tier)[str(sub.CORE_DAT)][offset:end],
+                             blob[offset:end], f'the alias for {tier} declares another tier')
+            on_disk = sub.core_tier_path(tier).read_bytes()
+            self.assertEqual(on_disk[offset:end], blob[offset:end],
+                             f'{sub.core_tier_path(tier).name} predates the tier label: '
+                             're-run scripts/generate_data_manifest.py')
+        # A label must not be the only difference between two tiers, or a corrupt label
+        # would make them indistinguishable in practice.
+        self.assertNotEqual(carriers['3500'][0x04:0x14], carriers['8105'][0x04:0x14])
 
     def test_manifests_for_two_layouts_point_at_different_files(self):
         xip = self._manifest('readpico_pdf_jjwxc')

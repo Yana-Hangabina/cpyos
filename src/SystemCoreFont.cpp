@@ -11,6 +11,7 @@
 #include <esp_partition.h>
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -21,6 +22,7 @@ using system_core_font::classify;
 using system_core_font::Facts;
 using system_core_font::mayInstall;
 using system_core_font::Status;
+using system_core_font::tierLabel;
 using system_core_font::Verdict;
 
 constexpr char kMagic[4] = {'C', 'P', 'F', 'Z'};
@@ -35,9 +37,12 @@ struct CarrierHeader {
   uint32_t rawSize;
   uint32_t rawCrc;
   uint32_t compressedSize;
-  uint8_t reserved[12];
+  char tier[8];      // the generator's self-description; readTierLabel() interprets it
+  uint8_t reserved[4];
 };
 static_assert(sizeof(CarrierHeader) == kHeaderSize, "core carrier header layout changed");
+static_assert(offsetof(CarrierHeader, tier) == system_core_font::kTierFieldOffset,
+              "the tier label moved away from the offset the generator and the tools use");
 
 CarrierHeader g_header{};
 bool g_probed = false;
@@ -46,6 +51,7 @@ bool g_ready = false;
 bool g_readyChecked = false;
 Verdict g_verdict = Verdict::NotInstalled;
 Status::Problem g_problem = Status::Problem::None;
+system_core_font::TierLabel g_tier;
 
 uint32_t crc32Update(uint32_t crc, const uint8_t* data, size_t length) {
   crc = ~crc;
@@ -96,8 +102,13 @@ bool probe() {
   }
   g_header = header;
   g_present = true;
-  LOG_INF("CORE", "carrier present: %u -> %u bytes", static_cast<unsigned>(header.compressedSize),
-          static_cast<unsigned>(header.rawSize));
+  // A label, not a check: an untagged carrier (written by a build before this field was
+  // used) is still the same font, and rejecting it over a text field would turn a working
+  // reader font into tofu -- the failure this file exists to prevent.
+  g_tier = system_core_font::readTierLabel(reinterpret_cast<const uint8_t*>(header.tier));
+  LOG_INF("CORE", "carrier present: %u -> %u bytes, tier %s",
+          static_cast<unsigned>(header.compressedSize), static_cast<unsigned>(header.rawSize),
+          tierLabel());
   return true;
 }
 
@@ -249,8 +260,9 @@ bool ready() {
       g_problem = Status::Problem::ForeignCopy;
       if (g_verdict == Verdict::ForeignSize) {
         // ForeignContent already logged the observed versus expected CRC above.
-        LOG_ERR("CORE", "%s holds a %u-byte face, this build's core is %u; keeping the installed face",
-                kTtfPath, static_cast<unsigned>(fileSize), static_cast<unsigned>(g_header.rawSize));
+        LOG_ERR("CORE", "%s holds a %u-byte face, this build's core is %u (tier %s); keeping the installed face",
+                kTtfPath, static_cast<unsigned>(fileSize), static_cast<unsigned>(g_header.rawSize),
+                tierLabel());
       }
       return false;
     case Verdict::NotInstalled:
@@ -270,6 +282,13 @@ bool faceOnSd() {
   // registration -- a wider face left on the card by any other route must still be used.
   ready();
   return facePresent(g_verdict);
+}
+
+const char* tierLabel() {
+  // Deliberately does not probe: probe()'s own log line calls this, and re-entering it would
+  // recurse. Every caller that needs an answer here has already run the evaluation (ready(),
+  // releaseToSd(), status()), and before that the honest answer is "unknown".
+  return g_tier.known ? g_tier.text : "unknown";
 }
 
 bool releaseToSd() {
@@ -403,6 +422,7 @@ Status status() {
   }
   out.ready = ready();
   out.faceInUse = faceOnSd();  // reuses the cached verdict; no second probe
+  out.tier = tierLabel();      // probe() above is what filled it
   out.problem = out.ready ? Status::Problem::None : g_problem;
   return out;
 }

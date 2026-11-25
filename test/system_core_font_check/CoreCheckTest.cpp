@@ -10,11 +10,15 @@
 
 #include <cstdio>
 #include <cstdint>
+#include <cstring>
 
 using system_core_font::classify;
 using system_core_font::facePresent;
 using system_core_font::Facts;
+using system_core_font::kTierFieldSize;
 using system_core_font::mayInstall;
+using system_core_font::readTierLabel;
+using system_core_font::TierLabel;
 using system_core_font::usable;
 using system_core_font::Verdict;
 
@@ -36,6 +40,12 @@ Facts base() {
   facts.fileExists = true;
   facts.sizeMatches = true;
   return facts;
+}
+
+TierLabel tagged(const char* text) {
+  uint8_t field[kTierFieldSize] = {};
+  std::memcpy(field, text, std::strlen(text));
+  return readTierLabel(field);
 }
 
 void testNamedCases() {
@@ -188,6 +198,52 @@ void testRegisterPolicy() {
   }
 }
 
+void expectTrue(const char* what, bool value) {
+  ++checks;
+  if (!value) {
+    ++failures;
+    std::printf("FAIL %s\n", what);
+  }
+}
+
+// The carrier's self-description. It exists so a device log, exp/verify_device_packs.py or a
+// hexdump can say which tier a blob holds -- the published name is identical for both tiers,
+// which is the shape that hid the earlier packaging bug. These cases pin that it is strict
+// enough to be believed: a half-written or binary field must read as "unknown", never as a
+// plausible-looking tier.
+void testTierLabel() {
+  expectTrue("3500 reads back", tagged("3500").known);
+  expectTrue("8105 reads back", tagged("8105").known);
+  const TierLabel eight = tagged("abcdefgh");
+  expectTrue("a full-width label keeps its terminator", eight.known && eight.text[8] == '\0');
+  expectTrue("the label is preserved verbatim", std::strcmp(eight.text, "abcdefgh") == 0);
+  expectTrue("a short label is NUL terminated", std::strcmp(tagged("3500").text, "3500") == 0);
+
+  uint8_t legacy[kTierFieldSize] = {};
+  expectTrue("an untagged carrier is unknown, not a fault", !readTierLabel(legacy).known);
+  expectTrue("unknown still yields a printable empty string", readTierLabel(legacy).text[0] == '\0');
+  expectTrue("a null field is unknown", !readTierLabel(nullptr).known);
+
+  uint8_t space[kTierFieldSize] = {' ', ' ', ' ', ' ', 0, 0, 0, 0};
+  expectTrue("a blank field is unknown", !readTierLabel(space).known);
+  uint8_t unpadded[kTierFieldSize] = {'3', '5', '0', '0', 0, 'x', 0, 0};
+  expectTrue("bytes after the terminator are not silently dropped", !readTierLabel(unpadded).known);
+
+  // Every byte value in the first position must either be a real label character or be
+  // rejected outright -- nothing may decode to a non-empty text with known=false, and
+  // nothing may claim a label built from a control or non-ASCII byte.
+  for (unsigned value = 0; value < 256; ++value) {
+    uint8_t field[kTierFieldSize] = {static_cast<uint8_t>(value), 0, 0, 0, 0, 0, 0, 0};
+    const TierLabel parsed = readTierLabel(field);
+    const char c = static_cast<char>(value);
+    const bool printable = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
+                           (c >= 'A' && c <= 'Z') || c == '.' || c == '_' || c == '-';
+    expectTrue("first byte decides acceptance exactly", parsed.known == printable);
+    expectTrue("an accepted label is non-empty", !parsed.known || parsed.text[0] != '\0');
+    expectTrue("a rejected label carries no text", parsed.known || parsed.text[0] == '\0');
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -195,6 +251,7 @@ int main() {
   testSafetyProperties();
   testInstallPolicy();
   testRegisterPolicy();
+  testTierLabel();
   if (failures != 0) {
     std::printf("FAILED: %d of %d checks\n", failures, checks);
     return 1;

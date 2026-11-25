@@ -1112,8 +1112,17 @@ UI supplement (`assets/fonts/cpyos_ui_ext.def`) and the reading core
 | 8 | `uint32 rawSize` |
 | 12 | `uint32 rawCrc` (zlib CRC-32 of the raw TTF) |
 | 16 | `uint32 compressedSize` |
-| 20 | `uint8 reserved[12]` |
+| 20 | `char tier[8]` — ASCII tier label, NUL-padded (core only; zero in the UI packs) |
+| 28 | `uint8 reserved[4]` |
 | 32 | raw-deflate stream (no zlib wrapper), `compressedSize` bytes |
+
+The core is published under one name for two contents (`cjk_core.dat`, tier chosen by
+the target's partition), so the blob states its own tier instead of relying on the file
+name or on which generator ran last. `SystemCoreFontCheck.h::readTierLabel()` is the
+reader and `exp/verify_device_packs.py` prints it; both treat an absent or malformed
+label as "unknown", never as a fault, because a carrier written by an older build has
+zeros here. `version` stays 1 for the same reason: a bump would make a 0.8.1 data pack
+unreadable to a 0.8.0 app to record a label that older code does not consult.
 
 The embedded UI pack is inflated once into PSRAM and referenced through
 `Backend::Memory`; it is never written to or read from SD. The supplement and
