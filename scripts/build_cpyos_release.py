@@ -40,6 +40,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import data_manifest  # noqa: E402
 import generate_ota_notes  # noqa: E402
 import nightly_targets  # noqa: E402
 import package_nightly_target  # noqa: E402
@@ -61,13 +62,11 @@ GITHUB_RELEASES = 'https://github.com/Yana-Hangabina/cpyos/releases/download'
 # downloads through the fastest route.
 OTA_MIRROR_PREFIX = 'https://gh-proxy.com/'
 
-DATA_FILES = {
-    'pinyin': 'pinyin.dat',
-    'hyphen': 'hyphen.dat',
-    'i18n': 'i18n_pack.dat',
-    'web': 'web_pack.dat',
-    'emoji': 'emoji.dat',
-}
+# Published (and OTA-requested) file name per manifest role.  Shared with
+# scripts/generate_pack_manifest.py so the bundle cannot name a blob something the pack
+# manifest never lists: the core carrier on disk is tiered (cjk_core_3500.dat) while the
+# device asks for the alias.
+DATA_FILES = data_manifest.PACK_ASSETS
 
 
 def fail(message: str) -> None:
@@ -116,6 +115,59 @@ def read_config_version(root: Path) -> str:
 REQUIRED_DATA_ROLES = ('pinyin', 'web', 'hyphen', 'i18n', 'emoji', 'core')
 
 
+def published_asset_name(role: str, blob: Path) -> str:
+    """The name this role is bundled under, which a device also asks for by name.
+
+    Falling back to the carrier's own file name would be the quiet version of the tier
+    hazard: the core on disk is ``cjk_core_3500.dat`` while ``readpico-packs.txt`` tells
+    every device to fetch ``cjk_core.dat``, so the bundle would carry a file no device
+    requests.
+    """
+    published = data_manifest.asset(role)
+    if published is None:
+        fail(f'data role {role!r} has no published asset name; add it to PACK_ASSETS in '
+             'scripts/data_manifest.py (scripts/generate_pack_manifest.py refuses an '
+             'unmapped role too, so a bundle and its pack manifest cannot disagree)')
+    return published
+
+
+def check_pack_manifest_agreement(data_rows: list[dict], packs_text: str) -> None:
+    """readpico-packs.txt must name, size, hash and place exactly what was bundled.
+
+    A device builds each download URL from the asset name in this file and refuses a
+    partition write whose size or SHA-256 differs from the same line, so a pack manifest
+    that disagrees with the release directory does not fail the update: the download 404s
+    or the write is skipped, the app update still completes, and the device keeps whatever
+    fonts it already had.  This is the only place that can notice, and it is the reason the
+    role-to-name table is shared rather than restated.
+    """
+    listed: dict[str, list[str]] = {}
+    for line in packs_text.splitlines():
+        if not line or line.startswith('#'):
+            continue
+        fields = line.split()
+        if len(fields) != 5:
+            fail(f'readpico-packs.txt has a malformed line: {line!r}')
+        if fields[0] in listed:
+            fail(f'readpico-packs.txt lists {fields[0]} twice')
+        listed[fields[0]] = fields
+    for row in data_rows:
+        fields = listed.get(row['name'])
+        if fields is None:
+            fail(f'the bundle carries {row["name"]} but readpico-packs.txt never lists it, '
+                 'so a device OTA would never download it')
+        offset, size, digest = int(fields[1], 16), int(fields[2]), fields[3]
+        if offset != row['partitionOffset'] or size != row['size'] or digest != row['sha256']:
+            fail(f'readpico-packs.txt describes {row["name"]} as 0x{offset:06x} {size} B '
+                 f'{digest[:12]}... but the bundle has 0x{row["partitionOffset"]:06x} '
+                 f'{row["size"]} B {row["sha256"][:12]}...; re-run '
+                 'scripts/generate_data_manifest.py --env ' + ENVIRONMENT)
+    extra = set(listed) - {row['name'] for row in data_rows}
+    if extra:
+        fail('readpico-packs.txt lists pack(s) the bundle does not carry: '
+             + ', '.join(sorted(extra)))
+
+
 def read_data_manifest(root: Path, spiffs: tuple | None = None) -> list[dict]:
     """Rows of build/data_manifest.txt, with absolute flash addresses.
 
@@ -148,7 +200,7 @@ def read_data_manifest(root: Path, spiffs: tuple | None = None) -> list[dict]:
             'size': int(size),
             'sha256': digest,
             'source': blob,
-            'name': DATA_FILES.get(name, blob.name),
+            'name': published_asset_name(name, blob),
         })
     if not rows:
         fail('the data manifest contains no blobs')
@@ -395,6 +447,8 @@ def build(version: str, root: Path, build_dir: Path, output: Path, notes: dict,
     # OTA can only update the app slot.
     subprocess.run([sys.executable, str(root / 'scripts' / 'generate_pack_manifest.py'), '--repo', str(root)],
                    check=True)
+    packs_text = (root / 'build' / 'readpico-packs.txt').read_text(encoding='utf-8')
+    check_pack_manifest_agreement(data_rows, packs_text)
     copy(root / 'build' / 'readpico-packs.txt', output / 'readpico-packs.txt')
     print('  data packs manifest: readpico-packs.txt')
 

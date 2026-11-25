@@ -25,6 +25,12 @@ sys.path.insert(0, str(SCRIPTS))
 
 import build_cpyos_release as bundle  # noqa: E402
 import data_manifest  # noqa: E402
+import generate_pack_manifest as packgen  # noqa: E402
+
+
+def render_packs(root: Path) -> str:
+    """What scripts/generate_pack_manifest.py would write for this tree."""
+    return packgen.render(root)
 
 
 def write_manifest(root: Path, roles) -> Path:
@@ -219,6 +225,167 @@ class ManifestMatchesFirmwareConstantsTest(unittest.TestCase):
         self.assertGreater(wide['size'], xip['size'])
         self.assertTrue(xip['path'].endswith('cjk_core_3500.dat'), xip['path'])
         self.assertTrue(wide['path'].endswith('cjk_core_8105.dat'), wide['path'])
+
+
+class PackManifestAgreementTest(unittest.TestCase):
+    """The bundle and the OTA pack manifest must describe the same files by the same names.
+
+    This reproduces the tier-rename drift rather than trusting that it cannot happen:
+    build/data_manifest.txt names a tiered carrier (``cjk_core_3500.dat``) while
+    readpico-packs.txt names the alias a device asks for (``cjk_core.dat``). When the
+    bundler derived its published name from the file on disk, it shipped the tiered name,
+    every device OTA 404'd on the core, and -- because an app update is still useful without
+    its data packs -- the update completed with no reading font. Nothing else in the release
+    checks noticed, so the agreement is asserted here.
+    """
+
+    def bundle_root(self, tmp: str) -> Path:
+        """A manifest whose core row points at a tier-named carrier file.
+
+        That is what generate_data_manifest.py writes since the tier split, so the fixture
+        has to look like it: the row's file is ``build/cjk_core_3500.dat`` while the role is
+        still ``core``.
+        """
+        root = Path(tmp)
+        write_manifest(root, bundle.REQUIRED_DATA_ROLES)
+        build = root / 'build'
+        index = list(bundle.REQUIRED_DATA_ROLES).index('core')
+        data = (build / 'core.dat').read_bytes()
+        (build / 'core.dat').unlink()
+        tiered = build / 'cjk_core_3500.dat'
+        tiered.write_bytes(data)
+        lines = [
+            line for line in (build / 'data_manifest.txt').read_text(encoding='utf-8').splitlines()
+            if not line.startswith('data\tcore\t')
+        ]
+        lines.append('\t'.join((
+            'data', 'core', f'0x{index * 0x1000:08x}', f'0x{0xDF0000 + index * 0x1000:08x}',
+            str(len(data)), hashlib.sha256(data).hexdigest(), f'build/{tiered.name}',
+        )))
+        (build / 'data_manifest.txt').write_text('\n'.join(lines) + '\n', encoding='utf-8')
+        return root
+
+    def tamper(self, root: Path, asset: str, **changes) -> str:
+        """The generated pack manifest with one field of one line rewritten."""
+        out = []
+        for line in render_packs(root).splitlines():
+            if line and not line.startswith('#') and line.split()[0] == asset:
+                fields = line.split()
+                for index, (key, value) in enumerate(changes.items()):
+                    fields[{'offset': 1, 'size': 2, 'sha256': 3}[key]] = value
+                line = ' '.join(fields)
+            out.append(line)
+        return '\n'.join(out) + '\n'
+
+    def test_a_tiered_carrier_is_still_published_under_the_alias(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.bundle_root(tmp)
+            row = next(r for r in bundle.read_data_manifest(root) if r['role'] == 'core')
+            self.assertTrue(row['source'].name.startswith('cjk_core_3500'), row['source'].name)
+            self.assertEqual(row['name'], 'cjk_core.dat',
+                             'devices fetch this name from readpico-packs.txt')
+
+    def test_generator_and_bundler_agree_on_the_real_tree(self):
+        """The pair this repo can actually build today must pass the same check."""
+        manifest = ROOT / 'build' / 'data_manifest.txt'
+        if not manifest.is_file():
+            self.skipTest('no generated data manifest on this tree')
+        import generate_pack_manifest as packgen
+
+        rows = bundle.read_data_manifest(ROOT, spiffs=None)
+        bundle.check_pack_manifest_agreement(rows, packgen.render(ROOT))
+        core = next(r for r in rows if r['role'] == 'core')
+        self.assertEqual(core['name'], 'cjk_core.dat')
+
+    def test_a_pack_line_that_was_dropped_is_refused(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.bundle_root(tmp)
+            rows = bundle.read_data_manifest(root)
+            packs = '\n'.join(
+                line for line in render_packs(root).splitlines() if not line.startswith('cjk_core.dat')
+            )
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit):
+                bundle.check_pack_manifest_agreement(rows, packs)
+            self.assertIn('never lists it', stderr.getvalue())
+
+    def test_a_stale_size_in_a_pack_line_is_refused(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.bundle_root(tmp)
+            rows = bundle.read_data_manifest(root)
+            packs = self.tamper(root, 'cjk_core.dat', size='999999')
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit):
+                bundle.check_pack_manifest_agreement(rows, packs)
+            self.assertIn('describes cjk_core.dat', stderr.getvalue())
+
+    def test_a_stale_offset_in_a_pack_line_is_refused(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.bundle_root(tmp)
+            rows = bundle.read_data_manifest(root)
+            packs = self.tamper(root, 'i18n_pack.dat', offset='0x0e6000')
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit):
+                bundle.check_pack_manifest_agreement(rows, packs)
+            self.assertIn('describes i18n_pack.dat', stderr.getvalue())
+
+    def test_a_pack_line_for_an_unbundled_blob_is_refused(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.bundle_root(tmp)
+            rows = bundle.read_data_manifest(root)
+            packs = render_packs(root) + 'mystery.dat 0x1f0000 10 ' + '0' * 64 + ' 0x200000\n'
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit):
+                bundle.check_pack_manifest_agreement(rows, packs)
+            self.assertIn('does not carry', stderr.getvalue())
+
+    def test_alias_names_are_the_ones_already_shipped_devices_ask_for(self):
+        """Sharing the table stops the two scripts drifting; this stops the table moving.
+
+        Devices resolve ``<pack asset>`` next to ``readpico-ota.json``, and 0.8.0 published
+        ``cjk_core.dat`` (verified against the live release asset list). Renaming an alias
+        here would be byte-identical on both sides of the check above and still 404 on every
+        device, so the names themselves are pinned.
+        """
+        self.assertEqual(data_manifest.PACK_ASSETS, {
+            'pinyin': 'pinyin.dat',
+            'web': 'web_pack.dat',
+            'hyphen': 'hyphen.dat',
+            'i18n': 'i18n_pack.dat',
+            'emoji': 'emoji.dat',
+            'core': 'cjk_core.dat',
+        })
+        self.assertEqual(packgen.ASSETS, data_manifest.PACK_ASSETS)
+        self.assertEqual(bundle.DATA_FILES, data_manifest.PACK_ASSETS)
+
+    def test_an_unmapped_role_has_no_filename_fallback(self):
+        """The bug class: inventing a name from the carrier file instead of refusing."""
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit):
+            bundle.published_asset_name('mystery', Path('build/mystery.dat'))
+        self.assertIn('PACK_ASSETS', stderr.getvalue())
+
+    def test_a_malformed_pack_line_is_refused(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.bundle_root(tmp)
+            rows = bundle.read_data_manifest(root)
+            for bad in ('cjk_core.dat 0x15c000 642887', 'a b c d e f'):
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit):
+                    bundle.check_pack_manifest_agreement(rows, bad + '\n')
+                self.assertIn('malformed', stderr.getvalue())
 
 
 if __name__ == "__main__":

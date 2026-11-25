@@ -1064,3 +1064,77 @@ python3 scripts/build_ui_font_subset.py --check
 ⇒ 若要为 0.8.1 的发布构建腾出安全余量（目标 ≥6 GB），最便宜的一刀是把上面 idle 的
 `/private/tmp/cpyos_*` 旧缓存删掉（约 8–9 GB），**这需要用户确认这些不属于还在跑的其他会话**。
 命令：`bash exp/disk_hygiene.sh`（只报告）、`du -sh /private/tmp/* | sort -rh | head`。
+
+## 15.13 ★ 15.9 的分层改名把 OTA 的 core 资源名弄丢了（2026-11-26 实测并已修）
+
+写这条的起因不是去找 bug，而是核对 §8.1 的那句「用户这台 core 从未落地的设备，正是靠 0.8.1
+这次 OTA 把 core 补齐」。为它查证设备侧 OTA 到底写不写数据分区（`src/network/OtaUpdater.cpp`
+确实写：`readpico-packs.txt` → 逐个下载校验 → 擦写 → **回读再校验**，并且 `packRangeValid()`
+第 240 行守住 `0x80000` 那 12 个出厂字节），顺着就撞开了命名链。
+
+### 事实
+
+| 环节 | 名字 | 证据 |
+|---|---|---|
+| `build/data_manifest.txt` 的 core 行（15.9 之后） | `build/cjk_core_3500.dat` | 实测当前树 |
+| 发布目录里实际写出的资产名 | **`cjk_core_3500.dat`** | `read_data_manifest()` 用 `DATA_FILES.get(role, blob.name)`，而 `DATA_FILES` 里**没有 `core`** ⇒ 退回文件名 |
+| 设备 OTA 请求的资产名 | **`cjk_core.dat`** | `generate_pack_manifest.py` 的 `ASSETS['core']`；且 0.8.0 已发布的资产就是 `cjk_core.dat`（`gh release view` 核对） |
+
+两者不等 ⇒ 设备取 core 时 404。而 `installDataPacks(required=false)` 的既有语义是
+**「app 更新仍然有用，数据包跳过」**（日志 `data packs skipped for this app update`），
+所以 0.8.1 会**照常升级成功、照常启动、照常缺字**。这就是 C1 的形状被我自己重新造了一遍，
+而且造在发版路径上。
+
+### ★ 我上一轮的测试为什么没抓到
+
+`test_cpyos_release_packs.py` 断的是 `xip['path'].endswith('cjk_core_3500.dat')`
+——**源文件路径**。缺陷发生在**发布名**上，两者不是同一件事；夹具造出的 `build/core.dat`
+更是恰好绕过了它。**教训：改名类改动必须断「改名之后，两个消费者仍然说同一个名字」，
+只断其中一端等于没断。**
+
+### 修法（不再把同一件事写两处）
+
+1. `scripts/data_manifest.py` 新增 **`PACK_ASSETS`**（role → 发布名）作为唯一表；注释写明
+   「设备按这个名字取包、0.8.0 已发布过它，所以别名不能跟着 tier 一起改」。
+2. `generate_pack_manifest.py` 的 `ASSETS` 与 `build_cpyos_release.py` 的 `DATA_FILES`
+   都改为引用同一张表；`published_asset_name()` 对**未登记的 role 直接失败**，
+   不再 `blob.name` 兜底（兜底正是这次的缺陷形状）。
+3. `build_cpyos_release.py` 新增 `check_pack_manifest_agreement()`，装配时逐行比对
+   发布目录与 `readpico-packs.txt` 的**名字 / 分区偏移 / 大小 / SHA-256**，并拒绝多余行、
+   重复行、畸形行。这是这一类问题的通用闸：哪天后又改分层、又挪偏移，都在装配期红。
+
+### Plus 侧同源的两处（一并修）
+
+- `scripts/build_cpyos_site.py` 的 Plus 安装清单只按 manifest 的**文件列 basename** 找资产
+  （`cjk_core_8105.dat`），而 Plus workflow 发布的是别名 `cjk_core.dat` ⇒ Pages 构建会红。
+  现在**先试别名、再试载体名**，两者都无才失败。
+- 顺带补上真正缺的那道闸：**发布文件必须等于 manifest 描述的那一个**（size + SHA-256）。
+  `build/cjk_core.dat` 是「最后一次生成是哪个 tier」的别名，Plus workflow 正是 `cp` 它；
+  没有这道闸，Pages 安装器会把 3,500 载体当 8,105 刷进 Plus，**装完没有任何症状**。
+- 未动 `cpyos-plus-release.yml`（别人的工作树里正在改，且它自己的 CI 作业只生成 Plus tier，
+  别名此刻是对的）。留给发版轮：把那句 `cp build/cjk_core.dat` 换成按 manifest 解析的路径。
+
+### 验证（本机，无需构建设备）
+
+- 目标套件：`test_system_font_pack + test_nightly_release + test_release_artifacts +
+  test_cpyos_release_packs + test_plus_flash_manifest + test_emoji_pack +
+  test_language_font_coverage + test_rtl_fallback` → **Ran 118 tests OK (skipped=5)**
+  （5 项跳过是缺 fontTools 的，15.11a 已记）；`ports/metalio_plus/test/test_data_layout.py`
+  **7/7**；四条 `--check` 全绿（data manifest / pack manifest / 语言覆盖表 / 载体）。
+- 变异（每条都必须红）：
+  | 改坏 | 结果 |
+  |---|---|
+  | `published_asset_name` 退回 `blob.name` 兜底 | 红 3 项 + 错 5 项 |
+  | `PACK_ASSETS` 去掉 `core` | 红（别名断言 + pin + 兜底断言） |
+  | 别名整体改名（两端仍一致） | **红 5 项** —— pin 表就是为这种情况存在 |
+  | Plus 候选里忽略别名 | 红 1 项 + 错 1 项 |
+  | Plus 只去掉 size 检查 | 绿（sha 已覆盖）；只去掉 sha 检查 → 红（同尺寸不同字节那一例）；整条去掉 → 红 2 项 |
+- `build/readpico-packs.txt` 之前是**5 行的陈旧产物**（没有 core），已重新生成成 6 行；
+  这正是 §15.11 说的「build/ 里的产物会被别的会话留下」，现在 `generate_pack_manifest.py --check`
+  能一句话判它新不新。
+
+### §8.1 的结论修正
+
+「0.8.1 OTA 能把 core 补齐」这句**仍然成立**，但依据从「清单带着它」换成了实测链条：
+设备读 `readpico-packs.txt`（6 行、含 `cjk_core.dat @0x15c000`）→ 逐个下载并校验 →
+写分区 → **回读校验**；并且发布装配现在会拒绝任何名字/偏移/大小/哈希不一致的组合。

@@ -23,6 +23,10 @@ import struct
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import data_manifest  # noqa: E402
+
 REQUIRED_MANIFESTS = ('manifest-install.json', 'manifest-upgrade.json', 'manifest-app.json')
 # A layout-transition release publishes only the full-install manifest; OTA
 # manifests are deliberately absent so an old device cannot download an image
@@ -219,8 +223,10 @@ def write_plus_flash_manifest(release_dir: Path, downloads: Path, version: str) 
     table = next((p for p in release_dir.glob('cpyos-plus-*-partition-table.bin')), None)
     firmware = next((p for p in release_dir.glob('cpyos-plus-*.bin')
                      if 'partition-table' not in p.name and 'pdf' not in p.name), None)
-    data_manifest = release_dir / 'data_manifest_plus.txt'
-    if not table or not firmware or not data_manifest.is_file():
+    # Named pack_manifest, not data_manifest: the latter is the module this function needs
+    # for the published asset names, and a local of the same name shadows it.
+    pack_manifest = release_dir / 'data_manifest_plus.txt'
+    if not table or not firmware or not pack_manifest.is_file():
         print('  no E-INK4 Plus full-install assets in this release; Plus web install omitted')
         return
     partitions = read_partition_binary(table)
@@ -245,15 +251,35 @@ def write_plus_flash_manifest(release_dir: Path, downloads: Path, version: str) 
         part(firmware, apps[0]['offset']),
         part(firmware, apps[1]['offset']),
     ]
-    for line in data_manifest.read_text(encoding='utf-8').splitlines():
+    for line in pack_manifest.read_text(encoding='utf-8').splitlines():
         fields = line.split('\t')
         if len(fields) < 7 or fields[0] != 'data':
             continue
         name = fields[1]
         address = int(fields[3], 0)
-        path = release_dir / Path(fields[6]).name
-        if not path.is_file():
-            fail(f'Plus data pack {name} is missing: {path}')
+        # The manifest's file column names the *carrier* (build/cjk_core_8105.dat now the
+        # reading core is tiered), while a release publishes the stable alias a device asks
+        # for (cjk_core.dat). Try the alias first -- that is what 0.8.0 shipped -- then the
+        # carrier name, which is what the Plus zip bundle uses.
+        candidates = []
+        published = data_manifest.asset(name)
+        if published:
+            candidates.append(release_dir / published)
+        candidates.append(release_dir / Path(fields[6]).name)
+        path = next((c for c in candidates if c.is_file()), None)
+        if path is None:
+            fail(f'Plus data pack {name} is missing: '
+                 + ' nor '.join(str(c) for c in candidates))
+        # A release can carry the alias file while the manifest describes a different tier
+        # (build/cjk_core.dat is rewritten by whichever layout was generated last). Flashing
+        # those bytes yields a device with the narrow reading font and no symptom at install
+        # time, so the bundle must prove the file it points at is the one the manifest names.
+        size, digest = int(fields[4]), fields[5]
+        actual = file_sha256(path)
+        if path.stat().st_size != size or actual != digest:
+            fail(f'Plus data pack {name} is not what data_manifest_plus.txt describes: '
+                 f'{path.name} is {path.stat().st_size} B {actual[:12]}..., '
+                 f'the manifest says {size} B {digest[:12]}...')
         parts.append(part(path, address))
     parts.sort(key=lambda item: item['offset'])
     payload = {
