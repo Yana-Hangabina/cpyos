@@ -628,8 +628,9 @@ bootloader rollback。
 **数据与工具**
 
 3. `data_manifest` 含 core；CI 在缺失时硬失败；`verify_device_packs.py` 六包全核对；
-   发布装配器另有两道：`REQUIRED_DATA_ROLES` 六角色齐全 + `check_release_contents()`
-   断言镜像里真的有晋江与 PDF 加载器（`38cd2440`）；
+   发布装配器另有三道：`REQUIRED_DATA_ROLES` 六角色齐全 + `check_release_contents()`
+   断言镜像里真的有晋江与 PDF 加载器（`38cd2440`）+ `check_pack_manifest_agreement()`
+   断言发布目录与 `readpico-packs.txt` 的名字/偏移/大小/SHA 逐行相同（`98964db9`，见 15.13）；
 4. **manifest 偏移 == C++ 头里的常量**：readpico 侧由
    `scripts/tests/test_cpyos_release_packs.py::ManifestMatchesFirmwareConstantsTest` 钉住
    （web/hyphen/i18n/emoji/core 逐条比 header，另含不重叠、不碰 `0x80000` 保留字节、
@@ -1138,3 +1139,21 @@ python3 scripts/build_ui_font_subset.py --check
 「0.8.1 OTA 能把 core 补齐」这句**仍然成立**，但依据从「清单带着它」换成了实测链条：
 设备读 `readpico-packs.txt`（6 行、含 `cjk_core.dat @0x15c000`）→ 逐个下载并校验 →
 写分区 → **回读校验**；并且发布装配现在会拒绝任何名字/偏移/大小/哈希不一致的组合。
+
+### 15.13a 这些闸门进了 CI 与文档（同日）
+
+- `ci.yml` 新增 **`Run font and data-layout gates`** 一步，跑三条**不需要构建**的闸门：
+  语言覆盖表 `--check`、载体 `--check-carriers`、`ports/metalio_plus/test/test_data_layout.py`
+  （后者一直在 `scripts/tests` 之外，`discover` 永远碰不到它，而它是 Plus 打包地址的唯一断言）。
+  `generate_data_manifest.py --check` / `generate_pack_manifest.py --check` **没有**放进这一步：
+  它们读 `build/*.dat`，在没有 app 构建的作业里必然红，属于发版轮命令。
+- `docs/engineering/testing-and-debugging.md` 补上这组命令、哪些进 CI、为什么另两条不进，
+  以及「packs.txt 陈旧 → 设备 404 → 更新仍然成功」这条后果。
+- `docs/engineering/font-tiers.md` 新增「**载体文件名 vs 发布资产名**」小节：
+  分层文件是构建产物，`cjk_core.dat` 只是「最后一次生成是谁」的别名，任何要正确的东西都必须
+  走 `data_manifest.blob(..., 'core')`；发布名由 `data_manifest.PACK_ASSETS` 唯一持有。
+- 核对过 §7 阶段 1 的「单一渠道」在文档/脚本层面已成立：`readpico_jjwxc` 只剩**开发 env**
+  （两种 readpico 布局选不同 tier 的那条测试依赖它），`private-book-source.md` 明确
+  「唯一发布目标是 `readpico_pdf_jjwxc`」。`repos/crossmux/AGENTS.md` 仍在别处写
+  「今天的 release 构建的是 readpico_jjwxc」——那份文件按 §规则不由我改，且它此刻在别人工作树里，
+  留给发版轮请作者更新。

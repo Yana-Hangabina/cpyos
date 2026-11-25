@@ -247,12 +247,15 @@ Limits:
 ## Regeneration and tests
 
 ```bash
-python3 scripts/build_ui_font_subset.py          # UI TTF/.def, ext TTF/.def, chars_ui.txt, build/cjk_core.dat
-python3 scripts/build_ui_font_subset.py --check  # fail when an asset is stale
-python3 scripts/generate_data_manifest.py         # adds the core row, verifies the partition layout
+python3 scripts/build_ui_font_subset.py          # UI TTF/.def, chars_ui.txt, cjk_core_<tier>.dat
+python3 scripts/build_ui_font_subset.py --check  # fail when an asset is stale (needs fontTools)
+python3 scripts/build_ui_font_subset.py --check-carriers   # zlib-only: does each .def match its TTF?
+python3 scripts/generate_data_manifest.py --env readpico_pdf_jjwxc  # core row + partition layout
+python3 scripts/generate_pack_manifest.py        # build/readpico-packs.txt (what a device fetches)
 python3 scripts/build_language_font_coverage.py    # src/LanguageFontCoverage.h
 python3 scripts/build_language_font_coverage.py --check
 python3 -m unittest scripts.tests.test_system_font_pack
+python3 -m unittest scripts.tests.test_cpyos_release_packs
 python3 -m unittest scripts.tests.test_language_font_coverage scripts.tests.test_rtl_fallback
 ```
 
@@ -260,6 +263,23 @@ python3 -m unittest scripts.tests.test_language_font_coverage scripts.tests.test
 also checks that the supplementary face covers every non-CJK UI codepoint, that
 all three carriers inflate to their committed TTFs, that the C3 pack still fits,
 and that the committed files match a fresh generation.
+
+### Carrier file name vs published asset name
+
+The core is written per tier -- `build/cjk_core_3500.dat` for the XIP layout,
+`build/cjk_core_8105.dat` for a partition wide enough for 8,105 -- because one machine
+building both layouts must not have the second overwrite the first. `build/cjk_core.dat`
+is kept only as an alias for "whichever tier was generated last", so nothing that has to be
+correct may read it by that path: `generate_data_manifest.py` records the tiered file in the
+manifest, and `data_manifest.blob(..., "core")` is how flashers resolve it.
+
+The **published** name is different and deliberately stable: devices fetch
+`cjk_core.dat`, because that is the asset name `readpico-packs.txt` lists and the name
+0.8.0 shipped. `scripts/data_manifest.py` owns that one mapping (`PACK_ASSETS`); the bundler,
+the pack manifest and the Plus installer all read it, and `build_cpyos_release.py` compares its
+own output against `readpico-packs.txt` line by line. Getting this wrong is invisible: a pack
+the manifest does not name downloads as a 404, and the updater logs "data packs skipped for
+this app update" and finishes successfully with no reading font.
 
 ## Known limitations
 

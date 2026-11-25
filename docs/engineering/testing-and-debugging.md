@@ -313,6 +313,25 @@ python3 ports/metalio_plus/test/test_data_layout.py             # Plus partition
 python3 scripts/build_language_font_coverage.py --check          # and --check for the other generators
 ```
 
+Three of those gates now run as a named CI step (`Run font and data-layout gates` in
+`ci.yml`): the coverage-table check, the carrier check and the Plus layout test, because none
+of them need a build. The two manifest checks stay out of CI --
+`generate_data_manifest.py --env <env> --check` and `generate_pack_manifest.py --check` read
+`build/*.dat`, which only exist after `pio run`, so they belong to the release round:
+
+```bash
+python3 scripts/generate_data_manifest.py --env readpico_pdf_jjwxc --check
+python3 scripts/generate_pack_manifest.py --check
+```
+
+The second one matters more than it looks: `build/readpico-packs.txt` is what a device reads
+to know which data packs to download and where to write them, and it went stale to five lines
+(losing the reading core) on a tree where nobody had re-run it. `build_cpyos_release.py`
+additionally compares the bundle against it line by line, because a pack the manifest does not
+name is downloaded as a 404 and then **skipped without failing the update** -- see
+[font tiers](font-tiers.md) and `docs/plans/2026-11-26-readpico-unified-pdf-channel-and-fonts.md`
+§15.13.
+
 A test that skips because a dependency is missing is not a pass: `test_system_font_pack`
 skips five assertions wherever fontTools is absent, which includes CI, because `ci.yml`
 installs only pioarduino. That gap is why `--check-carriers` and the cmap-reading coverage
