@@ -136,8 +136,11 @@ void ReadingStatsMenuActivity::layoutCards(Rect out[kEntryCount], const int coun
   const int w = std::max(1, safe.width - margin * 2);
   const int gap = 24;
   const int cw = (w - gap) / 2;
-  const int avail = std::max(1, bottom - top - 8);
-  const int ch = std::min(400, (avail - gap) / 2);
+  // Two rows plus the base inset must end above the hint band: the old
+  // `avail = bottom - top - 8` ignored the extra 8 px added when placing the
+  // first row, so at 125% the bottom cards ran under the hints.
+  const int avail = std::max(1, bottom - top - 16);
+  const int ch = std::max(1, std::min(400, (avail - gap) / 2));
   const int left = safe.x + margin;
   for (int i = 0; i < kEntryCount; ++i) {
     out[i] = Rect{left + (i % 2) * (cw + gap), top + 8 + (i / 2) * (ch + gap), cw, ch};
