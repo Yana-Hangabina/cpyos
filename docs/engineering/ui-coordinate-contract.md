@@ -170,7 +170,17 @@ derive vertical anchors from `bodyRect()` / `getScreenHeight()`:
   force (`39_sys_wifi.png` shows 提示音音调 with 柔和 outlined). Navigation in
   that batch is row-relative (the settings ring starts on the first row), so a
   few frames show a neighbouring picker rather than the page named in the file
-  name; the surface class being verified is the popup itself.
+  name; the surface class being verified is the popup itself. The network and
+  transfer surface (`42_transfer`) also renders at 125 % in its unconnected
+  state: the "current network" and "web page upload" cards plus the 网络模式 /
+  WiFi / 蓝牙 rows stay inside the content column. The web-server page behind it
+  still needs a reachable AP to exercise.
+- The image's `esp_app_desc` reports `project_name=cpyos-public` and a
+  `cpyos-0.8.0-…` version: the shared `libesp_app_format.a` in
+  `~/.platformio/packages` is written by whichever tree built last, and this
+  worktree reused it. The linked code, macros and core are this branch's; only
+  the descriptor strings come from that shared archive (same caveat as
+  §23.6g/§6 in AGENTS.md).
 - The XIP PDF table in this worktree was stale (5.5/5.375 MiB slots) when the
   first estimate said the UI build did not fit; the dev table is 6.0 MiB app
   slots with a 2.0 MiB spiffs, and dev's own XIP image is 5,928,928 B, leaving
