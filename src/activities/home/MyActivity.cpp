@@ -25,7 +25,9 @@
 #include "activities/apps/reading-stats/ReadingHeatmapActivity.h"
 #include "activities/network/WifiSelectionActivity.h"
 #include "activities/settings/AboutActivity.h"
+#if !defined(SIMULATOR)
 #include "activities/settings/BluetoothSettingsActivity.h"
+#endif
 #include "activities/settings/ScreenRepairActivity.h"
 #include "activities/settings/SettingsSearchActivity.h"
 #include "activities/settings/SettingsActivity.h"
@@ -906,7 +908,15 @@ bool MyActivity::handleSettingsTouch(const int x, const int y) {
             std::make_unique<WifiSelectionActivity>(renderer, mappedInput, /*autoConnect=*/false,
                                                     /*keepRadioOnExit=*/true));
       } else if (i == 1) {
+#if !defined(SIMULATOR)
+#if !defined(SIMULATOR)
         activityManager.pushActivity(std::make_unique<BluetoothSettingsActivity>(renderer, mappedInput));
+#else
+        openSettingsCategory(2);
+#endif
+#else
+        openSettingsCategory(2);
+#endif
       } else {
         openSettingsCategory(0);
       }

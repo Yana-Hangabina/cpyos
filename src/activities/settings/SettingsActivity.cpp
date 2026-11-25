@@ -36,7 +36,9 @@
 #include "AboutActivity.h"
 #include "VocabularyActivity.h"
 #include "AppVisibilitySettingsActivity.h"
+#if !defined(SIMULATOR)
 #include "BluetoothSettingsActivity.h"
+#endif
 #include "ButtonRemapActivity.h"
 #if CROSSPOINT_CAP_BUZZER_FEEDBACK
 #include "BuzzerFeedback.h"
@@ -1110,6 +1112,10 @@ void SettingsActivity::toggleCurrentSetting() {
       case SettingAction::Bluetooth:
 #if FREEINK_CAP_BLE_HID_HOST
         releaseListsForMemoryHungryChild();
+#if defined(SIMULATOR)
+        rebuildSettingsLists();
+        requestUpdate();
+#else
         if (!startActivityForResultWith<BluetoothSettingsActivity>(resultHandler)) {
           rebuildSettingsLists();
           requestUpdate();
@@ -1295,6 +1301,7 @@ void SettingsActivity::toggleCurrentSetting() {
           rebuildSettingsLists();
           requestUpdate();
         }
+#endif
         break;
       case SettingAction::DownloadFontExtras:
 #if defined(SIMULATOR)

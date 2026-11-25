@@ -180,16 +180,21 @@ derive vertical anchors from `bodyRect()` / `getScreenHeight()`:
   Touch at 125% is only covered by the Viewport round-trip test and FreeInkUI
   mapping: the bench injects logical coordinates, so it does not exercise the
   native->design inverse from a real finger.
-- `simulator_readpico`: the host shim gaps were narrowed from eight classes to
-  the network/driver layer by `scripts/patch_simulator_shim.py` (missing power,
-  motion, scan-barrier, HalSystem and reader-face API) plus dropping the browser
-  and FontExtras UIs, which need FreeRTOS task / secure-HTTP APIs. It still does
-  not link: WebServer middleware + WebSocketsClient drift, BoardProfile corner
-  radii, an `EpdiyLcd.h` facade, the WebServer/WebSocket write and middleware
-  surface, SecureHttpClient response metadata and the ESP-IDF bench helpers were
-  all closed (prelude + header patch script). The native build now stops inside
-  wolfSSL's user_settings configuration (EC25519/curve25519/wc_HKDF), which is a
-  third-party TLS-config gap in the simulator environment, not this contract.
+- `simulator_readpico`: **builds and runs headless** (`artifacts/sim-ui-scale`).
+  Closing it took the shim patch script (power/motion/scan/HalSystem/reader
+  faces), a force-included ESP-IDF prelude, sim link stubs for OTA/FontExtras/
+  font faces, and BLE guards in My/Settings/WebServer. `-<UiViewportTest.cpp>`
+  is excluded because its host `main()` used to take the simulator entry.
+  `scripts/patch_simulator_shim.py` also adds a `CPYOS_SIM_HEADLESS` bypass so a
+  headless run keeps looping without an SDL window. `CPYOS_SIM_START_AT`
+  (`my`+`CPYOS_SIM_MY_TAB`, `settings`, `library`, `stats`, `keyboard`) jumps to
+  a screen, and `CROSSPOINT_SIM_SCREENSHOTS='ms:/path.bmp'` saves frames.
+  Captured at 100% and 125%: Home, My records/tools/settings, reading stats and
+  the keyboard. The stats cards' English titles were clipped by the card edge
+  and now truncate to the space left of the chevron.
+- The native build still needs the simulator's own wolfSSL user_settings; the
+  current run uses the flags added to `[env:simulator]` (TLS13, SP maths,
+  curve25519, FF-DHE, SNI).
 - 125% device capture also depends on the unit: the first `CMD:UISCALE 125` run
   saved 125 into `settings.json`, and the pre-fix firmware can hang before the
   console comes up on that setting. Flash the RenderLock build before raising the

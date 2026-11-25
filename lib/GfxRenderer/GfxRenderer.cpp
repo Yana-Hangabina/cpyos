@@ -34,7 +34,7 @@ extern void armScanWatchdog(uint32_t timeoutMs);
 extern void disarmScanWatchdog();
 #endif
 
-#if FREEINK_DEVICE_READPICO
+#if FREEINK_DEVICE_READPICO && !defined(SIMULATOR)
 #include <rom/cache.h>
 #endif
 

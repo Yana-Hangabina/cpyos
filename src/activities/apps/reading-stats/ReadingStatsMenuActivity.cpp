@@ -163,9 +163,12 @@ void ReadingStatsMenuActivity::drawCard(const Rect& rect, const int index, const
   const int iconSize = 40;
   drawStatsIcon(renderer, *icons[index], rect.x + 20, rect.y + 18, iconSize);
   const int titleY = rect.y + 26;
-  renderer.drawText(UI_12_FONT_ID, rect.x + 20 + iconSize + 12, titleY, I18N.get(kEntries[index].titleId), true,
-                    EpdFontFamily::BOLD);
   const int chevW = renderer.getTextWidth(UI_10_FONT_ID, ">");
+  const int titleX = rect.x + 20 + iconSize + 12;
+  const int titleMax = std::max(20, rect.x + rect.width - 20 - chevW - 8 - titleX);
+  const std::string title = renderer.truncatedText(UI_12_FONT_ID, I18N.get(kEntries[index].titleId), titleMax,
+                                                   EpdFontFamily::BOLD);
+  renderer.drawText(UI_12_FONT_ID, titleX, titleY, title.c_str(), true, EpdFontFamily::BOLD);
   renderer.drawText(UI_10_FONT_ID, rect.x + rect.width - 20 - chevW, titleY, ">");
 
   std::string value;

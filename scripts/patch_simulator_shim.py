@@ -155,10 +155,22 @@ def run(project, env_name):
     )
     patch(
         os.path.join(src, "HalDisplay.h"),
+        "#pragma once",
+        "#include <DisplayRefreshContext.h>\n"
+        "namespace freeink {\n"
+        "// MARK: gray area repaint descriptor used by the renderer.\n"
+        "struct GrayArea { int x = 0, y = 0, w = 0, h = 0; };\n"
+        "}  // namespace freeink",
+    )
+    patch(
+        os.path.join(src, "HalDisplay.h"),
         "  void begin(bool seamless);",
         "  // MARK: firmware-only scan barrier (band/area pushes).\n"
         "  bool waitForScanIdle(int = 3000) const { return true; }\n"
-        "  const char* getControllerName() const { return \"sim\"; }",
+        "  const char* getControllerName() const { return \"sim\"; }\n"
+        "  // MARK: firmware area clean / refresh-context overloads.\n"
+        "  void displayBuffer(RefreshMode, bool, ::DisplayRefreshContext) {}\n"
+        "  void cleanWindow(uint16_t, uint16_t, uint16_t, uint16_t) {}",
     )
     patch(
         os.path.join(src, "SecureHttpClient.h"),
@@ -205,6 +217,20 @@ def run(project, env_name):
     )
 
 
+def replace_once(path, old, new):
+    if not os.path.isfile(path):
+        print(f"[sim-shim] skip missing {path}")
+        return
+    text = open(path, encoding="utf-8").read()
+    if new in text:
+        return
+    if old not in text:
+        print(f"[sim-shim] replace anchor not found in {path}")
+        return
+    open(path, "w", encoding="utf-8").write(text.replace(old, new, 1))
+    print(f"[sim-shim] replaced in {path}")
+
+
 def ensure_epdiy_header(src):
     path = os.path.join(src, "EpdiyLcd.h")
     if os.path.exists(path):
@@ -229,6 +255,16 @@ def patch_all_simulator_envs(project):
         if os.path.isdir(src):
             run(project, env_name)
             ensure_epdiy_header(src)
+            replace_once(
+                os.path.join(src, "HalDisplay.cpp"),
+                "bool HalDisplay::shouldQuit() const { return quitRequested.load(); }",
+                "bool HalDisplay::shouldQuit() const {\n"
+                "  // CPYOS_SIM_OVERLAY: a headless capture run must keep looping even\n"
+                "  // though SDL cannot create a window.\n"
+                "  if (std::getenv(\"CPYOS_SIM_HEADLESS\")) return false;\n"
+                "  return quitRequested.load();\n"
+                "}",
+            )
 
 
 # PlatformIO runs pre-scripts from the project root; scanning every installed

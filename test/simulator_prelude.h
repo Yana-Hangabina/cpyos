@@ -15,8 +15,10 @@
 #define pdPASS 1
 #define pdFAIL 0
 #endif
-#ifndef MALLOC_CAP_INTERNAL
-#define MALLOC_CAP_INTERNAL (1u << 0)
+#if __has_include(<esp_heap_caps.h>)
+#include <esp_heap_caps.h>
+#elif !defined(MALLOC_CAP_INTERNAL)
+#define MALLOC_CAP_INTERNAL (1u << 11)
 #endif
 
 #if __has_include(<esp_system.h>)

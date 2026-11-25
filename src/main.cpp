@@ -1656,6 +1656,29 @@ void setup() {
     }
   }
 
+#if defined(SIMULATOR)
+  // Headless capture hook: start on a named screen so the simulator sweep does
+  // not depend on scripted tab taps. Device builds never define SIMULATOR.
+  if (const char* startAt = std::getenv("CPYOS_SIM_START_AT")) {
+    const std::string target(startAt);
+    if (target == "my") {
+      activityManager.goToMy();
+      const char* tabText = std::getenv("CPYOS_SIM_MY_TAB");
+      const int tab = tabText ? std::atoi(tabText) : 0;
+      if (auto* current = activityManager.currentActivityPtr()) current->debugSetTab(tab);
+    } else if (target == "settings") {
+      activityManager.goToSettings();
+    } else if (target == "library") {
+      activityManager.goToLibrary();
+    } else if (target == "stats") {
+      activityManager.goToReadingStatsMenu();
+    } else if (target == "keyboard") {
+      activityManager.pushActivity(
+          makeUniqueNoThrow<KeyboardEntryActivity>(renderer, mappedInputManager, "Test", "", 64, InputType::Text));
+    }
+  }
+#endif
+
   if (resume == BootResume::Silent) {
     if (postOtaBoot) {
       // Apply the queued Home replacement before waiting for its first physical paint.
