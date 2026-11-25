@@ -1528,3 +1528,17 @@ python3 exp/verify_device_packs.py --manifest repos/crossmux/build/data_manifest
 
 ★ 顺带说明为什么这条只能在**发版/设备轮**处理而不是现在：`--verify-data` 与刷写都要占串口，
 而设备此刻归 ui-contract 会话使用（用户明确禁止刷写，也意味着不要抢占端口）。
+
+### 这道闸到底证明了什么（读代码核对，别把它当全量校验）
+
+`exp/verify_device_packs.py` 的判据是**用 esptool 回读每包开头的固定字节区（`HEADER_SIZES`：
+pinyin 96 / hyphen 64 / i18n 64 / web 32 / emoji 32 / core 32 B），与本地 blob 的前 N 字节
+逐字节比对**。所以：
+
+- **能证明**：分区里该偏移确实是*本次构建的那个包* —— 每个包的头部都带尺寸与 CRC 字段
+  （core 是 `CPFZ v? raw=… crc=… packed=…`），换 tier、换布局、换语言键集合都会让头部不同；
+- **不能证明**：头部之后的正文没有被后续写入破坏（同一布局内只改了正文而头部不变的包，
+  这台工具看不出来）。core 的正文由固件在首次 inflate 时用 `rawCrc` 校验（`releaseToSd()` 里
+  `core carrier CRC mismatch`），所以这条缺口有兜底，只是**发生在设备上而不是发版机上**；
+- `--skip-data` 的拒绝逻辑用同一道判据，因此 15.18 那条「app-only 刷成混合状态」的路径
+  从下一次起会被挡在刷写之前，而不是等设备开机后靠日志发现。
