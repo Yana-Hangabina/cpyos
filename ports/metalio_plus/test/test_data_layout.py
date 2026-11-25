@@ -57,6 +57,25 @@ class DataLayoutTest(unittest.TestCase):
             self.assertLess(a, b, "%s (0x%x) must follow %s (0x%x)" % (name, b, prev, a))
             self.assertLess(b, size, "%s (0x%x) is outside the 0x%x partition" % (name, b, size))
 
+    def test_the_plus_partition_still_holds_the_widest_core(self) -> None:
+        # The carrier tier is chosen from the partition (scripts/generate_data_manifest.py),
+        # so a table that shrinks below the 8,105 carrier does not fail a build -- it
+        # quietly ships the 3,500 core and cuts Han coverage on the device that used to
+        # have the most room. Read Pico genuinely cannot hold 8,105; the Plus can, and
+        # that difference is the whole reason the tier is derived instead of hardcoded.
+        import zlib
+
+        raw = (ROOT / "assets/fonts/CPYOSHanSansSC-Regular-8105.ttf").read_bytes()
+        packer = zlib.compressobj(9, zlib.DEFLATED, -15)
+        carrier = 32 + len(packer.compress(raw) + packer.flush())
+        _base, size = spiffs()
+        core_off = offset(HEADERS["core"], CONSTANTS["core"])
+        self.assertLessEqual(
+            core_off + carrier, size,
+            "the Plus data partition no longer holds the 8,105-glyph reading core "
+            "(needs 0x%x bytes at 0x%x, partition is 0x%x); regenerating the manifest "
+            "will fall back to the 3,500 tier" % (carrier, core_off, size))
+
     def test_reserved_factory_bytes_are_untouched(self) -> None:
         # pinyin ends well before the 0x80000 hole; hyphen starts after it.
         base, size = spiffs()

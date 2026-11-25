@@ -113,6 +113,40 @@ def sha256(path):
     return digest.hexdigest()
 
 
+# Widest Han coverage first: the tier that fits wins, the rest are only reported.
+CORE_TIER_ORDER = ("8105", "3500")
+
+
+def core_tier_sizes(root):
+    """Compressed carrier size per core tier, measured without writing anything."""
+    script = os.path.join(root, "scripts", "build_ui_font_subset.py")
+    probe = subprocess.run([sys.executable, script, "--core-sizes"], check=True,
+                           capture_output=True, text=True)
+    sizes = {}
+    for line in probe.stdout.splitlines():
+        fields = line.split()
+        if len(fields) == 2 and fields[1].isdigit():
+            sizes[fields[0]] = int(fields[1])
+    if not sizes:
+        fail("%s --core-sizes reported no tiers: %r" % (script, probe.stdout))
+    return sizes
+
+
+def choose_core_tier(sizes, offset, partition_size):
+    """The tier with the most coverage that still ends inside the data partition.
+
+    Pure so the decision is testable: it is the only place that knows a target's
+    partition size and the carrier sizes are both real, and getting it wrong either
+    overflows a partition (esptool writes past the end) or ships the small font to a
+    device that had room for the large one.
+    """
+    for tier in CORE_TIER_ORDER:
+        size = sizes.get(tier)
+        if size is not None and offset + size <= partition_size:
+            return tier
+    return None
+
+
 def collect(root, base, partition_size, hyphen_offset, i18n_offset, web_offset, emoji_offset, core_offset,
             no_core=False):
     """Build the row list from whatever data blobs actually exist.
@@ -258,13 +292,41 @@ def main():
     if core_offset <= emoji_offset:
         fail("SystemCoreFont.h puts the core font at 0x%x, which is not after the emoji slot (0x%x)"
              % (core_offset, emoji_offset))
+    # The reading core is chosen by the partition, not by a constant: the same
+    # SystemCoreFont.h offset has to serve a 2.0 MiB spiffs (only the 3,500-glyph
+    # carrier fits behind the other five blobs) and a 3.125 MiB one (which also
+    # holds the full 8,105). Picking the largest tier that fits keeps both devices at
+    # their best coverage without a device-name table, and refusing to pick at all
+    # when nothing fits forces the decision into the open instead of shipping a
+    # reader that draws tofu for ordinary Chinese.
+    sizes = core_tier_sizes(args.repo)
+    tier = choose_core_tier(sizes, core_offset, partition_size)
+    if tier is None:
+        if not args.no_core:
+            fail("no reading core fits partition offset 0x%x of a %d byte partition: %s. "
+                 "Free space after the other blobs is %d bytes. Either shrink the carrier "
+                 "source, move the offset, or pass --no-core deliberately."
+                 % (core_offset, partition_size,
+                    ", ".join("%s=%d B" % (name, size) for name, size in sorted(sizes.items())),
+                    max(partition_size - core_offset, 0)))
+        print("warning: --no-core with no fitting tier (%s); the reader keeps only the "
+              "embedded UI subset until a core pack is downloaded"
+              % ", ".join("%s=%d B" % (name, size) for name, size in sorted(sizes.items())))
+    else:
+        print("core tier: %s (%d bytes at partition offset 0x%x, %d bytes left after it)"
+              % (tier, sizes[tier], core_offset, partition_size - core_offset - sizes[tier]))
+        if args.no_core:
+            fail("--no-core was passed but the %s core fits (offset 0x%x + %d <= %d); "
+                 "omit the flag or make room, do not ship a partition without the reading face"
+                 % (tier, core_offset, sizes[tier], partition_size))
     # The pack is generated from the committed subset every time the manifest is
     # rebuilt, so a missing/stale pack cannot describe a partition the firmware
     # would reject at boot.
     subprocess.run([sys.executable, os.path.join(args.repo, "scripts", "generate_emoji_pack.py"),
                     "--repo", args.repo], check=True)
-    subprocess.run([sys.executable, os.path.join(args.repo, "scripts", "build_ui_font_subset.py"),
-                    "--core-only"], check=True)
+    if tier is not None:
+        subprocess.run([sys.executable, os.path.join(args.repo, "scripts", "build_ui_font_subset.py"),
+                        "--core-only", "--core-tier", tier], check=True)
     rows = collect(args.repo, base, partition_size, hyphen_offset, i18n_offset, web_offset, emoji_offset,
                    core_offset, args.no_core)
     text = render(base, partition_size, rows)

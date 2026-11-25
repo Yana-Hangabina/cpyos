@@ -60,6 +60,17 @@ EXT_TTF = ROOT / "assets" / "fonts" / "CPYOSWorldScripts-UI.ttf"
 EXT_DEF = ROOT / "assets" / "fonts" / "cpyos_ui_ext.def"
 CORE_DAT = ROOT / "build" / "cjk_core.dat"
 
+# Tier-1 reading core, by name of what it covers. The carrier is one file at one
+# partition offset, but the partition is not the same size on every target: the
+# Read Pico XIP layout has 2.0 MiB of spiffs behind five other blobs, which only
+# the 3,500-glyph carrier fits, while the Plus layout's 3.125 MiB also holds the
+# full 8,105. When both devices shared one hardcoded source the smaller tier was
+# applied to the larger partition too, which silently reduced the Plus reader's
+# Han coverage; so the tier is now an argument, chosen from the partition table by
+# scripts/generate_data_manifest.py rather than assumed here.
+CORE_TIERS = {"3500": CORE_SOURCE, "8105": CJK_SOURCE}
+DEFAULT_CORE_TIER = "3500"
+
 # Codepoints the CJK source family does not carry but the UI uses. The CJK
 # zero (U+3007, used by the standby calendar and TXT chapter numerals) maps to
 # the family's full-width circle, which is the same glyph shape.
@@ -266,9 +277,23 @@ def _carrier(raw: bytes) -> bytes:
     return header + packed
 
 
-def build(*, core: bool = True, core_only: bool = False) -> dict[str, bytes]:
+def core_carriers() -> dict[str, bytes]:
+    """Every tier's compressed carrier, largest coverage first.
+
+    Both sources are committed TTFs and the container is plain raw-deflate, so this
+    costs two zlib passes and needs no fontTools -- which is what lets the manifest
+    generator measure the options before it commits to one.
+    """
+    return {tier: _carrier(path.read_bytes()) for tier, path in CORE_TIERS.items()}
+
+
+def build(*, core: bool = True, core_only: bool = False,
+          core_tier: str = DEFAULT_CORE_TIER) -> dict[str, bytes]:
+    if core_tier not in CORE_TIERS:
+        raise SystemExit(f"unknown --core-tier {core_tier!r}; expected one of "
+                         + ", ".join(sorted(CORE_TIERS)))
     if core_only:
-        return {str(CORE_DAT): _carrier(CORE_SOURCE.read_bytes())}
+        return {str(CORE_DAT): core_carriers()[core_tier]}
     from fontTools.ttLib import TTFont
 
     cjk = TTFont(str(CJK_SOURCE))
@@ -305,9 +330,9 @@ def build(*, core: bool = True, core_only: bool = False) -> dict[str, bytes]:
         str(UI_CHARS): ("\n".join(chr(cp) for cp in sorted(ui_cjk)) + "\n").encode("utf-8"),
     }
     if core:
-        # The reader face is the committed level-1 subset, not the 8,105
-        # family: the compressed carrier must fit the XIP data partition.
-        outputs[str(CORE_DAT)] = _carrier(CORE_SOURCE.read_bytes())
+        # The reader face tier is the caller's decision (see CORE_TIERS); a full
+        # build defaults to the tier that fits the tightest shipping layout.
+        outputs[str(CORE_DAT)] = core_carriers()[core_tier]
     return outputs
 
 
@@ -321,11 +346,22 @@ def write(outputs: dict[str, bytes]) -> None:
 
 def check(outputs: dict[str, bytes]) -> int:
     failed = False
+    carriers = core_carriers()
     for name, data in outputs.items():
         path = pathlib.Path(name)
         if not path.exists():
             print(f"MISSING {path.relative_to(ROOT)}")
             failed = True
+            continue
+        if name == str(CORE_DAT):
+            # The on-disk carrier belongs to whichever partition last asked for it,
+            # so any supported tier is current. A byte-for-byte match against one
+            # tier would make the Plus manifest look stale on a Read Pico checkout
+            # -- and a check that fails for a correct file trains people to ignore it.
+            if path.read_bytes() not in carriers.values():
+                print(f"STALE {path.relative_to(ROOT)}; it is not the compressed form "
+                      "of any tier in CORE_TIERS -- re-run scripts/generate_data_manifest.py")
+                failed = True
             continue
         if path.read_bytes() != data:
             print(f"STALE {path.relative_to(ROOT)}; re-run scripts/build_ui_font_subset.py")
@@ -341,8 +377,17 @@ def main() -> None:
     parser.add_argument("--no-core", action="store_true")
     parser.add_argument("--core-only", action="store_true",
                         help="only rebuild build/cjk_core.dat (no fontTools subsets)")
+    parser.add_argument("--core-tier", default=DEFAULT_CORE_TIER, choices=sorted(CORE_TIERS),
+                        help="which reading core to compress into the carrier "
+                             "(default: %(default)s, the tier the tightest layout fits)")
+    parser.add_argument("--core-sizes", action="store_true",
+                        help="print '<tier> <bytes>' for every core tier and exit without writing")
     args = parser.parse_args()
-    outputs = build(core=not args.no_core, core_only=args.core_only)
+    if args.core_sizes:
+        for tier, blob in sorted(core_carriers().items()):
+            print(f"{tier} {len(blob)}")
+        return
+    outputs = build(core=not args.no_core, core_only=args.core_only, core_tier=args.core_tier)
     if args.check:
         raise SystemExit(check(outputs))
     write(outputs)

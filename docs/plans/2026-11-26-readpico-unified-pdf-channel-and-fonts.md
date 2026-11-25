@@ -713,3 +713,28 @@ bootloader rollback。
   因此 `CMD:FONTSTATUS` 的**串口钩子**（要动 main.cpp）与**新 i18n 键**留到后续轮次，
   阶段 2 的注册/校验改动全部落在当前干净的 `src/SystemCoreFont.*`、
   `src/SdCardFontSystem.*`、`scripts/*` 上。
+
+## 15.6 F-A 已修：core 载体 tier 改为按分区推导（2026-11-25 同日）
+
+| 改动 | 落点 | 实测 |
+|---|---|---|
+| tier 定义与测量 | [scripts/build_ui_font_subset.py](../../scripts/build_ui_font_subset.py) `CORE_TIERS` / `core_carriers()` / `--core-tier` / `--core-sizes` | `--core-sizes` → `3500 642887`、`8105 1640306` |
+| 按分区选最大可容纳 tier | [scripts/generate_data_manifest.py](../../scripts/generate_data_manifest.py) `choose_core_tier()`（纯函数） | Plus 表 → `core tier: 8105 …, 211086 bytes left after it`；readpico XIP 表 → `core tier: 3500 …, 28857 bytes left` |
+| 没有 tier 放得下时**拒绝**而不是静默降级 | 同上（`tier is None` 且未显式 `--no-core` → fail） | readpico 上 `--no-core` 仍报 `error: --no-core was passed but the 3500 core fits (offset 0x15c000 + 642887 <= 2097152)` |
+| `--check` 不再把合法的 Plus 载体判成 stale | `check()` 接受任意 tier 载体 | 11 tests OK（5 skip = 无 fontTools，既有） |
+| Plus 覆盖度回归的钉子 | [ports/metalio_plus/test/test_data_layout.py](../../ports/metalio_plus/test/test_data_layout.py) `test_the_plus_partition_still_holds_the_widest_core` | 3 tests OK；同式对 2.0 MiB 表会失败（readpico 本就放不下），说明断言有鉴别力而非恒真 |
+| 文档纠正 | [ports/metalio_plus/README.md](../../ports/metalio_plus/README.md)、[docs/engineering/font-tiers.md](../../docs/engineering/font-tiers.md) | 偏移 `0x180000 → 0x15C000`；真机判据日志改为 `1640306 -> 2555704`；`font-tiers.md` 里「两份副本都是 8,105」这句已改为**明写未修的命名冲突**并指向本文 §5 |
+
+**注意**：Plus 的 8,105 载体 sha `cf72aa323c63f93a…` 与 §67.17 真机那次
+`carrier present: 1640274 -> 2555704` 同源，说明这条规则**恢复的是 Plus 原本应有的覆盖度**，
+不是新增行为。
+
+### 仍在本轮之外的（有意为之）
+
+- `cpyos-release.yml` 与 `verify_release_artifacts.py` 里各有一处我的改动，
+  但这两个文件正被 PDF 线的 agent 修改（分别是 +63 / +112 行）。
+  为避免把别人的未完成工作写进我的提交，**这两个文件本轮不提交**，
+  我的改动留在工作树里，随他们的提交落地或被明确摘出。
+  ★ 判据：`git diff cpyos-release.yml` 里应仍有去掉 `--no-core` 的那一行。
+- `ports/metalio_plus/README.md` 里 `plus-pdfmod.bin` 那一行属于 PDF 线，
+  与我的 tier 段落同文件；本轮一并提交并在提交信息中注明来源。

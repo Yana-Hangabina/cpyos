@@ -10,7 +10,7 @@ the Metalio E-INK4 Plus port, which share `src/SystemFontPack.cpp`,
 |---|---|---|---:|---|
 | 0 | `CPYOSHanSansSC-UI.ttf` / `cpyos_han_sans.def` | app0, inflated to PSRAM | 296,572 B TTF / 193,766 B carrier | every system UI role, 8–18pt |
 | 0b | `CPYOSWorldScripts-UI.ttf` / `cpyos_ui_ext.def` | app0, inflated to PSRAM | 49,152 B TTF / 25,333 B carrier | UI supplements for Vietnamese, Czech/Polish/Turkish, Hebrew, Arabic, … |
-| 1 | `CPYOSHanSansSC-Regular-8105.ttf` / `cjk_core.dat` | data/spiffs at `+0x180000`; released to `/fonts/CPYOSCJKCore/` | 2,555,704 B TTF / 1,640,306 B carrier | reader body text and book titles |
+| 1 | `cjk_core.dat`, compressed from `CPYOSHanSansSC-Core.ttf` (3,500) or `CPYOSHanSansSC-Regular-8105.ttf` (8,105) | data/spiffs at `+0x15C000`; released to `/fonts/CPYOSCJKCore/` | Plus: 2,555,704 B TTF / 1,640,306 B carrier · Read Pico XIP: 971,556 B / 642,887 B | reader body text, book titles, and any dynamic CJK in UI rows |
 | 2 | `CPYOSCJK.ttf` (font-extra) | SD | 10.4 MB | optional Ext-A/rare ideographs |
 | 3 | `CPYOSWorldScripts.ttf` (font-extra) | SD | 6.76 MB | optional full non-CJK book text |
 
@@ -91,7 +91,7 @@ read the core offset from `src/SystemCoreFont.h`, not from a second copy.
 
 `SystemCoreFont::releaseToSd()` runs at the start of `SdCardFontSystem::begin()`:
 
-1. validate the CPFZ header at `+0x180000`;
+1. validate the CPFZ header at `+0x15C000`;
 2. skip when `/fonts/CPYOSCJKCore/CPYOSCJKCore.ttf` already matches the size and
    the `.core-crc` sidecar;
 3. otherwise mmap the partition, inflate to PSRAM, verify CRC-32, and write the
@@ -246,9 +246,21 @@ and that the committed files match a fresh generation.
 
 * Old `/.crosspoint/system_font_*.dat` files from pre-change firmware are no
   longer read; they can be deleted manually to reclaim ~2.5 MB on the card.
-* The core is also present as a downloadable font-extra (`cjk-core`) for
-  app-only upgrades. When both exist the registry de-duplicates by family name;
-  either copy is the same 8,105-character TTF.
+* **The tier is derived from the data partition, not hardcoded.**
+  `scripts/generate_data_manifest.py` measures every tier's carrier
+  (`build_ui_font_subset.py --core-sizes`) and picks the widest one that still ends
+  inside the partition, so the Plus (3.125 MiB spiffs) ships 8,105 while the Read
+  Pico XIP layout (2.0 MiB behind five other blobs) ships 3,500. One shared constant
+  previously forced 3,500 on both, which reduced Plus Han coverage without failing
+  anything; `ports/metalio_plus/test/test_data_layout.py` now fails if the Plus table
+  ever loses the room for 8,105.
+* The core is also offered as a downloadable font-extra (`cjk-core`) for app-only
+  upgrades. **Known defect (open):** on Read Pico that package is the 8,105 face while
+  the automatic carrier is 3,500, and both use the family name and path
+  `CPYOSCJKCore`, so the first boot after a download re-inflates the smaller carrier
+  over it. The tier split (`CPYOSCore3500` automatic, `CPYOSCore8105` downloadable,
+  partition-streamed registration that no longer depends on the SD copy) is specified
+  in `docs/plans/2026-11-26-readpico-unified-pdf-channel-and-fonts.md` §5.
 * `readpico_nightly` still embeds the 33-language pack; the font tiers are
   independent of that switch.
 * The core release is a one-time 2.5 MB SD write after a full install. It is

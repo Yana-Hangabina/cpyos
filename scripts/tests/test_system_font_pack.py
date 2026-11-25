@@ -134,6 +134,32 @@ class SystemFontPackTest(unittest.TestCase):
                 self.assertEqual(Path(name).read_bytes(), data,
                                  f'{name} is stale; run scripts/build_ui_font_subset.py')
 
+    def test_core_tier_is_chosen_by_the_partition_not_the_device(self):
+        # The regression this locks: one shared constant picked the 3,500 tier for a
+        # Plus partition that has room for 8,105, silently cutting Han coverage on
+        # the device with the larger data partition.
+        import generate_data_manifest as gen
+
+        sizes = {'3500': 642887, '8105': 1640306}
+        self.assertEqual(gen.choose_core_tier(sizes, 0x15C000, 3 * 1024 * 1024 + 256 * 1024), '8105')
+        self.assertEqual(gen.choose_core_tier(sizes, 0x15C000, 2 * 1024 * 1024), '3500')
+        # Exactly the Read Pico and Plus partitions as shipped today.
+        self.assertEqual(gen.choose_core_tier(sizes, 0x15C000, 3145728), '8105')
+        self.assertEqual(gen.choose_core_tier(sizes, 0x15C000, 2097152), '3500')
+        # Nothing fits -> no tier, which the caller must turn into a refusal rather
+        # than a silent downgrade to a font the reader cannot use.
+        self.assertIsNone(gen.choose_core_tier(sizes, 0x15C000, 0x15C000 + 1000))
+        self.assertIsNone(gen.choose_core_tier({}, 0x15C000, 8 * 1024 * 1024))
+
+    def test_core_tier_order_prefers_coverage_over_spare_space(self):
+        import generate_data_manifest as gen
+
+        sizes = {'3500': 100, '8105': 200}
+        self.assertEqual(gen.choose_core_tier(sizes, 0, 400), '8105')
+        # A tier that would end exactly on the last byte still counts as fitting.
+        self.assertEqual(gen.choose_core_tier(sizes, 200, 400), '8105')
+        self.assertEqual(gen.choose_core_tier(sizes, 201, 400), '3500')
+
     def test_core_carrier_round_trips_to_the_reading_font(self):
         # Deliberately does not import the generator: the core carrier is plain
         # zlib, so this test runs on hosts without fontTools (the release
@@ -145,8 +171,31 @@ class SystemFontPackTest(unittest.TestCase):
         blob = (b'CPFZ' + struct.pack('<HHIII', 1, 32, len(raw), crc, len(packed)) + bytes(12) + packed)
         self.assertEqual(inflate_carrier(blob), raw)
         if CORE.exists():
-            self.assertEqual(CORE.read_bytes(), blob,
-                             'build/cjk_core.dat is stale; re-run scripts/generate_data_manifest.py')
+            # The carrier on disk belongs to whichever partition was described last:
+            # the 2.0 MiB Read Pico spiffs takes the 3,500 tier, the Plus' 3.125 MiB
+            # takes 8,105. Both are correct, so the assertion is membership in the set
+            # of valid tier carriers -- comparing against one tier would make a valid
+            # Plus manifest look stale and teach people to ignore this check.
+            on_disk = CORE.read_bytes()
+            candidates = [blob]
+            for source in (ROOT / 'assets' / 'fonts' / 'CPYOSHanSansSC-Regular-8105.ttf',):
+                if not source.is_file():
+                    continue
+                big = source.read_bytes()
+                crc = zlib.crc32(big) & 0xFFFFFFFF
+                packer = zlib.compressobj(9, zlib.DEFLATED, -15)
+                packed = packer.compress(big) + packer.flush()
+                candidates.append(b'CPFZ' + struct.pack('<HHIII', 1, 32, len(big), crc, len(packed))
+                                  + bytes(12) + packed)
+            self.assertIn(on_disk, candidates,
+                          'build/cjk_core.dat is neither core tier; re-run '
+                          'scripts/generate_data_manifest.py')
+            # Whichever tier is installed must actually inflate to a TrueType face
+            # with the coverage its name promises, or the release ships a font the
+            # reader cannot use and the manifest still looks consistent.
+            recovered = inflate_carrier(on_disk)
+            self.assertTrue(recovered[:4] in (b'\x00\x01\x00\x00', b'OTTO', b'true', b'ttcf'),
+                            'the core carrier does not decompress to a sfnt')
 
 
 if __name__ == '__main__':
