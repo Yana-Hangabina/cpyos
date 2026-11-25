@@ -1811,6 +1811,46 @@ bytes / Path / str，三个入口共用。这是我做对拍时被咬到才发�
 
 `test_system_font_pack` 与 `test_font_extras_manifest` 共 **31 项**在改动后仍全过。
 
+## 15.27 阻塞式字体门：规则已落地，但今天的档位下**它没有触发对象**（2026-11-26）
+
+用户要求的"选择超出范围的语言时阻塞式要求下载扩展字体"，规则本身写成了纯决策头
+`src/LanguageFontGate.h`（`Decision decide(Request)` + `intercepts/unsupportedScript/
+rendersFromApp0/packsMissing/mayFallBack`），宿主测试
+`test/language_font_gate/run_language_font_gate_test.sh` **84 项 + 3 条变异全红**
+（忽略 packsMissing / 永不 refuse / Back 总是放行，各红在对应断言上）。
+刻意做成纯函数而不是直接改 UI：`SettingsActivity.cpp` 与 `FontExtrasActivity.cpp`
+正被其他会话改（本轮不得动），接线只是两个调用点。
+
+### ★ 实测结论：**当前 0 个语言会进这道门**
+
+按生成表逐语言打印（`maskFor & kDownloadableMask`）：
+
+| 分类 | 语言 | 数量 |
+|---|---|---|
+| 需要可下载包（会进阻塞门） | **无** | **0 / 36** |
+| 必须直接拒绝（`kNeedsShapingFace`） | 阿拉伯语、波斯语（mask=0x60） | 2 |
+| app0 可绘（含作后备出口） | 其余 | 34 |
+
+原因是覆盖表量的是**内置 UI 文案**（35 份翻译 YAML）对 app0 两张面
+（UI 子集 1,520 + `cpyos_ui_ext` 438 码位）的缺口，而今天的档位把这部分**已经补满**了：
+所以"切到某个语言 → 整屏豆腐"这个场景在 UI 层不存在，阻塞下载门没有触发对象。
+真正仍然存在缺口的是**阅读内容**（书名/正文超 8,105、韩/泰/阿拉伯正文、emoji），
+那是 §45.3 / §59 的字体扩展路径，不是语言选择路径。
+
+### 因此 0.8.1 的处置（写下来，避免下一轮又去"实现闸门"）
+
+1. **现在唯一有用户价值的分支是拒绝**：阿拉伯语/波斯语在语言选择器里必须走
+   `STR_NOT_AVAILABLE` 一类的显式拒绝 + 原因，而不是静默切过去出一屏 shaping 豆腐。
+   这条依赖 `mustRefuse()`，与上面的 0-gated 结论无关，是**真会触发的**。
+   接线点在 `SettingsActivity` 的语言选择路径（脏文件，待空窗）。
+2. **阻塞门规则先以纯函数 + 测试入库**，UI 接线与它的第一批真实用户一起落地；
+   现在接就是一份 0 命中的死代码（本项目反复警惕的那类）。
+   `run_language_font_gate_test.sh` 会打印 `languages the table currently gates: N`，
+   **N 一旦不为 0 就是接线信号**——这是刻意留在测试输出里的绊线，不是日志噪音。
+3. 测试用**合成 requiredMask**（`kNeedWorldPack`）驱动阻塞分支，而不是拿某个语言当"超出范围"：
+   第一版我拿越南语当例子，5 项直接红——因为表里越南语 `missing=0`。
+   **红的是我的假设，不是规则**（与 §15.25 那次同源）。规则不该被今天的档位内容绑死。
+
 ## 16. 0.8.1 发版轮的 dev → public 同步清单（2026-11-26 逐文件实测）
 
 按 §38，public 树本轮**一个字都没改**。下面这张表是给发版轮用的，
