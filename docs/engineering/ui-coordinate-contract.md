@@ -130,10 +130,12 @@ derive vertical anchors from `bodyRect()` / `getScreenHeight()`:
 
 - `readpico_pdf_jjwxc` (the target the device runs: `partitions_readpico_xip.csv`,
   6.0 MiB app slots, 2.0 MiB spiffs): SUCCESS, RAM 94,144 B (28.7%), linked Flash
-  5,929,515 B of 6,291,456 (94.2%), `firmware.bin` 5,934,784 B, leaving ~357 KiB
-  in app0. The image is flashed to app0 (0x10000) and app1 (0x610000) and boots
-  with the JJWXC app and data partition intact. New symbols
-  (`MyActivity::recordsLayout`, `CpyTheme::uiDesignSpec`) are linked.
+  5,929,547 B of 6,291,456 (94.2%), `firmware.bin` 5,934,816 B (sha256
+  `941665e761760e1d9f1fa8b33972af4c38cac98fafe3dcd6dc8e7c772bdc8694`, archived as
+  `artifacts/ui-contract/readpico-ui-contract.bin`), leaving ~357 KiB in app0. The
+  image is flashed to app0 (0x10000) and app1 (0x610000), boots with the JJWXC app
+  and data partition intact, and `exp/refresh_soak.py --no-photo` passes 36/36.
+  New symbols (`MyActivity::recordsLayout`, `CpyTheme::uiDesignSpec`) are linked.
   `UiViewport` host test ALL PASS (incl. empty-spec zoom cases); settings row/icon
   tests pass. The earlier "XIP does not fit" note came from this worktree's stale
   5.5 MiB table; dev had already grown both slots to 6.0 MiB on 2026-11-24.
@@ -152,11 +154,17 @@ derive vertical anchors from `bodyRect()` / `getScreenHeight()`:
   sat on the weekday labels), the lower sections follow that push, the keyboard
   drops its horizontal gap above 100% because ten columns overflowed the right
   edge, and the reading-stats cards derive their height from the space above the
-  hint band. Their titles now keep the full localized text and drop the chevron
-  when reserving it would force an ellipsis (four-character Chinese labels were
-  being cut at 125% even though they fit the card). The re-captured 125%
-  keyboard fills the width without clipping and the 125% stats cards all fit
-  above the hint band (device frames, 2026-11-26).
+  hint band. Their titles keep the full localized text and drop the chevron when
+  reserving it would force an ellipsis; only the longest five-character label
+  ("阅读热力图") still ellipsizes, and the card shows the full name again as its
+  subtitle. The re-captured 125% keyboard fills the width without clipping and
+  the 125% stats cards all fit above the hint band (device frames, 2026-11-26).
+  A second pass with `exp/extended_ui_shots.py` pushed into the pages behind
+  CONFIRM and captured them at 125% too: the JJWXC cache queue, the dictionary
+  lookup surface, the browser page menu and bookmark list, the per-book reading
+  stats detail (78h 15m / ring / counts) and the plugin/visibility lists. All
+  keep their content inside the card or sheet; the one observed nit is a long
+  body line in the missing-glyph prompt ending in an ellipsis.
 - The XIP PDF table in this worktree was stale (5.5/5.375 MiB slots) when the
   first estimate said the UI build did not fit; the dev table is 6.0 MiB app
   slots with a 2.0 MiB spiffs, and dev's own XIP image is 5,928,928 B, leaving
