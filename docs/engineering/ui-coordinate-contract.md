@@ -155,7 +155,9 @@ derive vertical anchors from `bodyRect()` / `getScreenHeight()`:
   action labels were centred across the whole screen, printing on top of each
   other); the value column now truncates and each capsule centres its own
   label. File transfer needs a reachable AP, so it returned to home in both
-  sweeps and its own layout is still unverified.
+  sweeps and its own layout is still unverified. A plain EPUB uploaded to
+  `/books` opened at 100% and 125%: reader chrome keeps its design metrics while
+  the text viewport stays native, and the Contents panel scales with the UI.
 - `simulator_readpico`: the host shim gaps were narrowed from eight classes to
   the network/driver layer by `scripts/patch_simulator_shim.py` (missing power,
   motion, scan-barrier, HalSystem and reader-face API) plus dropping the browser
