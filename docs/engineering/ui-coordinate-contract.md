@@ -149,8 +149,13 @@ derive vertical anchors from `bodyRect()` / `getScreenHeight()`:
   line lifts clear of the tab-bar art, and the about-row ripples only paint
   when the note row leaves room. Camera, device resources, standby (native),
   settings categories, stats and the library/My surfaces all rendered without
-  clipped content. The transfer/voice tiles still need a touch tap (the bench
-  ring/confirm hook did not open them in this session).
+  clipped content. Plus-only screens captured at both scales: home dashboard,
+  camera, device resources, voice memo, AI voice, OTA. The OTA page had two
+  pre-existing 100% bugs (the model row ran through the card border and both
+  action labels were centred across the whole screen, printing on top of each
+  other); the value column now truncates and each capsule centres its own
+  label. File transfer needs a reachable AP, so it returned to home in both
+  sweeps and its own layout is still unverified.
 - `simulator_readpico`: the host shim gaps were narrowed from eight classes to
   the network/driver layer by `scripts/patch_simulator_shim.py` (missing power,
   motion, scan-barrier, HalSystem and reader-face API) plus dropping the browser
