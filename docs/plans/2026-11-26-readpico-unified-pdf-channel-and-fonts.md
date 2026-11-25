@@ -1366,3 +1366,81 @@ C++ 侧留到「磁盘 ≥6 GB 且用户同意清理」的那一轮。
 
 验证：`test_cpyos_release_packs` **27 项全过**；三条变异（基线回退、布局闸删除、
 一致性闸删除）分别红 3 / 1 / 1。
+
+## 16. 0.8.1 发版轮的 dev → public 同步清单（2026-11-26 逐文件实测）
+
+按 §38，public 树本轮**一个字都没改**。下面这张表是给发版轮用的，
+每行都用 `git rev-parse HEAD:<file>` 对两棵树比对过，不是记忆。
+
+### 16.1 先落地的三条跨树事实（都验证过，省得发版时重新猜）
+
+| 事实 | 判据 |
+|---|---|
+| 两棵树的 `partitions_readpico_xip.csv` **逐字节相同**（app0 `0x10000/0x600000`、app1 `0x610000/0x600000`、pdfmod `0xC10000/0x1E0000`、spiffs `0xDF0000/0x200000`） | `diff` 输出为空 |
+| 两棵树 `[env:readpico_pdf_jjwxc]` 都解析到 xip 表，`readpico_jjwxc` / `readpico_nightly` 都解析到 `partitions_readpico.csv` | `nightly_targets.env_partition_csv()` 分别对两个 root 跑过 |
+| public 的 CI **已经在构建 `readpico_pdf_jjwxc`** 并传 `--full-install-only`（`cpyos-public/.github/workflows/cpyos-release.yml:120` 与 `:159`） | grep |
+
+⇒ 15.17 的 `OTA_LAYOUT` 基线对 public 同样成立；0.8.1 恢复 OTA 在 public 侧就是
+**删掉 `:159` 那个旗子**这一行，不需要别的改动。
+
+### 16.2 文件分类（30 个，全部属于本计划）
+
+**A. public 里根本不存在，直接拷（9 个）**
+
+```text
+scripts/data_manifest.py                 scripts/font_cmap.py
+scripts/build_language_font_coverage.py  src/LanguageFontCoverage.h
+src/SystemCoreFontCheck.h                src/UiRtlFontId.h
+scripts/tests/test_cpyos_release_packs.py
+scripts/tests/test_language_font_coverage.py  scripts/tests/test_rtl_fallback.py
+test/system_core_font_check/{run_system_core_font_check_test.sh,CoreCheckTest.cpp}
+```
+
+★ `scripts/data_manifest.py` 必须**先**同步：`generate_pack_manifest.py`、
+`build_cpyos_release.py`、`build_cpyos_site.py`、`flash_metalio_plus.py`、
+`package_metalio_plus.py` 现在都 import 它（15.13），漏了它就是 CI 起不来。
+
+**B. 整文件拷贝是安全的（20 个）** —— 逐个查过 dev 侧最后一次提交都属于本计划
+（`3a2c5222` / `ab6e5022` / `3421878b` / `9c1cd28e` / `f94a84af` / `2e7053d9` /
+`98964db9` / `3c5f4d26` / `faecf5d2`），不含别的会话的在途改动：
+`generate_data_manifest.py` `generate_pack_manifest.py` `build_cpyos_release.py`
+`build_cpyos_site.py` `nightly_targets.py` `package_nightly_target.py`
+`build_ui_font_subset.py` `test_system_font_pack.py` `test_plus_flash_manifest.py`
+`SystemCoreFont.{h,cpp}` `Typography.cpp` `font-tiers.md` `testing-and-debugging.md`
+`ci.yml` `package_metalio_plus.py` `flash_metalio_plus.py` `test_data_layout.py`
+
+**C. 只能手工合并，不能整文件覆盖（1 个）**
+
+- `docs/cpyos/release.md`：dev 版比 public 多 57 行，多出来的主要是**另一个会话写的**
+  「★ 破坏性布局变更：合并回 public 前必须补的设备侧门禁」一节（内容还带着
+  app 槽 5.5/5.375 MiB 的旧尺寸）。发版轮只把我改的两段搬过去
+  （`check_ota_layout/OTA_LAYOUT` 段 + 两条已失效的「已知缺口」），
+  其余留给该节作者决定要不要进 public。
+
+### 16.3 同步后必须在 public 里跑的命令（不是 discover）
+
+```bash
+python3 -m unittest scripts.tests.test_system_font_pack scripts.tests.test_nightly_release \
+    scripts.tests.test_release_artifacts scripts.tests.test_cpyos_release_packs \
+    scripts.tests.test_plus_flash_manifest scripts.tests.test_emoji_pack \
+    scripts.tests.test_language_font_coverage scripts.tests.test_rtl_fallback
+python3 ports/metalio_plus/test/test_data_layout.py
+python3 scripts/generate_data_manifest.py --env readpico_pdf_jjwxc
+python3 scripts/generate_pack_manifest.py
+python3 scripts/generate_pack_manifest.py --check
+python3 scripts/build_language_font_coverage.py --check
+python3 scripts/build_ui_font_subset.py --check-carriers
+```
+
+判据与 dev 侧一致（本轮实测 124 + 7 全过，5 项因缺 fontTools 跳过属预期）。
+**`python3 -m unittest discover -s scripts/tests` 的红灯不是这次同步的回归**（15.11），
+但也不能拿它当发版判据。
+
+### 16.4 public 侧要保留、不得被 dev 覆盖的东西
+
+- 品牌口径 `refreshed UI` / `kiikoread` / `脆皮鸭用户手册`（dev 仍是 `Pond v5` / `rpr`）；
+  同步完跑 §13.4 的 `git grep --cached` 扫描。
+- `platformio.ini` 的 `version` / `-DCROSSPOINT_VERSION="<v>-cpyos"` / `CPYOS_OTA_MANIFEST_URL`；
+  `ENVIRONMENT = 'readpico_pdf_jjwxc'` 两边一致，**不要**改回 `readpico`。
+- `verify_release_artifacts.py` 的 `cpyos` 项目名与改名检出测试（public 专在 `:377` 附近）。
+- 绝不 `git add src/jjwxc`（私有组件，§53）。
