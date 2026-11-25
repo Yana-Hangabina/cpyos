@@ -49,7 +49,7 @@ def run(project, env_name):
         "// MARK: firmware middleware hook (request/response tap).\n"
         "class Middleware {\n"
         " public:\n"
-        "  using Callback = std::function<void()>;\n"
+        "  using Callback = std::function<bool()>;\n"
         "};",
     )
     patch(
@@ -111,7 +111,7 @@ def run(project, env_name):
         "// MARK: firmware middleware hook (request/response tap).\n"
         "class Middleware {\n"
         " public:\n"
-        "  using Callback = std::function<void()>;\n"
+        "  using Callback = std::function<bool()>;\n"
         "};",
     )
     patch(
@@ -159,6 +159,36 @@ def run(project, env_name):
         "  // MARK: firmware-only scan barrier (band/area pushes).\n"
         "  bool waitForScanIdle(int = 3000) const { return true; }\n"
         "  const char* getControllerName() const { return \"sim\"; }",
+    )
+    patch(
+        os.path.join(src, "SecureHttpClient.h"),
+        "  int GET() { return http_.GET(); }",
+        "  // MARK: response metadata the firmware reads from the shim HTTP client.\n"
+        "  bool hasContentLength() const { return false; }\n"
+        "  size_t getContentLength() const { return 0; }\n"
+        "  int getStatus() const { return 200; }\n"
+        "  String getHeader(const char *) const { return String(); }",
+    )
+    patch(
+        os.path.join(src, "WString.h"),
+        "  size_t length() const { return s.length(); }",
+        "  // MARK: Arduino String API used by the firmware.\n"
+        "  bool empty() const { return s.empty(); }",
+    )
+    patch(
+        os.path.join(src, "Print.h"),
+        "  virtual size_t write(uint8_t) = 0;",
+        "  // MARK: Arduino Print accepts char buffers; the shim only had bytes.\n"
+        "  size_t write(const char *s) { return write((const uint8_t *)s, strlen(s)); }\n"
+        "  size_t write(const char *b, size_t n) { return write((const uint8_t *)b, n); }",
+    )
+    patch(
+        os.path.join(src, "NetworkClient.h"),
+        "  virtual size_t write(uint8_t c) { return write(&c, 1); }",
+        "  // MARK: firmware writes String/char buffers through this shim.\n"
+        "  virtual size_t write(const char *b, size_t n) { return write((const uint8_t *)b, n); }\n"
+        "  size_t write(const String &s) { return write(s.c_str(), s.length()); }\n"
+        "  size_t write(const char *b, int n) { return write((const uint8_t *)b, (size_t)n); }",
     )
     patch(
         os.path.join(src, "HalTiltSensor.h"),

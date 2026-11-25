@@ -185,10 +185,11 @@ derive vertical anchors from `bodyRect()` / `getScreenHeight()`:
   motion, scan-barrier, HalSystem and reader-face API) plus dropping the browser
   and FontExtras UIs, which need FreeRTOS task / secure-HTTP APIs. It still does
   not link: WebServer middleware + WebSocketsClient drift, BoardProfile corner
-  radii and an `EpdiyLcd.h` reachability from the readpico include path remain;
-  the next wave (SecureHttpClient header/status/content-length, HalDisplay gray
-  counters, HalSystem reboot reason, HalGPIO queued taps, a few esp_* helpers)
-  is listed in the build log. These are dev-HEAD shim gaps, not this contract.
+  radii, an `EpdiyLcd.h` facade, the WebServer/WebSocket write and middleware
+  surface, SecureHttpClient response metadata and the ESP-IDF bench helpers were
+  all closed (prelude + header patch script). The native build now stops inside
+  wolfSSL's user_settings configuration (EC25519/curve25519/wc_HKDF), which is a
+  third-party TLS-config gap in the simulator environment, not this contract.
 - 125% device capture also depends on the unit: the first `CMD:UISCALE 125` run
   saved 125 into `settings.json`, and the pre-fix firmware can hang before the
   console comes up on that setting. Flash the RenderLock build before raising the

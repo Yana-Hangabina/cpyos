@@ -1612,8 +1612,13 @@ void setup() {
     // crash, a flash, an OTA or a software reset) is cleared silently and the
     // device lands on Home; a genuine panic already went to the crash report
     // above. The reset reason is kept in the log for diagnosis.
+#if defined(SIMULATOR)
+    const char* rebootKind = "sim";
+#else
+    const char* rebootKind = HalSystem::isRebootDeliberate() ? "deliberate" : "interrupted";
+#endif
     LOG_INF("RECOVERY", "dropping stale reader resume state for '%s' (%s reboot)",
-            APP_STATE.openEpubPath.c_str(), HalSystem::isRebootDeliberate() ? "deliberate" : "interrupted");
+            APP_STATE.openEpubPath.c_str(), rebootKind);
     APP_STATE.openEpubPath.clear();
     APP_STATE.readerActivityLoadCount = 0;
     APP_STATE.saveToFile();
@@ -1923,7 +1928,9 @@ void loop() {
           float tnx = 0.0f;
           float tny = 0.0f;
           renderer.logicalToTap(lx, ly, tnx, tny);
+#if !defined(SIMULATOR)
           gpio.debugQueueTouchTap(tnx, tny);
+#endif
           LOG_INF("TAP", "inject logical %d,%d -> %.4f,%.4f", lx, ly, tnx, tny);
         } else {
           LOG_INF("TAP", "usage: CMD:TAP <x> <y>");
@@ -2141,7 +2148,11 @@ void loop() {
       } else if (cmd == "GRAYSTATS") {
         // Grayscale/16-level scan entry points since the last take (the paths that
         // bypass displayBuffer, e.g. the Home dashboard and image pages).
+#if defined(SIMULATOR)
+        logSerial.printf("GRAYSTATS unavailable in simulator builds\n");
+#else
         logSerial.printf("GRAYSTATS gray=%u\n", static_cast<unsigned>(HalDisplay::takeGrayScanCount()));
+#endif
       } else if (cmd == "REFRESHMAP") {
         auto* activity = activityManager.currentActivityPtr();
         int ux = 0;
