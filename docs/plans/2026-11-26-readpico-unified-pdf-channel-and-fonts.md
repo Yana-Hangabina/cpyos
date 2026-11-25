@@ -361,6 +361,10 @@ serif title           embedded 795 glyphs
 roles: SMALL=vector12 UI_10=vector14 UI_12=vector16 TITLE=serif-bitmap RTL=(none)
 ```
 
+（15.20 之后：core 那一行的 tier 取自载体自己的标签 `Status.tier`，不再由大小反推；
+`partition-registered` 必须读 `Status.faceInUse` 而不是 `ready()` —— 后者在「卡上有一张
+更大的脸」时是 false，用它做这一页会正好在 15.19 的场景上撒谎。）
+
 最后一行的 `RTL=(none)` 就是 §3.3 的直接证据；这一页存在的意义是让 C1/C5 这类
 「我们以为生效其实没生效」的问题在 30 秒内可判定，而不是靠猜。
 
@@ -906,18 +910,109 @@ grep -E "\[(SUCCESS|FAILED)\]|SystemCoreFont" /tmp/rp_core.log | tail
 按 C7 重写（见 §7）：`ubuntu_12` 不可删；`notosans_14/16` 的判定也必须改用运行时字体图，
 新增 `CMD:FONTGRAPH` 作为 §3.4 的唯一可接受证据。**在设备空窗之前不删任何内置位图族。**
 
-### 阶段 2 剩下的（按依赖排序）
+### 阶段 2 剩下的（按依赖排序，2026-11-26 按 §7 重列）
 
-1. `core-<crc8>.ttf` 自描述文件名 + CPFZ reserved 里的 tier 标签（纯函数进 `SystemCoreFontCheck.h`，可宿主测）；
-2. 命名分层 `CPYOSCore3500/8105` + 旧 `CPYOSCJKCore` 共存/迁移；
-3. FontExtras 清单 `manifest-v2.txt`（**与站点资产同批改**，否则代码与线上清单会新造一处漂移）；
-4. 分区直读注册（不依赖 SD）；
-5. 字体状态页 + `CMD:FONTSTATUS`（`main.cpp` 归 Wi-Fi agent，命令入口留到构建轮）；
-6. core 不可用时的开机门（与 阶段 4 的条件步骤合并判断）。
+> 本表此前把 §7 已经**判定否掉**的三条又列了一遍（自证文件名、`CPYOSCore3500/8105` 改名、
+> 分区直读注册）。执行者照这份表做就会把已关闭的决定重新打开，而 §7 的否决理由
+> （15.7 / 15.14 / 15.15）当时并没有被推翻。**进度小节不能重列已决项**，故改写为
+> 与 §7 一致的开放项，并逐条标注阻塞原因。
 
-其中 1–2 需要改 `SdCardFontSystem.cpp` 的 3 处 `kFamilyName` 比较（`isFamily()` 化），
-3 需要同时改 `site/fonts` 与 Pages 清单，5–6 需要 `main.cpp` 与 i18n 键 ——
-**都不适合在没有构建的情况下堆**，故按上表顺序，等树空闲时一批一批做。
+1. `CPFZ reserved` 里的 tier 标签 —— **已完成**（`7fae8aca` / 外层 `82ff63a`，见 15.20）；
+   自证文件名部分**不做**（15.7 的 CRC 标记自愈 + 内容校验已取代，15.14）。
+2. FontExtras 清单 `manifest-v2.txt`：**与 `site/fonts` 与 Pages 清单同批改**，
+   站点在 public 树 ⇒ 属发版轮（§38），本轮不动。
+3. 字体状态页 + `CMD:FONTSTATUS`：`main.cpp` 与两份 translation YAML 正被其他会话占用；
+   状态页需要的 `tier` 与 `faceInUse` 两个字段已在 `Status` 里，页面本身等文件空窗。
+4. core 不可用时的开机门：同上（要 `main.cpp` + i18n 键），与 阶段 4 的条件步骤合并判断。
+5. 宿主测试补强：carrier 缺失 / CRC 不符 / 只刷 app / 用户装 8105 后不被覆盖 —— 已在
+   `run_system_core_font_check_test.sh`（796 检查 + 6 变异 + 1 源码闸门）。
+
+~~命名分层 `CPYOSCore3500/8105`~~、~~自证文件名~~、~~分区直读注册~~：见 §7 阶段 2 的删除线，
+理由分别是 15.14（Pages 包同名才是「下载即覆盖升级」）、15.7、15.15（PSRAM 栈读 flash 会崩）。
+
+## 15.20 载体自述 tier（2026-11-26）
+
+`7fae8aca`（dev）+ 外层 `82ff63a`。**未刷写、未构建镜像**；验证手段是宿主测试 + 逐文件编译检查。
+
+### 为什么还要这一条
+
+15.13 把「bundler 发布的名字」和「`readpico-packs.txt` 里的名字」对齐了，但 `cjk_core.dat`
+**一个名字对应两种内容**（tier 由分区表选），磁盘上留下的是**最后跑的那次**的 tier。
+名字一致并不能回答「这堆字节到底是哪一档」。现在字节自己带答案：
+
+| 位置 | 字段 | 谁读它 |
+|---|---|---|
+| CPFZ header `0x14..0x1c` | ASCII tier 标签（NUL 填充），后 4 字节仍保留 | `SystemCoreFontCheck.h::readTierLabel()`（设备）、`exp/verify_device_packs.py`（主机）、任何 hexdump |
+| `Status.tier` / `tierLabel()` | 只读标签 | 日志、将来的 §6.4 状态页 |
+
+实测同一批字节两侧解析一致：`cjk_core_3500.dat → 3500`、`cjk_core_8105.dat → 8105`、
+`cjk_core.dat`（最后生成的是 8105）`→ 8105`，而 0.8.0 时代全零的载体两侧都是 unknown/untagged。
+
+### 三条「只用于报告」的执法
+
+`tierLabel()` 一旦进入条件，就会把「标签缺失/损坏」变成「字体没了」——那正是本文件要消除的故障。
+所以：类型上只有 `readTierLabel` 一个读入口；源码闸门禁止它出现在任何非 `LOG_`/非 `out.tier =`
+语句里（注入 `if (tierLabel()[0] == 0)` 实测被抓）；标签缺失一律 unknown 不影响判定。
+**容器 version 仍是 1**：升版本会让 0.8.1 的数据包在 0.8.0 app 上读不出，而老代码根本不读这个字段。
+
+### 本轮自己的两个缺陷（都由为本次改动写的测试抓到）
+
+1. **第一版把 NUL 填充也当标签字符校验** ⇒ 任何真实标签都被拒（`3500` 后面是零字节，
+   零不是 tier 字符）。是 256 个首字节的穷举扫描抓到的，现已作为**变异 5**钉住（还原旧写法必须变红），
+   另加**变异 6**：接受任意字节。
+2. **`test_core_carrier_round_trips_to_the_reading_font` 自己手搓了一份 CPFZ 头**，理由是「主机可能没有
+   fontTools」。实际上 `core_carriers()` 只用 zlib（生成器自己的注释就是这么写的）。
+   这份重复实现正是「头变了而测试还绿」的成因；改为直接取生成器的 blob 当候选集。
+   ⇒ 与 §15.13 同一类：**同一规则的第二份实现是漂移的温床，测试也不例外。**
+
+### 偏移量三处对齐
+
+`kTierFieldOffset` 由 python 测试从 `SystemCoreFontCheck.h` 解析（复用
+`generate_data_manifest.read_cpp_constant`），C++ 侧 `static_assert(offsetof(CarrierHeader, tier) == …)`，
+写侧 `build_ui_font_subset._carrier()` 由构造保证。改任一处都会红（实测把常量挪到 0x18 → 测试失败）。
+
+### 全套 `scripts/tests` discover 的归属（重要，别误读）
+
+`python3 -m unittest discover -s scripts/tests` 在本机**不是全绿**：`Ran 361 … FAILED (failures=15, errors=57)`。
+逐条核对后**与本计划无关**，两条具体证据：
+
+- `test_ui_font_fallback` 是 `ImportError: No module named 'test_reading_ui_regressions'`
+  ——AGENTS §65 已把该对测试列为既有桩漂移；
+- `test_builtin_font_shrink` 报 `notosans_cjk_12.h: CJK interval tables differ`，
+  属**阶段 3 位图字体（C7）**范畴，且 `lib/EpdFont/builtinFonts/` 在工作树里是干净的 ⇒ 该不匹配在 HEAD 就存在，
+  是别人即将处理的内容，不是本次改动造成；本计划的改动文件在两者中都不被引用。
+
+其余失败集中在 wifi/ble/pdf/plus 等**其他会话正在改**的模块。**因此**：
+本计划的判据一直是它自己的闸门（`test_system_font_pack`、`test_cpyos_release_packs`、
+`test_plus_flash_manifest`、`test_check_compilation`、`run_system_core_font_check_test.sh`、
+逐文件编译检查），全部为绿；发版轮需要单独处理「discover 全量在 CI 上是否绿」这件事，
+不能把它算作本计划已完成的一部分。
+
+### 设备轮新增判据
+
+- 开机日志 `carrier present: <packed> -> <raw> bytes, tier 3500`（旧固件的包会显示 `tier unknown`，
+  这是**预期**而不是故障）；
+- `exp/verify_device_packs.py` 每行 core 末尾 `tier=…`，必须与 `data_manifest.txt` 选的 tier 一致；
+- 拔卡开机（15.15 的常驻兜底验证）时该日志仍应出现，因为它在 `probe()` 里、不依赖 SD。
+
+### 同轮的工具与环境事实
+
+- `check_compilation.py`（15.19a）**会在共享树里写文件**：它剥依赖旗标的集合漏了 `-MMD`，
+  而本树 DB 用的正是 `-MMD` + `-o .../a-Foo.cpp.o`，于是 gcc 按输出名推导 depfile，
+  往仓库根丢了 5 个 `a-*.d`。已修（`b655fc9b`）并双向钉住：合成旗标测试 + 真实 DB 的
+  `-M` 词表与脚本常量对齐（词表扫 990 条 0.1 s，慢的 shlex 路径只跑本计划碰的 4 个文件）。
+  46 s → 0.44 s，且三条变异（漏 `-MMD`、漏 `-MF` 前缀、整体不剥）都变红。
+- `compile_commands.json` 在**仓库根**，不在 `.pio/build/<env>/`；此前脚本的 usage 示例写错了
+  路径，害我一度以为 DB 被别的会话删了、逐文件验证能力已失效。
+- 本机磁盘已到 **~630 MiB 可用（100% 满）**：`pio run` 全线不可行（§4.5 的「像编译器 bug」状态），
+  只影响构建轮；生成/校验类工具（`generate_data_manifest.py`、`--check-carriers`、
+  逐文件编译检查、全部宿主测试）仍可用。可回收项里 `repos/crossmux/.cache` 已不存在，
+  `.pio` 1.8 G 是活的构建产物（含本树 DB），`.qoder/worktrees` 只有 3.5 M，
+  `/private/tmp` 19 G 属其他会话 ⇒ **本会话无安全的回收空间**，需要用户处理磁盘或授权清理范围。
+- `scripts/tests` 的 **CI 全量 discover 在本机不绿**（见上面的归属小节）。发版轮必须单独确认
+  CI 上那一步的结果，不能拿「本计划的闸门全绿」代替。
+
+
 
 ## 15.9 阶段 2 命名分层之外的一半 + F-B 收口（2026-11-26）
 
@@ -1408,14 +1503,15 @@ git diff cpyos..dev --numstat -- <file>      # 差多少
 git diff cpyos..dev -- <file> | grep '^+' | grep -icE "usb ?download|pcre|webdav|calibre|plugin|plus_resource|CloudZao|bionic|standby|notif"
 ```
 
-**A. public 里不存在，直接拷（9 个新增文件）**
+**A. public 里不存在，直接拷（13 个新增文件，2026-11-26 逐条实测 public 中均不存在）**
 
 ```text
 scripts/data_manifest.py                  scripts/font_cmap.py
 scripts/build_language_font_coverage.py   src/LanguageFontCoverage.h
 src/SystemCoreFontCheck.h                 src/UiRtlFontId.h
 scripts/check_compilation.py              scripts/tests/test_cpyos_release_packs.py
-scripts/tests/test_language_font_coverage.py  scripts/tests/test_rtl_fallback.py
+scripts/tests/test_check_compilation.py   scripts/tests/test_language_font_coverage.py
+scripts/tests/test_rtl_fallback.py
 test/system_core_font_check/{run_system_core_font_check_test.sh,CoreCheckTest.cpp}
 ```
 
