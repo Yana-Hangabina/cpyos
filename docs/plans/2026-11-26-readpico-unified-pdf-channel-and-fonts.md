@@ -1396,9 +1396,10 @@ scripts/tests/test_language_font_coverage.py  scripts/tests/test_rtl_fallback.py
 test/system_core_font_check/{run_system_core_font_check_test.sh,CoreCheckTest.cpp}
 ```
 
-★ `scripts/data_manifest.py` 必须**先**同步：`generate_pack_manifest.py`、
-`build_cpyos_release.py`、`build_cpyos_site.py`、`flash_metalio_plus.py`、
-`package_metalio_plus.py` 现在都 import 它（15.13），漏了它就是 CI 起不来。
+★ `scripts/data_manifest.py` 必须**先**同步：现在有 **6 个消费者** import 它 ——
+`generate_pack_manifest.py`、`build_cpyos_release.py`、`build_cpyos_site.py`、
+`flash_metalio_plus.py`、`package_metalio_plus.py` 加 `test_cpyos_release_packs.py`（15.13），
+漏了它 CI 与本地发版校验都起不来。
 
 **B. 整文件拷贝是安全的（20 个）** —— 逐个查过 dev 侧最后一次提交都属于本计划
 （`3a2c5222` / `ab6e5022` / `3421878b` / `9c1cd28e` / `f94a84af` / `2e7053d9` /
@@ -1442,5 +1443,8 @@ python3 scripts/build_ui_font_subset.py --check-carriers
   同步完跑 §13.4 的 `git grep --cached` 扫描。
 - `platformio.ini` 的 `version` / `-DCROSSPOINT_VERSION="<v>-cpyos"` / `CPYOS_OTA_MANIFEST_URL`；
   `ENVIRONMENT = 'readpico_pdf_jjwxc'` 两边一致，**不要**改回 `readpico`。
-- `verify_release_artifacts.py` 的 `cpyos` 项目名与改名检出测试（public 专在 `:377` 附近）。
+- `scripts/verify_release_artifacts.py`：**不在本清单里**，因为 dev 侧那份是别的会话正在改的
+  脏文件。已核对两边共享的关键常量没漂：`PROJECT_NAMES = ('crossmux','cpyos','cpyos-public')`
+  在 dev 与 public 完全一致（`verify_release_artifacts.py:63`）。发版轮要么不碰它，
+  要么先与那位作者确认后再单独合。
 - 绝不 `git add src/jjwxc`（私有组件，§53）。
