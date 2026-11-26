@@ -583,11 +583,10 @@ void SettingsActivity::rebuildSettingsLists() {
   if (HalSystem::supportsUsbDownloadMode()) {
     systemSettings.push_back(SettingInfo::Action(StrId::STR_USB_DOWNLOAD_MODE, SettingAction::UsbDownloadMode));
   }
-#if defined(CROSSPOINT_PDF_XIP)
-#endif
   systemSettings.push_back(SettingInfo::Action(StrId::STR_PLUGINS, SettingAction::Plugins));
-#if defined(CROSSPOINT_PDF_XIP)
-  // Maintenance for a plugin-like component: updated from the network, never from a card.
+#if defined(CROSSPOINT_PDF_XIP) && !defined(CROSSPOINT_PLUGIN_RUNTIME)
+  // The engine is maintained from the Plugins page whenever that page exists;
+  // only images without the native plugin runtime keep the settings door.
   systemSettings.push_back(SettingInfo::Action(StrId::STR_PDF_ENGINE_UPDATE, SettingAction::PdfEngine));
 #endif
   systemSettings.push_back(SettingInfo::Action(StrId::STR_KEYBOARD_LAYOUTS, SettingAction::KeyboardLayouts));

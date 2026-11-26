@@ -661,15 +661,20 @@ bool PdfReaderActivity::loadBook() {
 
 bool PdfReaderActivity::handleLoadFailure() {
 #if defined(CROSSPOINT_PDF_XIP)
-  // A refused engine is not a broken file.  The engine is bound to this
-  // firmware's ELF by SHA-256, so an app-only update orphans it by design; the
-  // old behaviour was a silent exit to Home with only a serial line, which
-  // reads as "this PDF is broken".  Stay, say why, and name the row that
-  // fixes it (Settings > PDF engine > Check for Updates).
+  // An absent or incompatible engine is a dependency, not a broken file.  Resolve
+  // it the way the EPUB reader resolves an unverifiable loan date: name the fix
+  // and run it in place, then continue opening the same book.  The update screen
+  // connects to the saved network itself and shows progress; only a failure or a
+  // missing network leaves the user on this card.
   const pdf_module::Refusal refusal = pdf_module::lastRefusal();
   if (refusal != pdf_module::Refusal::None) {
     engineProblem_ = pdf_module::encodeRefusal(refusal);
-    LOG_ERR("PDF", "engine refused (reason=%u); showing the update path", static_cast<unsigned>(refusal));
+    LOG_ERR("PDF", "engine refused (reason=%u)", static_cast<unsigned>(refusal));
+    if (pdf_module::refusalIsDownloadable(refusal) && !engineUpdateAttempted_) {
+      engineUpdateAttempted_ = true;
+      openEngineUpdate();
+      return true;
+    }
     requestUpdate();
     return true;
   }
@@ -1133,6 +1138,11 @@ void PdfReaderActivity::onExit() {
   // right after leaving a PDF).
   pdf.reset();
   resetReflow();
+  if (selectionBase_ != nullptr) {
+    heap_caps_free(selectionBase_);
+    selectionBase_ = nullptr;
+    selectionBaseBytes_ = 0;
+  }
 #if defined(CROSSPOINT_PDF_XIP)
   // Resident only while reading (the user's rule): the engine is 1.8 MB of code
   // and rodata mapped from its partition plus its .data/.bss in PSRAM (~54 KB),
@@ -1613,6 +1623,7 @@ bool PdfReaderActivity::handleFormatInput() {
 
 void PdfReaderActivity::openReaderMenu() {
   if (!pdf) return;
+  LOG_INF("PDF", "reader menu requested (toolbar=%d)", usesToolbarMenu() ? 1 : 0);
   if (usesToolbarMenu()) {
     openToolbar();
     if (toolbarOpen) return;
@@ -1864,16 +1875,14 @@ void PdfReaderActivity::runSelfTestStep() {
 #if defined(CROSSPOINT_PDF_XIP)
 const char* PdfReaderActivity::engineProblemText() const {
   switch (pdf_module::decodeRefusal(engineProblem_)) {
-    // The two states a normal user can reach: an engine built for another
-    // firmware, and one whose MMU window no longer matches this image.
-    case pdf_module::Refusal::WrongApp:
-    case pdf_module::Refusal::MapFailed:
+    // Anything a matching image can fix reads as "needs an update"; the build
+    // vocabulary stays in the serial log.
+    case pdf_module::Refusal::Incompatible:
+    case pdf_module::Refusal::NoPartition:
+    case pdf_module::Refusal::BadHeader:
       return tr(STR_PDF_ENGINE_MISMATCH);
-    // No PSRAM heap at all: after an engine crash this board only recovers the
-    // heap on a full power-off, so say "memory error" rather than sending the
-    // user to install an engine they already have.  The exact remedy (PMU
-    // power cycle) is the PDFM log line; reusing STR_MEMORY_ERROR keeps the
-    // i18n pack key count unchanged.
+    // This boot's memory state: an engine download cannot help, a restart can.
+    case pdf_module::Refusal::MapFailed:
     case pdf_module::Refusal::NoPsram:
       return tr(STR_MEMORY_ERROR);
     default:
@@ -1895,7 +1904,7 @@ void PdfReaderActivity::openEngineUpdate() {
     engineProblem_ = 0;
     if (!loadBook()) handleLoadFailure();
     requestUpdate();
-  });
+  }, /*returnOnSuccess=*/true);
 }
 #endif
 
@@ -1926,6 +1935,10 @@ void PdfReaderActivity::onEnter() {
             static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
             static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
   }
+  selectionHold_.reset();
+  selectionTouchArmed_ = false;
+  selectionDropTouch_ = true;
+  selectionDropSinceMs_ = 0;  // the first UI loop starts the grace window
   ReaderActivity::onEnter();
 }
 
@@ -1978,6 +1991,27 @@ void PdfReaderActivity::loop() {
     return;
   }
 #endif
+  // Drop the contact left over from the tap that opened the book.  Loading a
+  // reflow page takes seconds; by the time this loop runs the finger is long
+  // gone, but the panel can still report it as held, and the shared hold timer
+  // would then select the first word under that stale point.  Wait for a frame
+  // with no contact (or a release) before letting selection see input.
+  if (selectionDropTouch_) {
+    int hx = 0;
+    int hy = 0;
+    const uint32_t now = millis();
+    if (selectionDropSinceMs_ == 0) selectionDropSinceMs_ = now;
+    const bool held = mappedInput.isScreenTouchHeld(hx, hy);
+    const bool ended = mappedInput.wasScreenTouchReleased();
+    if (!held || ended || static_cast<uint32_t>(now - selectionDropSinceMs_) > 800) {
+      selectionHold_.reset();
+      mappedInput.suppressScreenTouch();
+      selectionDropTouch_ = false;
+      LOG_DBG("PDF", "selection: dropped the contact left over from opening the book");
+    } else {
+      return;
+    }
+  }
   // Who owns this frame's input, and what the input does there: one table
   // (PdfReaderUi.h, host-tested) instead of three inline blocks whose ordering
   // had already caused two bugs.
@@ -2190,6 +2224,7 @@ void PdfReaderActivity::deleteSelectionAnnotation(const size_t index) {
   if (index >= pageNotes_.size()) return;
   pageNotes_.erase(pageNotes_.begin() + static_cast<std::ptrdiff_t>(index));
   annotations::normalize(pageNotes_);
+  invalidateSelectionBase();  // the underline belongs to the page, not the overlay
   // No success toast: the highlight disappearing is the feedback, which is what
   // the EPUB reader does, and the EN i18n blob has no room for another string.
   if (!savePageNotes()) {
@@ -2205,7 +2240,9 @@ void PdfReaderActivity::clearSelection() {
   selectionEditingIndex_ = -1;
   selectionDragging_ = false;
   selectionDragHandle_ = 0;
+  selectionTouchArmed_ = false;
   selectionRange_ = {};
+  selectionHandlesLogged_ = false;
   selectionAnchorLine_ = 0;
   selectionAnchorWord_ = 0;
   for (int i = 0; i < 2; ++i) selectionHandleW_[i] = 0;
@@ -2364,7 +2401,7 @@ void PdfReaderActivity::applySmartLineMerge(const bool on) {
 // "PDF works" or "PDF does not".
 void PdfReaderActivity::debugEngineStatus() {
   uint8_t tag[32] = {};
-  const bool haveTag = pdf_module::runningAppTag(tag);
+  const bool haveTag = pdf_module::runningBuildId(tag);
   char hex[14] = {};
   static const char digits[] = "0123456789abcdef";
   if (haveTag) {
@@ -2374,10 +2411,11 @@ void PdfReaderActivity::debugEngineStatus() {
     }
     hex[12] = 0;
   }
-  LOG_ERR("PDF", "engine status: loaded=%d abi=%u runningTag=%s open=%u",
-          static_cast<int>(pdf_module::ops() != nullptr),
-          static_cast<unsigned>(pdf_module::loadedAbi()),
-          haveTag ? hex : "(none)", static_cast<unsigned>(pdf_module::openDocuments()));
+  LOG_ERR("PDF", "engine status: loaded=%d abi=%u appHostApi=%u.%u layout=0x%08x buildId=%s open=%u",
+          static_cast<int>(pdf_module::ops() != nullptr), static_cast<unsigned>(pdf_module::loadedAbi()),
+          static_cast<unsigned>(kPdfModuleHostApiMajor), static_cast<unsigned>(kPdfModuleHostApiMinor),
+          static_cast<unsigned>(kPdfModuleLayoutKey), haveTag ? hex : "(none)",
+          static_cast<unsigned>(pdf_module::openDocuments()));
 }
 
 void PdfReaderActivity::debugSelectionAction(const int choice) {
@@ -2482,6 +2520,10 @@ void PdfReaderActivity::debugSelectionAt(const int x, const int y, const int dra
 // the start never crosses the end. Mirrors the EPUB reader's drag rule exactly.
 void PdfReaderActivity::updateSelectionDragTo(const int x, const int y) {
   if (!selectionActive_ || selectionDragHandle_ == 0 || reflowWords_.empty()) return;
+  // A handle press is 24 px wide and the word it belongs to is 4 px away; without
+  // this gate a plain grab would snap the range to the nearest word under the
+  // handle's centre before the finger has moved at all.
+  if (std::abs(x - selectionDragGrabX_) < 3 && std::abs(y - selectionDragGrabY_) < 3) return;
   const int hit = selection_geom::nearest(reflowWords_, x, y);
   if (hit < 0) return;
   const auto& w = reflowWords_[static_cast<size_t>(hit)];
@@ -2496,6 +2538,10 @@ void PdfReaderActivity::updateSelectionDragTo(const int x, const int y) {
   selectionAnchorLine_ = selectionDragHandle_ == 1 ? selectionRange_.endLine : selectionRange_.startLine;
   selectionAnchorWord_ = selectionDragHandle_ == 1 ? selectionRange_.endWord : selectionRange_.startWord;
   selectionAnchorX_ = static_cast<int16_t>(w.x + w.w / 2);
+  LOG_DBG("PDF", "selection: drag handle %d -> line %u word %u (range %u:%u..%u:%u)", selectionDragHandle_,
+          static_cast<unsigned>(w.line), static_cast<unsigned>(w.word),
+          static_cast<unsigned>(selectionRange_.startLine), static_cast<unsigned>(selectionRange_.startWord),
+          static_cast<unsigned>(selectionRange_.endLine), static_cast<unsigned>(selectionRange_.endWord));
   const uint32_t now = millis();
   if (!selection_hold::repaintDue(now, selectionLastRedrawMs_)) return;
   selectionLastRedrawMs_ = now;
@@ -2535,6 +2581,7 @@ bool PdfReaderActivity::handleSelectionTouch() {
         if (hit >= 0) {
           activateSelectionChoice(hit);
         } else {
+          LOG_DBG("PDF", "selection: tap outside the bar clears it");
           clearSelection();
           selectionClosedMs_ = millis();
           requestUpdate();
@@ -2612,12 +2659,21 @@ bool PdfReaderActivity::handleSelectionTouch() {
   // this hardware silently did nothing here while it worked in the EPUB reader.
   int x = 0;
   int y = 0;
+  int downX = 0;
+  int downY = 0;
   int tapX = 0;
   int tapY = 0;
+  const bool down = mappedInput.wasScreenTouchDown(downX, downY);
+  if (down) selectionTouchArmed_ = true;
   const bool held = mappedInput.isScreenTouchHeld(x, y);
-  const selection_hold::Contact contact{
-      /*ended=*/mappedInput.wasScreenTouchReleased() || mappedInput.wasScreenTapped(tapX, tapY),
-      /*held=*/held, x, y};
+  const bool ended = mappedInput.wasScreenTouchReleased() || mappedInput.wasScreenTapped(tapX, tapY);
+  if (ended) selectionTouchArmed_ = false;
+  // A held contact with no down edge in this activity is the ghost left by the
+  // tap that opened the book; do not start a timer on it.  Once a real press is
+  // tracking, keep feeding it even if the down edge came on an earlier frame.
+  const bool allowHeld = selectionTouchArmed_ || selectionHold_.tracking();
+  const selection_hold::Contact contact{/*ended=*/ended, /*held=*/held && allowHeld,
+                                        down ? downX : x, down ? downY : y};
   const uint32_t now = millis();
   const selection_hold::Verdict verdict = selectionHold_.update(contact, now);
   if (verdict == selection_hold::Verdict::CancelledLift) {
@@ -2650,7 +2706,12 @@ bool PdfReaderActivity::handleSelectionTouch() {
 bool PdfReaderActivity::handleSelectionHandles() {
   int hx = 0;
   int hy = 0;
-  const bool held = mappedInput.isScreenTouchHeld(hx, hy);
+  bool held = mappedInput.isScreenTouchHeld(hx, hy);
+  // A fast touch-down can be reported as a down edge in a frame where the held
+  // query is already false again (the panel samples faster than the UI loop).
+  // Accept that edge as the start of a handle drag, or the handles look dead to
+  // a quick press even though they are drawn.
+  if (!held && !selectionDragging_ && mappedInput.wasScreenTouchDown(hx, hy)) held = true;
   if (!held) {
     selectionDragging_ = false;
     selectionDragHandle_ = 0;
@@ -2668,6 +2729,8 @@ bool PdfReaderActivity::handleSelectionHandles() {
     if (hit >= 0) {
       selectionDragging_ = true;
       selectionDragHandle_ = hit + 1;
+      selectionDragGrabX_ = static_cast<int16_t>(hx);
+      selectionDragGrabY_ = static_cast<int16_t>(hy);
       selectionLastRedrawMs_ = millis();
       LOG_DBG("PDF", "selection: drag handle %d at %d,%d", hit + 1, hx, hy);
       return true;
@@ -2701,6 +2764,7 @@ void PdfReaderActivity::commitSelection(const bool asNote) {
   pageNotes_.push_back(std::move(mark));
   annotations::normalize(pageNotes_);
   savePageNotes();
+  invalidateSelectionBase();  // next frame is a full page: the underline is permanent
   clearSelection();
   selectionClosedMs_ = millis();
   requestUpdate();
@@ -2860,6 +2924,7 @@ void PdfReaderActivity::debugBack() {
 
 void PdfReaderActivity::resetReflow() {
   clearSelection();
+  invalidateSelectionBase();
   reflowMode_ = false;
   reflowPage_ = -1;
   reflowScreen_ = 0;
@@ -3146,6 +3211,32 @@ void PdfReaderActivity::buildReflow(const int usableWidth, const int pageHeight,
           static_cast<unsigned>(reflowLines_.size()), reflowScreens_);
 }
 
+void PdfReaderActivity::ensureSelectionBase() {
+  if (selectionBase_ != nullptr) return;
+  const uint32_t bytes = renderer.getBufferSize();
+  selectionBase_ = static_cast<uint8_t*>(heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (selectionBase_ != nullptr) selectionBaseBytes_ = bytes;
+}
+
+void PdfReaderActivity::captureSelectionBase() {
+  ensureSelectionBase();
+  if (selectionBase_ == nullptr || renderer.getFrameBuffer() == nullptr) {
+    selectionBaseValid_ = false;
+    return;
+  }
+  std::memcpy(selectionBase_, renderer.getFrameBuffer(), selectionBaseBytes_);
+  selectionBasePage_ = currentPage;
+  selectionBaseScreen_ = reflowScreen_;
+  selectionBaseValid_ = true;
+}
+
+void PdfReaderActivity::invalidateSelectionBase() {
+  selectionBaseValid_ = false;
+  selectionBasePage_ = -1;
+  selectionBaseScreen_ = -1;
+  selectionFramePainted_ = false;
+}
+
 bool PdfReaderActivity::renderReflow(const int usableWidth, const int pageTop, const int marginLeft,
                                      const bool showStatus) {
   if (!reflowMode_ || reflowLines_.empty()) return false;
@@ -3153,6 +3244,16 @@ bool PdfReaderActivity::renderReflow(const int usableWidth, const int pageTop, c
   const int fontId = reflowFontId();
   const int lineFont = reflowLineFont_.empty() ? fontId : reflowLineFont_.front();
   const int lineHeight = std::max(1, renderer.getLineHeight(lineFont, SETTINGS.getReaderLineCompression()));
+  ensureSelectionBase();
+  const bool overlayWanted = selectionActive_ || selectionFramePainted_;
+  if (selectionBase_ != nullptr && selectionBaseValid_ && selectionBasePage_ == currentPage &&
+      selectionBaseScreen_ == reflowScreen_ && overlayWanted && !toolbarOpen) {
+    std::memcpy(renderer.getFrameBuffer(), selectionBase_, selectionBaseBytes_);
+    drawReflowSelection(lineFont, lineHeight);
+    selectionFramePainted_ = selectionActive_ || selectionMenuActive_;
+    renderer.displayBuffer(reflowScreen_ == 0 ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH);
+    return true;
+  }
   renderer.clearScreen();
   const int first = reflowScreen_ < static_cast<int>(reflowScreenStarts_.size()) ? reflowScreenStarts_[reflowScreen_] : 0;
   const int last = reflowScreen_ + 1 < static_cast<int>(reflowScreenStarts_.size())
@@ -3269,11 +3370,33 @@ bool PdfReaderActivity::renderReflow(const int usableWidth, const int pageTop, c
     y += lineHeight + (i < static_cast<int>(reflowLineExtra_.size()) ? reflowLineExtra_[i] : 0);
   }
 
+  if (showStatus) drawStatusBar();
+  if (noteForPage(currentPage)) {
+    renderer.fillRect(renderer.getScreenWidth() - 14, pageTop + 6, 8, 8, true);
+  }
+  if (selectionActive_ || selectionMenuActive_) {
+    selectionFramePainted_ = true;
+  } else {
+    captureSelectionBase();
+    selectionFramePainted_ = false;
+  }
+  drawReflowSelection(lineFont, lineHeight);
+  renderer.displayBuffer(reflowScreen_ == 0 ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH);
+  return true;
+}
+
+void PdfReaderActivity::drawReflowSelection(const int lineFont, const int lineHeight) {
   // Selection highlight: inverse video over the covered words, exactly like the
   // EPUB reader (paint the block, redraw the glyphs in white).
   selection_geom::Ends ends;
-  for (const auto& w : reflowWords_) {
-    if (!selection_geom::covers(selectionRange_, w.line, w.word)) continue;
+  // `selectionRange_` is {0,0..0,0} when nothing is selected, and covers() is
+  // inclusive -- drawing that range inverted the first word of every page and
+  // laid two dead handles beside it.  Only an active selection owns pixels.
+  if (selectionActive_) {
+    int prevLine = -1;
+    int prevEnd = 0;
+    for (const auto& w : reflowWords_) {
+      if (!selection_geom::covers(selectionRange_, w.line, w.word)) continue;
     if (!ends.found) {
       ends.found = true;
       ends.firstX = w.x;
@@ -3285,10 +3408,18 @@ bool PdfReaderActivity::renderReflow(const int usableWidth, const int pageTop, c
     ends.lastY = w.y;
     ends.lastW = w.w;
     ends.lastH = w.h;
+    // Fill the inter-word space too: inverted glyph boxes alone left white gaps
+    // between every word, so a multi-word selection looked like dashes.
+    if (prevLine == static_cast<int>(w.line) && w.x > prevEnd) {
+      renderer.fillRect(prevEnd, w.y, w.x - prevEnd, w.h, true);
+    }
     renderer.fillRect(w.x, w.y, w.w, w.h, true);
     const std::string& text = reflowLines_[static_cast<size_t>(w.line)];
     const int drawFont = w.line < static_cast<int>(reflowLineFont_.size()) ? reflowLineFont_[w.line] : lineFont;
     renderer.drawText(drawFont, w.x, w.y, text.substr(w.start, w.end - w.start).c_str(), false);
+    prevLine = w.line;
+    prevEnd = w.x + w.w;
+    }
   }
   if (ends.found) {
     selectionFirstTopY_ = static_cast<int16_t>(ends.firstY);
@@ -3308,14 +3439,15 @@ bool PdfReaderActivity::renderReflow(const int usableWidth, const int pageTop, c
       selectionHandleW_[i] = handles.w[i];
       selectionHandleH_[i] = handles.h[i];
     }
+    if (selectionActive_ && !selectionHandlesLogged_) {
+      selectionHandlesLogged_ = true;
+      LOG_INF("PDF", "sel handles: %d,%d %dx%d and %d,%d %dx%d", handles.x[0], handles.y[0], handles.w[0],
+              handles.h[0], handles.x[1], handles.y[1], handles.w[1], handles.h[1]);
+    }
   } else {
     for (int i = 0; i < 2; ++i) selectionHandleW_[i] = 0;
   }
 
-  if (showStatus) drawStatusBar();
-  if (noteForPage(currentPage)) {
-    renderer.fillRect(renderer.getScreenWidth() - 14, pageTop + 6, 8, 8, true);
-  }
   // The action bar is drawn after the whole page, exactly like the EPUB
   // reader's drawSelectionMenu(), so later body lines never paint over it.
   if (selectionMenuActive_ && ends.found) {
@@ -3332,8 +3464,6 @@ bool PdfReaderActivity::renderReflow(const int usableWidth, const int pageTop, c
                         selectionLastW_, selectionBars_);
   }
   if (!toast_.text().empty()) toast_.paint(renderer, SMALL_FONT_ID, 24);
-  renderer.displayBuffer(reflowScreen_ == 0 ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH);
-  return true;
 }
 
 void PdfReaderActivity::paintRenderFailed() {

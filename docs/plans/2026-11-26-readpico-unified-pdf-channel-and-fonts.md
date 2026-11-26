@@ -2393,10 +2393,14 @@ python3 scripts/build_ui_font_subset.py --check-carriers
 
 ### 16.3a 0.8.1 发布说明必须写进去的事实（逐条都今晚核过）
 
-- **不需要重刷数据分区**（就本会话的改动而言）：`6c0cdcb0` 与 `346650c4`
-  `git show --name-only` 均**未触碰** `lib/I18n/translations/*.yaml` ⇒ 语言包键数不变，
-  app-only OTA 安全。发版前仍要用 `generate_data_manifest.py --env <target> --check`
-  复核（**必须带 `--env`**：不带时会按非 XIP 表算出 8105 档，与 release 清单不一致）。
+- ★★ **2026-11-26 更正：0.8.1 必须携带新的语言包**。本节原先写的是"不需要重刷数据分区
+  （就本会话的改动而言）"—— 那句话对**我自己的提交**成立（`6c0cdcb0`、`346650c4` 均未触碰
+  `lib/I18n/translations/*.yaml`），但**合并 ui-contract 之后不再成立**：它新增了
+  `STR_UI_SCALE` 等键，实测 `lib/I18n/I18nKeys.h` 与 `english.yaml` 都是 **1878 键**
+  （0.8.0 的包不是这个数）。语言包的 `I18N_CONTENT_SIGNATURE` 覆盖所有语言的全部串，
+  新增一个键就会让整包签名变化 ⇒ **只发 app 会让 33 种打包语言因键集不符回退英文**。
+  所以 0.8.1 的升级清单**必须带 `i18n_pack.dat`**（数据分区偏移未变，属于可 OTA 的那一类），
+  发版前用 `generate_data_manifest.py --env <target> --check` 复核（**必须带 `--env`**）。
 - **OTA 不阻塞**：§8.1 判定 0.8.1 不改分区表、不改 pack 偏移 ⇒ 走普通升级清单
   （app0 + app1 + 六个 pack）。因此 **#17 必须做**：public 里带着 0.8.0 的
   `--full-install-only`，而 §15.22 的闸门现在会让它**没有 `--no-ota-reason` 就硬失败**。
@@ -2843,6 +2847,17 @@ problem=ok sizes=642855->971556 sd=971556`；另见
   `uiscale: 125% native=684x1216 design=547x972 scale=1250`，`100` 回 684x1216；
   `wificonnect_saved <ssid>` 进入 `PLUS-WIFI: connecting to '<ssid>'`（关联结果本窗口未观察到，
   如实记下）。
+
+  **补测（同日）**：给足等待后是 **`station disconnected reason=201` ×2 → `station connect failed`**
+  （201 = NO_AP_FOUND），而**同一 SSID 在 readpico 上 `status=3` 已连接**。所以这条不是共享 wifi
+  修复的问题（那是 DOM 层的 join 结果），而是 S31 自己看不到该 AP。待查方向按代价排序：
+  ① AP 侧（2.4G 是否允许该客户端 / 客户端数上限 / 隐藏 SSID）；② S31 的 `sta nvs` phymode
+  与 AP 的 11ax/40 MHz 组合；③ 天线/射频硬件（开发板的 IPEX 是否接好）。
+  ★ 不要在没排除①之前改固件的 Wi-Fi 代码 —— readpico 用同一份代码连得好；`reason=201`
+  是"扫不到"，不是"被拒"。
+  **判别实验受阻（同日）**：想让 Plus 去连它扫得到的那个非 ASCII SSID（`-31 dBm`），
+  控制台把命令截成 `wifico` 并回 `unknown command: wifico` —— **Plus 控制台的行读取不接受非 ASCII
+  参数**（emoji SSID 在行首即断）。所以这条只能用 UI 或等 AP 侧信息，别在控制台上试非 ASCII。
 - ★ **两次刷写事故（都已恢复，教训写在这里）**：
   1. 921600 下 16 MiB 整片备份与首次写入都在中途掉端口（`Device not configured`），
      app0 一度半写；改用 **230400** 后 app0/app1/数据包全部一次通过。S31 的 USB-Serial/JTAG
@@ -2872,6 +2887,58 @@ problem=ok sizes=642855->971556 sd=971556`；另见
 
 ⇒ 通用规则（与 §10 的脱敏规则同源）：**验证工具"最省事"的默认行为必须与"不替用户做决定"一致**。
 凡是有两台以上同名设备、两个以上同名文件、两种布局并存的工具，选择权要么来自参数，要么就报错。
+
+### 17.8 合并树上的发版判据与 pdfmod 的前置（2026-11-26）
+
+**落地到 dev 的确切动作**（等那 11 个文件被各自会话提交后，一条命令）：
+
+```bash
+cd repos/crossmux
+git status --porcelain | awk '{print $2}' | sort > /tmp/dirty_now.txt
+comm -12 /tmp/uic.txt /tmp/dirty_now.txt        # 必须为空
+git merge --ff-only merge/uic-20261126          # 快进，不再解冲突
+```
+
+`merge/uic-20261126` 已经是 dev 的后代（`git merge-base --is-ancestor dev HEAD` 通过），
+树内容就是两台设备验证过的那份；唯一的前提是工作树里没有与该分支相交的未提交文件。
+★ 若直接 `git merge` 而不是 `--ff-only`，会把 dev 的 11 个脏文件与合并结果混着算，
+正是要避免的那种"替别人做决定"。
+
+- **§16.3 那 8 套发版判据**在合并树上跑完：`Ran 138 tests … OK (skipped=2)`（跳过的是缺 fontTools
+  的逐字节比对，与既有说明一致）。这是"合并本身没有破坏发版契约"的直接证据，不是推断。
+- **pdfmod 重建被前置卡住**：`scripts/build_pdf_module.py` 需要根目录的 `compile_commands.json`，
+  而生成它的 `pio run -t compiledb` 会**清掉 `.pio/build`**（§70.5 的教训），这台机器上那意味着
+  要先搬走 644 MB 的 build 目录再搬回来。因此本轮**没有**重建引擎：readpico 打开 PDF 会显示
+  "引擎需要更新"（预期的 `appTag` 失配），恢复它属于 PDF 那条线/发版轮的流程，
+  不在共享树上用 `compiledb` 硬来。
+
+### 17.9 合并树全量 discovery 的归因（2026-11-26，**不宣称零回归**）
+
+| 运行 | 结果 |
+|---|---|
+| dev（基线，早前同一命令） | Ran **388** — failures **15**，errors **57**，skipped 5 |
+| 合并树 | Ran **383** — failures **26**，errors **59**，skipped 8 |
+
+数字不一致（多 11 个 failure、少 5 个用例），所以**不能**说"合并没有引入回归"。已逐条看的部分：
+
+- `test_pdf_engine_site_gate.test_missing_manifest_is_refused`：代码已把消息改成
+  `without manifest-v2.txt`，测试仍断言 `manifest-v1.txt` ⇒ **测试落后于 dev 里已发生的 v2 改名**；
+  `test_pdf_module.test_xip_partitions_leave_data_at_the_same_base` 断言 `spiffs == 0xCD0000`，
+  而新 XIP 表是 `0xDF0000` ⇒ **测试钉住旧布局**。两条都与合并无关。
+- 失败分布：`test_reading_ui_regressions` 13、`test_pdf_engine_site_gate` 12、
+  `test_ui_font_fallback` 11、`test_ble_chapter_lifecycle` 8、`test_ui_chrome_icons` 6……
+  前两类属 §87 已知的"C++ seam 用例在干净 dev 检出上同样红"，`test_ui_*` 是 ui-contract 自己的。
+  **没有任何一条落在 wifi 闸门或 core 字体闸门上**：`test/wifi_attempt/run_…sh` 不在 unittest
+  发现范围内，单独跑过 **ALL PASS（16 项 + 6 变异）**；我的 `test_system_core_font_api`、
+  `test_font_extras_manifest` 在合并树上也全绿。
+- ★ **为什么仍不宣称零回归**：早先那次 dev 基线只保留了输出尾部（`| tail -40`），
+  **没有留下失败用例名**，因此无法做名单级差分。要坐实"383 vs 388 的差全是陈旧断言"，
+  需要在 dev 的干净检出上重跑一次并**保存完整输出**再 diff —— 这属于发版轮的活，
+  不要用"我抽查的两条不是合并引起的"去代替它。
+- **125% 的 22 帧已做包围盒量化**（自写 stdlib 解析，无 PIL）：绝大多数稳定在
+  `(33,5)-(1186,678)`；`06_find`/`18_wifi` 触右缘（x=1215/1214），设置类/键盘/2048/统计触上下缘。
+  `07_library` 整帧空白是灰阶页的 1-bit 代理（文档已注明，不是缺陷）。三张可疑帧已导出
+  `artifacts/{06_find,18_wifi,08_settings_display}_125.png` 供人眼判读。
 
 1. **pdfmod 与新 ELF 不配对**：app 每次重建，`appTag`（= firmware.elf 的 SHA-256）都变。
    只刷 app 不重建引擎 ⇒ 打开 PDF 会显示「引擎需要更新」，那是**预期**，不是本轮回归。

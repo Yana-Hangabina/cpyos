@@ -17,6 +17,8 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 HEADER = os.path.join(ROOT, "src", "pdf", "PdfModuleApi.h")
+HOST_HEADER = os.path.join(ROOT, "src", "pdf", "PdfModuleHost.h")
+CHECKER = os.path.join(ROOT, "src", "pdf", "PdfModuleHeaderCheck.h")
 BUILDER = os.path.join(ROOT, "scripts", "build_pdf_module.py")
 ENTRY = os.path.join(ROOT, "src", "pdf", "PdfModuleEntry.cpp")
 RUNTIME = os.path.join(ROOT, "src", "pdf", "PdfModuleRuntime.cpp")
@@ -61,6 +63,8 @@ class TestPdfModuleAbi(unittest.TestCase):
         "MAGIC": "kPdfModuleMagic",
         "VERSION": "kPdfModuleVersion",
         "ABI": "kPdfModuleAbiVersion",
+        "HOST_API_MAJOR": "kPdfModuleHostApiMajor",
+        "HOST_API_MINOR": "kPdfModuleHostApiMinor",
     }
 
     def test_builder_does_not_duplicate_the_header_constants(self) -> None:
@@ -75,8 +79,8 @@ class TestPdfModuleAbi(unittest.TestCase):
 
     def test_abi_bumped_for_the_paragraph_split_op(self) -> None:
         self.assertGreaterEqual(
-            constant(self.header, "kPdfModuleAbiVersion"), 3,
-            "the appended set_paragraph_split op requires ABI >= 3",
+            constant(self.header, "kPdfModuleAbiVersion"), 4,
+            "ABI 4 is the host-table entry signature; older engines must be refused",
         )
 
     def test_new_op_is_last_in_the_table_and_both_sides_use_it(self) -> None:
@@ -94,9 +98,31 @@ class TestPdfModuleAbi(unittest.TestCase):
         # An ABI number nobody compares is a comment.
         self.assertIn("g_ops.structSize = sizeof(PdfModuleOps)", runtime)
         self.assertRegex(runtime, r"g_ops\.abi\s*!=\s*kPdfModuleAbiVersion")
-        self.assertRegex(runtime, r"h\.abi\s*!=\s*kPdfModuleAbiVersion")
+        self.assertRegex(read(CHECKER), r"h\.abi\s*!=\s*kPdfModuleAbiVersion")
         self.assertIn("ops->abi = kPdfModuleAbiVersion;", entry)
         self.assertRegex(entry, r"ops->structSize\s*<\s*sizeof\(PdfModuleOps\)")
+
+    def test_host_table_is_append_only_and_versioned(self) -> None:
+        host = read(HOST_HEADER)
+        fields = struct_fields(host, "PdfModuleHost")
+        # New services go at the end; the loader passes structSize and the module
+        # reads only what fits, so inserting a field would shift every later slot.
+        self.assertEqual(fields[-1], "font_cache_close")
+        self.assertIn("kPdfModuleHostApiMajor", host)
+        self.assertIn('_parse_header_int("kPdfModuleHostApiMajor")', self.builder)
+        entry = read(ENTRY)
+        self.assertIn("pdfmod_entry(const PdfModuleHost* host", entry)
+        self.assertIn("(host->abi >> 16) != kPdfModuleHostApiMajor", entry)
+
+    def test_compatibility_is_decided_by_class_not_build_id(self) -> None:
+        checker = read(CHECKER)
+        header = read(HEADER)
+        self.assertIn("h.hostApi", checker)
+        self.assertIn("h.layoutKey", checker)
+        self.assertIn("kPdfModuleLayoutKey", checker)
+        # buildId exists for provenance; nothing in the predicate may compare it.
+        self.assertIn("buildId", header)
+        self.assertNotIn("buildId", checker)
 
     def test_loader_zero_initialises_the_table(self) -> None:
         # The null-check pattern for optional trailing ops depends on this: without it a

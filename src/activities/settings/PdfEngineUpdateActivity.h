@@ -23,8 +23,12 @@
 // restart-loops (AGENTS.md section 7).
 class PdfEngineUpdateActivity final : public Activity {
  public:
-  PdfEngineUpdateActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
-      : Activity("PdfEngineUpdate", renderer, mappedInput) {}
+  // `returnOnSuccess` is set when the reader opened this to resolve a
+  // dependency: on success it pops immediately so the book continues.  Settings
+  // keeps the done card.
+  PdfEngineUpdateActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
+                          const bool returnOnSuccess = false)
+      : Activity("PdfEngineUpdate", renderer, mappedInput), returnOnSuccess_(returnOnSuccess) {}
 
   void onEnter() override;
   void onExit() override;
@@ -36,6 +40,7 @@ class PdfEngineUpdateActivity final : public Activity {
   Phase phase_ = Phase::Connecting;
   bool radioOwnedByUs_ = false;
   bool cancelRequested_ = false;
+  bool returnOnSuccess_ = false;
   uint32_t startedAtMs_ = 0;
   uint32_t lastTickMs_ = 0;
   // A trickle that never advances must not leave the card spinning forever: the

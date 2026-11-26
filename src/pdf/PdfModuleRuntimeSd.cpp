@@ -85,18 +85,6 @@ bool readRunningDigest(uint8_t out[32]) {
   return false;
 }
 
-bool appTagMatchesRunningImage(const PdfModuleHeader& h) {
-  uint8_t digest[32] = {};
-  if (readRunningDigest(digest)) return std::memcmp(digest, h.appTag, sizeof(digest)) == 0;
-  // Legacy image without the ELF-SHA field: fall back to the version stamp so
-  // an engine built before this change is still explainable, never silently run.
-#ifdef CROSSPOINT_VERSION
-  return h.appTag[0] == '\0' || std::strncmp(h.appTag, CROSSPOINT_VERSION, sizeof(h.appTag)) == 0;
-#else
-  return true;
-#endif
-}
-
 void clearState() {
   g_ops = {};
   if (g_refusal == Refusal::None) g_refusal = Refusal::BadHeader;
@@ -109,16 +97,17 @@ void clearState() {
 }
 
 bool validHeader(const PdfModuleHeader& h, const uint64_t fileSize) {
-  if (h.magic != kPdfModuleMagic || h.version != kPdfModuleVersion || h.abi != kPdfModuleAbiVersion) return false;
-  if (!appTagMatchesRunningImage(h)) {
-    g_refusal = Refusal::WrongApp;
-    return false;
-  }
   if (h.headerBytes != kPdfModuleHeaderBytes || h.codeOffset != kPdfModuleHeaderBytes) return false;
   if (h.codeSize == 0 || h.codeSize > kCodeReserve || h.entryOffset >= h.codeSize) return false;
   if (h.rodataSize == 0 || h.rodataSize > kCodeReserve) return false;
   if (h.dataSize > kDataReserve || h.bssSize > kDataReserve || h.dataSize > kPdfModuleDataBssGap) return false;
-  return pdf_header::check(h, fileSize, fileSize, kPdfModuleAbiVersion) == pdf_header::Status::Ok;
+  const pdf_header::Status status = pdf_header::check(h, fileSize, fileSize);
+  if (pdf_header::isCompatibilityStatus(status)) {
+    LOG_ERR("PDFM", "engine is incompatible: %s", pdf_header::reason(status));
+    g_refusal = Refusal::Incompatible;
+    return false;
+  }
+  return status == pdf_header::Status::Ok;
 }
 
 void enableCacheBus(const uint32_t vaddr, const uint32_t size) {
@@ -280,10 +269,10 @@ bool loadImage(HalFile& file, const PdfModuleHeader& h) {
   }
 
   g_ops.structSize = sizeof(PdfModuleOps);
-  using Entry = int (*)(PdfModuleOps*);
+  using Entry = int (*)(const PdfModuleHost*, PdfModuleOps*);
   auto entry = reinterpret_cast<Entry>(kPdfModuleCodeVaddr + h.entryOffset);
   LOG_INF("PDFM", "calling entry=%p ops=%p", reinterpret_cast<void*>(entry), static_cast<void*>(&g_ops));
-  if (entry(&g_ops) != 0 || g_ops.abi != kPdfModuleAbiVersion || !g_ops.open || !g_ops.close ||
+  if (entry(hostTable(), &g_ops) != 0 || g_ops.abi != kPdfModuleAbiVersion || !g_ops.open || !g_ops.close ||
       !g_ops.needs_password || !g_ops.wrong_password || !g_ops.page_count || !g_ops.render_bmp ||
       !g_ops.extract_text || !g_ops.outline_count || !g_ops.outline_at) {
     LOG_ERR("PDFM", "module entry rejected (abi=%u)", static_cast<unsigned>(g_ops.abi));
@@ -377,13 +366,14 @@ void noteDocumentClosed() {
 
 uint32_t openDocuments() { return g_openDocuments.load(std::memory_order_relaxed); }
 uint32_t loadedAbi() { return g_loaded ? g_ops.abi : 0; }
+uint32_t debugMappedCodeAddr() { return 0; }
 const PdfModuleOps* ops() { return g_loaded ? &g_ops : nullptr; }
 bool isLoaded() { return g_loaded; }
 Refusal lastRefusal() { return g_refusal; }
 
 const char* defaultSdImagePath() { return kModulePathRoot; }
 
-bool runningAppTag(uint8_t out[32]) {
+bool runningBuildId(uint8_t out[32]) {
   if (out == nullptr) return false;
   std::memset(out, 0, 32);
   return readRunningDigest(out);
@@ -400,10 +390,10 @@ InstallStatus checkSdImage(const char* path) {
     return InstallStatus::BadHeader;
   }
   file.close();
-  if (pdf_header::check(h, bytes, bytes, kPdfModuleAbiVersion) != pdf_header::Status::Ok) {
-    return InstallStatus::BadHeader;
+  const pdf_header::Status status = pdf_header::check(h, bytes, bytes);
+  if (status != pdf_header::Status::Ok) {
+    return pdf_header::isCompatibilityStatus(status) ? InstallStatus::Mismatch : InstallStatus::BadHeader;
   }
-  if (!appTagMatchesRunningImage(h)) return InstallStatus::Mismatch;
   return InstallStatus::Ok;
 }
 

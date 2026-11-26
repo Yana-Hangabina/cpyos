@@ -7,9 +7,9 @@
 namespace pdf_module {
 enum class Refusal : uint8_t {
   None = 0,
-  NoPartition,   // the pdfmod partition is absent
-  BadHeader,     // no image there, or magic/version/abi/geometry rejected
-  WrongApp,      // appTag != this firmware's ELF SHA (the usual post-OTA case)
+  NoPartition,   // no engine image installed
+  BadHeader,     // not a pdfmod image, or geometry/CRC rejected
+  Incompatible,  // imageOK, but engineAbi/hostApi/layoutKey do not match this app
   MapFailed,     // the MMU window could not be reserved at the linked address
   NoPsram,       // no PSRAM heap; the XIP engine refuses to run (power-cycle/init required)
 };
@@ -19,15 +19,15 @@ enum class Refusal : uint8_t {
 /// available so callers can name the states.
 /// Which remedy a refusal actually calls for.
 ///
-/// A download fixes an engine that is absent or bound to another firmware -- and after an
-/// app-only update the engine IS bound to another firmware by design, so `WrongApp` is the
-/// normal post-OTA state rather than an error to diagnose.  `MapFailed`/`NoPsram` are this
-/// boot's memory state: the image on the card is fine, and sending the reader to fetch
-/// another copy of it is worse than asking them to restart.  Lives here (and is pinned by
-/// test/pdf_engine_remedy) because the reader, the settings row and the update page must
-/// agree on that split -- a wrong mapping silently strands a user in a download loop.
+/// A download fixes an engine that is absent, unreadable, or built for another
+/// compatibility class.  `MapFailed`/`NoPsram` are this boot's memory state: the
+/// image on the card is fine, and sending the reader to fetch another copy of it
+/// is worse than asking them to restart.  Lives here (and is pinned by
+/// test/pdf_engine_remedy) because the reader, the settings row and the update
+/// page must agree on that split -- a wrong mapping silently strands a user in a
+/// download loop.
 constexpr bool refusalIsDownloadable(const Refusal refusal) {
-  return refusal == Refusal::WrongApp || refusal == Refusal::NoPartition || refusal == Refusal::BadHeader;
+  return refusal == Refusal::Incompatible || refusal == Refusal::NoPartition || refusal == Refusal::BadHeader;
 }
 
 /// The reader stores `Refusal + 1` in one byte so that 0 means "no problem".
@@ -97,16 +97,27 @@ Refusal lastRefusal();
 /// chosen another file.
 const char* defaultSdImagePath();
 
-/// Copies the running app image's appTag (the SHA-256 esptool stores at offset
-/// 0xb0) into `out`.  Returns false if it cannot be read (legacy image with a
-/// zero field, or the running partition is unknown).  Lets the network updater
-/// skip downloading a blob that could not be installed.
-bool runningAppTag(uint8_t out[32]);
+/// The host service table handed to the loaded engine (app-side implementation
+/// lives in PdfModuleHostServices.cpp).  Both loaders use this one table.
+const PdfModuleHost* hostTable();
+
+/// Copies the running app image's build id (the SHA-256 esptool stores at offset
+/// 0xb0) into `out`.  Provenance only: compatibility is decided by
+/// pdfModuleCompatible(), never by this digest.  Returns false when unreadable.
+bool runningBuildId(uint8_t out[32]);
 
 /// The ABI the loaded engine reported through its ops table, or 0 when no engine is loaded.
-/// Together with runningAppTag() this lets a serial status line prove, on the device, that
-/// the installed engine and the running firmware are the paired build -- the pairing rule
-/// that is otherwise only visible as "PDF works" or "PDF does not work".
 uint32_t loadedAbi();
+
+/// The address esp_mmu_map() chose for the code window (0 when no attempt ran).
+/// Diagnostic only: when it differs from kPdfModuleCodeVaddr that constant must
+/// be updated to the reported value and both images rebuilt.
+uint32_t debugMappedCodeAddr();
+
+/// Read-only boot check of the installed engine header: magic/version/ABI/host
+/// API/layout key.  It maps and executes nothing, so it is safe before the UI
+/// exists and tells whether an open would be refused as incompatible (the case
+/// an update fixes) without waiting for a user to open a document.
+void debugLogImageHeader();
 
 }  // namespace pdf_module

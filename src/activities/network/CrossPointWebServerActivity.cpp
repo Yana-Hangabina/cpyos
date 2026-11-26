@@ -196,7 +196,7 @@ void CrossPointWebServerActivity::onExit() {
     if (isApMode) {
       WiFi.softAPdisconnect(true);
     } else {
-      WiFi.disconnect(false);
+      NetworkStartup::dropAssociation();
     }
     delay(30);
     NetworkStartup::logMemory("web exit before restart");
@@ -547,7 +547,7 @@ void CrossPointWebServerActivity::stopNetworkingForNavigation() {
     if (isApMode) {
       WiFi.softAPdisconnect(true);
     } else {
-      WiFi.disconnect(false);
+      NetworkStartup::dropAssociation();
     }
     delay(20);
   }

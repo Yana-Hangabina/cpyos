@@ -1286,3 +1286,26 @@ make a real book disappear.
 
 `selfSize` is the expected file size. Comparing it against the real one is a free
 truncation guard: a build cut short by a power failure cannot pass.
+
+## CloudZao installed-resource record (`/.crosspoint/cloudzao_resources.txt`)
+
+Plain UTF-8 text, rewritten atomically (`.tmp` + `replaceFile`). It exists so a
+resource stays listed on Settings → Device resources after the partner service
+acknowledged its delivery and dropped it from `/push-resources/next`.
+
+```
+CZR1
+<type>\t<path>\t<size>\t<sha256>\n
+```
+
+- `type` is `B` (book), `G` (badge/image) or `F` (font). Any other letter rejects
+  the line, so a future writer cannot make an unknown row deletable.
+- `path` is absolute with no `..`; entries whose file has disappeared are pruned
+  (and the file rewritten) the next time the page reads it.
+- `size` and `sha256` are the delivery's advertised values; they are display and
+  deletion metadata only. Reusing a file for a re-delivery still re-hashes it.
+- At most 64 entries and 8 KiB; a missing `CZR1` magic rejects the whole file
+  rather than resurrecting arbitrary paths from a corrupted card.
+
+Codec: `ports/metalio_plus/components/cpyos_app/plus_resources_record.h`
+(host test `ports/metalio_plus/test/run_plus_resources_record_test.sh`).

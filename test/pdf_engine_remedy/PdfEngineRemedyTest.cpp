@@ -1,10 +1,10 @@
 // Host regression for the PDF engine remedy mapping (src/pdf/PdfModuleRuntime.h).
 //
 // The engine is bound to a firmware build by appTag = sha256(firmware.elf), so an app-only
-// update orphans an installed engine BY DESIGN and `WrongApp` becomes the ordinary state a
+// update orphans an installed engine BY DESIGN and `Incompatible` becomes the ordinary state a
 // reader meets after upgrading.  Which refusals a download can fix therefore decides whether
 // the reader is offered 更新引擎 or told to restart:
-//   * WrongApp missing from the set  -> every upgraded device is told "engine not for this
+//   * Incompatible missing from the set  -> every upgraded device is told "engine not for this
 //     firmware" with no way out from where they stand;
 //   * NoPsram/MapFailed inside the set -> a memory-state failure sends the user into a
 //     1.9 MB download that cannot help, and the real remedy (power cycle) is never named.
@@ -31,7 +31,7 @@ void expect(const bool condition, const char* what) {
 using pdf_module::Refusal;
 
 void testDownloadIsTheRemedyForAMissingOrStaleEngine() {
-  expect(pdf_module::refusalIsDownloadable(Refusal::WrongApp), "an engine built for another firmware is re-downloadable");
+  expect(pdf_module::refusalIsDownloadable(Refusal::Incompatible), "an engine built for another firmware is re-downloadable");
   expect(pdf_module::refusalIsDownloadable(Refusal::NoPartition), "an absent pdfmod partition is fixable by installing");
   expect(pdf_module::refusalIsDownloadable(Refusal::BadHeader), "a corrupt/absent image is fixable by installing");
 }
@@ -44,7 +44,7 @@ void testMemoryStateIsNotASoldAsADownload() {
 
 void testCardEncodingRoundTrips() {
   expect(pdf_module::decodeRefusal(0) == Refusal::None, "a zero card slot means no problem");
-  for (const Refusal refusal : {Refusal::NoPartition, Refusal::BadHeader, Refusal::WrongApp, Refusal::MapFailed,
+  for (const Refusal refusal : {Refusal::NoPartition, Refusal::BadHeader, Refusal::Incompatible, Refusal::MapFailed,
                                 Refusal::NoPsram}) {
     const uint8_t stored = pdf_module::encodeRefusal(refusal);
     expect(stored != 0, "an encoded refusal must never collide with the 'no problem' zero");
@@ -53,8 +53,8 @@ void testCardEncodingRoundTrips() {
   // The card decides its remedy from the decoded value, so the two must agree: pinning this
   // here catches a mapping that only holds for the enum constant and not for what the reader
   // actually stores.
-  expect(pdf_module::refusalIsDownloadable(pdf_module::decodeRefusal(pdf_module::encodeRefusal(Refusal::WrongApp))),
-         "a stored WrongApp still offers the download");
+  expect(pdf_module::refusalIsDownloadable(pdf_module::decodeRefusal(pdf_module::encodeRefusal(Refusal::Incompatible))),
+         "a stored Incompatible still offers the download");
   expect(!pdf_module::refusalIsDownloadable(pdf_module::decodeRefusal(pdf_module::encodeRefusal(Refusal::NoPsram))),
          "a stored NoPsram still refuses to offer a download");
 }

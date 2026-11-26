@@ -626,6 +626,11 @@ extern "C" void cpyos_shell_demo(void) {
     // Mirror ESP_LOG to the card before anything else: the USB console has
     // died mid-session before, and then there is no other trace.
     plusLogMirrorStart();
+    // Non-Activity workers (the JJWXC cache queue service) enable the radio
+    // through NetworkStartup::setMode(), which needs the renderer to reclaim
+    // render memory. Registering it once here keeps those workers on the same
+    // rules as every screen instead of a second, weaker bring-up.
+    NetworkStartup::registerRenderer(&renderer);
     // First line of every boot: the hardware session needs to tell a cold boot
     // from a watchdog/panic/brownout reset and from a wake-up.
     printf("plus boot: reset=%d wake=%d\n", static_cast<int>(esp_reset_reason()),
@@ -3875,7 +3880,10 @@ extern "C" void cpyos_shell_loop(void) {
 #endif
     // Same network idle window as the reference main loop. Without this the
     // Plus port ignored SETTINGS.wifiIdleTimeoutSeconds completely.
-    NetworkStartup::pollIdle(millis());
+    // Skipped while a radio command is executing: pollIdle re-asserts
+    // WIFI_PS_NONE once a second, and that driver call is not something to
+    // interleave with another task's mode change.
+    if (NetworkStartup::radioIdle()) NetworkStartup::pollIdle(millis());
 #if defined(ENABLE_CHINESE_VERSION) && defined(BOARD_HAS_PSRAM)
     maybeOfferFontExtrasForMissingUiGlyph();
 #endif

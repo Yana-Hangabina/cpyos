@@ -1,7 +1,7 @@
 #!/bin/sh
 # Host regression for pdf_module::refusalIsDownloadable() and the reader's card encoding
 # (src/pdf/PdfModuleRuntime.h).  See PdfEngineRemedyTest.cpp for why this mapping is a
-# user-facing decision rather than a detail: after an app-only update WrongApp is the
+# user-facing decision rather than a detail: after an app-only update Incompatible is the
 # NORMAL state, and NoPsram/MapFailed are the ones a download cannot touch.
 #
 # Marker discipline as elsewhere in this repo's host suites: a patch that does not modify
@@ -50,12 +50,12 @@ mutate() {
 # The post-OTA case removed: every upgraded device gets "engine is for another firmware"
 # with no way out from the book it was trying to read.
 drop_wrong_app() {
-  perl -0pi -e 's/return refusal == Refusal::WrongApp \|\| /return \/* RM-WRONGAPP *\/ refusal == Refusal::NoPartition || /' "$1"
+  perl -0pi -e 's/return refusal == Refusal::Incompatible \|\| /return \/* RM-WRONGAPP *\/ refusal == Refusal::NoPartition || /' "$1"
 }
 # A memory-state failure turned into a download offer: 1.9 MB fetched, still broken, and the
 # real remedy (power cycle) never named.
 offer_download_for_memory_state() {
-  perl -0pi -e 's/return refusal == Refusal::WrongApp \|\| /return refusal == Refusal::MapFailed || refusal == Refusal::NoPsram || refusal == Refusal::WrongApp || \/* RM-MEMSTATE *\/ /' "$1"
+  perl -0pi -e 's/return refusal == Refusal::Incompatible \|\| /return refusal == Refusal::MapFailed || refusal == Refusal::NoPsram || refusal == Refusal::Incompatible || \/* RM-MEMSTATE *\/ /' "$1"
 }
 # Off-by-one in the card slot decode: the card would name the reason of the PREVIOUS state.
 drop_decode_offset() {

@@ -2,33 +2,39 @@
 
 #include <cstdint>
 
-// The PDF engine lives in the dedicated `pdfmod` partition and is executed in
-// place (XIP).  The app and the engine are linked together: the module uses
-// the app's HalStorage/logging/libc symbols by absolute address, so the
-// firmware build and the module image must be produced from the same tree and
-// firmware ELF.  This header is compiled by both sides; it must stay free of
-// Arduino/ESP headers.
+#include "PdfModuleHost.h"
+
+// The PDF engine lives in the dedicated `pdfmod` partition (or, on the Metalio
+// Plus, on the SD card) and is executed in place.
+//
+// Compatibility model (v2).  The engine is *not* bound to one exact firmware
+// build any more: a rebuild that does not change the contract below keeps the
+// installed engine valid.  What both sides must agree on:
+//
+//   version    image/header layout (this file)
+//   abi        PdfModuleOps function-table layout (append-only)
+//   hostApi    PdfModuleHost service table (major exact, minor <=)
+//   layoutKey  virtual-address / bss-gap constants compiled into both images
+//
+// `buildId` is the SHA-256 of the firmware ELF the engine was linked from.  It
+// is recorded for provenance (logs, manifests, the publishing gate) and is
+// deliberately NOT compared at load time: it changes on every rebuild, which is
+// exactly what used to orphan a good engine.
 //
 // Layout of the partition:
 //   0x00000  PdfModuleHeader
-//   0x10000  code image (ELF .text + .rodata, linked at kCodeVaddr)
+//   0x10000  code image (ELF .text, linked at kCodeVaddr)
+//   ...      rodata image (ELF .rodata, linked at kRodataVaddr)
 //   ...      data image (ELF .data, copied to kDataVaddr at load time)
-// The module's .bss is zeroed by the loader at kDataVaddr + bssOffset.
+// The module's .bss is zeroed by the loader at kDataVaddr + bssGap.
 
 constexpr uint32_t kPdfModuleMagic = 0x31504d43u;  // "CPM1" little-endian
-constexpr uint32_t kPdfModuleVersion = 1;
-// ABI 2 adds the password-aware open and the password state accessors.  The
-// appTag check catches a stale module built from a different app; the ABI bump
-// additionally rejects an older module whose ops table has a different layout.
-//
-// ABI 3 appends `set_paragraph_split`.  New ops go at the END, and the app
-// zero-initialises the table (PdfModuleRuntime's `g_ops{}`) and null-checks every
-// optional pointer, so a module that predates a trailing field simply leaves it
-// null instead of being mis-called.  The bump is belt-and-braces on top of that:
-// the loader compares `abi` in the image header AND in the filled table, so a
-// stale engine is refused with a message rather than silently keeping the old
-// paragraphing behaviour.
-constexpr uint32_t kPdfModuleAbiVersion = 3;
+// v2 adds hostApi/layoutKey/engineRev/buildId.  Pre-v2 images are refused as
+// "image format not supported"; there is no migration path by design.
+constexpr uint32_t kPdfModuleVersion = 2;
+// ABI 4 changes pdfmod_entry() to receive the host table.  Older engines cannot
+// be run by this app and vice versa.
+constexpr uint32_t kPdfModuleAbiVersion = 4;
 constexpr uint32_t kPdfModuleHeaderBytes = 0x10000;
 #if defined(CROSSPOINT_PDF_XIP_SD)
 // S31 (Metalio E-Plus): the engine image lives on the SD card and is copied
@@ -39,7 +45,10 @@ constexpr uint32_t kPdfModuleCodeVaddr = 0x53800000;
 constexpr uint32_t kPdfModuleRodataVaddr = 0x53A00000;
 constexpr uint32_t kPdfModuleDataVaddr = 0x53B00000;
 #else
-constexpr uint32_t kPdfModuleCodeVaddr = 0x42D30000;
+// The allocator's first free instruction slot for THIS app layout.  It moves
+// when the app IROM grows (0x42D30000 -> 0x42D50000 on 2026-11-24); the loader
+// reports the chosen address when it differs.
+constexpr uint32_t kPdfModuleCodeVaddr = 0x42D50000;
 constexpr uint32_t kPdfModuleRodataVaddr = 0x3DF00000;
 // The mutable window lives high in the external-RAM VA space.  The allocator
 // behind esp_mmu_map hands out the first free page range, and that range moved
@@ -55,6 +64,8 @@ struct PdfModuleHeader {
   uint32_t magic;
   uint16_t version;
   uint16_t abi;
+  uint32_t hostApi;  // (major << 16) | minor
+  uint32_t layoutKey;
   uint32_t headerBytes;
   uint32_t codeOffset;
   uint32_t entryOffset;
@@ -67,8 +78,8 @@ struct PdfModuleHeader {
   uint32_t dataSize;
   uint32_t dataCrc32;
   uint32_t bssSize;
-  uint32_t reserved;
-  char appTag[32];
+  uint32_t engineRev;  // ordering key for "newest compatible engine"
+  uint8_t buildId[32]; // sha256(firmware.elf); provenance, not compatibility
 };
 
 struct PdfModuleOps {
@@ -93,4 +104,46 @@ struct PdfModuleOps {
   void (*set_paragraph_split)(void* handle, int enabled);
 };
 
-extern "C" int pdfmod_entry(PdfModuleOps* ops);
+namespace pdf_module_layout {
+constexpr uint32_t mix(uint32_t hash, const uint32_t value) { return (hash ^ value) * 16777619u; }
+constexpr uint32_t compute() {
+  uint32_t h = 2166136261u;
+  h = mix(h, kPdfModuleMagic);
+  h = mix(h, kPdfModuleVersion);
+  h = mix(h, kPdfModuleAbiVersion);
+  h = mix(h, static_cast<uint32_t>(kPdfModuleHostApiMajor));
+  h = mix(h, static_cast<uint32_t>(kPdfModuleHostApiMinor));
+  h = mix(h, kPdfModuleHeaderBytes);
+  h = mix(h, kPdfModuleCodeVaddr);
+  h = mix(h, kPdfModuleRodataVaddr);
+  h = mix(h, kPdfModuleDataVaddr);
+  h = mix(h, kPdfModuleDataBssGap);
+  // Struct sizes are deliberately NOT mixed in: sizeof depends on the host
+  // compiler's pointer width, which would make the host-side tests disagree
+  // with the device.  Table growth is already versioned by abi/hostApi.
+  return h;
+}
+}  // namespace pdf_module_layout
+
+// Both images compile this header, so the key changes only when a layout
+// constant above changes -- never on an unrelated app rebuild.  The literal is
+// the value the build scripts stamp into images; the static_assert keeps it in
+// lockstep with the constants above so a hand edit cannot drift.
+#if defined(CROSSPOINT_PDF_XIP_SD)
+constexpr uint32_t kPdfModuleLayoutKey = 0xEE4B634Fu;
+#else
+constexpr uint32_t kPdfModuleLayoutKey = 0x7D84634Fu;
+#endif
+static_assert(pdf_module_layout::compute() == kPdfModuleLayoutKey,
+              "update kPdfModuleLayoutKey when the module layout constants change");
+
+// True when an image with this header can run on an app built from this tree.
+constexpr bool pdfModuleCompatible(const PdfModuleHeader& h) {
+  return h.version == kPdfModuleVersion && h.abi == kPdfModuleAbiVersion &&
+         (h.hostApi >> 16) == static_cast<uint32_t>(kPdfModuleHostApiMajor) &&
+         (h.hostApi & 0xFFFFu) <= static_cast<uint32_t>(kPdfModuleHostApiMinor) &&
+         h.layoutKey == kPdfModuleLayoutKey;
+}
+
+// entry(host, ops): fills the app-side engine table; returns 0 on success.
+extern "C" int pdfmod_entry(const PdfModuleHost* host, PdfModuleOps* ops);

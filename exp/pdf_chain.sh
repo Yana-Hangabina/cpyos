@@ -16,7 +16,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-ENV=readpico_pdf
+ENV=readpico_pdf_jjwxc
 ELF=.pio/build/$ENV/firmware.elf
 CHANNEL=site/pdf-engine-test
 SKIP_FLASH=0
@@ -131,7 +131,7 @@ SITE_URL_BASE=https://yana-hangabina.github.io/cpyos
 ~/.platformio/penv/bin/python scripts/build_pdf_engine_manifest.py \
   --firmware-elf "$ELF" --pdfmod "$CHANNEL/pdfmod.bin" \
   --url "$SITE_URL_BASE/${CHANNEL#site/}/pdfmod.bin" \
-  --out "$CHANNEL/manifest-v1.txt"
+  --out "$CHANNEL/manifest-v2.txt"
 ~/.platformio/penv/bin/python scripts/check_staged_engine.py "$ELF" site pdf-engine-test
 echo "note: site/pdf-engine-test now matches this build; commit + push it to publish"
 # (the chain refuses to push on its own: publishing a channel is a reviewable act)
