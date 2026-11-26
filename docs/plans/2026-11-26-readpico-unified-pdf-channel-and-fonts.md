@@ -3089,3 +3089,68 @@ git merge --ff-only merge/uic-20261126          # 快进，不再解冲突
 
 `exp/refresh_soak.py`（显示链路未被字体/Wi-Fi 改动破坏）、启动 `0 个 [ERR]`、
 `CMD:REFRESHMAP` 停在首页。**刷机与上机验收都属于用户**，本会话到此为止。
+
+## 18. public 同步与 0.8.1 发版（2026-11-26 晚）
+
+迁移原则：**public 自己的发布脚本/工作流/文档保持不动，dev 的共享源码整批过去，冲突按“哪边带发布修复”逐文件判定。**
+
+### 18.1 同步范围（136 个文件 + 31 个新增）
+
+- 整批复制：`src/**`、`lib/**`、`assets/fonts/*`、`ports/metalio_plus/**`（除 `plus_resource_key.local`）、
+  `scripts/**`（除 public 自有）、`test/` 之外的新测试脚本。
+- **保留 public 自有**：`README*`、`CHANGELOG`、`site/**`、`docs/**`、`AGENTS.md`、`.github/workflows/**`、
+  `scripts/{build_cpyos_release,build_cpyos_site,verify_release_artifacts}.py`、`scripts/tests/test_release_artifacts.py`、
+  `scripts/tests/test_web_flasher.py`、`scripts/tests/test_plus_flash_manifest.py`、`font-extras/README.md`。
+- **从 dev 取新版**（public 的旧版会误判）：`nightly_targets.py`、`package_nightly_target.py`
+  （按 env 推导分区表、`partition_layout_conflicts`）、`test_nightly_release.py`、`test_system_font_pack.py`
+  （`font_cmap` 解析、tier 感知）、`generate_data_manifest.py`、`generate_pack_manifest.py`、
+  `build_font_extras_manifest.py`、`build_ui_font_subset.py` 及 `data_manifest.py`/`font_cmap.py`/`font_flash_cost.py`
+  等新模块。
+- **`src/main.cpp`**：取 dev 版（含 viewport/PDF 钩子），再补回公共树的运行期闸门
+  （`#if !CROSSPOINT_SERIAL_BENCH` 拒绝 CAT/LS/PUTFILE/RM/MOVE/UNLOCK 与全部 `*DEMO`），
+  并把私有测试路径改为 `/BOOKS/test.pdf`、`/test.epub`。
+  ★ 闸门里 `PUTFILE`/`CAT` 必须写成带尾空格的 `"PUTFILE "`/`"CAT "`，否则
+  `test_serial_command_shadowing` 会判定“短前缀遮住后面的长前缀”——这是该测试存在的意义。
+- 品牌清理：`Pond v5 → refreshed UI`、`rpr → kiikoread`（20 个文件），并抹掉 Plus 文档里一处真实 SSID
+  （`<saved-ap>`）。字符表 `*.txt` 里的“塘”是字表内容，不改。
+- `.gitignore` 增加 `/repos/`（本地发版暂存与整片备份，4 GB，绝不入库）。
+
+### 18.2 发版闸门的三处修正
+
+1. **`--full-install-only` 从发布工作流移除**。
+2. **布局基线改为 0.8.0 的落盘布局**：`build_cpyos_release.py` 原来拿 `0x740000/0xE70000`
+   当“未移动”的基准，而 XIP 表一直是 `0x610000/0xDF0000`，于是**每个 0.8.1 包都会被判成布局迁移**、
+   拒绝生成升级清单。现在基线是 `(0x610000, 0xDF0000)`（0.8.0 已迁移到位），未来再移动仍会拦下。
+3. **打包器按镜像所在 env 取分区表**：`nightly_targets.partitions_csv_for(..., firmware=...)`。
+   原来用 `target['partitionsCsv']`（nightly 表 6.375 MiB / spiffs 0xCD0000）去量 PDF 镜像，
+   既报假的“布局迁移”，又会把 app0 余量算错。现在打印 `partition table: partitions_readpico_xip.csv`。
+
+### 18.3 构建与产物（public 树，本地）
+
+- `readpico_pdf_jjwxc`：`[SUCCESS] 367.7 s`，RAM **94,288 B (28.8%)**、
+  Flash **5,931,403 / 6,291,456 (94.3%)**、bin **5,936,672 B**。
+  `esp_app_desc` 本地显示 `cpyos-public / cpyos-0.8.0-7-g09de40fd-dirty`（共享
+  `libesp_app_format.a` 由别的树最后生成，§23.6g），**CI 从干净检出重建后才权威**。
+- 引擎：`build/pdfmod.bin` **1,929,200 B**，`buildId == sha256(public ELF)`（`c122c2c1…`）、
+  `layoutKey 0x6735634F`、`engineRev 2751`。
+- `generate_data_manifest.py --env readpico_pdf_jjwxc`：spiffs `0xDF0000`，core **tier 3500**（642,887 B），
+  尾余 28,857 B；`verify_release_artifacts.py` 六个数据包 sha 全 OK。
+  ★ 只在构建前生成清单会被 `pio run` 的预脚本重写 `build/i18n_pack.dat`，**构建后要再生成一次**。
+- 打包演练（`--output /tmp/dist081`）：11 个安装段、**8 个升级段**（app0/app1 + 六个数据包，
+  引擎不进 OTA 清单，由阅读器的就地更新走 `pdf-engine` 滚动索引），`cpyos-readpico-0.8.1-full.zip` 10.3 MB。
+- 测试：public 现有 20 个发布相关 Python 模块全过（`release_artifacts`/`nightly_release`/`system_font_pack`
+  (25 项)/`emoji_pack`/`web_flasher`/`plus_flash_manifest`/`settings_icons`/`serial_command_shadowing`/
+  `plan_doc_integrity`/`font_extras_manifest`/`language_font_coverage`/`font_flash_cost`/`rtl_fallback`/
+  `system_core_font_api`/三个 pdf gate/`pdf_module_abi`/`license_scope`/`font_ids`）。
+  ★ 其余失败属于 public 没有 dev 的 `exp/` 夹具与既有桩漂移，与本次同步无关。
+
+### 18.4 发布
+
+- 提交：`7d7a60fe`（同步）、`c7675038`（release 0.8.1，含版本号 0.8.1、CHANGELOG、`docs/releases/0.8.1.md`、
+  `0.8.1.ota.json`、`plus-0.8.1.md`、`plus-0.8.1.cloudzao.txt`）。已推送 `fork/cpyos`，tag `cpyos-0.8.1` 触发
+  **CPYOS Release**（Read Pico）与 **CPYOS Plus Release** 两条工作流（同一 tag 双触发）。
+- **引擎契约提醒**：0.8.1 改了 `layoutKey`，0.8.0 的引擎会被拒（`Incompatible`），
+  阅读器会就地弹出 `PdfEngineUpdateActivity`（拒绝原因可下载），完整安装自带新引擎。
+  升级清单不含引擎是**有意**的：引擎由滚动索引单独更新，避免 OTA 清单与 pdfmod 分区耦合。
+- 待 CI 结果：Release 资产（18 项左右）、`SHA256SUMS`、Pages `latest.json`/OTA、CloudZao `0.8.1-e4p`，
+  以及 `esp_app_desc` 必须是 `cpyos` / `cpyos-0.8.1`（无 `-dirty`）。
