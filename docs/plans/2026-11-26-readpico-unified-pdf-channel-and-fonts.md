@@ -1896,6 +1896,25 @@ rendersFromApp0/packsMissing/mayFallBack`），宿主测试
    ——`filePath` 躲开了，`findFile` 没躲开。已把两行都改成 `family != nullptr` 条件式并注释说明。
    ⇒ 加"可以是空"的新分支时，要顺着往下看**已有代码里第一个解引用点**，不是只看自己要改的那行。
 
+### 构建轮实况：两次失败都不是代码
+
+- **attempt 1**（21.98 s）：`*** [firmware.bin] Error 2` —— 是我自己 `pkill` 掉旧构建树的
+  SIGTERM 表现，且那次构建**根本没编到我的文件**（日志里 0 次提及）。
+- **attempt 2**（270.73 s）：`src/SystemCoreFont.cpp:339: error: assignment of read-only variable 'ok'`
+  —— 我抽 `inflateCarrier()` 时顺手给 `ok` 加了 `const`，而 CRC 不符时要写 `ok = false`。已去掉。
+- **attempt 3**（514.30 s）：`ld: final link failed: No space left on device`，
+  当时 `df -h /` = **126 MiB（100% 满）**。§4.5 记过这条：**卷满时失败长得像工具链/链接器 bug**。
+  两个 `.o` 都在（`SystemCoreFont.cpp.o` 08:16、`SdCardFontSystem.cpp.o` 08:11，都比我的源文件新），
+  ⇒ **代码编译通过，卡的是磁盘**。
+- 处置：只删**本会话自己**的两个闲置 release 缓存（`/private/tmp/cpyos_v2_cache` 1.8 G、
+  `cpyos_release_final` 1.3 G；`lsof +D` 确认无人持有，mtime 分别 11-24 / 11-25）。
+  **没碰** `cpyos_uicontract_cache`（2.7 G，7 分钟前还在写 = 别的会话在用）和
+  `dev_readpico_cache`（2.9 G，归属不明）。树内 `.cache`（663 M，可再生）保留 —— 它让增量构建快得多，
+  磁盘够了就不值得删。126 MiB → **3.2 GiB**。
+
+⇒ 记录这条是为了：**下次看到 `Error 2` / `collect2` 先 `df -h`，再怀疑代码**（§4.5 的同一个坑，
+这轮又踩了一次，只是这次日志足够直白）。
+
 ### 验收判据（构建完成后）
 
 - 构建 `[SUCCESS]` 且改动文件零 warning；`esp_app_desc.project_name` 仍是 `crossmux`
