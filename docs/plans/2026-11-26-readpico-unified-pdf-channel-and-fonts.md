@@ -2323,6 +2323,18 @@ python3 scripts/build_ui_font_subset.py --check-carriers
 
 ### 16.5 今晚增量（这些提交晚于 §16.2 的分类表，发版时并入）
 
+★ **今晚树上有约 60 个别的会话的脏文件**（`src/pdf/*`、`src/activities/**` 大半、
+`src/network/*`、`scripts/verify_release_artifacts.py`、`test/pdf_*`、`test/wifi_attempt/`、
+`src/util/BookFormat.h` 等）。属于本会话的只有：`src/activities/settings/LanguageSelectActivity.cpp`
+与 `scripts/tests/test_language_save_feedback.py`（其余我改过的都已提交）。两个直接后果：
+
+1. **任何 `git add -A` / `git commit -a` 都会把别人的 WIP 一起提交**——本会话所有提交都用显式路径，
+   并且提交后立刻 `git show --name-only` 复核文件清单（§15.23 记过一次近似事故）。
+2. **构建结果不再只反映我的代码**：`[SUCCESS]` 是在"别人的未提交代码也能编过"的前提下成立的，
+   反过来 `[FAILED]` 也未必是我改的（§15.22 说的正是这个）。判归属要看报错文件路径，
+   不能只看有没有 SUCCESS。
+
+
 | 文件 | 类别 | 依据 |
 |---|---|---|
 | `src/SystemCoreFont.{h,cpp}`、`src/SdCardFontSystem.{h,cpp}` | **B（整文件安全）** | 编辑前 `git status` 干净；内容 = 已提交历史 + 我的改动（`6c0cdcb0`）|
