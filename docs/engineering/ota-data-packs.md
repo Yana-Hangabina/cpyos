@@ -100,6 +100,34 @@ falls back to Pages/ghfast/gh-proxy only if that request fails. Routine "already
 up to date" checks therefore spend seconds, not a minute, on a network where
 most mirrors are blocked.
 
+
+Update (0.8.3, 2026-11-27) -- one mirror list, one probe, and the pack
+installer joined both:
+
+* `CrossMuxEndpoints.h`'s `CPYOS_DOWNLOAD_MIRRORS` is now **the** list (eight
+  entries after `ghproxy.homeboyc.cn` was added) and is no longer
+  `#ifdef CPYOS_OTA_MANIFEST_URL`-scoped. `src/FontExtras.cpp` previously kept a
+  private seven-entry copy, which is exactly the drift this file warns about;
+  `mirrorList()` reads the shared array.
+* The sampling loop that used to be inlined in `OtaUpdater::selectFastestDownloadUrl`
+  moved to `src/network/DownloadProbe.{h,cpp}`. `download_probe::selectUrl()` is
+  the only speed probe in the tree: it fetches the first 32 KiB of each candidate
+  through `HttpDownloader::probeUrl`, ranks by measured bytes/second with
+  first-byte latency as the tie-break, and returns the winner. Both OTA firmware
+  and font packs call it.
+* `FontExtras` probes only for packs of 512 KiB or more with more than one route
+  available, then rotates the winner to the front and installs through the normal
+  single-attempt path. Under that size, three TLS handshakes cost more than the
+  transfer saves.
+
+Why not `ping`: these are HTTP proxies, and an ICMP round trip does not measure
+what the device pays for. RTT ignores TCP setup, TLS handshake, the mirror's own
+origin fetch, and its bandwidth cap -- several of these mirrors deliberately
+throttle or drop ICMP, and a low-RTT mirror that is capped at 40 KB/s loses to a
+200 ms mirror streaming at 400 KB/s. `probeUrl` measures the actual goodput on
+the actual endpoint, is bounded (32 KiB, per-candidate timeout, and the caller
+already stops on cancel), and reuses the TLS path the download will use.
+
 Concrete release-side changes (in the public tree, at release time):
 
 ```python

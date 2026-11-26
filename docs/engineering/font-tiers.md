@@ -200,6 +200,41 @@ its own ids through `removeFont()` (which prunes every chain), and clearing the
 global map also dropped `UiScriptFont`'s small-language faces until the next
 scale change re-ran `apply()`.
 
+### The reclaim must be paired with a restore
+
+`NetworkStartup::prepare()` releases the font state before the Wi-Fi driver
+allocates. On these targets that state is not only reader-grade memory: the
+supplements -- including the reading core released from the data partition --
+are the **only registered faces covering CJK beyond the ~1,500-codepoint UI
+subset baked into app0**. An unreverted reclaim therefore leaves every screen
+drawn after it boxing characters the partition carries, which is what shipped as
+"晋江书籍列表一堆缺字" in 0.8.2: `CMD:FONTCORE` reported
+`carrier=1 sd=1 ready=1 faceInUse=1 tier=3500 problem=ok` while the same session
+logged `[FCM] missing glyph U+771F/U+6551/U+80E1` -- all of them inside the
+3,500 tier.
+
+So the release is armed for restore by the module that performed it
+(`NetworkStartup::armRenderMemoryRestore` side of the API), and the main loop
+performs it under the render lock when `font_restore::due()` says the network no
+longer needs the room: no driver command in flight, no station bring-up claim,
+no request or download hold, and the quiet floor since the reclaim elapsed.
+`background_work::active()` counts as a hold -- the queue services download too.
+
+Two rules follow, and both are the kind that get broken again:
+
+* A new caller that releases font state **for memory pressure** must go through
+  the same arming. A caller that releases because it is about to load something
+  else (the text-settings preview budget, a reader re-entry) is not under
+  pressure and keeps calling `ensureLoaded()` itself; arming there would only
+  schedule a redundant reload.
+* Do not "fix" this by making `prepare()` keep the supplements. The gate fires on
+  almost every entry on Read Pico (internal free is routinely below the 64 KiB
+  threshold), and the reclaim exists because the driver and TLS need the room.
+  The pairing is what makes it safe, not a smaller release.
+
+`test/font_restore_policy/` pins all four gating terms with a mutation each, and
+`test/file_publish/` pins the publish-outcome table the pack installer uses.
+
 The core UI faces are built at exactly the role sizes of the current
 typography scale (`pointsFor(SETTINGS.uiFontScale)`): 12/14/16 at the default
 Large scale, 8/10/12/14 at Compact, 10/12/14/16 at Standard. Every role gets a

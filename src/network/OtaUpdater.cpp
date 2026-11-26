@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "CrossMuxEndpoints.h"
+#include "DownloadProbe.h"
 #include "DownloadRoutes.h"
 #include "FirmwareBoardTag.h"
 #include "FirmwareFlasher.h"
@@ -79,35 +80,10 @@ std::string selectFastestDownloadUrl(const std::string& advertised, const int pr
       advertised, preferredMirror, CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRRORS,
       CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRROR_COUNT, includeAllMirrors ? 8 : 3, probeTimeoutMs,
       includeAllMirrors);
-  if (candidates.size() == 1) return candidates.front().url;
-
-  size_t best = SIZE_MAX;
-  uint32_t bestBps = 0;
-  uint32_t bestFirstByte = UINT32_MAX;
-  for (size_t i = 0; i < candidates.size(); ++i) {
-    const auto probe = HttpDownloader::probeUrl(candidates[i].url, 32768, probeTimeoutMs);
-    if (!probe.ok) {
-      LOG_INF("OTA", "probe %s: failed after %u ms", candidates[i].label.c_str(),
-              static_cast<unsigned>(probe.elapsedMs));
-      continue;
-    }
-    const uint32_t bps = probe.bytesPerSecond();
-    LOG_INF("OTA", "probe %s: %u KB in %u ms (%u KB/s, first byte %u ms)", candidates[i].label.c_str(),
-            static_cast<unsigned>(probe.bytes / 1024), static_cast<unsigned>(probe.elapsedMs),
-            static_cast<unsigned>(bps / 1024), static_cast<unsigned>(probe.firstByteMs));
-    if (best == SIZE_MAX || bps > bestBps || (bps == bestBps && probe.firstByteMs < bestFirstByte)) {
-      best = i;
-      bestBps = bps;
-      bestFirstByte = probe.firstByteMs;
-    }
-  }
-  if (best == SIZE_MAX) {
-    LOG_ERR("OTA", "all download routes failed to probe; falling back to %s", advertised.c_str());
-    return advertised;
-  }
-  LOG_INF("OTA", "download route: %s (%u KB/s)", candidates[best].label.c_str(),
-          static_cast<unsigned>(bestBps / 1024));
-  return candidates[best].url;
+  // The measuring loop is shared with the font packs (download_probe). It used
+  // to live here, which is why font downloads never measured anything and just
+  // walked the list in order -- the slowest route that answered won.
+  return download_probe::selectUrl(candidates, advertised, 32768, probeTimeoutMs, "OTA");
 }
 
 // Which mirror (if any) served the release manifest. The firmware and pack

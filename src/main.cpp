@@ -47,6 +47,7 @@
 #include "BackgroundWork.h"
 #include "CrossPointSettings.h"
 #include "NetworkStartup.h"
+#include "FontRestorePolicy.h"  // the pairing rule for NetworkStartup's render-memory reclaim
 #include "CrossPointState.h"
 #include "KOReaderCredentialStore.h"
 #include "MappedInputManager.h"
@@ -606,11 +607,6 @@ enum class BootResume : uint8_t {
 static bool deepSleepInProgress = false;
 
 #if FREEINK_CAP_TOUCH
-#if FREEINK_DEVICE_READPICO
-// Defer font I/O until after activity teardown releases its render lock.
-static bool sdFontReloadPending = false;
-#endif
-
 static bool finishWifiSessionWithoutRestart() {
   if (!BoardConfig::hasTouch()) return false;
   if (esp_sntp_enabled()) esp_sntp_stop();
@@ -621,9 +617,11 @@ static bool finishWifiSessionWithoutRestart() {
   NetworkStartup::powerDownRadio();
   delay(100);
   LOG_DBG("MAIN", "WiFi stopped without restart on touch device");
-#if FREEINK_DEVICE_READPICO
-  sdFontReloadPending = true;
-#endif
+  // The session that just ended reclaimed render memory on the way in, so the
+  // font state has to come back. This is no longer a local flag: arming the
+  // reclaim owner keeps a single reload path for both ways the state goes away
+  // (see NetworkStartup::prepare() and font_restore::due()).
+  NetworkStartup::rearmRenderMemoryRestore();
   return true;
 }
 #endif
@@ -1795,20 +1793,44 @@ void loop() {
   const unsigned long loopStartTime = millis();
   static unsigned long lastMemPrint = 0;
 
-#if FREEINK_CAP_TOUCH && FREEINK_DEVICE_READPICO
-  if (sdFontReloadPending) {
-    sdFontReloadPending = false;
-    const unsigned long reloadStart = millis();
-    LOG_DBG("MAIN", "Reloading SD font family after the network session");
-    {
-      // The independent render task shares the font maps and resident font objects.
-      RenderLock lock;
-      sdFontSystem.ensureLoaded(renderer);
-    }
-    LOG_DBG("MAIN", "SD font reload after network took %lu ms", millis() - reloadStart);
-    activityManager.requestUpdate();
-  }
+  // The render-memory reclaim in NetworkStartup::prepare() releases the font
+  // state, and on the pack targets that state includes the font-extension
+  // supplements -- the only registered faces covering CJK beyond app0's UI
+  // subset. Reload it as soon as the network no longer needs the room. Until
+  // this pairing existed every screen drawn after a network entry boxed
+  // characters the data partition carries (0.8.2: "晋江书籍列表一堆缺字").
+  {
+    font_restore::Situation situation;
+    situation.pending = NetworkStartup::renderMemoryRestorePending();
+    situation.radioIdle = NetworkStartup::radioIdle();
+    situation.stationClaimed = NetworkStartup::stationClaimed();
+    situation.networkHeld = NetworkStartup::networkHeld() || background_work::active();
+    situation.elapsedMs = static_cast<uint32_t>(millis() - NetworkStartup::renderMemoryArmedAtMs());
+    if (font_restore::due(situation)) {
+      NetworkStartup::clearRenderMemoryRestore();
+      const unsigned long reloadStart = millis();
+      {
+        // The independent render task shares the font maps and resident font objects.
+        RenderLock lock;
+        sdFontSystem.ensureLoaded(renderer);
+      }
+      // INFO, not DBG: this is the line that proves the reclaim was reverted, and
+      // the serial default level hides debug output (the 0.8.2 report was exactly
+      // a missing revert nobody could see).
+      LOG_INF("MAIN", "render memory reclaimed for the network was given back: %lu ms",
+              static_cast<unsigned long>(millis() - reloadStart));
+#if CROSSPOINT_VECTOR_FONTS
+      if (!sdFontSystem.hasSupplementFonts()) {
+        // Nothing could be stood up (usually PSRAM). Keep the pairing armed with a
+        // fresh timestamp so a later quiet window tries again; re-arming is what
+        // stops this from spinning the reload on every loop pass.
+        LOG_ERR("MAIN", "reload left no font supplement registered; retrying in a later quiet window");
+        NetworkStartup::rearmRenderMemoryRestore();
+      }
 #endif
+      activityManager.requestUpdate();
+    }
+  }
 
   gpio.setSharedConfirmPowerShortPressEmitsPower(SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::SLEEP);
   mappedInputManager.update();

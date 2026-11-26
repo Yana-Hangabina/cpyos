@@ -3264,3 +3264,168 @@ git push fork cpyos
 （6b5566c8 → 86ef6dcc，`status=identical`）。
 `-s ours` 不改内容：`git diff HEAD^1 HEAD` 为空，0.8.2 的 tag/Release/Pages 不受影响。
 **dev 不推送**（本地集成分支）。
+
+## 20. 「还是缺字」与「无法写入存储卡」：两半的真因都不是 core 字体本身（2026-11-27，dev）
+
+用户报 0.8.2 readpico 刷完后进晋江书籍列表仍有一堆方框（允许截图核对），e4plus 上想装
+中文扩展字体（8,105 档）验证覆盖，漫长下载后报【扩展字体下载失败 / 无法写入存储卡】。
+两边的直觉结论都是「core 没装上」——**两边都错**，而且错在不同的地方。
+
+### 20.1 缺字：core 明明在用，是**回收没有配对的恢复**
+
+`CMD:FONTCORE` 在同一台设备、同一次开机里报：
+
+```
+core carrier=1 sd=1 ready=1 faceInUse=1 tier=3500 problem=ok
+```
+
+分区里的 `CPFZ` 载体在、已释放到 `/fonts/CPYOSCJKCore/CPYOSCJKCore.ttf`、已注册、正被使用。
+所以 §15.14 那一整条「装载/释放/占用」链没有坏。坏的是它**活不过一次联网**：
+
+```
+<进入晋江 App>  [SDFS] font supplements: 1 families (7 UI roles)      ← 已注册
+               [NET] release render memory for network: psram=... internal free=... largest=...
+               [SDFS] unloaded supplement family 'CPYOSCJKCore'       ← NetworkStartup::prepare() 卸掉
+<打开书架/发现页>  [FCM] missing glyph U+771F / U+6551 / U+80E1 / U+6770   ← 真/救/胡/杰
+```
+
+`NetworkStartup::shouldReleaseRenderMemory()` 在 readpico 上几乎恒真（internal free
+常在 64 KiB 门槛以下），而它回收的是**整个字体状态**——supplement（含从数据分区释放的
+阅读 core）恰恰是 UI 唯一覆盖 3,500 字的来源，app0 内嵌只有 ~1,526 码位的 UI 子集。
+`releaseLoadedFont() → unloadSupplementFonts()` 之后，**没有任何普通界面会把它们装回来**：
+`ensureLoaded()` 只在阅读器/文字设置里调用，`sdFontReloadPending` 那块消费代码还被
+`#if FREEINK_CAP_TOUCH && FREEINK_DEVICE_READPICO` 关着，且只在**深睡醒来**时跑。
+于是联网之后画出来的每一页都退到 1,526 子集。四个被点的字里只有 箳 U+7B33 真的需要
+8,105 档；其余全在 3,500 内——**用户看到的"还是缺字"其实是被卸掉的字体，不是覆盖不够**。
+
+### 20.2 修法：把「回收—恢复」做成显式配对，规则只有一个属主
+
+* `src/FontRestorePolicy.h`（纯头、宿主可测）：`font_restore::due()` 判定四个条件——
+  有挂起回收、驱动侧没有在飞的命令（`!inFlight()`）、没有别的会话占住站点
+  （`!stationClaimed()`）、没有网络工作持有（`networkHeld()` 或 `background_work::active()`），
+  且静默期满 `kMinQuietMs = 1500`。
+* `NetworkStartup.{h,cpp}`：`prepare()` 真正回收后 arm（`renderMemoryRestorePending()` /
+  `renderMemoryArmedAtMs()`），提供 `rearmRenderMemoryRestore()` / `clearRenderMemoryRestore()`。
+  回收方自己记账，别处不再猜。
+* `src/main.cpp`：删掉 `sdFontReloadPending`，统一一个消费块——`due()` 通过才在
+  `RenderLock` 下 `sdFontSystem.ensureLoaded(renderer)`；若加载后仍没有 supplement
+  （SD 上真没字体），重新 arm 而不是静默放弃；然后 `requestUpdate()`。
+  原来那块只服务「深睡后恢复」的 Read Pico 专用代码被它取代，非触摸/C3 也一并受益。
+
+`test/font_restore_policy/`（9 检查 + 5 个变异全部检出）钉住四个门槛各自都能拦住恢复。
+
+### 20.3 下载失败：`X.part.part` 与**五种原因共用一句"无法写入存储卡"**
+
+`FontExtras` 把**自己已经叫 `CPYOSCJKCore.ttf.part` 的暂存路径**交给 `downloadToFile()`，
+后者按 `<dest>.part` 约定又加一层，于是设备上真的落下一个 0 字节的
+`/.fonts/CPYOSCJKCore/CPYOSCJKCore.ttf.part.part`（§61.6 那个坏簇链家族的成员），
+而多出来的那次 FAT rename 毫无收益。更糟的是**错误归因**：无 Wi-Fi、超时、HTTP 非 2xx、
+SHA-256 不符、卡上放不下，五者全部塌成 `Failure::SdCard`，UI 只会说「无法写入存储卡」。
+漫长的下载 = 线路慢或中途断，跟存储卡没关系，**用户被指向了唯一不需要处理的方向**。
+e4plus 的 core 面（971,556 B）完好，也证实卡本身能写。
+
+同类「调用方已有 `.part` 却再套一层」的站点全树扫到三处，全部改掉：
+`src/FontExtras.cpp`、`src/plugins/PluginCatalog.cpp`（`plugin.part`）、
+`src/activities/apps/airpage/AirPageActivity.cpp`（`kDownloadPartPath`，两个调用点）。
+
+### 20.4 修法：暂存归属显式化 + 发布阶梯 + 具名失败
+
+* `HttpDownloader` 新增 `Staging::InPlace / CallerOwned`（末位默认参数，其余调用方零改动）。
+  `CallerOwned` 表示「这条路径就是调用方的 scratch，验证归我」，不再套后缀、不再二次改名。
+* `src/util/FilePublish.{h,cpp}` + `FilePublishRules.h`（纯判定表）：把「发布到最终名」收敛成
+  一个属主。阶梯 rename → remove+rename → 原地逐字节覆盖；判定为
+  `Renamed / Replaced / CopiedOver / SourceMissing / DestinationStuck / CopyFailed`。
+  第三条是 §22.5b 那条 FAT 规则的正面处理：**rename 不替换已存在文件**，而坏簇链会让
+  `remove` 失败——两者都不该静默变成「下载失败」。覆盖前先查可用空间，够才写。
+  `FontExtras` 的安装落盘与 `PluginCatalog::installFile()/saveCatalogCache()` 都改走它。
+* 失败分类补 `Failure::SdFull`，i18n 新增 `STR_FONT_EXTRAS_NO_SPACE`
+  （「存储卡空间不足」/ "The SD card is full"），并在写文件之前做空间预检。
+* `font_extras::lastDetail()` 把机器可读的细节带回 UI：`FontExtrasActivity::failureBody()`
+  显示「译文原因 - 具体细节」（哪条线路、HTTP 码、差多少字节、目标路径），
+  错误卡与离线降级提示都用它；入口清 detail，`clearScratch()` 同时清 `X.part` 与
+  旧版遗留的 `X.part.part`。
+
+### 20.5 镜像与「设备自动选最快线路」
+
+* 用户提的两个镜像：`ghproxy.net/` **0.8.0 起就在列表里**，本轮补上
+  `ghproxy.homeboyc.cn/`；因 §48 实测它曾对 release asset 返回 403，排在末位
+  （探测会自己把它淘汰，不会因此变慢）。
+* 清单唯一化：`CPYOS_DOWNLOAD_MIRRORS` 从 `#ifdef CPYOS_OTA_MANIFEST_URL` 里挪出来，
+  成为 OTA 与字体扩展共用的**同一份**；删掉 `src/FontExtras.cpp` 里那份 7 条的
+  `kFallbackMirrors` 手写副本（两份必然漂移，AGENTS §60.6 同一教训）。
+* 探测抽取：原先只有 OTA 内联一段采样循环。新增 `src/network/DownloadProbe.{h,cpp}`：
+  `bestIndex()` 纯选择（按测得 bps，first-byte 破平，并列取更早者）+
+  `selectUrl()` 用 `HttpDownloader::probeUrl` 每条线路拉前 32 KiB 实测。
+  `OtaUpdater::selectFastestDownloadUrl()` 改为调用它，`FontExtras` 在
+  **包体 ≥512 KiB 且候选 >1** 时先探测、把最快线路旋到首位（小文件付不起三次握手）。
+* **为什么不用 ping**：这些是 HTTP 代理，ICMP RTT 不等于设备实际要付的时间——
+  不含 TCP/TLS 建立、不含镜像自己回源、也不含它的带宽上限；有镜像直接禁 ICMP，
+  而 §59.10 已证明这条链路上真正会变的量是 goodput。`probeUrl` 测的就是实际端点的实际吞吐，
+  有界（32 KiB、每候选独立超时、可取消），且复用下载本身要走的 TLS 路径。
+
+### 20.6 测试与工程约束
+
+* 新增 `test/font_restore_policy/`（9 + 5 变异）、`test/file_publish/`（177：6 个手写现场用例
+  + 32 组合性质扫描 + 六种 Outcome 可达性正对照；6 个变异全部检出）。
+* 新增 `scripts/tests/test_download_staging.py`（CI 会 discover 到）：解析全部 `downloadToFile`
+  调用、识别「目的地是由 `... + ".part"` 绑定的变量」这类暂存名，要求它必须显式
+  `Staging::CallerOwned`；含好/坏形状双向 fixture 与「真实树至少解析到 6 处」的下限。
+  实测把 `FontExtras` 的 `CallerOwned` 临时删掉，它会准确报 `src/FontExtras.cpp: temp`。
+* i18n：1881 → **1882 键**，EN 内嵌 blob 32,712 / 32,767（**余 55 B**）——
+  下一批英文键必须先跑 `gen_i18n.py` 再动笔；键数变了 ⇒ 与本机数据分区必须配套整包重刷。
+
+### 20.7 真机验证（2026-11-27，readpico / `/dev/cu.usbmodem1301`，两槽 + 六个数据包）
+
+镜像 6,015,904 B，`esp_app_desc.project_name=crossmux`（version 字段现在是
+`backup/dev-pre-reconcile-202611` —— 别的会话建了那个 tag，`git describe` 就取到它，
+不是别的树的构建）；RAM **94,440 B (28.8%)**、Flash **6,010,639 / 6,291,456 (95.5%)**。
+`exp/flash_device.sh` 写 app0 + 六个 blob，六个包头回读一致
+（i18n **1882 键 / 354,380 B**、core `CPFZ v1 tier=3500 packed=642855 raw=971556`）；
+同一镜像再写 app1（`0x610000–0x00bccfff`，pdfmod 未碰），两次 `Hash of data verified.`；
+`0xe70000` 的 12 个出厂字节仍在保留区间内、未被擦。
+
+**回收—恢复配对（本轮主修）在真机上成对出现，且缺字归零**：
+
+```
+[5697] [NET] before font reclaim: ... PSRAM free=3200540
+[5701] [NET] after font reclaim:  ... PSRAM free=4450860     ← +1.25 MB，supplement 被卸
+[7654] [SDFS] font supplements: 1 families at 16pt (7 UI roles)
+[7801] [MAIN] render memory reclaimed for the network was given back: 591 ms
+```
+
+- 整场会话 `[FCM] missing glyph` **0 条**（修复前同一台设备同一入口是 4 条：
+  U+771F/U+6551/U+80E1/U+6770）。
+- 决定性画面：未登录走 **发现 → 古言** 榜单（`discovery 古言 page 1: 98 rows`，
+  GBK 34,793 B），截帧 `artifacts/jjwxc-font-20261127-online/03_list.png` 逐行干净
+  —— 黑化/造物主/逢魔/巡礼/阴湿/病态/伪君子/女尊/强夺/招惹/燎野 全部是 3,500 档内、
+  app0 UI 子集外的字。
+- `CMD:FONTCORE` 全程 `carrier=1 sd=1 ready=1 faceInUse=1 tier=3500 problem=ok`，
+  并且数据分区 core 与 SD 面从此同源（不再有 §66 那条 `keeping the installed face` ERR）。
+
+**下载那半：错误不再被说成存储卡，但 10 MB 包在本机链路上取不下来**
+
+- 走真实 UI 路径装 `中文扩展（含日文假名）9.9 MB`：静默连上保存的网络
+  （`connecting saved network` → `saved network connect ok`，不弹 Wi-Fi 页），
+  worker 全程持 240 MHz 锁；探测按预期发生并打出数字：
+
+```
+[FEXT] probe github: 5 KB in 13470 ms (0 KB/s, first byte 1417 ms)
+[FEXT] probe mirror: failed after 6543 ms
+[FEXT] error (6): 下载失败          ← 旧版这里会说「无法写入存储卡」
+```
+
+- 同一时刻同一 URL 在 Mac 上（同一 AP、`--noproxy`）：**direct 144 KB/s、gh-proxy.org
+  123 KB/s，TTFB 1.4–1.7 s**。所以设备侧不是「镜像慢」，而是**设备的 TLS 传输在十几秒内
+  断流**（`wolfSSL request failed: status -1`），两次真实尝试分别在 18.3 s / 7.0 s 断开。
+  这推翻了「线路慢」的省事解释，是一个**尚未收盘的独立问题**（下一步按 §60.11 用
+  `CMD:HEAPINFO` + `probe` 拆分握手/首字节/持续流，并和 OTA 的测速路径对拍）。
+- 因此本轮不宣称「8k 版覆盖」已被证明：设备上仍是 `tier=3500`，`installed packs: 1`
+  （emoji-full）。8,105 档的覆盖验证要在能跑满 100 KB/s 的网络上做。
+- 顺带把探测的措辞改成诚实的：当所有线路都测不出吞吐时打
+  `no route measured any throughput; using <label> (first byte N ms, transfer broke)`，
+  而不是把一条 0 KB/s 的失败线路说成「选中的快线路」。
+
+**另一件与本轮无关但要知道的事**：设备上那次会话的 `sid` 已失效
+（`shelf redirected to .../my/login -- the session is dead`、`在线书架 -> 需要登录`）。
+**没有**为验证去触发任何登录或验证码请求（每次都是风控计数）；需要在线书架的用户
+要自己在设备上重新登录或用 §62 的网页会话导入。
