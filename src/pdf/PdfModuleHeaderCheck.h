@@ -1,21 +1,16 @@
 #pragma once
 
-// Pre-erase validation of a pdfmod image's header geometry.
+// Pre-erase and pre-load validation of a pdfmod image header.
 //
-// Why this exists on its own, when the loader already verifies CRCs: the loader's check
-// happens AFTER the partition has been erased.  A truncated or spliced file with an intact
-// 80-byte header therefore used to pass inspection, erase the one working engine, and then
-// be rejected on load -- leaving the reader with no PDF capability and this board has no
-// BOOT/RESET button, so recovery means a full web flash.  Anything that can be caught
-// before the erase must be caught before the erase.
+// Two classes of failure, and they need different remedies:
+//   * structural -- truncated/spliced/geometry broken: the file cannot run here
+//   * compatibility -- intact image, but engineAbi/hostApi/layoutKey belong to a
+//     different app contract: the file is fine and a matching engine must be
+//     installed
+// The loader classifies them so the reader can offer the update path instead of
+// "SD 卡无 /pdfmod.bin"; the installer runs the same predicate before erasing.
 //
-// The rules mirror what `scripts/build_pdf_module.py` actually emits (see
-// docs/engineering/pdf-xip.md, "Module layout"), so a valid image cannot be refused by an
-// over-strict predicate: sections are 64 KiB aligned, laid out in order, and the file ends
-// at `dataOffset + dataSize`.  The test suite asserts this against the real, current
-// `build/pdfmod.bin` rather than only against hand-written vectors.
-//
-// Pure: no ESP, no filesystem. Compiled by the app, the module loader and the host test.
+// Pure: no ESP, no filesystem. Compiled by the app, the module loader and tests.
 #include <cstddef>
 #include <cstdint>
 
@@ -28,6 +23,8 @@ enum class Status : uint8_t {
   BadMagic,
   BadVersion,
   AbiMismatch,
+  HostApiMismatch,
+  LayoutMismatch,
   CodeOffsetWrong,
   CodeEmpty,
   SectionsOverlap,   // rodata/data do not start after the section before them
@@ -37,14 +34,24 @@ enum class Status : uint8_t {
   BssTooLarge,
 };
 
-// `fileBytes`  -- size of the image being inspected
-// `partitionBytes` -- size of the pdfmod partition, 0 when unknown (skip that check)
-// `expectAbi`  -- the ABI the running app was built for
-inline Status check(const PdfModuleHeader& h, const uint64_t fileBytes, const uint64_t partitionBytes,
-                    const uint32_t expectAbi) {
+// True for "this is a valid engine, just for another app contract".  Those are
+// fixed by downloading/installing the right image, not by power-cycling.
+constexpr bool isCompatibilityStatus(const Status status) {
+  return status == Status::AbiMismatch || status == Status::HostApiMismatch ||
+         status == Status::LayoutMismatch;
+}
+
+// `fileBytes`      -- size of the image being inspected
+// `partitionBytes` -- size of the partition, 0 when unknown (skip that check)
+inline Status check(const PdfModuleHeader& h, const uint64_t fileBytes, const uint64_t partitionBytes) {
   if (h.magic != kPdfModuleMagic) return Status::BadMagic;
   if (h.version != kPdfModuleVersion) return Status::BadVersion;
-  if (h.abi != expectAbi) return Status::AbiMismatch;
+  if (h.abi != kPdfModuleAbiVersion) return Status::AbiMismatch;
+  if ((h.hostApi >> 16) != static_cast<uint32_t>(kPdfModuleHostApiMajor) ||
+      (h.hostApi & 0xFFFFu) > static_cast<uint32_t>(kPdfModuleHostApiMinor)) {
+    return Status::HostApiMismatch;
+  }
+  if (h.layoutKey != kPdfModuleLayoutKey) return Status::LayoutMismatch;
   // Code always follows the 64 KiB header sector, and .rodata/.data are aligned above it:
   // the loader maps these offsets directly, so an unexpected offset is a corrupt image.
   if (h.codeOffset != kPdfModuleHeaderBytes) return Status::CodeOffsetWrong;
@@ -70,6 +77,8 @@ inline const char* reason(const Status status) {
     case Status::BadMagic: return "not a CPYOS PDF engine image";
     case Status::BadVersion: return "image format not supported";
     case Status::AbiMismatch: return "engine ABI does not match this firmware";
+    case Status::HostApiMismatch: return "engine host API does not match this firmware";
+    case Status::LayoutMismatch: return "engine memory layout does not match this firmware";
     case Status::CodeOffsetWrong: return "code section offset is wrong";
     case Status::CodeEmpty: return "code section is empty";
     case Status::SectionsOverlap: return "sections overlap";
@@ -78,7 +87,7 @@ inline const char* reason(const Status status) {
     case Status::EntryOutsideCode: return "entry point is outside the code section";
     case Status::BssTooLarge: return "zero-data size is absurd";
   }
-  return "invalid image";
+  return "unknown";
 }
 
 }  // namespace pdf_header

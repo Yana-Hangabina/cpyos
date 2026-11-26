@@ -1,36 +1,49 @@
 #pragma once
 
-// Pure, host-testable parser for the PDF engine update manifest.  The device
-// fetches this tiny text file, checks it is meant for the running firmware
-// (appTag == the SHA-256 esptool stores at image offset 0xb0), and only then
-// downloads the paired pdfmod.bin.  Keeping parsing here (no ESP/HTTP deps)
-// lets a host test pin every field rule; the install itself reuses
-// pdf_module::installFromSdFile, which re-validates the header + appTag before
-// it erases anything, so a bad manifest can never overwrite a working engine.
+// Pure, host-testable parser for the PDF engine update manifest.
 //
-// Line format (TAB-separated, trailing newline allowed):
-//   url<TAB>size<TAB>sha256hex<TAB>appTaghex
+// The manifest is a rolling index: one line per published engine, kept forever.
+// A device picks the newest line that matches its own compatibility class, so a
+// user who flashes an older firmware can still get the latest engine ever built
+// for that contract.  The running app is never asked to accept an image from a
+// different class -- it downloads only what it can run.
+//
+// Format (TAB-separated, trailing newline allowed):
+//   PDFENG2
+//   url<TAB>size<TAB>sha256hex<TAB>engineAbi<TAB>hostApiMajor<TAB>hostApiMinor<TAB>layoutKeyHex<TAB>engineRev<TAB>buildIdHex
+//
 //   - url: https:// asset location (the caller applies the gh-proxy shortlist)
-//   - size: blob bytes, 512 .. 4 MiB (the pdfmod partition is 1.875 MiB)
-//   - sha256hex: 64 hex chars, integrity of the downloaded blob
-//   - appTaghex: 64 hex chars, SHA-256 of the firmware ELF this engine is for
+//   - size: blob bytes, 512 .. 4 MiB
+//   - sha256hex: integrity of the downloaded blob
+//   - engineAbi/hostApi/layoutKey: the compatibility class (see PdfModuleApi.h)
+//   - engineRev: monotonically increasing build counter; highest wins
+//   - buildIdHex: sha256(firmware ELF) for provenance only
 #include <array>
 #include <cctype>
 #include <cstdint>
 #include <cstdlib>
 #include <string>
 
+#include "PdfModuleApi.h"
+
 namespace pdf_engine {
 
 constexpr uint64_t kMinBlobBytes = 512;
 constexpr uint64_t kMaxBlobBytes = 4ull * 1024 * 1024;
 constexpr size_t kMaxUrlBytes = 512;
+constexpr size_t kMaxEntries = 16;
+constexpr const char* kManifestHeader = "PDFENG2";
 
-struct Release {
+struct Entry {
   std::string url;
   uint64_t size = 0;
   std::array<uint8_t, 32> sha256{};
-  std::array<uint8_t, 32> appTag{};
+  uint32_t engineAbi = 0;
+  uint16_t hostApiMajor = 0;
+  uint16_t hostApiMinor = 0;
+  uint32_t layoutKey = 0;
+  uint32_t engineRev = 0;
+  std::array<uint8_t, 32> buildId{};
 };
 
 inline bool parseHexByte(const char* hex, uint8_t& out) {
@@ -67,54 +80,132 @@ inline std::string hex32Lower(const std::array<uint8_t, 32>& bytes) {
   return out;
 }
 
-// Accepts a single manifest line (surrounding whitespace/newline trimmed).
-// Returns false on any malformed or out-of-range field, and never partially
-// fills `out` on failure.
-inline bool parseRelease(const std::string& text, Release& out) {
+inline bool parseU32Dec(const std::string& text, uint32_t& out) {
+  if (text.empty() || text.size() > 10) return false;
+  char* end = nullptr;
+  const unsigned long long v = std::strtoull(text.c_str(), &end, 10);
+  if (end == nullptr || *end != '\0' || v > 0xFFFFFFFFull) return false;
+  out = static_cast<uint32_t>(v);
+  return true;
+}
+
+inline bool parseU32HexOrDec(const std::string& text, uint32_t& out) {
   std::string s = text;
+  int base = 10;
+  if (s.size() > 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
+    s = s.substr(2);
+    base = 16;
+  }
+  if (s.empty() || s.size() > 8) return false;
+  char* end = nullptr;
+  const unsigned long v = std::strtoul(s.c_str(), &end, base);
+  if (end == nullptr || *end != '\0' || v > 0xFFFFFFFFul) return false;
+  out = static_cast<uint32_t>(v);
+  return true;
+}
+
+inline void trimLine(std::string& s) {
   while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ' || s.back() == '\t')) s.pop_back();
   size_t start = 0;
   while (start < s.size() && (s[start] == ' ' || s[start] == '\t')) ++start;
-  s = s.substr(start);
+  s.erase(0, start);
+}
 
-  std::array<std::string, 4> fields;
+// Parses one TAB-separated line into an Entry.  Returns false on any malformed
+// field and never partially fills `out` on failure.
+inline bool parseEntry(const std::string& line, Entry& out) {
+  std::array<std::string, 9> fields;
   size_t n = 0;
   size_t fstart = 0;
-  for (size_t i = 0; i <= s.size(); ++i) {
-    if (i == s.size() || s[i] == '\t') {
-      if (n >= 4) return false;  // too many fields
-      fields[n++] = s.substr(fstart, i - fstart);
+  for (size_t i = 0; i <= line.size(); ++i) {
+    if (i == line.size() || line[i] == '\t') {
+      if (n >= fields.size()) return false;  // too many fields
+      fields[n++] = line.substr(fstart, i - fstart);
       fstart = i + 1;
     }
   }
-  if (n != 4) return false;
+  if (n != fields.size()) return false;
 
   const std::string& url = fields[0];
   if (url.empty() || url.size() > kMaxUrlBytes) return false;
   if (url.rfind("https://", 0) != 0) return false;  // TLS only; the transport is wolfSSL
-  // Reject control chars / embedded whitespace in the URL.
   for (const char c : url) {
     if (static_cast<unsigned char>(c) <= 0x20 || static_cast<unsigned char>(c) == 0x7F) return false;
   }
 
+  Entry cand;
+  cand.url = url;
   char* end = nullptr;
   const unsigned long long size = std::strtoull(fields[1].c_str(), &end, 10);
   if (end == nullptr || *end != '\0' || size < kMinBlobBytes || size > kMaxBlobBytes) return false;
-
-  Release cand;
-  cand.url = url;
   cand.size = size;
   if (!parseHex32(fields[2], cand.sha256)) return false;
-  if (!parseHex32(fields[3], cand.appTag)) return false;
+
+  uint32_t abi = 0;
+  if (!parseU32Dec(fields[3], abi)) return false;
+  uint32_t major = 0;
+  uint32_t minor = 0;
+  if (!parseU32Dec(fields[4], major) || major > 0xFFFFu) return false;
+  if (!parseU32Dec(fields[5], minor) || minor > 0xFFFFu) return false;
+  uint32_t layout = 0;
+  if (!parseU32HexOrDec(fields[6], layout)) return false;
+  if (!parseU32Dec(fields[7], cand.engineRev)) return false;
+  if (!parseHex32(fields[8], cand.buildId)) return false;
+
+  cand.engineAbi = abi;
+  cand.hostApiMajor = static_cast<uint16_t>(major);
+  cand.hostApiMinor = static_cast<uint16_t>(minor);
+  cand.layoutKey = layout;
   out = std::move(cand);
   return true;
 }
 
-// True when `release` is built for the running firmware image (its appTag equals
-// the 32-byte ELF SHA the loader compares against).  A false here means the
-// device should NOT download the blob -- it cannot be installed anyway.
-inline bool isForRunningImage(const Release& release, const std::array<uint8_t, 32>& runningAppTag) {
-  return release.appTag == runningAppTag;
+// Parses the whole manifest.  `count` receives the number of entries; returns
+// false if any entry is malformed or the header line is missing, so a corrupted
+// index is refused instead of silently hiding the compatible line.
+inline bool parseManifest(const std::string& text, std::array<Entry, kMaxEntries>& out, size_t& count) {
+  count = 0;
+  bool sawHeader = false;
+  size_t pos = 0;
+  while (pos <= text.size()) {
+    size_t eol = text.find('\n', pos);
+    if (eol == std::string::npos) eol = text.size();
+    std::string line = text.substr(pos, eol - pos);
+    pos = eol + 1;
+    trimLine(line);
+    if (line.empty() || line[0] == '#') continue;
+    if (!sawHeader) {
+      if (line != kManifestHeader) return false;
+      sawHeader = true;
+      continue;
+    }
+    if (count >= out.size()) return false;  // bounded: refuse rather than truncate
+    if (!parseEntry(line, out[count])) return false;
+    ++count;
+  }
+  return sawHeader && count > 0;
+}
+
+// True when `entry` can run on an app built from this tree.
+constexpr bool matchesThisApp(const Entry& entry) {
+  return entry.engineAbi == kPdfModuleAbiVersion &&
+         entry.hostApiMajor == kPdfModuleHostApiMajor &&
+         entry.hostApiMinor <= kPdfModuleHostApiMinor &&
+         entry.layoutKey == kPdfModuleLayoutKey;
+}
+
+// Picks the newest compatible entry.  Ties keep the earlier line, so the
+// publisher controls the order for equal revisions.
+inline bool selectForApp(const std::array<Entry, kMaxEntries>& entries, const size_t count, Entry& out) {
+  bool found = false;
+  for (size_t i = 0; i < count; ++i) {
+    if (!matchesThisApp(entries[i])) continue;
+    if (!found || entries[i].engineRev > out.engineRev) {
+      out = entries[i];
+      found = true;
+    }
+  }
+  return found;
 }
 
 }  // namespace pdf_engine

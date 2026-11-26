@@ -39,6 +39,10 @@ static PdfModuleHeader valid() {
   h.magic = kPdfModuleMagic;
   h.version = kPdfModuleVersion;
   h.abi = kPdfModuleAbiVersion;
+  h.hostApi = kPdfModuleHostApi;
+  h.layoutKey = kPdfModuleLayoutKey;
+  h.engineRev = 42;
+  for (int i = 0; i < 32; ++i) h.buildId[i] = static_cast<uint8_t>(i);
   h.headerBytes = kPdfModuleHeaderBytes;
   h.codeOffset = kPdfModuleHeaderBytes;
   h.entryOffset = 0x32b8;
@@ -54,7 +58,7 @@ static constexpr uint64_t kValidFileBytes = 0x1C6E88;  // the size the vectors a
 
 static Status of(const PdfModuleHeader& h, const uint64_t fileBytes = kValidFileBytes,
                  const uint64_t partBytes = kPartBytes) {
-  return pdf_header::check(h, fileBytes, partBytes, kPdfModuleAbiVersion);
+  return pdf_header::check(h, fileBytes, partBytes);
 }
 
 static void testAcceptsAWellFormedImage() {
@@ -82,6 +86,17 @@ static void testRefusesEachBrokenField() {
     check(of(h) == Status::AbiMismatch, "an engine one ABI behind is refused");
     h.abi = kPdfModuleAbiVersion + 1;
     check(of(h) == Status::AbiMismatch, "and one ahead");
+  }
+  {
+    PdfModuleHeader h = valid();
+    h.hostApi = (kPdfModuleHostApiMajor + 1u) << 16;
+    check(of(h) == Status::HostApiMismatch, "a newer host API major is incompatible");
+  }
+  {
+    PdfModuleHeader h = valid();
+    h.layoutKey ^= 1u;
+    check(of(h) == Status::LayoutMismatch, "a different memory layout is incompatible");
+    check(pdf_header::isCompatibilityStatus(Status::LayoutMismatch), "layout is fixable by an engine update");
   }
   {
     auto h = valid();
@@ -141,6 +156,7 @@ static void testRefusesTruncation() {
 static void testReasonStringsCoverEveryStatus() {
   // A refusal with no message is a refusal the user cannot act on; the UI prints these.
   const Status all[] = {Status::Ok, Status::BadMagic, Status::BadVersion, Status::AbiMismatch,
+                        Status::HostApiMismatch, Status::LayoutMismatch,
                         Status::CodeOffsetWrong, Status::CodeEmpty, Status::SectionsOverlap,
                         Status::FileTooSmall, Status::PartitionTooSmall, Status::EntryOutsideCode,
                         Status::BssTooLarge};
@@ -164,7 +180,7 @@ static void testRealImage(const char* path) {
   PdfModuleHeader h{};
   in.read(reinterpret_cast<char*>(&h), sizeof(h));
   check(static_cast<bool>(in), "read the header of the built image");
-  const Status status = pdf_header::check(h, bytes, kPartBytes, kPdfModuleAbiVersion);
+  const Status status = pdf_header::check(h, bytes, kPartBytes);
   check(status == Status::Ok,
         std::string("build/pdfmod.bin passes its own pre-erase check (") + pdf_header::reason(status) + ")");
   std::printf("  real image: %llu bytes, abi=%u code=%u rodata=%u data=%u bss=%u -> %s\n",
@@ -172,7 +188,7 @@ static void testRealImage(const char* path) {
               h.bssSize, pdf_header::reason(status));
   // And the same image, truncated by one byte, must be refused: the check is not vacuous on
   // real data just because it happens to be well-formed.
-  check(pdf_header::check(h, bytes - 1, kPartBytes, kPdfModuleAbiVersion) == Status::FileTooSmall,
+  check(pdf_header::check(h, bytes - 1, kPartBytes) == Status::FileTooSmall,
         "the real image truncated by one byte is refused");
 }
 

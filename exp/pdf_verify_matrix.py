@@ -7,9 +7,9 @@ CMD:PDFMODINSTALL, CMD:PDFENGUPDATE, and CMD:PDFSELACTION 100..103 for key
 widening).  Optical questions are not asserted; they need a framebuffer capture and eyes.
 The only judgement this script cannot supply is what a merged paragraph looks like.
 
-★ Run this against a **readpico_pdf** image only.  Most assertions parse LOG_INF
+★ Run this against a **readpico_pdf_jjwxc** image only.  Most assertions parse LOG_INF
 lines (reflow merge / sel probe / engine loaded / PDFMODINSTALL status), and
-env:readpico_pdf sets -DLOG_LEVEL=2; a nightly or release build compiled at a
+env:readpico_pdf_jjwxc sets -DLOG_LEVEL=2; a nightly or release build compiled at a
 lower level prints nothing and every parse would fail for that reason alone,
 which is not a feature failure.
 
@@ -202,7 +202,7 @@ def parse_widen(lines: list[str]):
 ENGINE_SHAPE_RE = re.compile(
     r"reflow engine: (\d+) blocks -> (\d+) paragraphs split=(on|off)")
 ENGINE_STATUS_RE = re.compile(
-    r"engine status: loaded=(\d) abi=(\d+) runningTag=([0-9a-f]{12}|\(none\)) open=(\d+)")
+    r"engine status: loaded=(\d) abi=(\d+) buildId=([0-9a-f]{12}|\(none\)) open=(\d+)")
 
 
 def parse_engine_shape(lines):
@@ -226,10 +226,13 @@ def local_expectations():
     import pathlib
     root = pathlib.Path(__file__).resolve().parents[1]
     abi = None
+    layout = None
     try:
         text = (root / "src/pdf/PdfModuleApi.h").read_text()
         abi = int(re.search(r"kPdfModuleAbiVersion\s*=\s*(\d+)", text).group(1))
-    except (OSError, AttributeError):
+        keys = re.findall(r"kPdfModuleLayoutKey\s*=\s*(0x[0-9A-Fa-f]+)u;", text)
+        layout = int(keys[1], 16) if len(keys) >= 2 else None  # readpico flash layout
+    except (OSError, AttributeError, IndexError):
         pass
     # Every staged channel, not just the production one: the updater's URL is a build
     # flag, and comparing a test-channel device against the production file produced a
@@ -238,10 +241,15 @@ def local_expectations():
     tags = {}
     for channel in ("pdf-engine", "pdf-engine-test", "pdf-engine-mismatch"):
         try:
-            fields = (root / "site" / channel / "manifest-v1.txt").read_text().strip().split("\t")
-            if len(fields) == 4:
-                tags[channel] = fields[3].lower()[:12]
-        except OSError:
+            lines = [ln.strip() for ln in (root / "site" / channel / "manifest-v2.txt").read_text().splitlines() if ln.strip()]
+            if not lines or lines[0] != "PDFENG2":
+                continue
+            for ln in lines[1:]:
+                f = ln.split("\t")
+                if len(f) == 9 and int(f[3]) == abi and int(f[6], 16) == layout:
+                    tags[channel] = f[8].lower()[:12]
+                    break
+        except (OSError, ValueError):
             continue
     return abi, tags
 

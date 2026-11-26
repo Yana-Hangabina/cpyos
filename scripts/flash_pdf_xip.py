@@ -167,7 +167,7 @@ def project_name(image: Path) -> str:
     return field.split(b"\0", 1)[0].decode("latin1")
 
 ROOT = Path(__file__).resolve().parents[1]
-BUILD = ROOT / ".pio" / "build" / "readpico_pdf"
+BUILD = ROOT / ".pio" / "build" / "readpico_pdf_jjwxc"
 ARCHIVE = ROOT / "artifacts" / "pdf-xip" / "flashes"
 PART_CSV = ROOT / "partitions_readpico_xip.csv"
 PDFMOD = ROOT / "build" / "pdfmod.bin"
@@ -364,39 +364,62 @@ def read_device_partitions(port: str) -> dict[str, tuple[int, int]] | None:
 
 
 def check_pairing(elf: Path, module: Path) -> None:
-    """Refuse to flash an app whose ELF does not match the module's appTag.
+    """Refuse to flash an app/engine pair that does not belong to one build.
 
-    The module resolves host symbols to absolute addresses from one exact
-    firmware ELF; pairing them by hand is how a stale engine crashes inside
-    MuPDF's first read.  The device enforces the same rule at load time — this
-    stops it before the flash instead.
+    Runtime compatibility is decided by engineAbi/hostApi/layoutKey (see
+    PdfModuleApi.h), not by the ELF digest.  A *flash* is different: the two
+    images are written together, so a build-id mismatch here means the operator
+    picked a stale pdfmod.bin, which is exactly the mistake this check exists to
+    catch before the partition is erased.
     """
     if not elf.is_file():
         raise SystemExit(f"missing {elf}; cannot verify the app/module pairing")
     digest = hashlib.sha256(elf.read_bytes()).digest()
     with module.open("rb") as stream:
-        head = stream.read(8)  # magic, version, abi
-        stream.seek(60)  # PdfModuleHeader.appTag
-        tag = stream.read(32)
-    # The ABI field, not just the tag: an app and a module can be built from the same tree
-    # and still disagree about the ops table if the number is duplicated anywhere.  It was
-    # (scripts/build_pdf_module.py carried `ABI = 2  # must match kPdfModuleAbiVersion`), so
-    # a bump left the image stamped 2 -- the device would refuse it after a full flash,
-    # which is a worse place to learn that than here.  Read the expected value from the
-    # header so this check cannot itself go stale.
-    header = (ROOT / "src" / "pdf" / "PdfModuleApi.h").read_text(encoding="utf-8")
-    want_abi = int(re.search(r"kPdfModuleAbiVersion\s*=\s*(\d+)", header).group(1))
-    got_abi = int.from_bytes(head[6:8], "little")
-    if got_abi != want_abi:
+        head = stream.read(100)
+    if len(head) != 100:
+        raise SystemExit("pdfmod.bin header is short")
+
+    def header_int(name: str, path: Path) -> int:
+        text = path.read_text(encoding="utf-8")
+        m = re.search(rf"{name}\s*=\s*(0x[0-9A-Fa-f]+|\d+)[uU]?", text)
+        if not m:
+            raise SystemExit(f"{name} not found in {path.name}")
+        return int(m.group(1), 0)
+
+    api = ROOT / "src" / "pdf" / "PdfModuleApi.h"
+    host = ROOT / "src" / "pdf" / "PdfModuleHost.h"
+    want_version = header_int("kPdfModuleVersion", api)
+    want_abi = header_int("kPdfModuleAbiVersion", api)
+    want_major = header_int("kPdfModuleHostApiMajor", host)
+    want_minor = header_int("kPdfModuleHostApiMinor", host)
+    layout_keys = re.findall(r"kPdfModuleLayoutKey\s*=\s*(0x[0-9A-Fa-f]+)u;", api.read_text(encoding="utf-8"))
+    if len(layout_keys) < 2:
+        raise SystemExit("kPdfModuleLayoutKey literals not found")
+    want_layout = int(layout_keys[1], 16)  # flash mapping (readpico)
+
+    version = int.from_bytes(head[4:6], "little")
+    abi = int.from_bytes(head[6:8], "little")
+    host_api = int.from_bytes(head[8:12], "little")
+    layout = int.from_bytes(head[12:16], "little")
+    build = head[68:100]
+    if version != want_version or abi != want_abi:
         raise SystemExit(
-            f"pdfmod.bin declares ABI {got_abi} but this firmware expects {want_abi}. "
-            "Rebuild the module from the current tree: python3 scripts/build_pdf_module.py "
-            "--firmware-elf .pio/build/readpico_pdf/firmware.elf  (or --skip-pairing-check)")
-    if tag != digest:
+            f"pdfmod.bin declares format/ABI {version}/{abi}, this firmware expects "
+            f"{want_version}/{want_abi}. Rebuild the module from the current tree.")
+    if (host_api >> 16) != want_major or (host_api & 0xFFFF) > want_minor:
         raise SystemExit(
-            "pdfmod.bin was built against a different firmware ELF (appTag mismatch). "
+            f"pdfmod.bin host API {host_api >> 16}.{host_api & 0xFFFF} is not compatible with "
+            f"{want_major}.{want_minor}")
+    if layout != want_layout:
+        raise SystemExit(
+            f"pdfmod.bin layout key 0x{layout:08X} != this firmware's 0x{want_layout:08X}; "
+            "it was linked for a different memory window")
+    if build != digest:
+        raise SystemExit(
+            "pdfmod.bin was built from a different firmware ELF (build id mismatch). "
             "Rebuild it: python3 scripts/build_pdf_module.py --firmware-elf "
-            ".pio/build/readpico_pdf/firmware.elf  (or pass --skip-pairing-check)")
+            ".pio/build/readpico_pdf_jjwxc/firmware.elf  (or pass --skip-pairing-check)")
 
 
 def capture_boot(port: str, seconds: float) -> str:
@@ -422,10 +445,19 @@ def capture_boot(port: str, seconds: float) -> str:
     chunks: list[str] = []
     deadline = time.time() + seconds
     try:
-        with serial.Serial(port, 115200, timeout=1) as stream:
+        stream = serial.Serial()
+        stream.port = port
+        stream.baudrate = 115200
+        stream.timeout = 1
+        stream.dtr = False
+        stream.rts = False
+        stream.open()
+        try:
             stream.reset_input_buffer()
             while time.time() < deadline:
                 chunks.append(stream.read(4096).decode("utf-8", "replace"))
+        finally:
+            stream.close()
     except OSError as exc:
         raise SystemExit(f"flash written, but {port} could not be opened for the boot check: {exc}")
     return "".join(chunks)
@@ -458,7 +490,7 @@ def main() -> int:
     if not PDFMOD.is_file():
         raise SystemExit(f"missing {PDFMOD}; run scripts/build_pdf_module.py")
     if not (BUILD / "firmware.bin").is_file() or not (BUILD / "partitions.bin").is_file():
-        raise SystemExit(f"missing {BUILD}/firmware.bin or partitions.bin; build -e readpico_pdf")
+        raise SystemExit(f"missing {BUILD}/firmware.bin or partitions.bin; build -e readpico_pdf_jjwxc")
 
     app_size = (BUILD / "firmware.bin").stat().st_size
     for slot in ("app0", "app1"):

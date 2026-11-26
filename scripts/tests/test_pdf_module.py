@@ -35,11 +35,18 @@ class PdfModuleContractTest(unittest.TestCase):
             self.skipTest("build/pdfmod.bin not built")
         data = IMAGE.read_bytes()
         self.assertGreater(len(data), 0x10000)
-        magic, version, abi, header_bytes, code_offset, entry_offset, code_size, code_crc, rodata_offset, rodata_size, rodata_crc, data_offset, data_size, data_crc, bss_size, reserved = struct.unpack(
-            "<IHH13I", data[:60]
-        )
+        magic, version, abi, host_api, layout_key = struct.unpack("<IHHII", data[:16])
+        (header_bytes, code_offset, entry_offset, code_size, code_crc, rodata_offset, rodata_size,
+         rodata_crc, data_offset, data_size, data_crc, bss_size, engine_rev) = struct.unpack("<13I", data[16:68])
+        build_id = data[68:100]
         self.assertEqual(magic, 0x31504D43)
-        self.assertEqual((version, abi), (1, 2))
+        self.assertEqual((version, abi), (2, 4))
+        self.assertEqual(host_api, 0x00010000)
+        import re
+        keys = re.findall(r"kPdfModuleLayoutKey\s*=\s*(0x[0-9A-Fa-f]+)u;",
+                          (ROOT / "src/pdf/PdfModuleApi.h").read_text())
+        self.assertEqual(layout_key, int(keys[1], 16))  # readpico flash mapping, from the header
+        self.assertGreater(engine_rev, 0)
         self.assertEqual((header_bytes, code_offset), (0x10000, 0x10000))
         self.assertLess(entry_offset, code_size)
         self.assertLessEqual(data_offset + data_size, len(data))
@@ -48,17 +55,14 @@ class PdfModuleContractTest(unittest.TestCase):
         self.assertEqual(zlib.crc32(data[data_offset:data_offset + data_size]) & 0xFFFFFFFF, data_crc)
         self.assertLessEqual(rodata_offset + rodata_size, data_offset)
         self.assertLessEqual(data_offset + data_size, 0x1E0000)
-        self.assertEqual(reserved, 0)
         self.assertGreater(bss_size, 0)
         self.assertGreaterEqual(rodata_size, 0)
-        app_tag = data[60:92]
-        self.assertTrue(any(app_tag), "appTag must not be all-zero")
-        # The tag is the SHA-256 of the firmware ELF the module was linked
-        # against.  When that ELF is still present, prove the pairing directly.
+        self.assertTrue(any(build_id), "buildId must not be all-zero")
+        # buildId is provenance: it must be the ELF the module was linked from.
         elf = ROOT / ".pio" / "build" / "readpico_pdf" / "firmware.elf"
         if elf.is_file():
             import hashlib
-            self.assertEqual(app_tag, hashlib.sha256(elf.read_bytes()).digest())
+            self.assertEqual(build_id, hashlib.sha256(elf.read_bytes()).digest())
 
 
 if __name__ == "__main__":

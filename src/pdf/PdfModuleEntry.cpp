@@ -4,6 +4,7 @@
 #if defined(CROSSPOINT_MUPDF) && !defined(CROSSPOINT_PDF_XIP)
 
 #include "PdfModuleApi.h"
+#include "PdfModuleHostGlue.h"
 #include "PdfDocument.h"
 
 #include <algorithm>
@@ -111,8 +112,10 @@ void modSetParagraphSplit(void* handle, int enabled) {
 
 }  // namespace
 
-extern "C" int pdfmod_entry(PdfModuleOps* ops) {
-  if (!ops || ops->structSize < sizeof(PdfModuleOps)) return 1;
+extern "C" int pdfmod_entry(const PdfModuleHost* host, PdfModuleOps* ops) {
+  if (!host || !ops || ops->structSize < sizeof(PdfModuleOps)) return 1;
+  if ((host->abi >> 16) != kPdfModuleHostApiMajor || host->structSize < sizeof(PdfModuleHost)) return 2;
+  g_pdf_host = host;
   ops->abi = kPdfModuleAbiVersion;
   ops->open = &modOpen;
   ops->close = &modClose;

@@ -42,12 +42,11 @@ uint32_t crc32(const uint8_t* data, size_t len) {
 uint32_t alignUp(uint32_t value, uint32_t alignment) { return (value + alignment - 1u) & ~(alignment - 1u); }
 
 // esptool writes the SHA-256 of the linked ELF at this offset of every app
-// image (see the --elf-sha256-offset in the firmware.bin build rule).
+// image (see the --elf-sha256-offset in the firmware.bin build rule).  It is
+// build provenance: compatibility is decided by pdfModuleCompatible(), not by
+// this digest.
 constexpr uint32_t kElfSha256Offset = 0xb0;
 
-// Reads the running app image's ELF-SHA field (offset 0xb0).  Returns false when
-// the running partition is unknown, the read fails, or the field is all zero
-// (a legacy image that predates the appTag mechanism).
 bool readRunningDigest(uint8_t out[32]) {
   const esp_partition_t* running = esp_ota_get_running_partition();
   if (running == nullptr || esp_partition_read(running, kElfSha256Offset, out, 32) != ESP_OK) return false;
@@ -61,25 +60,9 @@ bool readRunningDigest(uint8_t out[32]) {
   return !zero;
 }
 
-bool appTagMatchesRunningImage(const PdfModuleHeader& h) {
-  uint8_t digest[32] = {};
-  if (!readRunningDigest(digest)) {
-    // No usable ELF-sha field: fall back to the version string.
-    const esp_partition_t* running = esp_ota_get_running_partition();
-    if (running == nullptr || esp_partition_read(running, kElfSha256Offset, digest, sizeof(digest)) != ESP_OK) {
-      return false;
-    }
-#ifdef CROSSPOINT_VERSION
-    return h.appTag[0] == '\0' || std::strncmp(h.appTag, CROSSPOINT_VERSION, sizeof(h.appTag)) == 0;
-#else
-    return true;
-#endif
-  }
-  return std::memcmp(digest, h.appTag, sizeof(digest)) == 0;
-}
-
 const esp_partition_t* g_part = nullptr;
 Refusal g_refusal = Refusal::None;
+uint32_t g_debugMappedCodeAddr = 0;
 PdfModuleOps g_ops{};
 bool g_loaded = false;
 std::atomic<uint32_t> g_openDocuments{0};
@@ -105,30 +88,25 @@ void clearState() {
 }
 
 bool validHeader(const PdfModuleHeader& h) {
-  // magic/version/abi are checked here too, but for a different reason than the predicate:
-  // a mismatch must be classified before the appTag comparison, which would otherwise
-  // report an ABI-incompatible image as merely "built for another app".
-  if (h.magic != kPdfModuleMagic || h.version != kPdfModuleVersion || h.abi != kPdfModuleAbiVersion) return false;
-  // The module calls host symbols by ABSOLUTE addresses resolved from one exact
-  // firmware ELF.  A version string cannot detect symbol drift after an
-  // app-only rebuild: appTag carries the SHA-256 of that ELF, and esptool
-  // stores the same digest at 0xb0 of every app image.  Mismatched pairs used
-  // to load and crash inside MuPDF's first file read; now they are refused and
-  // the reader shows the "install the engine" path instead.
-  if (!appTagMatchesRunningImage(h)) {
-    g_refusal = Refusal::WrongApp;
-    return false;
-  }
   if (h.headerBytes != kPdfModuleHeaderBytes || h.codeOffset != kPdfModuleHeaderBytes) return false;
   if (h.codeSize == 0 || h.codeSize > kCodeReserve || h.entryOffset >= h.codeSize) return false;
   if (h.rodataSize == 0 || h.rodataSize > kCodeReserve) return false;
   if (h.dataSize > kDataReserve || h.bssSize > kDataReserve || h.dataSize > kPdfModuleDataBssGap) return false;
-  // Section ordering, entry bounds and "does it fit in the partition" come from the SAME
-  // predicate the installer runs before it erases (src/pdf/PdfModuleHeaderCheck.h).  At load
-  // time the file length IS the partition length, hence both arguments.  Duplicating these
-  // rules here is how two graders start disagreeing about the same image.
+  // Section ordering, entry bounds, compatibility class and "does it fit" come
+  // from the SAME predicate the installer runs before it erases
+  // (src/pdf/PdfModuleHeaderCheck.h).  At load time the file length IS the
+  // partition length, hence both arguments.  Duplicating these rules here is how
+  // two graders start disagreeing about the same image.
   const uint64_t span = static_cast<uint64_t>(g_part->size);
-  return pdf_header::check(h, span, span, kPdfModuleAbiVersion) == pdf_header::Status::Ok;
+  const pdf_header::Status status = pdf_header::check(h, span, span);
+  if (pdf_header::isCompatibilityStatus(status)) {
+    // Intact image, different contract: name it so the reader can offer the
+    // update path instead of "engine magic is wrong".
+    LOG_ERR("PDFM", "engine is incompatible: %s", pdf_header::reason(status));
+    g_refusal = Refusal::Incompatible;
+    return false;
+  }
+  return status == pdf_header::Status::Ok;
 }
 
 void enableCacheBus(uint32_t vaddr, uint32_t size) {
@@ -187,6 +165,7 @@ bool ensureLoaded() {
   const esp_err_t codeMapErr = esp_mmu_map(g_part->address + h.codeOffset, g_codeMapSize, MMU_TARGET_FLASH0,
                                            static_cast<mmu_mem_caps_t>(MMU_MEM_CAP_EXEC | MMU_MEM_CAP_READ), 0,
                                            &mappedCode);
+  g_debugMappedCodeAddr = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(mappedCode));
   if (codeMapErr != ESP_OK || mappedCode != reinterpret_cast<void*>(kPdfModuleCodeVaddr)) {
     g_refusal = Refusal::MapFailed;
     LOG_ERR("PDFM", "code map err=%d at %p (need 0x%08x)", static_cast<int>(codeMapErr), mappedCode,
@@ -220,7 +199,7 @@ bool ensureLoaded() {
   if (!g_data) {
     LOG_ERR("PDFM", "module data allocation failed (%u)", static_cast<unsigned>(g_dataMapSize));
     mmu_hal_unmap_region(0, kPdfModuleRodataVaddr, g_rodataMapSize);
-    esp_mmu_unmap(mappedCode);
+    mmu_hal_unmap_region(0, kPdfModuleCodeVaddr, g_codeMapSize);
     clearState();
     return false;
   }
@@ -230,7 +209,7 @@ bool ensureLoaded() {
     LOG_ERR("PDFM", "module data address is not MMU-mappable");
     heap_caps_free(g_data);
     mmu_hal_unmap_region(0, kPdfModuleRodataVaddr, g_rodataMapSize);
-    esp_mmu_unmap(mappedCode);
+    mmu_hal_unmap_region(0, kPdfModuleCodeVaddr, g_codeMapSize);
     clearState();
     return false;
   }
@@ -246,7 +225,7 @@ bool ensureLoaded() {
             static_cast<unsigned>(g_dataMapSize));
     heap_caps_free(g_data);
     mmu_hal_unmap_region(0, kPdfModuleRodataVaddr, g_rodataMapSize);
-    esp_mmu_unmap(mappedCode);
+    mmu_hal_unmap_region(0, kPdfModuleCodeVaddr, g_codeMapSize);
     clearState();
     return false;
   }
@@ -259,7 +238,7 @@ bool ensureLoaded() {
     mmu_hal_unmap_region(0, kPdfModuleDataVaddr, g_dataMapSize);
     heap_caps_free(g_data);
     mmu_hal_unmap_region(0, kPdfModuleRodataVaddr, g_rodataMapSize);
-    esp_mmu_unmap(mappedCode);
+    mmu_hal_unmap_region(0, kPdfModuleCodeVaddr, g_codeMapSize);
     clearState();
     return false;
   }
@@ -290,7 +269,7 @@ bool ensureLoaded() {
     mmu_hal_unmap_region(0, kPdfModuleDataVaddr, g_dataMapSize);
     heap_caps_free(g_data);
     mmu_hal_unmap_region(0, kPdfModuleRodataVaddr, g_rodataMapSize);
-    esp_mmu_unmap(mappedCode);
+    mmu_hal_unmap_region(0, kPdfModuleCodeVaddr, g_codeMapSize);
     clearState();
     return false;
   }
@@ -323,23 +302,23 @@ bool ensureLoaded() {
     mmu_hal_unmap_region(0, kPdfModuleDataVaddr, g_dataMapSize);
     heap_caps_free(g_data);
     mmu_hal_unmap_region(0, kPdfModuleRodataVaddr, g_rodataMapSize);
-    esp_mmu_unmap(mappedCode);
+    mmu_hal_unmap_region(0, kPdfModuleCodeVaddr, g_codeMapSize);
     clearState();
     return false;
   }
 
   g_ops.structSize = sizeof(PdfModuleOps);
-  using Entry = int (*)(PdfModuleOps*);
+  using Entry = int (*)(const PdfModuleHost*, PdfModuleOps*);
   auto entry = reinterpret_cast<Entry>(kPdfModuleCodeVaddr + h.entryOffset);
   LOG_INF("PDFM", "calling entry=%p ops=%p", reinterpret_cast<void*>(entry), static_cast<void*>(&g_ops));
-  if (entry(&g_ops) != 0 || g_ops.abi != kPdfModuleAbiVersion || !g_ops.open || !g_ops.close ||
+  if (entry(hostTable(), &g_ops) != 0 || g_ops.abi != kPdfModuleAbiVersion || !g_ops.open || !g_ops.close ||
       !g_ops.needs_password || !g_ops.wrong_password || !g_ops.page_count || !g_ops.render_bmp ||
       !g_ops.extract_text || !g_ops.outline_count || !g_ops.outline_at) {
     LOG_ERR("PDFM", "module entry rejected (abi=%u)", static_cast<unsigned>(g_ops.abi));
     mmu_hal_unmap_region(0, kPdfModuleDataVaddr, g_dataMapSize);
     heap_caps_free(g_data);
     mmu_hal_unmap_region(0, kPdfModuleRodataVaddr, g_rodataMapSize);
-    esp_mmu_unmap(mappedCode);
+    mmu_hal_unmap_region(0, kPdfModuleCodeVaddr, g_codeMapSize);
     clearState();
     return false;
   }
@@ -400,6 +379,28 @@ void noteDocumentClosed() {
 uint32_t openDocuments() { return g_openDocuments.load(std::memory_order_relaxed); }
 
 uint32_t loadedAbi() { return g_loaded ? g_ops.abi : 0; }
+uint32_t debugMappedCodeAddr() { return g_debugMappedCodeAddr; }
+
+void debugLogImageHeader() {
+  const esp_partition_t* part =
+      esp_partition_find_first(ESP_PARTITION_TYPE_DATA, static_cast<esp_partition_subtype_t>(0x40), nullptr);
+  if (part == nullptr) {
+    LOG_INF("PDFM", "image: no pdfmod partition");
+    return;
+  }
+  PdfModuleHeader h{};
+  if (esp_partition_read(part, 0, &h, sizeof(h)) != ESP_OK || h.magic != kPdfModuleMagic) {
+    LOG_INF("PDFM", "image: no header at %08x (needs install)", static_cast<unsigned>(part->address));
+    return;
+  }
+  const auto status = pdf_header::check(h, part->size, part->size);
+  LOG_INF("PDFM", "image: v%u abi=%u host=%u.%u layout=0x%08x rev=%u -> %s", static_cast<unsigned>(h.version),
+          static_cast<unsigned>(h.abi), static_cast<unsigned>(h.hostApi >> 16),
+          static_cast<unsigned>(h.hostApi & 0xFFFFu), static_cast<unsigned>(h.layoutKey),
+          static_cast<unsigned>(h.engineRev), pdf_header::reason(status));
+  LOG_INF("PDFM", "image: compatible=%d", pdf_header::isCompatibilityStatus(status) ? 0 : (status == pdf_header::Status::Ok));
+}
+
 
 const PdfModuleOps* ops() { return g_loaded ? &g_ops : nullptr; }
 bool isLoaded() { return false; }
@@ -431,10 +432,10 @@ InstallStatus inspectSdHeader(const char* path, const esp_partition_t* part, siz
   // used to pass inspection here, wipe the one working engine, and only then fail the
   // loader's CRC check -- and this board has no BOOT/RESET button to recover with.
   const uint64_t partBytes = part ? static_cast<uint64_t>(part->size) : 0;
-  const pdf_header::Status geometry = pdf_header::check(h, bytes, partBytes, kPdfModuleAbiVersion);
+  const pdf_header::Status geometry = pdf_header::check(h, bytes, partBytes);
   if (geometry != pdf_header::Status::Ok) {
     LOG_ERR("PDFM", "engine image refused before erase: %s", pdf_header::reason(geometry));
-    return InstallStatus::BadHeader;
+    return pdf_header::isCompatibilityStatus(geometry) ? InstallStatus::Mismatch : InstallStatus::BadHeader;
   }
   bytesOut = bytes;
   hOut = h;
@@ -448,9 +449,7 @@ InstallStatus checkSdImage(const char* path) {
       ESP_PARTITION_TYPE_DATA, static_cast<esp_partition_subtype_t>(0x40), kPdfModulePartition);
   size_t bytes = 0;
   PdfModuleHeader h{};
-  const InstallStatus head = inspectSdHeader(path, part, bytes, h);
-  if (head != InstallStatus::Ok) return head;
-  return appTagMatchesRunningImage(h) ? InstallStatus::Ok : InstallStatus::Mismatch;
+  return inspectSdHeader(path, part, bytes, h);
 }
 
 InstallStatus installFromSdFile(const char* path) {
@@ -463,15 +462,9 @@ InstallStatus installFromSdFile(const char* path) {
   PdfModuleHeader h{};
   const InstallStatus head = inspectSdHeader(path, part, bytes, h);
   if (head != InstallStatus::Ok) return head;
-  // The engine binds host symbols to absolute addresses from one exact firmware
-  // ELF.  Installing one built for a different app is the crash we now refuse
-  // at load time -- so refuse it BEFORE erasing the good engine already on the
-  // partition.  A release publishes the pdfmod asset built from the same ELF as
-  // its firmware, so a matching download always passes.
-  if (!appTagMatchesRunningImage(h)) {
-    LOG_ERR("PDFM", "engine appTag does not match the running app; refusing to install");
-    return InstallStatus::Mismatch;
-  }
+  // A compatible image is refused before the erase if the header lied about its
+  // class; inspectSdHeader() already ran the same predicate, so reaching here
+  // means the image can run on this app.
 
   // Erasing implies unmapping, and MuPDF keeps pointers into that window in
   // every live document.  Ask the document count instead of trusting callers to
@@ -505,7 +498,7 @@ InstallStatus installFromSdFile(const char* path) {
 
 const char* defaultSdImagePath() { return "/pdfmod.bin"; }
 
-bool runningAppTag(uint8_t out[32]) { return readRunningDigest(out); }
+bool runningBuildId(uint8_t out[32]) { return readRunningDigest(out); }
 
 }  // namespace pdf_module
 

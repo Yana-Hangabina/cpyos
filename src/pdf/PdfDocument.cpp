@@ -11,10 +11,16 @@
 
 #include "mupdf/fitz/glyph-cache.h"
 
+// The module build must not link against app symbols: HalStorage/heap/logging
+// resolve through the host table instead (PdfModuleHostGlue.h).
+#if defined(CROSSPOINT_PDF_MODULE)
+#include "PdfModuleHostGlue.h"
+#else
 #include <HalStorage.h>
 #include <Logging.h>
 #include <esp_debug_helpers.h>
 #include <esp_heap_caps.h>
+#endif
 #include "PdfRenderBudget.h"
 #include "PdfInk.h"
 #include "PdfDeadline.h"
@@ -160,7 +166,7 @@ void* psramRealloc(void*, void* ptr, size_t size) {
       }
     }
     if (size >= 131072) {
-      logSerial.printf("[PDF] large realloc %u failed; caller backtrace:\n", static_cast<unsigned>(size));
+      LOG_ERR("PDF", "large realloc %u failed; caller backtrace:", static_cast<unsigned>(size));
       esp_backtrace_print(14);
     }
   }
@@ -587,7 +593,7 @@ static bool renderTiles(fz_context* ctx, fz_page* page, fz_matrix ctm, fz_irect 
     LOG_ERR("PDF", "tile render failed at tile %d code=%d free=%u largest=%u", tilesDone + 1, fz_caught(ctx),
             static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)),
             static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM)));
-    logSerial.printf("[PDF] tile render reason: %s\n", fz_caught_message(ctx) ? fz_caught_message(ctx) : "(null)");
+    LOG_ERR("PDF", "tile render reason: %s", fz_caught_message(ctx) ? fz_caught_message(ctx) : "(null)");
     delay(20);
     ok = false;
   }
@@ -678,7 +684,7 @@ static bool renderWholePage(fz_context* ctx, fz_page* page, fz_matrix ctm, fz_ir
     LOG_ERR("PDF", "full-page render failed code=%d free=%u largest=%u", fz_caught(ctx),
             static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)),
             static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM)));
-    logSerial.printf("[PDF] full-page reason: %s\n", fz_caught_message(ctx) ? fz_caught_message(ctx) : "(null)");
+    LOG_ERR("PDF", "full-page reason: %s", fz_caught_message(ctx) ? fz_caught_message(ctx) : "(null)");
     delay(20);
     ok = false;
   }
@@ -1265,12 +1271,11 @@ bool PdfDocument::renderPageToBmp(int pageNo, const std::string& bmpPath, int ma
   fz_purge_glyph_cache(ctx_);
   fz_empty_store(ctx_);
   fz_shrink_store(ctx_, 0);
-  // Raw serial line on purpose: LOG_ERR from the worker after a successful
-  // image-heavy render is sometimes dropped in transit, and this line is the
-  // per-page verdict used by the serial tests.
-  logSerial.printf("[PDF] render %d end ok=%d free=%u largest=%u\n", pageNo + 1, ok ? 1 : 0,
-                   static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)),
-                   static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM)));
+  // The per-page verdict used by the serial tests rides the same host log line
+  // as every other message; the module has no direct Serial object.
+  LOG_ERR("PDF", "render %d end ok=%d free=%u largest=%u", pageNo + 1, ok ? 1 : 0,
+          static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)),
+          static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM)));
   return ok;
 }
 

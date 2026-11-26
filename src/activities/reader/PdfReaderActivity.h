@@ -89,12 +89,38 @@ class PdfReaderActivity final : public ReaderActivity {
   uint32_t selectionMenuOpenedMs_ = 0;
   bool selectionDragging_ = false;
   int selectionDragHandle_ = 0;  // 0 none, 1 start, 2 end
+  // Where the handle was grabbed. A press that does not move must not snap the
+  // range to whatever word happens to be nearest the handle's centre.
+  int16_t selectionDragGrabX_ = 0;
+  int16_t selectionDragGrabY_ = 0;
   uint32_t selectionLastRedrawMs_ = 0;
   uint32_t selectionClosedMs_ = 0;
+  // The tap that opens a book can still be reported as a held contact after the
+  // (multi-second) load finishes. Feeding that to the hold tracker selected the
+  // first word under the finger the moment the page appeared. This drops the
+  // leftover contact until it is released, and only once per entry.
+  bool selectionDropTouch_ = false;
+  uint32_t selectionDropSinceMs_ = 0;
+  // A press only starts a selection when the reader itself saw its touch-down.
+  // The Read Pico panel can report a finger as held long after the tap that
+  // opened the book (its release is not delivered across the multi-second load),
+  // and that ghost has no down edge in this activity.
+  bool selectionTouchArmed_ = false;
   int16_t selectionHandleX_[2] = {0, 0};
   int16_t selectionHandleY_[2] = {0, 0};
   int16_t selectionHandleW_[2] = {0, 0};
   int16_t selectionHandleH_[2] = {0, 0};
+  // Clean 1-bit page under the selection overlay (PSRAM).  Valid only for the
+  // page/screen it was captured from; any page turn or reflow rebuild drops it.
+  uint8_t* selectionBase_ = nullptr;
+  uint32_t selectionBaseBytes_ = 0;
+  bool selectionBaseValid_ = false;
+  int selectionBasePage_ = -1;
+  int selectionBaseScreen_ = -1;
+  bool selectionFramePainted_ = false;
+  // One bench line per selection: the handle rectangles are only knowable after
+  // the page that drew them, and a serial test needs their coordinates.
+  bool selectionHandlesLogged_ = false;
   // Action bar anchor: the first/last covered word's box, in page coordinates.
   int16_t selectionFirstTopY_ = 0;
   int16_t selectionLastBottomY_ = 0;
@@ -170,6 +196,14 @@ class PdfReaderActivity final : public ReaderActivity {
   void buildReflow(int usableWidth, int pageHeight, bool allowMixed = false);
   bool renderReflow(int usableWidth, int pageTop, int marginLeft, bool showStatus);
   void resetReflow();
+  // Selection is an overlay on an already-drawn reflow page.  Redrawing the whole
+  // page to show it took ~6 s on Read Pico (one panel turn looked like the long
+  // press had not registered); keep a PSRAM copy of the clean page and repaint
+  // only the highlight/handles/bar over it.
+  void ensureSelectionBase();
+  void captureSelectionBase();
+  void drawReflowSelection(int lineFont, int lineHeight);
+  void invalidateSelectionBase();
 
   void renderPage();
   // One place that paints the "cannot display this page" card and its two
@@ -271,6 +305,7 @@ class PdfReaderActivity final : public ReaderActivity {
 
   bool loadBook() override;
   uint8_t engineProblem_ = 0;  ///< pdf_module::Refusal + 1; 0 = no engine problem
+  bool engineUpdateAttempted_ = false;  ///< auto-update once per reader session
   Toast toast_;  ///< EPUB parity: declines are capsules, not blocking cards
   bool handleLoadFailure() override;
   /// Body text for the engine-refused card. Existing keys only: the EN i18n

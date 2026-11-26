@@ -18,7 +18,7 @@ enum class Failure : uint8_t {
   Timeout,
   Network,
   Manifest,       // manifest fetch/parse failed and no usable cache
-  WrongImage,     // manifest appTag is not this firmware -- blob would not install
+  WrongImage,     // no manifest entry matches this firmware's compatibility class
   Download,
   Verify,         // downloaded size/sha256 mismatch
   SdCard,
@@ -36,7 +36,7 @@ enum class State : uint8_t { Idle, Running, Done, Failed };
 struct Result {
   Failure failure = Failure::None;
   std::string detail;
-  Release release;
+  Entry entry;
 };
 
 using ProgressCallback = std::function<void(size_t downloaded, size_t total)>;
@@ -70,8 +70,11 @@ const Result& result();
 pdf_module::InstallStatus installFromTemp();
 
 // ---- primitives (also usable by a caller-supplied worker) ---------------
-Failure fetchRelease(Release& release, std::string& detail, const bool* cancelFlag);
-Failure downloadToTemp(const Release& release, ProgressCallback progress, const bool* cancelFlag);
+// Resolves the newest manifest entry that matches THIS app's compatibility
+// class (engineAbi/hostApi/layoutKey).  Entries for other classes are ignored,
+// which is what lets a device on older firmware keep updating.
+Failure fetchManifest(Entry& entry, std::string& detail, const bool* cancelFlag);
+Failure downloadToTemp(const Entry& entry, ProgressCallback progress, const bool* cancelFlag);
 
 }  // namespace pdf_engine
 

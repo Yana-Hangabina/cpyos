@@ -13,6 +13,7 @@
 #include <freertos/task.h>
 
 #include <atomic>
+#include <cstdio>
 #include <cstring>
 #include <vector>
 
@@ -134,16 +135,12 @@ std::atomic<size_t> g_downloaded{0};
 std::atomic<size_t> g_total{0};
 }  // namespace
 
-// The running-image digest lives in the app partition, and reading it goes
-// through esp_flash_read(), which disables the flash cache.  Doing that on the
-// worker is fatal: the worker's stack is in PSRAM, so idf asserts
-// esp_task_stack_is_sane_cache_disabled() and panics (device backtrace
-// 2026-11-20: workerTrampoline -> fetchRelease -> runningAppTag -> esp_partition_read).
-// startUpdate() therefore resolves it once on the caller's internal-RAM stack.
-std::array<uint8_t, 32> g_runningTag{};
-bool g_haveRunningTag = false;
-
-Failure fetchRelease(Release& release, std::string& detail, const bool* cancelFlag) {
+// The manifest is a rolling index: one line per published engine.  A device
+// only ever considers entries for its own compatibility class and picks the
+// highest engineRev, so an older firmware keeps getting the newest engine that
+// was ever built for that contract.  Nothing here reads the 0xb0 ELF digest:
+// compatibility is a compile-time property (PdfModuleApi.h), not a build id.
+Failure fetchManifest(Entry& entry, std::string& detail, const bool* cancelFlag) {
   detail.clear();
   g_stage.store(static_cast<uint8_t>(Stage::Manifest), std::memory_order_relaxed);
   if (!isConfigured()) {
@@ -199,11 +196,9 @@ Failure fetchRelease(Release& release, std::string& detail, const bool* cancelFl
   }
 
   if (!got) {
-    // Never answer a failed fetch from the cache.  The cache holds the previous
-    // release, so its tag describes a different appTag -- and reporting that as
-    // "engine build does not match this firmware" turned a plain network failure
-    // into a misleading verdict (device log 2026-11-20: status -1, then a tag
-    // check against ec59.. while the running image was 7892..).
+    // Never answer a failed fetch from the cache: the cache holds the previous
+    // index, and serving it as "no compatible engine" turns a network failure
+    // into a misleading verdict (device log 2026-11-20).
     detail = "manifest fetch failed";
     return Failure::Network;
   }
@@ -211,28 +206,29 @@ Failure fetchRelease(Release& release, std::string& detail, const bool* cancelFl
     writeCache(text);
   }
 
-  if (!parseRelease(text, release)) {
-    detail = "manifest parse failed";
+  std::array<Entry, kMaxEntries> entries{};
+  size_t count = 0;
+  if (!parseManifest(text, entries, count)) {
+    detail = "manifest is not a PDFENG2 index";
     return Failure::Manifest;
   }
-  // One line per manifest so a skipped check can never look like a passed one.
-  LOG_INF("PDFENG", "tag check: have=%d match=%d manifest=%02x%02x.. running=%02x%02x..",
-          g_haveRunningTag ? 1 : 0, isForRunningImage(release, g_runningTag) ? 1 : 0,
-          release.appTag[0], release.appTag[1], g_runningTag[0], g_runningTag[1]);
-  if (!g_haveRunningTag) {
-    detail = "running app digest unreadable; tag check skipped";
-    LOG_ERR("PDFENG", "%s", detail.c_str());
-  }
-  if (g_haveRunningTag && !isForRunningImage(release, g_runningTag)) {
-    detail = "engine build does not match this firmware";
+  if (!selectForApp(entries, count, entry)) {
+    char buf[128];
+    snprintf(buf, sizeof(buf), "no engine for abi=%u hostApi=%u.%u layout=0x%08x", static_cast<unsigned>(kPdfModuleAbiVersion),
+             static_cast<unsigned>(kPdfModuleHostApiMajor), static_cast<unsigned>(kPdfModuleHostApiMinor),
+             static_cast<unsigned>(kPdfModuleLayoutKey));
+    detail = buf;
+    LOG_ERR("PDFENG", "manifest has %u entries but none match: %s", static_cast<unsigned>(count), buf);
     return Failure::WrongImage;
   }
+  LOG_INF("PDFENG", "manifest: %u entries, selected rev=%u build=%02x%02x..", static_cast<unsigned>(count),
+          static_cast<unsigned>(entry.engineRev), entry.buildId[0], entry.buildId[1]);
   return Failure::None;
 }
 
-Failure downloadToTemp(const Release& release, ProgressCallback progress, const bool* cancelFlag) {
+Failure downloadToTemp(const Entry& entry, ProgressCallback progress, const bool* cancelFlag) {
   g_stage.store(static_cast<uint8_t>(Stage::Body), std::memory_order_relaxed);
-  g_total.store(release.size, std::memory_order_relaxed);
+  g_total.store(entry.size, std::memory_order_relaxed);
   g_downloaded.store(0, std::memory_order_relaxed);
   if (!ensureDir()) return Failure::SdCard;
   // Wrap so the card advances even when the caller passed no callback.
@@ -244,7 +240,7 @@ Failure downloadToTemp(const Release& release, ProgressCallback progress, const 
   size_t mirrorCount = 0;
   const char* const* mirrors = mirrorList(mirrorCount);
   const auto candidates =
-      download_routes::buildGithubShortlist(release.url, g_preferredMirror, mirrors, mirrorCount, 3, kBlobTimeoutMs);
+      download_routes::buildGithubShortlist(entry.url, g_preferredMirror, mirrors, mirrorCount, 3, kBlobTimeoutMs);
   bool downloaded = false;
   {
     TimeSyncPause pause;
@@ -273,12 +269,12 @@ Failure downloadToTemp(const Release& release, ProgressCallback progress, const 
   if (!Storage.openFileForRead("PENG", kTempFile, file)) return Failure::Verify;
   const uint64_t size = file.fileSize();
   file.close();
-  if (size != release.size) {
+  if (size != entry.size) {
     Storage.remove(kTempFile);
     return Failure::Verify;
   }
   uint8_t actual[32] = {};
-  if (!sha256File(kTempFile, actual) || std::memcmp(actual, release.sha256.data(), 32) != 0) {
+  if (!sha256File(kTempFile, actual) || std::memcmp(actual, entry.sha256.data(), 32) != 0) {
     Storage.remove(kTempFile);
     return Failure::Verify;
   }
@@ -304,13 +300,13 @@ void workerTrampoline(void*);
 void runWorker() {
   vTaskDelay(pdMS_TO_TICKS(1000));  // let DHCP/ARP settle; hold 240 MHz for TLS
   HalPowerManager::Lock powerLock(/*quiet=*/true);
-  Release release;
+  Entry entry;
   std::string detail;
-  Failure f = fetchRelease(release, detail, &g_cancel);
-  if (f == Failure::None) f = downloadToTemp(release, nullptr, &g_cancel);
+  Failure f = fetchManifest(entry, detail, &g_cancel);
+  if (f == Failure::None) f = downloadToTemp(entry, nullptr, &g_cancel);
   g_result.failure = f;
   g_result.detail = std::move(detail);
-  g_result.release = release;
+  g_result.entry = entry;
   g_state = (f == Failure::None) ? State::Done : State::Failed;
 }
 
@@ -337,14 +333,12 @@ void reapTask() {
 
 bool startUpdate() {
   if (g_task != nullptr) return false;
-  // runningAppTag() reads internal flash; doing that from a PSRAM stack trips
-  // the cache-disable assert. The UI/loop task is internal-stack, so refuse
-  // instead of rebooting when a bench caller tries it from the console stack.
+  // The worker runs on a PSRAM stack; nothing below it may touch internal flash.
+  // Compatibility is compile-time, so there is no digest to read here.
   if (esp_ptr_external_ram(esp_cpu_get_sp())) {
     LOG_ERR("PDFENG", "startUpdate refused on a PSRAM stack");
     return false;
   }
-  g_haveRunningTag = pdf_module::runningAppTag(g_runningTag.data());
   g_cancel = false;
   g_stage.store(static_cast<uint8_t>(Stage::Manifest), std::memory_order_relaxed);
   g_downloaded.store(0, std::memory_order_relaxed);

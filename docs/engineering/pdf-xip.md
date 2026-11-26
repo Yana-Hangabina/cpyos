@@ -149,33 +149,43 @@ The final pair is archived in `artifacts/pdf-xip/readpico_pdf_firmware_final_202
 and `artifacts/pdf-xip/pdfmod_final_20261118.bin` with `SHA256SUMS.final`.  The app
 reports `project_name=crossmux`, `version=0.7.0-rp` in this dev tree.
 
-### appTag = the firmware ELF's SHA-256
+### Compatibility classes (image v2)
 
-The module binds host symbols (`HalStorage`, logging, newlib/libstdc++) to
-**absolute addresses taken from one exact firmware ELF**.  A version string
-cannot detect symbol drift after an app-only rebuild, so pairing a fresh app
-with a stale engine used to load cleanly and then crash inside MuPDF's first
-file read (`LoadProhibited`, EXCVADDR `0xcdcd`).  The header's `appTag` is now
-the raw SHA-256 of `firmware.elf`:
+The engine links **no app symbols**.  `pdfmod_entry(host, ops)` receives a
+versioned host-service table (`src/pdf/PdfModuleHost.h`: heap, logging, storage,
+CMap and font-cache hooks), and the module carries its own runtime glue
+(new/delete, malloc routed to the host heap, the libc entry points it needs).
+That removed the old 20,790 absolute-symbol bindings, which made every rebuild
+move addresses and orphan a perfectly good engine.
 
-- `scripts/build_pdf_module.py` computes it and writes the 32 digest bytes.
-- esptool stores the same digest at offset `0xb0` of every app image
-  (`--elf-sha256-offset 0xb0`); `PdfModuleRuntime` reads its own running
-  partition there and refuses a mismatch, so the reader falls back to the
-  "install the engine" path instead of crashing.  A legacy image with a zero
-  `0xb0` field still falls back to the version-string check.
-- `scripts/flash_pdf_xip.py` runs the same comparison host-side and aborts
-  before flashing a mismatched pair (`--skip-pairing-check` overrides).
+Compatibility is now a property of the contract, not of the build:
 
-**Any app rebuild requires a module rebuild from the new ELF before flashing.**
+| field | meaning | changes when |
+|---|---|---|
+| `version` (2) | image/header layout | the container changes |
+| `abi` (4) | `PdfModuleOps` table layout | an op is added (append-only) or `pdfmod_entry` changes |
+| `hostApi` (major.minor) | `PdfModuleHost` table | a service is added (minor) or its signature changes (major) |
+| `layoutKey` | fixed VADDRs + bss gap | the module memory map changes |
+| `buildId[32]` | sha256(firmware.elf) | every build; **provenance only** |
+
+`pdf_header::check()` compares the first four; `buildId` is never compared at
+load time.  A rebuild that changes no contract keeps the installed engine valid;
+only a deliberate contract change (or a missing/broken image) triggers an update.
+The layout key is a literal in `PdfModuleApi.h` pinned by `static_assert` against
+the constants, and the build scripts read that literal rather than re-deriving it.
+
+`scripts/flash_pdf_xip.py` still requires the flashed app and module to come from
+the same ELF (build id) -- a hand flash is one unit -- but the device does not.
 
 ### The code window is a moving target
 
 `esp_mmu_map` picks the address, the module must be *linked* at it, and the pick
-depends on how much `ext_ram`/image layout the app occupies.  Both directions
-have now happened: `0x42D30000 → 0x42D20000` when the UI grew across a 64 KiB
-boundary, and back to `0x42D30000` on 2026-11-19 after the engine-update code
-shifted the layout again.  The symptom is unmistakable and safe:
+depends on how much IROM the app occupies.  It has moved several times
+(`0x42D30000 → 0x42D20000`, back, and on 2026-11-24 to **0x42D50000** when the
+host-table/engine-work app grew).  The loader records the chosen address and the
+reader can show it (diagnostic builds); when it differs, update
+`kPdfModuleCodeVaddr`, rebuild **both** images and reflash.  This is a
+flash-XIP-only constraint; the Plus PSRAM engine is unaffected.  The symptom is unmistakable and safe:
 
 ```
 [ERR] [PDFM] code map err=259 at 0x42d30000 (need 0x42d20000)
@@ -189,31 +199,25 @@ from the same header, so the two cannot drift), regenerate the manifest, flash
 app0 + app1 + pdfmod, and confirm `code mapped at 0x…` + `engine loaded` +
 `PDFMODTEST ok=1`.
 
-## An app-only update orphans the engine, on purpose -- and now says so
+## Updates only when incompatible -- and as a continuation, not an error
 
-The engine calls host functions by absolute address, resolved from **one exact
-firmware ELF**; `appTag` is that ELF's SHA-256 and the loader compares it
-against the running image's `0xb0` field. So the pairing cuts both ways: an
-engine built for another firmware is refused (correct), and **an app-only OTA
-invalidates a perfectly good engine** (also correct, and easy to forget).
+`pdf_module::ensureLoaded()` records a typed `Refusal`; the reader distinguishes
+three outcomes:
 
-Before this section, that state was invisible: `PdfDocument::load()` logged
-`no PDF engine module` to the serial port, `loadBook()` returned false, and
-`ReaderActivity::onEnter()` did `if (!handleLoadFailure()) finish()` -- the user
-landed back on Home with no message, which reads as "this PDF file is broken"
-rather than "the engine needs updating".
+* `Incompatible` / `NoPartition` / `BadHeader` -- fixable by installing the right
+  engine.  The reader **opens `PdfEngineUpdateActivity` immediately**, with
+  `returnOnSuccess=true`; the activity silently associates with the last saved
+  network, downloads the newest matching manifest entry, verifies it and installs
+  it, then pops and the reader retries `loadBook()` at the same position.  The
+  user sees a progress card, not an error, and does not need a second tap.
+* `MapFailed` / `NoPsram` -- this boot's memory state.  A download cannot help;
+  the reader shows the memory card (restart advice) and does not auto-update.
+* Anything else (the file itself) keeps the unreadable-file card.
 
-Now `pdf_module::ensureLoaded()` records a typed `Refusal`
-(`NoPartition / BadHeader / WrongApp / MapFailed`), `handleLoadFailure()` claims
-it and keeps the reader alive, and the reader draws the shared message card:
-title 「PDF 引擎」, body 「引擎与固件不匹配」 (or 「SD 卡无 /pdfmod.bin」 when
-nothing usable is installed), dismissed by any input. No new i18n keys -- the EN
-blob is at its 15-bit ceiling, and both strings already existed for the Settings
-row, where they are equally accurate.
-
-Consequence for releases: on `readpico_pdf`, an app OTA must be accompanied by
-the matching engine (the 检查更新 path exists for exactly this), and a published
-manifest must be regenerated per app build -- `--check` refuses a stale one.
+If the update cannot run (no saved network, fetch failure), the reader falls back
+to a card titled with `STR_PDF_ENGINE_MISMATCH` (now worded "PDF engine needs an
+update" / 「PDF 引擎需要更新」) plus `STR_TAP_TO_RETRY`; tapping it opens the
+update again.  No new i18n keys were added -- the EN blob is at its 15-bit ceiling.
 
 ## Engine update without re-flashing
 
@@ -222,8 +226,10 @@ web flash**.  `pdfmod` is its own data partition, so it can be replaced while th
 bootloader, partition table, app slots and the spiffs data blobs stay untouched.
 Two doors, one rule (the image must have been built against *this* firmware ELF):
 
-**1. Download it on the device** -- Settings → 应用与维护 → 「PDF 引擎」 →
-**检查更新** (`STR_CHECK_UPDATES`).  `PdfEngineUpdateActivity` then:
+**1. Download it on the device** -- 插件 page (tool drawer → 「插件」) → the pinned
+「PDF 引擎」 row (`STR_PDF_ENGINE_UPDATE`, first row, document icon) → the update
+page starts immediately; images without the native plugin runtime keep the row
+under Settings → 应用与维护 (`CROSSPOINT_PLUGIN_RUNTIME` off).  `PdfEngineUpdateActivity` then:
 
 - reuses a live Wi-Fi session, or associates silently with the last saved
   network (same recipe as the browser, 15 s bound, `NetworkStartup::setMode` so
@@ -275,7 +281,7 @@ Supporting pieces (all host-tested):
 
 - Settings/serial path entered and exited cleanly twice with **no usable Wi-Fi**:
   `Entering activity: PdfEngineUpdate` → `engine update requested:
-  manifest=https://…/pdf-engine/manifest-v1.txt` → 15 s silent association →
+  manifest=https://github.com/…/releases/download/pdf-engine/…manifest-v2.txt` → silent association →
   `saved network connect failed` → `[NET] releasing radio (mode=1)` →
   `radio released, mode=0`.  The failure card is on screen (`artifacts/pdf-xip/
   pdfeng_fail_card.png`: one 560 px framed card over a scrim-erased page), Back /
@@ -284,7 +290,7 @@ Supporting pieces (all host-tested):
   window by design -- the card is presented before it (`requestUpdateAndWait`).
 - The download/verify/install-with-bytes branch could **not** be exercised here:
   the saved AP would not associate this session, and
-  `site/pdf-engine/manifest-v1.txt` is not published yet.  Both are needed for a
+  the rolling index has no entry yet.  A published index and blob are needed for a
   real end-to-end run; `--check` below is what keeps that run honest.
 - `--check` proved itself the moment it existed: after an app rebuild it refused
   to flash (`manifest … does not match these inputs`, exit 1) because the
@@ -292,8 +298,9 @@ Supporting pieces (all host-tested):
 
 ### Publishing an engine build (maintainer recipe)
 
-`site/pdf-engine/` ships with the site: `scripts/build_cpyos_site.py` copies the
-whole `site/` tree into the Pages output, so `manifest-v1.txt` and `pdfmod.bin`
+Engine images and the rolling index are release assets, not Pages files: a
+stable URL is what lets old firmware keep finding matching engines.  The site
+builder only refuses an XIP firmware with no engine directory at all.
 land at the exact path `CPYOS_PDF_ENGINE_MANIFEST_URL` points at.
 
 The site builder now **verifies those two files instead of trusting the person
@@ -332,15 +339,18 @@ app, never a separate afterthought.**
 
 ```bash
 pio run -e readpico_pdf                       # fresh PLATFORMIO_BUILD_CACHE_DIR, see section 4.2
-python3 scripts/build_pdf_module.py --firmware-elf .pio/build/readpico_pdf/firmware.elf
+python3 scripts/build_pdf_module.py --firmware-elf .pio/build/readpico_pdf/firmware.elf \
+    --layout flash --mupdf-libs patches/mupdf/prebuilt
+# Publish one entry into the rolling index (keep every other compatibility class):
 python3 scripts/build_pdf_engine_manifest.py \
     --firmware-elf .pio/build/readpico_pdf/firmware.elf --pdfmod build/pdfmod.bin \
-    --url https://yana-hangabina.github.io/cpyos/pdf-engine/pdfmod.bin \
-    --out build/pdf-engine-manifest.txt
-python3 scripts/build_pdf_engine_manifest.py --check ... # same inputs, no write
+    --url https://github.com/Yana-Hangabina/cpyos/releases/download/<TAG>/readpico-pdfmod.bin \
+    --merge-into site/pdf-engine/manifest-v2.txt \
+    --out site/pdf-engine/manifest-v2.txt
 ```
 
-Stage both into `site/pdf-engine/` and **run the publish gate before committing** --
+Upload the blob to the release and merge the entry into the rolling index;
+**run the publish gate before committing/publishing** --
 `verify_release_artifacts.py --pdf-firmware` re-derives the pairing from the firmware image
 itself (the ELF SHA at offset 0xB0), so it catches the one mistake that is otherwise
 invisible here: a rebuilt engine has the *same size* as the previous one (measured: 1,863,304
@@ -351,8 +361,12 @@ development, which is why the check exists and why `--pdf-firmware` is mandatory
 engine is staged (`scripts/tests/test_pdf_engine_publish_gate.py`, 9 cases).
 
 ```bash
-cp build/pdfmod.bin site/pdf-engine/pdfmod.bin
-cp build/pdf-engine-manifest.txt site/pdf-engine/manifest-v1.txt
+# Blob: upload to the release (asset name is what the entry URL points at).
+# Index: merge the entry into the rolling `pdf-engine` release asset.
+gh release upload <TAG> build/pdfmod.bin --clobber
+gh release download pdf-engine --pattern readpico-manifest-v2.txt --dir /tmp \
+  && python3 scripts/build_pdf_engine_manifest.py ... --merge-into /tmp/readpico-manifest-v2.txt --out /tmp/readpico-manifest-v2.txt \
+  && gh release upload pdf-engine /tmp/readpico-manifest-v2.txt --clobber
 python3 - <<'EOF'
 import importlib.util, pathlib, sys
 spec = importlib.util.spec_from_file_location("vra", "scripts/verify_release_artifacts.py")
@@ -366,13 +380,15 @@ A CI version of this gate needs `readpico_pdf` in the release pipeline (see the 
 end of this section); until then it runs at staging time, and refuses outright when an engine
 is staged without the flag.
 
-Then commit `build/pdf-engine-manifest.txt` as `site/pdf-engine/manifest-v1.txt`
-and `build/pdfmod.bin` as `site/pdf-engine/pdfmod.bin` (a site-only commit --
-exactly the pattern used for the font extras in AGENTS.md section 59.7: no
-firmware tag, no new release).  The URL must stay the one baked into
-`CPYOS_PDF_ENGINE_MANIFEST_URL`.  A CI job for this belongs to the day
-`readpico_pdf` enters the release pipeline -- today's releases build
-`readpico_jjwxc` on the 7.19 MiB layout, whose app has no XIP engine at all.
+The published index lives on the **rolling `pdf-engine` release**, not on a
+particular version's asset: firmware compiles `CPYOS_PDF_ENGINE_MANIFEST_URL`
+to that URL and therefore keeps reading it years later.  Each publish uploads
+the new block (immutable release asset) and updates the index with
+`--merge-into`, which replaces only the same compatibility class.  That is what
+lets a device flashed with older firmware still receive the newest engine ever
+built for its class.  The Plus release workflow does exactly this
+(`plus-manifest-v2.txt`); for Read Pico the same steps are manual today because
+`readpico_pdf` is not in the release pipeline.
 
 ## Flash and update
 
@@ -413,7 +429,8 @@ python3 scripts/flash_pdf_xip.py --port /dev/cu.usbmodem101 --pdfmod-only
 - **No reflash needed for an engine-only change** (the common case the user
   asked about).  A new MuPDF build for the same app has an unchanged `appTag`,
   so the user copies `pdfmod.bin` to the SD root and taps
-  **Settings → 应用/维护 → 「PDF 引擎」 (PDF engine)** → 确认.  The device reads
+  **插件 → 「PDF 引擎」 (PDF engine)** (or Settings → 应用/维护 where the
+plugins page does not exist) → 确认.  The device reads
   `/pdfmod.bin`, checks the header and the running app's ELF SHA, and only then
   erases and rewrites the `pdfmod` partition — the bootloader, partition table,
   app slots and the data partition are untouched.  A blob built for a different
@@ -761,7 +778,7 @@ The menu row and the bench hook now share
 `PdfReaderActivity::applySmartLineMerge()` (setting -> engine -> save -> reflow -> redraw),
 `CMD:PDFENGINE` prints `loaded/abi/runningTag/open`, and `exp/pdf_verify_matrix.py` asserts
 that off really yields `blocks == paragraphs` and that the device's ABI and ELF-digest prefix
-match the values read from this tree and from `site/pdf-engine/manifest-v1.txt`.
+match the values read from this tree and from the staged/rolling manifest entry.
 
 ### Prior art, read rather than assumed (2026-11-19)
 

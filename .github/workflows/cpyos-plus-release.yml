@@ -1,15 +1,15 @@
 name: CPYOS Plus Release
 
-# The Plus is a separate product from the Read Pico release (which uses
-# `cpyos-X.Y.Z`). Its tags are `cpyos-plus-X.Y.Z` for stable and
-# `cpyos-plus-X.Y.Z-testN` for a test-channel build. The same image is uploaded
-# to the GitHub release and published to the CloudZao firmware market; the
-# device later finds it through /api/firmware-ota/check.
+# The Plus release is part of the same `cpyos-X.Y.Z` release as Read Pico: the
+# readpico workflow creates the GitHub release, this workflow adds the
+# e4plus image and publishes it to the CloudZao firmware market.  Standalone
+# `cpyos-plus-X.Y.Z[-testN]` tags remain supported for test builds.
 
 on:
   push:
     tags:
       - 'cpyos-plus-*'
+      - 'cpyos-[0-9]+.[0-9]+.[0-9]+'
   workflow_dispatch:
     inputs:
       tag:
@@ -39,23 +39,26 @@ jobs:
         run: |
           set -euo pipefail
           TAG="$REF"
-          if [[ "$TAG" != cpyos-plus-* ]]; then
-            echo "::error::tag must start with cpyos-plus- (got $TAG)"
+          if [[ "$TAG" == cpyos-plus-* ]]; then
+            BASE="${TAG#cpyos-plus-}"
+          elif [[ "$TAG" == cpyos-[0-9]* ]]; then
+            BASE="${TAG#cpyos-}"
+          else
+            echo "::error::tag must be cpyos-X.Y.Z or cpyos-plus-X.Y.Z"
             exit 1
           fi
-          BASE="${TAG#cpyos-plus-}"
           if [[ ! "$BASE" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-test[0-9]+)?$ ]]; then
-            echo "::error::$TAG is not cpyos-plus-X.Y.Z or cpyos-plus-X.Y.Z-testN"
+            echo "::error::$TAG is not a CPYOS semver release"
             exit 1
           fi
           CORE="${BASH_REMATCH[1]}"
           SUFFIX="${BASH_REMATCH[2]:-}"
           if [ -n "$SUFFIX" ]; then
             STATUS="test"
-            APP_VERSION="${CORE}-plus${SUFFIX}"
+            APP_VERSION="${CORE}-plus${SUFFIX}-e4p"
           else
             STATUS="latest"
-            APP_VERSION="$CORE"
+            APP_VERSION="${CORE}-e4p"
           fi
           git fetch --tags --force
           git rev-parse --verify "refs/tags/$TAG^{commit}" >/dev/null
@@ -96,28 +99,17 @@ jobs:
           git clone --depth 1 git@github.com:Yana-Hangabina/cpyos-jjwxc.git src/jjwxc
           test -f src/jjwxc/app/JjwxcActivity.cpp
 
-      - name: Write the developer resource key
-        env:
-          CLOUDZAO_RESOURCE_KEY: ${{ secrets.CLOUDZAO_RESOURCE_KEY }}
-        run: |
-          set -euo pipefail
-          if [ -z "$CLOUDZAO_RESOURCE_KEY" ]; then
-            echo "::error::secrets.CLOUDZAO_RESOURCE_KEY is required for a Plus release"
-            exit 1
-          fi
-          umask 077
-          printf '%s' "$CLOUDZAO_RESOURCE_KEY" > ports/metalio_plus/components/cpyos_app/plus_resource_key.local
-
       - name: Build the Plus shell image
         run: |
           set -euo pipefail
           . "$IDF_PATH/export.sh"
           # The PDF reader is part of the release; its engine/assets are shipped
           # as separate release assets (the app slot cannot hold MuPDF).  The
-          # manifest URL is pinned to this exact tag so a test build updates
-          # from its own release instead of "latest".
+          # firmware always reads the ROLLING index release (tag `pdf-engine`),
+          # never a single version's asset: that is what lets a device flashed
+          # with older firmware still find the newest engine for its class.
           export CPYOS_PDF=1
-          export CPYOS_PDF_ENGINE_MANIFEST_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/plus-pdf-engine-manifest.txt"
+          export CPYOS_PDF_ENGINE_MANIFEST_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/pdf-engine/plus-manifest-v2.txt"
           cd ports/metalio_plus
           rm -rf build_shell sdkconfig
           CPYOS_PDF=1 CPYOS_PLUS_JJWXC=1 CPYOS_SHELL_DEMO=1 CPYOS_ACTIVITY_PROBE=1 CPYOS_UI_PROBE=1 \
@@ -156,6 +148,33 @@ jobs:
             --mupdf-src "$SRC/mupdf-1.26.3-source" \
             --with-assets \
             --manifest-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/plus-pdfmod.bin"
+
+      - name: Publish the engine entry into the rolling index
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          OLD="$RUNNER_TEMP/plus-manifest-v2.txt"
+          mkdir -p "$RUNNER_TEMP"
+          if gh release download pdf-engine --repo "$GITHUB_REPOSITORY" \
+               --pattern plus-manifest-v2.txt --dir "$RUNNER_TEMP" 2>/dev/null; then
+            MERGE=(--merge-into "$OLD")
+          else
+            MERGE=()
+          fi
+          python3 scripts/build_pdf_engine_manifest.py \
+            --firmware-elf "${PWD}/ports/metalio_plus/build_shell/cpyos_metalio_plus.elf" \
+            --pdfmod build/pdfmod-rv.bin \
+            --url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/plus-pdfmod.bin" \
+            "${MERGE[@]}" --out "$RUNNER_TEMP/plus-manifest-v2.txt"
+          if ! gh release view pdf-engine --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create pdf-engine --repo "$GITHUB_REPOSITORY" \
+              --title "PDF engine index" \
+              --notes "Rolling compatibility index for the PDF engine updater. Do not delete." \
+              --prerelease
+          fi
+          gh release upload pdf-engine "$RUNNER_TEMP/plus-manifest-v2.txt" \
+            --repo "$GITHUB_REPOSITORY" --clobber
 
       - name: Build the data-partition blobs
         run: |

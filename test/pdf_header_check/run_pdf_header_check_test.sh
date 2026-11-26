@@ -66,7 +66,17 @@ mutate "the partition-size check is dropped" '/* HC-NOPART */' \
 
 # 3. The ABI comparison, i.e. the guard this feature nearly shipped without.
 mutate "the ABI comparison is dropped" '/* HC-NOABI */' \
-  's~if \(h\.abi != expectAbi\) return Status::AbiMismatch;~/* HC-NOABI */~'
+  's~if \(h\.abi != kPdfModuleAbiVersion\) return Status::AbiMismatch;~/* HC-NOABI */~'
+
+# 3b. Host API: the module calls services through this table, so a different
+#     major (or a newer minor) must be a compatibility failure, not a crash.
+mutate "the host API comparison is dropped" '/* HC-NOHOST */' \
+  's~if \(\(h\.hostApi >> 16\) != static_cast<uint32_t>\(kPdfModuleHostApiMajor\) \|\|\n      \(h\.hostApi & 0xFFFFu\) > static_cast<uint32_t>\(kPdfModuleHostApiMinor\)\) \{\n    return Status::HostApiMismatch;\n  \}~/* HC-NOHOST */~'
+
+# 3c. Memory layout: the loader maps fixed virtual addresses, so a different key
+#     would execute the image at the wrong addresses.
+mutate "the layout-key comparison is dropped" '/* HC-NOLAYOUT */' \
+  's~if \(h\.layoutKey != kPdfModuleLayoutKey\) return Status::LayoutMismatch;~/* HC-NOLAYOUT */~'
 
 # 4. Section ordering: overlapping sections are the shape of a spliced or half-written file.
 mutate "section overlap is no longer refused" '/* HC-OVERLAP */' \

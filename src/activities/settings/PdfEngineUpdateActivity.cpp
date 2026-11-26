@@ -168,7 +168,13 @@ void PdfEngineUpdateActivity::installNow() {
   switch (pdf_engine::installFromTemp()) {
     case pdf_module::InstallStatus::Ok:
       LOG_INF("PDFENG", "engine installed from the network image");
-      showResult(tr(STR_DONE), nullptr, true);
+      if (returnOnSuccess_) {
+        // Started from the reader: pop immediately and let it reopen the book
+        // at the same position.  A "done" card here would only add a tap.
+        finish();
+      } else {
+        showResult(tr(STR_DONE), nullptr, true);
+      }
       break;
     case pdf_module::InstallStatus::Mismatch:
       showResult(tr(STR_UPDATE_FAILED), tr(STR_PDF_ENGINE_MISMATCH), false);
