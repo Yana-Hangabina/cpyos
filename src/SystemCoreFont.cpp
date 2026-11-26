@@ -456,7 +456,6 @@ bool installResident() {
     return false;
   }
   if (!probe()) return false;
-  if (g_resident != nullptr) return true;
   // A card means the normal path; do not spend ~1 MB of PSRAM the SD family already provides.
   if (faceOnSd() || ready()) return false;
   const size_t need = g_header.rawSize + 128u * 1024u;
