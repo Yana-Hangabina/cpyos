@@ -2886,6 +2886,20 @@ problem=ok sizes=642855->971556 sd=971556`；另见
 
 ### 17.8 合并树上的发版判据与 pdfmod 的前置（2026-11-26）
 
+**落地到 dev 的确切动作**（等那 11 个文件被各自会话提交后，一条命令）：
+
+```bash
+cd repos/crossmux
+git status --porcelain | awk '{print $2}' | sort > /tmp/dirty_now.txt
+comm -12 /tmp/uic.txt /tmp/dirty_now.txt        # 必须为空
+git merge --ff-only merge/uic-20261126          # 快进，不再解冲突
+```
+
+`merge/uic-20261126` 已经是 dev 的后代（`git merge-base --is-ancestor dev HEAD` 通过），
+树内容就是两台设备验证过的那份；唯一的前提是工作树里没有与该分支相交的未提交文件。
+★ 若直接 `git merge` 而不是 `--ff-only`，会把 dev 的 11 个脏文件与合并结果混着算，
+正是要避免的那种"替别人做决定"。
+
 - **§16.3 那 8 套发版判据**在合并树上跑完：`Ran 138 tests … OK (skipped=2)`（跳过的是缺 fontTools
   的逐字节比对，与既有说明一致）。这是"合并本身没有破坏发版契约"的直接证据，不是推断。
 - **pdfmod 重建被前置卡住**：`scripts/build_pdf_module.py` 需要根目录的 `compile_commands.json`，
