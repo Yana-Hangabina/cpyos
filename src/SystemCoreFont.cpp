@@ -499,6 +499,21 @@ bool carrierPresent() { return false; }
 bool releaseToSd() { return false; }
 bool ready() { return false; }
 const char* problemName(Status::Problem) { return "unsupported"; }
+
+// Both of these are called from code that is *not* gated on this feature:
+// SdCardFontSystem::loadSupplementFonts() asks faceOnSd() on every path that builds the
+// supplement list, and that function compiles wherever the header is included -- including
+// the C3 spiffs profile, which sets CROSSPOINT_SYSTEM_FONT_PACK without
+// CROSSPOINT_FONT_PACK_EMBEDDED and therefore lands in this branch. Omitting either symbol
+// here is not a missing feature, it is an undefined reference at link.
+// scripts/tests/test_system_core_font_api.py pins the declared set against both branches.
+
+// No carrier was ever released in this config, so there is no core family on the card.
+bool faceOnSd() { return false; }
+
+// Nothing was decompressed, so there is no tier to report; "unknown" is the documented
+// answer and this value is never branched on.
+const char* tierLabel() { return "unknown"; }
 Status status() {
   Status out;
   out.problem = Status::Problem::NoPartition;
