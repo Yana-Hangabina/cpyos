@@ -2712,16 +2712,177 @@ esp32s3/sdkconfig.orig`、`Patched wolfSSL settings: .pio/libdeps/readpico/Ardui
 
 ## 17. 设备轮一次跑完的验收清单（2026-11-26；含 494ecf56 转交的 Wi-Fi 修复）
 
+★ **2026-11-26 更新：设备已获授权刷写**，但 `/dev/cu.usbmodem*` 当时只有**一个**节点，
+esptool 识别为 **ESP32-S31（e4plus）**；readpico（S3）不在 USB 上。所以下面按设备分开，
+谁在线上就先跑谁。
+
+### 17.0 ui-contract 的合并与它的验收面（同日新增）
+
+`work/ui-contract`（aa1df38e，65 文件 +2605/-163）已合入 **隔离 worktree**
+`repos/crossmux-merge-uic`（分支 `merge/uic-20261126`，合并提交 `52e38f1a`）——
+dev 工作树当时有 11 个别的会话未提交的文件与它相交，直接合会被拒或吞掉别人的 WIP。
+唯一冲突 `StandbyActivity.cpp` 保留 wifi 线（`joinStation` 已含 SIMULATOR 分支/命令闸门/int 返回）。
+隔离 worktree 里 `freeink-sdk` 必须是**真实拷贝**：PlatformIO 的 `symlink://freeink-sdk/libs/…`
+遇到符号链接会报 `Can not create a symbolic link … not a directory`（实测）。
+
+ui-contract 自己已经把 100%/125% 扫过 readpico_pdf_jjwxc 与 Plus（见
+`docs/engineering/ui-coordinate-contract.md` §Verification），所以本轮设备验收只需**抽查**
+它们没覆盖到的交叉点，而不是重扫 23 屏：
+
+| 项 | 命令 / 判据 |
+|---|---|
+| 视图空间自报 | `CMD:UIVIEWPORT` 打印 activity / 当前空间 / 原生与设计尺寸 / scale |
+| 换档整帧重画 | `CMD:UISCALE 125` → 立即重绘，**无旧布局残影**；再 `CMD:UISCALE 100` 回退同样干净 |
+| 125% 真手指触摸（他们未验） | 在 125% 下点设置行/键盘键，命中位置与视觉一致（脚本注入的是逻辑坐标，测不到原生→设计反算） |
+| 已知 nit 复现 | 缺字提示卡的长正文行会省略号；"阅读热力图"是唯一仍被省略的五字标签（卡片副标题回显全名） |
+| 文件传输页 | 需要可用 AP（用户已开 AP，本机与设备需同网段） |
+| Plus 侧 OTA 页两处旧 bug 修复 | 型号行不再穿卡片边框、两个动作胶囊各自居中 |
+
+若上屏出现新问题：按用户指示**分 subagent 按 `docs/engineering/ui-coordinate-contract.md` 处理**，
+不在主会话里边查边改。
+
 **前提**：本项目的设备轮**尚未授权**（用户Standing 要求「必须刷写时 pause goal」），
 且设备此前由 ui-contract 会话占用。以下按"授权后一条会话跑完"的顺序写，避免多次刷机与多次抓日志。
 ★ 刷写期间不得开串口监听（§4.4），截图与命令要在 `Hash of data verified.` 之后再做。
 
 ### 17.1 先证明数据分区在位（#10）
 
+★ **2026-11-26 补充：`partitions_readpico_xip.csv` 本身也变了**（app 槽 5.5/5.375 → **6.0 MiB**，
+spiffs 3.125 → **2.0 MiB**，基址 `0xDF0000`）。所以设备上的数据分区**很可能在新偏移上是空的**，
+不是"校验一下就行"：
+- `exp/flash_device.sh` 会按 `build/data_manifest.txt`（解析自这张表）重算六个偏移；
+- **必须完整刷一次数据分区**（不能 `--skip-data`），否则 core/i18n/emoji 在旧偏移上而固件在新偏移上读
+  —— 表现正是"语言回退英文 + 缺字"，与本轮要验的东西不可区分；
+- 刷之前先 `--verify-data` 记录旧状态（当作证据），刷之后 `--verify-data` 必须六包全 OK。
+
 ```bash
 bash exp/flash_device.sh --verify-data     # 六个包头（pinyin/web/hyphen/i18n/emoji/core）
 ```
 `core` 包不在位 ⇒ 后面的 core 断言全部无效（设备会退到 app0 的 1,520 码位 UI 面）。
+
+### 17.0a e4plus 构建链在本机的修复（2026-11-26 实测，配方）
+
+`source .scratch/esp-idf-6.1/export.sh` 会**失败在一句误导性的错误上**：
+
+```
+ERROR: ESP-IDF Python virtual environment
+  "/Users/hongbin/.espressif/python_env/idf6.1_py3.13_env/bin/python" not found.
+```
+
+根因不是环境被删：`ls ~/.espressif/python_env/` 里躺着 **`idf6.1_py3.12_env`**，
+而 export.sh 用的是系统 `python3`（**3.13.7**）去算 venv 路径。另外 export.sh 成功后
+**也不会**把 `$IDF_PATH/tools` 加进 PATH，所以 `idf.py` 仍然 "command not found"。
+可用配方（三步都要）：
+
+```bash
+export IDF_PATH=<repo>/.scratch/esp-idf-6.1
+export IDF_PYTHON_ENV_PATH=$HOME/.espressif/python_env/idf6.1_py3.12_env
+. "$IDF_PATH/export.sh"
+export PATH="$IDF_PATH/tools:$PATH"     # ← 缺这行 idf.py 不在 PATH
+idf.py --version                        # → ESP-IDF v6.1-dirty
+```
+
+★ 不要把系统 `python3` 降到 3.12 或重装 venv 来解决：那会影响本机其它 Python 工作，
+而且重建 venv 要联网拉一大堆包。也不要给 readpico 用这条链 —— 两个目标各自独立（§67.4）。
+
+★★ **`set-target` 必须带着功能环境变量，否则你会得到一个"成功的空壳镜像"**（2026-11-26 实测）：
+`idf.py --preview -B build_shell set-target esp32s31` 如果不带
+`CPYOS_SHELL_DEMO=1 CPYOS_ACTIVITY_PROBE=1 CPYOS_UI_PROBE=1 CPYOS_PLUS_JJWXC=1`，
+CMake 会在**配置期**把 app 组件编成空壳；随后再带变量跑 `build` 也**不会重新配置**，于是
+构建"成功"、`cpyos_metalio_plus.bin` 只有 **396,832 B**（正常约 6.4 MB），
+而 `project_description.json` 里 `cpyos_app` 仍在组件表里 —— 组件在、内容不在。
+判据就是**体积**；修法是带变量 `reconfigure build`（不必整树重编）。
+
+### 17.5 设备轮结果（2026-11-26，readpico 已实测；e4plus 构建中）
+
+**镜像**：合并树 `f237a93c` + ui-contract merge（`52e38f1a`）+ 设置行修复，`firmware.bin`
+5,940,848 B、RAM **94,216 B (28.8%)**、Flash **5,935,583 / 6,291,456 (94.3%)**。
+app0 与 app1 均 `Hash of data verified.`；六个数据包全部写入并**复验六头 OK**
+（`core tier=3500`、`i18n 1878 键`、`web CWP1 6 项`）。
+
+**启动**：`SDMMC 40000 kHz`、`pack: 34 languages, 1878 keys`、`0.8.0-rp`、
+`[CORE] carrier present: 642855 -> 971556 bytes, tier 3500`、启动后 **0 个 `[ERR]`**、
+`Free 56,463 / MaxAlloc 31,732 / PSRAM 3.17 MB`。
+
+**合并引入的缺陷（已修，`fix(settings)` 提交）**：设备开机即报
+`base settings has 117 rows but entryCount reserves 116`，随后发现 ui-contract 自己的
+`test/settings_api/test_settings_api_keys.py` **直接崩溃**（`unsupported preprocessor
+directive ... #ifdef CROSSMUX_UI_PROFILE_HIGH_DPI`）。两处同源：`STR_UI_SCALE` 行没进
+`entryCount`，且用了全文件唯一的 `#ifdef` 写法。补 `+1` 并把守卫统一为 `#if defined(...)`
+后，**8192 种能力组合零二次增长**、守卫复活；重刷后该 ERR 消失。
+
+**Wi-Fi（转交的 `494ecf56`）**：`CMD:WIFICONNECT` → `NET mode=1 status=3`（**已连接**），
+全程 `modem sleep is off (verified on the idle path)`，退出时
+`radio released (association dropped, stack intact)`；**没有**任何
+`radio bring-up refused` / `join rejected` / `ignoring a stored failure status`。
+（注意：`WIFIPS` 在射频释放后不再打印，属正常。）
+
+**核心字体链**：`CMD:FONTCORE` → `carrier=1 sd=1 ready=1 faceInUse=1 resident=0 tier=3500
+problem=ok sizes=642855->971556 sd=971556`；另见
+`[SDFS] Resident TTF /fonts/CPYOSCJKCore/... (948 KB)` 与
+`font supplements: 1 families at 16pt (7 UI roles)` —— 即场报的"分区里有字却不参与渲染"
+这一次是**在用**的。
+
+**显示**：`exp/refresh_soak.py --no-photo` **36/36**。
+
+**仍缺**：125% 真手指触摸（脚本注入的是逻辑坐标）、字体/emoji 观感、AR/FA 拒绝的可视确认
+（无串口钩子）——这三项需要人眼看屏；PDF 打开会提示引擎需更新（ELF 变了，预期的
+`appTag` 失配，重建引擎即可，见 §17.1b）。
+
+### 17.6 e4plus（S31）设备轮（2026-11-26，同一合并镜像的 Plus 构型）
+
+- 构建：`set-target esp32s31` **必须带** `CPYOS_SHELL_DEMO/ACTIVITY_PROBE/UI_PROBE/PLUS_JJWXC`
+  否则得到 396 KB 空壳（§17.0a）；带上后 `cpyos_metalio_plus.bin` **6,469,024 B**
+  （槽 6,684,672，余约 215 KB）。
+- 刷写：app0 `0x10000` + app1 `0x670000` 各 `Hash of data verified.`；六个数据包按
+  `partitions_plus_ota.csv` 写到 `0xcd0000…0xe2c000`，`--verify-data` 等价检查**六包全 OK**
+  （core `CPFZ v1 raw=2555704 packed=1640274 **tier=8105**`、i18n 1878 键）。
+- 运行时（`plus_session.py`，裸 termios 不动 DTR/RTS）：
+  `version=0.8.0-e4p built=Nov 26 2026 13:23:32`、`internal free=93,739 largest=51,200`、
+  `psram free=11.56 MB`、心跳 `alive=32..34` 稳定；`uiscale 125` →
+  `uiscale: 125% native=684x1216 design=547x972 scale=1250`，`100` 回 684x1216；
+  `wificonnect_saved <ssid>` 进入 `PLUS-WIFI: connecting to '<ssid>'`（关联结果本窗口未观察到，
+  如实记下）。
+- ★ **两次刷写事故（都已恢复，教训写在这里）**：
+  1. 921600 下 16 MiB 整片备份与首次写入都在中途掉端口（`Device not configured`），
+     app0 一度半写；改用 **230400** 后 app0/app1/数据包全部一次通过。S31 的 USB-Serial/JTAG
+     在高波特率、长传输下不稳定，**Plus 刷写默认降到 230400**。
+  2. `flash_metalio_plus.py` 的 eFuse 预检在本机坏了（`espefuse` 报
+     `cannot import name 'BitStream' from 'bitstring'`），按工具提示
+     `--skip-efuse-check` 继续；这台机器本项目已多次整槽刷写，不是安全启动锁定单元。
+
+### 17.7 ★ 两个工具在"两台设备同时在线"时说谎（已修，2026-11-26）
+
+这两条不是设备问题，而是**闸门本身**的问题，代价是差点把"已经写好的 Plus 数据分区"判成失败：
+
+1. `exp/verify_device_packs.py` **四处叠加的"静默换设备"**：
+   ① `--port` 只在端口是 S3 时才被采用，否则回退 `find_s3_port()`；
+   ② `read_device()` 重试时把端口置空；
+   ③ `--chip` 写死 `esp32s3`（对 S31 每次必失败，正好落进①的回退）；
+   ④ `main()` 读完第一个包就把 `port_hint = None`，后续五包全去读 S3。
+   症状：Plus 的 `pinyin/hyphen/i18n/web` 报 OK（命中的是 **readpico 旧 XIP 布局的残留副本**，
+   内容恰好相同），而 `emoji/core` 报 MISMATCH —— 看起来像"刷写失败"，实际写入是好的
+   （同地址直读 = `EMJ1 v1 ttf=126512`、`CPFZ v1 … tier=8105`）。四处已全部改为"显式端口全程固定、
+   不复用发现结果、`--chip auto`"。
+2. `exp/plus_session.py` 的 `find_port()` 取 `ports[0]`（= `usbmodem101` = readpico），
+   于是它打印 **readpico 的心跳**（`Free 56,463 / MaxAlloc 31,732`）并报
+   `console did not answer handshake` —— 读起来像"Plus 启动了但控制台没起来"。
+   现改为：显式 `--port` / `CPYOS_PLUS_PORT` 优先；**总线上不止一个 usbmodem 且没指定端口时直接报错**，
+   不再猜。
+
+⇒ 通用规则（与 §10 的脱敏规则同源）：**验证工具"最省事"的默认行为必须与"不替用户做决定"一致**。
+凡是有两台以上同名设备、两个以上同名文件、两种布局并存的工具，选择权要么来自参数，要么就报错。
+
+1. **pdfmod 与新 ELF 不配对**：app 每次重建，`appTag`（= firmware.elf 的 SHA-256）都变。
+   只刷 app 不重建引擎 ⇒ 打开 PDF 会显示「引擎需要更新」，那是**预期**，不是本轮回归。
+   Wi-Fi / UI 125% / 核心字体这三项都不依赖 PDF，可以先把它们验完再决定要不要重建引擎
+   （重建需要 MuPDF 工具链，见 `docs/engineering/pdf-xip.md`）。
+2. **数据分区在旧偏移上**（§17.1）：固件从 `0xDF0000+偏移` 读，旧包在别处 ⇒ 33 语言回退英文、
+   常用字缺字。与 17.1 的"完整刷一次"是同一件事，别把它读成"字体链坏了"。
+
+★ **设备可用性（2026-11-26 实测）**：一度只有 S31（`usbmodem1101`）在线，稍后连它也不见了 —
+`/dev/cu.usbmodem*` 无匹配。设备轮必须从"端口真的在"开始；
+`exp/serial_port.py` 的 `find_s3_port()` 会按芯片族拒绝把 S3 镜像写到 S31 上，别绕过它。
 
 ### 17.2 本计划自己的项
 
