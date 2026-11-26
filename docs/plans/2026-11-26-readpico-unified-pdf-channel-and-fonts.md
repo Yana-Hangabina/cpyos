@@ -1851,6 +1851,143 @@ rendersFromApp0/packsMissing/mayFallBack`），宿主测试
    第一版我拿越南语当例子，5 项直接红——因为表里越南语 `missing=0`。
    **红的是我的假设，不是规则**（与 §15.25 那次同源）。规则不该被今天的档位内容绑死。
 
+## 15.28 无 SD 的 core 常驻兜底：实现落点与两处自伤（2026-11-26，构建验证中）
+
+§15.15 把"分区直读注册"改写成五条安全形态后一直挂着（"没有设备窗口之前不实现"）。
+本轮把**代码**做完并交给构建验证，设备侧"拔卡开机"验收仍留在任务 #5/#8 里。
+实现前先核对了真实磁盘与构建窗口，没有照抄 §15.15 写的旧数字：
+`df -h /` = **2.1 GiB** 可用、`pgrep -fl "pio run|scons.py"` 为空、
+`.pio/build/readpico_pdf_jjwxc` 在位、`sdkconfig.crosspoint` mtime **新于** `platformio.ini`
+⇒ 按 §15.22 的判据这次是增量构建、不会重装 core。**也正因为只有 2.1 GiB，这次沿用树内
+`.cache` 而不是另开空缓存目录**——§38.4 的"每会话独立缓存"目的是防跨树 `esp_app_desc` 污染，
+同一棵树同一个 env 复用缓存不违反目的，而空缓存要写下的量此刻放不下。
+
+### 实现（5 个编辑点，只碰 4 个文件）
+
+- `src/SystemCoreFont.h/.cpp`：新增 `installResident()` / `residentData(&len)`，
+  并把 `releaseToSd()` 里的解压段抽成共享的 `inflateCarrier(raw, freePsram)`
+  （**必须共享**：两条路径若各有一份 CRC 校验，坏载体就会从另一条路变成阅读字面）。
+  三条守卫按 §15.15 落地：调用方栈在 PSRAM ⇒ 直接拒绝并打
+  `refused: called from a PSRAM-stack task`（§43 那个 `esp_task_stack_is_sane_cache_disabled`
+  断言就是这个形状）；最大**连续** PSRAM < `rawSize + 128 KB` ⇒ 拒绝并记 `PsramShort`；
+  缓冲区**永不释放**（字体家族描述符比调用活得久，与断词表同理）。
+  `#else`（非内嵌载体 / 无 PSRAM / 非 ESP 平台）加空桩，返回 false/nullptr。
+- `src/SdCardFontSystem.cpp:150`：`begin()` 里 `releaseToSd()` 之后，
+  `if (!faceOnSd()) installResident();` —— 主任务、内部 RAM 栈，唯一允许读分区的上下文。
+- `src/SdCardFontSystem.{h,cpp}`：`TtfSource` 增加**借用**形态
+  （`borrowed` / `borrowedLen`）+ `adoptBorrowedSource()`，`addTtfSourcesFrom` 优先走借用分支。
+  ⇒ 不再为了复用同一条注册路径而把已经躺在 PSRAM 的 ~1 MB 再复制一遍。
+- supplement 循环里：`family == nullptr && name == kFamilyName && residentData()` 成立时
+  走内存字面，其余逻辑（reader 预算 4 MB / 1 MB 前缀 / 1 MB 字形缓存、`isCore` 语义）不变。
+
+### ★ 两处我自己写出来又抓到的伤，值得留在文档里
+
+1. **抽 `inflateCarrier` 的第一版把 `releaseToSd()` 整个删掉了。** 补丁用
+   `src.index('  const esp_partition_t* partition = spiffsPartition();')` 定位，而这一行在文件里
+   **出现两次**（`probe()` 里也有一次）——`index()` 命中的是我先插入的 helper 之前那处，
+   于是切片跨过了整个函数体，替换后剩下 `bool releaseToSd() { return false; }`。
+   症状是 grep 到 `releaseToSd now:` 打印出来的空函数，**不是编译错误**（返回值类型碰巧还合法）。
+   修法：把锚点搜索**限定在 `bool releaseToSd() {` 到该函数 `}` 之间**再替换，
+   并在动手前 `assert count(anchor) == 1`。第二次运行正是这条断言拦住了同一个锚点。
+   ⇒ 与 §15.26 那条同源：**改代码前的断言要断"锚点唯一"，不是断"字符串存在"**；
+   而恢复手段是 `git checkout --`，所以**动手前先确认该文件是干净的**（这次是）。
+2. **借用分支引入过一次 `family` 空指针解引用。** `const auto* regular = family->findFile(0, 0);`
+   在我新加的 `filePath` 守卫**之上**，而 resident 情形下 `family` 恰恰是 nullptr
+   ——`filePath` 躲开了，`findFile` 没躲开。已把两行都改成 `family != nullptr` 条件式并注释说明。
+   ⇒ 加"可以是空"的新分支时，要顺着往下看**已有代码里第一个解引用点**，不是只看自己要改的那行。
+
+### 验收判据（构建完成后）
+
+- 构建 `[SUCCESS]` 且改动文件零 warning；`esp_app_desc.project_name` 仍是 `crossmux`
+  （不是 `arduino-lib-builder`，§6 判据）。
+- `nm firmware.elf` 里 `system_core_font::installResident()` / `residentData()` 是已定义 `T`
+  （§11 第 10 条：条件编译的修复必须证明进了镜像）；`strings` 有
+  `refused: called from a PSRAM-stack task` 与 `resident core installed`。
+- 真机（待设备窗口）：拔卡开机 → 日志出现 `no SD card; ...` 之后紧跟
+  `resident core installed: 949 KB tier 3500`，且阅读器仍能给 拟/勾/综 出字形；
+  插卡正常启动时**不得**出现该行（有卡一律走 SD 流式，不动 PSRAM 预算）。
+- 内存副作用要量：常驻 949 KB 只在无卡态存在；有卡时 PSRAM free 不应比本轮前少。
+
+### 阶段 2 第 7 条的覆盖审计（同日核对，别当成已全绿）
+
+按四个点名场景逐项核对 `test/system_core_font_check/`（不是按记忆宣布完成）：
+
+| 点名场景 | 实际覆盖 | 位置 |
+|---|---|---|
+| carrier 缺失 | 覆盖（`NotInstalled` ×5、`Unreadable`/`NoPartition` ×4） | 纯规则宿主测试 |
+| 用户装 8105 后不被覆盖 | 覆盖（`ForeignSize` ×5 / `ForeignContent` ×5 / 更宽脸 ×10） | 同上，含 2 条变异 |
+| **CRC 不符** | **纯规则里没有同名断言**：`ForeignContent` 判的是"SD 上那张脸与载体不同"，
+  而**载体自身 rawCrc 校验**发生在 `inflateCarrier()`（设备侧、`esp_partition` + tinfl），
+  只能靠构建 + 真机验证。本轮把这段抽成共享函数后，两条安装路径共用同一道 CRC 闸，
+  **没有**出现"一条有一条没有"的漂移 | `src/SystemCoreFont.cpp` |
+| 只刷 app（数据分区是旧的） | 由 §15.20 的 tier 标签 + `BadCarrier`/`NotInstalled` 判据覆盖（同一测试） | 纯规则 |
+
+⇒ 阶段 2 第 7 条**不能勾掉**：载体 CRC 那条要等真机窗口，故意翻转一次数据分区里的载体字节
+（或刷一份旧包）看日志 `core carrier CRC mismatch` 才算验过。
+
+### ★★ 第三处、也是最值钱的一处：兜底路径本来是**死代码**
+
+`ensureLoaded()` 往 `families` 里塞核心字族的那一行是
+`if (system_core_font::faceOnSd() && …) families.insert(…)` ——
+**门控在 `faceOnSd()` 上**。而"没有 SD"恰恰是 `faceOnSd()` 为假的情形，
+所以名字根本不会进 `families`，我在 supplement 循环里新加的内存分支**永远不会被执行**。
+兜底代码写完了、编得过、日志一行也不会出现。已把门控改成
+`faceOnSd() || residentData(nullptr) != nullptr`。
+
+⇒ 教训：**新增一条"异常态才走"的路径时，要顺着往上找是谁决定这条路径进不进得来。**
+本轮我是从"注册点"往下写的（begin → installResident → supplement 分支），
+一路都自洽，唯独没检查**字族名字进入候选列表**这一步本身也被正常态的门控挡着。
+构建成功和静态检查都抓不到它——只有真机拔卡开机，或者像这样把调用链反着走一遍。
+
+另外记一笔流程：第一次构建是在这两处修正**之前**启动的，验证的是旧树，已 kill 重启。
+**构建结果必须对应你即将提交的那份树**，否则"[SUCCESS]"证明的是别的代码。
+
+### 抽取的等价性证明（第二次尝试才算数）
+
+第一次用"手工切片 + unified_diff"比对 `inflateCarrier()` 与原 `releaseToSd()` 里的段，
+结果是**假的**：我把原块截到第一个 `heap_caps_free(compressed);`，而这一行在文件里出现两次，
+于是尾部相同的行被报成"新增"。**切片错了的 diff 比没有 diff 更危险**，因为它会给出自信的错误结论。
+
+换成集合归属判定（去注释、折叠空白后，helper 的每一行是否本来就在 pristine 文件里）：
+38 行里只有 **3 行**是新的 ——
+
+1. `bool inflateCarrier(uint8_t* raw, const size_t freePsram) {`（抽取必需的签名）；
+2. `return ok;`（把结果交回调用方必需）；
+3. `if (freePsram < g_header.rawSize + 256u * 1024u + g_header.compressedSize)`
+   —— 原来的 `need + g_header.compressedSize`，而 `need = g_header.rawSize + 256u * 1024u`，
+   代入即恒等（helper 拿不到 `releaseToSd()` 的局部 `need`，只能展开写）。
+
+其余 35 行逐字符等于正本 ⇒ 抽取是**行为保持**的，不是"看起来没改"。
+
+## 15.29 本轮新增/修改文件的同步归属（2026-11-26）
+
+上面的 16.1a 是本节要同步进 §16 清单的增量；分类依据是 `git log --diff-filter=A --name-only` 的实际输出。
+
+### 16.1a 本轮新增文件（2026-11-26 晚，`git log --diff-filter=A` 实测，不是回忆）
+
+§16 的 A–F 分类写于本轮工作之前，下面这些**当时不存在**，同步时必须补进清单，
+否则 0.8.1 会把它们留在 dev：
+
+**要同步（dev → public，A 类：public 里根本没有这些路径）**
+
+- `scripts/font_flash_cost.py`、`scripts/tests/test_font_flash_cost.py`（链接图字体成本，§15.25）
+- `scripts/tests/test_plan_doc_integrity.py`（方案结构自检，§15.23 的教训）
+- `src/LanguageFontGate.h`、`test/language_font_gate/GateTest.cpp`、
+  `test/language_font_gate/run_language_font_gate_test.sh`（阻塞门规则，§15.27）
+- `docs/plans/2026-11-26-readpico-unified-pdf-channel-and-fonts.md`（本文件）
+
+**不要按"dev 新增"同步（它们本来就来自 public / 别的会话）**
+
+- `site/plus-flasher.js`、`site/vendor/plus-flasher/**`、`ports/metalio_plus/**`、
+  `docs/releases/0.8.0.md`、`docs/releases/plus-0.8.0.md`、
+  `src/activities/settings/UsbDownloadModeActivity.*`
+  —— 这些是 §69.6–§69.9 从 public 回灌 dev 的东西，`--diff-filter=A` 只看 dev 历史，
+  会把"回灌"显示成"dev 新增"。**按内容判存在性（§16 的 B/F 规则），不要按提交方向判。**
+
+**修改过、要走 B 类整文件覆盖的**：`scripts/font_cmap.py`（`_as_bytes` +
+`rendered_codepoints`）、`scripts/tests/test_emoji_pack.py`（删内联解析）、
+`src/SystemCoreFont.{h,cpp}`、`src/SdCardFontSystem.{h,cpp}`（常驻兜底，§15.28，待构建通过）。
+
 ## 16. 0.8.1 发版轮的 dev → public 同步清单（2026-11-26 逐文件实测）
 
 按 §38，public 树本轮**一个字都没改**。下面这张表是给发版轮用的，
