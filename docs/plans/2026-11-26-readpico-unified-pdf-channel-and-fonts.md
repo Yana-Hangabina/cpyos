@@ -2973,6 +2973,15 @@ git merge --ff-only merge/uic-20261126          # 快进，不再解冲突
   三种策略都 `Failed to connect`，串口零输出。这是本板已记录的形态（反复开关端口会卡），
   **恢复只能物理断电**（拔插 USB 或长按电源）。因此下面两项仍待做：
   ① `CMD:PDFENGINE` / 打开 PDF 确认引擎可用（不再"需要更新"）；② 复拍 06/18 两帧给用户看屏。
+- ★★ **2026-11-26 复现与定性（重要）**：用户插拔 USB 后设备**应用完全正常**（屏幕可操作），
+  第一次会话也拿到了 `Boot → InxRecent` 与 `PDFENGINE` 守卫的输出；但随后我**每发一条命令就新开一次
+  pyserial**（`serial_port.open_serial`），几次之后就**再次静默**（6 s 零字节、esptool 也连不上）。
+  ⇒ 纪律：**S3 的每一次验证会话必须"开一次端口、把要做的事做完"**，且**优先用
+  `exp/plus_session.py` 的 `RawPort`（termios，O_NOCTTY，永不碰 DTR/RTS）**，不要用会触发复位的
+  pyserial 打开方式（S31 早就因为同一原因采用了 RawPort，S3 要照样）。
+  另：`CMD:PDFENGINE` 受"必须打开 PDF 阅读器"守卫限制，**无需 PDF 文件**的等价判据是
+  `CMD:PDFMODTEST`（直接加载模块并打 `[PDFM] PDFMODTEST ok=… ops=…`）；`CMD:LS` 在本构型下无输出，
+  不要拿它找测试文件。
 
 ### 17.1b 两条会伪装成"回归"的状态（刷完先看这里）
 
