@@ -2911,6 +2911,30 @@ git merge --ff-only merge/uic-20261126          # 快进，不再解冲突
   要先搬走 644 MB 的 build 目录再搬回来。因此本轮**没有**重建引擎：readpico 打开 PDF 会显示
   "引擎需要更新"（预期的 `appTag` 失配），恢复它属于 PDF 那条线/发版轮的流程，
   不在共享树上用 `compiledb` 硬来。
+
+### 17.9 合并树全量 discovery 的归因（2026-11-26，**不宣称零回归**）
+
+| 运行 | 结果 |
+|---|---|
+| dev（基线，早前同一命令） | Ran **388** — failures **15**，errors **57**，skipped 5 |
+| 合并树 | Ran **383** — failures **26**，errors **59**，skipped 8 |
+
+数字不一致（多 11 个 failure、少 5 个用例），所以**不能**说"合并没有引入回归"。已逐条看的部分：
+
+- `test_pdf_engine_site_gate.test_missing_manifest_is_refused`：代码已把消息改成
+  `without manifest-v2.txt`，测试仍断言 `manifest-v1.txt` ⇒ **测试落后于 dev 里已发生的 v2 改名**；
+  `test_pdf_module.test_xip_partitions_leave_data_at_the_same_base` 断言 `spiffs == 0xCD0000`，
+  而新 XIP 表是 `0xDF0000` ⇒ **测试钉住旧布局**。两条都与合并无关。
+- 失败分布：`test_reading_ui_regressions` 13、`test_pdf_engine_site_gate` 12、
+  `test_ui_font_fallback` 11、`test_ble_chapter_lifecycle` 8、`test_ui_chrome_icons` 6……
+  前两类属 §87 已知的"C++ seam 用例在干净 dev 检出上同样红"，`test_ui_*` 是 ui-contract 自己的。
+  **没有任何一条落在 wifi 闸门或 core 字体闸门上**：`test/wifi_attempt/run_…sh` 不在 unittest
+  发现范围内，单独跑过 **ALL PASS（16 项 + 6 变异）**；我的 `test_system_core_font_api`、
+  `test_font_extras_manifest` 在合并树上也全绿。
+- ★ **为什么仍不宣称零回归**：早先那次 dev 基线只保留了输出尾部（`| tail -40`），
+  **没有留下失败用例名**，因此无法做名单级差分。要坐实"383 vs 388 的差全是陈旧断言"，
+  需要在 dev 的干净检出上重跑一次并**保存完整输出**再 diff —— 这属于发版轮的活，
+  不要用"我抽查的两条不是合并引起的"去代替它。
 - **125% 的 22 帧已做包围盒量化**（自写 stdlib 解析，无 PIL）：绝大多数稳定在
   `(33,5)-(1186,678)`；`06_find`/`18_wifi` 触右缘（x=1215/1214），设置类/键盘/2048/统计触上下缘。
   `07_library` 整帧空白是灰阶页的 1-bit 代理（文档已注明，不是缺陷）。三张可疑帧已导出
