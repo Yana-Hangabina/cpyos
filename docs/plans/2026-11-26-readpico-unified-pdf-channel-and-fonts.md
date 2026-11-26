@@ -1994,7 +1994,13 @@ rendersFromApp0/packsMissing/mayFallBack`），宿主测试
 - `src/LanguageFontGate.h`、`test/language_font_gate/GateTest.cpp`、
   `test/language_font_gate/run_language_font_gate_test.sh`（阻塞门规则，§15.27）
 - `scripts/tests/test_system_core_font_api.py`（声明↔两分支定义集合的闸门，§15.33）
-- `docs/plans/2026-11-26-readpico-unified-pdf-channel-and-fonts.md`（本文件）
+
+★ **本文件不进 public**（这里与 §15.29 之前互相矛盾，现在统一到"不同步"）：
+public 确实跟踪 `docs/plans/`（`git ls-files` 实测 8 个），但那 8 个是**设计/路线图**文档；
+本文件是执行日志，内容含别的会话的 WIP、dev 侧调试路径与 §16.7 那条 SSID 讨论。
+把它原样发布等于替整棵树做公开决定。若将来要给公众一份可读版本，那是**另一次刻意动作**
+（浓缩成设计文档），不是同步的顺手副产品。
+（SSID 已经先去掉了，那条修改仍然保留 —— 内部文档也不该带用户网络名。）
 
 **不要按"dev 新增"同步（它们本来就来自 public / 别的会话）**
 
@@ -2699,8 +2705,9 @@ bash exp/flash_device.sh --verify-data     # 六个包头（pinyin/web/hyphen/i1
 
 ### 17.3 转交的 Wi-Fi 修复（`494ecf56`，宿主 16 项 + 6 变异已过，缺的是设备证据）
 
-原始症状：首页「检查晋江更新」→「错误 / 通用故障 / `<用户 SSID>`」（末尾那串是 **SSID**，不是错误码；
-写进本文件时故意不留真名 —— 这份方案在 §16 的 public 同步清单里，SSID 属于必须清洗的私有串）。
+原始症状：首页「检查晋江更新」→「错误 / 通用故障 / `<用户 SSID>`」（末尾那串是 **SSID**，不是错误码）。
+写进来时故意不留真名：这份文档一度被 §16.1a 列为"要同步进 public"（现已改为不同步，见那里的说明），
+而 SSID 属于 §13.4 明令清洗的私有串 —— **无论是否发布，执行日志都不该带用户网络名**。
 本轮的每条修复都留了会打字的判据：
 
 | 断言 | 期望 |
