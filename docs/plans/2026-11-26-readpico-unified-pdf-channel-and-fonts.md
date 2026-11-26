@@ -2983,6 +2983,64 @@ git merge --ff-only merge/uic-20261126          # 快进，不再解冲突
   `CMD:PDFMODTEST`（直接加载模块并打 `[PDFM] PDFMODTEST ok=… ops=…`）；`CMD:LS` 在本构型下无输出，
   不要拿它找测试文件。
 
+### 17.11 ★ 引擎窗口随 app IROM 右移；重建后 PDFMODTEST ok=1（2026-11-26 晚）
+
+**症状**：§17.10 的镜像启动正常，但引擎加载被拒：
+
+```
+[ERR] [PDFM] code map err=0 at 0x42da0000 (need 0x42d50000)
+[INF] [PDFM] PDFMODTEST ok=0 ops=0x0
+```
+
+`esp_mmu_map` 成功（`err=0`）但返回的窗口不等于 `kPdfModuleCodeVaddr`——**不是**内存不足，
+而是 app 的 IROM 长大之后，分配器给出的第一个空闲指令窗口右移了
+（`0x42D30000`(11-24) → `0x42D50000`(11-24) → **`0x42DA0000`(11-26, ui-contract 合并)**，
+约 +320 KB）。引擎是按**固定地址**链接的，不能重定位，所以只能把常量改到分配器实际给的位置。
+
+**修法**：`src/pdf/PdfModuleApi.h` 两处必须同时改——
+① `kPdfModuleCodeVaddr = 0x42DA0000`；② `kPdfModuleLayoutKey` 重算
+（`pdf_module_layout::compute()` 混入了该 vaddr）：
+**flash 布局 `0x7D84634F → 0x6735634F`**，SD/PSRAM 布局（Plus）`0xEE4B634F` **不变**，
+因此本轮 Plus 的 app/引擎配对不受影响。
+★ 只改 vaddr 不改 key 会直接编译失败（`static_assert` 就是为这一步准备的），这是有意的。
+
+**重建与配对**（同一棵树、同一份 ELF）：
+- app：`[SUCCESS] 198 s`，RAM **94,312 B (28.8%)**、Flash **5,941,167 / 6,291,456 (94.4%)**、
+  bin 5,946,432 B；`firmware.elf` sha256 **`3d73db60…84ab`**。
+- 引擎：`build/pdfmod.bin` **1,929,200 B**（分区 1,966,080，余 36,880），
+  `buildId == sha256(firmware.elf)` True，`CMP1 / v2 / abi 4 / hostApi 1.0 /
+  layoutKey 0x6735634F / engineRev 3564`。
+- 刷入：`exp/flash_device.sh --skip-data`（六头预检全 OK，i18n **1879 键**、core `tier=3500`）
+  + app1 `0x610000` + pdfmod `0xC10000`，四次 `Hash of data verified.`。
+  回读两个 app 槽的 `esp_app_desc` 一致（`magic abcd5432`），镜像里新 key 在、旧 key 不在。
+
+**设备证据（同一次会话内完成）**：
+```
+[INF] [PDFM] code mapped at 0x42da0000
+[INF] [PDFM] engine loaded: code=1209679 data=28656 bss=26012
+[INF] [PDFM] PDFMODTEST ok=1 ops=0x3fcb31e0
+[INF] [CORE] core status: carrier=1 sd=1 ready=1 faceInUse=1 resident=0 tier=3500 problem=ok
+```
+真实 PDF：`CMD:PDF /testcomplex.pdf` → `opened: pages=2 outline=0`、
+`reflow engine: 16 blocks -> 19 paragraphs`、`reflow page 1: 129 lines, 6 screen(s)`、
+`PdfReader first frame: render=8171ms`。`exp/refresh_soak.py --no-photo` **36/36**。
+
+**★ 更正我自己的两条误判（都写在这里，避免下次再绕）**：
+1. **readpico 的控制台没有 `act` 命令**，所有命令都必须带 `CMD:` 前缀
+   （`if (line.startsWith("CMD:"))`）。我发裸 `act` / `PDFMODTEST` 时设备「读得到心跳、写进去没反应」，
+   被我判成"USB CDC 输入方向卡死"——其实只差 4 个字符。`act: <name>` 是 **Plus 的 `shell_demo`** 才有的。
+   判据：发 `CMD:PDFMODTEST` 能在 1 秒内拿到 `[INF] [PDFM] ...`。
+2. **`CMD:LS` 在 readpico 上是好的**（§17.10 里"本构型下无输出"是错的）：本轮用它列出了 `/`
+   与 `/BOOKS` 的 19 个测试 PDF。
+   另外这一轮**没有再出现**端口卡死：`serial_port.open_serial`（两步打开、先清 DTR/RTS）
+   一次会话内连发 `PDFMODTEST`/`FONTCORE`/`LS`/`PDF`/`PDFNEXT`/`HOME` 全部正常，
+   所以 §17.10 的"必须物理断电"只适用于**用 pyserial 默认方式开端口**造成的 ROM 下载模式；
+   termios/RawPort 与两步打开的路线都不需要拔线。
+
+**给下次的判据**：任何 app 代码增长后，`PDFMODTEST` 若报
+`code map err=0 at 0x…(need 0x…)`，直接读日志里的两个地址：前者是分配器的真实窗口，
+把它写进 `kPdfModuleCodeVaddr` 并重算 key，然后**必须**重建引擎（旧引擎是旧地址链接的）。
+
 ### 17.1b 两条会伪装成"回归"的状态（刷完先看这里）
 
 1. **pdfmod 与新 ELF 不配对**：app 每次重建，`appTag`（= firmware.elf 的 SHA-256）都变。
