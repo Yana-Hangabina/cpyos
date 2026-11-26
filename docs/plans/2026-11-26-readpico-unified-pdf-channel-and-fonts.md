@@ -3188,8 +3188,12 @@ layout `0x6735634F`、rev 2753，build id 与已发布固件 `0xB0` 一致。
   2. 0.8.1 已发布的 `readpico-packs.txt` 仍带旧别名（点“仅更新数据包”会拿 Plus 的 8,105
      并对 sha 失败）；**普通 OTA/网页安装不受影响**（它们走 manifest，名字本来就对）。这条
      留到 0.8.2 随新包一起换掉。
-- **仍存在的跨设备命名风险（0.8.2）**：`i18n_pack.dat` 在两设备内容不同（Plus 用
-  `--builtin-langs en,zh_cn`），却发布在同一 release 的同一个名字下；后上传者覆盖前者。
-  计划：Plus 的数据包资产加 `plus-` 前缀（或打成单个 zip），并让 `flash_plus_data.py` 与文档
-  跟着改名；同时把 `SHA256SUMS` 拆成 `readpico-SHA256SUMS` / `plus-SHA256SUMS`——现在
-  0.8.1 的 `SHA256SUMS` 只覆盖 readpico 的 14 个文件（Plus 的 6 个资产无校验和）。
+- **跨设备命名风险已核实为不存在**：曾怀疑 `i18n_pack.dat` 两设备不同（Plus 用
+  `--builtin-langs en,zh_cn`）。实测同一棵树用 `all` 与 `en,zh_cn` 各生成一次，
+  两个包**逐字节相同**（sha256 `6598cf8b…`，1,879 键 / 36 语言）——`gen_i18n.py` 的
+  `build_pack_bytes` 取 `languages - I18N_PACK_EMBEDDED_CODES`，与内置语言无关，也没有
+  e4plus 特有文案。§67.18 那次“different key set”是**陈旧包**（来自别的提交/旧生成器），
+  不是设备差异。core 统一到 3,500 后六个数据包在两设备上字节一致，单名发布不再有歧义。
+- **仍要做（0.8.2）**：Plus 的暂存改为按 `data_manifest_plus.txt` 取文件（原先硬编码
+  `build/cjk_core.dat` 别名）；`SHA256SUMS` 拆分——Plus 作业改写 `plus-SHA256SUMS`，
+  平名留给 Read Pico（0.8.1 的 `SHA256SUMS` 只覆盖 readpico 的 14 个文件）。
