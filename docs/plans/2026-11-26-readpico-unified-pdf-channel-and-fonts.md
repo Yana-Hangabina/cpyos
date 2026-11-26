@@ -2785,7 +2785,41 @@ idf.py --version                        # → ESP-IDF v6.1-dirty
 ★ 不要把系统 `python3` 降到 3.12 或重装 venv 来解决：那会影响本机其它 Python 工作，
 而且重建 venv 要联网拉一大堆包。也不要给 readpico 用这条链 —— 两个目标各自独立（§67.4）。
 
-### 17.1b 两条会伪装成"回归"的状态（刷完先看这里）
+### 17.5 设备轮结果（2026-11-26，readpico 已实测；e4plus 构建中）
+
+**镜像**：合并树 `f237a93c` + ui-contract merge（`52e38f1a`）+ 设置行修复，`firmware.bin`
+5,940,848 B、RAM **94,216 B (28.8%)**、Flash **5,935,583 / 6,291,456 (94.3%)**。
+app0 与 app1 均 `Hash of data verified.`；六个数据包全部写入并**复验六头 OK**
+（`core tier=3500`、`i18n 1878 键`、`web CWP1 6 项`）。
+
+**启动**：`SDMMC 40000 kHz`、`pack: 34 languages, 1878 keys`、`0.8.0-rp`、
+`[CORE] carrier present: 642855 -> 971556 bytes, tier 3500`、启动后 **0 个 `[ERR]`**、
+`Free 56,463 / MaxAlloc 31,732 / PSRAM 3.17 MB`。
+
+**合并引入的缺陷（已修，`fix(settings)` 提交）**：设备开机即报
+`base settings has 117 rows but entryCount reserves 116`，随后发现 ui-contract 自己的
+`test/settings_api/test_settings_api_keys.py` **直接崩溃**（`unsupported preprocessor
+directive ... #ifdef CROSSMUX_UI_PROFILE_HIGH_DPI`）。两处同源：`STR_UI_SCALE` 行没进
+`entryCount`，且用了全文件唯一的 `#ifdef` 写法。补 `+1` 并把守卫统一为 `#if defined(...)`
+后，**8192 种能力组合零二次增长**、守卫复活；重刷后该 ERR 消失。
+
+**Wi-Fi（转交的 `494ecf56`）**：`CMD:WIFICONNECT` → `NET mode=1 status=3`（**已连接**），
+全程 `modem sleep is off (verified on the idle path)`，退出时
+`radio released (association dropped, stack intact)`；**没有**任何
+`radio bring-up refused` / `join rejected` / `ignoring a stored failure status`。
+（注意：`WIFIPS` 在射频释放后不再打印，属正常。）
+
+**核心字体链**：`CMD:FONTCORE` → `carrier=1 sd=1 ready=1 faceInUse=1 resident=0 tier=3500
+problem=ok sizes=642855->971556 sd=971556`；另见
+`[SDFS] Resident TTF /fonts/CPYOSCJKCore/... (948 KB)` 与
+`font supplements: 1 families at 16pt (7 UI roles)` —— 即场报的"分区里有字却不参与渲染"
+这一次是**在用**的。
+
+**显示**：`exp/refresh_soak.py --no-photo` **36/36**。
+
+**仍缺**：125% 真手指触摸（脚本注入的是逻辑坐标）、字体/emoji 观感、AR/FA 拒绝的可视确认
+（无串口钩子）——这三项需要人眼看屏；PDF 打开会提示引擎需更新（ELF 变了，预期的
+`appTag` 失配，重建引擎即可，见 §17.1b）。
 
 1. **pdfmod 与新 ELF 不配对**：app 每次重建，`appTag`（= firmware.elf 的 SHA-256）都变。
    只刷 app 不重建引擎 ⇒ 打开 PDF 会显示「引擎需要更新」，那是**预期**，不是本轮回归。
