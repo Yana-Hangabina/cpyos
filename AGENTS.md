@@ -2230,3 +2230,176 @@ download 模式**（日志止于 `boot:0x48 (DOWNLOAD(USB/UART0/SPI))`，心跳�
 **设备状态**：当前 Plus 跑的是 dev 构建镜像（CORE/I18N 均正常），PDF 引擎与 UI 的端到端验证
 仍以先前 `work/e4p-parity` 镜像为准（同一份 PDF 代码）。待办不变：可用网络下的引擎更新、
 拔线后的光睡守卫、书签/批注与晋江入口的 UI 点验。
+
+## 88. PDF 引擎兼容模型 v2：只在不兼容时更新（2026-11-24，e4plus 真机已验）
+
+目标：取消“每次重编 app 都让引擎失效”，改为**只有契约变化才要求更新**；旧固件用户也能从滚动
+索引拿到“自己兼容类里最新的引擎”；用户看到的是自动续跑的更新流程，而不是“不匹配”报错。
+
+### 88.1 契约（取代 appTag=ELF-SHA 的运行时比较）
+
+`src/pdf/PdfModuleApi.h`（镜像 v2）与 `src/pdf/PdfModuleHost.h`（host 表）是唯一真源：
+
+| 字段 | 值 | 变化条件 |
+|---|---|---|
+| `version` | 2 | 镜像/头部布局 |
+| `abi` | 4 | `PdfModuleOps` 布局或 `pdfmod_entry` 签名（append-only） |
+| `hostApi` | 1.0（`(major<<16)|minor`） | host 表新增（minor）或签名改变（major） |
+| `layoutKey` | flash `0x7D84634F` / SD `0xEE4B634F` | 固定 VADDR / bss gap 改变 |
+| `buildId[32]` | sha256(firmware.elf) | 每次构建；**仅溯源，不参与加载判定** |
+
+`pdf_header::check()` 比较前四项；`layoutKey` 是字面量 + `static_assert` 校验公式，构建脚本
+只读字面量。手工刷写（`flash_pdf_xip.py`）仍要求 app/引擎同一 ELF（buildId），设备不要求。
+
+### 88.2 模块不再链接任何 app 符号
+
+`scripts/build_pdf_module.py` 不再生成 20,790 条 `symbol = 0x…`；模块经
+`pdfmod_entry(const PdfModuleHost*, PdfModuleOps*)` 拿到宿主服务表，自带运行时胶水
+（`src/pdf/PdfModuleGlue.cpp`：operator new/delete、malloc→host heap、nothrow/__throw_*、
+CMap/字体缓存 hook；Xtensa 另加 `newlib_glue.c` 提供 `__getreent` 与失败 syscall）。
+`PdfDocument.cpp` 在 `CROSSPOINT_PDF_MODULE` 下包含 `PdfModuleHostGlue.h`（heap/日志/文件
+shim），不包含 `HalStorage.h/Logging.h/esp_heap_caps.h`。宿主表实现只有一处：
+`src/pdf/PdfModuleHostServices.cpp`（flash 与 SD 两个 loader 共用）。
+
+构建：`--layout flash`（Read Pico，`patches/mupdf/prebuilt`）或 `--layout sd`（Plus，RISC-V
+MuPDF + picolibc specs）。当前产物：readpico **1,929,200 B**（分区 1,966,080，余 36,880）、
+Plus **1,994,384 B**；两者 `nm` 均 **0 个 A/ABS、0 个 UND、无 .tbss**。
+
+★ **XIP 的残余约束（本轮实测）**：flash 引擎仍链接在固定代码段虚拟地址，而
+`esp_mmu_map()` 给出的是“当前 app 布局下的第一个空闲指令窗口”。本轮 app 变大后该窗口从
+`0x42D30000` 移到 **`0x42D50000`**，旧引擎因此被判 `MapFailed`（屏幕显示“内存错误”）。
+已把 `kPdfModuleCodeVaddr` 对齐到 `0x42D50000` 并重编两侧；之后**只改 rodata/版本串重编 app
+（buildId 变、契约不变）**，引擎无需重装仍能打开 `/cjk.pdf`。但**app 的 IROM 大幅增长仍可能再
+移动该窗口**——这是 flash XIP 的固有约束，不是 v2 契约能消除的；彻底解耦需要把 Read Pico 也改成
+PSRAM 载入/可重定位模块（未做）。Plus 的 SD/PSRAM 引擎没有这个约束。
+
+### 88.3 清单 PDFENG2 与滚动发布（旧固件也能取到最新兼容引擎）
+
+`src/pdf/PdfEngineManifest.h` 解析多行索引：
+
+```
+PDFENG2
+url  size  sha256  engineAbi  hostMajor  hostMinor  layoutKey  engineRev  buildId
+```
+
+设备只选 `engineAbi/hostMajor 相等、hostMinor ≤ 本机、layoutKey 相等` 的条目里 `engineRev`
+最大的那条；其它兼容类留在索引里不动。`scripts/build_pdf_engine_manifest.py` 生成单条
+并用 `--merge-into` 合并（同兼容类替换，其它保留）。默认 URL 指向**滚动索引 release**
+（tag `pdf-engine`）：
+`…/releases/download/pdf-engine/readpico-manifest-v2.txt` 与 `plus-manifest-v2.txt`；
+blob 放各自版本 release（不可变）。Plus 发布流水线在同一 job 构建引擎/资产/清单，并把新条目
+合并上传到滚动索引。`site/pdf-engine*` 的 v1 目录已删除（不再用 Pages 托管引擎）。
+
+### 88.4 UX：依赖续跑，不是报错
+
+`PdfReaderActivity::handleLoadFailure()`：对 `Incompatible/NoPartition/BadHeader` 立刻以
+子 Activity 打开 `PdfEngineUpdateActivity(returnOnSuccess=true)`；该页静默连上次网络→取索引→
+下载→校验→安装，成功后直接 pop，阅读器重开原书原位置。失败/无网才落回卡片
+（`STR_PDF_ENGINE_MISMATCH` 已改写为「PDF 引擎需要更新 / PDF engine needs an update」，
+`STR_PDF_ENGINE_NOT_FOUND` 改为「PDF 引擎未安装」）；`MapFailed/NoPsram` 仍显示内存错误并
+**不**触发下载。未新增 i18n 键（EN blob 仍在 15-bit 上限内）。
+
+### 88.5 验证
+
+- 宿主（全绿）：`test/pdf_engine_manifest`（27 项+变异）、`test/pdf_header_check`（36 项+7 变异，
+  新增 hostApi/layoutKey 两条）、`test/pdf_engine_remedy`、`scripts.tests.test_pdf_module`、
+  `test_module_symbol_binding`（0 ABS/0 UND）、`test_pdf_engine_publish_gate`（12）、
+  `test_pdf_engine_site_gate`（18）、`ports.metalio_plus.test.test_pdf_port`（5）、
+  `scripts.tests.test_pdf_module_abi`（7）。
+- 构建：`readpico_pdf` Flash 5,579,395 / 5,767,168（96.7%）、RAM 90,640；Plus app
+  6,529,760 B（槽 6,684,672）；两台引擎 v2 头部字段与 buildId 已读回核对。
+- e4plus 真机（`/dev/cu.usbmodem101`，S31；app0+app1 直写，`Hash of data verified.` ×2）：
+  1) 旧 v1 引擎 → `module header rejected` → **自动进入 PdfEngineUpdate**（日志
+     `Entering activity: PdfEngineUpdate` + 新滚动 URL），无“不匹配”错误卡；
+  2) `putfilefast` 上传新引擎 + `pdfengineinstall /pdfmod.bin` 返回 **0**（`atomic replace`
+     回退到原地覆盖）；
+  3) 打开 `/cjk.pdf`：`engine loaded from SD` → `opened: pages=1`；
+  4) **只重编 app（改 PROJECT_VER，buildId 变、契约不变）并只刷 app0/app1**：引擎不重装，
+     再次打开仍 `engine loaded` + `opened: pages=1` —— “只有不兼容才更新”的真机证据。
+- readpico 真机（`/dev/cu.usbmodem1101`）：为 `readpico_pdf` 换成分区表 `partitions_readpico_xip.csv`
+  （app0 `0x580000` / app1 `0x590000+0x560000` / pdfmod `0xAF0000` / spiffs `0xCD0000`），写入 app0+app1、
+  pdfmod、六个数据 blob，全部 `Hash of data verified.`；屏幕确认打开 PDF 正常。
+  只重编 app（改一句日志字符串，buildId 变）后引擎未重装，仍能打开 PDF。
+- 网络更新：本机 HTTPS 隧道上，设备完成 **清单获取 → 选定 rev=3425/build=3855 → 下载 1,994,384 B**
+  （服务器日志 200）；安装半段用更新器同一路径验证：
+  `putfilefast` 到 `/.crosspoint/pdf_engine/download.bin` + `pdfengineinstall <该路径>` 返回 **0**，
+  打开 PDF `engine loaded from SD` + `opened: pages=1`。**单次 `pdfengineupdate` 从下载直接装完
+  未取得一条完整日志**：现场开放 AP 多次开关（设备在 AP 关闭时 `failure=2 NoWifi`），且安装瞬间
+  S31 USB-Serial/JTAG 会短暂失联；这一步需要 AP 持续可用时复测。
+- ★ **readpico_pdf 的分区表与其它 readpico 环境不同**：XIP 表里 app1 在 **`0x590000`**、pdfmod 在
+  `0xAF0000`、spiffs 在 `0xCD0000`。手工刷 app1 时若沿用 7.19 MiB 表的 `0x740000`，5.6 MB 镜像会
+  一直写到 `0xC95C10`，**当场覆盖整个 pdfmod 分区**（表现为开机 `image: no header at 00af0000`，
+  打开 PDF 走更新）。用 `scripts/flash_pdf_xip.py`，或写 `0x590000`。
+- `readpico_pdf` 启动时会读一次 pdfmod 头部并打印
+  `[PDFM] image: v2 abi=4 host=1.0 layout=… -> ok` / `compatible=1`（只读，不映射）。
+  这是“引擎与固件兼容”的最便宜判据，不必先打开 PDF；若 layout 不符会显示 `LayoutMismatch`。
+  另有一条一次性探针曾打印 `mmu free window 0x42d50000`，与 `kPdfModuleCodeVaddr` 一致；
+  探针会占用一个 64 KiB 槽且无法 unmap，**已删除**，不要加回启动路径。
+
+## 89. 本地书籍格式标识、CloudZao 已下载资源管理、PDF 引擎入口迁入插件页（2026-11-25，dev 已构建，**未刷机**）
+
+三件 UI 改动的实现位置与判据。共同点是都只动展示层/入口，不动阅读与下载协议。
+
+### 89.1 本地书籍格式标识（书架 + 本地文件管理）
+
+- **唯一格式表**：`src/util/BookFormat.h`（纯头文件）。`badgeFor(name)` 返回
+  `EPUB/PDF/FB2/XTC/CBZ/MD/TXT`（大写缩写，不经过 `tr()`，与 `1-bit`/`riscv32` 同类）；
+  `isStorePath()` 认 `/WeRead/` 与 `/JJWXC/`，`badgeForLocalPath()` 在两者上返回 nullptr。
+  **不要**在两个页面里各写一份扩展名判断——这正是 §77/§34 反复记过的"第二份实现"。
+- **书架网格**：`LibraryListActivity::gridSlotFormat[]`（与 `gridSlotSource/Progress` 同寿命，
+  只在 entry/epoch 变化时重算），`drawGridBadges()` 在封面左上角画白底+1px 环的胶囊。
+  右下进度、左下来源印章、右上 "+N 章" 不动；**来源是 WeRead/JJWXC 的槽位没有格式标**。
+- **书架列表**：`buildRows()` 把格式标写进 `ListItem::value`（右对齐，此前该槽空着）。
+  只有 `rowFile` 是书格式且 `slotBookPath()` 不是 store 路径时才写。
+- **本地文件管理**（`FileBrowserActivity`）：列表右值改为格式标（书格式用大写缩写，
+  其余文件用去掉点的大写扩展名），图标网格在单元格右上角画同一标签；
+  `formatRowBadge()` 取代旧的 `formatFileExtension()`，一次目录加载算一遍，不在重绘里算。
+- **最近阅读**（`RecentBooksActivity`）：同样的 `item.value`，store 路径除外。
+- 宿主回归：`scripts/tests/test_book_format.py`（编译真实 FsHelpers 扩展名判断 + 头文件映射，
+  钉住 7 种格式、图片/目录/未知扩展名不出标、store 路径被排除）。
+
+### 89.2 CloudZao 资源：已下载状态与删除（Plus）
+
+- `Item::downloaded`（廉价：存在 + 大小，SHA 仍在下载路径里校验）由 `prepareItem()` 在 fetch
+  worker 里算好，**渲染时不碰 SD**。值列显示 `STR_DOWNLOADED`（新键 "Downloaded"/"已下载"）。
+- **本地记录** `/.crosspoint/cloudzao_resources.txt`（`CZR1` 文本，原子写）：服务端 ack 后会
+  把 delivery 从 pending 列表移除，没有这份记录的话，重开页面就再也看不到已下载条目、
+  也就无法删除。格式解析/序列化抽在 `plus_resources_record.h`（无 Arduino 依赖），
+  宿主测试 `ports/metalio_plus/test/run_plus_resources_record_test.sh`（9 组断言：精确格式、
+  往返、坏 magic 整体拒绝、未知类型/不安全路径跳过、条目与字节上限）。
+- 页面把记录里不在本次 delivery 中的条目合并进列表（`mergeInstalledIntoItems()`），
+  同路径的 delivery 以服务端条目为准；文件已消失的条目在读取时被剪掉并重写记录。
+- 删除：点已下载行、长按、左滑共用一个 `InlineConfirm`（默认焦点 Cancel）。删文件后
+  book → `library::markLibraryIndexDirty()`；font → `FontInstaller::deleteFamily()`（顺带清
+  活动字体设置）+ registry dirty；badge 只删文件。随后 `forgetInstalled()` 抹掉记录。
+- 新增 i18n 键 `STR_DOWNLOADED`（EN blob 余量当时 118 B，**加长英文键前先跑 gen_i18n.py**）。
+- 文档：`docs/file-formats.md` 新增该记录格式；`ports/metalio_plus/docs/plus-developer-resources.md`
+  的"Row 2"段落改为已下载/删除语义。
+
+### 89.3 PDF 引擎入口：插件页置顶行
+
+- `PluginsActivity`（`CROSSPOINT_PLUGIN_RUNTIME`）在 `CROSSPOINT_PDF_XIP` 下把
+  「PDF 引擎」作为**第 0 行**（`RowKind::PdfEngine`，`icon_file_32` 文档图标，
+  副标题 `MuPDF · XIP` / `MuPDF · SD`），点击 push `PdfEngineUpdateActivity`。
+  后面的行顺移一位：rescan=1、check=2、第一个插件=3；`scripts/plugin_back_smoke.py`
+  的 e4plus 脚本已从 `ring 2` 改为 `ring 3`（readpico 插件镜像没有 PDF 行，仍为 2）。
+- 设置里的那一行**只在没有插件页的镜像上保留**：
+  `#if defined(CROSSPOINT_PDF_XIP) && !defined(CROSSPOINT_PLUGIN_RUNTIME)`。
+  Plus 永远有插件页；`readpico_pdf`/`readpico_pdf_jjwxc` 没有 `CROSSPOINT_PLUGIN_RUNTIME`，
+  所以仍从设置进入（否则就没有入口）。不要为了统一而给 readpico_pdf 打开插件运行时。
+- 文档：`docs/engineering/pdf-xip.md`、`ports/metalio_plus/README.md` 的入口说明已改。
+
+### 89.4 构建（本树含其它 agent 未提交的 PDF WIP，数字仅代表当前工作树）
+
+| 目标 | 结果 | RAM | Flash | 产物 |
+|---|---|---:|---:|---|
+| `readpico_pdf_jjwxc` | SUCCESS | 94,216 B (28.8%) | 5,923,663 / 6,291,456 (94.2%) | `firmware.bin` 5,928,928 B，sha256 `631d5723…6ef2` |
+| Plus shell (`CPYOS_PDF=1 CPYOS_SHELL_DEMO=1 …`) | SUCCESS，0 error | — | — | `cpyos_metalio_plus.bin` **6,541,712 B**，sha256 `bbf5af55…df3d` |
+
+- 镜像自证：Plus 里 `MuPDF` / `cloudzao_resources.txt` / `CZR1` / `Downloaded` 各命中；
+  readpico_pdf_jjwxc 里 `CZR1`=0（Plus-only 代码没有漏进去）。
+- 宿主：`run_plus_resources_record_test.sh`、`scripts/tests/test_book_format.py`、
+  `test_settings_icons`、`test_settings_row_mapping`、`test_system_font_pack` 全绿。
+- **未刷机**：Read Pico 与 Plus 的真机验收仍需（书架网格/列表看格式标、文件管理器看标签、
+  Plus 资源页下载→已下载→删除→重启后仍可删、插件页第一行打开引擎更新）。设备当前由其它
+  会话占用于 e4plus 适配，本轮没有写任何槽。
