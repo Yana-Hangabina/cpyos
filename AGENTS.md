@@ -2033,6 +2033,15 @@ ancestry merge（`af94a86c`）把 GitHub 的 "behind" 归零；**没有**整包�
   **全部只有宿主/构建证据，尚未上屏。**
 - **刷机工具**：`exp/flash_device.sh` 现在按 `esptool chip-id` 只选 **ESP32-S3**，
   不会把 S3 镜像写到同一 `/dev/cu.usbmodem*` 上的 ESP32-S31（e4plus）。
+### 86.1 上游 behind 计数跟的是 `cpyos`（2026-11-26）
+
+GitHub 的 “59 commits behind 0x1abin/crossmux:main” 针对**被推送的** `fork/cpyos`；§86 的
+`-s ours` 只做在 dev。dev 已在 `cd618864` 再次归零（上游新增 `86ef6dcc`，Moku Yui，eego-a4
+BLE 翻页；本树 `[eego_a4_hardware]` 已用 `s3_ble_psram` 等价实现，无内容可采纳）。
+`cpyos` 的清零与其 59 个提交的归属表见
+`docs/plans/2026-11-26-readpico-unified-pdf-channel-and-fonts.md` §19；执行时 merge message
+必须带上作者与处置。
+
 ### 67.16 e4plus PDF 适配第二轮：配对、CRC、卸载、更新与资产（2026-11-23，分支 `work/e4p-parity`）
 
 这一轮把 §67.13 列出的缺口逐项落实（设备验证有一部分被 USB 传输卡住，见末尾）。

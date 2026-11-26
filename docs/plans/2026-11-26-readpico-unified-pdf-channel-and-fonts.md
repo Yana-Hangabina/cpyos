@@ -3224,3 +3224,40 @@ Plus `0.8.2-e4p`。Release 共 38 个资产，`SHA256SUMS`（Read Pico）与
 **跨树同步**：dev 的共享脚本与 public 逐字节一致（数据清单/包清单/字体子集/`publish_cloudzao_plus.py`），
 `platformio.ini` 版本都到 0.8.2。public 专有文件（发布工作流、`build_cpyos_*.py`、
 `docs/releases/*`）不回灌 dev。
+
+## 19. 上游 “behind” 计数：它跟的是 `cpyos`，不是 dev（2026-11-26）
+
+**为什么 GitHub 显示 59 behind**：GitHub 的提示是针对**被推送的默认分支** `fork/cpyos` 的。
+§86 那次 `-s ours` 祖先合并（`af94a86c`）只做在 **dev**；`cpyos` 的基座仍是 `83b0f81`，
+所以它相对 `upstream/main` 仍缺 58 个（§86 处置过的那一批）+ 1 个（`86ef6dcc`）= **59**。
+dev 这边当时是 0 behind，上游在 2026-11-24 又推进了一个提交后才变成 1。
+
+**dev 已清零**：`cd618864`（`-s ours`），`git rev-list --left-right --count upstream/main...dev`
+= `0 1142`，且 `git diff HEAD^1 HEAD` 为空——只是记录祖先，不改任何文件。
+
+### 19.1 这 59 个提交的归属与 credit（public 清零时照此写 merge message）
+
+| 组 | 提交（上游） | 处置 | credit |
+|---|---|---|---|
+| 上游 2.0.0 与排版线（§86 低风险批 + M2–M6 + 阅读/功能项） | `a6fd569f..27d54817` 共 58 个 | **吸纳/参考实现/跳过**（逐项见 §86；§40.2 列出明确不取的项与理由：SDK gitlink、2.0.0 排版重写、AES-256 清单、只认陀螺仪、行距改值、clippings、BLE 子系统） | Eszter Schuffert、Sung-jin Brian Hong、Tuan Q. Nguyen、SHMILYapos、Justin Mitchell、Leopoldo Pla Sempere、Joko Triyanto、Kentton Hamaluik、Uri Tauber、0x1abin |
+| eego-a4 BLE 翻页恢复 | `86ef6dcc` | **跳过（本树已等价）**：`[eego_a4_hardware]` 本就用 `s3_ble_psram.lib_deps/extra_scripts`；测试改动只针对上游断言 | Moku Yui（co-author MokuMMk） |
+
+> 上表是“把 behind 归零”的**依据**，不是又一轮合入：58 个里被吸纳的部分早已以本仓自己的提交落地
+> （§86 逐项点名），被跳过的仍留在上游；`-s ours` 只是让 GitHub 的计数器归零，不改变任何文件。
+> 写 merge message 时必须带上这张表（作者与处置），否则下一个人会再次问“这些提交去哪了”。
+
+### 19.2 public 的下一步（未执行，按用户要求暂只在 dev）
+
+要在 GitHub 上真正归零，需要在 **`cpyos` 分支**做同样的 `-s ours` 合并并推送：
+
+```bash
+cd repos/cpyos-public
+git fetch upstream --prune
+git merge -s ours upstream/main -m "<§19.1 的归属表>"
+git rev-list --left-right --count upstream/main...cpyos   # 期望 0 <ahead>
+git push fork cpyos
+```
+
+风险与边界：`-s ours` 不改内容（推送后 `git diff` 为空），但会给发版分支增加一个 merge 提交；
+下次 tag 会继承它。**不推送 dev**；public 的这次合并等下一次发版轮一起做，避免在发版与
+分支同步之间引入无谓的 HEAD 变动。
