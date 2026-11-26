@@ -3154,3 +3154,42 @@ git merge --ff-only merge/uic-20261126          # 快进，不再解冲突
   升级清单不含引擎是**有意**的：引擎由滚动索引单独更新，避免 OTA 清单与 pdfmod 分区耦合。
 - 待 CI 结果：Release 资产（18 项左右）、`SHA256SUMS`、Pages `latest.json`/OTA、CloudZao `0.8.1-e4p`，
   以及 `esp_app_desc` 必须是 `cpyos` / `cpyos-0.8.1`（无 `-dirty`）。
+
+### 18.5 发版事故与修复（2026-11-26 晚，0.8.1 已上线）
+
+首次跑 `cpyos-0.8.1` 时 Read Pico 作业在三个地方依次失败，Plus 作业一次通过：
+
+1. **`sha256sum: ota: Is a directory`**：0.8.1 是第一个带 `ota/` 清单的发布包，工作流仍用
+   `sha256sum *`。改为 `find . -maxdepth 1 -type f -printf "%f\0" | sort -z | xargs -0 sha256sum`。
+2. **Pages 要求本地 `site/pdf-engine`**：引擎索引早已迁到滚动 `pdf-engine` release（§88.3），
+   站点脚本还在要求本地暂存。现在接受“随发布包上线的 `*-pdfmod.bin`”，并仍然校验 magic/abi/
+   hostApi/layoutKey 与固件 0xB0 的 ELF build id。
+3. **一份 release 同时下载了两台设备的引擎**：Pages 下载整个 release，`plus-pdfmod.bin`
+   用的是 SD 布局。校验器改为**按 ELF build id 选出属于本固件的引擎**再验契约，别的设备的引擎
+   只作为同级文件存在，不参与判定。
+
+修复后 Pages 部署成功：live `latest.json` = 0.8.1、`ota/readpico.json` = 0.8.1；
+`downloads/0.8.1/manifest-upgrade.json` 8 段（app0/app1 + 六个数据包，core 在 `0xf4c000`），
+`cjk_core_3500.dat` 可直接下载（642,887 B）。引擎滚动索引里 0.8.1 的 readpico 条目
+layout `0x6735634F`、rev 2753，build id 与已发布固件 `0xB0` 一致。
+
+### 18.6 字体方案定稿：一个 core 档 + 扩展下载（2026-11-26 用户拍板）
+
+- **两个设备统一预装 3,500 档**；`中文扩展 cjk-core = 8,105` 是两设备通用的可选下载
+  （家族名 `CPYOSCJKCore`，就地覆盖升级），不再有“Plus 预装 8,105、扩展包形同虚设”的错位。
+  依据是算术不是口味：Read Pico 的 2.0 MiB spiffs 六包后只剩 **28,857 B**，而 8,105 载体
+  比 3,500 大 **997,419 B**，app0/app1 各余 ~355 KB、pdfmod 余 36 KB，无处可挪。
+- 代码：`CORE_TIER_POLICY = "3500"`（`choose_core_tier` 在 preferred 放不下时仍回落），
+  两布局的清单现在指向**同一个** `build/cjk_core_3500.dat`（同名同字节）。
+- **同时修掉两个静默缺陷**：
+  1. `readpico-packs.txt` 写别名 `cjk_core.dat`，而发布包里只有 `cjk_core_3500.dat`；
+     数据包是 `required=false`，下载落空会被**静默跳过**，设备就不刷新 core。现在发布名
+     **就是**包里的文件名，别名表删除，打包器逐行比对包清单与刚写出的文件。
+  2. 0.8.1 已发布的 `readpico-packs.txt` 仍带旧别名（点“仅更新数据包”会拿 Plus 的 8,105
+     并对 sha 失败）；**普通 OTA/网页安装不受影响**（它们走 manifest，名字本来就对）。这条
+     留到 0.8.2 随新包一起换掉。
+- **仍存在的跨设备命名风险（0.8.2）**：`i18n_pack.dat` 在两设备内容不同（Plus 用
+  `--builtin-langs en,zh_cn`），却发布在同一 release 的同一个名字下；后上传者覆盖前者。
+  计划：Plus 的数据包资产加 `plus-` 前缀（或打成单个 zip），并让 `flash_plus_data.py` 与文档
+  跟着改名；同时把 `SHA256SUMS` 拆成 `readpico-SHA256SUMS` / `plus-SHA256SUMS`——现在
+  0.8.1 的 `SHA256SUMS` 只覆盖 readpico 的 14 个文件（Plus 的 6 个资产无校验和）。
