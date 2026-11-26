@@ -2843,6 +2843,14 @@ problem=ok sizes=642855->971556 sd=971556`；另见
   `uiscale: 125% native=684x1216 design=547x972 scale=1250`，`100` 回 684x1216；
   `wificonnect_saved <ssid>` 进入 `PLUS-WIFI: connecting to '<ssid>'`（关联结果本窗口未观察到，
   如实记下）。
+
+  **补测（同日）**：给足等待后是 **`station disconnected reason=201` ×2 → `station connect failed`**
+  （201 = NO_AP_FOUND），而**同一 SSID 在 readpico 上 `status=3` 已连接**。所以这条不是共享 wifi
+  修复的问题（那是 DOM 层的 join 结果），而是 S31 自己看不到该 AP。待查方向按代价排序：
+  ① AP 侧（2.4G 是否允许该客户端 / 客户端数上限 / 隐藏 SSID）；② S31 的 `sta nvs` phymode
+  与 AP 的 11ax/40 MHz 组合；③ 天线/射频硬件（开发板的 IPEX 是否接好）。
+  ★ 不要在没排除①之前改固件的 Wi-Fi 代码 —— readpico 用同一份代码连得好；`reason=201`
+  是"扫不到"，不是"被拒"。
 - ★ **两次刷写事故（都已恢复，教训写在这里）**：
   1. 921600 下 16 MiB 整片备份与首次写入都在中途掉端口（`Device not configured`），
      app0 一度半写；改用 **230400** 后 app0/app1/数据包全部一次通过。S31 的 USB-Serial/JTAG
