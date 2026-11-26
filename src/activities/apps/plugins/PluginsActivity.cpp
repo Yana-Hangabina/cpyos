@@ -283,9 +283,13 @@ bool PluginsActivity::ensureWifi() {
     LOG_INF("PLUG", "catalog: no saved network");
     return false;
   }
+  // The catalog fetch waits for the association below, so the whole bring-up is
+  // one sequence: claimed, gated, and joined through NetworkStartup like every
+  // other station command.
+  NetworkStartup::StationClaim stationClaim;
   if (!NetworkStartup::setMode(renderer, WIFI_STA)) return false;
   LOG_INF("PLUG", "catalog: connecting saved network %.32s", credential->ssid.c_str());
-  WiFi.begin(credential->ssid.c_str(), credential->password.c_str());
+  NetworkStartup::joinStation(credential->ssid.c_str(), credential->password.c_str());
   const uint32_t deadline = millis() + 15000;
   while (WiFi.status() != WL_CONNECTED && static_cast<int32_t>(deadline - millis()) > 0) {
     delay(100);

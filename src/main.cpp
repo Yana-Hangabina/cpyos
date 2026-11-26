@@ -609,7 +609,11 @@ static bool sdFontReloadPending = false;
 static bool finishWifiSessionWithoutRestart() {
   if (!BoardConfig::hasTouch()) return false;
   if (esp_sntp_enabled()) esp_sntp_stop();
-  WiFi.mode(WIFI_OFF);
+  // Guarded: this runs on the main loop, and the background queue is the one
+  // other task that brings the station up by itself. A raw mode change here
+  // while its join is in flight is answered with ESP_ERR_WIFI_STATE there, not
+  // here -- which is how a healthy screen ends up reporting a generic failure.
+  NetworkStartup::powerDownRadio();
   delay(100);
   LOG_DBG("MAIN", "WiFi stopped without restart on touch device");
 #if FREEINK_DEVICE_READPICO
@@ -809,9 +813,22 @@ static void deliverSleepPluginEvents() {
   const auto cred = WIFI_STORE.findCredential(WIFI_STORE.getLastConnectedSsid());
   if (!cred) return;
 
+  // Claim the station for the whole join-and-drain. Sleep can be the first radio
+  // use after a wake, and the JJWXC queue worker is the one other task that
+  // brings the station up by itself; two tasks commanding the driver at the same
+  // moment is what it answers with ESP_ERR_WIFI_STATE. The claim is the policy
+  // half (background work stays off), the guarded mode change and join are the
+  // mechanism half (no other caller can interleave a command).
+  NetworkStartup::StationClaim stationClaim;
   status_card::showWait(renderer, tr(STR_LOADING_POPUP), nullptr, nullptr, -1, false, millis());
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(cred->ssid.c_str(), cred->password.c_str());
+  // setMode(), not WiFi.mode(): a sleep join is exactly the moment the driver
+  // needs BLE stopped, render memory reclaimed and the SNTP callback parked, and
+  // those are the rules only this entry point applies.
+  if (!NetworkStartup::setMode(WIFI_STA)) {
+    LOG_INF("MAIN", "Sleep-event radio bring-up refused (memory or driver); deferring delivery");
+    return;
+  }
+  NetworkStartup::joinStation(cred->ssid.c_str(), cred->password.c_str());
   const unsigned long joinDeadline = millis() + 10000;
   while (WiFi.status() != WL_CONNECTED && millis() < joinDeadline) {
     delay(100);
@@ -892,10 +909,9 @@ void enterDeepSleep(bool fromTimeout = false) {
 
   // Tear down WiFi so the modem power domain isn't held alive across deep sleep.
   // Wake from deep sleep is effectively a chip reset, so no state needs to survive.
-  if (WiFi.getMode() != WIFI_MODE_NULL) {
-    WiFi.disconnect(true);
-    WiFi.mode(WIFI_OFF);
-  }
+  // Deep sleep is about to reset the chip, so the full guarded teardown is safe
+  // here and it is the one that cannot interleave with anything.
+  if (WiFi.getMode() != WIFI_MODE_NULL) NetworkStartup::shutdownStation();
 
 #if FREEINK_CAP_HAPTIC
   gpio.stopHapticFeedback();
@@ -1196,6 +1212,12 @@ void* wcReallocPsram(void* ptr, const size_t size) {
 void setup() {
   // Stage timing starts before the board bring-up it is meant to measure.
   boottimings::begin();
+  // Background workers (the JJWXC queue service, plugin downloads) enable the
+  // radio through NetworkStartup::setMode() like every other caller, but they
+  // are not Activities and hold no renderer reference. Registering it once here
+  // keeps them on the same rules -- SNTP hold, modem-sleep policy, affordability
+  // and the render-memory reclaim -- instead of writing a second, weaker version.
+  NetworkStartup::registerRenderer(&renderer);
 #if defined(BOARD_HAS_PSRAM) && !defined(SIMULATOR)
   if (wolfSSL_SetAllocators(wcAllocPsram, wcFreePsram, wcReallocPsram) != 0) {
     LOG_ERR("TLS", "wolfSSL rejected the PSRAM allocators; using the default heap");
@@ -2555,8 +2577,11 @@ void loop() {
           // connect attempt is in flight returns ESP_ERR_WIFI_STATE ("sta is
           // connecting, cannot set config") and dropped a working association on
           // 2026-11-20.  setMode is the project rule (AGENTS.md section 60).
+          // The console runs on its own task, so this bench path is a real
+          // second bring-up: it claims the station and uses the guarded join.
+          NetworkStartup::StationClaim stationClaim;
           NetworkStartup::setMode(renderer, WIFI_STA);
-          WiFi.begin(cred->ssid.c_str(), cred->password.c_str());
+          NetworkStartup::joinStation(cred->ssid.c_str(), cred->password.c_str());
           const uint32_t deadline = millis() + 15000;
           while (WiFi.status() != WL_CONNECTED && static_cast<int32_t>(deadline - millis()) > 0) delay(100);
           logSerial.printf("WIFICONNECT ssid=%.32s status=%d ip=%s\n", cred->ssid.c_str(), static_cast<int>(WiFi.status()),
@@ -2948,10 +2973,7 @@ void loop() {
       } else if (cmd == "WIFIOFF") {
         // Diagnostic: simulate losing the AP mid-queue. The queue must stop on
         // NeedsWifi without a retry loop or reconnect attempts.
-        WiFi.disconnect(true);
-        delay(50);
-        WiFi.mode(WIFI_OFF);
-        esp_wifi_deinit();
+        NetworkStartup::shutdownStation();
         LOG_INF("NET", "debug: radio forced off");
       } else if (cmd == "JJCACHECLEAR") {
         if (auto* activity = activityManager.currentActivityPtr()) activity->debugClearJjwxcCacheQueue();
@@ -3543,7 +3565,11 @@ void loop() {
   const bool readerWasActive = activityManager.isReaderActivity();
   activityManager.loop();
   // Idle auto-release of a connected STA that nothing is using (dev Wi-Fi policy).
-  NetworkStartup::pollIdle(millis());
+  // Skipped only while a command is mid-flight -- pollIdle re-asserts the
+  // modem-sleep policy with a driver call, so there is no reason to interleave
+  // it. It is deliberately *not* skipped while a screen holds a claim: that
+  // would stop re-asserting the policy for as long as the sheet stays open.
+  if (NetworkStartup::radioIdle()) NetworkStartup::pollIdle(millis());
 #if defined(ENABLE_CHINESE_VERSION) && defined(BOARD_HAS_PSRAM)
   maybeOfferFontExtrasForMissingUiGlyph();
 #endif
