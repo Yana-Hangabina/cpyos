@@ -2009,8 +2009,22 @@ rendersFromApp0/packsMissing/mayFallBack`），宿主测试
 
 ### 接线实况与一个必须让你知道的副作用（2026-11-26）
 
-实施时发现拒绝机制**早已存在且只有一处**：`I18n::isLanguageAvailable()`
-（`lib/I18n/I18n.cpp:290`）——语言选择器与 `CrossPointSettings.cpp:790` 的加载路径都问它。
+★ **这里原来的判断是错的，已更正**（保留错误过程，因为它是方法教训）：
+我一度以为 `I18n::isLanguageAvailable()` 是"选择器与加载路径共用的唯一谓词"，
+于是只改了它。`grep isLanguageAvailable` 的实测结果是**它只有一个调用方**
+（`CrossPointSettings.cpp:790` 的加载路径），**语言选择器根本不问它** ——
+选择器走的是 `LanguageSelectActivity.cpp:46/68/106` 上的
+`I18n::isLanguagePackAvailable()`。`I18n.h:52-58` 写得很清楚：这是**故意分开的两个谓词**，
+一个是"字符串在不在"（pack），一个是"字能不能画"（glyph）。
+⇒ 只改 glyph 谓词的后果是：阿拉伯语仍然可以选、选完立刻变豆腐，
+**重启之后才被静默改回默认语言**——正是这个方案反对的"静默"。
+只改 pack 谓词也不对（会把两个概念混进一个函数，违反它自己的文档注释）。
+
+正确接法（已实施）：在 `LanguageSelectActivity.cpp` 里加一个本地
+`languageUsable(lang) = isLanguagePackAvailable(lang) && isLanguageAvailable(lang)`，
+三个站点（行标签 / 选中拒绝 / 保存失败重算）统一用它。
+两个谓词各自保持原语义与文档不变，**合并只发生在 UI 决策点**。
+该文件在动手前 `git status` 干净。
 而且这个函数里已经有一个完全同类的前例：**非中文构建下把 ZH_CN 判为不可用**，
 理由原话是"strings render as garbled boxes even though ZH_CN's strings are compiled in"。
 阿拉伯语/波斯语正是同一种情况（文案编进去了，但没有 shaping 字面 ⇒ 组件码位画成散块）。
@@ -2033,6 +2047,29 @@ rendersFromApp0/packsMissing/mayFallBack`），宿主测试
 但你原话是"除非下载完或**临时**回退到支持的中/英文"。要改成"只挡新选择、
 已存的值保留但在渲染层回退"，就得把"选择时"与"加载时"分开，那是另一处改动。
 **默认我不改**，等你定。
+
+### 宿主桩必须让两个谓词**有分歧**，否则合取规则测不出（同日补）
+
+我把合并规则接进选择器后，`test_language_save_feedback.py` 是绿的 —— 但**把源码里的
+`&&` 改成 `||`，它还是绿的**。原因很直白：桩里
+`isLanguagePackAvailable()` 和 `isLanguageAvailable()` 都返回 `true`，
+于是 `&&` 与 `\|\|` 在所有输入上等价。**一次通过，证明的是"没编译错"，不是"规则生效"。**
+
+修法（已实施）：让桩在一个语言上故意分歧（FR：pack=true、glyph=false），
+并把"保存失败后重算行标签"那条旧断言改成新契约（FR 行应显示不可用）。改完立刻验证：
+
+- 桩分歧后，**旧断言先炸**（`rowItems[2].value==nullptr` 失败）——
+  这个失败本身是新规则**真的生效**的证据：仅凭 glyph 谓词，那一行就变了；
+- 断言按新契约更新后全绿；
+- 再把源码 `&&` → `\|\|`：**红在正确的那条断言上**
+  （`rowItems[2].value==tr(STR_NOT_AVAILABLE)`），说明harness 现在有牙。
+
+⇒ 通用规则：**测"A 且 B"这类组合规则时，桩必须存在 A≠B 的输入；
+否则等价性让变异测试形同虚设。** 这与 §15.26 那条同源（变异要断言落点），
+但这里是更隐蔽的一型：变异**能落到正确的位置**，只是桩让两种写法算出同一个结果。
+
+★ 另一条流程事实（避免下轮误判）：验证合并规则的构建**不含**在选择器改动之前启动的那次里，
+`build_arfa_refusal.log` 成功只覆盖 `lib/I18n/I18n.cpp`；选择器要等自己那次构建出结果才提交。
 
 ## 15.30 阶段 3 第 3 条被实测否掉：`notoserif_title` 已经没有可裁的宽块（2026-11-26）
 
