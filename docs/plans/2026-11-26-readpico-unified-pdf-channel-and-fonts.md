@@ -2785,6 +2785,14 @@ idf.py --version                        # → ESP-IDF v6.1-dirty
 ★ 不要把系统 `python3` 降到 3.12 或重装 venv 来解决：那会影响本机其它 Python 工作，
 而且重建 venv 要联网拉一大堆包。也不要给 readpico 用这条链 —— 两个目标各自独立（§67.4）。
 
+★★ **`set-target` 必须带着功能环境变量，否则你会得到一个"成功的空壳镜像"**（2026-11-26 实测）：
+`idf.py --preview -B build_shell set-target esp32s31` 如果不带
+`CPYOS_SHELL_DEMO=1 CPYOS_ACTIVITY_PROBE=1 CPYOS_UI_PROBE=1 CPYOS_PLUS_JJWXC=1`，
+CMake 会在**配置期**把 app 组件编成空壳；随后再带变量跑 `build` 也**不会重新配置**，于是
+构建"成功"、`cpyos_metalio_plus.bin` 只有 **396,832 B**（正常约 6.4 MB），
+而 `project_description.json` 里 `cpyos_app` 仍在组件表里 —— 组件在、内容不在。
+判据就是**体积**；修法是带变量 `reconfigure build`（不必整树重编）。
+
 ### 17.5 设备轮结果（2026-11-26，readpico 已实测；e4plus 构建中）
 
 **镜像**：合并树 `f237a93c` + ui-contract merge（`52e38f1a`）+ 设置行修复，`firmware.bin`
@@ -2820,6 +2828,50 @@ problem=ok sizes=642855->971556 sd=971556`；另见
 **仍缺**：125% 真手指触摸（脚本注入的是逻辑坐标）、字体/emoji 观感、AR/FA 拒绝的可视确认
 （无串口钩子）——这三项需要人眼看屏；PDF 打开会提示引擎需更新（ELF 变了，预期的
 `appTag` 失配，重建引擎即可，见 §17.1b）。
+
+### 17.6 e4plus（S31）设备轮（2026-11-26，同一合并镜像的 Plus 构型）
+
+- 构建：`set-target esp32s31` **必须带** `CPYOS_SHELL_DEMO/ACTIVITY_PROBE/UI_PROBE/PLUS_JJWXC`
+  否则得到 396 KB 空壳（§17.0a）；带上后 `cpyos_metalio_plus.bin` **6,469,024 B**
+  （槽 6,684,672，余约 215 KB）。
+- 刷写：app0 `0x10000` + app1 `0x670000` 各 `Hash of data verified.`；六个数据包按
+  `partitions_plus_ota.csv` 写到 `0xcd0000…0xe2c000`，`--verify-data` 等价检查**六包全 OK**
+  （core `CPFZ v1 raw=2555704 packed=1640274 **tier=8105**`、i18n 1878 键）。
+- 运行时（`plus_session.py`，裸 termios 不动 DTR/RTS）：
+  `version=0.8.0-e4p built=Nov 26 2026 13:23:32`、`internal free=93,739 largest=51,200`、
+  `psram free=11.56 MB`、心跳 `alive=32..34` 稳定；`uiscale 125` →
+  `uiscale: 125% native=684x1216 design=547x972 scale=1250`，`100` 回 684x1216；
+  `wificonnect_saved <ssid>` 进入 `PLUS-WIFI: connecting to '<ssid>'`（关联结果本窗口未观察到，
+  如实记下）。
+- ★ **两次刷写事故（都已恢复，教训写在这里）**：
+  1. 921600 下 16 MiB 整片备份与首次写入都在中途掉端口（`Device not configured`），
+     app0 一度半写；改用 **230400** 后 app0/app1/数据包全部一次通过。S31 的 USB-Serial/JTAG
+     在高波特率、长传输下不稳定，**Plus 刷写默认降到 230400**。
+  2. `flash_metalio_plus.py` 的 eFuse 预检在本机坏了（`espefuse` 报
+     `cannot import name 'BitStream' from 'bitstring'`），按工具提示
+     `--skip-efuse-check` 继续；这台机器本项目已多次整槽刷写，不是安全启动锁定单元。
+
+### 17.7 ★ 两个工具在"两台设备同时在线"时说谎（已修，2026-11-26）
+
+这两条不是设备问题，而是**闸门本身**的问题，代价是差点把"已经写好的 Plus 数据分区"判成失败：
+
+1. `exp/verify_device_packs.py` **四处叠加的"静默换设备"**：
+   ① `--port` 只在端口是 S3 时才被采用，否则回退 `find_s3_port()`；
+   ② `read_device()` 重试时把端口置空；
+   ③ `--chip` 写死 `esp32s3`（对 S31 每次必失败，正好落进①的回退）；
+   ④ `main()` 读完第一个包就把 `port_hint = None`，后续五包全去读 S3。
+   症状：Plus 的 `pinyin/hyphen/i18n/web` 报 OK（命中的是 **readpico 旧 XIP 布局的残留副本**，
+   内容恰好相同），而 `emoji/core` 报 MISMATCH —— 看起来像"刷写失败"，实际写入是好的
+   （同地址直读 = `EMJ1 v1 ttf=126512`、`CPFZ v1 … tier=8105`）。四处已全部改为"显式端口全程固定、
+   不复用发现结果、`--chip auto`"。
+2. `exp/plus_session.py` 的 `find_port()` 取 `ports[0]`（= `usbmodem101` = readpico），
+   于是它打印 **readpico 的心跳**（`Free 56,463 / MaxAlloc 31,732`）并报
+   `console did not answer handshake` —— 读起来像"Plus 启动了但控制台没起来"。
+   现改为：显式 `--port` / `CPYOS_PLUS_PORT` 优先；**总线上不止一个 usbmodem 且没指定端口时直接报错**，
+   不再猜。
+
+⇒ 通用规则（与 §10 的脱敏规则同源）：**验证工具"最省事"的默认行为必须与"不替用户做决定"一致**。
+凡是有两台以上同名设备、两个以上同名文件、两种布局并存的工具，选择权要么来自参数，要么就报错。
 
 1. **pdfmod 与新 ELF 不配对**：app 每次重建，`appTag`（= firmware.elf 的 SHA-256）都变。
    只刷 app 不重建引擎 ⇒ 打开 PDF 会显示「引擎需要更新」，那是**预期**，不是本轮回归。
