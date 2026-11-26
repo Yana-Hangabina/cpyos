@@ -2007,6 +2007,33 @@ rendersFromApp0/packsMissing/mayFallBack`），宿主测试
 `rendered_codepoints`）、`scripts/tests/test_emoji_pack.py`（删内联解析）、
 `src/SystemCoreFont.{h,cpp}`、`src/SdCardFontSystem.{h,cpp}`（常驻兜底，§15.28，待构建通过）。
 
+### 接线实况与一个必须让你知道的副作用（2026-11-26）
+
+实施时发现拒绝机制**早已存在且只有一处**：`I18n::isLanguageAvailable()`
+（`lib/I18n/I18n.cpp:290`）——语言选择器与 `CrossPointSettings.cpp:790` 的加载路径都问它。
+而且这个函数里已经有一个完全同类的前例：**非中文构建下把 ZH_CN 判为不可用**，
+理由原话是"strings render as garbled boxes even though ZH_CN's strings are compiled in"。
+阿拉伯语/波斯语正是同一种情况（文案编进去了，但没有 shaping 字面 ⇒ 组件码位画成散块）。
+所以没有新增 UI、没有新增 i18n 键（EN blob 只剩几十字节余量，加键会撞
+`blob size exceeds 15-bit offset limit`），只是在这个谓词里加一条
+`language_font::mustRefuse(lang)`，门控在 `CROSSPOINT_SYSTEM_FONT_PACK`
+（覆盖表的数字是按系统字体档位量的，别的配置带着不同的字面）。
+
+两个枚举的下标对齐是**实测**的（不是假设）：`I18nKeys.h:2037` 与
+`LanguageFontCoverage.h:51` 各 36 项、名称逐位相同、AR=1 / FA=12 两边一致；
+并补了三条 `static_assert` 钉住，将来重新生成若乱序会**编译失败**而不是悄悄拒错语言。
+（第一次做这个比对时我的正则一个枚举项都没匹配到，于是"零处不一致"是空集比空集的假结论。）
+
+★ **副作用（需要你拍板，与"临时回退"的措辞不完全一致）**：
+`CrossPointSettings.cpp:790` 对不可用语言的做法是
+`language = defaultLanguageIndex(); needsResave = true;` ——
+也就是**把用户已存的阿拉伯语偏好永久改写掉**，不是运行时临时回退。
+这台设备以后就算装上了 RTL 字面，用户的语言也不会自己回来。
+现有代码对 ZH_CN-on-global 就是这个语义，我沿用了它（一致性优先），
+但你原话是"除非下载完或**临时**回退到支持的中/英文"。要改成"只挡新选择、
+已存的值保留但在渲染层回退"，就得把"选择时"与"加载时"分开，那是另一处改动。
+**默认我不改**，等你定。
+
 ## 15.30 阶段 3 第 3 条被实测否掉：`notoserif_title` 已经没有可裁的宽块（2026-11-26）
 
 §6.1 留着一个待做项：「`notoserif_title` 子集重导，约 −50 KB」，隐含前提是这张脸声明了
