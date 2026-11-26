@@ -2020,6 +2020,12 @@ public 确实跟踪 `docs/plans/`（`git ls-files` 实测 8 个），但那 8 �
 （public 仍是改前基线：三个调用点还在问 `isLanguagePackAvailable`），
 所以同步就是整文件覆盖，但**覆盖前必须再 diff 一次**确认没有别人的 hunk 混进来（共享 dev 树，
 文件归属是移动目标）。
+- `src/FontExtrasFormat.{h,cpp}`、`scripts/build_font_extras_manifest.py`、
+  `scripts/tests/test_font_extras_manifest.py`（FEXT2 解析与生成器的 `--format`，§15.32；
+  编辑前三者 `git status` 均干净）。**宿主测试与 runner 在外层 cpyos 仓**
+  （`src/FontExtrasFormatTest.cpp`、`src/font_extras/run_font_extras_format_test.sh`），
+  不在固件仓历史里，所以"同步进 public"对它们不适用 —— 但它们同样是发版判据的一部分，
+  别只盯固件仓的 `git show --name-only`。
 
 ### 接线实况与一个必须让你知道的副作用（2026-11-26）
 
@@ -2175,6 +2181,30 @@ C3 map 仍然要做，但它现在服务的是 `ubuntu_12` / `notoserif_title` �
 
 ⇒ 阶段 2 第 4 条的状态因此是**「设计已定，实现属发版轮的一对改动」**，
 不是"可以现在顺手做掉的小事"。这条判断本身是这轮实测出来的，比一个仓促的补丁有用。
+
+### 2026-11-26 晚更新：第 1 半（设备侧）已做完，第 2 半仍刻意留在发版轮
+
+**已完成**：`src/FontExtrasFormat.{h,cpp}` 现在**同时**接受 `FEXT1`（严格 9 列，原判定一字未放）
+与 `FEXT2`（严格 10 列，末列 `tier`），`Pack` 新增 `char tier[8]`（v1 解析出来是 `"-"`，
+表示"没声明"），并加了 `isValidTier()`。宿主测试从 48 涨到 **69 项**，runner 新增 **4 个变异**
+（列数不随版本、tier 列不读、未知头当 v1 收下、tier 内容不校验）—— 全部检出，正本 sha256 未变。
+
+**生成器也一起改了，但默认仍然是 v1**：`--format v2` 才写 tier 列；
+并且 **spec 里声明了 `tier` 却没有 `--format v2` 会直接报错**，不是静默丢字段
+（"发布一个设备读不懂的列"与"把声明的列丢掉"是同一个坑的两面）。
+`scripts/tests/test_font_extras_manifest.py` 从 6 涨到 **11 项**，其中一条跨语言一致性检查
+不是靠"两边各写一遍常量"，而是**从 C++ 源码里读出允许字符集与长度上限**再比：
+把 C++ 里的 `'_'`/`'.'`/`'-'` 任一摘掉，这条断言就红（我在内存里逐个证过，并把这个循环写进测试，
+否则它只是"当天对、以后不一定对"的等式）。
+
+**仍属发版轮**（顺序不能反）：
+1. 设备（含本改动）**先发布**；
+2. 再给 `font-extras/packs.json` 加 `tier` 并以 `--format v2` 重出清单，Pages 上
+   `manifest-v1.txt` **继续留着**（老设备靠它更新）；
+3. 反序 = 老设备把新清单整包判废 ⇒ 又是一次"静默没有更新"（§59.10 那一类）。
+
+实测确认**没有任何 workflow 调用这个生成器**（grep 只命中 docs/tests），
+所以第 2 步是纯手工动作，不会被流水线意外触发。
 
 ## 15.34 本轮最终构建数字与镜像级证据（2026-11-26，`readpico_pdf_jjwxc`）
 
