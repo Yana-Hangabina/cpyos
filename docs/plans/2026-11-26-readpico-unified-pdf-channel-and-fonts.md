@@ -2712,16 +2712,91 @@ esp32s3/sdkconfig.orig`、`Patched wolfSSL settings: .pio/libdeps/readpico/Ardui
 
 ## 17. 设备轮一次跑完的验收清单（2026-11-26；含 494ecf56 转交的 Wi-Fi 修复）
 
+★ **2026-11-26 更新：设备已获授权刷写**，但 `/dev/cu.usbmodem*` 当时只有**一个**节点，
+esptool 识别为 **ESP32-S31（e4plus）**；readpico（S3）不在 USB 上。所以下面按设备分开，
+谁在线上就先跑谁。
+
+### 17.0 ui-contract 的合并与它的验收面（同日新增）
+
+`work/ui-contract`（aa1df38e，65 文件 +2605/-163）已合入 **隔离 worktree**
+`repos/crossmux-merge-uic`（分支 `merge/uic-20261126`，合并提交 `52e38f1a`）——
+dev 工作树当时有 11 个别的会话未提交的文件与它相交，直接合会被拒或吞掉别人的 WIP。
+唯一冲突 `StandbyActivity.cpp` 保留 wifi 线（`joinStation` 已含 SIMULATOR 分支/命令闸门/int 返回）。
+隔离 worktree 里 `freeink-sdk` 必须是**真实拷贝**：PlatformIO 的 `symlink://freeink-sdk/libs/…`
+遇到符号链接会报 `Can not create a symbolic link … not a directory`（实测）。
+
+ui-contract 自己已经把 100%/125% 扫过 readpico_pdf_jjwxc 与 Plus（见
+`docs/engineering/ui-coordinate-contract.md` §Verification），所以本轮设备验收只需**抽查**
+它们没覆盖到的交叉点，而不是重扫 23 屏：
+
+| 项 | 命令 / 判据 |
+|---|---|
+| 视图空间自报 | `CMD:UIVIEWPORT` 打印 activity / 当前空间 / 原生与设计尺寸 / scale |
+| 换档整帧重画 | `CMD:UISCALE 125` → 立即重绘，**无旧布局残影**；再 `CMD:UISCALE 100` 回退同样干净 |
+| 125% 真手指触摸（他们未验） | 在 125% 下点设置行/键盘键，命中位置与视觉一致（脚本注入的是逻辑坐标，测不到原生→设计反算） |
+| 已知 nit 复现 | 缺字提示卡的长正文行会省略号；"阅读热力图"是唯一仍被省略的五字标签（卡片副标题回显全名） |
+| 文件传输页 | 需要可用 AP（用户已开 AP，本机与设备需同网段） |
+| Plus 侧 OTA 页两处旧 bug 修复 | 型号行不再穿卡片边框、两个动作胶囊各自居中 |
+
+若上屏出现新问题：按用户指示**分 subagent 按 `docs/engineering/ui-coordinate-contract.md` 处理**，
+不在主会话里边查边改。
+
 **前提**：本项目的设备轮**尚未授权**（用户Standing 要求「必须刷写时 pause goal」），
 且设备此前由 ui-contract 会话占用。以下按"授权后一条会话跑完"的顺序写，避免多次刷机与多次抓日志。
 ★ 刷写期间不得开串口监听（§4.4），截图与命令要在 `Hash of data verified.` 之后再做。
 
 ### 17.1 先证明数据分区在位（#10）
 
+★ **2026-11-26 补充：`partitions_readpico_xip.csv` 本身也变了**（app 槽 5.5/5.375 → **6.0 MiB**，
+spiffs 3.125 → **2.0 MiB**，基址 `0xDF0000`）。所以设备上的数据分区**很可能在新偏移上是空的**，
+不是"校验一下就行"：
+- `exp/flash_device.sh` 会按 `build/data_manifest.txt`（解析自这张表）重算六个偏移；
+- **必须完整刷一次数据分区**（不能 `--skip-data`），否则 core/i18n/emoji 在旧偏移上而固件在新偏移上读
+  —— 表现正是"语言回退英文 + 缺字"，与本轮要验的东西不可区分；
+- 刷之前先 `--verify-data` 记录旧状态（当作证据），刷之后 `--verify-data` 必须六包全 OK。
+
 ```bash
 bash exp/flash_device.sh --verify-data     # 六个包头（pinyin/web/hyphen/i18n/emoji/core）
 ```
 `core` 包不在位 ⇒ 后面的 core 断言全部无效（设备会退到 app0 的 1,520 码位 UI 面）。
+
+### 17.0a e4plus 构建链在本机的修复（2026-11-26 实测，配方）
+
+`source .scratch/esp-idf-6.1/export.sh` 会**失败在一句误导性的错误上**：
+
+```
+ERROR: ESP-IDF Python virtual environment
+  "/Users/hongbin/.espressif/python_env/idf6.1_py3.13_env/bin/python" not found.
+```
+
+根因不是环境被删：`ls ~/.espressif/python_env/` 里躺着 **`idf6.1_py3.12_env`**，
+而 export.sh 用的是系统 `python3`（**3.13.7**）去算 venv 路径。另外 export.sh 成功后
+**也不会**把 `$IDF_PATH/tools` 加进 PATH，所以 `idf.py` 仍然 "command not found"。
+可用配方（三步都要）：
+
+```bash
+export IDF_PATH=<repo>/.scratch/esp-idf-6.1
+export IDF_PYTHON_ENV_PATH=$HOME/.espressif/python_env/idf6.1_py3.12_env
+. "$IDF_PATH/export.sh"
+export PATH="$IDF_PATH/tools:$PATH"     # ← 缺这行 idf.py 不在 PATH
+idf.py --version                        # → ESP-IDF v6.1-dirty
+```
+
+★ 不要把系统 `python3` 降到 3.12 或重装 venv 来解决：那会影响本机其它 Python 工作，
+而且重建 venv 要联网拉一大堆包。也不要给 readpico 用这条链 —— 两个目标各自独立（§67.4）。
+
+### 17.1b 两条会伪装成"回归"的状态（刷完先看这里）
+
+1. **pdfmod 与新 ELF 不配对**：app 每次重建，`appTag`（= firmware.elf 的 SHA-256）都变。
+   只刷 app 不重建引擎 ⇒ 打开 PDF 会显示「引擎需要更新」，那是**预期**，不是本轮回归。
+   Wi-Fi / UI 125% / 核心字体这三项都不依赖 PDF，可以先把它们验完再决定要不要重建引擎
+   （重建需要 MuPDF 工具链，见 `docs/engineering/pdf-xip.md`）。
+2. **数据分区在旧偏移上**（§17.1）：固件从 `0xDF0000+偏移` 读，旧包在别处 ⇒ 33 语言回退英文、
+   常用字缺字。与 17.1 的"完整刷一次"是同一件事，别把它读成"字体链坏了"。
+
+★ **设备可用性（2026-11-26 实测）**：一度只有 S31（`usbmodem1101`）在线，稍后连它也不见了 —
+`/dev/cu.usbmodem*` 无匹配。设备轮必须从"端口真的在"开始；
+`exp/serial_port.py` 的 `find_s3_port()` 会按芯片族拒绝把 S3 镜像写到 S31 上，别绕过它。
 
 ### 17.2 本计划自己的项
 
