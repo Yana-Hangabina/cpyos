@@ -2851,6 +2851,9 @@ problem=ok sizes=642855->971556 sd=971556`；另见
   与 AP 的 11ax/40 MHz 组合；③ 天线/射频硬件（开发板的 IPEX 是否接好）。
   ★ 不要在没排除①之前改固件的 Wi-Fi 代码 —— readpico 用同一份代码连得好；`reason=201`
   是"扫不到"，不是"被拒"。
+  **判别实验受阻（同日）**：想让 Plus 去连它扫得到的那个非 ASCII SSID（`-31 dBm`），
+  控制台把命令截成 `wifico` 并回 `unknown command: wifico` —— **Plus 控制台的行读取不接受非 ASCII
+  参数**（emoji SSID 在行首即断）。所以这条只能用 UI 或等 AP 侧信息，别在控制台上试非 ASCII。
 - ★ **两次刷写事故（都已恢复，教训写在这里）**：
   1. 921600 下 16 MiB 整片备份与首次写入都在中途掉端口（`Device not configured`），
      app0 一度半写；改用 **230400** 后 app0/app1/数据包全部一次通过。S31 的 USB-Serial/JTAG
