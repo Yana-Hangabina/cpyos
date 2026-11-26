@@ -2284,6 +2284,21 @@ python3 scripts/build_ui_font_subset.py --check-carriers
   要么先与那位作者确认后再单独合。
 - 绝不 `git add src/jjwxc`（私有组件，§53）。
 
+### 16.5 今晚增量（这些提交晚于 §16.2 的分类表，发版时并入）
+
+| 文件 | 类别 | 依据 |
+|---|---|---|
+| `src/SystemCoreFont.{h,cpp}`、`src/SdCardFontSystem.{h,cpp}` | **B（整文件安全）** | 编辑前 `git status` 干净；内容 = 已提交历史 + 我的改动（`6c0cdcb0`）|
+| `src/LanguageFontGate.h`、`test/language_font_gate/*` | **A** | `b9fc8ef0` |
+| `scripts/font_flash_cost.py`、`scripts/tests/test_font_flash_cost.py` | **A** | `00a9cf07` |
+| `scripts/tests/test_plan_doc_integrity.py` | **A** | `095b2c9e` |
+| `scripts/font_cmap.py`、`scripts/tests/test_emoji_pack.py` | **B** | `3d3b8d59`（编辑前均干净）|
+| `lib/I18n/I18n.cpp` | **B，但发版当天必须用构建结果复核** | AR/FA 拒绝是本轮加的，验证构建当时未出结果 |
+| 本文件 | 不同步 | 内部执行文档 |
+
+★ 取内容一律 `git show dev:path`，不要 `cp` 工作树（§16.2 的 F 类）：
+工作树里 `docs/file-formats.md`、`ci.yml`、`cpyos-release.yml` 有别人未提交的改动。
+
 ## 15.12b 磁盘缺口的真相：那 4 GB 不是垃圾，是别人更新的在途工作（2026-11-26 实测）
 
 发版轮需要 ≥4.5 GB 余量（§24：换 env 会重装 Arduino core）。本机现在只有 **2.1 GiB**，
