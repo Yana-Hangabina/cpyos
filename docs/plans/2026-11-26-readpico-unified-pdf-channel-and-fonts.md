@@ -3246,7 +3246,7 @@ dev 这边当时是 0 behind，上游在 2026-11-24 又推进了一个提交后�
 > （§86 逐项点名），被跳过的仍留在上游；`-s ours` 只是让 GitHub 的计数器归零，不改变任何文件。
 > 写 merge message 时必须带上这张表（作者与处置），否则下一个人会再次问“这些提交去哪了”。
 
-### 19.2 public 的下一步（未执行，按用户要求暂只在 dev）
+### 19.2 public 已同步清零（2026-11-26，用户要求三者同步）
 
 要在 GitHub 上真正归零，需要在 **`cpyos` 分支**做同样的 `-s ours` 合并并推送：
 
@@ -3258,6 +3258,9 @@ git rev-list --left-right --count upstream/main...cpyos   # 期望 0 <ahead>
 git push fork cpyos
 ```
 
-风险与边界：`-s ours` 不改内容（推送后 `git diff` 为空），但会给发版分支增加一个 merge 提交；
-下次 tag 会继承它。**不推送 dev**；public 的这次合并等下一次发版轮一起做，避免在发版与
-分支同步之间引入无谓的 HEAD 变动。
+**已执行**：`cpyos` 合并提交 `c2ed6df8`（merge message 带 §19.1 的归属表与 credit），
+推送后 `gh api .../compare/0x1abin:main...Yana-Hangabina:cpyos` 返回
+`behind_by=0, ahead_by=389, status=ahead`；镜像分支 `main` 也 fast-forward 到 `86ef6dcc`
+（6b5566c8 → 86ef6dcc，`status=identical`）。
+`-s ours` 不改内容：`git diff HEAD^1 HEAD` 为空，0.8.2 的 tag/Release/Pages 不受影响。
+**dev 不推送**（本地集成分支）。

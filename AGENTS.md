@@ -2038,9 +2038,9 @@ ancestry merge（`af94a86c`）把 GitHub 的 "behind" 归零；**没有**整包�
 GitHub 的 “59 commits behind 0x1abin/crossmux:main” 针对**被推送的** `fork/cpyos`；§86 的
 `-s ours` 只做在 dev。dev 已在 `cd618864` 再次归零（上游新增 `86ef6dcc`，Moku Yui，eego-a4
 BLE 翻页；本树 `[eego_a4_hardware]` 已用 `s3_ble_psram` 等价实现，无内容可采纳）。
-`cpyos` 的清零与其 59 个提交的归属表见
-`docs/plans/2026-11-26-readpico-unified-pdf-channel-and-fonts.md` §19；执行时 merge message
-必须带上作者与处置。
+`cpyos` 已于 2026-11-26 用同一方式归零（`c2ed6df8`，推送后 GitHub 比较 `behind_by=0`），
+镜像分支 `main` 也 fast-forward 到 `86ef6dcc`（与上游 identical）；归属表与 credit 见
+`docs/plans/2026-11-26-readpico-unified-pdf-channel-and-fonts.md` §19。
 
 ### 67.16 e4plus PDF 适配第二轮：配对、CRC、卸载、更新与资产（2026-11-23，分支 `work/e4p-parity`）
 
