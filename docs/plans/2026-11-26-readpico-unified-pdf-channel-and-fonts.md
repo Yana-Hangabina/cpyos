@@ -2326,6 +2326,21 @@ python3 scripts/build_ui_font_subset.py --check-carriers
 **`python3 -m unittest discover -s scripts/tests` 的红灯不是这次同步的回归**（15.11），
 但也不能拿它当发版判据。
 
+### 16.3a 0.8.1 发布说明必须写进去的事实（逐条都今晚核过）
+
+- **不需要重刷数据分区**（就本会话的改动而言）：`6c0cdcb0` 与 `346650c4`
+  `git show --name-only` 均**未触碰** `lib/I18n/translations/*.yaml` ⇒ 语言包键数不变，
+  app-only OTA 安全。发版前仍要用 `generate_data_manifest.py --env <target> --check`
+  复核（**必须带 `--env`**：不带时会按非 XIP 表算出 8105 档，与 release 清单不一致）。
+- **OTA 不阻塞**：§8.1 判定 0.8.1 不改分区表、不改 pack 偏移 ⇒ 走普通升级清单
+  （app0 + app1 + 六个 pack）。因此 **#17 必须做**：public 里带着 0.8.0 的
+  `--full-install-only`，而 §15.22 的闸门现在会让它**没有 `--no-ota-reason` 就硬失败**。
+- **用户可见的修复**：无 SD 卡时阅读核心字面进 PSRAM（拔卡不再退化成 1,520 码位 UI 脸）；
+  阿拉伯语/波斯语在语言列表里标为不可用并拒绝选择，
+  而不是选完出豆腐、重启后被静默改回默认语言。
+- **不要写的话**：不要说"0.8.1 解决所有缺字"——XIP 布局仍只装得下 3,500 档
+  （8,105 载体 1,640,306 B，spiffs 尾余 28,857 B），人名生僻字仍走扩展字体包或 0.9.0 换表。
+
 ### 16.4 public 侧要保留、不得被 dev 覆盖的东西
 
 - 品牌口径 `refreshed UI` / `kiikoread` / `脆皮鸭用户手册`（dev 仍是 `Pond v5` / `rpr`）；
