@@ -2955,6 +2955,27 @@ git merge --ff-only merge/uic-20261126          # 快进，不再解冲突
   `07_library` 整帧空白是灰阶页的 1-bit 代理（文档已注明，不是缺陷）。三张可疑帧已导出
   `artifacts/{06_find,18_wifi,08_settings_display}_125.png` 供人眼判读。
 
+### 17.10 最终镜像 + 引擎配对已刷入（2026-11-26 晚）
+
+- 构建（dev `bf7836e2`，含 06/18 的界面修复）：`[SUCCESS] 427.4 s`，RAM **94,312 B (28.8%)**、
+  Flash **5,941,167 / 6,291,456 (94.4%)**、bin **5,946,432 B**。
+- **pdfmod 重建（用户已授权）**：`compiledb` 74 s 生成 `compile_commands.json`（51 MB），
+  ★ 实测**没有**清掉 `.pio/build`（§70.5 那条旧记录需要更正）；先整目录备份到
+  `/tmp/keep_build_bf7836e2` 作为保险。引擎 `build/pdfmod.bin` **1,929,200 B**
+  （分区 1,966,080，余 36,880），头部 `CMP1 / v2 / abi 4 / hostApi 1.0 /
+  layoutKey 0x7D84634F（flash）/ engineRev 3562`，**`buildId == sha256(firmware.elf)`**
+  （`cb152bf9…`）——v2 契约下这是"同一次构建"，配对成立。
+- 刷入：app0 + **六个数据包**（`i18n` 现为 **1879 键**，`content=0xc75439a8`）+ app1（`0x610000`）
+  + pdfmod（`0xC10000`），全部 `Hash of data verified.`；数据分区复验六头 OK（`core tier=3500`）。
+- 开机：`pack: 34 languages, 1879 keys`、`CORE carrier 642855 -> 971556, tier 3500`、
+  `0.8.0-rp`、0 个 `[ERR]`、`Free 56,451 / MaxAlloc 31,732`。
+- ★ **随后 S3 的 USB-Serial/JTAG 卡死**：端口节点仍在，但 `before=usb_reset/no_reset/default_reset`
+  三种策略都 `Failed to connect`，串口零输出。这是本板已记录的形态（反复开关端口会卡），
+  **恢复只能物理断电**（拔插 USB 或长按电源）。因此下面两项仍待做：
+  ① `CMD:PDFENGINE` / 打开 PDF 确认引擎可用（不再"需要更新"）；② 复拍 06/18 两帧给用户看屏。
+
+### 17.1b 两条会伪装成"回归"的状态（刷完先看这里）
+
 1. **pdfmod 与新 ELF 不配对**：app 每次重建，`appTag`（= firmware.elf 的 SHA-256）都变。
    只刷 app 不重建引擎 ⇒ 打开 PDF 会显示「引擎需要更新」，那是**预期**，不是本轮回归。
    Wi-Fi / UI 125% / 核心字体这三项都不依赖 PDF，可以先把它们验完再决定要不要重建引擎
