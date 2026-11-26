@@ -67,6 +67,7 @@
 #endif
 #if defined(CROSSPOINT_SYSTEM_FONT_PACK)
 #include "SystemFontPack.h"
+#include "SystemCoreFont.h"
 #include "Typography.h"
 #endif
 #include "WifiCredentialStore.h"
@@ -2254,6 +2255,20 @@ void loop() {
         const int pointSize = space > 0 ? cmd.substring(space + 1).toInt() : 0;
         activityManager.pushActivity(
             makeUniqueNoThrow<FontCompareActivity>(renderer, mappedInputManager, pointSize));
+      } else if (cmd == "FONTCORE") {
+        // One line for the complaint no earlier log could settle: "the language/core pack is
+        // flashed, so why is there still tofu?". Carrier-present and face-in-use are separate
+        // facts, and the reader falls back silently on either one, so a field report needs
+        // both plus the reason code -- not the boot log, which a monitor started late misses.
+        const auto core = system_core_font::status();
+        LOG_INF("CORE", "core status: carrier=%d sd=%d ready=%d faceInUse=%d resident=%d "
+                        "tier=%s problem=%s sizes=%u->%u sd=%u",
+                static_cast<int>(core.carrierPresent), static_cast<int>(core.sdFilePresent),
+                static_cast<int>(core.ready), static_cast<int>(core.faceInUse),
+                static_cast<int>(system_core_font::residentData(nullptr) != nullptr), core.tier,
+                system_core_font::problemName(core.problem),
+                static_cast<unsigned>(core.compressedSize), static_cast<unsigned>(core.rawSize),
+                static_cast<unsigned>(core.sdSize));
 #endif
       } else if (cmd == "APPS") {
         activityManager.pushActivity(makeUniqueNoThrow<MyActivity>(renderer, mappedInputManager, 1));

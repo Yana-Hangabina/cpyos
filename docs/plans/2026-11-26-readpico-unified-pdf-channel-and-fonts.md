@@ -1993,6 +1993,7 @@ rendersFromApp0/packsMissing/mayFallBack`），宿主测试
 - `scripts/tests/test_plan_doc_integrity.py`（方案结构自检，§15.23 的教训）
 - `src/LanguageFontGate.h`、`test/language_font_gate/GateTest.cpp`、
   `test/language_font_gate/run_language_font_gate_test.sh`（阻塞门规则，§15.27）
+- `scripts/tests/test_system_core_font_api.py`（声明↔两分支定义集合的闸门，§15.33）
 - `docs/plans/2026-11-26-readpico-unified-pdf-channel-and-fonts.md`（本文件）
 
 **不要按"dev 新增"同步（它们本来就来自 public / 别的会话）**
@@ -2005,7 +2006,14 @@ rendersFromApp0/packsMissing/mayFallBack`），宿主测试
 
 **修改过、要走 B 类整文件覆盖的**：`scripts/font_cmap.py`（`_as_bytes` +
 `rendered_codepoints`）、`scripts/tests/test_emoji_pack.py`（删内联解析）、
-`src/SystemCoreFont.{h,cpp}`、`src/SdCardFontSystem.{h,cpp}`（常驻兜底，§15.28，待构建通过）。
+`src/SystemCoreFont.{h,cpp}`、`src/SdCardFontSystem.{h,cpp}`（常驻兜底，§15.28，待构建通过）、
+`lib/I18n/I18n.cpp` + `src/activities/settings/LanguageSelectActivity.cpp` +
+`scripts/tests/test_language_save_feedback.py`（§15.27 的选择器/加载路径一致性）。
+★ 这里原来写了一句"public 里有一个 dev 没有的 `languageFontGate()` 块"—— **是编的**：
+`grep -c languageFontGate` 在**两棵树都是 0**。实测差异只有我自己那一处接线
+（public 仍是改前基线：三个调用点还在问 `isLanguagePackAvailable`），
+所以同步就是整文件覆盖，但**覆盖前必须再 diff 一次**确认没有别人的 hunk 混进来（共享 dev 树，
+文件归属是移动目标）。
 
 ### 接线实况与一个必须让你知道的副作用（2026-11-26）
 
@@ -2161,6 +2169,27 @@ C3 map 仍然要做，但它现在服务的是 `ubuntu_12` / `notoserif_title` �
 
 ⇒ 阶段 2 第 4 条的状态因此是**「设计已定，实现属发版轮的一对改动」**，
 不是"可以现在顺手做掉的小事"。这条判断本身是这轮实测出来的，比一个仓促的补丁有用。
+
+## 15.34 本轮最终构建数字与镜像级证据（2026-11-26，`readpico_pdf_jjwxc`）
+
+| 轮 | 结果 | RAM | Flash | 说明 |
+|---|---|---:|---:|---|
+| b4（新缓存全量，含 `f237a93c` + 转交的 `494ecf56`） | `[SUCCESS] 666.02 s` | **94,304 B (28.8%)** | 5,929,091 / 6,291,456 (94.2%) | 与 §89 的 94,216 B 连续，**没有 §6/§83 那种 +15 KB 的 vendor 口径跳变** |
+| b5（增量，加 `CMD:FONTCORE`） | `[SUCCESS] 103.28 s` | 94,304 B (28.8%) | 5,929,659 (94.2%)，+568 B | RAM 一分不涨：`status()` 只读缓存，没有新静态量 |
+
+**镜像级自证（不是"构建通过就算"）**：
+- `nm firmware.elf`：`system_core_font::{faceOnSd, tierLabel, installResident, residentData}` 全是 `T`。
+- `strings`：`resident core installed`、`…called from a PSRAM-stack task…`、
+  `core status: carrier=%d` 各命中 1 次（FONTCORE 探针确实在镜像里）。
+- **转交的 Wi-Fi 修复同样链上了**：`radio bring-up refused`（2）、
+  `station claimed while a radio command…`、`ignoring a stored failure status`、
+  `join rejected`、`modem sleep is off` 各命中 —— 所以"下次构建一并测"的前半段（编译+链接）已经过了，
+  缺的只有上机。
+- `esp_app_desc` 仍是 `project=cpyos-public`、`version=cpyos-0.8.0-7-g09de40fd-dirty`、
+  `build_time=14:02:14`：**共享 `libesp_app_format.a` 由别的树最后生成**（§23.6g/§37），
+  不是 §6 的 vendor core（那个是 `arduino-lib-builder`，且 RAM 会虚高）。
+  本机 core 记录另有一道独立判据：`declared_core_config()` × `sdkconfig.crosspoint`
+  ⇒ 三项（64 KB data cache / line-64B / 32768 内部保留）**全部一致，problems=NONE**。
 
 ## 16. 0.8.1 发版轮的 dev → public 同步清单（2026-11-26 逐文件实测）
 
@@ -2551,3 +2580,136 @@ DB 是快照（改了 `platformio.ini` 旗标就过期，所以脚本会打印�
 
 **对既有任务的影响**：#13（C3 link map）在修复前**必然失败**，失败原因是这个符号缺口而不是
 阶段 3 的删族证据；现在先过闸门，再在能构建 C3 时一次拿到数字。
+
+## 16.6 发版轮 #17 的两半（2026-11-26 实测，不是"大概要去掉一个旗标"）
+
+去旗标本身只是一半；另一半是 public 里**没有**逼着这个决定被说出来的那道闸门。
+
+| 位置（按内容引用，行号会漂） | 现状 | 0.8.1 要做 |
+|---|---|---|
+| public `.github/workflows/cpyos-release.yml` 里 build 步骤的 `--full-install-only` | 传着（0.8.0 是布局迁移版，当时正确） | **去掉**，否则 CI 不产 `manifest-upgrade.json` / OTA 清单，用户只能网页重刷 |
+| public `scripts/build_cpyos_release.py` 的 `check_ota_layout` | 有，但 `--full-install-only` 时**静默** | 同步 dev 的 `check_full_install_claim` + `--no-ota-reason`（dev 已实现：留旗标又给不出理由 ⇒ 直接失败） |
+
+判据（本轮实测，不是推断）：`generate_data_manifest.py --env readpico_pdf_jjwxc --check` 报
+分区表仍是 `partitions_readpico_xip.csv`、core 仍在 `0x15c000`、尾余 28,857 B ——
+**表与偏移都没动**，所以 0.8.1 属于"可以从 0.8.0 走 app-only/OTA"的那一类；
+而 i18n/emoji/core 三个包的**内容签名**若变，升级清单必须继续带上它们（§29.1 那类
+"键数不符 ⇒ 33 语言回退英文"的静默退化就发生在这条线上）。
+
+⇒ 发版轮动作：先同步 dev 的两个脚本改动（含 `scripts/tests/test_release_artifacts.py` 的新用例），
+再去掉 workflow 的旗标，然后 `CPYOS_NO_OTA_REASON` 不设、看闸门是否真的放行 —— **放行本身就是
+"布局没变"这条结论的机器证明**；若它拒绝，说明我上面的实测漏了什么，那时以闸门为准。
+
+### `src/main.cpp` 是**手工合并**文件，不能整文件覆盖（2026-11-26 实测两树）
+
+本轮为了 `CMD:FONTCORE` 第一次动了 dev 的 `src/main.cpp`（一个 include + `CROSSPOINT_SYSTEM_FONT_PACK`
+块里一个分支）。实测两树的差异是**反方向的**，所以更要手工合：
+
+| 计数 | dev | public |
+|---|---:|---:|
+| `CROSSPOINT_SERIAL_BENCH` 出现 | 3 | 4 |
+| `disabled in release builds`（拒绝行） | **0** | 1 |
+| `/BOOKS/...` 测试路径 | 7 | 7 |
+
+- 那 7 条**内容完全不同**：public 全是 `/BOOKS/test.pdf`，dev 里有 **6 条指向真实人名的 PDF**
+  和一条 `embedded-font-test.epub` —— 真名正是 §13.4 扫描明令禁止的串，我在此处也不写出。
+- ⇒ **dev → public 整文件覆盖 main.cpp 会把真名与"无拒绝行"的 bench 面一起带进发布镜像**，
+  等于把 §69.1 关掉的泄密面（`CMD:CAT` 可 dump `/ACCOUNT.txt` 与 cookie jar）重新打开。
+- public 侧只需要两小块：① `#if defined(CROSSPOINT_SYSTEM_FONT_PACK)` 的 include 块里加
+  `#include "SystemCoreFont.h"`；② 同一门内加 `CMD:FONTCORE` 分支（只读 `status()`，不打路径不打内容）。
+- 判据（public 构建后）：`strings -a firmware.bin | grep -c "core status: carrier="` = 1，
+  且 `grep -c "disabled in release builds"` 仍 ≥1、§13.4 的私有串扫描（含真名模式）为 0 命中。
+
+## 16.7 私有串扫描真的抓到一个：本方案文档自己带了一条 SSID（2026-11-26）
+
+按 §13.4 对**我本轮 21 个提交涉及的 17 个文件**跑私有串扫描，命中一处：
+§17.3 里抄的现场症状带着用户网络的 SSID 名。已就地改成 `<用户 SSID>` 并写明原因
+（这份文档在 §16 的"要同步进 public"清单里，SSID 属于必须清洗的串）。
+其余 16 个文件干净；readerId / MAC / IP / 邮箱 在该文档里均为 0 命中。
+
+★ **这个扫描前两次跑出来是假的"干净"**，两次都是我自己造的，且都长得像成功：
+1. 我把六个提交号一次性传给 `git show`，其中**两个号根本不存在**（`git show` 直接 fatal、
+   一个文件名都不输出）⇒ 文件列表为空 ⇒ 没有任何东西被扫，输出却只有一行"无命中"。
+2. 改成 `for c in $COMMITS` 后仍然空 —— **zsh 不对未加引号的变量做词分割**（本仓 §4 记过的同一个坑），
+   整个多行串变成一个"参数"，`git show` 报 `File name too long`，命中列表依旧是空。
+⇒ 规矩：**任何"扫描无命中"的断言，必须先打印被扫对象的基数**（这里必须是
+`commits=21 files=17` 这样的非零数字），否则它和"什么都没扫"在输出上完全一样（§11.13 的第 N 次）。
+现在扫描命令里带 `if [ "$N" -lt 5 ]; then ABORT; fi`。
+
+发版轮沿用这条：同步进 public 之前对该批文件重跑一次，并打印基数。
+
+## 16.8 #11 的真答案：CPYOS 发布流水线**根本没跑** Python 测试（2026-11-26 实测）
+
+跑之前我以为 #11 是"确认 discover 结果绿不绿"。两件事都不是：
+
+1. `grep -rn "unittest|run_host_tests|pytest" .github/workflows/cpyos-release.yml
+   .github/workflows/cpyos-plus-release.yml` ⇒ **零命中**。CPYOS 的两个发布工作流里
+   没有任何 Python 测试步骤；只有上游的 `ci.yml:217` 跑 `python3 -m unittest discover -s scripts/tests`。
+   ⇒ 我们新加的闸门（`test_system_core_font_api`、`test_release_artifacts`、`test_font_extras_*` …）
+   **在发版路径上一条都不会被执行**。这不是"结果待确认"，而是"没有这道门禁"。
+2. 本地跑了一次全量 discovery（185.8 s）：**Ran 388 tests — failures=15, errors=57, skipped=5**。
+   本轮**没有**逐条归因（§50.3/§87 记过一批 C++ seam 用例在干净 dev 检出上同样红），
+   所以不能说"72 条是我引入的"，也不能说"都是历史漂移"。
+
+★ **顺带挖到一个必须写进纪律的危害**：discovery 里有测试会**真的改工作区与共享包** ——
+输出里出现 `Restored cached Arduino framework for esp32s3`、`Restored missing
+esp32s3/sdkconfig.orig`、`Patched wolfSSL settings: .pio/libdeps/readpico/Arduino-wolfSSL/src/user_settings.h`，
+来源是 `scripts/patch_pioarduino_cache.py` 与 `scripts/patch_wolfssl.py`。
+我第一次是**让它和构建并发**跑的（b5 刚起），这违反 §38.2 的精神：测试脚本改的正是构建要读的东西。
+好在这次构建结果与上一轮逐字节连续（RAM 一分不差）且 core 记录独立复核通过，判据没有被污染 ——
+但**顺序错了就是错了**，以后 discovery 只在树空闲时跑。
+
+⇒ 发版轮动作（替换原 #11）：
+(a) 先决定 CPYOS 要不要把发布相关的子集接进 workflow（建议点名跑
+    `test_release_artifacts`、`test_system_font_pack`、`test_pdf_*`、`test_font_extras_manifest`、
+    `test_system_core_font_api`，而不是全量 discover —— 全量里有会改共享状态的用例）；
+(b) 若接，必须先做 388 条的归因清单，把"历史漂移"与"本轮/近期真回归"分开；
+(c) 无论接不接，**闸门脚本本身要继续留在 `scripts/tests`**（上游 ci.yml 会跑它，那是另一条防线）。
+
+## 17. 设备轮一次跑完的验收清单（2026-11-26；含 494ecf56 转交的 Wi-Fi 修复）
+
+**前提**：本项目的设备轮**尚未授权**（用户Standing 要求「必须刷写时 pause goal」），
+且设备此前由 ui-contract 会话占用。以下按"授权后一条会话跑完"的顺序写，避免多次刷机与多次抓日志。
+★ 刷写期间不得开串口监听（§4.4），截图与命令要在 `Hash of data verified.` 之后再做。
+
+### 17.1 先证明数据分区在位（#10）
+
+```bash
+bash exp/flash_device.sh --verify-data     # 六个包头（pinyin/web/hyphen/i18n/emoji/core）
+```
+`core` 包不在位 ⇒ 后面的 core 断言全部无效（设备会退到 app0 的 1,520 码位 UI 面）。
+
+### 17.2 本计划自己的项
+
+| 项 | 操作 | 判据 |
+|---|---|---|
+| core 是否真的在用（§15.28/15.33） | `CMD:FONTCORE`（本轮已实现，main.cpp 的 `CROSSPOINT_SYSTEM_FONT_PACK` 块内） | 一行 `core status: carrier=… sd=… ready=… faceInUse=… resident=… tier=… problem=… sizes=…->… sd=…`；`faceInUse=0` 才是"读者看到的还是小字面" |
+| 无卡兜底 | 拔卡开机 | 出现 `resident core installed: ... KB tier 3500 (no SD card)`，晋江列表里的 拟/勾/综 不再是方框 |
+| RTL（阿语/波斯语） | 设置 → 语言 → العربية / فارسی | 页面不空、正文右起、数字不误反；这是 `mustRefuse` 之后**仍然允许**的两条（走下载世界字族那条路时才拒绝） |
+| 语言选择器与加载路径一致（§15.27） | 选一个 packed 语言再重启 | 选择器不再出现"能选但重启后静默改回"的第三种状态 |
+| 字体观感 | `CMD:FONTDEMO 18` | 同屏四档差异肉眼可分（1-bit 25% / 1-bit 50% / 4 级 / 16 级） |
+
+### 17.3 转交的 Wi-Fi 修复（`494ecf56`，宿主 16 项 + 6 变异已过，缺的是设备证据）
+
+原始症状：首页「检查晋江更新」→「错误 / 通用故障 / `<用户 SSID>`」（末尾那串是 **SSID**，不是错误码；
+写进本文件时故意不留真名 —— 这份方案在 §16 的 public 同步清单里，SSID 属于必须清洗的私有串）。
+本轮的每条修复都留了会打字的判据：
+
+| 断言 | 期望 |
+|---|---|
+| 命令闸门生效 | 正常路径**不应出现** `station claimed while a radio command was still executing` |
+| 拒绝被命名 | 若仍有失败，日志给 `radio bring-up refused: cause=... mode=... status=... reason=... events=...`，而不是只剩「通用故障」 |
+| 存储状态不再污染 | 出现 `ignoring a stored failure status (%d) from an earlier attempt; events=%u` 时，本轮连接仍应继续并成功 |
+| join 侧 | 失败时是 `join rejected: ssid=... reason=... events=...` 或 `join not issued: ...`，两者可分（前者驱动收了请求、后者根本没发） |
+| modem sleep 策略 | `modem sleep is off (verified on the idle path)`；若打 `cannot disable modem sleep; ...` 则 §85 的 PHY abort 风险仍在 |
+| 待机静默重连 | 待机里不弹 Wi-Fi 页也能重连；释放时 `releasing radio (mode=%d)` / `radio released (association dropped, stack intact)` |
+| 慢命令护栏 | `radio command gate held over %lu ms; proceeding anyway` 只应作为异常出现 |
+
+跑法：一次会话内「首页 → 检查晋江更新」×3、设置 Wi-Fi 进出 ×2、待机→唤醒→再待机 ×2，
+然后 `grep -nE "radio bring-up refused|station claimed while|join rejected|join not issued|ignoring a stored failure|modem sleep" device_log/live.log | tail -40`。
+分享日志前必须 `python3 exp/redact_log.py --self-test` 再脱敏（§10 红线）。
+
+### 17.4 收尾
+
+`exp/refresh_soak.py`（显示链路未被字体/Wi-Fi 改动破坏）、启动 `0 个 [ERR]`、
+`CMD:REFRESHMAP` 停在首页。**刷机与上机验收都属于用户**，本会话到此为止。

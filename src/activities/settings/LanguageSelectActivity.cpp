@@ -51,7 +51,6 @@ void LanguageSelectActivity::onEnter() {
   // Built once here rather than every buildScreen() call: labels are static,
   // and the "Selected" marker changes only if saving the selection fails.
   for (int i = 0; i < totalItems; ++i) {
-
     fui::ListItem item;
     const auto language = static_cast<Language>(SORTED_LANGUAGE_INDICES[i]);
     item.label = I18N.getLanguageName(language);
