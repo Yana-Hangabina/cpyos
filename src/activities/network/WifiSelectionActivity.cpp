@@ -61,6 +61,10 @@ constexpr int kSheetHeaderH = 54;
 constexpr int kSheetLegendH = 24;
 constexpr int kSheetRowH = 88;
 constexpr int kSheetFooterH = 90;
+// The list sheet is sized by the rows it actually shows, capped here. Reserving
+// a fixed five rows for a four-entry list left a phantom empty row above the
+// footer and pushed the whole sheet past the body on a 125% viewport.
+constexpr int kSheetMaxRows = 5;
 // The join acknowledgement is a state change on the existing connecting sheet,
 // not a second success layout. It lasts just long enough to be seen after the
 // band refresh (~440 ms on Read Pico); the old 2 s hold plus a full-sheet
@@ -1755,10 +1759,13 @@ WifiSelectionActivity::SheetGeom WifiSelectionActivity::sheetGeom() const {
 
   int sheetHeight = 0;
   switch (state) {
-    case WifiSelectionState::NETWORK_LIST:
-      // grabber + header + legend + five 88 px rows + footer (design: 622-644)
-      sheetHeight = kSheetGrabberBand + kSheetHeaderH + kSheetLegendH + 5 * kSheetRowH + kSheetFooterH;
+    case WifiSelectionState::NETWORK_LIST: {
+      // grabber + header + legend + one 88 px row per entry + footer. The height
+      // follows the list, so a four-entry list no longer reserves a fifth row.
+      const int rows = std::clamp<int>(static_cast<int>(networks.size()), 1, kSheetMaxRows);
+      sheetHeight = kSheetGrabberBand + kSheetHeaderH + kSheetLegendH + rows * kSheetRowH + kSheetFooterH;
       break;
+    }
     case WifiSelectionState::CONNECTION_FAILED:
     case WifiSelectionState::NETWORK_ERROR:
       sheetHeight = 340;
@@ -1782,7 +1789,11 @@ WifiSelectionActivity::SheetGeom WifiSelectionActivity::sheetGeom() const {
                   kSheetFooterH};
   g.rows = Rect{0, (g.legend.y + g.legend.height), static_cast<int16_t>(width),
                 static_cast<int16_t>(std::max(0, g.footer.y - (g.legend.y + g.legend.height)))};
-  g.visibleRows = static_cast<int16_t>(std::max(1, g.rows.height / kSheetRowH));
+  // Never claim more rows than the list has: the scroll math and the paint loop
+  // both read this, and an over-claim is what drew an empty slot.
+  const int rowCapacity = std::max(1, g.rows.height / kSheetRowH);
+  const int rowCount = std::max(1, static_cast<int>(networks.size()));
+  g.visibleRows = static_cast<int16_t>(std::min(rowCapacity, rowCount));
 
   const int innerLeft = kSheetSidePad;
   const int innerWidth = width - 2 * kSheetSidePad;

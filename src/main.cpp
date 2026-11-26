@@ -1958,9 +1958,19 @@ void loop() {
         if (auto* activity = activityManager.currentActivityPtr()) activity->debugBack();
       } else if (cmd == "SCREENSHOT") {
         const uint32_t bufferSize = display.getBufferSize();
+        // The dump reads the live framebuffer. The render task paints it while
+        // holding the render lock, so an unlocked dump can capture a frame that
+        // is half old and half new: on the Wi-Fi sheet that showed up as rows
+        // whose right-hand columns (chevrons, the footer's third cell, the tail
+        // of the footer rule) simply were not there yet -- a paint-order tear
+        // that looks exactly like a layout/clipping bug. Take the lock so every
+        // dump is one complete frame.
         logSerial.printf("SCREENSHOT_START:%d\n", bufferSize);
-        uint8_t* buf = display.getFrameBuffer();
-        logSerial.write(buf, bufferSize);
+        {
+          RenderLock lock;
+          uint8_t* buf = display.getFrameBuffer();
+          logSerial.write(buf, bufferSize);
+        }
         logSerial.printf("SCREENSHOT_END\n");
       } else if (cmd.startsWith("TAP ")) {
         // CMD:TAP <logicalX> <logicalY>: queue one synthetic tap for the next

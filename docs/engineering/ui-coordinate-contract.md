@@ -110,6 +110,17 @@ derive vertical anchors from `bodyRect()` / `getScreenHeight()`:
 - `MyActivity` settings tab: the 2x2 cards stay 296 px when they fit, otherwise
   the tile height (and its row height) shrinks; the about row follows the tile's
   real height instead of `kCardH`.
+- `src/activities/home/FindBooksPlan.h` (Find books): the arrival row plus four
+  source cards is a fixed stack whose card floor grows with the type scale
+  (header block + insets + capsule). At 125% that floor no longer fits the
+  759 px body, so `planFor()` keeps the authored plan whenever it fits and
+  otherwise compresses margins, the arrival row, the gaps, the card insets and
+  the capsule until `stackHeight() <= body`. The plan is the single source for
+  the drawing and the hit rects; `test/find_books_plan` pins both branches.
+- The Wi-Fi sheet (`WifiSelectionActivity::sheetGeom`) sizes its network list
+  from the rows it actually shows (capped at five) instead of always reserving
+  five, so a short list has no phantom row and the sheet never extends past the
+  body.
 - A new screen with a fixed stack should follow the same pattern: one layout
   struct used by drawing and hit testing, base branch that reproduces the
   authored geometry, compressed branch that only shrinks flexible blocks.
