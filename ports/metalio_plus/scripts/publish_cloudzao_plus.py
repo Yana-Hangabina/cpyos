@@ -32,6 +32,7 @@ import pathlib
 import re
 import struct
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -90,6 +91,34 @@ def envelope(payload: object) -> object:
                 raise RuntimeError(str(payload.get("msg") or payload.get("message") or f"code={code}"))
             return payload.get("data", payload)
     return payload
+
+
+def enable_ota(token: str, firmware_id: str) -> None:
+    """Best-effort: the upload already makes the version installable.
+
+    CloudZao answers "至少需要提交一个固件级修改字段" when otaEnabled is
+    already true (PATCH with no actual change). That is the expected state for
+    every release after the first one, so treat it as success.
+    """
+    try:
+        json_request(
+            "PATCH",
+            f"{API}/api/firmwares/community/{urllib.parse.quote(firmware_id, safe='')}",
+            token=token,
+            body={"otaEnabled": True},
+        )
+        print("otaEnabled: true")
+    except SystemExit:
+        raise
+    except Exception as exc:  # noqa: BLE001 - the message is the contract here
+        text = str(exc)
+        # The server's detail is JSON with \uXXXX escapes, so match the status
+        # code and the escaped form instead of the literal Chinese sentence.
+        if ("HTTP 400" in text or "HTTP 409" in text or "至少需要提交一个固件级修改字段" in text
+                or "\u81f3\u5c11\u9700\u8981" in text):
+            print("otaEnabled: already enabled (server rejected a no-op PATCH)")
+            return
+        raise
 
 
 def json_request(method: str, url: str, token: str | None = None, body: object | None = None) -> object:
@@ -201,12 +230,22 @@ def upload(
             "Content-Type": content_type,
         },
     )
-    try:
-        with urllib.request.urlopen(req, timeout=180) as response:
-            raw = response.read()
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", "replace")[:600]
-        raise RuntimeError(f"{method} {url}: HTTP {exc.code}: {detail}") from None
+    # One ~6.5 MB multipart POST. CloudZao has answered with a socket write
+    # timeout on consecutive releases, so retry transport failures (never an
+    # HTTP status: that is an answer) and give a slow link more than 3 minutes.
+    raw = b""
+    for attempt in range(1, 4):
+        try:
+            with urllib.request.urlopen(req, timeout=600) as response:
+                raw = response.read()
+            break
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", "replace")[:600]
+            raise RuntimeError(f"{method} {url}: HTTP {exc.code}: {detail}") from None
+        except (urllib.error.URLError, TimeoutError) as exc:
+            if attempt == 3:
+                raise RuntimeError(f"{method} {url}: upload failed after 3 attempts: {exc}") from None
+            time.sleep(30 * attempt)
     if not raw:
         return {}
     try:
@@ -236,6 +275,9 @@ def main() -> int:
         fail("--flash-start-address must look like 0x10000")
     if args.remark_file:
         args.remark = args.remark_file.read_text(encoding="utf-8", errors="replace").strip()
+    if len(args.remark) > 500:
+        fail(f"the version remark is {len(args.remark)} characters; CloudZao accepts at most 500 "
+             "(use docs/releases/<version>.cloudzao.txt for a short note)")
     if not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z._+-]{0,63}", args.version):
         fail("version contains unsupported characters")
 
@@ -283,13 +325,7 @@ def main() -> int:
         created = True
         print(f"created product: {firmware_id}")
         if not args.skip_enable_ota:
-            json_request(
-                "PATCH",
-                f"{API}/api/firmwares/community/{urllib.parse.quote(firmware_id, safe='')}",
-                token=token,
-                body={"otaEnabled": True},
-            )
-            print("otaEnabled: true")
+            enable_ota(token, firmware_id)
     else:
         print(f"firmware: {firmware_id}")
 
@@ -301,25 +337,27 @@ def main() -> int:
         }
         if args.remark:
             fields["remark"] = args.remark
-        response = upload(
-            token,
-            f"{API}/api/firmwares/community/{urllib.parse.quote(firmware_id, safe='')}/versions",
-            fields,
-            image.path,
-        )
+        try:
+            response = upload(
+                token,
+                f"{API}/api/firmwares/community/{urllib.parse.quote(firmware_id, safe='')}/versions",
+                fields,
+                image.path,
+            )
+        except RuntimeError as exc:
+            text = str(exc)
+            if "已存在" in text or "already exists" in text.lower():
+                print(f"version {image.version} is already published; keeping the existing upload")
+                response = {}
+            else:
+                raise
         version_id = ""
         if isinstance(response, dict):
             version_id = str(response.get("id") or response.get("versionId") or "").strip()
         print(f"published version: {image.version} version_id={version_id or '(not returned)'}")
 
         if not args.skip_enable_ota:
-            json_request(
-                "PATCH",
-                f"{API}/api/firmwares/community/{urllib.parse.quote(firmware_id, safe='')}",
-                token=token,
-                body={"otaEnabled": True},
-            )
-            print("otaEnabled: true")
+            enable_ota(token, firmware_id)
 
     print(f"done: firmware_id={firmware_id} version={image.version} status={args.status}")
     return 0

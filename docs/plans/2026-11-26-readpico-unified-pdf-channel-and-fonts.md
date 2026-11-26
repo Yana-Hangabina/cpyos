@@ -3197,3 +3197,30 @@ layout `0x6735634F`、rev 2753，build id 与已发布固件 `0xB0` 一致。
 - **仍要做（0.8.2）**：Plus 的暂存改为按 `data_manifest_plus.txt` 取文件（原先硬编码
   `build/cjk_core.dat` 别名）；`SHA256SUMS` 拆分——Plus 作业改写 `plus-SHA256SUMS`，
   平名留给 Read Pico（0.8.1 的 `SHA256SUMS` 只覆盖 readpico 的 14 个文件）。
+
+### 18.7 0.8.2 发布结果（2026-11-26 晚，已上线）
+
+**版本与产物**：tag `cpyos-0.8.2`（commit `de6d7681`）；Read Pico `0.8.2-rp`、
+Plus `0.8.2-e4p`。Release 共 38 个资产，`SHA256SUMS`（Read Pico）与
+`plus-SHA256SUMS`（Plus）各覆盖自己那一半。
+
+| 项 | 证据 |
+|---|---|
+| Read Pico 固件 | 5,937,760 B，镜像内含 `0.8.2-rp`，build id `8701af50…` |
+| Plus 固件 | 6,557,984 B，镜像内含 `0.8.2-e4p`，build id `da63a13d…` |
+| **core（两设备同一份）** | `cjk_core_3500.dat` 642,887 B / sha `d928f36e…`；两边清单都指向它，Plus 分区分区偏移 `0x15c000 → 0xe2c000` |
+| 语言包（两设备同一份） | `i18n_pack.dat` sha `6598cf8b…`（与 `--builtin-langs` 无关，§18.6 实测） |
+| Pages | `latest.json` / `ota/readpico.json` = 0.8.2；`downloads/0.8.2/manifest-upgrade.json` 8 段，core `0xf4c000`，`cjk_core_3500.dat` 可直接下载 |
+| 引擎索引 | readpico：layout `0x6735634F` rev 2760 build `8701af50…`；Plus：`0xEE4B634F` rev 2760 build `da63a13d…`，均与各自固件 `0xB0` 一致 |
+| 校验 | 下载后 `shasum -c` 对固件、core、packs 清单全部 OK |
+
+**这一轮又修掉三处发版阻塞**（都在 `cpyos` 分支，不改写 tag）：
+1. `gen_i18n` 的包与内置语言无关 → 统一发布名不再有歧义（§18.6 实测）；
+2. Plus 的数据包暂存改为**按 manifest 取文件**，校验和拆分为 `plus-SHA256SUMS`；
+3. **CloudZao 上传连续两次写超时**（180 s）：市场步骤改为 **3 次重试**，并把
+   **GitHub Release 放到市场之前**——市场故障不再导致“一个 Plus 资产都没有”。上传器本身
+   也改为 600 s 超时 + 传输层重试（只对下一个 tag 生效，因为作业在 tag 树上取脚本）。
+
+**跨树同步**：dev 的共享脚本与 public 逐字节一致（数据清单/包清单/字体子集/`publish_cloudzao_plus.py`），
+`platformio.ini` 版本都到 0.8.2。public 专有文件（发布工作流、`build_cpyos_*.py`、
+`docs/releases/*`）不回灌 dev。
