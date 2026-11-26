@@ -35,6 +35,27 @@ bool releaseToSd();
 // True when the installed SD file matches the carrier (size + CRC sidecar).
 bool ready();
 
+// No-card fallback: inflate the carrier and KEEP it in PSRAM as the reading face.
+//
+// Without this, "SD unavailable" means the core is entirely unavailable -- the reader
+// drops to app0's 1,520-codepoint UI face and tofu for 拟/勾/综, even though the data
+// partition carries those glyphs. The obvious alternative (register a stream source that
+// reads the partition on each glyph fault) panics on this board: glyph rasterisation runs
+// on the render task, whose stack is in PSRAM, and an internal-flash read disables the
+// cache under it (AGENTS.md §43). So the bytes must be materialised once, from a task with
+// an internal-RAM stack, and then served from RAM.
+//
+// Must be called from the main task, before any render task can ask for the face. The
+// buffer is intentionally never freed: a font family descriptor outlives the caller that
+// registered it (same reasoning as the hyphenation store), and this state only exists on a
+// device that has no card to put the font on. Returns false -- with a loud log, never
+// silently -- if the caller's stack is in PSRAM, PSRAM cannot fund it, or the carrier is
+// absent or corrupt.
+bool installResident();
+
+// The resident buffer, when installResident() succeeded. `len` is the TTF size.
+const uint8_t* residentData(uint32_t* len);
+
 // True when /fonts/CPYOSCJKCore holds a face worth registering as a supplement,
 // including one this build did not release (a wider downloaded or older core).
 // ready() means "this build's carrier is in place"; it is the wrong gate for

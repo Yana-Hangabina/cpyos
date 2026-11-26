@@ -7,6 +7,7 @@
 #include <HalStorage.h>
 #include <Logging.h>
 #include <MinizConfig.h>
+#include <esp_cpu.h>
 #include <esp_heap_caps.h>
 #include <esp_partition.h>
 
@@ -291,6 +292,58 @@ const char* tierLabel() {
   return g_tier.known ? g_tier.text : "unknown";
 }
 
+// Inflate the carrier's deflate stream into `raw` (rawSize bytes) and verify its CRC.
+//
+// Shared by releaseToSd() and installResident() deliberately: two copies would drift, and a
+// CRC check present on one path but not the other would let a corrupt carrier become the
+// reading face.
+bool inflateCarrier(uint8_t* raw, const size_t freePsram) {
+  const esp_partition_t* partition = spiffsPartition();
+  const void* mapped = nullptr;
+  esp_partition_mmap_handle_t handle = 0;
+  uint8_t* compressed = nullptr;
+  const uint8_t* source = nullptr;
+  // The carrier starts with the 32-byte CPFZ header; the deflate stream begins
+  // at +32. Map (and feed) from there. Mapping only compressedSize bytes from
+  // the header both starts at the wrong byte and truncates the last 32 bytes.
+  const size_t mappedSize = kHeaderSize + g_header.compressedSize;
+  if (partition != nullptr &&
+      esp_partition_mmap(partition, kPartitionOffset, mappedSize, ESP_PARTITION_MMAP_DATA, &mapped,
+                         &handle) == ESP_OK) {
+    source = static_cast<const uint8_t*>(mapped) + kHeaderSize;
+  } else {
+    // Fallback for a target that cannot map data flash: copy the compressed
+    // carrier into PSRAM. The peak is compressed + raw, so this path is only
+    // taken when the map is unavailable.
+    if (freePsram < g_header.rawSize + 256u * 1024u + g_header.compressedSize) {
+      LOG_ERR("CORE", "cannot map or buffer the compressed core");
+      heap_caps_free(raw);
+      return false;
+    }
+    compressed = static_cast<uint8_t*>(
+        heap_caps_malloc(g_header.compressedSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (compressed == nullptr ||
+        esp_partition_read(partition, kPartitionOffset + kHeaderSize, compressed, g_header.compressedSize) != ESP_OK) {
+      LOG_ERR("CORE", "cannot read the compressed core");
+      heap_caps_free(compressed);
+      heap_caps_free(raw);
+      return false;
+    }
+    source = compressed;
+  }
+
+  bool ok = tinfl_decompress_mem_to_mem(raw, g_header.rawSize, source, g_header.compressedSize, 0) ==
+            static_cast<int>(g_header.rawSize);
+  if (ok && crc32Update(0, raw, g_header.rawSize) != g_header.rawCrc) {
+    LOG_ERR("CORE", "core carrier CRC mismatch");
+    ok = false;
+  }
+  if (handle != 0) esp_partition_munmap(handle);
+  heap_caps_free(compressed);
+
+  return ok;
+}
+
 bool releaseToSd() {
   if (ready()) return true;
   if (!probe()) return false;
@@ -318,50 +371,7 @@ bool releaseToSd() {
     return false;
   }
 
-  const esp_partition_t* partition = spiffsPartition();
-  const void* mapped = nullptr;
-  esp_partition_mmap_handle_t handle = 0;
-  uint8_t* compressed = nullptr;
-  const uint8_t* source = nullptr;
-  // The carrier starts with the 32-byte CPFZ header; the deflate stream begins
-  // at +32. Map (and feed) from there. Mapping only compressedSize bytes from
-  // the header both starts at the wrong byte and truncates the last 32 bytes.
-  const size_t mappedSize = kHeaderSize + g_header.compressedSize;
-  if (partition != nullptr &&
-      esp_partition_mmap(partition, kPartitionOffset, mappedSize, ESP_PARTITION_MMAP_DATA, &mapped,
-                         &handle) == ESP_OK) {
-    source = static_cast<const uint8_t*>(mapped) + kHeaderSize;
-  } else {
-    // Fallback for a target that cannot map data flash: copy the compressed
-    // carrier into PSRAM. The peak is compressed + raw, so this path is only
-    // taken when the map is unavailable.
-    if (freePsram < need + g_header.compressedSize) {
-      LOG_ERR("CORE", "cannot map or buffer the compressed core");
-      heap_caps_free(raw);
-      return false;
-    }
-    compressed = static_cast<uint8_t*>(
-        heap_caps_malloc(g_header.compressedSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (compressed == nullptr ||
-        esp_partition_read(partition, kPartitionOffset + kHeaderSize, compressed, g_header.compressedSize) != ESP_OK) {
-      LOG_ERR("CORE", "cannot read the compressed core");
-      heap_caps_free(compressed);
-      heap_caps_free(raw);
-      return false;
-    }
-    source = compressed;
-  }
-
-  bool ok = tinfl_decompress_mem_to_mem(raw, g_header.rawSize, source, g_header.compressedSize, 0) ==
-            static_cast<int>(g_header.rawSize);
-  if (ok && crc32Update(0, raw, g_header.rawSize) != g_header.rawCrc) {
-    LOG_ERR("CORE", "core carrier CRC mismatch");
-    ok = false;
-  }
-  if (handle != 0) esp_partition_munmap(handle);
-  heap_caps_free(compressed);
-
-  if (!ok) {
+  if (!inflateCarrier(raw, freePsram)) {
     LOG_ERR("CORE", "core carrier inflate failed");
     heap_caps_free(raw);
     return false;
@@ -427,6 +437,60 @@ Status status() {
   return out;
 }
 
+// --- No-card fallback (see the header): keep the inflated core in PSRAM -----------------
+//
+// Never freed on purpose. A font family descriptor outlives whoever registered it, so
+// releasing this buffer at the end of a call would leave the renderer reading freed PSRAM
+// (the same trap the hyphenation store documents). It only ever exists on a device that has
+// no card to put the font on, so it is not a steady-state cost on a normal install.
+static uint8_t* g_resident = nullptr;
+static uint32_t g_residentLen = 0;
+
+bool installResident() {
+  if (g_resident != nullptr) return true;
+  // This path reads internal flash (mmap/esp_partition_read). A caller whose stack is in
+  // PSRAM would have that cache disabled underneath it and panic -- the exact crash AGENTS.md
+  // §43 records for the font flash read. Refuse loudly instead of silently doing nothing.
+  if (esp_ptr_external_ram(esp_cpu_get_sp())) {
+    LOG_ERR("CORE", "refused: called from a PSRAM-stack task; the core stays unavailable");
+    return false;
+  }
+  if (!probe()) return false;
+  if (g_resident != nullptr) return true;
+  // A card means the normal path; do not spend ~1 MB of PSRAM the SD family already provides.
+  if (faceOnSd() || ready()) return false;
+  const size_t need = g_header.rawSize + 128u * 1024u;
+  const size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
+  if (largest < need) {
+    g_problem = Status::Problem::PsramShort;
+    LOG_ERR("CORE", "no SD card and only %u KB largest PSRAM block; resident core needs %u KB",
+            static_cast<unsigned>(largest / 1024), static_cast<unsigned>(need / 1024));
+    return false;
+  }
+  auto* raw = static_cast<uint8_t*>(
+      heap_caps_malloc(g_header.rawSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (raw == nullptr) {
+    g_problem = Status::Problem::PsramShort;
+    LOG_ERR("CORE", "resident core allocation failed (%u bytes)", static_cast<unsigned>(g_header.rawSize));
+    return false;
+  }
+  if (!inflateCarrier(raw, heap_caps_get_free_size(MALLOC_CAP_SPIRAM))) {
+    LOG_ERR("CORE", "resident core inflate failed");
+    heap_caps_free(raw);
+    return false;
+  }
+  g_resident = raw;
+  g_residentLen = g_header.rawSize;
+  LOG_INF("CORE", "resident core installed: %u KB tier %s (no SD card)",
+          static_cast<unsigned>(g_residentLen / 1024), tierLabel());
+  return true;
+}
+
+const uint8_t* residentData(uint32_t* len) {
+  if (len != nullptr) *len = g_residentLen;
+  return g_resident;
+}
+
 }  // namespace system_core_font
 
 #else
@@ -441,6 +505,12 @@ Status status() {
   out.problem = Status::Problem::NoPartition;
   return out;
 }
+bool installResident() { return false; }
+const uint8_t* residentData(uint32_t* len) {
+  if (len != nullptr) *len = 0;
+  return nullptr;
+}
+
 }  // namespace system_core_font
 
 #endif
