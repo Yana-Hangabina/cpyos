@@ -23,7 +23,7 @@ class HalPowerManager {
   // Read Pico display filter (see BatterySocFilter.h): the PMU's SoC is the only
   // source; this only keeps it steady. Every other board reports raw readings.
   mutable BatterySocFilter _batterySocFilter;
-  mutable bool _batterySocKnown = false;     // at least one valid PMU sample seen
+  mutable bool _batteryEverKnown = false;  // a valid level has been read this session
   mutable bool _batteryTelemetryValid = false;
   mutable uint8_t _batteryChargeState = 0;   // PMU charge_state of the last poll
 
@@ -77,12 +77,19 @@ class HalPowerManager {
   // Raw esp_err_t from the last light-sleep failure (0 when none).
   static int lastLightSleepError();
 
-  // Get battery percentage (range 0-100)
+  // Get battery percentage (range 0-100). Polls the gauge when the 1.5 s
+  // throttle allows, so callers that need a reading (low-battery guards, OTA)
+  // still work; chrome must use batteryDisplayPercent() instead so sampling
+  // stays on the main loop.
   uint16_t getBatteryPercentage() const;
 
-  // False only while no valid reading exists yet (Read Pico: no PMU sample, or
-  // the PMU's own SoC field is marked unknown). The status chrome shows "--"
-  // instead of inventing a level; other boards always answer true.
+  // Cached display level, no sampling: safe to call from the render task.
+  uint16_t batteryDisplayPercent() const;
+
+  // False only until the first valid reading has been seen in this session.
+  // A transient PMU miss after that keeps the last known level instead of
+  // blinking a placeholder; the chrome draws an empty capsule (no digits) when
+  // this is false, matching the vendor firmware's cleared percentage label.
   bool batteryPercentageKnown() const;
 
   // True while the battery is actually taking charge (Read Pico: the PMU's

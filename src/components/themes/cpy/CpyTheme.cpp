@@ -128,8 +128,13 @@ void CpyTheme::drawBatteryPill(const GfxRenderer& renderer, const int right, con
   const int width = CpyMetrics::values.batteryWidth;
   const int height = CpyMetrics::values.batteryHeight;
   const int x = right - width;
+  // Read the cached level only: sampling belongs to the main loop (one sample
+  // per second, the cadence both SoC policies are designed around). Calling
+  // getBatteryPercentage() here used to make the pill's own "known" gate decide
+  // whether the HAL ever sampled, which dead-locked the Plus port at "--" (no
+  // caller, never known) and left Read Pico depending on a 15 s poll.
   const bool known = powerManager.batteryPercentageKnown();
-  const uint16_t percentage = known ? powerManager.getBatteryPercentage() : 0;
+  const uint16_t percentage = known ? powerManager.batteryDisplayPercent() : 0;
 
   renderer.drawRoundedRect(x, top, width, height, 2, height / 2, true);
 
@@ -145,16 +150,15 @@ void CpyTheme::drawBatteryPill(const GfxRenderer& renderer, const int right, con
   }
 
   const bool charging = powerManager.isBatteryCharging();
-  if (showPercent) {
+  // Never measured (boot, gauge absent): leave the capsule empty. A dash or a
+  // question mark reads as a flickering/misplaced glyph on e-ink, and a
+  // fabricated 0 % is worse than no number. This is also what the vendor
+  // firmware does (it clears the percentage label). Once any valid sample has
+  // been seen, batteryPercentageKnown() stays true for the session, so the
+  // number never blinks back to a placeholder on a single bad PMU frame.
+  if (showPercent && known) {
     char text[8];
-    if (known) {
-      std::snprintf(text, sizeof(text), "%u", static_cast<unsigned>(percentage));
-    } else {
-      // No valid reading yet (or the gauge cannot answer): say so instead of
-      // printing a fabricated level. The numeric face carries '-' for the
-      // clock's "--:--", so this needs no new glyph.
-      std::snprintf(text, sizeof(text), "--");
-    }
+    std::snprintf(text, sizeof(text), "%u", static_cast<unsigned>(percentage));
     // The numeric face only: the UI text faces render ~27px ink at high DPI,
     // taller than the whole 26px pill (device feedback 2026-10-17: digits and
     // pill out of proportion). The legacy numeric bitmap sits at ~17px.
@@ -170,7 +174,7 @@ void CpyTheme::drawBatteryPill(const GfxRenderer& renderer, const int right, con
       // width (~a quarter of the cavity).
       const int textX = x + (width - textWidth) / 2;
       renderer.drawText(fontId, textX, textY, text, true);
-      if (known && filledWidth > 0) {
+      if (filledWidth > 0) {
         const GfxRenderer::ClipScope clip(renderer, cavityX, cavityY, filledWidth, cavityHeight);
         renderer.drawText(fontId, textX, textY, text, false);
       }

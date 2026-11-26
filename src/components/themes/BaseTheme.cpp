@@ -221,10 +221,12 @@ void BaseTheme::fillBatteryIcon(const GfxRenderer& renderer, Rect rect, uint16_t
 
 void BaseTheme::drawBatteryLeft(const GfxRenderer& renderer, Rect rect, const bool showPercentage) const {
   // Left aligned: icon on left, percentage on right (reader mode)
-  const uint16_t percentage = powerManager.getBatteryPercentage();
+  // Chrome reads the cached level; the main loop owns sampling (one per second).
+  const bool known = powerManager.batteryPercentageKnown();
+  const uint16_t percentage = known ? powerManager.batteryDisplayPercent() : 0;
   const int y = rect.y + (UiHighDpiProfile::enabled ? 8 : 6);
 
-  if (showPercentage) {
+  if (showPercentage && known) {
     const auto percentageText = std::to_string(percentage) + "%";
     renderer.drawText(STATUS_NUMERIC_FONT_ID, rect.x + batteryPercentSpacing + rect.width, rect.y,
                       percentageText.c_str());
@@ -245,8 +247,10 @@ int BaseTheme::drawStatusBarBattery(const GfxRenderer& renderer, const int x, co
 int BaseTheme::statusBarBatteryWidth(const GfxRenderer& renderer, const bool showPercent) const {
   const auto metrics = UITheme::getInstance().getMetrics();
   int width = metrics.batteryWidth;
-  if (showPercent) {
-    const uint16_t percentage = powerManager.getBatteryPercentage();
+  // Keep this in step with drawBatteryLeft: the width must match the text that
+  // will actually be painted, and an unmeasured level paints no text at all.
+  if (showPercent && powerManager.batteryPercentageKnown()) {
+    const uint16_t percentage = powerManager.batteryDisplayPercent();
     width += batteryPercentSpacing +
              renderer.getTextWidth(STATUS_NUMERIC_FONT_ID, (std::to_string(percentage) + "%").c_str());
   }
@@ -284,12 +288,13 @@ bool BaseTheme::drawCoverThumbFill(const GfxRenderer& renderer, const Bitmap& bi
 
 void BaseTheme::drawBatteryRight(const GfxRenderer& renderer, Rect rect, const bool showPercentage,
                                  const int numericFontId) const {
-  const uint16_t percentage = powerManager.getBatteryPercentage();
+  const bool known = powerManager.batteryPercentageKnown();
+  const uint16_t percentage = known ? powerManager.batteryDisplayPercent() : 0;
   // NotoSans 12 digits and the cropped battery share their visible center at this offset.
   const int y = rect.y + (UiHighDpiProfile::enabled ? 8 : 6);
   const int gap = UiHighDpiProfile::enabled ? UiHighDpiProfile::controlGap : batteryPercentSpacing;
 
-  if (showPercentage) {
+  if (showPercentage && known) {
     const auto percentageText = std::to_string(percentage) + "%";
     const int textWidth = renderer.getTextWidth(numericFontId, percentageText.c_str());
     renderer.drawText(numericFontId, rect.x - textWidth - gap, rect.y, percentageText.c_str());
@@ -586,13 +591,18 @@ void BaseTheme::applyHeaderStatus(const GfxRenderer& renderer, freeink::ui::Head
   status.battery.text.font = freeink::ui::GfxRendererTarget::FONT_LABEL;
 
   status.showBattery = true;
-  const uint16_t percentage = powerManager.getBatteryPercentage();
+  // Cached level only: the main loop samples the gauge once per second. Read
+  // from the render task, this used to be the only sampling call on the Plus
+  // (and would have raced the loop's sample).
+  const bool batteryKnown = powerManager.batteryPercentageKnown();
+  const uint16_t percentage = batteryKnown ? powerManager.batteryDisplayPercent() : 0;
   status.battery.percent = static_cast<uint8_t>(percentage > 100 ? 100 : percentage);
   status.battery.charging = powerManager.isBatteryCharging();
   // Static label buffers: headers draw on the single render task, and the
   // strings only need to outlive the fui::header() call that consumes them.
   static char percentText[8];
-  if (SETTINGS.hideBatteryPercentage != CrossPointSettings::HIDE_BATTERY_PERCENTAGE::HIDE_ALWAYS) {
+  if (batteryKnown &&
+      SETTINGS.hideBatteryPercentage != CrossPointSettings::HIDE_BATTERY_PERCENTAGE::HIDE_ALWAYS) {
     snprintf(percentText, sizeof(percentText), "%u%%", static_cast<unsigned>(percentage));
     status.battery.label = percentText;
   }
