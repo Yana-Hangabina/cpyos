@@ -256,7 +256,7 @@ class LibraryListActivity final : public UiTabListActivity {
   // destination. Drawn after the frame (like the invitation pill), so the hit
   // rects live here and are tested in handleCustomInput().
   static constexpr int kEmptyPathKinds = 3;
-  Rect emptyPathRects_[kEmptyPathKinds] = {};
+  Rect emptyPathRects_[kEmptyPathKinds];
   uint8_t emptyPathKind_[kEmptyPathKinds] = {};
   int emptyPathCount_ = 0;
   bool showEmptyPaths() const;

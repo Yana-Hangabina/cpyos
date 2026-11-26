@@ -18,7 +18,9 @@
 #include "network/OtaUpdater.h"
 #include <HalPowerManager.h>
 #include <HalStorage.h>
+#if !defined(SIMULATOR)
 #include <SDCardManager.h>
+#endif
 #include <HalSystem.h>
 #include <HalTiltSensor.h>
 #include <I18n.h>
@@ -90,7 +92,9 @@
 #include "TlsProbe.h"
 #endif
 #if defined(ENABLE_CHINESE_VERSION)
+#if !defined(SIMULATOR)
 #include "activities/apps/webbrowser/WebBrowserActivity.h"
+#endif
 #endif
 #endif
 // The shutdown-confirm card is not a PDF feature: the power-key state
@@ -1270,9 +1274,10 @@ void setup() {
 #endif
 
   HalSystem::begin();
-#if defined(CROSSPOINT_PDF_XIP)
+#if defined(CROSSPOINT_PDF_XIP) && defined(CROSSPOINT_PDF_DEBUG_LOG_HEADER)
   // Read-only: says whether the installed engine is for this app contract before
-  // any document is opened (the board's console cannot be driven).
+  // any document is opened (the board's console cannot be driven). The dev HEAD
+  // build does not link this helper; enable the define in the PDF WIP tree.
   pdf_module::debugLogImageHeader();
 #endif
 #if !defined(CROSSPOINT_EMBED_HYPHENATION)
@@ -1444,6 +1449,10 @@ void setup() {
   KOREADER_STORE.loadFromFile();
   OPDS_STORE.loadFromFile();
   UITheme::getInstance().reload();
+  UITheme::getInstance().applyRendererGeometry(renderer);
+  // setupDisplayAndFonts() ran before the theme pushed its design size; rebind
+  // the type scale now that the viewport (and its native point sizes) is known.
+  typography::apply(renderer, SETTINGS.uiFontScale);
   ButtonNavigator::setMappedInputManager(mappedInputManager);
   pluginevents::refreshSubscriptions();
   // Seed the system clock from the battery-backed RTC: on RTC boards it is the
@@ -1626,8 +1635,13 @@ void setup() {
     // crash, a flash, an OTA or a software reset) is cleared silently and the
     // device lands on Home; a genuine panic already went to the crash report
     // above. The reset reason is kept in the log for diagnosis.
+#if defined(SIMULATOR)
+    const char* rebootKind = "sim";
+#else
+    const char* rebootKind = HalSystem::isRebootDeliberate() ? "deliberate" : "interrupted";
+#endif
     LOG_INF("RECOVERY", "dropping stale reader resume state for '%s' (%s reboot)",
-            APP_STATE.openEpubPath.c_str(), HalSystem::isRebootDeliberate() ? "deliberate" : "interrupted");
+            APP_STATE.openEpubPath.c_str(), rebootKind);
     APP_STATE.openEpubPath.clear();
     APP_STATE.readerActivityLoadCount = 0;
     APP_STATE.saveToFile();
@@ -1664,6 +1678,29 @@ void setup() {
       activityManager.goHome();
     }
   }
+
+#if defined(SIMULATOR)
+  // Headless capture hook: start on a named screen so the simulator sweep does
+  // not depend on scripted tab taps. Device builds never define SIMULATOR.
+  if (const char* startAt = std::getenv("CPYOS_SIM_START_AT")) {
+    const std::string target(startAt);
+    if (target == "my") {
+      activityManager.goToMy();
+      const char* tabText = std::getenv("CPYOS_SIM_MY_TAB");
+      const int tab = tabText ? std::atoi(tabText) : 0;
+      if (auto* current = activityManager.currentActivityPtr()) current->debugSetTab(tab);
+    } else if (target == "settings") {
+      activityManager.goToSettings();
+    } else if (target == "library") {
+      activityManager.goToLibrary();
+    } else if (target == "stats") {
+      activityManager.goToReadingStatsMenu();
+    } else if (target == "keyboard") {
+      activityManager.pushActivity(
+          makeUniqueNoThrow<KeyboardEntryActivity>(renderer, mappedInputManager, "Test", "", 64, InputType::Text));
+    }
+  }
+#endif
 
   if (resume == BootResume::Silent) {
     if (postOtaBoot) {
@@ -1893,7 +1930,31 @@ void loop() {
     if (line.startsWith("CMD:")) {
       String cmd = line.substring(4);
       cmd.trim();
-      if (cmd == "BACK") {
+      if (cmd.startsWith("UISCALE")) {
+        const int value = cmd.substring(7).toInt();
+        if (value >= 100 && value <= 125) {
+          SETTINGS.uiScalePercent = static_cast<uint8_t>(value);
+          {
+            // Face reloads replace maps the render task may be measuring from;
+            // hold the render lock exactly like the settings-page path does.
+            RenderLock lock;
+            UITheme::getInstance().applyRendererGeometry(renderer);
+            typography::apply(renderer, SETTINGS.uiFontScale);
+          }
+          SETTINGS.saveToFile();
+          LOG_INF("UI", "ui scale %u%% (viewport %dx%d, permille %u)", static_cast<unsigned>(SETTINGS.uiScalePercent),
+                  renderer.getScreenWidth(), renderer.getScreenHeight(), renderer.uiViewport().scalePermille);
+          activityManager.requestUpdate();
+        } else {
+          LOG_ERR("UI", "usage: CMD:UISCALE <100..125>");
+        }
+      } else if (cmd == "UIVIEWPORT") {
+        const auto vp = renderer.uiViewport();
+        LOG_INF("UI", "activity=%s space=%s native=%dx%d design=%dx%d scale=%u/1000",
+                activityManager.currentActivityPtr() ? activityManager.currentActivityPtr()->debugName() : "(none)",
+                renderer.isUiSpace() ? "ui" : "native", renderer.getNativeWidth(), renderer.getNativeHeight(),
+                vp.width, vp.height, vp.scalePermille);
+      } else if (cmd == "BACK") {
         if (auto* activity = activityManager.currentActivityPtr()) activity->debugBack();
       } else if (cmd == "SCREENSHOT") {
         const uint32_t bufferSize = display.getBufferSize();
@@ -1913,7 +1974,9 @@ void loop() {
           float tnx = 0.0f;
           float tny = 0.0f;
           renderer.logicalToTap(lx, ly, tnx, tny);
+#if !defined(SIMULATOR)
           gpio.debugQueueTouchTap(tnx, tny);
+#endif
           LOG_INF("TAP", "inject logical %d,%d -> %.4f,%.4f", lx, ly, tnx, tny);
         } else {
           LOG_INF("TAP", "usage: CMD:TAP <x> <y>");
@@ -1973,8 +2036,10 @@ void loop() {
         const int space = cmd.indexOf(' ');
         String url;
         if (space > 0) url = cmd.substring(space + 1);
+#if !defined(SIMULATOR)
         WebBrowserActivity::requestOpen(url.c_str());
         activityManager.goToWebBrowser();
+#endif
         LOG_INF("WEB", "serial open %.90s", url.c_str());
       } else if (cmd == "BNEXT" || cmd == "BPREV") {
         if (auto* activity = activityManager.currentActivityPtr())
@@ -1988,8 +2053,10 @@ void loop() {
       } else if (cmd == "BBOOKMARKS") {
         if (auto* activity = activityManager.currentActivityPtr()) activity->debugBrowserBookmarks();
       } else if (cmd == "BFIXTURE") {
+#if !defined(SIMULATOR)
         WebBrowserActivity::requestFixture();
         activityManager.goToWebBrowser();
+#endif
         LOG_INF("WEB", "serial open offline fixture");
       } else if (cmd == "BOPENPLACE" || cmd.startsWith("BOPENPLACE ")) {
         if (auto* activity = activityManager.currentActivityPtr()) {
@@ -2127,7 +2194,11 @@ void loop() {
       } else if (cmd == "GRAYSTATS") {
         // Grayscale/16-level scan entry points since the last take (the paths that
         // bypass displayBuffer, e.g. the Home dashboard and image pages).
+#if defined(SIMULATOR)
+        logSerial.printf("GRAYSTATS unavailable in simulator builds\n");
+#else
         logSerial.printf("GRAYSTATS gray=%u\n", static_cast<unsigned>(HalDisplay::takeGrayScanCount()));
+#endif
       } else if (cmd == "REFRESHMAP") {
         auto* activity = activityManager.currentActivityPtr();
         int ux = 0;
@@ -2809,6 +2880,9 @@ void loop() {
                   Storage.rename(from.c_str(), to.c_str()) ? "ok" : "failed");
         }
       } else if (cmd.startsWith("UNLOCK ")) {
+#if defined(SIMULATOR)
+        LOG_ERR("DBG", "UNLOCK is a device-only FAT recovery helper");
+#else
         // Serial-only recovery: clear the FAT read-only attribute on one file.
         // A write opened with O_RDWR/O_WRONLY is refused outright while that bit
         // is set, and vol().remove() opens O_WRONLY, so such a file can be read
@@ -2830,6 +2904,7 @@ void loop() {
                     ok ? "rw" : "failed");
           }
         }
+#endif
       } else if (cmd.startsWith("CAT ")) {
         String path = cmd.substring(4);
         path.trim();

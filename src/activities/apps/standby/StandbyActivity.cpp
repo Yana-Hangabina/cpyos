@@ -339,6 +339,12 @@ bool StandbyActivity::tryNextSilentCandidate() {
     // also what begin() reports -- and the old test skipped a network that was
     // fine. Only a driver refusal says anything about *this* attempt
     // (activities/network/WifiAttempt.h).
+    //
+    // joinStation() is the single entry point on purpose: it holds the radio command
+    // claim, supplies the simulator stub, and returns int so the Plus compat layer's
+    // begin() (which is not wl_status_t) compiles too. ui-contract's raw WiFi.begin()
+    // here predates that and was superseded by the wifi line -- keeping both would give
+    // this candidate loop a second, ungated way to command the radio.
     const wifi_attempt::Snapshot before = NetworkStartup::radioSnapshot();
     const int beginStatus =
         NetworkStartup::joinStation(candidate.first.c_str(),

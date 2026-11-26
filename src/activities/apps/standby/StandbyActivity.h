@@ -37,6 +37,9 @@ class StandbyActivity final : public Activity {
   // is fixed, but a band push drives only the changed strip: less panel current
   // and no re-driving of the whole face every minute.
   bool wantsBandUpdates() const override { return true; }
+  // The standby face is full-bleed art sized for the physical panel; UI scaling
+  // must not shrink it into a letterboxed card.
+  UiLayoutMode uiLayoutMode() const override { return UiLayoutMode::Native; }
 
   // Standby manages its own timer/GPIO light-sleep cycles. Automatic deep sleep
   // is allowed once the device has reached light sleep, but never while a
