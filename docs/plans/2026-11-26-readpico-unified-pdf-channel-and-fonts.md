@@ -2393,10 +2393,14 @@ python3 scripts/build_ui_font_subset.py --check-carriers
 
 ### 16.3a 0.8.1 发布说明必须写进去的事实（逐条都今晚核过）
 
-- **不需要重刷数据分区**（就本会话的改动而言）：`6c0cdcb0` 与 `346650c4`
-  `git show --name-only` 均**未触碰** `lib/I18n/translations/*.yaml` ⇒ 语言包键数不变，
-  app-only OTA 安全。发版前仍要用 `generate_data_manifest.py --env <target> --check`
-  复核（**必须带 `--env`**：不带时会按非 XIP 表算出 8105 档，与 release 清单不一致）。
+- ★★ **2026-11-26 更正：0.8.1 必须携带新的语言包**。本节原先写的是"不需要重刷数据分区
+  （就本会话的改动而言）"—— 那句话对**我自己的提交**成立（`6c0cdcb0`、`346650c4` 均未触碰
+  `lib/I18n/translations/*.yaml`），但**合并 ui-contract 之后不再成立**：它新增了
+  `STR_UI_SCALE` 等键，实测 `lib/I18n/I18nKeys.h` 与 `english.yaml` 都是 **1878 键**
+  （0.8.0 的包不是这个数）。语言包的 `I18N_CONTENT_SIGNATURE` 覆盖所有语言的全部串，
+  新增一个键就会让整包签名变化 ⇒ **只发 app 会让 33 种打包语言因键集不符回退英文**。
+  所以 0.8.1 的升级清单**必须带 `i18n_pack.dat`**（数据分区偏移未变，属于可 OTA 的那一类），
+  发版前用 `generate_data_manifest.py --env <target> --check` 复核（**必须带 `--env`**）。
 - **OTA 不阻塞**：§8.1 判定 0.8.1 不改分区表、不改 pack 偏移 ⇒ 走普通升级清单
   （app0 + app1 + 六个 pack）。因此 **#17 必须做**：public 里带着 0.8.0 的
   `--full-install-only`，而 §15.22 的闸门现在会让它**没有 `--no-ota-reason` 就硬失败**。
