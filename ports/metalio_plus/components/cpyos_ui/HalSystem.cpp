@@ -17,6 +17,10 @@ void restart() { esp_restart(); }
 void checkPanic() {}
 void clearPanic() {}
 std::string getPanicInfo(bool /*full*/) { return {}; }
+size_t getPanicMessage(char* out, size_t capacity) {
+  if (out != nullptr && capacity > 0) out[0] = '\0';
+  return 0;
+}
 
 // --- crash context, as far as this port can take it -------------------------------------
 // The shared build keeps its panic record in RTC_NOINIT and hooks
