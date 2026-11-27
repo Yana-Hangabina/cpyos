@@ -3747,3 +3747,37 @@ Plus **重新 configure 后** SUCCESS、0 error，镜像 **6,615,104 B**（1% �
 `font_health::tick` ×3 与两条策略串。
 ★ 端口教训：`src/` 新增文件靠 `file(GLOB ...)`，**必须 `idf.py reconfigure`** 才会进构建
 （只 `build` 会在链接期报 `undefined reference to font_health::tick`）。
+
+## 23. 双设备鲁棒性全量审计（2026-11-27，四面并行 + 结构化修复）
+
+四个只读审计面（网络生命周期、字体生命周期、分配/崩溃路径、非致命错误呈现），目标 readpico /
+e4plus（含端口 main 与 compat）。本轮落地（提交 `809606d8`）：
+
+| 面 | 已修（结构性） | 证据/门禁 |
+|---|---|---|
+| 网络 | `releaseRadio()` 尊重站声明/持有/后台工作（不再把队列的会话拆掉）；SNTP 持有按会话归还（四个 teardown 全部 resume，含 NULL 提前返回与蜂窝早退）；失败复位恢复 auto-reconnect；`wifi_attempt::classifyFailure` 把 status+802.11 reason 映射成具体原因并在 sheet 显示（未找到网络/超时/请检查密码/内存不足/驱动拒绝），不再一律「通用故障」 | `test/wifi_attempt` 新增 8 条映射断言；镜像含 `releaseRadio: a station claim is live` |
+| 字体 | `font_health` 加有界退避（1s..60s），只有成功才重绘；"有 core 但无 supplement"才算失败；无 core 时不空转；core 的**阅读面**失败不再算完整；缺字提示只被 CJK 包抑制（world-scripts 不再让 冥 永远沉默） | 镜像含 `font restore incomplete` / `UI font roles unbound`；STR-06/07 |
+| 崩溃/分配 | `pushActivityWith<T>`（no-throw + STR-08）替换全部 30 处 `pushActivity(std::make_unique…)`；PDF 文本缓冲改 PSRAM→内部 no-throw（STR-09）；Plus 端口装 C++ 失败钩子、开机记录 fault ring、RTC 保存 activity/stage/heap、panic 启动路由到共享崩溃屏（此前完全无崩溃路径） | 新门禁 `test_activity_push_alloc`（2 项）；`test_fault_codes` 覆盖 STR-08/09 |
+
+**本轮未做（已记录，不冒充完成）**：
+
+1. Plus 的 compat `WiFi.mode()/begin(connect=true)` 会在 **UI 任务、命令锁内**阻塞 30–45 s（蜂窝拉起
+   45 s、begin 两次 15 s）；且其他任务的 `CommandLock` 1.5 s 超时后会继续执行，独占性在最糟时
+   反而变弱。正解是把蜂窝拉起留在 worker、`begin(connect=false)` + 轮询；属端口行为改动，需真机。
+2. 字体**未配对的释放点**（BLE、浏览器、WeRead、Boot、SD 固件更新）目前靠看门狗 ≤1 s 修复；
+   结构性收口是统一 `font_reclaim::release(arm)` 入口（每个释放点要么 arm 要么显式恢复）。
+3. core 探测"在 PSRAM 栈上被拒绝"仍被当作"不存在"（会卸载活着的补充脸）；需 Present/Absent/Refused
+   三态并在 Refused 时保留现状、转 UI 任务重试。
+4. `fiFontMalloc` 在 PSRAM 失败时**静默回落内部 DRAM**（freeink-sdk）；大字体面会把内部 RAM 吃光，
+   影响 Wi-Fi/TLS。建议字体分配 PSRAM-only（或分配后断言外部 RAM 并记码）。
+5. PDF 打开时 `releaseSdFamilies` 卸掉补充脸且本会话不再挂回（需真机确认；确认后应只释放 reader pack 面）。
+6. readpico 的 **WDT/掉电重启**目前只进故障环，不路由到崩溃屏、也不写 `crash_report.txt`。
+7. 仍只记日志的非致命失败（按 ux 审计排序）：设置保存失败、系统字体包失败、JJWXC 队列行仍显示
+   "服务端错误"、PDF 引擎更新失败无细节、FontExtras/OPDS 只显示通用卡片、`status_card` 在阅读器
+   路径上会分配（OOM 时"内存不足"卡片自己会崩）、Toast 在 Activity 退出时丢失。
+8. `ActivityResult` 只有 `isCancelled`：Wi-Fi 失败与用户取消不可区分，深链因此静默回首页
+   （需改为 `Connected/CancelledByUser/Failed(cause)`）。
+
+**预算与验证**：EN 内嵌 blob 32,765 / 32,767 B（新增 1 键后仍在限内，再增英文文案前必须走
+`gen_i18n.py` 量余量）；readpico SUCCESS（RAM 98,6xx / Flash 95.7%）；Plus 重建结果见 §23.1。
+`i18n_pack` 宿主套件仍是既有 10 个场景红（spiffs 重排后夹具未更新，与本次无关）。
