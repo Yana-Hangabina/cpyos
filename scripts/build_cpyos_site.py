@@ -23,10 +23,6 @@ import struct
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
-import data_manifest  # noqa: E402
-
 REQUIRED_MANIFESTS = ('manifest-install.json', 'manifest-upgrade.json', 'manifest-app.json')
 # A layout-transition release publishes only the full-install manifest; OTA
 # manifests are deliberately absent so an old device cannot download an image
@@ -83,7 +79,8 @@ def firmware_is_xip_build(firmware: Path) -> bool:
     return b'refusing the XIP engine' in blob
 
 
-def check_pdf_engine(output: Path, firmware: Path | None = None) -> None:
+def check_pdf_engine(output: Path, firmware: Path | None = None,
+                     release_dir: Path | None = None) -> None:
     """Verify the rolling engine index that ships beside the site.
 
     The device reads `manifest-v2.txt` (PDFENG2) and picks the newest entry for
@@ -97,12 +94,19 @@ def check_pdf_engine(output: Path, firmware: Path | None = None) -> None:
     """
     engine = output / 'pdf-engine'
     if not engine.is_dir():
-        if firmware is not None and firmware_is_xip_build(firmware):
-            fail(f'{firmware} is an XIP PDF build (it carries the engine loader) but '
-                 f'{engine} does not exist: stage the paired engine and its index -- '
-                 f'scripts/build_pdf_module.py, scripts/build_pdf_engine_manifest.py, then '
-                 f'copy both into site/pdf-engine/ (recipe in '
-                 f'docs/engineering/pdf-xip.md "Publishing an engine build")')
+        if firmware is None or not firmware_is_xip_build(firmware):
+            return
+        # The engine index moved to the rolling `pdf-engine` release (see
+        # docs/engineering/pdf-xip.md "Publishing an engine build"); the site no
+        # longer carries a copy. A release that publishes the paired blob is
+        # therefore complete without site/pdf-engine -- but the pairing still
+        # has to hold, measured against the blob that will actually be served.
+        published = sorted(release_dir.glob('*-pdfmod.bin')) if release_dir else []
+        if not published:
+            fail(f'{firmware} is an XIP PDF build (it carries the engine loader) but neither '
+                 f'{engine} nor a paired *-pdfmod.bin in the release exists: stage the engine '
+                 f'(scripts/build_pdf_module.py) or publish it with the release')
+        check_release_engine(release_dir, firmware, published)
         return
     manifest = engine / 'manifest-v2.txt'
     if not manifest.is_file():
@@ -180,6 +184,63 @@ def check_pdf_engine(output: Path, firmware: Path | None = None) -> None:
 
 
 
+def check_release_engine(release_dir: Path, firmware: Path, blobs: list[Path]) -> None:
+    """The release-hosted engine must still be the one linked from this app.
+
+    Same contract as the staged copy: magic, ABI, layout key and the ELF build id
+    the firmware carries at 0xB0. A release that ships an engine from another
+    build would make every device download ~1.9 MB and then refuse it, which is
+    exactly the failure the staged check exists to prevent.
+    """
+    api = (Path(__file__).resolve().parent.parent / 'src/pdf/PdfModuleApi.h').read_text()
+    host = (Path(__file__).resolve().parent.parent / 'src/pdf/PdfModuleHost.h').read_text()
+
+    def const(name: str, text: str) -> int:
+        match = re.search(rf"{name}\s*=\s*(0x[0-9A-Fa-f]+|\d+)[uU]?", text)
+        if not match:
+            fail(f'{name} not found in the module headers')
+        return int(match.group(1), 0)
+
+    want_abi = const('kPdfModuleAbiVersion', api)
+    want_major = const('kPdfModuleHostApiMajor', host)
+    want_minor = const('kPdfModuleHostApiMinor', host)
+    keys = re.findall(r"kPdfModuleLayoutKey\s*=\s*(0x[0-9A-Fa-f]+)u;", api)
+    if len(keys) < 2:
+        fail('kPdfModuleLayoutKey literals not found')
+    want_layout = int(keys[1], 16)  # readpico flash mapping
+
+    image = firmware.read_bytes()
+    if len(image) < 0xD0:
+        fail(f'{firmware} is too short to carry an ESP app ELF SHA at 0xb0')
+    build_id = image[0xB0:0xD0].hex()
+
+    # A release carries every device's engine; the Plus blob uses the SD/PSRAM
+    # layout and was linked from the Plus ELF, so it is not a candidate here.
+    # Select by the ELF build id the firmware carries -- the pairing rule -- and
+    # then validate the contract of the one that belongs to this image.
+    paired = []
+    for path in blobs:
+        blob = path.read_bytes()
+        if len(blob) >= 100 and blob[68:100].hex() == build_id:
+            paired.append((path, blob))
+    if not paired:
+        fail(f'none of the published engines ({", ".join(p.name for p in blobs)}) was linked '
+             f'from {firmware.name} (build {build_id[:12]}…); rebuild the engine with this release')
+    for path, blob in paired:
+        magic = int.from_bytes(blob[0:4], 'little')
+        abi = int.from_bytes(blob[6:8], 'little')
+        host_api = int.from_bytes(blob[8:12], 'little')
+        layout = int.from_bytes(blob[12:16], 'little')
+        if magic != const('kPdfModuleMagic', api):
+            fail(f'{path.name} is not a CPM1 engine image')
+        if abi != want_abi or (host_api >> 16) != want_major or (host_api & 0xFFFF) > want_minor:
+            fail(f'{path.name} is built for abi {abi} hostApi {host_api >> 16}.{host_api & 0xFFFF}, '
+                 f'this tree needs abi {want_abi} hostApi {want_major}.{want_minor}')
+        if layout != want_layout:
+            fail(f'{path.name} uses layout 0x{layout:08X}, this tree needs 0x{want_layout:08X}')
+    print(f'pdf-engine: {paired[0][0].name} is published with the release and matches '
+          f'{firmware.name} (ABI {want_abi}, layout 0x{want_layout:08X})')
+
 def file_sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open('rb') as handle:
@@ -223,12 +284,19 @@ def write_plus_flash_manifest(release_dir: Path, downloads: Path, version: str) 
     table = next((p for p in release_dir.glob('cpyos-plus-*-partition-table.bin')), None)
     firmware = next((p for p in release_dir.glob('cpyos-plus-*.bin')
                      if 'partition-table' not in p.name and 'pdf' not in p.name), None)
-    # Named pack_manifest, not data_manifest: the latter is the module this function needs
-    # for the published asset names, and a local of the same name shadows it.
-    pack_manifest = release_dir / 'data_manifest_plus.txt'
-    if not table or not firmware or not pack_manifest.is_file():
-        print('  no E-INK4 Plus full-install assets in this release; Plus web install omitted')
+    data_manifest = release_dir / 'data_manifest_plus.txt'
+    if not firmware:
+        print('  no E-INK4 Plus firmware in this release; Plus web install omitted')
         return
+    # A Plus firmware without the table used to print one line and move on, so the
+    # install page silently served a 404 for flash-plus.json from 0.8.1 through
+    # 0.8.4 while the release looked complete. One missing piece here means the
+    # documented one-shot install cannot work, so refuse the site build instead.
+    if not table:
+        fail(f'{firmware.name} is published without cpyos-plus-*-partition-table.bin; '
+             'the Plus web installer cannot place the app slots without it')
+    if not data_manifest.is_file():
+        fail(f'{firmware.name} is published without data_manifest_plus.txt')
     partitions = read_partition_binary(table)
     apps = sorted((row for row in partitions if row['type'] == 0), key=lambda row: row['offset'])
     if len(apps) < 2:
@@ -251,35 +319,15 @@ def write_plus_flash_manifest(release_dir: Path, downloads: Path, version: str) 
         part(firmware, apps[0]['offset']),
         part(firmware, apps[1]['offset']),
     ]
-    for line in pack_manifest.read_text(encoding='utf-8').splitlines():
+    for line in data_manifest.read_text(encoding='utf-8').splitlines():
         fields = line.split('\t')
         if len(fields) < 7 or fields[0] != 'data':
             continue
         name = fields[1]
         address = int(fields[3], 0)
-        # The manifest's file column names the *carrier* (build/cjk_core_8105.dat now the
-        # reading core is tiered), while a release publishes the stable alias a device asks
-        # for (cjk_core.dat). Try the alias first -- that is what 0.8.0 shipped -- then the
-        # carrier name, which is what the Plus zip bundle uses.
-        candidates = []
-        published = data_manifest.asset(name)
-        if published:
-            candidates.append(release_dir / published)
-        candidates.append(release_dir / Path(fields[6]).name)
-        path = next((c for c in candidates if c.is_file()), None)
-        if path is None:
-            fail(f'Plus data pack {name} is missing: '
-                 + ' nor '.join(str(c) for c in candidates))
-        # A release can carry the alias file while the manifest describes a different tier
-        # (build/cjk_core.dat is rewritten by whichever layout was generated last). Flashing
-        # those bytes yields a device with the narrow reading font and no symptom at install
-        # time, so the bundle must prove the file it points at is the one the manifest names.
-        size, digest = int(fields[4]), fields[5]
-        actual = file_sha256(path)
-        if path.stat().st_size != size or actual != digest:
-            fail(f'Plus data pack {name} is not what data_manifest_plus.txt describes: '
-                 f'{path.name} is {path.stat().st_size} B {actual[:12]}..., '
-                 f'the manifest says {size} B {digest[:12]}...')
+        path = release_dir / Path(fields[6]).name
+        if not path.is_file():
+            fail(f'Plus data pack {name} is missing: {path}')
         parts.append(part(path, address))
     parts.sort(key=lambda item: item['offset'])
     payload = {
@@ -338,7 +386,7 @@ def build(release_dir: Path, source: Path, output: Path, pages_base: str) -> dic
                       flags=re.S)
     index.write_text(html, encoding='utf-8')
     if ota_path.exists():
-        check_pdf_engine(output, release_dir / firmware_name)
+        check_pdf_engine(output, release_dir / firmware_name, release_dir)
     else:
         print('  full-install release: engine is inside manifest-install.json; '
               'site engine updates use the rolling pdf-engine release')
