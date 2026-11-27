@@ -3759,6 +3759,35 @@ e4plus（含端口 main 与 compat）。本轮落地（提交 `809606d8`）：
 | 字体 | `font_health` 加有界退避（1s..60s），只有成功才重绘；"有 core 但无 supplement"才算失败；无 core 时不空转；core 的**阅读面**失败不再算完整；缺字提示只被 CJK 包抑制（world-scripts 不再让 冥 永远沉默） | 镜像含 `font restore incomplete` / `UI font roles unbound`；STR-06/07 |
 | 崩溃/分配 | `pushActivityWith<T>`（no-throw + STR-08）替换全部 30 处 `pushActivity(std::make_unique…)`；PDF 文本缓冲改 PSRAM→内部 no-throw（STR-09）；Plus 端口装 C++ 失败钩子、开机记录 fault ring、RTC 保存 activity/stage/heap、panic 启动路由到共享崩溃屏（此前完全无崩溃路径） | 新门禁 `test_activity_push_alloc`（2 项）；`test_fault_codes` 覆盖 STR-08/09 |
 
+### 23.1 第二轮：把上表"未做"里的可判定项全部收口（`76ff6124` / `adb6dcd8`）
+
+- **字体释放统一入口**：`font_reclaim::releaseForMemory()`（释放 + arm 恢复配对），BLE/浏览器/
+  WeRead/Boot/SD 更新五处改用它；PDF 阅读器是**有意的例外**（MuPDF 打开期间占用内存，
+  `onExit()` 自己 `ensureLoaded`）。新增门禁 `test_font_release_arming`（2 项，含允许名单理由）。
+- **core 探测三态**：`system_core_font::presence()`（Present/Absent/Unknown）；渲染任务上的
+  拒绝不再被当作"不存在"，`loadSupplementFonts` 在这种情况下保留现有脸并等内部栈重试。
+- **字体分配不再静默回落内部 DRAM**：`fiFontMalloc/fiFontRealloc` 在**有 PSRAM** 时不再回退
+  内部堆（独立 SDK 补丁 `patches/freeink-sdk/font-alloc-psram.patch` + `apply.sh` 幂等接入），
+  失败即返回 NULL，由调用方日志/降级 —— 内部 RAM 留给射频与 TLS。
+- **等待卡/消息卡零分配**：新增 `lib/GfxRenderer/TextFit.h`（截断/换行都写调用方缓冲），
+  `status_card` 不再用 std::string/std::vector；"内存不足"的卡片不会再因分配失败而 abort。
+- **WDT/掉电重启可取证**：`HalSystem::isRebootUnexplained()` + `checkPanic()` 覆盖看门狗与欠压，
+  readpico 启动时路由到崩溃屏并写 `crash_report.txt`（Plus 端口同样镜像了判定）。
+- **失败原因贯穿到界面**：`WifiResult` 增加 `failed/failure(StrId)`，sheet 不再把失败当取消；
+  JJWXC 深链失败时显示具体原因（私有组件，需推 `cpyos-jjwxc`）。设置写失败走
+  `saveSettingsChecked()`（弹窗「无法写入存储卡」+ STR-10）；PDF 引擎与 OPDS 失败补上原因；
+  队列中断行改为「缓存已停止 · 点按重试」（为容纳 EN blob，三条通用错误文案各缩短几字节）。
+- 构建：readpico SUCCESS（RAM 98,624 B / Flash 95.8%）；Plus SUCCESS、0 error，6,631,456 B（1% 余量）。
+  门禁：fault-codes（含 0xA8/0xA9 与 STR-08..10）、crash-screen、new-trace、activity-push、
+  font-release-arming 共 22 项全绿。
+
+**仍只剩两项（都有明确原因）**：
+1. **Plus 的蜂窝 `mode()/begin(connect=true)` 在 UI 任务、命令锁内阻塞 30–45 s**：需要一个异步
+   拉起 + 轮询的端口改造，而本环境**没有第二台 S31 可验**；盲改把 4G 主数据通路弄坏的风险大于收益，
+   按"不可测目标不改"的既定纪律保留，设计（worker 拉起 + `begin(connect=false)` + 轮询）已写入本节。
+2. **开机系统字体包失败的 toast**：目前是 `[SDFS]/[SFP]` 日志 + STR-07 + 可自愈重建；
+   增加首帧 toast 需要新的 Activity 级通知通道（现有 Toast 是每 Activity 成员），收益低于改动面。
+
 **本轮未做（已记录，不冒充完成）**：
 
 1. Plus 的 compat `WiFi.mode()/begin(connect=true)` 会在 **UI 任务、命令锁内**阻塞 30–45 s（蜂窝拉起
