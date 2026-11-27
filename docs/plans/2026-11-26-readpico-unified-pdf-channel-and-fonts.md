@@ -3719,3 +3719,31 @@ screen=Crash stage=enter crash#1 (new address) mem=35211/24564 psram=723388 up=4
   `join refused without a radio event`、`station mode still refused`、
   `UI font roles were unbound`、`new=%uB heap=%uK/%uK`；`test_fault_codes`（新增 STR-07）、
   `test_crash_screen_alloc`、`test_new_trace_wiring` 全绿。
+
+### 22.9 「从实现上避免」而不是自愈（2026-11-27 第三轮）
+
+用户要求：不能只靠自愈，必须让错误状态在结构上无法出现。四条各自改成"不变量由唯一属主保证"：
+
+1. **设置页：只存在一张表**（`7a18eaa9`）。`forEachDeviceSetting()` 带着全部板级/IMU 过滤与
+   动态字体条目遍历源行，Activity **直接**把每行追加进四个分类 vector；不再有"整表 + 分类表"
+   两份同时存活，`getSettingsList()` 保留但重用同一 visitor（一处定义"设备显示哪些行"）。
+   0.8.4 现场那个 `operator new failed` 所依赖的第二次 ~18 KB 分配因此不可能发生。
+2. **Wi-Fi：join 前必定先启动站**（`025dc175`）。`WiFi.mode()` 在模式未变时会短路，驱动停止状态
+   可能藏在"看起来成功"的 mode() 之后；`esp_wifi_start()` 幂等（已运行返回 ESP_OK），现在在
+   **每次 `WiFi.begin()` 之前**以及每次成功 `mode()` 之后无条件调用，"在已停止的站上 join"
+   不再是可达状态。`NetworkStartup` 内的有界 stop/start 恢复只作为兜底。
+3. **字体：策略是共享组件，不再只存在于 readpico 的 main**（`813d1dea`）。恢复配对与角色看门狗
+   抽成 `font_health::tick()`（`src/FontHealth.{h,cpp}`），readpico 的 `src/main.cpp` 与 Plus 的
+   `ports/metalio_plus/main/shell_demo.cpp` 都调用。**Plus 之前根本没有恢复消费者**——`prepare()`
+   回收、无人归还，这是"换目标就漏"的又一例（与 `HalDisplay::getControllerName`、
+   `getPanicMessage` 同形）。另外：补充脸完整才记账、`drawTextRun` 缺 id 退回已注册面、
+   `removeFont` 清所有引用（既有），看门狗只作最后防线。
+4. **崩溃屏：不变量是"零分配"**，由 `test_crash_screen_alloc` 门禁钉住；失败分配的大小与堆余量
+   由 `--wrap=_Znwj/_Znaj` 与 new_handler 写进 `PNC-04/STR-04` 并显示在屏上——没有串口也能定性。
+
+构建自证：readpico SUCCESS（RAM 98,616 B / Flash 95.7%），镜像含
+`UI font roles were unbound`、`render memory reclaimed for the network`、`font_health::tick` ×3；
+Plus **重新 configure 后** SUCCESS、0 error，镜像 **6,615,104 B**（1% 余量），同样含
+`font_health::tick` ×3 与两条策略串。
+★ 端口教训：`src/` 新增文件靠 `file(GLOB ...)`，**必须 `idf.py reconfigure`** 才会进构建
+（只 `build` 会在链接期报 `undefined reference to font_health::tick`）。
