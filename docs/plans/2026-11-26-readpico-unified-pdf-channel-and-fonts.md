@@ -3429,3 +3429,96 @@ e4plus 的 core 面（971,556 B）完好，也证实卡本身能写。
 （`shelf redirected to .../my/login -- the session is dead`、`在线书架 -> 需要登录`）。
 **没有**为验证去触发任何登录或验证码请求（每次都是风控计数）；需要在线书架的用户
 要自己在设备上重新登录或用 §62 的网页会话导入。
+
+## 21. 内存「归属 + 配对 + 契约」第一轮：只读账本落地，契约表被第一次真机 dump 改正（2026-11-27，dev）
+
+用户上一轮要的是理论分析，这一轮要的是"合理推进建议的验证与归属+配对+契约"。
+先把结论定住，再写做了什么。
+
+### 21.1 路线取舍（为什么不是"再包一层分配器"）
+
+readpico 上"涉及 Wi-Fi 容易出问题"不是 PSRAM 总量（8 MB，显示驱动先拿走约 3.1 MB），
+而是**内部 RAM 的连续块 + 谁拿着、什么时候还**。四条历史事故（§7 分配器静默用内部 RAM、
+§49 切 40 次字体后 largest 2.75→1.18 MB、§59.10 `free 19 KB / largest 7156` 握手失败、
+§20 回收字体未配对恢复）没有一条是"总量不够"，全部是**归属不可见 + 配对缺失**。
+
+因此三条候选里只选第三条：
+
+| 路线 | 结论 |
+|---|---|
+| 自建 arena / 替换系统堆 | **否**：IDF、SdFat、wolfSSL、FreeRTOS 内部直接 malloc，钩不全；双池必然漂移 |
+| 配额制（分配前问预算、超了就拒） | **否**：有权拒绝的抽象就会复刻 §7 那种"谎报自己位置"的静默失败 |
+| 只读账本 + 契约表 + 配对规则 | **做**：记录、不决定；判据是"账本与堆是否一致"，不一致就报数而不是抹平 |
+
+### 21.2 落地内容
+
+**L0 只读账本**（`lib/Memory/MemoryLedgerRules.h` 纯判定 + `MemoryLedger.{h,cpp}` 实现）
+
+* 链接期 `--wrap` 八个入口：`malloc/free/calloc/realloc` + `heap_caps_malloc/heap_caps_calloc/
+  heap_caps_aligned_alloc/heap_caps_free`。归属键是**调用点返回地址**，离线用 nm 解析成函数名，
+  所以它能覆盖"从没听说过这个模块"的代码（包括 IDF 库）；代价是 dump 必须配同一份 ELF。
+* 256 行直接映射表 + **乘法散列**：先前写的 `(ptr>>8)&255` 在 4 KiB 步长的堆上只落到 16 行，
+  宿主测试的分布断言把它抓住了（`distinctSlots(4 KiB 步长, 64 块) >= 48`），换成
+  Knuth 乘数后同一断言通过。这条 mutation 也进了套件（`shift-mask index restored` 必须变红）。
+* 无锁：行内唯一原子是 `ptr`（release 发布 / acquire 读取），计数用 relaxed 原子；
+  表在 **内部 RAM**，且整个表 + 计数器都在 `CROSSPOINT_MEMORY_LEDGER` 后面——
+  不能放 PSRAM（写内部 flash 时 cache 关闭，账本会在调用方脚下消失），
+  也不能让未接线构建为它付 RAM（第一轮就把它从"永远存在"改成"接线才存在"）。
+* 判据不是"账本说了多少字节"，而是 `crossCheck()`：**begin 以来堆的消耗 vs 账本归因**，
+  四态 `not-wired / consistent / gap / contradiction`。负 gap 必须报 contradiction 而不是 gap
+  （符号比较那处把 int32 与 uint32 混用会把"归因多于消耗"读成最大 gap；
+  这条也有 mutation `sign comparison restored`）。
+
+**L1 契约表**（`lib/Memory/MemoryContracts.h`，纯）：23 行，每行是
+`{feature, declaredLimit, largestAsk, releases, restorer, measured}`，两条硬规则：
+可被网络回收 ⇒ 必须有恢复属主；`declaredLimit == 0` ⇒ 必须 `measured == false`。
+`kKnownUnpaired` 是显式债务清单（当前为空），新增"可释放无属主"就会变红。
+
+**门槛与工具**：`test/memory_ledger`（807 检查 + 9 变异）、`test/memory_contracts`（394 检查 + 6 变异）、
+`scripts/tests/test_memory_ledger_wiring.py`（宏与 `--wrap` 必须同现，且只管账本自己的符号，
+不误伤 `panic_abort` / `xTaskCreatePinnedToCore` 这些别人的 wrap）、
+`test_serial_command_shadowing` 仍覆盖新命令。设备侧 `CMD:MEMLEDGER`，主机侧
+`exp/memledger_resolve.py`（地址→函数名）与 `exp/memledger_scenario.py`（三个场景重放）。
+
+### 21.3 第一次真机 dump 的收获——这才是"值不值"的答案
+
+启动后第一次 dump（readpico，`0.8.2-rp`，`wired=1`）把 43 个 ≥2 KiB 块、4.72 MB PSRAM 归了因：
+
+```
+1,118,544 B ×20  fiFontMalloc            844,596 B  emoji_font::install
+  831,744 + 415,872 ×2  epd_hl_init      326,967 B ×6  hyphenation::loadBlob
+  300,512 B  system_font_pack::begin      49,332 B  ui_script_font::begin
+  103,968 B ×3（三个站点各一块）framebuffer  98,304 B ×2  xTaskCreatePinnedToCoreWithCaps
+  14,336 B ×4  pvPortMalloc（= 内部 RAM 全部归因）
+```
+
+三条契约因此是**被改正**而不是被确认：framebuffer 是 3 块（311,904 B）不是 1 块；
+新增 `display.hlBuffers`（epd_hl_init 1,663,488 B —— 这就是"为什么开机 PSRAM 少了一半"的第一句答案）；
+`display.scanInternal` 标成 `measured=false`，因为它那 45 KB 连续内部 RAM 的分配
+**根本不经过被包装的入口**，dump 里的内部 gap 就是它。
+
+同时 `MEMCHECK` 诚实报出自己的盲区：PSRAM 自 begin 消耗 4,982,208 B、归因 4,723,813 B
+（gap 258 KB，约 5%）；内部 RAM 消耗 126,868 B、只归因 14,336 B（gap 112 KB）。
+**内部 RAM 这一半基本没被解释**（小于一千个 1–2 KiB 的 Wi-Fi/LWIP 缓冲 + IDF 自有路径），
+所以"账本能回答内部 RAM 问题"这句话现在还不成立，只能说它把不成立量化了出来。
+
+还有一个差点被误读的收获：2 KiB 门槛 + 256 行表在只有 43 个块时就开始挤（一次网络会话
+steals 12→17），并把 `ui_script_font` 的行挤掉——我差点据此宣布"又抓到一条没有配对的释放"。
+查代码后事实是 `ui_script_font::release()` **没有任何调用者**，那块内存还活着，
+消失的只是表格行。处置：门槛提到 **8 KiB**（本模块要抓的事故都是 ≥32 KiB 的块），
+dump 的措辞改成"离开表格（释放或被挤掉）"并把 steals 增量作为读判据。
+★ 这条本身就是方法论：**没有配对判据的"消失"不是证据**。
+
+### 21.4 有意不做（不是遗漏）
+
+* **不做配对注册表**。今天只有一个恢复属主（render-memory），注册表是为假想的第二个用户付真实
+  成本；契约表 + `kKnownUnpaired` 已经拒绝"可释放但无属主"的写法。等第二个释放者出现，
+  抽象才有依据——这条与 §16「合成数据容器」是同一个判断。
+* **不让 `contract::yieldOrder()` 接管 `NetworkStartup::prepare()` 的判定**。它现在是纯函数 +
+  测试；把回收决策交给它的前提是账本能解释内部 RAM（见 21.3 的 112 KB gap），否则等于
+  用一个看不见的表去决定最稀缺的资源。
+* **不做 per-feature 手工 tag**：漏标的数据比没有数据更坏（读起来像测过了）。调用点返回地址
+  是自动的，代价是必须离线解析。
+* **不在未接线的构建里为账本付 RAM**：public/release、C3、模拟器、Plus 都不定义该宏，
+  表与计数器一起消失。Plus 端口逐个列源文件，本轮没有把 `MemoryLedger.cpp` 加进去，
+  因此它连符号都不存在（§71 那条"属主加文件三处同步"在这里的正确形态是**不动**）。

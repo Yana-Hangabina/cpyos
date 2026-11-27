@@ -47,6 +47,7 @@
 #include "BackgroundWork.h"
 #include "CrossPointSettings.h"
 #include "NetworkStartup.h"
+#include <MemoryLedger.h>
 #include "FontRestorePolicy.h"  // the pairing rule for NetworkStartup's render-memory reclaim
 #include "CrossPointState.h"
 #include "KOReaderCredentialStore.h"
@@ -1228,6 +1229,10 @@ void setup() {
     LOG_INF("TLS", "wolfSSL allocations: PSRAM (8-byte aligned)");
   }
 #endif
+  // The allocation ledger's baseline is taken here, before the display, the UI
+  // and the radio have asked for anything, so every later number is "what this
+  // session did" rather than "what the boot left behind".
+  memory::ledger::begin();
   BoardConfig::holdPowerRails();
 
   // --- Read Pico boot order (read-pico.md 1.4) ------------------------------
@@ -2610,6 +2615,39 @@ void loop() {
         // Radio state probe for the power experiments (mode, status, CPU, USB).
         logSerial.printf("NET mode=%d status=%d cpu=%u\n", static_cast<int>(WiFi.getMode()),
                          static_cast<int>(WiFi.status()), static_cast<unsigned>(getCpuFrequencyMhz()));
+      } else if (cmd == "MEMLEDGER") {
+        // Who holds what, and whether the ledger agrees with the heap. The
+        // caller addresses are resolved to function names offline:
+        //   python3 exp/memledger_resolve.py <dump> <firmware.elf>
+        {
+          const auto counters = memory::ledger::counters();
+          const auto base = memory::ledger::baseline();
+          const auto now = memory::ledger::measured();
+          const auto check = memory::ledger::check(4096u);
+          logSerial.printf(
+              "MEMLEDGER wired=%d internal=%u psram=%u blocks=%u steals=%u early=%u untrackedFrees=%u "
+              "small=%u B x%u\n",
+              memory::ledger::wired() ? 1 : 0, static_cast<unsigned>(counters.internalBytes),
+              static_cast<unsigned>(counters.psramBytes), static_cast<unsigned>(counters.blocks),
+              static_cast<unsigned>(counters.steals), static_cast<unsigned>(counters.earlySkips),
+              static_cast<unsigned>(counters.untrackedFrees), static_cast<unsigned>(counters.smallAllocBytes),
+              static_cast<unsigned>(counters.smallAllocBlocks));
+          logSerial.printf("MEMBASE internal %u->%u (largest %u->%u) psram %u->%u (largest %u->%u)\n",
+                           static_cast<unsigned>(base.internalFree), static_cast<unsigned>(now.internalFree),
+                           static_cast<unsigned>(base.internalLargest), static_cast<unsigned>(now.internalLargest),
+                           static_cast<unsigned>(base.psramFree), static_cast<unsigned>(now.psramFree),
+                           static_cast<unsigned>(base.psramLargest), static_cast<unsigned>(now.psramLargest));
+          logSerial.printf("MEMCHECK %s cause=%s unexplained=%u internalGap=%d psramGap=%d\n",
+                           memory::ledger::name(check.verdict), memory::ledger::name(check.gapCause),
+                           static_cast<unsigned>(check.unexplainedBytes), static_cast<int>(check.internalGap),
+                           static_cast<int>(check.psramGap));
+          memory::ledger::Live sites[24];
+          const size_t n = memory::ledger::snapshot(sites, 24);
+          for (size_t i = 0; i < n; ++i) {
+            logSerial.printf("MEMSITE 0x%08x %u bytes x%u\n", sites[i].caller, static_cast<unsigned>(sites[i].bytes),
+                             static_cast<unsigned>(sites[i].blocks));
+          }
+        }
       } else if (cmd == "HEAPINFO") {
         // Full internal-heap region/block map; tells fragmentation apart from
         // "not enough RAM" when a TLS handshake fails at a low largest block.

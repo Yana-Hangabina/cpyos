@@ -214,3 +214,79 @@ files and orphan caches are left untouched. Sequence allocation scans disk rathe
 than the current page to avoid overwriting older archives. Test more than 20
 images, paging in both directions, restart, failed display/retry and full-SD
 archive failure; a successful build does not verify touch or optical behavior.
+
+## Allocation ledger, memory contracts and the pairing rule
+
+Four incidents in this fork's history had the same shape: something held internal
+RAM or a contiguous block, and no log line could say who. The allocator that
+quietly used internal RAM instead of PSRAM, forty font switches that took the
+largest PSRAM block from 2.75 MB to 1.18 MB, a TLS handshake that died at
+`largest=7156` while 19 KB was free, and a render-memory reclaim that never gave
+the fonts back. None of them was a shortage. All of them were missing
+attribution and a missing pair.
+
+Three pieces answer that, and none of them decides anything:
+
+**`lib/Memory/MemoryLedger.{h,cpp}` + `MemoryLedgerRules.h`** — a read-only record
+of who holds each block at or above `kFloorBytes`. It is wired by linker
+`--wrap` on eight allocator entry points, listed in `[readpico_hardware]`; the
+macro and the flags must travel together and
+`scripts/tests/test_memory_ledger_wiring.py` enforces that, because an unwired
+table would read like an idle device. Owner identity is the **caller's return
+address**, resolved offline against the ELF that produced the dump:
+
+```
+python3 exp/memledger_resolve.py <capture> .pio/build/readpico_pdf_jjwxc/firmware.elf
+```
+
+Three properties are load-bearing and easy to lose in a refactor:
+
+* The table lives in **internal RAM behind the same macro**. It cannot move to
+  PSRAM: the allocator runs with the cache disabled during internal-flash writes,
+  and a PSRAM table would vanish under its own caller. A build that does not
+  define the macro must not pay for it either.
+* The caller address is captured by a **macro evaluated in each wrapper's own
+  frame** (`LEDGER_SITE`). Reading `__builtin_return_address(0)` inside a helper
+  records the helper's caller, which after inlining is the wrapper itself: the
+  first dump after `note()` was introduced resolved every site to
+  `__wrap_heap_caps_malloc + 0x16` -- a full table of numbers attributing nothing.
+  Whether the helper is inlined is the optimiser's decision, and attribution must
+  not depend on it.
+* The index is a **multiplicative hash**, not a shift-and-mask. Heaps hand out
+  neighbours at 2/4/64 KiB strides, and `(ptr >> 8) & 255` maps those onto about
+  16 rows: the table evicts its own contents while the system sits idle.
+  `test/memory_ledger` pins the distribution and carries the shift-mask version as
+  a mutation that must fail.
+* The verdict is **agreement with the heap**, not the ledger's own total.
+  `crossCheck()` compares consumed bytes since `begin()` with attributed bytes and
+  answers `not-wired / consistent / gap / contradiction`, plus a cause: a gap the
+  recorded sub-floor churn can cover is `below-floor`, one it cannot is
+  `unwrapped-path`, and attributing more than the heap lost is `bookkeeping`.
+  A row disappearing from the dump is **not** proof of a free: with a bounded
+  table it can be an eviction, which is why the steal counter is printed next to
+  it and why `exp/memledger_scenario.py` labels such lines "released or evicted".
+
+**`lib/Memory/MemoryContracts.h`** — what each feature is allowed to hold, in one
+table: declared limit, largest single ask, whether the radio may take it, who
+puts it back, and whether the number is measured or merely asserted. Two rules are
+enforced by `test/memory_contracts`: a feature released for the network must name a
+restorer (the tofu incident in table form), and a limit of zero must be marked
+unmeasured rather than left to read as a verified zero. The known-unpaired list is
+explicit and currently empty, so adding a releasable feature without a restorer
+turns the suite red.
+
+**The pairing rule** — whoever releases render memory arms the restore
+(`NetworkStartup::armRenderMemoryRestore` side of that API), and the main loop
+performs it under the render lock when `font_restore::due()` says the network no
+longer needs the room: no driver command in flight, no station bring-up claim, no
+request or `background_work` hold, quiet floor elapsed. A new call site that
+releases font state **for memory pressure** must arm it. A site that releases
+because it is about to load something else (the text-settings preview budget, a
+reader re-entry) is not under pressure and keeps calling `ensureLoaded()` itself.
+Do not fix a pairing problem by making `prepare()` keep the memory: the gate fires
+on almost every entry on Read Pico and the reclaim exists because the driver and
+TLS need the room.
+
+Cost, stated rather than assumed: the wired build pays 4,152 B of static internal
+RAM (the table) and about 10 KB of flash; unwired builds pay nothing. The floor is
+8 KiB because at 2 KiB the table was already evicting at 43 live blocks.
