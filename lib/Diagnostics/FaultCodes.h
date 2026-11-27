@@ -117,6 +117,7 @@ enum class Code : uint16_t {
   HeapAtAllocFailure = 0xA3,  // free/largest (KB, packed) at the operator new that failed
   GfxFontRouteMissing = 0xA4,  // a resolved font id is not registered: that text was skipped
   FontSupplementIncomplete = 0xA5,  // supplement faces only partly built; UI runs on the subset
+  FontRolesRebuilt = 0xA6,  // UI font roles were unbound and got rebuilt by the watchdog
 
   // --- 0xC0..0xFF: reserved for the self-healing tier (deliberately not raised) ---------
   ReservedSelfHealingFirst = 0xC0,
@@ -202,6 +203,7 @@ inline constexpr Entry kTable[] = {
     {Code::HeapAtAllocFailure, "STR-04", "heap free/largest (KB) when an allocation failed"},
     {Code::GfxFontRouteMissing, "STR-05", "text skipped: resolved font id is not registered"},
     {Code::FontSupplementIncomplete, "STR-06", "supplement faces partly built; UI runs on the subset"},
+    {Code::FontRolesRebuilt, "STR-07", "UI font roles were unbound; the main-loop watchdog rebuilt them"},
 };
 
 inline constexpr uint16_t kTableSize = static_cast<uint16_t>(sizeof(kTable) / sizeof(kTable[0]));

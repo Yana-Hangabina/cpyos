@@ -1862,6 +1862,54 @@ void loop() {
     }
   }
 
+  // Font-role watchdog. Several paths release or rebuild font state (network
+  // reclaim, BLE start, the browser, WeRead, a failed supplement build), and
+  // whether the UI gets its faces back should not depend on each of them
+  // remembering to restore. Once a second, ask the renderer whether the roles the
+  // UI actually draws with are registered; if any is gone, rebuild them under the
+  // render lock. This is what makes "labels suddenly blank" self-heal regardless
+  // of the cause -- a code-level guarantee instead of a log we cannot collect.
+  {
+    static uint32_t nextFontCheckMs = 0;
+    if (static_cast<int32_t>(millis() - nextFontCheckMs) >= 0) {
+      nextFontCheckMs = millis() + 1000;
+      static constexpr int kUiRoles[] = {UI_10_FONT_ID, UI_12_FONT_ID, SMALL_FONT_ID, CONTROL_18_FONT_ID};
+      bool missing = false;
+      {
+        RenderLock lock;
+        for (const int id : kUiRoles) {
+          if (!renderer.isFontRegistered(id)) {
+            missing = true;
+            break;
+          }
+        }
+      }
+      if (missing) {
+        const unsigned long repairStart = millis();
+        {
+          RenderLock lock;
+          sdFontSystem.ensureLoaded(renderer);
+          typography::apply(renderer, SETTINGS.uiFontScale);
+        }
+        bool stillMissing = false;
+        {
+          RenderLock lock;
+          for (const int id : kUiRoles) {
+            if (!renderer.isFontRegistered(id)) {
+              stillMissing = true;
+              break;
+            }
+          }
+        }
+        LOG_ERR("MAIN", "UI font roles were unbound; rebuilt in %lu ms%s",
+                static_cast<unsigned long>(millis() - repairStart),
+                stillMissing ? " (still incomplete: system font pack unavailable)" : "");
+        fault::raise(fault::Code::FontRolesRebuilt, stillMissing ? 1u : 0u);
+        activityManager.requestUpdate();
+      }
+    }
+  }
+
   gpio.setSharedConfirmPowerShortPressEmitsPower(SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::SLEEP);
   mappedInputManager.update();
 #if FREEINK_DEVICE_READPICO

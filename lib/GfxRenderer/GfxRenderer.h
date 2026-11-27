@@ -370,6 +370,10 @@ class GfxRenderer {
   void prewarmFallbackText(int fontId, const char* text, EpdFontFamily::Style style = EpdFontFamily::REGULAR) const;
   bool isFontCacheScanning() const;
   const std::map<int, EpdFontFamily>& getFontMap() const { return fontMap; }
+  // True when this id can actually be drawn. The main loop's font watchdog asks
+  // this for the handful of UI roles so a half-built font state repairs itself
+  // within a second instead of depending on each release path to restore.
+  bool isFontRegistered(int fontId) const { return fontMap.find(fontId) != fontMap.end(); }
   void registerSdCardFont(int fontId, SdCardFont* font) { sdCardFonts_[fontId] = font; }
   void unregisterSdCardFont(int fontId) { removeFont(fontId); }
   void clearSdCardFonts() {
