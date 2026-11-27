@@ -1,4 +1,6 @@
 #include "CpyTheme.h"
+
+#include <InvokeCallback.h>
 #include "booksource/BookSource.h"
 
 #include <GfxRenderer.h>
@@ -418,20 +420,26 @@ void CpyTheme::drawList(const GfxRenderer& renderer, const Rect rect, const int 
     std::string value;
     int valueWidth = 0;
     if (rowValue) {
-      value = renderer.truncatedText(UI_10_FONT_ID, rowValue(index).c_str(), kMaxValueWidth);
+      value = renderer.truncatedText(UI_10_FONT_ID,
+                                 callbacks::callOr<std::string>("cpy.rowValue", rowValue, std::string{}, index).c_str(),
+                                 kMaxValueWidth);
       valueWidth = value.empty() ? 0 : renderer.getTextWidth(UI_10_FONT_ID, value.c_str()) + kIconGap;
     }
     const bool heading = rowHeading && rowHeading(index);
     const int titleFont = heading ? UI_12_FONT_ID : UI_10_FONT_ID;
     const auto titleStyle = heading ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR;
     const int textWidth = std::max(1, contentRight - kRowPadding - textX - valueWidth);
-    const std::string title = renderer.truncatedText(titleFont, rowTitle(index).c_str(), textWidth, titleStyle);
+    const std::string titleText =
+        callbacks::callOr<std::string>("cpy.rowTitle", rowTitle, std::string{}, index);
+    const std::string title = renderer.truncatedText(titleFont, titleText.c_str(), textWidth, titleStyle);
     const int titleY = rowY + (rowSubtitle ? (UiHighDpiProfile::enabled ? 20 : 12)
                                            : (rowHeight - renderer.getLineHeight(titleFont)) / 2);
     renderer.drawText(titleFont, textX, titleY, title.c_str(), !selected, titleStyle);
 
     if (rowSubtitle) {
-      const std::string subtitle = renderer.truncatedText(SMALL_FONT_ID, rowSubtitle(index).c_str(), textWidth);
+      const std::string subtitleText =
+          callbacks::callOr<std::string>("cpy.rowSubtitle", rowSubtitle, std::string{}, index);
+      const std::string subtitle = renderer.truncatedText(SMALL_FONT_ID, subtitleText.c_str(), textWidth);
       renderer.drawText(SMALL_FONT_ID, textX,
                         rowY + (UiHighDpiProfile::enabled ? 20 + renderer.getLineHeight(titleFont) + 6 : 36),
                         subtitle.c_str(), !selected);
@@ -483,7 +491,9 @@ void CpyTheme::drawButtonMenu(GfxRenderer& renderer, const Rect rect, const int 
       }
     }
 
-    const std::string label = renderer.truncatedText(UI_12_FONT_ID, buttonLabel(index).c_str(),
+    const std::string labelText =
+        callbacks::callOr<std::string>("cpy.buttonLabel", buttonLabel, std::string{}, index);
+    const std::string label = renderer.truncatedText(UI_12_FONT_ID, labelText.c_str(),
                                                      std::max(1, rect.x + rect.width - kRowPadding - textX));
     const int textY = rowY + (rowHeight - renderer.getLineHeight(UI_12_FONT_ID)) / 2;
     renderer.drawText(UI_12_FONT_ID, textX, textY, label.c_str(), !selected);

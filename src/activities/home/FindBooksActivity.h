@@ -38,6 +38,7 @@ class FindBooksActivity final : public Activity {
   enum class Action : uint8_t {
     None,
     Transfer,       // top row: the web upload page
+    JjwxcApp,       // 晋江 app, landing on its menu (the source card's primary)
     JjwxcShelf,     // 晋江 app, landing on its shelf
     JjwxcDiscover,  // 晋江 app, landing on discovery
     JjwxcSearch,    // 晋江 app, landing on search
