@@ -173,6 +173,7 @@ extern "C" void plus_boot_hang_request(void);
 #include "activities/Activity.h"
 #include "activities/ActivityManager.h"
 #include "FontHealth.h"
+#include <HalSystem.h>
 #if defined(CROSSPOINT_PLUGIN_RUNTIME)
 #include "Memory.h"
 #include "activities/apps/plugins/PluginActivity.h"
