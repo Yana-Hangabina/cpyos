@@ -9,6 +9,10 @@ CPYOS 的版本号来自 `platformio.ini` 的 `[crosspoint] version`，Git tag �
   `scripts/plus_release_bundle.py` 打包前逐个校验 manifest 摘要，
   `flash_plus_data.py` 在 manifest 旁解析数据包；新增
   `scripts/tests/test_plus_release_bundle.py` 门禁。
+- 修复 Plus 发布材料从 0.8.1 起缺少 `cpyos-plus-<ver>-partition-table.bin`：Plus 作业随版本
+  携带分区表，站点生成器在发布了 Plus 固件却缺分区表/数据清单时**直接失败**（不再静默省略
+  `flash-plus.json`，网页一键安装因此一直 404）；`test_plus_flash_manifest.py` 按现行契约重写。
+- OTA 说明在长构建之前校验（`scripts/check_release_notes.py`），坏说明秒级报错。
 
 ## 0.8.0 — 2026-11-24
 
