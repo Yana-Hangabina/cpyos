@@ -34,6 +34,9 @@ uint64_t getUptimeSeconds();
 HeapInfo getHeapInfo();
 
 std::string getPanicInfo(bool full = false);
+// Allocation-free access to the short panic message: CrashActivity runs on a
+// heap that may already be empty, and a std::string copy there is a second crash.
+size_t getPanicMessage(char* out, size_t capacity);
 bool isRebootFromPanic();
 
 // ---------------------------------------------------------------------------

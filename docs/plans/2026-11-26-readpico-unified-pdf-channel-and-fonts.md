@@ -3573,3 +3573,88 @@ dump 的措辞改成"离开表格（释放或被挤掉）"并把 steals 增量�
      把 NVS 秘密换掉。§71.8 的硬件身份 v2 只保护**今后写入的键**，救不了已写坏的旧键，
      所以那本书需要「重新缓存」。这正是 §71.8 里写明"未做真机验证"的那一条被真机撞上了。
   2. `shelf redirected … the session is dead`：设备 `sid` 仍失效（与 §20.7 同一状态）。
+
+## 22. 0.8.4 现场反馈第二轮：设置崩溃 / 文字消失 / Wi-Fi 全失败 / 缺字（2026-11-27，dev）
+
+用户设备是 **0.8.4-rp**（同一份固件代码即 0.8.5），四个症状被要求分头查到确定为止。
+四个分析结论（代码级证据）如下；标 UNPROVEN 的是唯一还缺的环节与它的取证方式。
+
+### 22.1 崩溃：`PNC-04` = `operator new` 失败，且崩溃屏自己也死了
+
+现场：`abort() was called at PC 0x4206e04c on core 1 ver=0.8.4-rp fult=PNC-04x1 +15
+screen=Crash stage=enter crash#1 (new address) mem=35211/24564 psram=723388 up=4s`。
+
+- PC 在 **0.8.4 的本地 ELF** 里就是 `HalSystem::crashNewHandler()` 的 `abort()`
+  （`lib/hal/HalSystem.cpp:382-387`），**不是崩溃现场**。`PNC-04` = `operator new` 失败
+  （`lib/Diagnostics/FaultCodes.h:137`），`-fno-exceptions` 下由 libstdc++ 的 new_handler 走到终止。
+- `screen=Crash stage=enter` 是 `ActivityManager` 打的进入阶段戳（`ActivityManager.cpp:503`），
+  说明这次 abort 发生在 **CrashActivity 自己的 onEnter 里**——第一死因不在这一屏。
+  环里 `+15` 是**更早几次开机**留下的 15 个码（环只在主动复位时清）。
+- **设置页的确定性失败点**：`getSettingsList()` **按值**返回（`src/SettingsList.h:1040-1044`），
+  每次调用深拷贝约 130 个 `SettingInfo`（含 4 个 `std::function` 与若干 vector），约 **18 KB**；
+  `rebuildSettingsLists()`（`SettingsActivity.cpp:489`）在临时表仍存活时又把条目 **copy** 进
+  4 个分类 vector（再 ~18 KB）。现场 `largest=24,564 B`：第一次 18 KB 刚好放下，第二次必失败。
+- 崩溃屏要求分配的地方：`CrashActivity::onEnter` 里有 `std::string panicMessage`、
+  `bootTrailMessage` 与 `std::vector<std::string> contextLines`（`CrashActivity.cpp:11-30,42-140`），
+  在堆已空时必然再抛一次 —— 所以"设置里崩 → 重启 → 崩溃屏也崩"。
+- 首次死亡的确切分配点 **UNPROVEN**（新 handler 不记录请求大小）。取证方式：给
+  `operator new/_Znam` 加 `--wrap`，把请求大小写进 `PNC-04` 的 detail，崩溃屏直接显示
+  `new=<size>B`；并在 new_handler 里把当时的 `free/largest` 一起记下。
+
+### 22.2 「文字不显示也没有方框」：face 在、字形为空的静默路径
+
+- `GfxRenderer::drawTextRun` 有 5 条**什么都不画**的出口（`GfxRenderer.cpp:1342/1530/1539/917/806`）：
+  字体 id 不在 `fontMap`、`fontCacheManager_->isScanning()`（整帧无字——对应"一闪一闪"）、
+  字形位图为空（`TtfEpdFont::bitmapThunk` 在 `dataLength==0` 时返回 null，正是字形 arena 分配
+  失败后的形态）、字形命中但没有位图。对"面存在但码位缺"才会画方框；**空白与方框是两条路**。
+- 与空白最吻合的持久成因：`NetworkStartup::prepare()` 回收字体后，恢复块
+  （`src/main.cpp:1826-1858`）只调 `sdFontSystem.ensureLoaded()`，**从不重新 `typography::apply()`**；
+  而 `unloadAll()` → `clearPreferredFonts()` 会把角色到 pack 面的绑定清掉
+  （`SdCardFontManager.cpp:118`），于是 `smallText` 角色指向的面没了 —— 设置行标签正好都用
+  `smallText`（`SettingsActivity.cpp:1843`），整排标签空白而图标/取值仍在。
+- 具体渲染出口属哪一条 **UNPROVEN**，但两条修复（恢复后重新 apply、解析到的 id 不在表里时
+  退回 fallback 链并记码）不必等取证：它们把"静默"变成"有字或至少可见错误"。
+
+### 22.3 Wi-Fi 全部失败：驱动在 0.8.x 不再被重建，一次拒绝就固化了
+
+- 0.8.4 **已包含** dev 的门闩/站声明修复（与 dev 逐字节相同，0.8.3 落地）。
+- 关键回归在 `releaseRadio()`（`NetworkStartup.cpp:507-546`）：0.7.0 是 `disconnect(true)` +
+  `mode(WIFI_OFF)` + `esp_wifi_deinit()`；0.8.x 出于关 cache/tcpip 断言的考虑**只丢关联**，
+  驱动与模式常驻。于是 `WiFi.mode(WIFI_STA)` 在 Arduino 里短路返回（`WiFiGeneric.cpp:602-606`），
+  `setMode()` 的失败/拒绝状态随整场开机保留，每次点 Wi-Fi 字节一致地失败。
+- 「连接失败 通用故障」来自 sheet 的 `NETWORK_ERROR` 文案（`WifiSelectionActivity.cpp:2092`）；
+  三个入口：`setMode` 失败（A，内存/驱动）、`beginRefused_`（B，`WiFi.begin()` 当场被拒、无事件）、
+  带事件的拒连（C）。
+- 修复方向：失败时做一次**有界站复位**（`disconnect(true)` → `esp_wifi_stop()` → 200 ms →
+  `esp_wifi_start()`；**不用** `mode(OFF)`/deinit，那条会 panic 在 tcpip_thread），再重试一次；
+  把 `WiFi.persistent(false)` 提到扫描前的第一次 `setMode` 之前；给 A/B/C 不同的日志与文案。
+- 具体入口（A/B/C）**UNPROVEN**：需要 `join not issued` / `join rejected` / `radio bring-up refused`
+  三行中的哪一行。0.8.4 已带这些日志。
+
+### 22.4 缺字：冥 永远缺；邪/世纪 是"补充脸不在"
+
+- 3,500 核心面实际 3,639 码位：**冥 U+51A5 不在内**（`scripts/font_cmap.py` 实测），
+  而 readpico 上 8pt 内置位图面被编译掉（`main.cpp:536`），所以**任何状态都会方框**。
+- 邪/世纪 在核心面内、不在 1,526 码位 UI 子集里 —— 它们出方框即"补充脸没注册"。
+  两条已知机制：`loadSupplementFonts` 在分配失败时 `break` 却仍记录 `supplementPointSize_/uiRoleCount_`
+  （`SdCardFontSystem.cpp:1137/1171`），下一次调用据 `same` 短路；以及 22.2 的"回收不恢复"。
+- 冥 的正解是**字体扩展包 cjk-full**（设置 → 阅读器 → 字体与词典 → 扩展字体）；提示链路已存在
+  （`[FCM] missing glyph` → `FEXT` 弹窗），但要确保它在"只有冥这类**任何包都覆盖**的码位"时也能
+  引导用户下载（而不是被当成噪音）。
+
+### 22.5 修复清单（按确定性排序，本轮落地）
+
+1. **崩溃屏零分配**：`CrashActivity` 全部改为定长 `char` 缓冲；`HalSystem` 增加
+   `getPanicInfo(char*, size_t, bool)` 缓冲版本。
+2. **记录失败分配**：readpico 用 `--wrap=_Znwm/_Znam` 把请求大小写进 `PNC-04` 的 detail，
+   `new_handler` 同时记录 `free/largest`。
+3. **设置页峰值分配减半**：分类表用 `move` 搬条目并 `reserve`，不再出现两份 18 KB 同时存活。
+4. **恢复后重新绑定字体角色**：恢复块在 `ensureLoaded()` 之后调 `typography::apply()`。
+5. **`drawTextRun` 对不存在的字体 id 退回 fallback 链**并记新码 `0xA3`（不再静默）。
+6. **补充脸记账**：部分建成不记成健康；`hasSupplementFonts()` 检查阅读面 + UI 角色数；
+   部分失败记新码 `0xA4` 并允许下次重试。
+7. **Wi-Fi 站复位**：失败后一次有界 `stop/start` 重试；`persistent(false)` 前移；A/B/C 分类日志。
+8. **冥 的引导**：缺字提示在"核心面不含、包可修"时给出确定文案（不新增英文键或复用现有键）。
+
+验证：宿主测试（崩溃屏零分配的源码门禁、设置峰值、补充脸记账、drawText fallback）、
+`test_fault_codes` 扩容、readpico + Plus + C3 三目标构建；真机验收矩阵在本轮末尾给出。

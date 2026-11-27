@@ -8,6 +8,7 @@
 #include "HalStorage.h"
 #include "Logging.h"
 #include <FaultLog.h>
+#include <NewTrace.h>
 #include <InvokeCallback.h>
 #include "driver/temperature_sensor.h"
 #include "esp_debug_helpers.h"
@@ -382,7 +383,25 @@ void crashTerminateHandler() {
 void crashNewHandler() {
   // operator new() calls the handler when the heap is gone and expects it to
   // either fix the situation or terminate; returning would loop forever.
+  //
+  // The size of the request is the one fact a photograph cannot otherwise carry:
+  // 0.8.4 reported `PNC-04` with a PC that symbolizes to this handler, so the
+  // caller stayed unknown. newtrace records the size in the wrapped operator new;
+  // the heap numbers go into a separate code so neither number crowds the other.
+  const std::size_t requested = newtrace::take();
   stampCppFailure("operator new failed (bad_alloc)");
+  fault::noteCppFailure("operator new failed (bad_alloc)",
+                        requested > 0xFFFFFFFFu ? 0xFFFFFFFFu : static_cast<uint32_t>(requested));
+#if !defined(SIMULATOR)
+  {
+    // heap_caps_* returns 0 when the pool is gone; the packing is 16 bits of KB
+    // each, which covers every size this board can have.
+    const uint32_t freeKb = static_cast<uint32_t>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) >> 10);
+    const uint32_t largestKb = static_cast<uint32_t>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) >> 10);
+    fault::raise(fault::Code::HeapAtAllocFailure,
+                 (freeKb > 0xFFFFu ? 0xFFFFu : freeKb) | ((largestKb > 0xFFFFu ? 0xFFFFu : largestKb) << 16));
+  }
+#endif
   abort();
 }
 
@@ -548,6 +567,15 @@ static const char* resetReasonName(esp_reset_reason_t reason) {
     default:
       return "OTHER";
   }
+}
+
+size_t getPanicMessage(char* out, size_t capacity) {
+  if (out == nullptr || capacity == 0) return 0;
+  const size_t length = strlen(panicMessage);
+  const size_t copied = length < capacity - 1 ? length : capacity - 1;
+  memcpy(out, panicMessage, copied);
+  out[copied] = '\0';
+  return copied;
 }
 
 std::string getPanicInfo(bool full) {
