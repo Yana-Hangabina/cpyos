@@ -492,14 +492,22 @@ void SettingsActivity::rebuildSettingsLists() {
   controlsSettings.clear();
   systemSettings.clear();
 
+  // Peak allocation is the reason this screen once aborted with `operator new
+  // failed` (0.8.4 field report): getSettingsList() hands back a fresh ~18 KB
+  // vector of SettingInfo (each with std::function/vector members), and copying
+  // its entries into the four category vectors asked for a second ~18 KB while
+  // the first was still alive. Moving the entries costs nothing and leaves the
+  // temporary as an array of moved-from slots. The vectors keep their capacity
+  // across rebuilds (clear() only), so a settings change no longer reallocates.
   // Pick up any fonts uploaded/deleted over the web server since the last
   // reader activity ran — otherwise the font-family picker shows stale list.
   sdFontSystem.refreshIfDirty();
 
   std::vector<DictionaryEntry> dictionaries;
   DictionaryRegistry::discover(dictionaries);
+  std::vector<SettingInfo> all = getSettingsList(&sdFontSystem.registry(), &dictionaries);
 
-  for (auto& setting : getSettingsList(&sdFontSystem.registry(), &dictionaries)) {
+  for (auto& setting : all) {
     if (setting.category == StrId::STR_NONE_OPT || home_button::isSetting(setting.valuePtr)) continue;
     // The shelf/apps/tab-position layouts stay live under CPY
     // (LibraryListActivity::usesCoverGrid and the apps/tab layouts honour
@@ -537,7 +545,7 @@ void SettingsActivity::rebuildSettingsLists() {
           SETTINGS.deepSleepStyle != CrossPointSettings::DEEP_SLEEP_COVER_TRANSPARENT) {
         continue;
       }
-      displaySettings.push_back(setting);
+      displaySettings.push_back(std::move(setting));
     } else if (setting.category == StrId::STR_CAT_READER) {
       // Settings merged into "Text Settings"
       // (they stay in the shared list for the web settings API)
@@ -545,13 +553,13 @@ void SettingsActivity::rebuildSettingsLists() {
       // Vocabulary lookups moved into the Fonts & Dictionaries hub, next to the
       // dictionary picker and the lookup history they belong to.
       if (setting.valuePtr == &CrossPointSettings::vocabularyHistoryEnabled) continue;
-      readerSettings.push_back(setting);
+      readerSettings.push_back(std::move(setting));
     } else if (setting.category == StrId::STR_CAT_CONTROLS) {
       if (setting.valuePtr == &CrossPointSettings::pwrBtnFootnoteBack &&
           SETTINGS.shortPwrBtn != CrossPointSettings::SHORT_PWRBTN::FOOTNOTES) {
         continue;
       }
-      controlsSettings.push_back(setting);
+      controlsSettings.push_back(std::move(setting));
     } else if (setting.category == StrId::STR_CAT_SYSTEM) {
       // These stay in the shared list for persistence and the web API, but the
       // device UI owns them in the Date & Time submenu.
@@ -560,7 +568,7 @@ void SettingsActivity::rebuildSettingsLists() {
           setting.valuePtr == &CrossPointSettings::clockFormat) {
         continue;
       }
-      systemSettings.push_back(setting);
+      systemSettings.push_back(std::move(setting));
     }
   }
 
