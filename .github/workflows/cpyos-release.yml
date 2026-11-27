@@ -145,6 +145,14 @@ jobs:
       - name: "Gate: data packs keep target-scoped names"
         run: python3 -m unittest scripts.tests.test_plus_release_bundle -v
 
+      - name: "Gate: OTA release notes are valid"
+        run: |
+          if [ -f "docs/releases/$VERSION.ota.json" ]; then
+            python3 scripts/check_release_notes.py "$VERSION"
+          else
+            echo "no OTA notes for $VERSION in this tree; the release tree carries them"
+          fi
+
       - name: Assemble the release bundle
         run: |
           set -euo pipefail
