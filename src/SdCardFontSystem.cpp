@@ -1,5 +1,7 @@
 #include "SdCardFontSystem.h"
 
+#include <FaultLog.h>
+
 #if defined(CROSSPOINT_SYSTEM_FONT_PACK)
 #include "SystemCoreFont.h"
 #include "SystemFontPack.h"
@@ -955,6 +957,7 @@ void SdCardFontSystem::attachSupplementReaderFonts(GfxRenderer& renderer, const 
 }
 
 void SdCardFontSystem::unloadSupplementFonts(GfxRenderer& renderer) {
+  supplementComplete_ = false;
   for (auto& set : supplementFamilies_) {
     for (const int id : set->uiIds) {
       renderer.unregisterTtfFont(id);
@@ -1021,6 +1024,7 @@ bool SdCardFontSystem::loadSupplementFonts(GfxRenderer& renderer, uint8_t reader
   if (families.empty()) {
     if (!supplementFamilies_.empty()) unloadSupplementFonts(renderer);
     supplementPointSize_ = 0;
+    supplementComplete_ = false;
     return false;
   }
 
@@ -1038,8 +1042,13 @@ bool SdCardFontSystem::loadSupplementFonts(GfxRenderer& renderer, uint8_t reader
   if (same) return true;
 
   unloadSupplementFonts(renderer);
+  supplementComplete_ = false;
   // A pack installs a new family directory; re-scan so findFamily() sees it.
   registry_.discover();
+
+  // How many UI roles actually ended up with a face. Recorded below so a
+  // partly built set is not cached as healthy (see hasSupplementFonts()).
+  size_t coveredRoles = 0;
 
   const bool fourBit = renderer.getGrayscaleLevels() == 16;
   for (const auto& name : families) {
@@ -1149,6 +1158,7 @@ bool SdCardFontSystem::loadSupplementFonts(GfxRenderer& renderer, uint8_t reader
         uiIdBySize[pointSize] = supplementId;
       }
       renderer.addSupplementFont(roleFontId, supplementId);
+      ++coveredRoles;
       // A pack rebinds the role to its own CJK_UI_<pt> face, and the resolver
       // looks for supplements under the *effective* id as well as the role id.
       const int cjkId = cjkUiIdForPoint(pointSize);
@@ -1168,12 +1178,27 @@ bool SdCardFontSystem::loadSupplementFonts(GfxRenderer& renderer, uint8_t reader
     supplementFamilies_.push_back(std::move(set));
   }
 
-  supplementPointSize_ = readerPointSize;
-  supplementUiRoleCount_ = uiRoleCount;
-  supplementUiRoles_ = uiRoles;
-  LOG_INF("SDFS", "font supplements: %zu families at %upt (%u UI roles)", supplementFamilies_.size(),
-          static_cast<unsigned>(readerPointSize), static_cast<unsigned>(uiRoleCount));
-  return !supplementFamilies_.empty();
+  const bool complete = !supplementFamilies_.empty() && coveredRoles >= uiRoleCount;
+  supplementComplete_ = complete;
+  if (complete) {
+    supplementPointSize_ = readerPointSize;
+    supplementUiRoleCount_ = uiRoleCount;
+    supplementUiRoles_ = uiRoles;
+    LOG_INF("SDFS", "font supplements: %zu families at %upt (%u UI roles)", supplementFamilies_.size(),
+            static_cast<unsigned>(readerPointSize), static_cast<unsigned>(uiRoleCount));
+  } else {
+    // Leave the cache keys cleared so the next ensureLoaded()/due() retries
+    // instead of short-circuiting on "same" for the rest of the boot. The UI is
+    // on the app0 subset until then, which is exactly the state the field report
+    // photographed -- now it is visible as STR-06 and retried.
+    supplementPointSize_ = 0;
+    supplementUiRoleCount_ = 0;
+    LOG_ERR("SDFS", "font supplements incomplete: %u of %u UI roles; will retry", static_cast<unsigned>(coveredRoles),
+            static_cast<unsigned>(uiRoleCount));
+    fault::raise(fault::Code::FontSupplementIncomplete,
+                 static_cast<uint32_t>(coveredRoles) | (static_cast<uint32_t>(uiRoleCount) << 16));
+  }
+  return complete;
 }
 
 // Public wrapper (distinct name) so a caller can mint an id with the SD font

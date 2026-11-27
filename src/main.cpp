@@ -1837,6 +1837,12 @@ void loop() {
         // The independent render task shares the font maps and resident font objects.
         RenderLock lock;
         sdFontSystem.ensureLoaded(renderer);
+        // unloadAll() cleared the role->pack bindings (SdCardFontManager), and only
+        // this function used to reload the faces. Re-applying typography here is what
+        // puts the UI roles back on a CJK face: without it the labels that draw with
+        // the smallText role stayed blank/tofu until some screen happened to re-apply
+        // it (the 0.8.4 "settings labels missing" report). Idempotent and cheap.
+        typography::apply(renderer, SETTINGS.uiFontScale);
       }
       // INFO, not DBG: this is the line that proves the reclaim was reverted, and
       // the serial default level hides debug output (the 0.8.2 report was exactly

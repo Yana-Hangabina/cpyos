@@ -269,6 +269,14 @@ class GfxRenderer {
 
   // Resolve a missing-glyph fallback; the high-density profile checks whole-run coverage.
   int resolveTextFontId(int fontId, const char* text, EpdFontFamily::Style style) const;
+  // The first id along this id's fallback/supplement chain that is actually
+  // registered, or 0. resolveTextFontId() answers with the *requested* face when
+  // it cannot find a better one, and that face can have been removed (a font
+  // reclaim that outlived its restore) -- drawing then skipped the text in
+  // silence, which is the 0.8.4 "labels vanished" report. Callers use this to
+  // degrade to a registered face and to raise STR-05 once.
+  int firstRegisteredFallback(int fontId, int resolvedFontId) const;
+  void noteFontRouteMissing(int fontId) const;
   int getTextWidthRun(int fontId, const char* text, EpdFontFamily::Style style,
                       BidiUtils::BidiBaseDir baseDir) const;
   void drawTextRun(int fontId, int x, int y, const char* text, bool black, EpdFontFamily::Style style,
