@@ -382,6 +382,39 @@ uint8_t lastDisconnectReason() {
 #endif
 }
 
+// Restart the station in place. Lives in this module because every join goes
+// through it -- the sheet, the standby silent reconnect and the background cache
+// queue. 0.8.x keeps the driver resident between sessions (releaseRadio() only
+// drops the association; mode(OFF)/deinit panicked inside tcpip_thread on
+// 2026-11-20), so WiFi.mode(WIFI_STA) short-circuits and one driver-level refusal
+// is inherited byte-for-byte by every later attempt. A recovery that only the
+// sheet runs leaves the other two paths -- which is how "re-cache silently
+// returns home" survived. stop()/start() rebuild the driver without touching the
+// lwIP-referenced mode.
+bool recoverStationInternal() {
+#if defined(SIMULATOR) || defined(CROSSPOINT_PLUS_PORT)
+  return false;  // the compat layer owns the link; nothing to restart here
+#else
+  CommandLock lock;
+  WiFi.setAutoReconnect(false);
+  const esp_err_t disconnectErr = esp_wifi_disconnect();
+  const esp_err_t stopErr = esp_wifi_stop();
+  delay(150);
+  const esp_err_t startErr = esp_wifi_start();
+  const uint32_t freeInternal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  LOG_INF("NET", "station reset: disconnect=%d stop=%d start=%d mode=%d free=%u", static_cast<int>(disconnectErr),
+          static_cast<int>(stopErr), static_cast<int>(startErr), static_cast<int>(WiFi.getMode()),
+          static_cast<unsigned>(freeInternal));
+  if (startErr == ESP_OK) {
+    noteActivity();
+    return true;
+  }
+  LOG_ERR("NET", "station reset failed: start=%d", static_cast<int>(startErr));
+  return false;
+#endif
+}
+
+
 bool radioCommandActive() { return g_gate.commandDepth.load(std::memory_order_relaxed) > 0; }
 
 bool stationClaimed() { return g_gate.stationClaims.load(std::memory_order_relaxed) > 0; }
@@ -444,15 +477,38 @@ int joinStation(const char* ssid, const char* password, const bool connect) {
 #else
   if (ssid == nullptr || ssid[0] == '\0') return static_cast<int>(WL_DISCONNECTED);
   ensureRadioEventClock();
-  // The five-argument form, so an empty passphrase is an open network rather
-  // than a literal empty string, and so a screen that runs its own connect
-  // state machine can ask the driver only to configure the station.
-  CommandLock lock;
-  // int, not wl_status_t: the Plus compatibility layer's begin() returns int and
-  // an int does not convert implicitly to an unscoped enum, so naming the enum
-  // type here would break that target while compiling fine on Arduino.
-  const int status = WiFi.begin(ssid, (password != nullptr && password[0] != '\0') ? password : nullptr,
-                                 /*channel=*/0, /*bssid=*/nullptr, connect);
+  const wifi_attempt::Snapshot before = radioSnapshot();
+  int status;
+  {
+    // The five-argument form, so an empty passphrase is an open network rather
+    // than a literal empty string, and so a screen that runs its own connect
+    // state machine can ask the driver only to configure the station.
+    CommandLock lock;
+    // int, not wl_status_t: the Plus compatibility layer's begin() returns int and
+    // an int does not convert implicitly to an unscoped enum, so naming the enum
+    // type here would break that target while compiling fine on Arduino.
+    status = WiFi.begin(ssid, (password != nullptr && password[0] != '\0') ? password : nullptr,
+                        /*channel=*/0, /*bssid=*/nullptr, connect);
+  }
+  if (connect && tracksRadioEvents() && status == static_cast<int>(WL_CONNECT_FAILED)) {
+    // A join that failed without a single radio event was never put on the air:
+    // the driver refused to start it. That refusal is sticky while the driver
+    // stays up, so restart the station and issue the join again -- once, here,
+    // for every caller (sheet, silent connect, cache queue). Nothing else in the
+    // tree has to know this rule.
+    const wifi_attempt::Snapshot after = radioSnapshot();
+    if (after.disconnectEvents == before.disconnectEvents) {
+      LOG_ERR("NET", "join refused without a radio event; restarting the station and retrying once");
+      if (recoverStationInternal()) {
+        CommandLock lock;
+        WiFi.setAutoReconnect(true);
+        WiFi.setSleep(false);
+        status = WiFi.begin(ssid, (password != nullptr && password[0] != '\0') ? password : nullptr,
+                            /*channel=*/0, /*bssid=*/nullptr, connect);
+      }
+      LOG_INF("NET", "join retry after a station reset: status=%d", status);
+    }
+  }
   return status;
 #endif
 }
@@ -501,32 +557,6 @@ void powerDownRadio() {
 #if !defined(SIMULATOR)
   CommandLock lock;
   WiFi.mode(WIFI_OFF);
-#endif
-}
-
-bool resetStation() {
-#if defined(SIMULATOR) || defined(CROSSPOINT_PLUS_PORT)
-  // The Plus compat layer reports the modem as WIFI_STA and owns its lifecycle;
-  // stopping "esp_wifi" there would drop a link the caller is about to use.
-  return false;
-#else
-  CommandLock lock;
-  WiFi.setAutoReconnect(false);
-  const esp_err_t disconnectErr = esp_wifi_disconnect();
-  const esp_err_t stopErr = esp_wifi_stop();
-  delay(150);
-  const esp_err_t startErr = esp_wifi_start();
-  const uint32_t freeInternal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-  LOG_INF("NET", "station reset: disconnect=%d stop=%d start=%d mode=%d free=%u", static_cast<int>(disconnectErr),
-          static_cast<int>(stopErr), static_cast<int>(startErr), static_cast<int>(WiFi.getMode()),
-          static_cast<unsigned>(freeInternal));
-  if (startErr == ESP_OK) {
-    // The station comes back with auto-reconnect off; setMode() re-enables it.
-    noteActivity();
-    return true;
-  }
-  LOG_ERR("NET", "station reset failed: start=%d", static_cast<int>(startErr));
-  return false;
 #endif
 }
 
@@ -738,6 +768,13 @@ bool setModeInternal(GfxRenderer* renderer, const wifi_mode_t mode) {
     delay(400);
 #endif
     started = applyMode();
+  }
+  if (!started && (mode & WIFI_MODE_STA) != 0) {
+    // Still refused: the driver itself is in the state that makes every later
+    // attempt fail. Restart it once and try again, here, so every caller gets the
+    // same recovery instead of each screen inventing one.
+    LOG_ERR("NET", "station mode still refused; restarting the driver once");
+    if (recoverStationInternal()) started = applyMode();
   }
   if (!started && wasOff) resumeTimeSync();
   if (started) noteActivity();

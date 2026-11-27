@@ -212,15 +212,6 @@ bool canAffiliate(bool verbose = true);
 // up; pollIdle() releases it after SETTINGS.wifiIdleTimeoutSeconds of no
 // network activity.
 void releaseRadio();
-// A bounded driver restart for the case that makes every join fail for the
-// rest of the boot: 0.8.x keeps the driver up between sessions (mode() then
-// short-circuits), so one refused join leaves the station in a state that
-// repeats byte-for-byte. stop()/start() rebuild it WITHOUT mode(WIFI_OFF) or
-// esp_wifi_deinit() -- both of those panicked inside tcpip_thread on
-// 2026-11-20, which is why releaseRadio() stopped tearing down. Returns true
-// when the driver came back; false on the Plus port (its compat layer owns
-// the modem) and in the simulator.
-bool resetStation();
 // Full teardown: stop and deinit the driver, destroy the default netif, and leave
 // the radio off.  This is the only form that gives the ~40 KB of driver/lwIP
 // memory back to the heap, and it is the form that used to panic inside
