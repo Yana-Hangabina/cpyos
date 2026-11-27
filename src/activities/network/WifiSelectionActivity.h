@@ -165,6 +165,10 @@ class WifiSelectionActivity final : public Activity, private UiAppHost {
   bool staleFailureNoted_ = false;
   // One re-ask per sheet for a scan the driver refused because it was busy.
   bool scanRetryUsed_ = false;
+  // One bounded driver restart per screen visit. 0.8.x keeps the driver up
+  // between sessions, so a single refused join would otherwise repeat for the
+  // whole boot; a restart is the only thing that changes that state.
+  bool stationResetUsed_ = false;
   // The sheet holds the station for its entire lifetime, so a background queue
   // never starts a join on top of this one (see NetworkStartup.h: radio
   // ownership). Tracked as a flag because the claim is paired with onExit, not

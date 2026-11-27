@@ -504,6 +504,32 @@ void powerDownRadio() {
 #endif
 }
 
+bool resetStation() {
+#if defined(SIMULATOR) || defined(CROSSPOINT_PLUS_PORT)
+  // The Plus compat layer reports the modem as WIFI_STA and owns its lifecycle;
+  // stopping "esp_wifi" there would drop a link the caller is about to use.
+  return false;
+#else
+  CommandLock lock;
+  WiFi.setAutoReconnect(false);
+  const esp_err_t disconnectErr = esp_wifi_disconnect();
+  const esp_err_t stopErr = esp_wifi_stop();
+  delay(150);
+  const esp_err_t startErr = esp_wifi_start();
+  const uint32_t freeInternal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  LOG_INF("NET", "station reset: disconnect=%d stop=%d start=%d mode=%d free=%u", static_cast<int>(disconnectErr),
+          static_cast<int>(stopErr), static_cast<int>(startErr), static_cast<int>(WiFi.getMode()),
+          static_cast<unsigned>(freeInternal));
+  if (startErr == ESP_OK) {
+    // The station comes back with auto-reconnect off; setMode() re-enables it.
+    noteActivity();
+    return true;
+  }
+  LOG_ERR("NET", "station reset failed: start=%d", static_cast<int>(startErr));
+  return false;
+#endif
+}
+
 void releaseRadio() {
   g_idleReleaseEnabled.store(false, std::memory_order_relaxed);
   // New radio session: the next verified tick has to say so again.

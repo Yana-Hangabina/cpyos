@@ -410,6 +410,7 @@ void WifiSelectionActivity::onEnter() {
   beginRefused_ = false;
   staleFailureNoted_ = false;
   scanRetryUsed_ = false;
+  stationResetUsed_ = false;
   const size_t savedCredentialCount = WIFI_STORE.getCredentialCount();
   autoAttemptedSsids.reserve(savedCredentialCount);
 
@@ -911,9 +912,21 @@ void WifiSelectionActivity::attemptConnection() {
 
   WiFi.persistent(false);  // Credentials are managed by WifiCredentialStore; suppress SDK NVS auto-connect
   if (!NetworkStartup::setMode(renderer, WIFI_STA)) {
-    LOG_ERR("WIFI", "Station initialization failed");
-    showNetworkError("station init (connect)");
-    return;
+    // A driver that came up once and then refuses to start again is what the
+    // rest of the boot inherits when 0.8.x keeps it resident (mode() short-circuits
+    // on an unchanged mode, so no fresh init ever happens). One bounded restart.
+    bool recovered = false;
+    if (!stationResetUsed_) {
+      stationResetUsed_ = true;
+      LOG_ERR("WIFI", "station init refused; resetting the station once");
+      if (NetworkStartup::resetStation()) recovered = NetworkStartup::setMode(renderer, WIFI_STA);
+    }
+    if (!recovered) {
+      LOG_ERR("WIFI", "Station initialization failed");
+      showNetworkError("station init (connect)");
+      return;
+    }
+    LOG_INF("WIFI", "station came back after a reset");
   }
   // Do NOT call WiFi.disconnect(true, true) before begin(). This core's
   // signature is disconnect(wifioff, eraseap, timeout): true,true turns the
@@ -964,6 +977,28 @@ void WifiSelectionActivity::attemptConnection() {
     beginRefused_ = true;
     LOG_ERR("WIFI", "join not issued: ssid=%s status=%d reason=%u", selectedSSID.c_str(), beginStatus,
             static_cast<unsigned>(lastDisconnectReason()));
+    if (!stationResetUsed_) {
+      // The driver refused the join without ever issuing it. Restart the station
+      // (bounded) and re-issue once: with the driver kept resident between
+      // sessions this state is sticky, and the retry is the difference between
+      // "Wi-Fi never works until reboot" and a single hiccup.
+      stationResetUsed_ = true;
+      LOG_ERR("WIFI", "resetting the station once and retrying the join");
+      if (NetworkStartup::resetStation() && NetworkStartup::setMode(renderer, WIFI_STA)) {
+        delay(150);
+        const int retryStatus = NetworkStartup::joinStation(
+            selectedSSID.c_str(), useEnteredPassword ? enteredPassword.c_str() : nullptr);
+        const wifi_attempt::Snapshot retryAfter{retryStatus, readAttemptSnapshot().disconnectEvents};
+        if (wifi_attempt::classifyBegin(before, retryAfter, NetworkStartup::tracksRadioEvents()) !=
+            wifi_attempt::Verdict::DriverRefused) {
+          beginRefused_ = false;
+          attemptStart_ = readAttemptSnapshot();
+          LOG_INF("WIFI", "join retried after a station reset: status=%d", retryStatus);
+        } else {
+          LOG_ERR("WIFI", "join still refused after a station reset: status=%d", retryStatus);
+        }
+      }
+    }
   }
 }
 
