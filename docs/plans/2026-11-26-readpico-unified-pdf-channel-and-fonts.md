@@ -3658,3 +3658,40 @@ screen=Crash stage=enter crash#1 (new address) mem=35211/24564 psram=723388 up=4
 
 验证：宿主测试（崩溃屏零分配的源码门禁、设置峰值、补充脸记账、drawText fallback）、
 `test_fault_codes` 扩容、readpico + Plus + C3 三目标构建；真机验收矩阵在本轮末尾给出。
+
+### 22.6 落地与验证（2026-11-27，dev）
+
+提交：`4a950907`（崩溃屏零分配 + 失败分配取证 + 两道门禁）、`e0d1f8fa`（字体恢复/路由/补充脸）、
+`489fe0af`（Wi-Fi 站复位）、设置列表 move 与之一并。
+
+- `readpico_pdf_jjwxc` **SUCCESS**：RAM **98,608 B (30.1%)**、Flash **6,022,535 / 6,291,456 (95.7%)**、
+  `firmware.bin` 6,027,792 B。镜像自证：`__wrap__Znwj/__wrap__Znaj` 在符号表、`new=%uB heap=%uK/%uK`
+  与四条新日志串各 1 处、`resetStation`/`firstRegisteredFallback` 各 1 个符号。
+- **为什么必须是 `_Znwj`**：xtensa 上 `size_t` 是 `unsigned int`，0.8.4 的镜像里 `nm | grep Znw`
+  只有 `_Znwj`；包 `_Znwm` 链接通过、**一个字节都不记录**。`test_new_trace_wiring` 钉住这条与
+  "定义 ↔ --wrap ↔ 宏" 三处一致。
+- 新门禁：`test_crash_screen_alloc`（禁止 std::string/vector/wrappedText/new，变异验证为红）、
+  `test_fault_codes` 扩展到 `STR-04..06`、`test_settings_api_keys`/`row_mapping`/`icons`、
+  `test_memory_ledger_wiring`、`test_internal_flash_guard`、`test_callback_invocation_guard`
+  全绿；`record_faults`/`stack_safety`/`invoke_callback` 三套宿主回归 PASS（`stack_safety`
+  的本地 `detailOf` 助手因与新 API 同名而重命名）。
+- **dev 全量发现集对比**：dev 失败 64 个模块 vs public 94 个；仅 `test_cpyos_release_packs`
+  在 dev 独有，原因是 dev 的 `build_cpyos_release.py`（XIP 版）引用了 `data_manifest.PACK_ASSETS`，
+  而两树的 `data_manifest.py` 都已改成 `asset()` API —— **这是既有漂移，与本轮无关**，
+  发布脚本归 public 管，记录待单独收口。
+- **Plus**：`lib/Diagnostics/NewTrace.cpp` 已加入 `cpyos_ui` 源列表（属主加文件三处同步的源列表那一处）。
+  构建结果见下条记录。
+- **仍未证明（设备侧）**：崩溃屏在真实低堆下的显示、`STR-04` 的数值、Wi-Fi 复位是否解决该台设备、
+  邪/世纪 恢复与 冥 的字体扩展指引。验收矩阵见 §22.7。
+
+### 22.7 真机验收矩阵（下一轮刷写后执行）
+
+| # | 操作 | 期望（串口/屏幕） |
+|---|---|---|
+| 1 | 正常开机后 `CMD:HEAPINFO` | `largest` 回到 ~24 KB 之上；进设置不再 abort |
+| 2 | 打开设置 → 阅读器页 | 行标签全部有字（小字号角色已绑定） |
+| 3 | 进入 Wi-Fi 页再返回 → 回设置页 | 标签仍正常（恢复后 `typography::apply` 生效）；`[MAIN] render memory ... given back` 出现 |
+| 4 | 点 Wi-Fi 并连一个已保存网络 | 失败时出现 `station reset:` 行且最多一次；成功则 `join retried after a station reset` |
+| 5 | 打开旧 key 的晋江书 → 重新缓存 | Wi-Fi 能连上（不再静默回首页）；返回后首页无 邪/世纪 方框 |
+| 6 | 制造一次 bad_alloc（bench：`CMD:CRASHTEST new`） | 崩溃屏出现 `new=<size>B heap=<free>K/<largest>K`，且屏幕本身可翻页 |
+| 7 | 搜索/打开含 冥 的书名 | 出现缺字提示并可进入「扩展字体」安装 cjk-full（3,500 档不含此字，属覆盖限制） |
