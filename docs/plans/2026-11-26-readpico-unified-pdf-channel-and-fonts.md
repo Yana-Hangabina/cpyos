@@ -3522,3 +3522,54 @@ dump 的措辞改成"离开表格（释放或被挤掉）"并把 steals 增量�
 * **不在未接线的构建里为账本付 RAM**：public/release、C3、模拟器、Plus 都不定义该宏，
   表与计数器一起消失。Plus 端口逐个列源文件，本轮没有把 `MemoryLedger.cpp` 加进去，
   因此它连符号都不存在（§71 那条"属主加文件三处同步"在这里的正确形态是**不动**）。
+
+### 21.5 构建、刷写与真机数字（2026-11-27，dev `f040dc38`，readpico 已刷入）
+
+- `readpico_pdf_jjwxc` **SUCCESS**：RAM **98,600 B (30.1%)**、链接 Flash **6,020,579 / 6,291,456**、
+  `firmware.bin` 6,025,840 B；相对接线前基线（94,440 / 6,010,535）= **+4,160 B 静态内部 RAM
+  （表 4,096 + 计数）与 +10,044 B Flash**。`esp_app_desc.project_name=crossmux`。
+  链接自证：`nm` 有 `__wrap_malloc/__wrap_heap_caps_malloc/__wrap_heap_caps_aligned_alloc`
+  与 `memory::ledger::begin`，`gSlots` 落在 **0x3fcaef74（内部 DRAM）**——不是 PSRAM，
+  这是"写内部 flash 时账本不能消失"的物理证据。
+- 刷写：`exp/flash_device.sh --skip-data` 预检六个包头一致后写 app0，同一镜像写 app1
+  （`0x610000`），两次 `Hash of data verified.`；数据分区未动。
+- 真机三张 dump（同一次开机口径，`exp/memledger_scenario.py`）：
+
+| 场景 | live blocks | 归因 PSRAM | steals | 子门槛抖动 | MEMCHECK |
+|---|---|---|---|---|---|
+| 开机静置 | 26 | 4,811,897 B | 1 | 1,176,188 B / 4,854 | — |
+| 一次网络会话 | 26→27 | +28,672 B | 1→1 | **+1,136,929 B / +2,849** | `gap cause=below-floor`，internalGap 130,500 |
+| 文字设置 10 轮 | 26→27 | +80,544 B | 1→1 | **+1,948,252 B / +5,847** | 同上 |
+
+- 归因结果（`exp/memledger_resolve.py`，17 个站点）：`fiFontMalloc` 1,024,804×5、
+  `emoji_font::install` 844,596、`epd_hl_init` 831,744+415,872+415,872、
+  `hyphenation::loadBlob` 326,967×6、`system_font_pack::begin` 300,512、
+  **四个** 103,968 帧缓冲站点（`EpdiyLcdDriver::begin`×2、`epdiyLcdBegin`、
+  `FreeInkDisplay::allocFrameBufferStorage`）、`xTaskCreatePinnedToCoreWithCaps` 98,304×2、
+  `ui_script_font::begin` 49,332、`InxRecentActivity::tryLoadCoverCache` 33,302、
+  `GfxRenderer::setBandUpdates` 103,968、`drawBitmapGrayscale16` 14,592。
+  ★ 契约表因此被**改正**四处（framebuffer 由 1 块改 4 块、新增 hlBuffers / bandSnapshot /
+  coverCache），并把 `display.scanInternal` 标成 measured=false。
+- 回归门槛：`exp/refresh_soak.py --no-photo` **36/36**，0 欠载 / 0 Frame failed /
+  0 unaligned band / 0 崩溃 —— 这是"全局包装 malloc/free 会不会拖垮 16 µs/行的喂给"
+  这个问题的实测答案（在本场景集内：不会）。
+- **两次工具纠正了我自己**（这两条比数字值钱）：
+  1. 归因地址最初取在 helper 帧里，整表解析成 `__wrap_heap_caps_malloc+0x16`
+     —— 一张"归因了任何东西都没有"的满表；改成每个 wrapper 内的宏。
+  2. 2 KiB 门槛 + 移位散列让表在 43 个块就开始挤行，`ui_script_font` 的行被挤掉时
+     我几乎据此宣布"又抓到一条没有配对的释放"；查代码发现 `release()` 无调用者，
+     内存还活着。→ **没有配对判据的"消失"不是证据**；散列改乘法、门槛提到 8 KiB、
+     dump 措辞改成"离开表格（释放或被挤掉）"并把 steals 作为读判据。
+- 仍未闭合（写清楚，不算已验证）：
+  * **内部 RAM 的归因几乎为零**（`internal=0`，gap 130,500 B，cause=below-floor）：
+     内部 RAM 的持有者都在 8 KiB 门槛以下，本设计看不到"谁"，只看到"量"。
+     下一步要么按区域分档门槛（内部 2 KiB / PSRAM 8 KiB），要么与
+     `CMD:HEAPINFO` 的 region map 并读；在那之前 `yieldOrder()` 不接管 `prepare()` 的判定。
+  * 每页面板耗时未做 A/B：`CMD:READ /JJWXC/…` 被 DRM 拒绝（见下），阅读器没能打开，
+     所以只有 soak 的 36/36，没有"接线前后每页毫秒数"的对照。
+- 顺带在真机上看到的两件事（都不是本轮引入，也都没有为验证去触发登录）：
+  1. `[BKEY] wrapped by another identity or tampered` → `book key not for this device`：
+     用户这张卡上的 `.key` 是**旧的 NVS 秘密（v1）**包裹的，而他那次整片网页刷写已经
+     把 NVS 秘密换掉。§71.8 的硬件身份 v2 只保护**今后写入的键**，救不了已写坏的旧键，
+     所以那本书需要「重新缓存」。这正是 §71.8 里写明"未做真机验证"的那一条被真机撞上了。
+  2. `shelf redirected … the session is dead`：设备 `sid` 仍失效（与 §20.7 同一状态）。
