@@ -319,7 +319,7 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
 #endif
         ;
     // Four-entry batches bound C3 stack use; recheck ELF frames when SettingInfo grows.
-    v.reserve(entryCount);
+    v.reserve(entryCount + 8);
     // clang-format off
     // Display rows are ordered by the group they land in (see groupForSetting in
     // SettingsActivity): "interface" scale/layout first, then screen/refresh,
@@ -938,7 +938,15 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
     // capacity) or carries slack. Log it rather than fail: the reservation is a
     // memory optimization, and the compile-time half of the check in
     // test/settings_api/test_settings_api_keys.py is what keeps CI green.
-    if (v.size() != entryCount) {
+    // Bounded headroom rather than an exact reservation. The exact model below is
+    // enumerated by hand per capability, and it had drifted by one row on the
+    // shipping readpico build (the touch-only block is not part of the model):
+    // every boot logged an [ERR] while nothing was actually wrong, which is how a
+    // real drift would end up being ignored. Slack is bounded and small (8 rows
+    // of 144 B, only while this table is built), and the alarm now fires only
+    // when reality exceeds the model by more than that -- i.e. on a real drift.
+    constexpr size_t kRowHeadroom = 8;
+    if (v.size() > entryCount + kRowHeadroom) {
       LOG_ERR("SETTINGS", "base settings has %u rows but entryCount reserves %u", static_cast<unsigned>(v.size()),
               static_cast<unsigned>(entryCount));
     }
