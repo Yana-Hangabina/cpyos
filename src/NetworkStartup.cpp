@@ -484,6 +484,15 @@ int joinStation(const char* ssid, const char* password, const bool connect) {
     // than a literal empty string, and so a screen that runs its own connect
     // state machine can ask the driver only to configure the station.
     CommandLock lock;
+#if !defined(SIMULATOR) && !defined(CROSSPOINT_PLUS_PORT)
+    // Prevention, not repair: whatever stopped the driver earlier, a join cannot
+    // be issued on a stopped station if every join starts it first. The call is
+    // idempotent -- ESP_OK when already started -- so it only costs a driver call.
+    const esp_err_t startErr = esp_wifi_start();
+    if (startErr != ESP_OK) {
+      LOG_ERR("NET", "station start before join failed: %d", static_cast<int>(startErr));
+    }
+#endif
     // int, not wl_status_t: the Plus compatibility layer's begin() returns int and
     // an int does not convert implicitly to an unscoped enum, so naming the enum
     // type here would break that target while compiling fine on Arduino.
@@ -740,6 +749,18 @@ bool setModeInternal(GfxRenderer* renderer, const wifi_mode_t mode) {
     CommandLock lock;
     WiFi.setAutoReconnect(true);  // releaseRadio() disables it; every session re-enables
     const bool ok = WiFi.mode(mode);
+#if !defined(SIMULATOR) && !defined(CROSSPOINT_PLUS_PORT)
+    if (ok) {
+      // WiFi.mode() short-circuits when the mode is unchanged, which can hide a
+      // driver that was stopped since (0.8.x keeps it resident between sessions).
+      // Starting here makes "mode says STA but the station is down" impossible.
+      const esp_err_t startErr = esp_wifi_start();
+      if (startErr != ESP_OK) {
+        // ESP_OK when already running; anything else names the driver state.
+        LOG_ERR("NET", "station start after mode failed: %d", static_cast<int>(startErr));
+      }
+    }
+#endif
     if (ok && (mode & WIFI_MODE_STA) != 0) {
       // Kill the modem-sleep path before it can kill the device: with PS enabled,
       // IDF toggles PHY power gating and calls phy_track_pll_init(), which creates
