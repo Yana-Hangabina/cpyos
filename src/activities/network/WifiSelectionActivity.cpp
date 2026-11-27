@@ -432,6 +432,7 @@ void WifiSelectionActivity::onEnter() {
   beginRefused_ = false;
   staleFailureNoted_ = false;
   scanRetryUsed_ = false;
+  hadFailure_ = false;
   const size_t savedCredentialCount = WIFI_STORE.getCredentialCount();
   autoAttemptedSsids.reserve(savedCredentialCount);
 
@@ -937,7 +938,9 @@ void WifiSelectionActivity::attemptConnection() {
     // there), so this screen only reports the final failure -- with the cause the
     // owner already measured: affordability is the one part the sheet can name.
     LOG_ERR("WIFI", "Station initialization failed");
-    connectionError = I18N.get(failureText(wifi_attempt::FailureKind::Refused, !NetworkStartup::canAffiliate(false)));
+    lastFailure_ = failureText(wifi_attempt::FailureKind::Refused, !NetworkStartup::canAffiliate(false));
+    hadFailure_ = true;
+    connectionError = I18N.get(lastFailure_);
     showNetworkError("station init (connect)");
     return;
   }
@@ -1123,7 +1126,9 @@ void WifiSelectionActivity::checkConnectionStatus() {
     beginRefused_ = false;
     LOG_ERR("WIFI", "join not issued; ending the attempt: ssid=%s status=%d reason=%u", selectedSSID.c_str(),
             static_cast<int>(status), static_cast<unsigned>(lastDisconnectReason()));
-    connectionError = I18N.get(failureText(wifi_attempt::FailureKind::Refused, !NetworkStartup::canAffiliate(false)));
+    lastFailure_ = failureText(wifi_attempt::FailureKind::Refused, !NetworkStartup::canAffiliate(false));
+    hadFailure_ = true;
+    connectionError = I18N.get(lastFailure_);
     if (autoConnecting) {
       handleAutoConnectFailure();
       return;
@@ -1147,9 +1152,11 @@ void WifiSelectionActivity::checkConnectionStatus() {
       }
       return;
     }
-    connectionError = I18N.get(failureText(
+    lastFailure_ = failureText(
         wifi_attempt::classifyFailure(status, lastDisconnectReason(), /*refused=*/false),
-        !NetworkStartup::canAffiliate(false)));
+        !NetworkStartup::canAffiliate(false));
+    hadFailure_ = true;
+    connectionError = I18N.get(lastFailure_);
     LOG_ERR("WIFI", "join rejected: ssid=%s status=%d reason=%u events=%u", selectedSSID.c_str(),
             static_cast<int>(status), static_cast<unsigned>(lastDisconnectReason()),
             static_cast<unsigned>(readAttemptSnapshot().disconnectEvents));
@@ -2491,10 +2498,19 @@ void WifiSelectionActivity::onComplete(const bool connected) {
   if (completed_) return;
   completed_ = true;
   ActivityResult result;
-  result.isCancelled = !connected;
-  if (connected) {
-    result.data = WifiResult{true, selectedSSID, connectedIP};
+  // `isCancelled` stays the user's intent (Back). A failure that the sheet can
+  // name is reported through WifiResult so a caller driving a job does not have
+  // to guess between "the user changed their mind" and "the radio said no".
+  result.isCancelled = !connected && !hadFailure_;
+  WifiResult outcome;
+  outcome.connected = connected;
+  outcome.ssid = selectedSSID;
+  outcome.ip = connected ? connectedIP : std::string();
+  if (!connected && hadFailure_) {
+    outcome.failed = true;
+    outcome.failure = static_cast<int>(lastFailure_);
   }
+  result.data = std::move(outcome);
   setResult(std::move(result));
   finish();
 }

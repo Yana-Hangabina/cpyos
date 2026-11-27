@@ -486,6 +486,18 @@ void SettingsActivity::selectMainTabContentEdge(const MainTabContentEdge edge) {
   moveRingTo(edge == MainTabContentEdge::First ? firstSelectableRing() : lastSelectableRing());
 }
 
+bool SettingsActivity::saveSettingsChecked() {
+  if (SETTINGS.saveToFile()) return true;
+  LOG_ERR("SET", "settings save failed");
+  fault::raise(fault::Code::SettingsSaveFailed);
+  static const char* kOk[] = {"OK"};
+  // Reuse the SD wording: the write is what failed, and this is the one thing
+  // the user can act on (free space / reseat the card).
+  optionPopup.showMessage(tr(STR_ERROR_MSG), tr(STR_FONT_EXTRAS_STORAGE), kOk, 1, 0, [](int) {});
+  requestUpdate();
+  return false;
+}
+
 void SettingsActivity::rebuildSettingsLists() {
   displaySettings.clear();
   readerSettings.clear();
@@ -999,13 +1011,13 @@ bool SettingsActivity::handleButtons() {
     if (subpage_) {
       // A child page always leaves in one press (header arrow, Back key or
       // edge gesture): it returns to My/Search, not Home.
-      SETTINGS.saveToFile();
+      saveSettingsChecked();
       finish();
     } else if (ringPos() > 0) {
       activeNav().selected = 0;
       requestUpdate();
     } else {
-      SETTINGS.saveToFile();
+      saveSettingsChecked();
       onGoHome();
     }
     return true;
@@ -1071,7 +1083,7 @@ void SettingsActivity::toggleCurrentSetting() {
         valueSetter(static_cast<uint8_t>(idx));
         if (managedPicker) return;
         syncQuickResumeTimeoutForSleepScreen(sleepScreenChanged, quickResumeTimeoutChanged);
-        SETTINGS.saveToFile();
+        saveSettingsChecked();
         rebuildSettingsLists();
       };
       if (!setting.enumStringValues.empty()) {
@@ -1126,7 +1138,7 @@ void SettingsActivity::toggleCurrentSetting() {
               gpio.stopHapticFeedback();
 #endif
             syncQuickResumeTimeoutForSleepScreen(sleepScreenChanged, quickResumeTimeoutChanged);
-            SETTINGS.saveToFile();
+            saveSettingsChecked();
             rebuildSettingsLists();
           });
       requestUpdate();
@@ -1162,7 +1174,7 @@ void SettingsActivity::toggleCurrentSetting() {
     // Every child page returns here through ActivityManager's Pop; make sure the
     // settings list is both rebuilt (values may have changed) and repainted.
     auto resultHandler = [this](const ActivityResult&) {
-      SETTINGS.saveToFile();
+      saveSettingsChecked();
       rebuildSettingsLists();
       requestUpdate();
     };
@@ -1234,7 +1246,7 @@ void SettingsActivity::toggleCurrentSetting() {
           return;
         }
         startActivityForResult(std::move(activity), [this](const ActivityResult&) {
-          SETTINGS.saveToFile();
+          saveSettingsChecked();
           // Keep the connection for the idle timeout instead of restarting to
           // reclaim the driver heap; My/Settings both use this same policy.
           rebuildSettingsLists();
@@ -1386,7 +1398,7 @@ void SettingsActivity::toggleCurrentSetting() {
 #endif
       case SettingAction::ManageDictionaries:
         startActivityForResultWith<DictionaryDownloadActivity>([this](const ActivityResult&) {
-          SETTINGS.saveToFile();
+          saveSettingsChecked();
           rebuildSettingsLists();
           requestUpdate();
         });
@@ -1409,7 +1421,7 @@ void SettingsActivity::toggleCurrentSetting() {
         // re-run on Pop (see ActivityManager::loop()), so a language switch
         // needs an explicit rebuild here rather than the generic resultHandler.
         startActivityForResultWith<LanguageSelectActivity>([this](const ActivityResult&) {
-          SETTINGS.saveToFile();
+          saveSettingsChecked();
           rebuildSettingsLists();
         });
         break;
@@ -1478,7 +1490,7 @@ void SettingsActivity::toggleCurrentSetting() {
   }
 
   syncQuickResumeTimeoutForSleepScreen(sleepScreenChanged, quickResumeTimeoutChanged);
-  SETTINGS.saveToFile();
+  saveSettingsChecked();
   if (setting.valuePtr == &CrossPointSettings::networkType) {
     // Official firmware semantics: the transport is chosen at boot, so a change
     // takes effect after a restart instead of switching under live sockets.
@@ -1572,7 +1584,7 @@ void SettingsActivity::openOtaUpdate() {
   }
 #else
   if (startActivityForResultWith<OtaUpdateActivity>([this](const ActivityResult&) {
-        SETTINGS.saveToFile();
+        saveSettingsChecked();
         rebuildSettingsLists();
       })) {
     return;
@@ -1588,7 +1600,7 @@ void SettingsActivity::openSleepTimeoutPicker() {
       [this](const ActivityResult& result) {
         if (!result.isCancelled) {
           SETTINGS.sleepTimeoutMinutes = static_cast<uint8_t>(std::get<IntervalResult>(result.data).value);
-          SETTINGS.saveToFile();
+          saveSettingsChecked();
         }
         requestUpdate();
       },
@@ -1605,7 +1617,7 @@ void SettingsActivity::openBuzzerStrengthPicker() {
         if (!result.isCancelled) {
           const int value = std::get<IntervalResult>(result.data).value;
           SETTINGS.buzzerStrength = static_cast<uint8_t>(std::clamp(value, 0, 100));
-          SETTINGS.saveToFile();
+          saveSettingsChecked();
           BuzzerFeedback::preview(static_cast<BuzzerFeedback::Pitch>(SETTINGS.buzzerPitch),
                                   SETTINGS.buzzerStrength);
         }
@@ -1630,7 +1642,7 @@ void SettingsActivity::openReadingBackgroundMenu() {
                    SETTINGS.readingBackgroundEnabled ? 1 : 0, [this](const int selected) {
                      if (selected == 0) {
                        SETTINGS.readingBackgroundEnabled = 0;
-                       SETTINGS.saveToFile();
+                       saveSettingsChecked();
                        requestUpdate();
                        return;
                      }
@@ -1652,7 +1664,7 @@ void SettingsActivity::openReadingBackgroundPicker() {
         status_card::showWait(renderer, tr(STR_LOADING_POPUP), nullptr, nullptr, -1, false, millis());
         if (readingBackground::createCacheFromPng(renderer, selected->path.c_str())) {
           SETTINGS.readingBackgroundEnabled = 1;
-          SETTINGS.saveToFile();
+          saveSettingsChecked();
           requestUpdate();
         } else {
           optionPopup.show(StrId::STR_FAILED_LOWER, OK_OPTION, static_cast<int>(std::size(OK_OPTION)), 0, [](int) {});
@@ -1682,7 +1694,7 @@ void SettingsActivity::openSleepImagePicker(const char* destPath, uint8_t CrossP
         // renderer's Bitmap path streams it row by row; no full-frame buffer.
         if (PngToBmpConverter::pngFileToBmpFile(selected->path.c_str(), destPath, /*crop=*/false)) {
           SETTINGS.*stylePtr = customValue;
-          SETTINGS.saveToFile();
+          saveSettingsChecked();
           rebuildSettingsLists();
           requestUpdate();
         } else {

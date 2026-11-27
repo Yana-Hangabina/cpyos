@@ -116,6 +116,12 @@ CrashHistory getCrashHistory() { return {}; }
 
 bool isRebootFromPanic() { return esp_reset_reason() == ESP_RST_PANIC; }
 
+bool isRebootUnexplained() {
+    const esp_reset_reason_t reason = esp_reset_reason();
+    return reason == ESP_RST_TASK_WDT || reason == ESP_RST_INT_WDT || reason == ESP_RST_WDT ||
+           reason == ESP_RST_BROWNOUT;
+}
+
 bool isRebootDeliberate() {
     switch (esp_reset_reason()) {
         case ESP_RST_USB:

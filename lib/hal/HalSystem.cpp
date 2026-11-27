@@ -302,7 +302,9 @@ void begin() {
 }
 
 void checkPanic() {
-  if (isRebootFromPanic()) {
+  // An unexplained reset has no panic message but the fault ring is exactly the
+  // evidence the next report needs; write it before the ring can be overwritten.
+  if (isRebootFromPanic() || isRebootUnexplained()) {
     auto panicInfo = getPanicInfo(true);
     auto file = Storage.open("/crash_report.txt", O_WRITE | O_CREAT | O_TRUNC);
     if (file) {
@@ -668,6 +670,12 @@ std::string getPanicInfo(bool full) {
 
     return info;
   }
+}
+
+bool isRebootUnexplained() {
+  const esp_reset_reason_t reason = esp_reset_reason();
+  return reason == ESP_RST_TASK_WDT || reason == ESP_RST_INT_WDT || reason == ESP_RST_WDT ||
+         reason == ESP_RST_BROWNOUT;
 }
 
 bool isRebootFromPanic() {
