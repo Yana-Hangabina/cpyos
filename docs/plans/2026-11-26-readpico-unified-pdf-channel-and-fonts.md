@@ -3697,3 +3697,25 @@ screen=Crash stage=enter crash#1 (new address) mem=35211/24564 psram=723388 up=4
 | 5 | 打开旧 key 的晋江书 → 重新缓存 | Wi-Fi 能连上（不再静默回首页）；返回后首页无 邪/世纪 方框 |
 | 6 | 制造一次 bad_alloc（bench：`CMD:CRASHTEST new`） | 崩溃屏出现 `new=<size>B heap=<free>K/<largest>K`，且屏幕本身可翻页 |
 | 7 | 搜索/打开含 冥 的书名 | 出现缺字提示并可进入「扩展字体」安装 cjk-full（3,500 档不含此字，属覆盖限制） |
+
+### 22.8 不靠日志收口：把每条分支在代码里闭死（2026-11-27 第二轮）
+
+用户明确：现场反馈拿不到串口日志，三个版本还没好。所以本轮不再"等下一份报告确认分支"，而是把
+**所有已知分支**都做成自愈，并把诊断放到屏幕上：
+
+- **Wi-Fi 恢复上移到唯一属主**（`NetworkStartup`，`04e03d9b`）：
+  `setModeInternal()` 在 400 ms 重试仍失败后**重启驱动一次**（disconnect → `esp_wifi_stop`
+  → 150 ms → `esp_wifi_start`，不碰 mode-off/deinit）再应用一次模式；`joinStation()` 在
+  "`WL_CONNECT_FAILED` 且没有任何新断开事件"（= join 从未上过空口）时同样重启并**重新发起 join 一次**。
+  这样 sheet、待机静默重连、晋江缓存队列三条路径**共用同一恢复策略**，sheet 里那份局部恢复已删除。
+  Plus 端口与模拟器返回 false（compat 层自管链路）。
+- **字体角色看门狗**（`760f1f44`）：主循环每秒检查 UI 实际使用的四个角色
+  （`UI_10/UI_12/SMALL/CONTROL_18`）是否已注册；缺失就在渲染锁内 `ensureLoaded()` +
+  `typography::apply()` 重建并重绘，记 `STR-07`。不再依赖"哪条路径记得恢复" —— 这直接消除
+  "设置标签空白"和"联网后缺字方框"的任何未知成因。
+- **崩溃屏零分配 + `new=<size>`**（上一轮）让下一次崩溃的照片自带分配大小与堆余量；
+  即使拿不到串口，也够定位。
+- 构建自证：readpico SUCCESS（RAM 98,616 B / Flash 95.7%），镜像内含
+  `join refused without a radio event`、`station mode still refused`、
+  `UI font roles were unbound`、`new=%uB heap=%uK/%uK`；`test_fault_codes`（新增 STR-07）、
+  `test_crash_screen_alloc`、`test_new_trace_wiring` 全绿。
