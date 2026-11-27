@@ -10,6 +10,7 @@
 #include <HalSystem.h>
 #include <Logging.h>
 #include <Memory.h>
+#include <StackSafety.h>
 #include <ReleaseJsonParser.h>
 #include <esp_ota_ops.h>
 #include <esp_partition.h>
@@ -217,8 +218,15 @@ bool packRangeValid(const esp_partition_t* partition, const uint32_t offset, con
   return true;
 }
 
+// Erasing and writing a data partition from a PSRAM-stack task invalidates that
+// task's own stack mid-image: the result is a half-written pack, not a failed
+// download. Packs are written from the loop task by contract; this is the backstop.
 bool writePackFromFile(const esp_partition_t* partition, const char* path, const uint32_t offset, const uint32_t size,
                        const uint32_t limit, const std::function<void(size_t)>& onProgress) {
+  if (!memory::internalFlashAllowed(fault::Code::OtaPackWriteRefused)) {
+    LOG_ERR("OTA", "pack write refused: this task stack is in PSRAM");
+    return false;
+  }
   if (!packRangeValid(partition, offset, size, limit)) {
     LOG_ERR("OTA", "pack range rejected: off=0x%x size=%u limit=0x%x", static_cast<unsigned>(offset),
             static_cast<unsigned>(size), static_cast<unsigned>(limit));
@@ -742,6 +750,16 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
   LOG_ERR("OTA", "refusing to install: OTA is disabled on this port");
   return WRONG_DEVICE_ERROR;
 #endif
+  // esp_ota_begin/write/end and esp_ota_set_boot_partition all erase or program
+  // internal flash, which disables the cache while they run. On a PSRAM-stacked
+  // task that removes the caller's own stack from under it (IDF asserts), and a
+  // half-written slot is worse than no update at all. The install is driven by
+  // an Activity on the loop task by contract; this is the backstop, and it
+  // refuses before the partition is opened so the running image stays intact.
+  if (!memory::internalFlashAllowed(fault::Code::OtaInstallRefused)) {
+    LOG_ERR("OTA", "install refused: this task stack is in PSRAM");
+    return INTERNAL_UPDATE_ERROR;
+  }
   if (!isUpdateNewer()) {
     return UPDATE_OLDER_ERROR;
   }

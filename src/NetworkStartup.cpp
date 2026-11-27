@@ -5,6 +5,7 @@
 #include <HalClock.h>
 #include <HalMemory.h>
 #include <Logging.h>
+#include <StackSafety.h>
 #include <WiFi.h>
 
 #if !defined(SIMULATOR)
@@ -554,7 +555,7 @@ bool flushDeepRelease() {
   return false;
 #else
   if (!gDeepReleasePending) return false;
-  if (esp_ptr_external_ram(esp_cpu_get_sp())) return false;
+  if (!memory::internalFlashAllowed(fault::Code::RadioDeepReleaseRefused)) return false;
   gDeepReleasePending = false;
   return releaseRadioDeep();
 #endif
@@ -598,7 +599,7 @@ bool releaseRadioDeep() {
   // from being saved for the rest of the session (a connected-function bug that
   // would only show up the next boot).  Setting it before the next init is fine.
   esp_wifi_set_storage(WIFI_STORAGE_FLASH);
-  if (esp_ptr_external_ram(esp_cpu_get_sp())) {
+  if (!memory::internalFlashAllowed(fault::Code::RadioStorageSwitchRefused)) {
     LOG_INF("NET", "deep radio release ran on a PSRAM stack; storage was RAM, no flash write");
   }
   resumeTimeSync();

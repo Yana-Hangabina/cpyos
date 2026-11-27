@@ -107,6 +107,36 @@ do not make the firmware globally OOM-safe: ordinary `std::string` and
 disabled. Bound external lengths, reserve before append loops, and avoid
 unbounded container growth on device-controlled input.
 
+## Two consequences of disabled exceptions and PSRAM stacks
+
+Because `-fno-exceptions` is in force and the render task's stack lives in
+PSRAM, two ordinary C++/IDF constructs are not "risky" but fatal, and each has
+exactly one owner:
+
+1. **`memory::guardInternalFlash()`** (`lib/Memory/StackSafety.{h,cpp}`). Any
+   operation that erases or programs internal SPI flash runs with the cache
+   disabled, which takes away the stack of a PSRAM-stacked caller -- IDF asserts
+   in `esp_task_stack_is_sane_cache_disabled()`. Ask the owner before the call
+   and treat a refusal as *unknown*, never as *absent*: caching a refusal is how
+   a working language pack or font carrier silently becomes English or tofu.
+   Enforced site by site by `scripts/tests/test_internal_flash_guard.py`, which
+   also checks that file-local predicates delegate to the owner instead of
+   re-deriving the rule, and that `Activity::onEnter()`/`onExit()` bodies do no
+   flash I/O and no throwing allocation (a hook may run on either task).
+2. **`callbacks::call` / `callbacks::callOr`**
+   (`lib/Callbacks/InvokeCallback.{h,cpp}`). Calling an empty `std::function`
+   *throws* `std::bad_function_call` even here; with no landing pad it reaches
+   `std::terminate` and `abort()`. Theme row formatters default to `nullptr`, so
+   this is a normal-path crash, not an exotic one. Use the wrappers for every
+   possibly-null callback and every popup/navigation handler; the wrapper logs
+   one line per site per boot, so a degraded column is never mistaken for
+   intended behaviour. Enforced by
+   `scripts/tests/test_callback_invocation_guard.py`.
+
+Host regressions: `test/stack_safety/`, `test/invoke_callback/`. Device-side
+proof and how to read a crash screen: [testing-and-debugging.md](testing-and-debugging.md),
+"Crash self-diagnosis without serial logs".
+
 ## Optional PSRAM
 
 ESP32-C3 remains the no-PSRAM baseline. On targets declaring

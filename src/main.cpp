@@ -8,6 +8,7 @@
 #include <Epub.h>
 #include <FontCacheManager.h>
 #include <FontDecompressor.h>
+#include <FaultLog.h>
 #include <GfxRenderer.h>
 #include <HalClock.h>
 #include <HalDisplay.h>
@@ -71,6 +72,8 @@
 #endif
 #if defined(CROSSPOINT_SYSTEM_FONT_PACK)
 #include "SystemFontPack.h"
+#include <InvokeCallback.h>
+#include <StackSafety.h>
 #include "SystemCoreFont.h"
 #include "Typography.h"
 #endif
@@ -229,6 +232,11 @@ void scanWatchdogTask(void*) {
     const unsigned long deadline = s_scanWatchdogDeadlineMs;
     if (deadline != 0 && static_cast<long>(millis() - deadline) > 0) {
       ESP_LOGE("SCANWD", "panel push did not return in time; restarting");
+      // Recorded before the restart, which is the only reason it can be recorded
+      // at all: a hung push produces no panic message, so without this the ring
+      // would show a clean boot followed by nothing. raise() neither allocates nor
+      // locks, so it is safe to call from here.
+      fault::raise(fault::Code::PanelPushHang);
       vTaskDelay(pdMS_TO_TICKS(100));
       esp_restart();
     }
@@ -243,6 +251,7 @@ void armScanWatchdog(const uint32_t timeoutMs) {
       s_scanWatchdogStarted = true;
     } else {
       ESP_LOGE("SCANWD", "watchdog task creation failed (internal RAM); area push unguarded");
+      fault::raise(fault::Code::ScanWatchdogAbsent);
     }
   }
   s_scanWatchdogDeadlineMs = millis() + timeoutMs;
@@ -1277,6 +1286,12 @@ void setup() {
 #endif
 
   HalSystem::begin();
+  // -fno-exceptions means a thrown std::exception (empty std::function, absurd
+  // container size, failed allocation) reaches std::terminate and abort() with
+  // nothing but a PC. These two hooks turn that PC into a named exception plus
+  // the live screen/stage/heap context, which is what a photo of the crash
+  // screen can actually be diagnosed from. Installed before any allocation.
+  HalSystem::installCppFailureHandlers();
 #if defined(CROSSPOINT_PDF_XIP) && defined(CROSSPOINT_PDF_DEBUG_LOG_HEADER)
   // Read-only: says whether the installed engine is for this app contract before
   // any document is opened (the board's console cannot be driven). The dev HEAD
@@ -1731,7 +1746,11 @@ void setup() {
   allowSleepAt = millis() + 2000;
 
   // Serial-only: start the stuck detector that names the blocking lock.
-  xTaskCreate(stuckDetectorTask, "stuckdet", 3072, nullptr, 0, nullptr);
+  if (xTaskCreate(stuckDetectorTask, "stuckdet", 3072, nullptr, 0, nullptr) != pdPASS) {
+    // The forensics reporter itself could not start: a later freeze would then be
+    // unfalsifiable (AGENTS 49), so that fact belongs in the ring.
+    fault::raise(fault::Code::StuckDetectorAbsent);
+  }
 }
 
 
@@ -1920,6 +1939,11 @@ void loop() {
   static uint16_t lastBatteryShown = 0xFFFF;
   if (millis() - lastBatterySampleMs >= 1000) {
     lastBatterySampleMs = millis();
+    // The crash record reads these numbers instead of querying the heap inside
+    // the panic handler: a mutex-taking heap walk in panic context is not safe,
+    // and "how much memory did it have when it died" is the one thing both
+    // crash classes need answered.
+    HalSystem::snapshotCrashAmbience();
     powerManager.getBatteryPercentage();
     if (powerManager.batteryPercentageKnown()) {
       const uint16_t shown = powerManager.batteryDisplayPercent();
@@ -2655,6 +2679,77 @@ void loop() {
                          (unsigned)ESP.getMaxAllocHeap(), (unsigned)ESP.getFreePsram());
         heap_caps_print_heap_info(MALLOC_CAP_INTERNAL);
         logSerial.flush();
+#if CROSSPOINT_SERIAL_BENCH
+      } else if (cmd.startsWith("CRASHTEST")) {
+        // The crash screen is only worth having if it can be proven to carry a
+        // diagnosis, and the field reports had nothing to carry. Each mode is a
+        // deliberate end-to-end test of one failure class:
+        //   guarded  - an unset callback through the owner: must NOT crash, and
+        //              must log "empty callback skipped" (the fix working).
+        //   func     - an unset callback called bare: aborts, and the crash
+        //              screen must come back naming St17bad_function_call.
+        //   new      - a failed allocation: same, naming bad_alloc, with the
+        //              heap numbers from the last snapshot.
+        //   flash    - forces the PSRAM-stack verdict and asks a guarded flash
+        //              site: must refuse and report "unknown", never read.
+        // Bench-only: a release image must not be able to crash itself.
+        const String mode = cmd.substring(9);
+        if (mode == "guarded") {
+          const std::function<int(int)> unset;
+          const int value = callbacks::callOr<int>("bench.guarded", unset, -1, 3);
+          logSerial.printf("CRASHTEST guarded: degraded to fallback=%d, no crash\n", value);
+        } else if (mode == "func") {
+          const std::function<void(int)> unset;
+          logSerial.println("CRASHTEST func: calling an empty std::function");
+          logSerial.flush();
+          unset(1);  // cb-fixture: deliberate bad_function_call -> terminate -> abort
+        } else if (mode == "new") {
+          logSerial.println("CRASHTEST new: asking for an impossible allocation");
+          logSerial.flush();
+          const auto* block = new char[1u << 30];  // cb-fixture: deliberate bad_alloc
+          logSerial.printf("CRASHTEST new: unexpectedly ok %p\n", static_cast<const void*>(block));
+          delete[] block;
+        } else if (mode == "flash") {
+          memory::debugOverrideFlashGuard(1);
+          const bool present = system_core_font::carrierPresent();
+          const auto status = system_core_font::status();
+          memory::debugOverrideFlashGuard(-1);
+          logSerial.printf("CRASHTEST flash: carrierPresent=%d problem=%s\n", static_cast<int>(present),
+                           system_core_font::problemName(status.problem));
+        } else {
+          logSerial.println("CRASHTEST: use guarded|func|new|flash");
+        }
+      } else if (cmd.startsWith("CRASHSTATS")) {
+        // Correlating two field reports needs one number and one address, not a
+        // log. `same` means the newest two failures share a crash PC.
+        const auto history = HalSystem::getCrashHistory();
+        const auto ctx = HalSystem::getCrashContext();
+        logSerial.printf("CRASHSTATS streak=%u recorded=%u repeats=%d current=%08X",
+                         static_cast<unsigned>(history.streak), static_cast<unsigned>(history.count),
+                         static_cast<int>(history.repeats()), static_cast<unsigned>(ctx.pc));
+        for (uint8_t i = 0; i < history.count; ++i) {
+          logSerial.printf("\n  #%u pc=%08X at %ums", static_cast<unsigned>(i), static_cast<unsigned>(history.pc[i]),
+                           static_cast<unsigned>(history.uptimeMs[i]));
+        }
+        logSerial.println();
+      } else if (cmd.startsWith("FAULTS")) {
+        // The ring in the exact form the crash screen and crash_report.txt use.
+        // Reading it after CMD:CRASHTEST, or after a refused flash read, is how the
+        // whole chain -- site, guard, code, screen -- is verified without needing
+        // anybody to take a photograph.
+        char codes[fault::kLineCapacity];
+        fault::formatLine(codes, sizeof(codes), fault::kCapacity, nullptr);
+        logSerial.printf("FAULTS %s", codes[0] != '\0' ? codes : "none recorded");
+        if (fault::assertLocation()[0] != '\0') logSerial.printf(" at %s", fault::assertLocation());
+        logSerial.println();
+        fault::Slot slots[fault::kCapacity];
+        const uint8_t recorded = fault::copy(slots, fault::kCapacity);
+        for (uint8_t i = 0; i < recorded; ++i) {
+          char detail[160];
+          fault::formatDetail(detail, sizeof(detail), slots[i]);
+          logSerial.printf("  %s\n", detail);
+        }
+#endif
 #if defined(BOARD_HAS_PSRAM) && defined(CROSSPOINT_BOOKSOURCE_JJWXC)
       } else if (cmd.startsWith("TLSPROBE")) {
         // Diagnostic-only: handshake probe, plus an optional HTTP/1.1 exchange.
