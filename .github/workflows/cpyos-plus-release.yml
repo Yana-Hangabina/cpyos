@@ -191,6 +191,9 @@ jobs:
             --partitions ports/metalio_plus/partitions_plus_ota.csv \
             --out build/data_manifest_plus.txt
 
+      - name: "Gate: data packs are target-scoped and match their digests"
+        run: python3 -m unittest scripts.tests.test_plus_release_bundle -v
+
       - name: Stage the release asset
         run: |
           set -euo pipefail
@@ -208,14 +211,16 @@ jobs:
           # The image runs without them, but the UI subset lacks the common
           # Han reading face and 33 languages fall back to English; flash them
           # with ports/metalio_plus/scripts/flash_plus_data.py.
-          cp build/pinyin.dat "dist/cpyos-plus/$BASE/pinyin.dat"
-          cp build/web_pack.dat "dist/cpyos-plus/$BASE/web_pack.dat"
-          cp build/hyphen.dat "dist/cpyos-plus/$BASE/hyphen.dat"
-          cp build/i18n_pack.dat "dist/cpyos-plus/$BASE/i18n_pack.dat"
-          cp build/emoji.dat "dist/cpyos-plus/$BASE/emoji.dat"
-          cp build/cjk_core.dat "dist/cpyos-plus/$BASE/cjk_core.dat"
-          cp build/data_manifest_plus.txt "dist/cpyos-plus/$BASE/data_manifest_plus.txt"
-          (cd "dist/cpyos-plus/$BASE" && sha256sum * > SHA256SUMS)
+          #
+          # Published as plus-<build name>, not the plain name: i18n_pack.dat and
+          # web_pack.dat differ between the targets (same size, different bytes),
+          # and 0.8.3 published both targets' packs under the same asset names in
+          # one release -- last writer wins, so every hash-checking installer
+          # refused a pack and a non-checking one wrote the other target's bytes.
+          # The bundler also re-verifies every blob against the manifest digest,
+          # so the two targets' packs cannot be mixed up inside one bundle.
+          python3 scripts/plus_release_bundle.py --out "dist/cpyos-plus/$BASE"
+          (cd "dist/cpyos-plus/$BASE" && sha256sum * > plus-SHA256SUMS)
 
       - name: Publish to the CloudZao firmware market
         env:

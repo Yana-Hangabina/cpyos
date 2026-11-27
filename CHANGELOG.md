@@ -2,6 +2,14 @@
 
 CPYOS 的版本号来自 `platformio.ini` 的 `[crosspoint] version`，Git tag 与它一致（不带 `v`）。每个版本的完整安装包、应用固件、OTA 清单和校验和见 [Releases](https://github.com/Yana-Hangabina/cpyos/releases)。
 
+## 未发布
+
+- 修复 0.8.3 发布资产里 Plus 与 Read Pico 数据包同名互相覆盖（`i18n_pack.dat`、
+  `web_pack.dat` 两目标字节不同）：Plus 数据包改为 `plus-<构建文件名>` 发布，
+  `scripts/plus_release_bundle.py` 打包前逐个校验 manifest 摘要，
+  `flash_plus_data.py` 在 manifest 旁解析数据包；新增
+  `scripts/tests/test_plus_release_bundle.py` 门禁。
+
 ## 0.8.0 — 2026-11-24
 
 > Read Pico `0.8.0-rp` · Metalio E-INK4 Plus `0.8.0-e4p`
