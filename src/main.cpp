@@ -47,6 +47,7 @@
 #include "BootTimings.h"
 #include "BackgroundWork.h"
 #include "CrossPointSettings.h"
+#include "FontHealth.h"
 #include "NetworkStartup.h"
 #include <MemoryLedger.h>
 #include "FontRestorePolicy.h"  // the pairing rule for NetworkStartup's render-memory reclaim
@@ -1823,92 +1824,10 @@ void loop() {
   // subset. Reload it as soon as the network no longer needs the room. Until
   // this pairing existed every screen drawn after a network entry boxed
   // characters the data partition carries (0.8.2: "晋江书籍列表一堆缺字").
-  {
-    font_restore::Situation situation;
-    situation.pending = NetworkStartup::renderMemoryRestorePending();
-    situation.radioIdle = NetworkStartup::radioIdle();
-    situation.stationClaimed = NetworkStartup::stationClaimed();
-    situation.networkHeld = NetworkStartup::networkHeld() || background_work::active();
-    situation.elapsedMs = static_cast<uint32_t>(millis() - NetworkStartup::renderMemoryArmedAtMs());
-    if (font_restore::due(situation)) {
-      NetworkStartup::clearRenderMemoryRestore();
-      const unsigned long reloadStart = millis();
-      {
-        // The independent render task shares the font maps and resident font objects.
-        RenderLock lock;
-        sdFontSystem.ensureLoaded(renderer);
-        // unloadAll() cleared the role->pack bindings (SdCardFontManager), and only
-        // this function used to reload the faces. Re-applying typography here is what
-        // puts the UI roles back on a CJK face: without it the labels that draw with
-        // the smallText role stayed blank/tofu until some screen happened to re-apply
-        // it (the 0.8.4 "settings labels missing" report). Idempotent and cheap.
-        typography::apply(renderer, SETTINGS.uiFontScale);
-      }
-      // INFO, not DBG: this is the line that proves the reclaim was reverted, and
-      // the serial default level hides debug output (the 0.8.2 report was exactly
-      // a missing revert nobody could see).
-      LOG_INF("MAIN", "render memory reclaimed for the network was given back: %lu ms",
-              static_cast<unsigned long>(millis() - reloadStart));
-#if CROSSPOINT_VECTOR_FONTS
-      if (!sdFontSystem.hasSupplementFonts()) {
-        // Nothing could be stood up (usually PSRAM). Keep the pairing armed with a
-        // fresh timestamp so a later quiet window tries again; re-arming is what
-        // stops this from spinning the reload on every loop pass.
-        LOG_ERR("MAIN", "reload left no font supplement registered; retrying in a later quiet window");
-        NetworkStartup::rearmRenderMemoryRestore();
-      }
-#endif
-      activityManager.requestUpdate();
-    }
-  }
-
-  // Font-role watchdog. Several paths release or rebuild font state (network
-  // reclaim, BLE start, the browser, WeRead, a failed supplement build), and
-  // whether the UI gets its faces back should not depend on each of them
-  // remembering to restore. Once a second, ask the renderer whether the roles the
-  // UI actually draws with are registered; if any is gone, rebuild them under the
-  // render lock. This is what makes "labels suddenly blank" self-heal regardless
-  // of the cause -- a code-level guarantee instead of a log we cannot collect.
-  {
-    static uint32_t nextFontCheckMs = 0;
-    if (static_cast<int32_t>(millis() - nextFontCheckMs) >= 0) {
-      nextFontCheckMs = millis() + 1000;
-      static constexpr int kUiRoles[] = {UI_10_FONT_ID, UI_12_FONT_ID, SMALL_FONT_ID, CONTROL_18_FONT_ID};
-      bool missing = false;
-      {
-        RenderLock lock;
-        for (const int id : kUiRoles) {
-          if (!renderer.isFontRegistered(id)) {
-            missing = true;
-            break;
-          }
-        }
-      }
-      if (missing) {
-        const unsigned long repairStart = millis();
-        {
-          RenderLock lock;
-          sdFontSystem.ensureLoaded(renderer);
-          typography::apply(renderer, SETTINGS.uiFontScale);
-        }
-        bool stillMissing = false;
-        {
-          RenderLock lock;
-          for (const int id : kUiRoles) {
-            if (!renderer.isFontRegistered(id)) {
-              stillMissing = true;
-              break;
-            }
-          }
-        }
-        LOG_ERR("MAIN", "UI font roles were unbound; rebuilt in %lu ms%s",
-                static_cast<unsigned long>(millis() - repairStart),
-                stillMissing ? " (still incomplete: system font pack unavailable)" : "");
-        fault::raise(fault::Code::FontRolesRebuilt, stillMissing ? 1u : 0u);
-        activityManager.requestUpdate();
-      }
-    }
-  }
+  // Revert the network's font reclaim and rebuild any UI role that an earlier
+  // release/rebuild left unregistered. Shared with the Plus port (its main is not
+  // this file), see src/FontHealth.h.
+  font_health::tick(renderer, activityManager);
 
   gpio.setSharedConfirmPowerShortPressEmitsPower(SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::SLEEP);
   mappedInputManager.update();

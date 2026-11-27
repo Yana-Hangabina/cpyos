@@ -172,6 +172,7 @@ extern "C" void plus_boot_hang_request(void);
 #include "EmojiFont.h"
 #include "activities/Activity.h"
 #include "activities/ActivityManager.h"
+#include "FontHealth.h"
 #if defined(CROSSPOINT_PLUGIN_RUNTIME)
 #include "Memory.h"
 #include "activities/apps/plugins/PluginActivity.h"
@@ -3838,6 +3839,10 @@ extern "C" void cpyos_shell_loop(void) {
         }
     }
     activityManager.loop();
+    // Shared font policy (network reclaim revert + role watchdog). src/main.cpp
+    // is not part of this build, so without this call the Plus target would
+    // keep the reclaim without the restore and the blank-label failure mode.
+    font_health::tick(renderer, activityManager);
     // Battery sampling: the SoC policy averages one accepted sample per second,
     // so the gauge must be read from the loop, never from the renderer (that
     // inversion is why this port's capsule sat at the "no reading" placeholder
