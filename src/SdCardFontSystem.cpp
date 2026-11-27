@@ -1049,6 +1049,10 @@ bool SdCardFontSystem::loadSupplementFonts(GfxRenderer& renderer, uint8_t reader
   // How many UI roles actually ended up with a face. Recorded below so a
   // partly built set is not cached as healthy (see hasSupplementFonts()).
   size_t coveredRoles = 0;
+  // The core is the page-text face; a set whose reader face failed but whose UI
+  // faces loaded looks healthy on every label while books silently fall back to
+  // the app0 subset. That must count as incomplete.
+  bool coreReaderMissing = false;
 
   const bool fourBit = renderer.getGrayscaleLevels() == 16;
   for (const auto& name : families) {
@@ -1125,6 +1129,7 @@ bool SdCardFontSystem::loadSupplementFonts(GfxRenderer& renderer, uint8_t reader
       } else {
         LOG_ERR("SDFS", "font supplement %s: reader face failed at %upt", name.c_str(),
                 static_cast<unsigned>(readerPointSize));
+        if (isCore) coreReaderMissing = true;
       }
     }
 
@@ -1178,7 +1183,7 @@ bool SdCardFontSystem::loadSupplementFonts(GfxRenderer& renderer, uint8_t reader
     supplementFamilies_.push_back(std::move(set));
   }
 
-  const bool complete = !supplementFamilies_.empty() && coveredRoles >= uiRoleCount;
+  const bool complete = !supplementFamilies_.empty() && coveredRoles >= uiRoleCount && !coreReaderMissing;
   supplementComplete_ = complete;
   if (complete) {
     supplementPointSize_ = readerPointSize;
@@ -1193,8 +1198,9 @@ bool SdCardFontSystem::loadSupplementFonts(GfxRenderer& renderer, uint8_t reader
     // photographed -- now it is visible as STR-06 and retried.
     supplementPointSize_ = 0;
     supplementUiRoleCount_ = 0;
-    LOG_ERR("SDFS", "font supplements incomplete: %u of %u UI roles; will retry", static_cast<unsigned>(coveredRoles),
-            static_cast<unsigned>(uiRoleCount));
+    LOG_ERR("SDFS", "font supplements incomplete: %u of %u UI roles%s; will retry",
+            static_cast<unsigned>(coveredRoles), static_cast<unsigned>(uiRoleCount),
+            coreReaderMissing ? ", core reader face failed" : "");
     fault::raise(fault::Code::FontSupplementIncomplete,
                  static_cast<uint32_t>(coveredRoles) | (static_cast<uint32_t>(uiRoleCount) << 16));
   }

@@ -396,6 +396,7 @@ bool recoverStationInternal() {
   return false;  // the compat layer owns the link; nothing to restart here
 #else
   CommandLock lock;
+  const bool autoReconnectWas = WiFi.getAutoReconnect();
   WiFi.setAutoReconnect(false);
   const esp_err_t disconnectErr = esp_wifi_disconnect();
   const esp_err_t stopErr = esp_wifi_stop();
@@ -409,6 +410,9 @@ bool recoverStationInternal() {
     noteActivity();
     return true;
   }
+  // A failed reset must not leave the session with auto-reconnect disabled: every
+  // later candidate would then depend on an explicit begin() in that same screen.
+  WiFi.setAutoReconnect(autoReconnectWas);
   LOG_ERR("NET", "station reset failed: start=%d", static_cast<int>(startErr));
   return false;
 #endif
@@ -559,7 +563,10 @@ void shutdownStation() {
   delay(100);
   WiFi.mode(WIFI_OFF);
   esp_wifi_deinit();
+  // The session ends here, so the SNTP hold setMode() took must go with it: the
+  // hold is owned by the *session*, not by the mode value a caller happens to see.
 #endif
+  resumeTimeSync();
 }
 
 void powerDownRadio() {
@@ -567,6 +574,7 @@ void powerDownRadio() {
   CommandLock lock;
   WiFi.mode(WIFI_OFF);
 #endif
+  resumeTimeSync();
 }
 
 void releaseRadio() {
@@ -576,6 +584,18 @@ void releaseRadio() {
   g_psCheckMs.store(0, std::memory_order_relaxed);
   g_lastNetworkActivityMs.store(millis(), std::memory_order_relaxed);
 #if !defined(SIMULATOR)
+  // A background worker or the standby loop is using the station. Dropping the
+  // association here would tear the join out from under it (its next request
+  // fails and the queue parks as NeedsWifi with no message). Defer to the idle
+  // path, which re-checks the claim before releasing.
+  if (stationClaimed() || networkHeld() || background_work::active()) {
+    LOG_INF("NET", "releaseRadio: a station claim is live; keeping the association");
+    g_idleReleaseEnabled.store(SETTINGS.wifiIdleTimeoutSeconds != 0, std::memory_order_relaxed);
+    return;
+  }
+  // Session-scoped SNTP hold: release ends the session on every path below,
+  // including the cellular early return and the already-NULL mode.
+  resumeTimeSync();
 #if defined(CROSSPOINT_PLUS_PORT)
   // 4G: the compat layer reports the modem link as WIFI_STA (so the Arduino API
   // behaves), which means the teardown below would stop the data path the caller
@@ -605,8 +625,6 @@ void releaseRadio() {
   }
   LOG_INF("NET", "radio released (association dropped, stack intact), mode=%d",
           static_cast<int>(WiFi.getMode()));
-  // The radio session ends here, so the SNTP hold that setMode() took can go.
-  resumeTimeSync();
 #endif
 }
 
@@ -634,6 +652,9 @@ bool releaseRadioDeep() {
       heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   const uint32_t beforeLargest =
       heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  // Session-scoped hold, same rule as releaseRadio(): resume even when the mode is
+  // already NULL, or the hold leaks for the rest of the boot.
+  resumeTimeSync();
   if (WiFi.getMode() == WIFI_MODE_NULL) return true;
   g_idleReleaseEnabled.store(false, std::memory_order_relaxed);
   g_psVerified.store(false, std::memory_order_relaxed);
