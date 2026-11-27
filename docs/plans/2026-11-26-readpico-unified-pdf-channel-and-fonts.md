@@ -3680,7 +3680,9 @@ screen=Crash stage=enter crash#1 (new address) mem=35211/24564 psram=723388 up=4
   而两树的 `data_manifest.py` 都已改成 `asset()` API —— **这是既有漂移，与本轮无关**，
   发布脚本归 public 管，记录待单独收口。
 - **Plus**：`lib/Diagnostics/NewTrace.cpp` 已加入 `cpyos_ui` 源列表（属主加文件三处同步的源列表那一处）。
-  构建结果见下条记录。
+  完整 shell 增量重链 **SUCCESS、0 error**，镜像 **6,626,624 B**（`0x651d40`，槽余 1%）；
+  首轮只有 Plus 失败于 `getPanicMessage` 未在端口 compat 镜像（已补，`7327e04a`）——
+  readpico 全绿不能证明端口，**Plus 必须真编**。
 - **仍未证明（设备侧）**：崩溃屏在真实低堆下的显示、`STR-04` 的数值、Wi-Fi 复位是否解决该台设备、
   邪/世纪 恢复与 冥 的字体扩展指引。验收矩阵见 §22.7。
 
