@@ -1000,7 +1000,14 @@ bool SdCardFontSystem::loadSupplementFonts(GfxRenderer& renderer, uint8_t reader
   // `families`, and the memory-backed branch below is unreachable -- the fallback would be
   // code that exists but never runs.
   const bool residentCore = system_core_font::residentData(nullptr) != nullptr;
-  if ((system_core_font::faceOnSd() || residentCore) &&
+  const system_core_font::Presence corePresence = system_core_font::presence();
+  // A refused probe (PSRAM stack) is "unknown", not "absent": unloading the live
+  // set because the render task happened to ask first would drop the 3,500-glyph
+  // face mid-session. Keep what is registered and retry from an internal stack.
+  if (corePresence == system_core_font::Presence::Unknown && !supplementFamilies_.empty()) {
+    return hasSupplementFonts();
+  }
+  if ((corePresence != system_core_font::Presence::Absent || residentCore) &&
       std::find(families.begin(), families.end(), system_core_font::kFamilyName) == families.end()) {
     families.insert(families.begin(), system_core_font::kFamilyName);
   }
@@ -1022,7 +1029,9 @@ bool SdCardFontSystem::loadSupplementFonts(GfxRenderer& renderer, uint8_t reader
   }
 
   if (families.empty()) {
-    if (!supplementFamilies_.empty()) unloadSupplementFonts(renderer);
+    if (corePresence != system_core_font::Presence::Unknown && !supplementFamilies_.empty()) {
+      unloadSupplementFonts(renderer);
+    }
     supplementPointSize_ = 0;
     supplementComplete_ = false;
     return false;
