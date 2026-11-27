@@ -3887,3 +3887,15 @@ PMU 松手后 ~110 ms 的幽灵按压也能落进 tap 分支。
   新增 `src/util/Shutdown.cpp` 必须 `idf.py reconfigure` 才会进 GLOB（已执行）。
 - 宿主：power_gesture 全过；设置 3 道门禁（api 8192 组合 / row mapping / icons）+ groups 全过；
   `test_settings_translations` 仅剩既有的 `STR_THEME_CPY` 漂移。
+
+### 23.2 0.8.6 发版结果（2026-11-27/28）
+
+- tag `cpyos-0.8.6`；Release 44 资产：readpico 6,009,632 B（`cpyos-0.8.6`/`cpyos`）、
+  Plus 6,620,752 B（`0.8.6-e4p`）+ 分区表 + `plus-*`；CloudZao 发布步骤 success；
+  `latest.json`/`ota/readpico.json`/`downloads/0.8.6/flash-plus.json` 现网 200。
+- 第一次 tag 因"从 dev 整文件复制带入 dev-only API"（powerGestureBlocked / idleShutdownMinutes）
+  导致 Plus 作业失败、readpico 半成品 Release → 删 release+tag 重发（`32b90f60`），随后站点修复
+  `8525c4e5` 走 branch pages 重新部署。
+- readpico 真机（发布镜像 + 六包）：8×`Hash of data verified`、`0.8.6-rp`、i18n 1886 键、
+  补充脸 7 UI 角色完整；HEAPINFO largest 31,732；**实机配对归还**日志 1,910 ms。
+- 待人工验收项见 AGENTS §77。
