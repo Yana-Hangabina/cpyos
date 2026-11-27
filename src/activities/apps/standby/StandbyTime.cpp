@@ -14,11 +14,6 @@ constexpr unsigned kFallbackStartMM = 38;
 
 bool isSynced() { return TimeUtils::isClockValid(); }
 
-bool shouldLightSleep(const uint32_t idleMs, const bool syncActive, const bool wifiActive, const bool usbConnected,
-                      const bool hardwareAllowed) {
-  return hardwareAllowed && idleMs >= kLightSleepIdleMs && !syncActive && !wifiActive && !usbConnected;
-}
-
 void getNowHHMM(const uint32_t fallbackStartMs, unsigned& hh, unsigned& mm) {
   std::tm localTime{};
   const uint32_t now = TimeUtils::getCurrentValidTimestamp();

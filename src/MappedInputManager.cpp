@@ -12,8 +12,18 @@
 #include "CrossPointSettings.h"
 #include "components/HeaderBackTapTarget.h"
 #include "components/UITheme.h"
+#include "util/PowerGestureGate.h"
 
 namespace fui = freeink::ui;
+
+void MappedInputManager::consumePowerGesture(const uint32_t durationMs) {
+  powerGestureBlockedUntilMs_ =
+      power_gesture::extended(powerGestureBlockedUntilMs_, static_cast<uint32_t>(millis()), durationMs);
+}
+
+bool MappedInputManager::powerGestureBlocked() const {
+  return power_gesture::activeAt(static_cast<uint32_t>(millis()), powerGestureBlockedUntilMs_);
+}
 
 void MappedInputManager::update(const bool deferHomeButtonAction) const {
   gpio.update();

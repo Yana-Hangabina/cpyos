@@ -630,6 +630,73 @@ void releaseRadio() {
 
 static bool gDeepReleasePending = false;
 
+// Light-sleep parking state. The driver is stopped, not deinitialised: the
+// station object (and its netifs) survive, so nothing lwIP still references is
+// torn down. Only park() sets the flag, so resume() cannot start a driver a
+// screen deliberately left off.
+static bool g_radioParkedForLightSleep = false;
+static bool g_autoReconnectBeforePark = true;
+
+bool radioInUse() {
+#if defined(SIMULATOR)
+  return false;
+#else
+  if (stationClaimed() || networkHeld() || background_work::active() || radioCommandActive()) return true;
+#if defined(CROSSPOINT_PLUS_PORT)
+  // The cellular transport aliases the station; stopping it would cut the data
+  // path the device is configured to use.
+  if (plus_cellular_active()) return true;
+#endif
+  return WiFi.status() == WL_CONNECTED;
+#endif
+}
+
+bool parkRadioForLightSleep() {
+#if defined(SIMULATOR)
+  return true;
+#else
+  if (WiFi.getMode() == WIFI_MODE_NULL) return true;
+  if (radioInUse()) return false;
+  CommandLock lock;
+#if !defined(CROSSPOINT_PLUS_PORT)
+  // The Plus compat layer has no saved auto-reconnect state of its own (its
+  // setAutoReconnect is a no-op), and its station is never re-armed by Arduino
+  // behind the app's back.
+  g_autoReconnectBeforePark = WiFi.getAutoReconnect();
+#endif
+  WiFi.setAutoReconnect(false);
+  WiFi.disconnect(false);
+  // stop() keeps the driver initialised; mode-off/deinit are the calls that
+  // panic inside tcpip_thread (see releaseRadio).
+  const esp_err_t err = esp_wifi_stop();
+  if (err != ESP_OK) {
+    WiFi.setAutoReconnect(g_autoReconnectBeforePark);
+    LOG_ERR("NET", "light-sleep park failed: stop=%d", static_cast<int>(err));
+    return false;
+  }
+  g_radioParkedForLightSleep = true;
+  // DEBUG: with a resident driver this would print once per light-sleep cycle
+  // (every minute). The wake.log "timer" line and the blocker log are the
+  // field evidence; this is bring-up detail.
+  LOG_DBG("NET", "radio parked for light sleep (association dropped, driver resident)");
+  return true;
+#endif
+}
+
+void resumeRadioAfterLightSleep() {
+#if !defined(SIMULATOR)
+  if (!g_radioParkedForLightSleep) return;
+  g_radioParkedForLightSleep = false;
+  CommandLock lock;
+  const esp_err_t err = esp_wifi_start();
+  WiFi.setAutoReconnect(g_autoReconnectBeforePark);
+  if (err != ESP_OK) {
+    LOG_ERR("NET", "light-sleep resume failed: start=%d", static_cast<int>(err));
+  }
+  noteActivity();
+#endif
+}
+
 void requestDeepRelease() { gDeepReleasePending = true; }
 
 bool flushDeepRelease() {

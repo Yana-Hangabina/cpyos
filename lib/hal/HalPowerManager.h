@@ -59,6 +59,12 @@ class HalPowerManager {
   // Should be called inside main loop() to handle the currentLockMode
   void startDeepSleep(HalGPIO& gpio) const;
 
+  // Cut power the way this board's "off" works: the PMU cooperates on Read Pico,
+  // the panel PMIC pulses on the Plus port. Returns false when the board has no
+  // such path, in which case the caller restarts instead of pretending the
+  // device is off.
+  bool powerOff() const;
+
   // True when this board can run a light-sleep cycle at all. Only the
   // runtime-selected X3 profiles and Read Pico have validated standby wake
   // wiring; every other target reports false. Read Pico's is valid whenever the

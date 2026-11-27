@@ -187,12 +187,12 @@ class MappedInputManager {
   void suppressNextRelease(Button button) const;
 
  public:
-  // A press that woke the device (light sleep) must never also count as an
-  // in-app long press. Standby sets this on wake; main swallows the whole press
-  // and clears it on release.
-  void notePowerWakeFromSleep() { powerWakeReleasePending_ = true; }
-  bool powerWakeReleasePending() const { return powerWakeReleasePending_; }
-  void clearPowerWakeRelease() { powerWakeReleasePending_ = false; }
+  // A press that woke the device or closed the standby overlay must never also
+  // count as a new in-app tap/hold. The main loop decides taps after a
+  // continuity window (by then the overlay is gone), so a bool cleared on
+  // release cannot cover it; a deadline can. See util/PowerGestureGate.h.
+  void consumePowerGesture(uint32_t durationMs);
+  bool powerGestureBlocked() const;
 
  private:
 
@@ -204,7 +204,7 @@ class MappedInputManager {
   mutable unsigned long touchHeldOverrideAt = 0;
   mutable uint16_t longPressFiredButtons = 0;
   mutable uint16_t suppressedReleaseButtons = 0;
-  bool powerWakeReleasePending_ = false;
+  uint32_t powerGestureBlockedUntilMs_ = 0;
   mutable std::array<bool, kButtonCount> blePressEdges{};
   mutable std::array<bool, kButtonCount> bleReleaseEdges{};
   mutable std::array<bool, kButtonCount> blePendingEdges{};

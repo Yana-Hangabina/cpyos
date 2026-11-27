@@ -3810,3 +3810,80 @@ e4plus（含端口 main 与 compat）。本轮落地（提交 `809606d8`）：
 **预算与验证**：EN 内嵌 blob 32,765 / 32,767 B（新增 1 键后仍在限内，再增英文文案前必须走
 `gen_i18n.py` 量余量）；readpico SUCCESS（RAM 98,6xx / Flash 95.7%）；Plus 重建结果见 §23.1。
 `i18n_pack` 宿主套件仍是既有 10 个场景红（spiffs 重排后夹具未更新，与本次无关）。
+
+## 24. 待机/电源四项收口：浅睡不再粘滞、深睡 UI 退场、空闲关机、锁屏按键重入（2026-11-28，dev）
+
+四条都按“唯一属主 + 纯逻辑可测”落地；**未刷机**，设备验收见 §24.4。
+
+### 24.1 锁屏按一次电源 → 解锁又锁屏（根因：延迟判定 + 释放即清）
+
+主循环的 Read Pico 电源状态机在释放后 300 ms 才判定短按（连续性窗口），而锁屏页在释放当帧就
+`finish()`；判定时 `!activityManager.isStandbyActivity()` 已成立，于是同一次按压又开了一次待机。
+附带两条独立路径：`notePowerWakeFromSleep()` 只覆盖浅睡唤醒且是“释放即清”的 bool，活不到 300 ms；
+PMU 松手后 ~110 ms 的幽灵按压也能落进 tap 分支。
+
+修复：
+- `src/util/PowerGestureGate.h`（纯函数，wrap-safe）：`kConsumeWindowMs = 1500`、`activeAt()`、`extended()`。
+- `MappedInputManager::consumePowerGesture(ms)` / `powerGestureBlocked()` 替代 bool 屏障；**不再有释放即清**。
+- `StandbyActivity` 的两条离开路径（普通 `power-release`、浅睡 `PowerButton`）都登记该窗口。
+- main 改读 `powerGestureBlocked()`；Plus shell 的 tap 分支同样尊重它。
+- 宿主测试 `test/power_gesture/run_power_gesture_gate_test.sh`（含 300 ms 判定点、幽灵按压时长、
+  重叠窗口不缩短、32 位回绕边界）。
+
+### 24.2 锁屏十分钟整屏 GC16：按用户决定删除
+
+`StandbyActivity::processFaceTick` 删除 `#if FREEINK_DEVICE_READPICO` 的
+`requestNextRefresh(FULL_REFRESH)`，只保留 Xteink 的 `HALF_REFRESH` 分支；十分钟桶信号仍由 face
+返回但不消费。若实屏发现数字区发灰，正解是对数字 dirty union 做局部 GC16，**不再整屏**。
+
+### 24.3 浅睡准入：射频“占用”而非“驱动存在”，并允许软停
+
+根因：0.8.0 起 `releaseRadio()` 只断关联（deinit/mode-off 会在 tcpip_thread panic），而待机仍把
+`WiFi.getMode()!=NULL` 当占用 ⇒ 一次联网/一次锁屏静默对时/一次后台缓存结束就把本场开机浅睡永久掐掉。
+
+修复：
+- `NetworkStartup::radioInUse()`：claim / network hold / 后台任务 / 命令在飞 / `WL_CONNECTED`
+  （Plus 另含蜂窝在活）。驱动存在不再算占用。
+- `parkRadioForLightSleep()` / `resumeRadioAfterLightSleep()`：`esp_wifi_stop()` + 唤醒 `start()`，
+  不 deinit、不改 mode；`releaseRadio()` 的崩溃教训保持不变。
+- `StandbyActivity::lightSleepBlockers()` 成为唯一判据（后台任务 / 同步在飞 / 射频占用 / USB /
+  硬件），进入与逐 tick 复查共用；阻塞原因变化时打一行 `STBY light sleep blocked by 0x..`。
+- 拒绝重试与用户空闲解耦（`kLightSleepRetryMs = 10 s`），缓存结束/拔线后自动恢复浅睡；
+  失败日志按失败码去重，避免每分钟写 SD。
+- 删除 Plus 的 `pdf_module::isLoaded()` 整场粘滞门；Plus park 在入睡前
+  `esp_sleep_pd_config(VDD_SDIO, ON)`（失败即拒绝入睡），唤醒后恢复 AUTO，保证 PSRAM 里的
+  引擎/文档在浅睡后仍有效。配置失败码 `PdConfig(15)`。
+- Plus shell 的自动待机不再要求 `WiFi.getMode()==NULL`（同根因的第二处）。
+- 缓存仍在运行时锁屏显示“缓存中”徽标（现在带下载图标）；缓存结束即解除阻塞。
+
+### 24.4 深睡 UI 退场 + 空闲关机（两台设备）
+
+- readpico 定义 `CROSSPOINT_PORT_NO_DEEP_SLEEP_SCREENS=1`（与 Plus 同一道门）：深睡样式/图片/
+  封面裁切/滤镜行不再出现；设置入口里的深睡选图分支编译掉。
+- 超时（`sleepTimeoutMinutes`）在无深睡目标的语义改为**进入待机**（原来 readpico 是深睡）。
+  `shortPwrBtn=SLEEP` 在同目标映射为待机，不再是死选项（枚举值不变，旧设置立即生效）。
+- 新增 `idleShutdownMinutes`（显示 → 休眠与待机；0=从不，15 min 步进至 180 min；
+  JSON key `idleShutdownMinutes`；标签 `STR_IDLE_POWER_OFF`，中英各一）。在锁屏/浅睡阶段，
+  连续空闲达到该时长即走关机屏并断电；后台任务在跑或插着 USB 时推迟。
+- 关机路径唯一实现：`src/util/Shutdown.{h,cpp}`（鸭子 + “已关机” + 全刷）+ `HalPowerManager::powerOff()`
+  （Read Pico: `pmuPowerOff()`；Plus: P1.3 脉冲；其他板：返回 false → 重启兜底）。共享
+  `PowerOffActivity` 与 Plus 的 `power_off_activity` 都改为调用它，不再各自维护一份。
+- 关机屏文字仍是既有的硬编码“已关机”（EN blob 只有 6 B 余量；该屏不只显示英文 UI）。
+
+**占位/预算**：`i18n_pack.dat` 1886 键 / 354,380 B（+1 键；EN blob 32,761 / 32,767，余 6 B）；
+设置表 `entryCount` 107→108，`test_settings_api_keys` 8192 组合仍过；新增键会改内容签名，
+**发版必须带新的数据分区包**。
+
+### 24.5 构建与验证
+
+- `readpico`（dev，含本改动）`[SUCCESS]`：RAM 94,464 / 327,680（28.8%）、Flash
+  5,604,110 / 6,684,672（83.8%）、`firmware.bin` 5,609,376 B，sha256 `1a3c80dd…f5d5`。
+  `power_off::shutdownNow` / `NetworkStartup::radioInUse` / `parkRadioForLightSleep` /
+  `MappedInputManager::consumePowerGesture` / `HalPowerManager::powerOff` 全部在 ELF；
+  `light sleep blocked by` / `idle shutdown after` / `Idle power-off` 与 UTF-8 “自动关机” 均可在镜像中检出。
+- Plus（`build_verify2`，`CPYOS_PDF=1 CPYOS_PLUS_JJWXC=1 CPYOS_SHELL_DEMO=1
+  CPYOS_ACTIVITY_PROBE=1 CPYOS_UI_PROBE=1`）`Project build complete`：`cpyos_metalio_plus.bin`
+  6,632,832 B，sha256 `c0bd4054…7636`；同样四组符号与 `idleShutdownMinutes` / “自动关机” 在镜像内。
+  新增 `src/util/Shutdown.cpp` 必须 `idf.py reconfigure` 才会进 GLOB（已执行）。
+- 宿主：power_gesture 全过；设置 3 道门禁（api 8192 组合 / row mapping / icons）+ groups 全过；
+  `test_settings_translations` 仅剩既有的 `STR_THEME_CPY` 漂移。

@@ -216,7 +216,7 @@ SettingsGroup groupForSetting(const SettingInfo& setting) {
   }
   if (ptr == &CS::standbyStyle || ptr == &CS::lightSleepStyle || ptr == &CS::deepSleepStyle ||
       ptr == &CS::sleepStateBadge || ptr == &CS::sleepScreenCoverMode || ptr == &CS::sleepScreenCoverFilter ||
-      ptr == &CS::standbyShortcutEnabled) {
+      ptr == &CS::idleShutdownMinutes || ptr == &CS::standbyShortcutEnabled) {
     return {StrId::STR_SET_GROUP_SLEEP_STANDBY, 2};
   }
 
@@ -556,8 +556,14 @@ void SettingsActivity::rebuildSettingsLists() {
       // Cover crop/filter only apply to the two cover sleep styles.
       if ((setting.valuePtr == &CrossPointSettings::sleepScreenCoverMode ||
            setting.valuePtr == &CrossPointSettings::sleepScreenCoverFilter) &&
+#if defined(CROSSPOINT_PORT_NO_DEEP_SLEEP_SCREENS)
+          // These targets have no deep sleep at all, so a cover style can never
+          // be selected: the rows would be dead controls.
+          true) {
+#else
           SETTINGS.deepSleepStyle != CrossPointSettings::DEEP_SLEEP_COVER &&
           SETTINGS.deepSleepStyle != CrossPointSettings::DEEP_SLEEP_COVER_TRANSPARENT) {
+#endif
         return;
       }
       displaySettings.push_back(std::move(setting));
@@ -1753,6 +1759,16 @@ std::string SettingsActivity::settingValueText(const SettingInfo& setting) {
       char valueBuffer[32];
       snprintf(valueBuffer, sizeof(valueBuffer), tr(STR_SLEEP_TIMER_VALUE_FORMAT),
                static_cast<unsigned int>(SETTINGS.*(setting.valuePtr)));
+      return valueBuffer;
+    }
+    if (setting.valuePtr == &CrossPointSettings::idleShutdownMinutes) {
+      // 0 means "never" for this row; a bare 0 would read as a zero-minute
+      // timeout. Reuse the sleep row's "never" and minutes formatting so no new
+      // translation is needed.
+      if (SETTINGS.idleShutdownMinutes == 0) return tr(STR_SLEEP_NEVER);
+      char valueBuffer[32];
+      snprintf(valueBuffer, sizeof(valueBuffer), tr(STR_SLEEP_TIMER_VALUE_FORMAT),
+               static_cast<unsigned int>(SETTINGS.idleShutdownMinutes));
       return valueBuffer;
     }
     if (setting.valuePtr == &CrossPointSettings::uiScalePercent) {

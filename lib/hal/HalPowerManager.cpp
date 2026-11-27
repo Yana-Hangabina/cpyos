@@ -399,6 +399,17 @@ void HalPowerManager::startDeepSleep(HalGPIO& gpio) const {
 #endif
 }
 
+bool HalPowerManager::powerOff() const {
+#if FREEINK_DEVICE_READPICO && !defined(SIMULATOR)
+  // The PMU owns the only wake source on this board, so "off" is its cooperative
+  // shutdown (HOST_REQUEST_OFF -> SHUTDOWN_READY -> EN dropped). The Plus port
+  // implements the same entry point with the panel PMIC's power-off pulse.
+  return BoardReadPico::pmuPowerOff();
+#else
+  return false;
+#endif
+}
+
 bool HalPowerManager::canStandbyLightSleep(const HalGPIO& gpio) const {
 #if FREEINK_DEVICE_READPICO
   // The power key is PMU-owned and has no GPIO, so the generic

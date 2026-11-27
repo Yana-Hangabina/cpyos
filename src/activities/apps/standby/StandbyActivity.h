@@ -73,6 +73,15 @@ class StandbyActivity final : public Activity {
   SyncState syncState_ = SyncState::Idle;
   uint32_t syncStartMs_ = 0;
   uint32_t lastInputMs_ = 0;
+  // Paces light-sleep retries independently of lastInputMs_ (which also drives
+  // the idle-shutdown deadline).
+  uint32_t lastLightSleepAttemptMs_ = 0;
+  // Last blocker mask written to the log, so the reason is field-decidable
+  // without spamming one line per loop tick.
+  uint8_t lastLoggedBlockers_ = 0;
+  // Last light-sleep failure code written to wake.log (rate limit: one line per
+  // distinct failure, not one per retry).
+  uint8_t lastLightSleepFailureLogged_ = 0;
   // The first ~350 ms after entry are a release barrier so the press that
   // launched this activity cannot immediately close it.
   bool powerArmed_ = false;
@@ -85,6 +94,12 @@ class StandbyActivity final : public Activity {
   void enterLightSleep();
   void processFaceTick(bool waitForUpdate);
   bool tryLightSleep(uint32_t idleMs);
+  // Single owner for "why not sleeping"; see the comment on the definition.
+  uint8_t lightSleepBlockers() const;
+  void restoreStandbyPhase();
+  // Power off after the user has been idle on the clock face for the configured
+  // time. Never runs under a background worker or while USB keeps the host up.
+  void maybeShutdownForIdle();
 
   bool canEnterLightSleep() const;
 

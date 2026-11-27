@@ -1081,6 +1081,13 @@ unsigned long CrossPointSettings::getSleepTimeoutMs() const {
   return static_cast<unsigned long>(minutes) * 60UL * 1000UL;
 }
 
+unsigned long CrossPointSettings::getIdleShutdownMs() const {
+  // 0 = disabled. The SettingsList range caps this at 180; clamp anyway so a
+  // hand-edited settings.json cannot ask for a multi-hour overflow.
+  const uint8_t minutes = idleShutdownMinutes > 180 ? 180 : idleShutdownMinutes;
+  return static_cast<unsigned long>(minutes) * 60UL * 1000UL;
+}
+
 uint64_t CrossPointSettings::getDailyGoalMs() const {
   switch (dailyGoalTarget) {
     case DAILY_GOAL_15_MIN:

@@ -5,13 +5,8 @@
 #include <Logging.h>
 #include <esp_system.h>
 
-#if FREEINK_DEVICE_READPICO && !defined(SIMULATOR)
-#include <BoardReadPico.h>
-#endif
-
 #include "components/UITheme.h"
-#include "components/themes/cpy/CpyDuckDraw.h"
-#include "components/themes/cpy/cpy_duck_assets.h"
+#include "util/Shutdown.h"
 
 namespace {
 bool hit(const Rect& r, const int x, const int y) {
@@ -31,43 +26,16 @@ void PowerOffActivity::cancel() {
   finish();
 }
 
-void PowerOffActivity::drawShutdownScreen() {
-  // The panel is bistable, so this frame is what the device shows while it is
-  // off (the vendor firmware draws a power-off wallpaper for the same reason).
-  // Full GC16 so no card residue survives the transition.
-  RenderLock lock;
-  const int w = renderer.getScreenWidth();
-  const int h = renderer.getScreenHeight();
-  renderer.clearScreen();
-  constexpr int kDuck = 200;
-  const int duckX = (w - kDuck) / 2;
-  const int duckY = h / 2 - kDuck - 24;
-  cpy_duck::draw(renderer, cpy_duck_sleep_200, duckX, duckY);
-  constexpr const char* kLine = "已关机";
-  const int textW = renderer.getTextWidth(UI_12_FONT_ID, kLine, EpdFontFamily::BOLD);
-  renderer.drawText(UI_12_FONT_ID, (w - textW) / 2, duckY + kDuck + 32, kLine, true, EpdFontFamily::BOLD);
-  renderer.displayBuffer(HalDisplay::FULL_REFRESH);
-}
+void PowerOffActivity::drawShutdownScreen() { power_off::drawShutdownScreen(renderer); }
 
 void PowerOffActivity::confirmOff() {
   if (shuttingDown_) return;
   shuttingDown_ = true;
-  LOG_ERR("PWR", "shutdown confirmed; drawing the power-off screen");
-  drawShutdownScreen();
-#if FREEINK_DEVICE_READPICO && !defined(SIMULATOR)
-  // Cooperative power-off: HOST_REQUEST_OFF -> SHUTDOWN_REQUESTED ->
-  // SHUTDOWN_READY, and the PMU drops the host EN rail.  The PMU owns the only
-  // wake source (the key), so there is no ESP deep-sleep step here.
-  if (BoardReadPico::pmuPowerOff()) {
-    vTaskDelay(pdMS_TO_TICKS(900));  // EN should have dropped; survive USB keeping us up
-  } else {
-    LOG_ERR("PWR", "PMU power-off handoff failed; restarting instead of staying on");
-  }
-#endif
-  // The PMU normally cuts power here.  If USB keeps the host alive (or the PMU
-  // refused), restart rather than keep running a device the user asked to turn
-  // off -- the same fallback the Metalio Plus card uses.
-  esp_restart();
+  LOG_ERR("PWR", "shutdown confirmed");
+  // One implementation with the idle power-off (standby face timeout): the same
+  // frame, the same HAL handshake, the same restart fallback when USB keeps the
+  // host alive.
+  power_off::shutdownNow(renderer);
 }
 
 void PowerOffActivity::debugConfirm() { confirmOff(); }

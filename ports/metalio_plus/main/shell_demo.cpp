@@ -3816,7 +3816,12 @@ extern "C" void cpyos_shell_loop(void) {
                     activityManager.pushActivityWith<PowerOffActivity>(renderer, mappedInputManager);
                 } else if (!longHandled && heldMs < kTapMaxMs && !powerOffCard &&
                            SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::STANDBY &&
-                           !activityManager.isStandbyActivity() && !activityManager.isSleepActivity()) {
+                           !activityManager.isStandbyActivity() && !activityManager.isSleepActivity() &&
+                           // A release that closed the standby overlay (or a PMU
+                           // release bounce right after it) must not become a
+                           // second entry. Standby registers the deadline; the
+                           // same gate covers the bounce.
+                           !mappedInputManager.powerGestureBlocked()) {
                     activityManager.goToStandby();
                 }
             }
@@ -4047,8 +4052,11 @@ extern "C" void cpyos_shell_loop(void) {
         const unsigned long timeoutMs =
             static_cast<unsigned long>(SETTINGS.sleepTimeoutMinutes) * 60000UL;
         if (timeoutMs != 0 && !activityManager.isStandbyActivity() && !activityManager.isSleepActivity() &&
-            static_cast<int>(WiFi.getMode()) == static_cast<int>(WIFI_MODE_NULL) &&
             nowMs - lastActivityMs >= timeoutMs) {
+            // The old WiFi.getMode()==NULL condition made one network session
+            // disable auto-standby for the rest of the boot (releaseRadio keeps
+            // the station initialised). The overlay is safe to enter with a
+            // resident driver; light sleep decides for itself what may run.
             activityManager.goToStandby();
             lastActivityMs = nowMs;
         }

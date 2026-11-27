@@ -3581,10 +3581,24 @@ void loop() {
   // on the user's sleep-timeout setting.
   if (sleepTimeoutMs > 0 && !g_debugNoSleep && !background_work::active() &&
       !activityManager.preventAutoSleep() && millis() - lastActivityTime >= sleepTimeoutMs) {
+#if defined(CROSSPOINT_PORT_NO_DEEP_SLEEP_SCREENS)
+    // No hardware deep sleep on this target (Read Pico's "off" is the PMU; the
+    // Plus port has none). The inactivity timer opens the standby face; the
+    // separate "idle power-off" setting is what eventually cuts power, enforced
+    // by StandbyActivity. Reset the clock so this fires once per idle period
+    // instead of every loop.
+    LOG_DBG("SLP", "idle standby after %lu ms of inactivity", sleepTimeoutMs);
+    lastActivityTime = millis();
+    // A shutdown card on screen is already a deliberate "what next" prompt;
+    // stacking the clock face over it would hide the choice.
+    if (!activityManager.hasActivityNamed("PowerOff")) activityManager.goToStandby();
+    return;
+#else
     LOG_DBG("SLP", "Auto-sleep triggered after %lu ms of inactivity", sleepTimeoutMs);
     enterDeepSleep(true);
     // This should never be hit as `enterDeepSleep` calls esp_deep_sleep_start
     return;
+#endif
   }
 
   // A hold that woke the device must be released before it can count as a new
@@ -3593,12 +3607,14 @@ void loop() {
   static bool powerReleasedSinceWake = false;
   if (!gpio.isPressed(HalGPIO::BTN_POWER)) powerReleasedSinceWake = true;
 
-  // A light-sleep wake does not reboot the chip, so powerReleasedSinceWake is
-  // already true by then. Track the key that actually woke the device instead:
-  // until it is released it must not act as a new in-app press (which would
-  // reopen standby) or as a long press (which would put it straight back to
-  // sleep). NotePowerWakeFromSleep() is set by the standby light-sleep path.
-  const bool powerWakeBlocked = mappedInputManager.powerWakeReleasePending();
+  // A light-sleep or standby exit does not reboot the chip, so
+  // powerReleasedSinceWake is already true by then. Standby registers a
+  // *deadline* instead of a press flag: the tap decision below runs ~300 ms
+  // after release, by which time the overlay it just left is already popped, so
+  // "is standby still current?" cannot distinguish a fresh press. Until the
+  // deadline expires the whole gesture (tap, hold, and the PMU release bounce)
+  // is inert.
+  const bool powerWakeBlocked = mappedInputManager.powerGestureBlocked();
 
   // On X4 Pro with SLEEP, a press still within the click window is a
   // double-click candidate — let it be released and evaluated above instead
@@ -3647,7 +3663,15 @@ void loop() {
   // standby tap, a hold that already opened the card does nothing here.
   if (!pwHeld && pwReleaseAt != 0 && pwNow - pwReleaseAt > 300) {
     const unsigned long heldFor = (pwDownAt != 0) ? pwReleaseAt - pwDownAt : 0;
-    const bool wantStandby = SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::STANDBY;
+    bool wantStandby = SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::STANDBY;
+#if defined(CROSSPOINT_PORT_NO_DEEP_SLEEP_SCREENS)
+    // Targets without hardware deep sleep have no other meaning for the "Sleep"
+    // short-press action; leaving it as a dead choice was the old bug. Map it to
+    // the same standby overlay. (Stored enum values are unchanged, so a
+    // settings file that already selected Sleep starts working instead of
+    // silently doing nothing.)
+    if (SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::SLEEP) wantStandby = true;
+#endif
     if (pwDownAt != 0 && heldFor <= 1200 && heldFor >= 50 && wantStandby && !powerWakeBlocked &&
         powerReleasedSinceWake && pwNow >= allowSleepAt && pwNow >= pwIgnoreUntil &&
         !activityManager.isStandbyActivity() && !activityManager.hasActivityNamed("PowerOff")) {
@@ -3690,13 +3714,9 @@ void loop() {
   }
 #endif  // !FREEINK_DEVICE_READPICO
 
-  // Consume the wake barrier after the handlers above have ignored the key for
-  // this frame: the release edge and "not pressed" are safe from the next frame
-  // on. Clearing before the handlers would turn a held wake press into standby.
-  if (powerWakeBlocked && (mappedInputManager.wasReleased(MappedInputManager::Button::Power) ||
-                           !gpio.isPressed(HalGPIO::BTN_POWER))) {
-    mappedInputManager.clearPowerWakeRelease();
-  }
+  // The power-gesture deadline expires on its own; there is deliberately no
+  // release-time clear. Clearing on release is what let the deferred tap
+  // decision see "not blocked" and reopen standby from the same press.
 
 #if FREEINK_DEVICE_PAPERMONO
   // Paper Mono reports the PMIC power button as a one-tick click, so the held

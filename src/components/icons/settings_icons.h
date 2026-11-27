@@ -198,6 +198,8 @@ inline const freeink::Icon* forSetting(const StrId id) {
     // System
     case StrId::STR_TIME_TO_SLEEP:
       return &icon_timer_48;
+    case StrId::STR_IDLE_POWER_OFF:
+      return &icon_power_48;
     case StrId::STR_SHOW_HIDDEN_FILES:
       return &icon_eye_48;
     case StrId::STR_SOUND_FEEDBACK:

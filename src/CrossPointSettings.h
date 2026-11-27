@@ -533,6 +533,12 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t verticalBottomAlign = 0;
   // Auto-sleep timeout setting (default 10 minutes). Legacy sleepTimeout enum values are migration-only.
   uint8_t sleepTimeoutMinutes = 10;
+  // Power off after this many idle minutes on the standby face, 0 = never.
+  // Deep sleep has no hardware path on Read Pico (its "off" is the PMU) and is
+  // not implemented on the Plus port, so idle power-off replaces it there.
+  // Enforced by StandbyActivity; a background worker or an attached USB cable
+  // defers it.
+  uint8_t idleShutdownMinutes = 0;
   // How long a connected STA may stay idle before NetworkStartup::pollIdle()
   // releases it. 0 = never auto-release; the UI exposes 0/30/.../240 s.
   uint8_t wifiIdleTimeoutSeconds = 60;
@@ -912,6 +918,8 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
  public:
   float getReaderLineCompression() const;
   unsigned long getSleepTimeoutMs() const;
+  // Idle-shutdown deadline while the standby overlay is up; 0 = disabled.
+  unsigned long getIdleShutdownMs() const;
   // Pages between reader full refreshes; INT_MAX when the cadence is off.
   int getRefreshFrequency() const;
   // Number of system-UI pushes between periodic FULL GC16 sweeps, derived from
