@@ -1,5 +1,7 @@
 #include "ChapterHtmlSlimParser.h"
 
+#include <LayoutMemory.h>
+
 #include <Arduino.h>
 #include <FsHelpers.h>
 #include <GfxRenderer.h>
@@ -35,8 +37,13 @@ using textws::isWhitespace;
 constexpr size_t MIN_SIZE_FOR_POPUP = 10 * 1024;  // 10KB
 constexpr size_t PARSE_BUFFER_SIZE = 1024;
 
-// Keep the larger basic-layout window on PSRAM targets. Constrained or styled
-// parsing uses the smaller window, retaining the last line at each soft flush.
+// Soft flush bounds the pending text block only so that its working set stays
+// affordable in the internal heap. That working set now lives in layout_mem
+// (PSRAM first when the pool exists -- see lib/Memory/LayoutMemory.h), so a
+// device with PSRAM lays out the whole paragraph exactly and this threshold is
+// disabled. The check is a runtime probe on purpose: metalio_plus defines
+// BOARD_HAS_PSRAM per component, and a compile-time test here would make the
+// behaviour depend on which component happened to compile this file.
 constexpr size_t TEXT_BLOCK_SOFT_FLUSH_WORDS = 750;
 constexpr size_t TEXT_BLOCK_SOFT_FLUSH_WORDS_CONSTRAINED = 320;
 
@@ -2144,11 +2151,13 @@ void XMLCALL ChapterHtmlSlimParser::characterData(void* userData, const XML_Char
 
 void ChapterHtmlSlimParser::softFlushTextBlock() {
   if (hasFailed() || !currentTextBlock || inRuby || (insideTableCell && !tableRowStacked)) return;
-#ifdef BOARD_HAS_PSRAM
-  const size_t threshold = embeddedStyle ? TEXT_BLOCK_SOFT_FLUSH_WORDS_CONSTRAINED : TEXT_BLOCK_SOFT_FLUSH_WORDS;
-#else
-  const size_t threshold = TEXT_BLOCK_SOFT_FLUSH_WORDS_CONSTRAINED;
-#endif
+  const size_t bounded = embeddedStyle ? TEXT_BLOCK_SOFT_FLUSH_WORDS_CONSTRAINED : TEXT_BLOCK_SOFT_FLUSH_WORDS;
+  // On a PSRAM device the content window is not a typography rule: it is only the
+  // resource guard for a block too large to hold in the pool. max() keeps the
+  // no-PSRAM window as the floor, so a tiny free pool degrades to the old bounded
+  // layout instead of aborting an allocation.
+  const size_t threshold =
+      layout_mem::unboundedLayoutEnabled() ? std::max(bounded, unboundedWordBudget_) : bounded;
   const size_t wordCount = currentTextBlock->size();
   if (wordCount <= threshold) return;
   LOG_DBG("EHP", "Text block soft flush (%u words)", static_cast<unsigned>(wordCount));

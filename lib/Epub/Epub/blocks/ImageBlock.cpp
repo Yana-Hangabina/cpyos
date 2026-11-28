@@ -178,12 +178,21 @@ bool loadPxcSlot(uint64_t cacheHash, HalFile& cacheFile, uint16_t cachedWidth, u
     return true;
   };
 
-  const bool internalFits = memory::hasAllocationHeadroom(ESP.getFreeHeap(), ESP.getMaxAllocHeap(), payloadBytes,
-                                                          largestChunk, PXC_HEAP_RESERVE, PXC_MAX_ALLOC_RESERVE);
-  if (!internalFits || !allocateChunks(false)) {
-    if (!memory::psramHasHeadroom(payloadBytes, largestChunk, PXC_MAX_ALLOC_RESERVE) || !allocateChunks(true)) {
-      return false;
-    }
+  // PSRAM first: this slot is a rebuildable, sequentially read copy whose only job
+  // is to save a re-read of the .pxc across the grayscale passes, so it must not
+  // take the internal pool that the Wi-Fi association and a cold image decode
+  // need. psramHasHeadroom() reports false on a target without the pool, which
+  // makes the internal branch below the no-PSRAM path (C3) as well. The runtime
+  // probe keeps this identical across components that define BOARD_HAS_PSRAM
+  // differently (metalio_plus sets it per component).
+  bool allocated = false;
+  if (memory::psramHasHeadroom(payloadBytes, largestChunk, PXC_MAX_ALLOC_RESERVE)) {
+    allocated = allocateChunks(true);
+  }
+  if (!allocated) {
+    const bool internalFits = memory::hasAllocationHeadroom(ESP.getFreeHeap(), ESP.getMaxAllocHeap(), payloadBytes,
+                                                            largestChunk, PXC_HEAP_RESERVE, PXC_MAX_ALLOC_RESERVE);
+    if (!internalFits || !allocateChunks(false)) return false;
   }
 
   size_t remaining = payloadBytes;

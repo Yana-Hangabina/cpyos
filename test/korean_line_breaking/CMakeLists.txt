@@ -1,5 +1,6 @@
 add_executable(KoreanLineBreakingTest
   KoreanLineBreakingTest.cpp
+  ${REPO_ROOT}/lib/Memory/LayoutMemory.cpp
   ${REPO_ROOT}/lib/Epub/Epub/ParsedText.cpp
   ${REPO_ROOT}/lib/Epub/Epub/CjkBreaks.cpp
   ${REPO_ROOT}/lib/Epub/Epub/WordStore.cpp

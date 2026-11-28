@@ -103,6 +103,22 @@ if (parsedSize != fileSize) {
 
 ## `section.bin`
 
+### Versions 98 / 99
+
+The file layout is unchanged; pagination is rebuilt because a PSRAM target no
+longer cuts a text block at the 750-word soft-flush window. The line-layout
+working set (word handles, per-word arrays, measured widths, the DP workspace
+and the word-text arena) now comes from `layout_mem` (PSRAM first, internal as
+the fallback), so a whole paragraph can be laid out exactly without spending the
+internal pool. A paragraph longer than the old window therefore breaks at
+different words and may span pages differently.
+
+Version 98 is the Latin counter, 99 the CJK-capable one; the partial-build
+sentinels are derived (`0xFE - (version - 28)`), so suspended sections rebuild
+too. No-PSRAM builds keep the bounded window and produce the same pagination as
+before; their version is bumped anyway because the version is shared by the
+build, not by the runtime pool.
+
 ### Versions 91 / 92
 
 Pages gain a `TAG_PageBorderBox` element (layout milestone M4b): a block with CSS

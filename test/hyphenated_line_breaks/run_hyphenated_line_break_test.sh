@@ -23,7 +23,7 @@ STUBS="$REPO_ROOT/test/chapter_html_slim_parser/stubs $REPO_ROOT/test/chapter_ht
 INCLUDES=""
 for dir in $STUBS; do INCLUDES="$INCLUDES -I$dir"; done
 INCLUDES="$INCLUDES -I$REPO_ROOT/lib -I$REPO_ROOT/lib/Epub -I$REPO_ROOT/lib/Epub/Epub \
-  -I$REPO_ROOT/lib/EpdFont -I$REPO_ROOT/lib/Utf8 -I$REPO_ROOT/lib/Memory \
+  -I$REPO_ROOT/lib/EpdFont -I$REPO_ROOT/lib/Utf8 -I$REPO_ROOT/lib/Memory -I$REPO_ROOT/lib/Callbacks \
   -I$REPO_ROOT/lib/Serialization -I$REPO_ROOT/lib/MiniBidi -I$REPO_ROOT/lib/FsHelpers"
 FLAGS="-std=c++20 -O1 -Wall -Wextra -Werror -DCROSSPOINT_EMBED_HYPHENATION"
 # -Werror is off for the stubs' own unused parameters.
@@ -46,6 +46,8 @@ build_and_run() {
   "$CXX" $LIB_FLAGS $INCLUDES -o "$exe" \
     "$REPO_ROOT/test/hyphenated_line_breaks/HyphenatedLineBreakTest.cpp" \
     "$src" \
+    "$REPO_ROOT/test/host_stubs/CallbackStubs.cpp" \
+    "$REPO_ROOT/lib/Memory/LayoutMemory.cpp" \
     "$REPO_ROOT/lib/Epub/Epub/CjkBreaks.cpp" \
     "$REPO_ROOT/lib/Epub/Epub/WordStore.cpp" \
     "$REPO_ROOT/lib/Epub/Epub/blocks/TextBlock.cpp" \
@@ -86,9 +88,15 @@ PY
 }
 
 echo "== mutations"
+# The needle includes the following comment so it can only hit the hyphenated
+# greedy breaker: computeDropCapLineBreaks() computes the same expression earlier
+# in the file, and replacing that one leaves the path under test untouched (a
+# surviving mutant, not a passing check).
 mutate no_ruby_start_offset \
-  'int lineWidth = calculateRubyExtraStartOffset(lineStart, wordWidths.size(), renderer, fontId);' \
-  'int lineWidth = 0;  // MUTANT'
+  '    int lineWidth = calculateRubyExtraStartOffset(lineStart, wordWidths.size(), renderer, fontId);
+    // Last word index that both fits' \
+  '    int lineWidth = 0;  // MUTANT
+    // Last word index that both fits'
 mutate no_ruby_end_offset \
   'const int extraEndOffset = calculateRubyExtraEndOffset(lineStart, currentIndex, renderer, fontId);' \
   'const int extraEndOffset = 0;  // MUTANT'

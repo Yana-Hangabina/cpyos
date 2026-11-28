@@ -803,7 +803,7 @@ bool ParsedText::layoutAndExtractLines(const GfxRenderer& renderer, const int fo
   auto wordWidths = calculateWordWidths(renderer, fontId);
 
   std::vector<size_t> hyphenatedLineBreaks;
-  std::unique_ptr<LineBreakState[]> lineBreakWorkspace;
+  layout_mem::Buffer lineBreakWorkspace;
   size_t lineBreakCount = 0;
   if (hyphenationEnabled) {
     // Use greedy layout that can split words mid-loop when a hyphenated prefix fits.
@@ -819,7 +819,8 @@ bool ParsedText::layoutAndExtractLines(const GfxRenderer& renderer, const int fo
   const size_t lineCount = includeLastLine ? lineBreakCount : (lineBreakCount > 0 ? lineBreakCount - 1 : 0);
 
   const auto breakAt = [&](const size_t index) {
-    return hyphenationEnabled ? hyphenatedLineBreaks[index] : lineBreakWorkspace[index].breakIndex;
+    return hyphenationEnabled ? hyphenatedLineBreaks[index]
+                              : static_cast<LineBreakState*>(lineBreakWorkspace.get())[index].breakIndex;
   };
 
   for (size_t i = 0; i < lineCount; ++i) {
@@ -931,8 +932,8 @@ int ParsedText::calculateRubyExtraEndOffset(const size_t lineStartIdx, const siz
   return delta - (delta * (2 * m - 1)) / (2 * m);
 }
 
-std::vector<uint16_t> ParsedText::calculateWordWidths(const GfxRenderer& renderer, const int fontId) {
-  std::vector<uint16_t> wordWidths;
+LayoutVec<uint16_t> ParsedText::calculateWordWidths(const GfxRenderer& renderer, const int fontId) {
+  LayoutVec<uint16_t> wordWidths;
   wordWidths.reserve(words.size());
 
   for (size_t i = 0; i < words.size(); ++i) {
@@ -1053,9 +1054,9 @@ std::vector<uint16_t> ParsedText::calculateWordWidths(const GfxRenderer& rendere
 // the design skips hyphenation on those lines.
 ParsedText::DropCapBreaks ParsedText::computeDropCapLineBreaks(const GfxRenderer& renderer, const int fontId,
                                                                const int pageWidth,
-                                                               const std::vector<uint16_t>& wordWidths,
-                                                               const std::vector<bool>& continuesVec,
-                                                               const std::vector<bool>& noSpaceBeforeVec) const {
+                                                               const LayoutVec<uint16_t>& wordWidths,
+                                                               const LayoutBoolVec& continuesVec,
+                                                               const LayoutBoolVec& noSpaceBeforeVec) const {
   DropCapBreaks breaks;
   if (!dropCapActive) return breaks;
   const int firstLineIndent = resolveFirstLineIndent(true, renderer, fontId);
@@ -1105,8 +1106,8 @@ ParsedText::DropCapBreaks ParsedText::computeDropCapLineBreaks(const GfxRenderer
 }
 
 bool ParsedText::computeLineBreaks(const GfxRenderer& renderer, const int fontId, const int pageWidth,
-                                   std::vector<uint16_t>& wordWidths, std::vector<bool>& continuesVec,
-                                   std::vector<bool>& noSpaceBeforeVec, std::unique_ptr<LineBreakState[]>& workspace,
+                                   LayoutVec<uint16_t>& wordWidths, LayoutBoolVec& continuesVec,
+                                   LayoutBoolVec& noSpaceBeforeVec, layout_mem::Buffer& workspace,
                                    size_t& lineBreakCount) {
   if (words.empty()) {
     lineBreakCount = 0;
@@ -1134,9 +1135,12 @@ bool ParsedText::computeLineBreaks(const GfxRenderer& renderer, const int fontId
 
   // One fallible allocation holds both the DP cost and chosen break for every
   // word. Each entry takes 8 bytes on ESP32; the count can grow when splitting
-  // overwide words or retaining an intact Ruby group.
-  workspace = makeUniqueNoThrow<LineBreakState[]>(totalWordCount);
-  if (!workspace) {
+  // overwide words or retaining an intact Ruby group. The block comes from
+  // layout_mem (PSRAM first on PSRAM targets), so a whole-paragraph DP does not
+  // take the internal pool the radio and image decode need.
+  workspace = layout_mem::Buffer(totalWordCount * sizeof(LineBreakState));
+  LineBreakState* const ws = static_cast<LineBreakState*>(workspace.get());
+  if (ws == nullptr) {
     LOG_ERR("PTX", "OOM: line-break workspace (%u words, %u bytes, free=%u, maxAlloc=%u)",
             static_cast<unsigned>(totalWordCount), static_cast<unsigned>(totalWordCount * sizeof(LineBreakState)),
             static_cast<unsigned>(ESP.getFreeHeap()), static_cast<unsigned>(ESP.getMaxAllocHeap()));
@@ -1145,12 +1149,12 @@ bool ParsedText::computeLineBreaks(const GfxRenderer& renderer, const int fontId
   }
 
   // Base Case
-  workspace[totalWordCount - 1].cost = 0;
-  workspace[totalWordCount - 1].breakIndex = totalWordCount - 1;
+  ws[totalWordCount - 1].cost = 0;
+  ws[totalWordCount - 1].breakIndex = totalWordCount - 1;
 
   for (int i = totalWordCount - 2; i >= 0; --i) {
     int currlen = 0;
-    workspace[i].cost = MAX_COST;
+    ws[i].cost = MAX_COST;
 
     // First line has reduced width due to text-indent
     const int effectivePageWidth = i == 0 ? pageWidth - firstLineIndent : pageWidth;
@@ -1211,7 +1215,7 @@ bool ParsedText::computeLineBreaks(const GfxRenderer& renderer, const int fontId
       } else {
         const int remainingSpace = effectivePageWidth - currlen;
         // Use long long for the square to prevent overflow
-        const long long cost_ll = static_cast<long long>(remainingSpace) * remainingSpace + workspace[j + 1].cost;
+        const long long cost_ll = static_cast<long long>(remainingSpace) * remainingSpace + ws[j + 1].cost;
 
         if (cost_ll > MAX_COST) {
           cost = MAX_COST;
@@ -1222,21 +1226,21 @@ bool ParsedText::computeLineBreaks(const GfxRenderer& renderer, const int fontId
 
       // Favor longer lines when line-breaking costs are equal, to avoid unnecessary short lines in Chinese and Japanese
       // text.
-      if (cost <= workspace[i].cost) {
-        workspace[i].cost = cost;
-        workspace[i].breakIndex = j;
+      if (cost <= ws[i].cost) {
+        ws[i].cost = cost;
+        ws[i].breakIndex = j;
       }
     }
 
     // Handle oversized word: if no valid configuration found, force single-word line
     // This prevents cascade failure where one oversized word breaks all preceding words
-    if (workspace[i].cost == MAX_COST) {
-      workspace[i].breakIndex = i;
+    if (ws[i].cost == MAX_COST) {
+      ws[i].breakIndex = i;
       // Inherit cost from next word to allow subsequent words to find valid configurations
       if (i + 1 < static_cast<int>(totalWordCount)) {
-        workspace[i].cost = workspace[i + 1].cost;
+        ws[i].cost = ws[i + 1].cost;
       } else {
-        workspace[i].cost = 0;
+        ws[i].cost = 0;
       }
     }
   }
@@ -1253,13 +1257,13 @@ bool ParsedText::computeLineBreaks(const GfxRenderer& renderer, const int fontId
     for (const size_t end :
          computeDropCapLineBreaks(renderer, fontId, pageWidth, wordWidths, continuesVec, noSpaceBeforeVec)) {
       if (start >= totalWordCount || end <= start || end > totalWordCount) break;
-      workspace[start].breakIndex = end - 1;
+      ws[start].breakIndex = end - 1;
       start = end;
     }
   }
 
   while (currentWordIndex < totalWordCount) {
-    size_t nextBreakIndex = workspace[currentWordIndex].breakIndex + 1;
+    size_t nextBreakIndex = ws[currentWordIndex].breakIndex + 1;
 
     // Safety check: prevent infinite loop if nextBreakIndex doesn't advance
     if (nextBreakIndex <= currentWordIndex) {
@@ -1267,7 +1271,7 @@ bool ParsedText::computeLineBreaks(const GfxRenderer& renderer, const int fontId
       nextBreakIndex = currentWordIndex + 1;
     }
 
-    workspace[lineBreakCount++].breakIndex = nextBreakIndex;
+    ws[lineBreakCount++].breakIndex = nextBreakIndex;
     currentWordIndex = nextBreakIndex;
   }
 
@@ -1276,9 +1280,9 @@ bool ParsedText::computeLineBreaks(const GfxRenderer& renderer, const int fontId
 
 // Builds break indices while opportunistically splitting the word that would overflow the current line.
 std::vector<size_t> ParsedText::computeHyphenatedLineBreaks(const GfxRenderer& renderer, const int fontId,
-                                                            const int pageWidth, std::vector<uint16_t>& wordWidths,
-                                                            std::vector<bool>& continuesVec,
-                                                            std::vector<bool>& noSpaceBeforeVec) {
+                                                            const int pageWidth, LayoutVec<uint16_t>& wordWidths,
+                                                            LayoutBoolVec& continuesVec,
+                                                            LayoutBoolVec& noSpaceBeforeVec) {
   const int firstLineIndent = resolveFirstLineIndent(true, renderer, fontId);
 
   std::vector<size_t> lineBreakIndices;
@@ -1390,7 +1394,7 @@ std::vector<size_t> ParsedText::computeHyphenatedLineBreaks(const GfxRenderer& r
 // Splits words[wordIndex] into prefix (adding a hyphen only when needed) and remainder when a legal breakpoint fits the
 // available width.
 bool ParsedText::hyphenateWordAtIndex(const size_t wordIndex, const int availableWidth, const GfxRenderer& renderer,
-                                      const int fontId, std::vector<uint16_t>& wordWidths,
+                                      const int fontId, LayoutVec<uint16_t>& wordWidths,
                                       const bool allowFallbackBreaks) {
   // Guard against invalid indices or zero available width before attempting to split.
   if (availableWidth <= 0 || wordIndex >= words.size()) {
@@ -1532,8 +1536,8 @@ bool ParsedText::hyphenateWordAtIndex(const size_t wordIndex, const int availabl
 }
 
 bool ParsedText::extractLine(const size_t lineIndex, const size_t lineBreak, size_t lastBreakAt,
-                             const size_t lineCount, const int pageWidth, const std::vector<uint16_t>& wordWidths,
-                             const std::vector<bool>& continuesVec, const std::vector<bool>& noSpaceBeforeVec,
+                             const size_t lineCount, const int pageWidth, const LayoutVec<uint16_t>& wordWidths,
+                             const LayoutBoolVec& continuesVec, const LayoutBoolVec& noSpaceBeforeVec,
                              const std::function<bool(std::unique_ptr<TextBlock>, uint32_t, bool)>& processLine,
                              const GfxRenderer& renderer, const int fontId, const bool paragraphFinal) {
   // A no-break space (or any carried attached space) at the head of a wrapped line is an

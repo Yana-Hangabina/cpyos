@@ -94,10 +94,13 @@ namespace {
 //   97 / 98 - TrueType advances no longer round up before the final pixel snap, and
 //             headings are not hyphenated; both change cached line breaks
 //             (upstream d836ed4c + 4b6fdece)
+//   98 / 99 - PSRAM targets no longer cut a text block at the soft-flush window
+//             (the layout working set moved to layout_mem), so a paragraph longer
+//             than that window can break at different words and pages
 #ifdef ENABLE_CHINESE_VERSION
-constexpr uint8_t SECTION_FILE_VERSION = 98;
+constexpr uint8_t SECTION_FILE_VERSION = 99;
 #else
-constexpr uint8_t SECTION_FILE_VERSION = 97;
+constexpr uint8_t SECTION_FILE_VERSION = 98;
 #endif
 // Written into the version field while a build is in progress; patched to
 // SECTION_FILE_VERSION only when the build is finalized. An abandoned /

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <LayoutMemory.h>
 #include <Memory.h>
 
 #include <cstdint>
@@ -14,6 +15,10 @@
 // chunks retire in step with layout even when one paragraph spans a whole
 // chapter. Uniform 2KB requests are deliberate: they stay allocatable under
 // the fragmentation that defeats per-word variable-size allocations.
+//
+// Chunks come from layout_mem (PSRAM first on PSRAM targets, internal as the
+// fallback), so the word text of a long paragraph does not consume the pool the
+// Wi-Fi driver and image decode need. The pool decision lives there, not here.
 //
 // Every allocation is nothrow. append() reports failure instead of aborting
 // (-fno-exceptions turns a failed implicit allocation into abort()), giving
@@ -49,22 +54,21 @@ class WordStore {
   // prewarm). Chunks hold consecutive NUL-terminated words; data may be null
   // for retired chunks.
   size_t chunkCount() const { return chunkCount_; }
-  const char* chunkData(size_t i) const { return chunks_[i].data.get(); }
+  const char* chunkData(size_t i) const { return static_cast<const char*>(chunks_[i].data.get()); }
   size_t chunkUsed(size_t i) const { return chunks_[i].used; }
 
  private:
   struct Chunk {
-    std::unique_ptr<char[]> data;
+    // Pool-agnostic block from layout_mem; frees through the same policy that
+    // allocated it (heap_caps for both device pools, the test backend on host).
+    layout_mem::Buffer data;
     uint16_t capacity = 0;
     uint16_t used = 0;
     uint16_t live = 0;
   };
 
   const char* charsAt(const StoredWord& w) const {
-    // Bind to a typed local first: unique_ptr<char[]>::get() is char*, but
-    // cppcheck can't resolve the array-form template and reads it as void*,
-    // then flags the pointer arithmetic (arithOperationsOnVoidPointer).
-    const char* base = chunks_[w.chunk].data.get();
+    const char* base = static_cast<const char*>(chunks_[w.chunk].data.get());
     return base + w.off;
   }
   bool ensureChunkSlot();

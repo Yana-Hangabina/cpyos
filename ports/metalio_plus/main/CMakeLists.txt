@@ -30,6 +30,11 @@ idf_component_register(SRCS ${MAIN_SRCS}
     "${CMAKE_CURRENT_LIST_DIR}/../../../lib/LibraryIndex"
     "${CMAKE_CURRENT_LIST_DIR}/../../../lib/Epub"
     "${CMAKE_CURRENT_LIST_DIR}/../../../lib/Epub/Epub"
+    # reader_demo.cpp includes Section.h, which now pulls the layout
+    # allocator header from lib/Memory (LayoutMemory.h). The component
+    # include list is explicit, so a shared header that gains a new
+    # include is a compile break here until it is added (AGENTS §71.6).
+    "${CMAKE_CURRENT_LIST_DIR}/../../../lib/Memory"
     "${CMAKE_CURRENT_LIST_DIR}/../../../lib/Pinyin"
     "${CMAKE_CURRENT_LIST_DIR}/../../../lib/DeviceSecret"
     "${CMAKE_CURRENT_LIST_DIR}/../../../lib/SoundFeedback"

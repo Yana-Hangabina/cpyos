@@ -1,4 +1,6 @@
 #pragma once
+#include <LayoutMemory.h>
+
 #include <deque>
 #include <functional>
 #include <memory>
@@ -56,7 +58,10 @@ class Section {
     // node per 42 entries) and never move existing entries. Indexing, size(), back() and
     // range-for behave identically, and the on-disk LUT format is unchanged (it is written
     // straight from this iteration).
-    std::deque<PageLutEntry> lut;
+    // The nodes come from layout_mem: on PSRAM targets this build-time table does not
+    // compete with the radio/decode pools, and the page-count growth cannot push the
+    // internal heap's largest block down mid-chapter.
+    std::deque<PageLutEntry, layout_mem::Allocator<PageLutEntry>> lut;
     std::string parsePath;
     std::string contentBase;
     std::string imageBasePath;

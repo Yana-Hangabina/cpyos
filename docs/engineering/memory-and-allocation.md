@@ -139,6 +139,44 @@ proof and how to read a crash screen: [testing-and-debugging.md](testing-and-deb
 
 ## Optional PSRAM
 
+### Layout working set (`lib/Memory/LayoutMemory.h`)
+
+The line-layout working set is sized by the paragraph, not by the page: word
+handles (8 B), style/boundary/focus arrays (~5 B), measured widths (2 B), the DP
+workspace (8 B) and the word-text arena (~3 B per UTF-8 byte). On the ESP32-C3
+that state has to stay in internal DRAM, so `ChapterHtmlSlimParser` cuts a text
+block at a fixed word window (750 words, 320 when styled) and the line-break
+search is truncated at each window boundary.
+
+On a target that declares `BOARD_HAS_PSRAM` that economy buys nothing: the same
+state is tens of kilobytes in a pool with megabytes free, and the truncation is
+a visible (if quiet) typography compromise. So the pool is a policy:
+
+* `layout_mem::allocate()` tries PSRAM first, then internal DRAM, and returns
+  nullptr only when both refuse (the existing readable failure paths handle it).
+* The parser disables the soft-flush window when the PSRAM pool exists, so a
+  paragraph is laid out exactly. The decision is a **runtime** probe
+  (`heap_caps_get_total_size(MALLOC_CAP_SPIRAM)`), not `BOARD_HAS_PSRAM`: the
+  metalio_plus port defines that macro per component, and a compile-time test
+  would make behaviour depend on which component compiled the caller.
+* A resource guard backs the unbounded path: a parser instance snapshots a
+  quarter of the free pool at construction (32 B of layout state per word), and a
+  block larger than that falls back to the bounded window instead of failing an
+  allocation. Normal blocks are orders of magnitude below the guard; it exists so
+  a pathological single-paragraph chapter degrades to the old layout rather than
+  aborting.
+* Containers that hold this state use `layout_mem::Allocator`; render-time
+  `TextBlock` arenas and one-line scratch stay internal because they are the hot
+  path.
+
+`test/layout_memory/run_layout_memory_test.sh` pins the mechanism on the host:
+a short chapter is byte-identical to the bounded build; a 5000-word paragraph
+holds > 150 KB through the layout pool only when the pool is available; a build
+with **no define and a caps stub that reports PSRAM** (the e4plus shape) matches
+the unbounded result exactly; a build whose stub reports a tiny pool falls back
+to the bounded result exactly (the resource guard); and a mutant that restores
+the 750-word window reproduces the bounded result.
+
 ESP32-C3 remains the no-PSRAM baseline. On targets declaring
 `BOARD_HAS_PSRAM`, use `memory::makePsramByteBufferNoThrow()` only for large,
 sequential buffers whose main benefit is avoiding storage I/O or preserving an

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <EpdFontFamily.h>
+#include <LayoutMemory.h>
 
 #include <deque>
 #include <functional>
@@ -14,6 +15,18 @@
 #include "blocks/TextBlock.h"
 
 class GfxRenderer;
+
+// The per-word layout working set (handles, style/boundary arrays, measured
+// widths, the line-break workspace) is sized by the paragraph, not by the page.
+// It lives in layout_mem: PSRAM first on PSRAM targets, internal only as the
+// fallback. That is what lets a whole paragraph be laid out exactly instead of
+// being cut at a content threshold -- the threshold only bounds the internal
+// pool, and on a PSRAM target that pool is no longer where this state lives.
+// Render-time TextBlock arenas stay internal: they are the hot path.
+template <typename T>
+using LayoutVec = std::vector<T, layout_mem::Allocator<T>>;
+using LayoutBoolVec = std::vector<bool, layout_mem::Allocator<bool>>;
+using LayoutWords = std::deque<WordStore::StoredWord, layout_mem::Allocator<WordStore::StoredWord>>;
 
 class ParsedText {
   struct LineBreakState {
@@ -34,29 +47,29 @@ class ParsedText {
   // The per-token parallel arrays below stay vectors: 1 byte / 1 bit each,
   // they never approach the contiguous-block ceiling.
   WordStore wordStore;
-  std::deque<WordStore::StoredWord> words;
-  std::vector<EpdFontFamily::Style> wordStyles;
+  LayoutWords words;
+  LayoutVec<EpdFontFamily::Style> wordStyles;
   // Boundary flags use all four combinations:
   //   continues=false, noSpace=false: ordinary breakable word gap
   //   continues=false, noSpace=true:  breakable zero-width, stretchable CJK/Korean gap
   //   continues=true,  noSpace=false: unbreakable attachment
   //   continues=true,  noSpace=true:  breakable zero-width, non-stretching attachment
-  std::vector<bool> wordContinues;
-  std::vector<bool> wordNoSpaceBefore;
+  LayoutBoolVec wordContinues;
+  LayoutBoolVec wordNoSpaceBefore;
   // Focus Reading emphasis: bytes [0, wordFocusBoundary) render bold, the rest at wordStyles.
   // 0 = none. An annotation rather than a token split, so the hyphenator and line breaker still
   // see whole words; TextBlock stores emphasis the same way, so extractLine passes it through.
-  std::vector<uint8_t> wordFocusBoundary;
+  LayoutVec<uint8_t> wordFocusBoundary;
   // Internal-link identity through tokenization, hyphenation and BiDi reorder.
   // Zero means plain text; non-zero indexes linkTargets. Kept at one byte per
   // token and discarded after layout, never added to the page-cache TextBlock.
-  std::vector<uint8_t> wordLinkIds;
+  LayoutVec<uint8_t> wordLinkIds;
   std::vector<std::string> linkTargets;
   // Per-word face of an inline `font-size` run (layout milestone M5b). A slot of 0
   // means the block's face. The vector stays EMPTY for a paragraph that never changes
   // size, so plain text pays neither the byte per word nor a slot table; once a run
   // appears it is kept in lockstep with `words` (backfilled with zeros).
-  std::vector<uint8_t> wordFontSlots;
+  LayoutVec<uint8_t> wordFontSlots;
   int32_t wordFontIds[3] = {0, 0, 0};
   uint8_t wordFontIdCount = 0;
   bool wordFontSlotOverflowLogged = false;
@@ -68,9 +81,9 @@ class ParsedText {
     size_t wordIndex;
     uint32_t base;
   };
-  std::vector<uint16_t> wordVisibleOffsetDeltas;
+  LayoutVec<uint16_t> wordVisibleOffsetDeltas;
   uint32_t visibleOffsetBase = 0;
-  std::vector<VisibleOffsetRebase> visibleOffsetRebases;
+  LayoutVec<VisibleOffsetRebase> visibleOffsetRebases;
   std::deque<std::string> rubyTexts;
   BlockStyle blockStyle;
   uint8_t extraParagraphSpacing;  // 0=off, 1..5=0.5x/0.75x/1x/1.25x/1.5x line height
@@ -100,6 +113,9 @@ class ParsedText {
   // handing to its callback; -1 outside that window. Layout-only flow feedback for
   // orphan/widow control, never serialized.
   int linesAfterCurrent = -1;
+  // Per-line scratch stays in the internal heap: it is sized by one line's word
+// count (tens of entries), not by the paragraph, and it is read during the
+// render hot path.
   std::vector<std::string> reorderedWordsScratch;
   std::vector<EpdFontFamily::Style> reorderedStylesScratch;
   std::vector<uint16_t> reorderedWidthsScratch;
@@ -124,12 +140,12 @@ class ParsedText {
   int calculateRubyExtraEndOffset(size_t lineStartIdx, size_t lineBreakIdx, const GfxRenderer& renderer,
                                   int fontId) const;
   int resolveFirstLineIndent(bool isFirstLine, const GfxRenderer& renderer, int fontId) const;
-  bool computeLineBreaks(const GfxRenderer& renderer, int fontId, int pageWidth, std::vector<uint16_t>& wordWidths,
-                         std::vector<bool>& continuesVec, std::vector<bool>& noSpaceBeforeVec,
-                         std::unique_ptr<LineBreakState[]>& workspace, size_t& lineBreakCount);
+  bool computeLineBreaks(const GfxRenderer& renderer, int fontId, int pageWidth, LayoutVec<uint16_t>& wordWidths,
+                         LayoutBoolVec& continuesVec, LayoutBoolVec& noSpaceBeforeVec, layout_mem::Buffer& workspace,
+                         size_t& lineBreakCount);
   std::vector<size_t> computeHyphenatedLineBreaks(const GfxRenderer& renderer, int fontId, int pageWidth,
-                                                  std::vector<uint16_t>& wordWidths, std::vector<bool>& continuesVec,
-                                                  std::vector<bool>& noSpaceBeforeVec);
+                                                  LayoutVec<uint16_t>& wordWidths, LayoutBoolVec& continuesVec,
+                                                  LayoutBoolVec& noSpaceBeforeVec);
   // Line ends of the block's first dropCapLines lines, measured against their reduced
   // width. Empty when no drop cap is reserved or the block is right-to-left. The cap is
   // at most three lines, so the result is a fixed array: this runs once per extracted
@@ -146,17 +162,17 @@ class ParsedText {
     const size_t* end() const { return ends + count; }
   };
   DropCapBreaks computeDropCapLineBreaks(const GfxRenderer& renderer, int fontId, int pageWidth,
-                                         const std::vector<uint16_t>& wordWidths,
-                                         const std::vector<bool>& continuesVec,
-                                         const std::vector<bool>& noSpaceBeforeVec) const;
+                                         const LayoutVec<uint16_t>& wordWidths,
+                                         const LayoutBoolVec& continuesVec,
+                                         const LayoutBoolVec& noSpaceBeforeVec) const;
   bool hyphenateWordAtIndex(size_t wordIndex, int availableWidth, const GfxRenderer& renderer, int fontId,
-                            std::vector<uint16_t>& wordWidths, bool allowFallbackBreaks);
+                            LayoutVec<uint16_t>& wordWidths, bool allowFallbackBreaks);
   bool extractLine(size_t lineIndex, size_t lineBreak, size_t lastBreakAt, size_t lineCount, int pageWidth,
-                   const std::vector<uint16_t>& wordWidths, const std::vector<bool>& continuesVec,
-                   const std::vector<bool>& noSpaceBeforeVec,
+                   const LayoutVec<uint16_t>& wordWidths, const LayoutBoolVec& continuesVec,
+                   const LayoutBoolVec& noSpaceBeforeVec,
                    const std::function<bool(std::unique_ptr<TextBlock>, uint32_t, bool)>& processLine,
                    const GfxRenderer& renderer, int fontId, bool paragraphFinal);
-  std::vector<uint16_t> calculateWordWidths(const GfxRenderer& renderer, int fontId);
+  LayoutVec<uint16_t> calculateWordWidths(const GfxRenderer& renderer, int fontId);
 
  public:
   explicit ParsedText(const uint8_t extraParagraphSpacing, const uint8_t firstLineIndent,

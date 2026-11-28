@@ -13,14 +13,15 @@ constexpr size_t RECLAIM_HEADROOM = 8 * 1024;
 // Nothrow allocation with one evict-and-retry pass. ensureFree() asks the
 // registered cache sinks (SD-font mini data, render glyph cache) to release
 // rebuildable memory; only when even that cannot satisfy the request does the
-// caller's drop/fail path run.
-std::unique_ptr<char[]> allocWithReclaim(const size_t bytes) {
-  auto data = makeUniqueNoThrow<char[]>(bytes);
+// caller's drop/fail path run. The block comes from layout_mem, so on a PSRAM
+// target a cache eviction is only needed when PSRAM itself is exhausted.
+layout_mem::Buffer allocWithReclaim(const size_t bytes) {
+  layout_mem::Buffer data(bytes);
   if (data) return data;
   freeink::MemoryManager::instance().ensureFree(bytes + RECLAIM_HEADROOM);
-  data = makeUniqueNoThrow<char[]>(bytes);
+  data = layout_mem::Buffer(bytes);
   if (data) {
-    LOG_DBG("WST", "Cache eviction rescued a %u-byte chunk allocation", static_cast<unsigned>(bytes));
+    LOG_DBG("WST", "Cache eviction rescued a %u-byte chunk allocation (layout pool)", static_cast<unsigned>(bytes));
   }
   return data;
 }
@@ -58,7 +59,7 @@ bool WordStore::append(const char* text, size_t len, StoredWord& out) {
     // Words larger than a chunk get a dedicated exact-fit chunk so the offset
     // arithmetic stays uniform; everything else shares 2KB chunks.
     const size_t cap = need > CHUNK_SIZE ? need : CHUNK_SIZE;
-    auto data = allocWithReclaim(cap);
+    layout_mem::Buffer data = allocWithReclaim(cap);
     if (!data) return false;
     Chunk& fresh = chunks_[chunkCount_];
     fresh.data = std::move(data);
@@ -69,15 +70,15 @@ bool WordStore::append(const char* text, size_t len, StoredWord& out) {
     target = &fresh;
   }
 
-  // Typed locals: unique_ptr<T[]>::get() is T*, but cppcheck reads the
-  // array-form template's get() as void* and flags the arithmetic below.
+  // Typed locals: the pool buffer exposes void*, so the char view is taken
+  // explicitly and the offset arithmetic below stays on char*.
   const Chunk* chunkBase = chunks_.get();
-  char* dst = target->data.get();
+  char* dst = static_cast<char*>(target->data.get());
   out.chunk = static_cast<uint32_t>(target - chunkBase);
   out.off = target->used;
   out.len = static_cast<uint16_t>(len);
   memcpy(dst + target->used, text, len);
-  target->data[target->used + len] = '\0';
+  dst[target->used + len] = '\0';
   target->used = static_cast<uint16_t>(target->used + need);
   target->live++;
   return true;
