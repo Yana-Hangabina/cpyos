@@ -47,10 +47,10 @@
 #include "BootTimings.h"
 #include "BackgroundWork.h"
 #include "CrossPointSettings.h"
+#include "FontHealth.h"
 #include "NetworkStartup.h"
 #include <MemoryLedger.h>
 #include "FontRestorePolicy.h"  // the pairing rule for NetworkStartup's render-memory reclaim
-#include "FontHealth.h"
 #include "CrossPointState.h"
 #include "KOReaderCredentialStore.h"
 #include "MappedInputManager.h"
@@ -94,6 +94,7 @@
 #ifdef BOARD_HAS_PSRAM
 #if defined(CROSSPOINT_BOOKSOURCE_JJWXC)
 #include "JjwxcActivity.h"
+#include "JjwxcMockBook.h"
 #include "JjwxcPurchaseConfirmActivity.h"
 #include "TlsProbe.h"
 #endif
@@ -210,18 +211,35 @@ static bool s_scanWatchdogStarted = false;
 // answer for the next occurrence. Costs one atomic bump per loop pass.
 static std::atomic<uint32_t> s_loopHeartbeat{0};
 static void stuckDetectorTask(void*) {
+  // What this used to do, and why it lied: it dumped as soon as the heartbeat had not
+  // moved for ONE 2 s tick (the 10 s in its message was the minimum gap between dumps,
+  // not the stall length). Every legitimate blocking wait -- the console join polls in
+  // 100 ms steps for up to 15 s -- therefore looked like a 10 s freeze, and the dump's
+  // "stopped for 10 s" was a constant. A diagnostic that cries wolf at 2 s and cannot
+  // state the real duration is worse than none (plan §28.6 was read through this).
+  //
+  // Now: measure the stall from the first tick that saw no progress, print the measured
+  // duration, and require 10 s of it before dumping.
+  constexpr uint32_t kStuckMs = 10000;
   uint32_t lastSeen = 0;
+  uint32_t stallStartMs = 0;  // 0 while the heartbeat is moving
   unsigned long lastDump = 0;
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(2000));
     const uint32_t beat = s_loopHeartbeat.load(std::memory_order_relaxed);
     if (beat != lastSeen) {
       lastSeen = beat;
+      stallStartMs = 0;
       continue;
     }
-    if (millis() - lastDump < 10000) continue;
-    lastDump = millis();
-    logSerial.printf("STUCK loop heartbeat stopped for 10 s; dumping task state\n");
+    const uint32_t now = static_cast<uint32_t>(millis());
+    if (stallStartMs == 0) stallStartMs = now;
+    const uint32_t stalled = now - stallStartMs;
+    if (stalled < kStuckMs) continue;
+    if (now - static_cast<uint32_t>(lastDump) < kStuckMs) continue;
+    lastDump = now;
+    logSerial.printf("STUCK loop heartbeat stopped for %u ms; dumping task state\n",
+                     static_cast<unsigned>(stalled));
     activityManager.debugDumpTaskStates();
   }
 }
@@ -410,9 +428,13 @@ void updateBluetoothLifecycle() {
       // A teardown that did not finish: end() is resumable, so nudge it — but at most
       // once a second, because it waits for the connection task and must not stall the
       // UI on every pass — and do not spend the start budget on it.
+      // A deadline, compared as a deadline: `now - nextStopNudgeAt >= 1000` compared an
+      // instant against a deadline and fired every second-and-a-bit-of-wall-clock later
+      // than it should (the first pass always fired, then every ~2 s). Signed difference
+      // so the 32-bit wrap is harmless.
       static uint32_t nextStopNudgeAt = 0;
       const uint32_t now = static_cast<uint32_t>(millis());
-      if (now - nextStopNudgeAt >= 1000) {
+      if (static_cast<int32_t>(now - nextStopNudgeAt) >= 0) {
         nextStopNudgeAt = now + 1000;
         bleinput::stop();
       }
@@ -2673,6 +2695,40 @@ void loop() {
                          (unsigned)ESP.getMaxAllocHeap(), (unsigned)ESP.getFreePsram());
         heap_caps_print_heap_info(MALLOC_CAP_INTERNAL);
         logSerial.flush();
+      } else if (cmd == "HEAPTEST") {
+        // What the driver actually asks for, versus what the counters advertise.
+        // `SPIRAM_MALLOC_RESERVE_INTERNAL` carves internal RAM out and re-registers it
+        // with caps {0, DMA|INTERNAL, DEFAULT|8BIT|32BIT}
+        // (esp_psram_extram_reserve_dma_pool, esp_psram/system_layer/esp_psram.c:635),
+        // so a plain 8BIT|INTERNAL request -- exactly what `esp_timer_create` inside
+        // `esp_wifi_start()` makes, and the one that aborted in plan §26.7 -- may not be
+        // able to reach it. Count what the allocator really hands out per cap set.
+        // 64 x 256 B is the deliberate ceiling: enough to expose an unreachable pool,
+        // small enough that holding it briefly cannot starve the radio.
+        struct CapSet {
+          const char* name;
+          uint32_t caps;
+        };
+        const CapSet sets[] = {
+            {"internal+8bit", MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT},
+            {"internal+dma", MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA},
+            {"default", MALLOC_CAP_DEFAULT},
+        };
+        void* held[64];
+        for (const auto& set : sets) {
+          size_t got = 0;
+          while (got < 64) {
+            held[got] = heap_caps_calloc(1, 256, set.caps);
+            if (held[got] == nullptr) break;
+            ++got;
+          }
+          logSerial.printf("HEAPTEST %-14s free=%u largest=%u served=%u x256B = %u B\n", set.name,
+                           (unsigned)heap_caps_get_free_size(set.caps),
+                           (unsigned)heap_caps_get_largest_free_block(set.caps), (unsigned)got,
+                           (unsigned)(got * 256u));
+          for (size_t i = 0; i < got; ++i) heap_caps_free(held[i]);
+        }
+        logSerial.flush();
 #if CROSSPOINT_SERIAL_BENCH
       } else if (cmd.startsWith("CRASHTEST")) {
         // The crash screen is only worth having if it can be proven to carry a
@@ -3211,6 +3267,60 @@ void loop() {
           }
         }
 #endif
+      } else if (cmd.startsWith("JJCACHEENQCH")) {
+#ifdef BOARD_HAS_PSRAM
+        // "CMD:JJCACHEENQCH <novelId> <from> <to>" queues through the service, so it
+        // works from any screen. The old two-number form stayed activity-relative, and
+        // activity hooks are silent no-ops on Home -- that is how a setup command meant
+        // to clear the queue did nothing, and a soak then read its own crash as a mystery.
+        // The bare form still routes to the activity (it knows which book is open), but it
+        // says so instead of failing quietly.
+        String rest = cmd.substring(12);
+        rest.trim();
+        // Split by hand: this core has no String tokenizer API, and sscanf("%15s %d %d")
+        // cannot tell "<novel> <from> <to>" from "<from> <to>" (the numbers would land in
+        // the wrong fields and the command would enqueue the wrong thing).
+        String parts[4];
+        int partsCount = 0;
+        for (int i = 0, len = rest.length(); i < len && partsCount < 4;) {
+          while (i < len && rest.charAt(i) == ' ') ++i;
+          const int begin = i;
+          while (i < len && rest.charAt(i) != ' ') ++i;
+          if (i > begin) parts[partsCount++] = rest.substring(begin, i);
+        }
+        int from = 0;
+        int to = 0;
+        // "<novelId> <from> <to> [refresh]". Without `refresh` the row is an incremental
+        // queue run, which by design skips chapters already cached -- so a bench check of the
+        // network path needs the explicit mode, exactly like "refresh the cache" in the app.
+        if (partsCount >= 3) {
+          from = parts[1].toInt();
+          to = parts[2].toInt();
+          const bool refresh = partsCount == 4 && parts[3] == "refresh";
+          if (from < 0 || to < from) {
+            logSerial.printf("JJCACHEENQCH bad range %d..%d\n", from, to);
+          } else {
+            const auto result = jjwxc_cache_service::enqueue(
+                parts[0].c_str(), nullptr, static_cast<uint32_t>(from), static_cast<uint32_t>(to),
+                JjwxcCacheQueue::Kind::Chapters,
+                refresh ? jjwxc_chapter::Mode::Refresh : jjwxc_chapter::Mode::Incremental);
+            logSerial.printf("JJCACHEENQCH novel=%.15s range=%d..%d mode=%s -> result=%d\n", parts[0].c_str(), from,
+                             to, refresh ? "refresh" : "incremental", static_cast<int>(result));
+          }
+        } else if (partsCount == 2) {
+          from = parts[0].toInt();
+          to = parts[1].toInt();
+          if (from >= 0 && to >= from) {
+            if (auto* activity = activityManager.currentActivityPtr()) {
+              activity->debugEnqueueJjwxcCacheChapters(static_cast<uint32_t>(from), static_cast<uint32_t>(to));
+            } else {
+              logSerial.printf("JJCACHEENQCH no activity; use <novelId> <from> <to>\n");
+            }
+          }
+        } else {
+          logSerial.printf("usage: CMD:JJCACHEENQCH <novelId> <from> <to>\n");
+        }
+#endif
       } else if (cmd.startsWith("JJCACHEENQ")) {
 #ifdef BOARD_HAS_PSRAM
         String novelId = cmd.substring(10);
@@ -3224,14 +3334,86 @@ void loop() {
         // NeedsWifi without a retry loop or reconnect attempts.
         NetworkStartup::shutdownStation();
         LOG_INF("NET", "debug: radio forced off");
+#if defined(BOARD_HAS_PSRAM) && defined(CROSSPOINT_BOOKSOURCE_JJWXC)
       } else if (cmd == "JJCACHECLEAR") {
-        if (auto* activity = activityManager.currentActivityPtr()) activity->debugClearJjwxcCacheQueue();
+        // The queue is a service-owned file, not screen state: driving it through the
+        // current activity made this a silent no-op whenever the JJWXC app was not the
+        // foreground screen.
+        logSerial.printf("JJCACHECLEAR -> %d\n", jjwxc_cache_service::clearAll() ? 1 : 0);
       } else if (cmd == "JJCACHEPAUSE") {
-        if (auto* activity = activityManager.currentActivityPtr()) activity->debugPauseJjwxcCacheQueue();
+        logSerial.printf("JJCACHEPAUSE -> %d\n", jjwxc_cache_service::pauseByUser() ? 1 : 0);
       } else if (cmd == "JJCACHERESUME") {
-        if (auto* activity = activityManager.currentActivityPtr()) activity->debugResumeJjwxcCacheQueue();
+        logSerial.printf("JJCACHERESUME -> %d\n", jjwxc_cache_service::resumeByUser() ? 1 : 0);
       } else if (cmd == "JJCACHESTATUS") {
-        if (auto* activity = activityManager.currentActivityPtr()) activity->debugJjwxcCacheQueueStatus();
+        JjwxcCacheQueue::Item rows[JjwxcCacheQueue::kMaxItems];
+        size_t rowCount = 0;
+        jjwxc_cache_service::Status st;
+        if (!jjwxc_cache_service::snapshot(rows, JjwxcCacheQueue::kMaxItems, rowCount, st)) {
+          logSerial.printf("JJCACHESTATUS snapshot failed\n");
+        } else {
+          logSerial.printf("JJCACHESTATUS badge=%d active=%d paused=%d rows=%u idx=%u ord=%u done=%u/%u para=%u/%u req=%u\n",
+                           static_cast<int>(st.badge), st.workerActive ? 1 : 0, st.userPaused ? 1 : 0,
+                           static_cast<unsigned>(rowCount), static_cast<unsigned>(st.itemIndex),
+                           static_cast<unsigned>(st.curOrdinal), static_cast<unsigned>(st.doneChapters),
+                           static_cast<unsigned>(st.totalChapters), static_cast<unsigned>(st.doneParagraphs),
+                           static_cast<unsigned>(st.totalParagraphs), static_cast<unsigned>(st.requests));
+          for (size_t i = 0; i < rowCount; ++i) {
+            const auto& it = rows[i];
+            logSerial.printf("  row%u novel=%.15s kind=%d state=%d ch=%u/%u para=%u/%u retry=%u err=%.40s\n",
+                             static_cast<unsigned>(i), it.novelId, static_cast<int>(it.kind),
+                             static_cast<int>(it.state), static_cast<unsigned>(it.doneChapters),
+                             static_cast<unsigned>(it.totalChapters), static_cast<unsigned>(it.doneParagraphs),
+                             static_cast<unsigned>(it.totalParagraphs), static_cast<unsigned>(it.retryAtEpoch),
+                             it.lastError);
+          }
+        }
+#if CROSSPOINT_SERIAL_BENCH
+      } else if (cmd.startsWith("JJMOCKBOOK")) {
+        // The synthetic-book fixture (src/jjwxc/app/JjwxcMockBook.*). It installs a catalogue
+        // on the card and queues it, so the background whole-book tail -- chapter files, the
+        // hardware-wrapped content key, the packager, spine.bin -- can be proven without
+        // downloading a real novel. Nothing here opens a socket, and the fixture answers only
+        // its own novel id, so a queued real book is unaffected.
+        //
+        // Bench-only on purpose: a release image must not be able to fabricate a book.
+        String rest = cmd.substring(10);
+        rest.trim();
+        // "<chapters> [fresh]"; `fresh` wipes the fixture's own book first so the whole tail
+        // can be replayed from nothing instead of reporting an incremental skip.
+        const int space = rest.indexOf(' ');
+        String countArg = space > 0 ? rest.substring(0, space) : rest;
+        String modeArg = space > 0 ? rest.substring(space + 1) : String();
+        countArg.trim();
+        modeArg.trim();
+        const bool fresh = modeArg == "fresh";
+        const uint32_t chapters =
+            countArg.length() > 0 ? static_cast<uint32_t>(countArg.toInt()) : jjwxc_mock::kDefaultChapters;
+        uint32_t made = 0;
+        const char* why = "unknown";
+        if (!jjwxc_mock::createBook(chapters, fresh, made, &why)) {
+          logSerial.printf("JJMOCKBOOK failed: %s\n", why);
+        } else {
+          const auto result = jjwxc_cache_service::enqueue(jjwxc_mock::kNovelId, nullptr, 0, made - 1,
+                                                           JjwxcCacheQueue::Kind::Chapters);
+          logSerial.printf("JJMOCKBOOK novel=%s chapters=%u fresh=%d enqueue=%d fixture=1 network=0\n",
+                           jjwxc_mock::kNovelId, static_cast<unsigned>(made), fresh ? 1 : 0,
+                           static_cast<int>(result));
+        }
+      } else if (cmd == "JJMOCKWIPE") {
+        // Remove the fixture's book from the card (chapters, index, EPUB, key). Scoped to the
+        // fixture's own novel id inside JjwxcMockBook.cpp, so this cannot delete a real book --
+        // and the bench session needs it, or a finished test leaves a fake title on the shelf.
+        logSerial.printf("JJMOCKWIPE -> %d\n", jjwxc_mock::wipe() ? 1 : 0);
+      } else if (cmd == "JJMOCKSTATUS") {
+        logSerial.printf("JJMOCKSTATUS installed=%d chapters=%u\n", jjwxc_mock::installed() ? 1 : 0,
+                         static_cast<unsigned>(jjwxc_mock::chapterCount()));
+      } else if (cmd == "JJMOCKOFF") {
+        // Removing the fixture makes every chapter request refuse, so a queue row left behind
+        // fails loudly instead of serving canned chapters to a run someone is triaging.
+        jjwxc_mock::uninstall();
+        logSerial.printf("JJMOCKOFF installed=%d\n", jjwxc_mock::installed() ? 1 : 0);
+#endif
+#endif  // BOARD_HAS_PSRAM && CROSSPOINT_BOOKSOURCE_JJWXC (the queue commands above)
       } else if (cmd == "EMOJI") {
         // Temporary on-device probe for the bundled emoji fallback: the message
         // page draws through drawText(), so this exercises font + per-run split.
@@ -3595,10 +3777,24 @@ void loop() {
   // on the user's sleep-timeout setting.
   if (sleepTimeoutMs > 0 && !g_debugNoSleep && !background_work::active() &&
       !activityManager.preventAutoSleep() && millis() - lastActivityTime >= sleepTimeoutMs) {
+#if defined(CROSSPOINT_PORT_NO_DEEP_SLEEP_SCREENS)
+    // No hardware deep sleep on this target (Read Pico's "off" is the PMU; the
+    // Plus port has none). The inactivity timer opens the standby face; the
+    // separate "idle power-off" setting is what eventually cuts power, enforced
+    // by StandbyActivity. Reset the clock so this fires once per idle period
+    // instead of every loop.
+    LOG_DBG("SLP", "idle standby after %lu ms of inactivity", sleepTimeoutMs);
+    lastActivityTime = millis();
+    // A shutdown card on screen is already a deliberate "what next" prompt;
+    // stacking the clock face over it would hide the choice.
+    if (!activityManager.hasActivityNamed("PowerOff")) activityManager.goToStandby();
+    return;
+#else
     LOG_DBG("SLP", "Auto-sleep triggered after %lu ms of inactivity", sleepTimeoutMs);
     enterDeepSleep(true);
     // This should never be hit as `enterDeepSleep` calls esp_deep_sleep_start
     return;
+#endif
   }
 
   // A hold that woke the device must be released before it can count as a new
@@ -3607,12 +3803,14 @@ void loop() {
   static bool powerReleasedSinceWake = false;
   if (!gpio.isPressed(HalGPIO::BTN_POWER)) powerReleasedSinceWake = true;
 
-  // A light-sleep wake does not reboot the chip, so powerReleasedSinceWake is
-  // already true by then. Track the key that actually woke the device instead:
-  // until it is released it must not act as a new in-app press (which would
-  // reopen standby) or as a long press (which would put it straight back to
-  // sleep). NotePowerWakeFromSleep() is set by the standby light-sleep path.
-  const bool powerWakeBlocked = mappedInputManager.powerWakeReleasePending();
+  // A light-sleep or standby exit does not reboot the chip, so
+  // powerReleasedSinceWake is already true by then. Standby registers a
+  // *deadline* instead of a press flag: the tap decision below runs ~300 ms
+  // after release, by which time the overlay it just left is already popped, so
+  // "is standby still current?" cannot distinguish a fresh press. Until the
+  // deadline expires the whole gesture (tap, hold, and the PMU release bounce)
+  // is inert.
+  const bool powerWakeBlocked = mappedInputManager.powerGestureBlocked();
 
   // On X4 Pro with SLEEP, a press still within the click window is a
   // double-click candidate — let it be released and evaluated above instead
@@ -3661,7 +3859,15 @@ void loop() {
   // standby tap, a hold that already opened the card does nothing here.
   if (!pwHeld && pwReleaseAt != 0 && pwNow - pwReleaseAt > 300) {
     const unsigned long heldFor = (pwDownAt != 0) ? pwReleaseAt - pwDownAt : 0;
-    const bool wantStandby = SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::STANDBY;
+    bool wantStandby = SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::STANDBY;
+#if defined(CROSSPOINT_PORT_NO_DEEP_SLEEP_SCREENS)
+    // Targets without hardware deep sleep have no other meaning for the "Sleep"
+    // short-press action; leaving it as a dead choice was the old bug. Map it to
+    // the same standby overlay. (Stored enum values are unchanged, so a
+    // settings file that already selected Sleep starts working instead of
+    // silently doing nothing.)
+    if (SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::SLEEP) wantStandby = true;
+#endif
     if (pwDownAt != 0 && heldFor <= 1200 && heldFor >= 50 && wantStandby && !powerWakeBlocked &&
         powerReleasedSinceWake && pwNow >= allowSleepAt && pwNow >= pwIgnoreUntil &&
         !activityManager.isStandbyActivity() && !activityManager.hasActivityNamed("PowerOff")) {
@@ -3704,13 +3910,9 @@ void loop() {
   }
 #endif  // !FREEINK_DEVICE_READPICO
 
-  // Consume the wake barrier after the handlers above have ignored the key for
-  // this frame: the release edge and "not pressed" are safe from the next frame
-  // on. Clearing before the handlers would turn a held wake press into standby.
-  if (powerWakeBlocked && (mappedInputManager.wasReleased(MappedInputManager::Button::Power) ||
-                           !gpio.isPressed(HalGPIO::BTN_POWER))) {
-    mappedInputManager.clearPowerWakeRelease();
-  }
+  // The power-gesture deadline expires on its own; there is deliberately no
+  // release-time clear. Clearing on release is what let the deferred tap
+  // decision see "not blocked" and reopen standby from the same press.
 
 #if FREEINK_DEVICE_PAPERMONO
   // Paper Mono reports the PMIC power button as a one-tick click, so the held

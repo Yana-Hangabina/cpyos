@@ -30,7 +30,13 @@ unsigned restarts = 0, popups = 0, wifiStops = 0, delayedMs = 0;
 int renderer;
 struct { bool on = false; bool isOn() const { return on; } } Frontlight;
 struct { void restart() { ++restarts; } } ESP;
-struct { void drawPopup(int, const char*) { ++popups; } } GUI;
+unsigned long now = 0;
+unsigned long millis() { return now; }
+// The goodbye frame is the shared wait card now, not a one-off popup.
+namespace status_card {
+template <class Renderer>
+void showWait(Renderer&, const char*, const char*, const char*, int, bool, unsigned long) { ++popups; }
+}
 void delay(unsigned ms) { delayedMs += ms; }
 #if FREEINK_CAP_TOUCH
 bool finishWifiSessionWithoutRestart() {

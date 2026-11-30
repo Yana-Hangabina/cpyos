@@ -216,7 +216,7 @@ SettingsGroup groupForSetting(const SettingInfo& setting) {
   }
   if (ptr == &CS::standbyStyle || ptr == &CS::lightSleepStyle || ptr == &CS::deepSleepStyle ||
       ptr == &CS::sleepStateBadge || ptr == &CS::sleepScreenCoverMode || ptr == &CS::sleepScreenCoverFilter ||
-      ptr == &CS::standbyShortcutEnabled) {
+      ptr == &CS::idleShutdownMinutes || ptr == &CS::standbyShortcutEnabled) {
     return {StrId::STR_SET_GROUP_SLEEP_STANDBY, 2};
   }
 
@@ -517,59 +517,68 @@ void SettingsActivity::rebuildSettingsLists() {
 
   std::vector<DictionaryEntry> dictionaries;
   DictionaryRegistry::discover(dictionaries);
-  std::vector<SettingInfo> all = getSettingsList(&sdFontSystem.registry(), &dictionaries);
 
-  for (auto& setting : all) {
-    if (setting.category == StrId::STR_NONE_OPT || home_button::isSetting(setting.valuePtr)) continue;
+  // Walk the source rows straight into the four category vectors: no intermediate
+  // list exists, so the "two live ~18 KB tables" allocation that aborted on the
+  // 0.8.4 field device (largest free block 24,564 B) is structurally impossible.
+  forEachDeviceSetting(&sdFontSystem.registry(), [&](const SettingInfo& source) {
+    if (source.category == StrId::STR_NONE_OPT || home_button::isSetting(source.valuePtr)) return;
+    SettingInfo setting = source;
     // The shelf/apps/tab-position layouts stay live under CPY
     // (LibraryListActivity::usesCoverGrid and the apps/tab layouts honour
     // them); only the home-layout picker is dead -- CPY's home is a fixed
     // dashboard. The pinned settings review encodes exactly this split.
     if (setting.valuePtr == &CrossPointSettings::inxRecentLayout) {
-      continue;
+      return;
     }
     if (setting.category == StrId::STR_CAT_DISPLAY) {
       // The sunlight fading fix is a grayscale-waveform compensation that does
       // not apply on the X4 Pro / X4 Classic (plain OTP waveform, same panels).
       if (setting.valuePtr == &CrossPointSettings::fadingFix && (BoardConfig::isX4Pro() || FREEINK_DEVICE_X4CLASSIC)) {
-        continue;
+        return;
       }
       // CPY's home is a fixed dashboard, so its recents-layout picker would be
       // a dead control there; INX keeps the pickable variants.
       if (setting.valuePtr == &CrossPointSettings::inxRecentLayout &&
           UITheme::getInstance().usesCpyLayout()) {
-        continue;
+        return;
       }
       // The density picker only drives the CPY row rhythm; INX has none.
       if (setting.valuePtr == &CrossPointSettings::uiDensity && !UITheme::getInstance().usesCpyLayout()) {
-        continue;
+        return;
       }
       // A page interval only exists once periodic full refresh is on; a visible
       // row with no effect reads as a broken setting, not as a dependency.
       if (setting.valuePtr == &CrossPointSettings::readerRefreshPages &&
           SETTINGS.periodicFullRefresh == 0) {
-        continue;
+        return;
       }
       // Cover crop/filter only apply to the two cover sleep styles.
       if ((setting.valuePtr == &CrossPointSettings::sleepScreenCoverMode ||
            setting.valuePtr == &CrossPointSettings::sleepScreenCoverFilter) &&
+#if defined(CROSSPOINT_PORT_NO_DEEP_SLEEP_SCREENS)
+          // These targets have no deep sleep at all, so a cover style can never
+          // be selected: the rows would be dead controls.
+          true) {
+#else
           SETTINGS.deepSleepStyle != CrossPointSettings::DEEP_SLEEP_COVER &&
           SETTINGS.deepSleepStyle != CrossPointSettings::DEEP_SLEEP_COVER_TRANSPARENT) {
-        continue;
+#endif
+        return;
       }
       displaySettings.push_back(std::move(setting));
     } else if (setting.category == StrId::STR_CAT_READER) {
       // Settings merged into "Text Settings"
       // (they stay in the shared list for the web settings API)
-      if (setting.inTextSettings || setting.inReadingStatsSettings) continue;
+      if (setting.inTextSettings || setting.inReadingStatsSettings) return;
       // Vocabulary lookups moved into the Fonts & Dictionaries hub, next to the
       // dictionary picker and the lookup history they belong to.
-      if (setting.valuePtr == &CrossPointSettings::vocabularyHistoryEnabled) continue;
+      if (setting.valuePtr == &CrossPointSettings::vocabularyHistoryEnabled) return;
       readerSettings.push_back(std::move(setting));
     } else if (setting.category == StrId::STR_CAT_CONTROLS) {
       if (setting.valuePtr == &CrossPointSettings::pwrBtnFootnoteBack &&
           SETTINGS.shortPwrBtn != CrossPointSettings::SHORT_PWRBTN::FOOTNOTES) {
-        continue;
+        return;
       }
       controlsSettings.push_back(std::move(setting));
     } else if (setting.category == StrId::STR_CAT_SYSTEM) {
@@ -578,10 +587,14 @@ void SettingsActivity::rebuildSettingsLists() {
       if (setting.valuePtr == &CrossPointSettings::clockAutoSync ||
           setting.valuePtr == &CrossPointSettings::clockUtcOffsetQ ||
           setting.valuePtr == &CrossPointSettings::clockFormat) {
-        continue;
+        return;
       }
       systemSettings.push_back(std::move(setting));
     }
+  });
+  if (!dictionaries.empty()) {
+    // The row getSettingsList() inserted at the end of the Reader category.
+    readerSettings.push_back(buildDictionarySetting(dictionaries));
   }
 
   // Custom sleep images are only reachable while their style says so. The three
@@ -1746,6 +1759,16 @@ std::string SettingsActivity::settingValueText(const SettingInfo& setting) {
       char valueBuffer[32];
       snprintf(valueBuffer, sizeof(valueBuffer), tr(STR_SLEEP_TIMER_VALUE_FORMAT),
                static_cast<unsigned int>(SETTINGS.*(setting.valuePtr)));
+      return valueBuffer;
+    }
+    if (setting.valuePtr == &CrossPointSettings::idleShutdownMinutes) {
+      // 0 means "never" for this row; a bare 0 would read as a zero-minute
+      // timeout. Reuse the sleep row's "never" and minutes formatting so no new
+      // translation is needed.
+      if (SETTINGS.idleShutdownMinutes == 0) return tr(STR_SLEEP_NEVER);
+      char valueBuffer[32];
+      snprintf(valueBuffer, sizeof(valueBuffer), tr(STR_SLEEP_TIMER_VALUE_FORMAT),
+               static_cast<unsigned int>(SETTINGS.idleShutdownMinutes));
       return valueBuffer;
     }
     if (setting.valuePtr == &CrossPointSettings::uiScalePercent) {

@@ -25,6 +25,7 @@ INCLUDES=(
   -I"$ROOT/lib/EpdFont"
   -I"$ROOT/lib/Utf8"
   -I"$ROOT/lib/Memory"
+  -I"$ROOT/lib/Callbacks"
   -I"$ROOT/lib/Serialization"
   -I"$ROOT/lib/MiniBidi"
   -I"$ROOT/lib/FsHelpers"
@@ -54,6 +55,8 @@ mkdir -p "$BUILD"
 echo "== building layout M6 host test"
 "$CXX" -std=c++20 -O1 -g "${INCLUDES[@]}" -o "$BUILD/layout_m6_test" \
   "${SOURCES[@]}" \
+  "$ROOT/test/host_stubs/CallbackStubs.cpp" \
+  "$ROOT/lib/Memory/LayoutMemory.cpp" \
   "$ROOT/lib/Epub/Epub/ParsedText.cpp" \
   "$ROOT/lib/Epub/Epub/parsers/ChapterHtmlSlimParser.cpp" \
   "$BUILD/minibidi.o" -lexpat
@@ -78,6 +81,8 @@ PY
 
 "$CXX" -std=c++20 -O1 -g "${INCLUDES[@]}" -o "$BUILD/layout_m6_nolayout_mutant" \
   "${SOURCES[@]}" \
+  "$ROOT/test/host_stubs/CallbackStubs.cpp" \
+  "$ROOT/lib/Memory/LayoutMemory.cpp" \
   "$BUILD/mut_layout/ParsedText.cpp" \
   "$ROOT/lib/Epub/Epub/parsers/ChapterHtmlSlimParser.cpp" \
   "$BUILD/minibidi.o" -lexpat
@@ -107,6 +112,8 @@ PY
 
 "$CXX" -std=c++20 -O1 -g "${INCLUDES[@]}" -o "$BUILD/layout_m6_noemit_mutant" \
   "${SOURCES[@]}" \
+  "$ROOT/test/host_stubs/CallbackStubs.cpp" \
+  "$ROOT/lib/Memory/LayoutMemory.cpp" \
   "$ROOT/lib/Epub/Epub/ParsedText.cpp" \
   "$BUILD/mut_emit/ChapterHtmlSlimParser.cpp" \
   "$BUILD/minibidi.o" -lexpat

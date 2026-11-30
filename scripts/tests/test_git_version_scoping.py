@@ -17,6 +17,17 @@ DEV_ENVS = ('default', 'sticky', 'eego_a4', 'murphy_m4', 'waveshare_epaper_397',
             'metalio_eink4')
 
 
+def base_version():
+    """The `[crosspoint] version` from platformio.ini -- the one source of truth.
+
+    The dev string is `<base>-dev-<branch>-<sha>`; hard-coding the base here meant every
+    release bump (0.7.0 -> 0.8.2) left this gate red for a reason that was not a defect.
+    """
+    config = configparser.RawConfigParser()
+    config.read(INI, encoding='utf-8')
+    return config.get('crosspoint', 'version')
+
+
 def load_module():
     spec = importlib.util.spec_from_file_location('git_branch_under_test', SCRIPT)
     module = importlib.util.module_from_spec(spec)
@@ -78,7 +89,10 @@ class GitVersionScopingTest(unittest.TestCase):
 
         compiled = middleware(env, user)
         self.assertIsInstance(compiled, _Compiled)
-        self.assertIn('0.7.0-dev-', compiled.defines[0][1])
+        # Invariant: a dev build announces itself as `<base from platformio.ini>-dev-...`,
+        # so the About page / OTA / serial banner can never present a git build as a
+        # release. Deriving the prefix keeps this from going stale on every version bump.
+        self.assertIn(f'{base_version()}-dev-', compiled.defines[0][1])
         # Unrelated objects keep their identity, so a branch/SHA change cannot
         # invalidate their cached signatures.
         self.assertIs(middleware(env, other), other)

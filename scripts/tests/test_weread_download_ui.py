@@ -46,7 +46,7 @@ enum class State { Downloading, Error };
 struct Rect { int x, y, width, height; };
 namespace WeReadStore { struct ShelfRecord { char title[192]{}; }; }
 namespace EpdFontFamily { enum Style { BOLD }; }
-constexpr int UI_12_FONT_ID = 12, UI_10_FONT_ID = 10;
+constexpr int UI_10_FONT_ID = 10;
 int extraReads = 0;
 std::string shownTitle, shownStage, shownStatus;
 uint32_t shownTotal;
@@ -85,6 +85,7 @@ Rect content{0, 0, 480, 700};
 WeReadStore::ShelfRecord pendingBook_;
 std::atomic<Stage> progressStage_{Stage::Chapters};
 std::atomic<uint32_t> progressCompleted_{1}, progressTotal_{10};
+std::atomic<uint32_t> progressSkipped_{0};
 std::atomic<PostProcessNotice> postProcessNotice_{PostProcessNotice::None};
 '''
         wrapper = r'''
@@ -132,6 +133,19 @@ int main() {
   }
   progressStage_ = Stage::Chapters; progressTotal_ = 0; renderDownload();
   assert(shownTotal == 0 && shownStatus.empty() && shownLineCount == 0);
+  // Skips surface beside the count as "(-N)" -- that is how a long book with locked
+  // chapters reports progress without pretending it cached them. The post-process
+  // stages have no chapter count, so the suffix must not leak into them.
+  progressStage_ = Stage::Chapters; progressCompleted_ = 1; progressTotal_ = 10;
+  progressSkipped_ = 0; renderDownload();
+  assert(shownStatus == "1/10");
+  progressSkipped_ = 3; renderDownload();
+  assert(shownStatus == "1/10 (-3)" && shownTotal == 10);
+  progressStage_ = Stage::Images; renderDownload();
+  assert(shownStatus == "1/10 (-3)");
+  progressStage_ = Stage::Preparing; postProcessNotice_ = PostProcessNotice::None; renderDownload();
+  assert(shownStatus.empty() && shownTotal == 0 && shownLineCount == 1);
+  progressStage_ = Stage::Chapters; progressSkipped_ = 0; progressTotal_ = 10;
   drawTruncatedProgressTitle(renderer, content, 0, nullptr); assert(shownTitle.empty());
   drawTruncatedProgressTitle(renderer, content, 0, "short"); assert(shownTitle == "short");
   std::string chinese;
@@ -140,7 +154,9 @@ int main() {
     content.width = width;
     for (const auto& text : {std::string(191, 'x'), chinese}) {
       drawTruncatedProgressTitle(renderer, content, 0, text.c_str());
-      assert(renderer.getTextWidth(12, shownTitle.c_str(), EpdFontFamily::BOLD) <= width);
+      // Measured with the same face the title is drawn with (UI_10 since the body font
+      // dropped to 14 pt); a mismatch here is what once let a title overflow the column.
+      assert(renderer.getTextWidth(UI_10_FONT_ID, shownTitle.c_str(), EpdFontFamily::BOLD) <= width);
       if (text == chinese && shownTitle != text) assert((shownTitle.size() - 3) % 3 == 0);
     }
   }

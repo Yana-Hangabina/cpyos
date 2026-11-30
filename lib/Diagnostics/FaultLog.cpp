@@ -29,6 +29,9 @@ constexpr uint32_t kMagic = 0x46415531u;  // 'FAU1' -- a fault ring, not a stale
 // The magic is separate from the slots so `armed()` can tell "this session really
 // recorded something" from "RTC_NOINIT happened to contain this bit pattern".
 FAULT_RTC uint32_t gMagic = 0;
+// Incremented on every boot, deliberately or not, so a stamp can tell "this boot" from
+// "an earlier one" without trusting a clock that restarted.
+FAULT_RTC uint32_t gBootSerial = 0;
 FAULT_RTC uint32_t gSeq = 0;
 FAULT_RTC uint32_t gTotal = 0;
 FAULT_RTC Slot gSlots[kCapacity];
@@ -167,6 +170,7 @@ void raise(const Code code, const uint32_t detail) {
   gSlots[slot].lastSec = now;
   gSlots[slot].detail = detail;
   gSlots[slot].seq = ++gSeq;
+  gSlots[slot].boot = gBootSerial;
   __atomic_fetch_add(&gTotal, 1u, __ATOMIC_RELAXED);
   gMagic = kMagic;
 }
@@ -199,10 +203,17 @@ bool armed() { return gMagic == kMagic && gTotal != 0; }
 
 uint16_t totalOccurrences() { return static_cast<uint16_t>(gTotal > 0xFFFFu ? 0xFFFFu : gTotal); }
 
+uint32_t currentBoot() { return gBootSerial; }
+
 void onBoot(const bool deliberateReset) {
 #if !defined(SIMULATOR)
   if (gBootNoted) return;  // idempotent: a second call must not count the same death twice
 #endif
+  // Read before any reset(): a panic boot keeps the ring *and* its serial, so the entries
+  // stay identifiable as the previous boot's.
+  const uint32_t previousBoot = (gMagic == kMagic) ? gBootSerial : 0;
+  gBootSerial = previousBoot + 1;
+  if (gBootSerial == 0) gBootSerial = 1;  // wrap: 0 stays reserved for "never stamped"
   if (deliberateReset) {
     // A restart the user or a flashing tool asked for ends the previous session's
     // evidence. Keeping it would let an old fault explain a reboot that had
@@ -310,7 +321,9 @@ uint8_t formatLine(char* line, const uint16_t capacity, const uint8_t maxItems, 
     if (used + static_cast<uint16_t>(length) + 1 > capacity) break;
     for (int k = 0; k < length; ++k) line[used++] = piece[k];
     line[used] = '\0';
-    if (lastSecondOut != nullptr && written == 0) *lastSecondOut = slots[i].lastSec;
+    // Only an entry from this boot has a usable timestamp; an earlier boot's uptime would
+    // be a small number from a clock that has since restarted, which reads as "just now".
+    if (lastSecondOut != nullptr && written == 0) *lastSecondOut = slots[i].boot == gBootSerial ? slots[i].lastSec : 0;
     ++written;
   }
   return written;
@@ -320,8 +333,24 @@ uint16_t formatDetail(char* out, const uint16_t capacity, const Slot& slot) {
   if (out == nullptr || capacity < 16) return 0;
   const char* tag = tagOf(static_cast<Code>(slot.code));
   const char* what = whatOf(static_cast<Code>(slot.code));
-  const int length = snprintf(out, capacity, "%s x%u  last %us  %s", tag, static_cast<unsigned>(slot.count),
-                              static_cast<unsigned>(slot.lastSec), what);
+  // When it happened means something only within the boot that recorded it: uptime is
+  // per-boot, so an entry from an earlier one gets no number at all (see Slot::boot).
+  char when[32];
+  if (slot.boot == gBootSerial) {
+    const uint32_t now = nowSeconds();
+    const uint32_t age = now >= slot.lastSec ? now - slot.lastSec : 0;
+    snprintf(when, sizeof when, "last %us ago", static_cast<unsigned>(age));
+  } else {
+    snprintf(when, sizeof when, "from an earlier boot");
+  }
+  // A code with no table row used to print with an empty label, which read as a line
+  // starting with a space and gave the next report nothing to look up. The number is
+  // the one identifying fact such an entry still has.
+  const int length = tag[0] != '\0'
+                         ? snprintf(out, capacity, "%s x%u  %s  %s", tag, static_cast<unsigned>(slot.count), when,
+                                    what)
+                         : snprintf(out, capacity, "0x%04X x%u  %s  %s", static_cast<unsigned>(slot.code),
+                                    static_cast<unsigned>(slot.count), when, what);
   if (length < 0) {
     out[0] = '\0';
     return 0;

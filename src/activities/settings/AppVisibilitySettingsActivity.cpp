@@ -9,6 +9,13 @@
 #include "MappedInputManager.h"
 #include "AppCatalog.h"
 #include "components/UITheme.h"
+// The fallback glyph follows the density profile. 48 px is the row's own size on the high
+// DPI targets; the low-density build (C3, and the reason a plain `icon_blocks_48` reference
+// there did not compile) uses its 32 px table instead.
+#include "components/icons/listIcons.h"
+#ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
+#include "components/icons/listIcons48.h"
+#endif
 #include "components/UiAppHelpers.h"
 
 namespace fui = freeink::ui;
@@ -58,7 +65,13 @@ void AppVisibilitySettingsActivity::onEnter() {
     // slot and the label starts left of its neighbours. Rows whose icon has no
     // Lucide mapping fall back to the generic blocks glyph.
     item.icon = listIconFor(app_catalog::at(appIndex).icon, 40);
-    if (!item.icon) item.icon = fui::bitmapFromIcon(icon_blocks_48);
+    if (!item.icon) {
+#ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
+      item.icon = fui::bitmapFromIcon(icon_blocks_48);
+#else
+      item.icon = fui::bitmapFromIcon(icon_blocks_32);
+#endif
+    }
     rowItems.push_back(item);
     rowAppIndex.push_back(static_cast<int16_t>(appIndex));
   };

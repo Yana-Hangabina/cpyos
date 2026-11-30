@@ -29,10 +29,17 @@ class HalPowerManager {
 
   enum LockMode { None, NormalSpeed };
   LockMode currentLockMode = None;
+  // How many Lock objects are alive. The first one raises the clock, the last one
+  // releases it: two independent holders are a normal state, not an error.
+  uint8_t lockDepth = 0;
   SemaphoreHandle_t modeMutex = nullptr;
  public:
   // Serial-only diagnostics (see HalStorage::debugMutexHolderName).
   const char* debugModeMutexHolderName() const;
+  // How many Lock holders are alive. Read without the mutex on purpose: this is a
+  // diagnostic snapshot, and a dump that could block behind a holder is worse than
+  // a count that is one tick stale.
+  uint8_t debugLockDepth() const { return lockDepth; }
  private:  // Protect lock mode, clock transitions, and isLowPower
 
  public:
@@ -58,6 +65,12 @@ class HalPowerManager {
   // Setup wake up GPIO and enter deep sleep
   // Should be called inside main loop() to handle the currentLockMode
   void startDeepSleep(HalGPIO& gpio) const;
+
+  // Cut power the way this board's "off" works: the PMU cooperates on Read Pico,
+  // the panel PMIC pulses on the Plus port. Returns false when the board has no
+  // such path, in which case the caller restarts instead of pretending the
+  // device is off.
+  bool powerOff() const;
 
   // True when this board can run a light-sleep cycle at all. Only the
   // runtime-selected X3 profiles and Read Pico have validated standby wake
@@ -114,12 +127,13 @@ class HalPowerManager {
   class Lock {
     friend class HalPowerManager;
     bool valid = false;
-    bool quiet_ = false;
 
    public:
-    // `quiet` suppresses the "already held" error. Callers that can tolerate
-    // running without the lock (a network request competing with a render pass)
-    // use it instead of adding an error line to every collision.
+    // The argument is accepted for source compatibility and ignored: nesting is
+    // counted now, so a second holder is never dropped and there is nothing to be
+    // quiet about. Kept because ~30 call sites pass it, and the case they were
+    // distinguishing (a network request competing with a render pass) is exactly
+    // the one counting fixes.
     explicit Lock(bool quiet = false);
     ~Lock();
 

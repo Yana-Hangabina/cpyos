@@ -3626,7 +3626,14 @@ bool EpubReaderActivity::handleLoadFailure() {
                                    // key and repack it. The reader stays behind and
                                    // retries the open when the app returns, so a
                                    // successful re-cache lands straight in the book.
+                                   //
+                                   // Guarded with the flag above: `offerRecache` is constant
+                                   // false without the book source, so the branch is dead, but
+                                   // C++ still has to compile the call -- and the symbol does
+                                   // not exist in a build that excludes src/jjwxc.
+#if defined(CROSSPOINT_BOOKSOURCE_JJWXC)
                                    openJjwxcBookDetail();
+#endif
                                    return;
                                  }
                                  finish();

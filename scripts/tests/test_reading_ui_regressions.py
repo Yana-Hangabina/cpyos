@@ -43,7 +43,6 @@ class ReadingUiRegressionTest(unittest.TestCase):
 #include <initializer_list>
 #include <vector>
 struct Rect { int x,y,width,height; };
-constexpr int UI_12_FONT_ID=1, UI_10_FONT_ID=2, SMALL_FONT_ID=3;
 namespace EpdFontFamily { enum Style { REGULAR, BOLD }; }
 constexpr int STR_CROSSPOINT=0;
 const char* tr(int) {return "CrossMux";}
@@ -53,7 +52,9 @@ struct GfxRenderer {
  mutable std::vector<Rect> blocks;
  int getScreenWidth() const {return width;}
  int getScreenHeight() const {return height;}
- int getLineHeight(int font) const {return font==1?titleHeight:font==2?statusHeight:smallHeight;}
+ int getLineHeight(int font) const {
+   return font==UI_12_FONT_ID?titleHeight:font==UI_10_FONT_ID?statusHeight:smallHeight;
+ }
  void clearScreen() const {blocks.clear();}
  void drawImage(const unsigned char*,int x,int y,int w,int h) const {blocks.push_back({x,y,w,h});}
  void drawCenteredText(int font,int y,const char* text,bool=true,EpdFontFamily::Style=EpdFontFamily::REGULAR) const {
@@ -70,7 +71,8 @@ struct UITheme {
    r.blocks.push_back({safe.x+(safe.width-width)/2,y,width,r.getLineHeight(font)});
  }
 };
-struct BaseTheme {static void drawSplash(const GfxRenderer&,const char*,const char*);};
+// drawSplash is a const member now (it reads theme metrics through UITheme).
+struct BaseTheme {void drawSplash(const GfxRenderer&,const char*,const char*) const;};
 ''' + method(source, 'void BaseTheme::drawSplash(') + r'''
 int main() {
  for(Rect size : {Rect{0,0,684,1216},Rect{0,0,600,1000}})
@@ -128,15 +130,18 @@ int main() {
         assert(layout.content.y-layout.statusBar.y-layout.statusBar.height>=12);
         assert(layout.tabBar.y-layout.content.y-layout.content.height>=12);
       } else assert(layout.content.y>=layout.tabBar.y+layout.tabBar.height);
-      for (int tab=0;tab<5;++tab) {
-        auto bounds=MainTabs::tabBounds(tab,safe.width);
+      // The tab count comes from MainTabs::values; a hardcoded 5 would read one
+      // past the array and test undefined behaviour instead of the bar.
+      for (size_t tab=0;tab<MainTabs::values.size();++tab) {
+        auto bounds=MainTabs::tabBounds(static_cast<int>(tab),safe.width);
         assert(bounds.right-bounds.left>=96);
         assert(MainTabs::fromX((bounds.left+bounds.right)/2,safe.width)==MainTabs::values[tab]);
         assert(MainTabs::fromX(bounds.right,safe.width)==MainTab::None);
-        if (tab<4) assert(MainTabs::tabBounds(tab+1,safe.width).left-bounds.right>=6);
+        if (tab+1<MainTabs::values.size())
+          assert(MainTabs::tabBounds(static_cast<int>(tab)+1,safe.width).left-bounds.right>=6);
       }
     }
-    for (int slot=0;slot<12;++slot) {
+    for (int slot=0;slot<InxGridGeometry::itemsPerPage;++slot) {
       auto cell=InxGridGeometry::cellBounds(slot,safe.width,safe.height);
       assert(InxGridGeometry::indexFromPoint(cell.x+cell.width/2,cell.y+cell.height/2,
                                            safe.width,safe.height,0,12)==slot);
@@ -152,53 +157,127 @@ int main() {
 ''', include_dirs=(ROOT / 'src',), defines=('CROSSMUX_UI_PROFILE_HIGH_DPI',))
 
     def test_high_dpi_status_text_and_battery_fit_top_tab_footer(self):
-        source = (ROOT / 'src/components/themes/inx/InxTheme.cpp').read_text()
+        source = (ROOT / 'src/components/themes/cpy/CpyTheme.cpp').read_text()
         run_cpp(r'''
 #include <algorithm>
 #include <cassert>
+#include <cstdio>
+#include <cstring>
+#include <ctime>
 #include <initializer_list>
 struct Rect { int x,y,width,height; };
-constexpr int SMALL_FONT_ID=1, STATUS_NUMERIC_FONT_ID=2;
 struct CrossPointSettings {
   enum { INX_TAB_TOP, INX_TAB_BOTTOM };
   enum class HIDE_BATTERY_PERCENTAGE { SHOW,HIDE_ALWAYS };
 };
-struct { int inxTabPosition=0, clockFormat=0; CrossPointSettings::HIDE_BATTERY_PERCENTAGE hideBatteryPercentage{}; } SETTINGS;
-struct UITheme {
-  struct Metrics { int batteryWidth=32,batteryHeight=20; };
-  static UITheme& getInstance() { static UITheme theme; return theme; }
-  const Metrics& getMetrics() { static Metrics metrics; return metrics; }
-};
-namespace TimeUtils { void formatCurrentTime(char*,unsigned long,bool) {} }
+struct {
+  int inxTabPosition=0, clockFormat=0;
+  CrossPointSettings::HIDE_BATTERY_PERCENTAGE hideBatteryPercentage{};
+} SETTINGS;
+namespace TimeUtils {
+int calls=0;
+bool formatCurrentTime(char* text,size_t size,bool hour12) {
+  ++calls;
+  std::snprintf(text,size,"%s",hour12?"12:59":"23:59");
+  return true;
+}
+}
+namespace CpyMetrics { struct Values { int batteryWidth=64, batteryHeight=26; }; constexpr Values values{}; }
+constexpr int kRowPadding=32;
+constexpr int STR_CPY_WORDMARK=0;
+const char* tr(int) { return "CPYOS"; }
+namespace booksource {
+enum class JobBadge { None, Working, Paused, Done };
+JobBadge badge=JobBadge::None;
+JobBadge jobBadge() { return badge; }
+}
 struct GfxRenderer {
-  int width=684,height=1216; mutable Rect clip{};
-  struct ClipScope { ClipScope(const GfxRenderer& r,int x,int y,int w,int h) { r.clip={x,y,w,h}; } };
-  int getScreenWidth() const { return width; } int getScreenHeight() const { return height; }
+  int width=684,height=1216;
+  mutable Rect clip{};
+  mutable bool clipped=false;
+  mutable int texts=0;
+  struct ClipScope {
+    const GfxRenderer& r;
+    ClipScope(const GfxRenderer& r,int x,int y,int w,int h):r(r) { r.clip={x,y,w,h}; r.clipped=true; }
+    ~ClipScope() { r.clipped=false; }
+  };
+  int getScreenWidth() const { return width; }
+  int getScreenHeight() const { return height; }
   int getLineHeight(int) const { return 34; }
-  void drawText(int,int,int,const char*) const {}
-};
-struct InxTheme {
-  void drawMainTabStatusBar(const GfxRenderer&,Rect) const;
-  void drawBatteryRight(const GfxRenderer& r,Rect rect,bool,int font) const {
-    assert(font==SMALL_FONT_ID && rect.y>=r.clip.y);
-    assert(rect.y+34<=r.clip.y+r.clip.height);
-    assert(rect.y+8+rect.height<=r.clip.y+r.clip.height);
-    assert(rect.x>=r.clip.x && rect.x+rect.width<=r.clip.x+r.clip.width);
+  int getTextWidth(int,const char* text) const { return static_cast<int>(std::strlen(text))*13; }
+  void drawText(int font,int x,int y,const char* text) const {
+    assert(clipped);
+    ++texts;
+    assert(x>=clip.x && x+getTextWidth(font,text)<=clip.x+clip.width);
+    assert(y>=clip.y && y+getLineHeight(font)<=clip.y+clip.height);
+  }
+  // Both production overloads: plain hairline and explicit thickness.
+  void drawLine(int x,int y,int right,int bottom,[[maybe_unused]] bool state=true) const {
+    hairline(x,y,right,bottom,1);
+  }
+  void drawLine(int x,int y,int right,int bottom,int thickness,bool) const {
+    hairline(x,y,right,bottom,thickness);
+  }
+  void hairline(int x,int y,int right,int bottom,int thickness) const {
+    assert(clipped);
+    assert(thickness>=1 && right>=x);
+    assert(right-x+1<=clip.width);
+    assert(y>=clip.y && y+thickness<=clip.y+clip.height);
+    assert(bottom>=clip.y && bottom+thickness<=clip.y+clip.height);
+  }
+  void fillRect(int x,int y,int w,int h,bool) const {
+    assert(clipped);
+    assert(x>=clip.x && x+w<=clip.x+clip.width && y>=clip.y && y+h<=clip.y+clip.height);
   }
 };
-''' + method(source, 'void InxTheme::drawMainTabStatusBar(') + r'''
+// The mast row hands the battery to drawBatteryPill(); record where it lands so
+// the row's own contract (inside the band, right-aligned) is checkable.
+int pillCalls=0, pillRight=0, pillTop=0;
+bool pillPercent=false;
+bool batteryPercentageVisible() {
+  return SETTINGS.hideBatteryPercentage != CrossPointSettings::HIDE_BATTERY_PERCENTAGE::HIDE_ALWAYS;
+}
+struct CpyTheme {
+  static void drawBatteryPill(const GfxRenderer& r,int right,int top,bool showPercent) {
+    ++pillCalls; pillRight=right; pillTop=top; pillPercent=showPercent;
+    assert(r.clipped);
+    assert(right-r.clip.x<=r.clip.width);
+    assert(top>=r.clip.y && top+CpyMetrics::values.batteryHeight<=r.clip.y+r.clip.height);
+  }
+  void drawMainTabStatusBar(const GfxRenderer&,Rect) const;
+};
+''' + method(source, 'void CpyTheme::drawMainTabStatusBar(') + r'''
 int main() {
   for (auto size : {Rect{0,0,684,1216},Rect{0,0,1216,684},
                     Rect{0,0,600,1000},Rect{0,0,1000,600}}) {
     GfxRenderer renderer; renderer.width=size.width; renderer.height=size.height;
-    SETTINGS.inxTabPosition=CrossPointSettings::INX_TAB_TOP;
-    InxTheme{}.drawMainTabStatusBar(renderer,{5,size.height-48,size.width-10,40});
-    SETTINGS.inxTabPosition=CrossPointSettings::INX_TAB_BOTTOM;
-    InxTheme{}.drawMainTabStatusBar(renderer,{5,5,size.width-10,48});
+    for (bool hide : {false,true}) for (int clockFormat : {0,1}) for (bool badge : {false,true}) {
+      SETTINGS.hideBatteryPercentage = hide ? CrossPointSettings::HIDE_BATTERY_PERCENTAGE::HIDE_ALWAYS
+                                           : CrossPointSettings::HIDE_BATTERY_PERCENTAGE::SHOW;
+      SETTINGS.clockFormat=clockFormat;
+      booksource::badge=badge ? booksource::JobBadge::Working : booksource::JobBadge::None;
+      // Top-tab footer band and bottom-tab status band are the two row shapes.
+      for (Rect band : {Rect{5,size.height-48,size.width-10,40},Rect{5,5,size.width-10,48}}) {
+        const int before=pillCalls;
+        CpyTheme{}.drawMainTabStatusBar(renderer,band);
+        assert(pillCalls==before+1);
+        assert(!renderer.clipped);
+        assert(pillPercent==!hide);
+        // The pill's right edge is the row's right inset, never the row's edge.
+        assert(renderer.width-pillRight==32);
+        assert(pillRight<band.x+band.width);
+        assert(pillTop==band.y+(band.height-CpyMetrics::values.batteryHeight)/2);
+      }
+    }
   }
+  // A degenerate band draws nothing at all.
+  GfxRenderer renderer;
+  const int before=pillCalls;
+  CpyTheme{}.drawMainTabStatusBar(renderer,{0,0,0,48});
+  CpyTheme{}.drawMainTabStatusBar(renderer,{0,0,480,0});
+  assert(pillCalls==before);
 }
-''', defines=('CROSSMUX_UI_PROFILE_HIGH_DPI',))
-
+''')
     def test_high_dpi_builtin_font_cache_identity(self):
         settings = (ROOT / 'src/CrossPointSettings.cpp').read_text()
         sizes = (ROOT / 'src/ReaderFontSizes.cpp').read_text()
@@ -215,6 +294,8 @@ struct CrossPointSettings {
   char sdFontFamilyName[8]{}; void* sdFontResolverCtx=nullptr;
   int (*sdFontIdResolver)(void*,const char*,uint8_t)=nullptr;
   uint8_t fontPointSize=12; int fontFamily=NOTOSANS;
+  // Book-scoped embedded-font override (A5): non-zero wins over every family.
+  int readerFontOverrideId=0;
   int getReaderFontId() const;
 };
 ''' + method(sizes, 'uint8_t snapToNearestPointSize(') + method(settings, 'int CrossPointSettings::getReaderFontId(') + r'''
@@ -235,130 +316,185 @@ int main() {
   settings.sdFontFamilyName[0]='A';
   settings.sdFontIdResolver=[](void*,const char*,uint8_t) { return 123456; };
   assert(settings.getReaderFontId()==123456);
+  // The per-book embedded face outranks both the SD resolver and the ladder.
+  settings.readerFontOverrideId=-1541857820;
+  assert(settings.getReaderFontId()==-1541857820);
+  settings.readerFontOverrideId=0;
+  assert(settings.getReaderFontId()==123456);
 }
 '''
         for defines in ((), ('CROSSMUX_UI_PROFILE_HIGH_DPI',)):
             run_cpp(program, include_dirs=(ROOT / 'src',), defines=defines)
 
     def test_main_tab_content_starts_below_shared_header(self):
+        # Every main-tab page derives its band from Activity::pageContentRect();
+        # this pins that the file browser, the settings list, the reading-stats
+        # page and the tool drawer all consume that one band and nothing else.
         files = (ROOT / 'src/activities/home/FileBrowserActivity.cpp').read_text()
         settings = (ROOT / 'src/activities/settings/SettingsActivity.cpp').read_text()
-        apps = (ROOT / 'src/activities/apps/AppsMenuActivity.cpp').read_text()
         stats = (ROOT / 'src/activities/apps/reading-stats/ReadingStatsActivity.cpp').read_text()
-        # Run the production layout preambles; unrelated data/row rendering stays
-        # covered by the existing style and FreeInkUI list checks.
-        file_layout = method(files, 'void FileBrowserActivity::buildScreen(').split('  // Full path band', 1)[0] + '}'
-        settings_preamble = method(settings, 'void SettingsActivity::buildScreen(').split('  if (usesAccordion())', 1)[0]
-        settings_layout = 'void SettingsActivity::buildScreen(UiScreen& screen) {\n' + settings_preamble[
-            settings_preamble.index('  const auto& metrics'):].replace(
-            '  const bool boldChineseCategories = usesAccordion() && I18N.getLanguage() == Language::ZH_CN;\n', '').replace('  const auto& metrics = UITheme::getInstance().getMetrics();\n', '') + '}'
-        stats_layout = method(stats, 'void ReadingStatsActivity::renderInx(').split('  const auto& books', 1)[0] + ' recorded=content; }'
+        my = (ROOT / 'src/activities/home/MyActivity.cpp').read_text()
+
+        def screen_preamble(source, name):
+            body = method(source, name)
+            # Skip the local helpers above the band (Settings builds an
+            # applyCheckbox lambda first); the band itself is what is pinned.
+            head = body.index('const auto& metrics = UITheme::getInstance().getMetrics();')
+            cut = body.index('screen.setContentMarginFromScreen(', head)
+            close = body.index(');', cut) + 2
+            sliced = body[head:close].replace('const auto& metrics =', '[[maybe_unused]] const auto& metrics =')
+            return name + 'UiScreen& screen) {\n' + sliced + '\n}'
+
+        def stats_band(source):
+            body = method(source, 'void ReadingStatsActivity::renderInx(')
+            cut = body.index('const Rect mainContent = pageContentRect();')
+            close = body.index('  const auto& books', cut)
+            sliced = body[cut:close].replace('const Rect mainContent =', '[[maybe_unused]] const Rect mainContent =')
+            return 'Rect ReadingStatsActivity::statsBand() {\n' + sliced + '  return content;\n}'
+
+        file_layout = screen_preamble(files, 'void FileBrowserActivity::buildScreen(')
+        settings_layout = screen_preamble(settings, 'void SettingsActivity::buildScreen(')
+        stats_layout = stats_band(stats)
         program = r'''
+#include <algorithm>
 #include <cassert>
+#include <cstdint>
 #include <vector>
-#include "components/SubpageLayout.h"
-#include "components/themes/inx/InxTheme.h"
-#include "InxItemLayout.h"
+#include "activities/MainTab.h"
 #define tr(key) #key
 class GfxRenderer {
  public:
   int width=684,height=1216;
   int getScreenWidth() const { return width; }
   int getScreenHeight() const { return height; }
-  void clearScreen() {}
+  int getLineHeight(int) const { return 26; }
+  void clearScreen() const {}
+  void getOrientedViewableTRBL(int* t,int* r,int* b,int* l) const { *t=*r=*b=*l=0; }
 };
-struct UITheme {
-  bool tabs=true;
-  Rect safe{}, empty{};
-  ThemeMetrics metrics=InxMetrics::values;
-  static UITheme& getInstance() { static UITheme theme; return theme; }
-  const ThemeMetrics& getMetrics() const { return metrics; }
-  Rect getScreenSafeArea(const GfxRenderer&,bool,bool) { return safe; }
-  static void drawCenteredWrappedText(const GfxRenderer&,Rect rect,int,const char*,int) { getInstance().empty=rect; }
-};
+// The board safe area the theme reports for this pass.
+inline Rect SAFE{};
 namespace fui {
-struct Insets { int top,right,bottom,left; };
-struct ListProps { const int* items=nullptr; unsigned count=0; int action=0,inputMask=0; };
-constexpr int InputTouch=1;
+struct Insets { int16_t top,right,bottom,left; };
+struct ListProps { const void* items=nullptr; unsigned count=0; int action=0,inputMask=0; int valueInset=0; };
 }
 struct UiScreen {
-  int top=-1;
   bool absolute=false;
-  void setContentMarginFromScreen(fui::Insets margin) { top=margin.top; absolute=true; }
-  void setContentMargin(fui::Insets margin) { top=margin.top; absolute=false; }
-  void spacer(int gap) { top+=gap; }
-  void list(fui::ListProps) {}
-};
-struct Page {
-  GfxRenderer renderer;
-  bool usesMainTabBar() const { return UITheme::getInstance().tabs; }
-  Rect pageContentRect() const {
-    auto& theme=UITheme::getInstance();
-    const int top=theme.metrics.topPadding+theme.metrics.headerHeight;
-    const Rect safe=theme.safe;
-    return usesMainTabBar() ? Rect{safe.x,safe.y+top,safe.width,safe.height-top}
-                           : Rect{0,top,renderer.width,renderer.height-top-theme.metrics.buttonHintsHeight};
+  int top=-1,right=0,bottom=0,left=0;
+  void setContentMarginFromScreen(fui::Insets margin) {
+    top=margin.top; right=margin.right; bottom=margin.bottom; left=margin.left; absolute=true;
   }
 };
-struct FileBrowserActivity : Page { void buildScreen(UiScreen&); };
-struct SettingsActivity : Page { void buildScreen(UiScreen&); };
-struct ReadingStatsActivity : Page {
-  bool renderedCoverMissing=false;
-  Rect recorded{};
-  void drawPageHeader(Rect,const char*) {}
-  void renderInx();
+struct CrossPointSettings { enum { INX_TAB_TOP, INX_TAB_BOTTOM }; };
+struct ThemeMetrics {
+  int topPadding=5;
+  int headerHeight=84;
+  int buttonHintsHeight=40;
+  int mainTabTitleHeight=40;
 };
-struct AppsMenuActivity : Page {
-  struct { int selected=0; } nav;
-  int count=12;
-  bool icons=true;
-  std::vector<int> rowItems;
-  Rect recorded{};
-  static constexpr int ACTION_ROW=1;
-  int getVisibleAppCount() const { return count; }
-  bool usesIconLayout() const { return icons; }
-  bool showMainTabContentSelection() const { return false; }
-  void drawIconGrid(Rect rect,int,bool) { recorded=rect; }
-  void syncListViewport(UiScreen&,fui::ListProps&) {}
-  Rect appContentRect() const;
-  int iconIndexFromPoint(int,int) const;
-  void buildScreen(UiScreen&);
+struct BaseTheme {
+  int mainTabBarHeight() const { return UiHighDpiProfile::enabled ? UiHighDpiProfile::navigationHeight : 56; }
+  int mainTabMastheadHeight() const { return 0; }
 };
-''' + method(apps, 'Rect AppsMenuActivity::appContentRect(') + file_layout + settings_layout + stats_layout + method(apps, 'int AppsMenuActivity::iconIndexFromPoint(') + method(apps, 'void AppsMenuActivity::buildScreen(') + r'''
+struct UITheme {
+  static UITheme& getInstance() { static UITheme instance; return instance; }
+  bool mainTabs=true;
+  bool hasMainTabs() const { return mainTabs; }
+  bool usesCpyLayout() const { return false; }
+  const ThemeMetrics& getMetrics() const { static ThemeMetrics metrics; return metrics; }
+  const BaseTheme& getTheme() const { static BaseTheme theme; return theme; }
+  Rect getScreenSafeArea(const GfxRenderer&,bool=false,bool=false) const { return SAFE; }
+};
+struct { int inxTabPosition=CrossPointSettings::INX_TAB_BOTTOM; } SETTINGS;
+struct Activity {
+  GfxRenderer renderer;
+  MainTab tab=MainTab::Library;
+  bool usesMainTabBar() const;
+  bool mainTabsAtBottom() const { return SETTINGS.inxTabPosition == CrossPointSettings::INX_TAB_BOTTOM; }
+  bool hasMainTabStatusBar() const { return usesMainTabBar() && mainTabsAtBottom(); }
+  MainTab mainTab() const { return tab; }
+  MainTabLayout mainTabLayout() const;
+  Rect pageContentRect() const;
+};
+struct FileBrowserActivity : Activity { void buildScreen(UiScreen&); };
+struct SettingsActivity : Activity { void buildScreen(UiScreen&); };
+struct ReadingStatsActivity : Activity { Rect statsBand(); };
+struct MyActivity : Activity {
+  static constexpr int kToolColumns=3, kMargin=40, kTabH=80, kToolH=120, kToolGap=16;
+  int toolCount() const { return 11; }
+  Rect bodyRect() const;
+  Rect toolCellRect(int index) const;
+  bool handleToolTouch(int x,int y);
+  int toolSelected_=0;
+  int opened=-1;
+  void openTool(int index) { opened=index; }
+};
+''' + method((ROOT / 'src/activities/Activity.cpp').read_text(), 'bool Activity::usesMainTabBar(') \
+                   + method((ROOT / 'src/activities/Activity.cpp').read_text(), 'MainTabLayout Activity::mainTabLayout(') \
+                   + method((ROOT / 'src/activities/Activity.cpp').read_text(), 'Rect Activity::pageContentRect(') \
+                   + file_layout + settings_layout + stats_layout \
+                   + method(my, 'Rect MyActivity::bodyRect(') \
+                   + method(my, 'Rect MyActivity::toolCellRect(') \
+                   + method(my, 'bool MyActivity::handleToolTouch(') + r'''
 int main() {
-  auto& theme=UITheme::getInstance();
-  for (const Rect safe : {Rect{5,5,674,1203},Rect{8,5,1203,674},Rect{5,8,674,1203},Rect{5,5,1203,674},Rect{0,0,480,800}}) {
-    theme.safe=safe;
-    const bool portrait=safe.width<safe.height;
-    const int width=safe.x+safe.width+(safe.x==0 ? 0 : safe.x==8 ? 5 : portrait ? 5 : 8);
-    const int height=safe.y+safe.height+(safe.y==0 ? 0 : safe.y==8 ? 5 : portrait ? 8 : 5);
-    for (bool tabs : {true,false}) {
-      theme.tabs=tabs;
-      const int bottom=(tabs ? safe.y : 0)+theme.metrics.topPadding+theme.metrics.headerHeight;
-      FileBrowserActivity files; files.renderer.width=width; files.renderer.height=height;
-      UiScreen fileScreen; files.buildScreen(fileScreen);
-      assert(fileScreen.absolute && fileScreen.top==bottom+theme.metrics.verticalSpacing);
-      SettingsActivity settings; settings.renderer=files.renderer;
-      UiScreen settingsScreen; settings.buildScreen(settingsScreen);
-      assert(settingsScreen.absolute && settingsScreen.top==bottom);
-      ReadingStatsActivity stats; stats.renderer=files.renderer; stats.renderInx();
-      assert(stats.recorded.y==bottom+6 && stats.recorded.y+stats.recorded.height==(tabs ? safe.y+safe.height : height-theme.metrics.buttonHintsHeight)-6);
-      AppsMenuActivity apps; apps.renderer=files.renderer;
-      UiScreen screen; apps.buildScreen(screen);
-      assert(apps.recorded.y==bottom+theme.metrics.verticalSpacing);
-      assert(apps.recorded.y+apps.recorded.height==(tabs ? safe.y+safe.height : height-theme.metrics.buttonHintsHeight)-theme.metrics.verticalSpacing);
-      const Rect grid=apps.recorded;
-      for (int slot=0;slot<InxGridGeometry::itemsPerPage;++slot) {
-        const Rect cell=InxGridGeometry::cellBounds(slot,grid.width,grid.height);
-        assert(apps.iconIndexFromPoint(grid.x+cell.x,grid.y+cell.y)==slot);
-        assert(apps.iconIndexFromPoint(grid.x+cell.x-1,grid.y+cell.y)==-1);
+  // Themes: main tabs (band from MainTabs::layout) and the legacy header strip.
+  for (const Rect safe : {Rect{5,5,674,1203},Rect{8,5,1203,674},Rect{5,8,674,1203},Rect{5,5,1203,674},
+                          Rect{0,0,480,800}}) {
+    for (bool tabs : {true,false}) for (bool bottom : {false,true}) {
+      MyActivity page;
+      page.renderer.width=safe.x+safe.width+(safe.x==8?5:0);
+      page.renderer.height=safe.y+safe.height+(safe.y==8?5:0);
+      UITheme::getInstance().mainTabs = tabs; SAFE = safe;
+      SETTINGS.inxTabPosition = bottom ? CrossPointSettings::INX_TAB_BOTTOM : CrossPointSettings::INX_TAB_TOP;
+      const Rect band = page.pageContentRect();
+      assert(band.height>0);
+      if (tabs) {
+        // The band is exactly MainTabs' content rect, never a second copy.
+        const MainTabLayout layout = page.mainTabLayout();
+        assert(band.x==layout.content.x && band.y==layout.content.y);
+        assert(band.width==layout.content.width && band.height==layout.content.height);
+        assert(layout.tabBar.y>=safe.y && layout.tabBar.y+layout.tabBar.height<=safe.y+safe.height);
+        if (!bottom) assert(band.y>=layout.tabBar.y+layout.tabBar.height);
+      } else {
+        assert(band.x==0 && band.y==5+84);
+        assert(band.height==page.renderer.getScreenHeight()-(5+84)-40);
       }
-      assert(apps.iconIndexFromPoint(grid.x,grid.y-1)==-1);
-      assert(apps.iconIndexFromPoint(grid.x,grid.y+grid.height)==-1);
-      apps.icons=false; apps.buildScreen(screen);
-      assert(screen.top==bottom+theme.metrics.verticalSpacing && screen.absolute);
-      apps.count=0; apps.buildScreen(screen);
-      assert(theme.empty.y==grid.y && theme.empty.height==grid.height);
+
+      FileBrowserActivity files;
+      files.renderer=page.renderer;
+      UiScreen fileScreen;
+      files.buildScreen(fileScreen);
+      assert(fileScreen.absolute);
+      assert(fileScreen.top==static_cast<int16_t>(band.y));
+      assert(fileScreen.bottom==static_cast<int16_t>(page.renderer.getScreenHeight()-band.y-band.height));
+
+      SettingsActivity settings;
+      settings.renderer=page.renderer;
+      UiScreen settingsScreen;
+      settings.buildScreen(settingsScreen);
+      assert(settingsScreen.absolute);
+      assert(settingsScreen.top==static_cast<int16_t>(band.y));
+      assert(settingsScreen.bottom==static_cast<int16_t>(page.renderer.getScreenHeight()-band.y-band.height));
+
+      ReadingStatsActivity statsPage;
+      statsPage.renderer=page.renderer;
+      const Rect statsBand = statsPage.statsBand();
+      assert(statsBand.y==band.y+6 && statsBand.x==band.x+18);
+      assert(statsBand.height==std::max(1,band.height-12));
+
+      // Tool drawer: its body starts below the page's own tab strip and ends
+      // with the shared band, and the hit test uses the cells it draws.
+      const Rect body = page.bodyRect();
+      assert(body.y==band.y+MyActivity::kTabH);
+      assert(body.y+body.height==band.y+band.height);
+      for (int i=0;i<page.toolCount();++i) {
+        const Rect cell=page.toolCellRect(i);
+        assert(cell.y>=body.y && cell.y+cell.height<=body.y+body.height);
+        assert(cell.x>=body.x && cell.x+cell.width<=body.x+body.width);
+        page.opened=-1;
+        assert(page.handleToolTouch(cell.x+cell.width/2,cell.y+cell.height/2));
+        assert(page.opened==i);
+        assert(!page.handleToolTouch(cell.x-1,cell.y+cell.height/2));
+      }
     }
   }
 }
@@ -370,9 +506,23 @@ int main() {
         manager = (ROOT / 'src/activities/ActivityManager.cpp').read_text()
         program = r'''
 #include <cassert>
+#include <cstdint>
 #include <utility>
-#include "components/SubpageLayout.h"
-#include "components/themes/inx/InxTheme.h"
+#include "activities/MainTab.h"
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#define LOG_ERR(...) ((void)0)
+#define LOG_DBG(...) ((void)0)
+#define LOG_INF(...) ((void)0)
+// Monotonic clock that advances past the same-tab repaint throttle (2 s) on
+// every read, so each tap's self-healing request is observable exactly once.
+uint32_t millis() { static uint32_t now=100000; return now+=3000; }
+struct CrossPointSettings { enum { INX_TAB_TOP, INX_TAB_BOTTOM }; };
+struct ThemeMetrics { int topPadding=5; int headerHeight=84; int buttonHintsHeight=40; int mainTabTitleHeight=40; };
+struct BaseTheme {
+  int mainTabBarHeight() const { return UiHighDpiProfile::enabled ? UiHighDpiProfile::navigationHeight : 56; }
+  int mainTabMastheadHeight() const { return 0; }
+};
+struct Rect SAFE{};
 class GfxRenderer {
  public:
   int getScreenWidth() const { return 1300; }
@@ -381,20 +531,20 @@ class GfxRenderer {
 };
 struct UITheme {
   bool tabs=true;
-  Rect safe{}, drawn{};
-  ThemeMetrics metrics=InxMetrics::values;
+  Rect drawn{}, titleDrawn{}, statusDrawn{};
   MainTab selected=MainTab::None;
-  int headers=0;
+  int bars=0, titles=0, statuses=0, headers=0;
   static UITheme& getInstance() { static UITheme theme; return theme; }
   bool hasMainTabs() const { return tabs; }
-  UITheme& getTheme() { return *this; }
-  const ThemeMetrics& getMetrics() const { return metrics; }
-  Rect getScreenSafeArea(const GfxRenderer&,bool,bool=false) { return safe; }
-  void drawMainTabStatusBar(const GfxRenderer&,Rect) {}
-  void drawMainTabBar(const GfxRenderer&,Rect rect,MainTab tab) { drawn=rect; selected=tab; }
+  const BaseTheme& getTheme() const { static BaseTheme theme; return theme; }
+  const ThemeMetrics& getMetrics() const { static ThemeMetrics metrics; return metrics; }
+  Rect getScreenSafeArea(const GfxRenderer&,bool=false,bool=false) const { return SAFE; }
+  void drawMainTabTitle(const GfxRenderer&,Rect rect,const char*,bool) { titleDrawn=rect; ++titles; }
+  void drawMainTabStatusBar(const GfxRenderer&,Rect rect) { statusDrawn=rect; ++statuses; }
+  void drawMainTabBar(const GfxRenderer&,Rect rect,MainTab tab) { drawn=rect; selected=tab; ++bars; }
   void drawHeader(const GfxRenderer&,Rect rect,const char*,const char*) { drawn=rect; ++headers; }
 };
-#define GUI UITheme::getInstance().getTheme()
+#define GUI UITheme::getInstance()
 struct Activity {
   GfxRenderer renderer;
   MainTab tab=MainTab::Recent;
@@ -420,7 +570,6 @@ struct MappedInputManager {
   bool wasPressed(Button) { return false; }
   bool isPressed(Button) { return false; }
 };
-struct { bool standbyShortcutEnabled=false; } SETTINGS;
 struct ActivityManager {
   Activity* currentActivity=nullptr;
   GfxRenderer renderer;
@@ -434,19 +583,31 @@ struct ActivityManager {
   void goToStandby() { assert(false); }
   bool handleMainTabInput();
 };
-''' + method(activity, 'bool Activity::usesMainTabBar(') + method(activity, 'MainTabLayout Activity::mainTabLayout(') + method(activity, 'void Activity::drawPageHeader(') + method(manager, 'bool ActivityManager::handleMainTabInput(') + r'''
+''' + method(activity, 'bool Activity::usesMainTabBar(') + method(activity, 'MainTabLayout Activity::mainTabLayout(') \
+                   + method(activity, 'void Activity::drawPageHeader(') \
+                   + method(manager, 'bool ActivityManager::handleMainTabInput(') + r'''
 int main() {
   auto& theme=UITheme::getInstance();
   for (const Rect safe : {Rect{5,5,674,1203},Rect{8,5,1203,674},Rect{5,8,674,1203},Rect{5,5,1203,674},Rect{0,0,480,800}}) {
-    theme.safe=safe;
+    SAFE=safe;
     for (bool bottom : {false,true}) for (MainTab current : MainTabs::values) {
       Activity page; page.tab=current; page.bottom=bottom;
-      const Rect expected=page.mainTabLayout().tabBar;
+      // Production draws the bar from mainTabLayout().tabBar; the hit test must
+      // use that same rect, so the drawn rect IS the truth for the loop below.
+      const int bars=theme.bars, titles=theme.titles, statuses=theme.statuses;
       page.drawPageHeader(Rect{0,0,999,66},"title");
-      assert(theme.drawn.x==expected.x && theme.drawn.y==expected.y);
-      assert(theme.drawn.width==expected.width && theme.drawn.height==expected.height && theme.selected==current);
-      for (int i=0;i<5;++i) {
-        const int left=expected.x+expected.width*i/5, right=expected.x+expected.width*(i+1)/5;
+      assert(theme.bars==bars+1 && theme.selected==current);
+      // Title band and status strip only exist when the bar sits at the bottom.
+      assert(theme.titles==titles+(bottom?1:0));
+      assert(theme.statuses==statuses+(bottom?1:0));
+      if (bottom) assert(theme.titleDrawn.height>0);
+      const Rect expected=theme.drawn;
+      assert(expected.x==page.mainTabLayout().tabBar.x && expected.y==page.mainTabLayout().tabBar.y);
+      assert(expected.width==page.mainTabLayout().tabBar.width &&
+             expected.height==page.mainTabLayout().tabBar.height);
+      for (size_t i=0;i<MainTabs::values.size();++i) {
+        const int left=expected.x+expected.width*static_cast<int>(i)/static_cast<int>(MainTabs::values.size());
+        const int right=expected.x+expected.width*static_cast<int>(i+1)/static_cast<int>(MainTabs::values.size());
         for (int x=left;x<right;++x) {
           ActivityManager m; m.currentActivity=&page;
           m.mappedInput.x=x; m.mappedInput.y=expected.y;
@@ -472,6 +633,7 @@ int main() {
       }
     }
   }
+  // Without main tabs the page header falls back to the legacy strip.
   theme.tabs=false;
   Activity page; const Rect legacy{0,9,684,66}; page.drawPageHeader(legacy,"legacy","version");
   assert(theme.headers==1 && theme.drawn.x==0 && theme.drawn.y==9 && theme.drawn.width==684);
@@ -500,9 +662,12 @@ int main() {
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #define LOG_ERR(...) ((void)0)
 #define LOG_DBG(...) ((void)0)
+#define LOG_INF(...) ((void)0)
 enum { eIncrement };
 void xTaskNotify(int,int,int) {}
+uint32_t millis() { return 0; }
 struct { void clearTouchTapEvent() {} } gpio;
+namespace bleinput { inline void stop() {} }
 struct RenderLock {
   static inline bool busy=false;
   static bool peek() { return busy; }
@@ -525,6 +690,7 @@ struct MappedInputManager {
   bool wasLightPanelGesture() const { return light; }
   bool hasTouch() const { return true; }
   void resetHomeButtonInput() {}
+  void suppressScreenTouch() {}
 };
 struct Activity {
   std::string name="Home";
@@ -543,9 +709,24 @@ struct Activity {
   bool handleHomeGesture() const { return false; }
   bool usesMainTabBar() const { return tabs; }
   MainTab mainTab() const { return tab; }
-  MainTabLayout mainTabLayout() const { return {Rect{0,700,480,56},Rect{0,0,480,28},Rect{0,34,480,650}}; }
+  MainTabLayout mainTabLayout() const {
+    return {Rect{0,700,480,56},Rect{0,0,480,28},Rect{0,34,480,20},Rect{0,54,480,630}};
+  }
   bool mainTabBackReturnsToTabs() const { return true; }
   void selectMainTabContentEdge(MainTabContentEdge) {}
+  bool wantsBandUpdates() const { return false; }
+  bool keepsBluetoothAlive() const { return false; }
+  const char* debugName() const { return name.c_str(); }
+};
+class StageStamp {
+ public:
+  StageStamp(const Activity*,const char*) {}
+};
+struct GfxRenderer {
+  enum class CoordSpace { Ui, Native };
+  struct ScopedCoordSpace { ScopedCoordSpace(GfxRenderer&,CoordSpace) {} };
+  void setBandUpdates(bool) {}
+  void noteContentSwitch() {}
 };
 std::unique_ptr<Activity> page(const char* theme) {
   auto p=std::make_unique<Activity>();
@@ -554,23 +735,28 @@ std::unique_ptr<Activity> page(const char* theme) {
   return p;
 }
 struct FrontlightPanelActivity : Activity {
-  FrontlightPanelActivity(int,MappedInputManager&) { home=false;name="FrontlightPanel"; }
+  FrontlightPanelActivity(GfxRenderer&,MappedInputManager&) { home=false;name="FrontlightPanel"; }
 };
 template<class T,class... Args> auto makeUniqueNoThrow(Args&&... args) {
   return std::make_unique<T>(std::forward<Args>(args)...);
 }
 struct { bool standbyShortcutEnabled=true; } SETTINGS;
+inline GfxRenderer::CoordSpace coordSpaceFor(const Activity*) { return GfxRenderer::CoordSpace::Ui; }
 struct ActivityManager {
 ''' + header[state_start:state_end] + r'''
   enum class PendingAction { None,Push,Pop,Replace };
   std::atomic<PendingAction> pendingAction{PendingAction::None};
   std::atomic<bool> requestedUpdate{false};
-  std::unique_ptr<Activity> currentActivity,pendingActivity;
+  std::unique_ptr<Activity> currentActivity,pendingActivity,deferredPush;
   std::vector<std::unique_ptr<Activity>> stackActivities;
+  uint32_t activitySwitchMs_=0;
+  bool awaitingFirstFrame_=false;
+  void noteActivitySwitch() { awaitingFirstFrame_=true; }
   MappedInputManager mappedInput;
   MainTabFocus mainTabFocus=MainTabFocus::Tabs;
   bool mainTabEntryReleasePending=false;
-  int renderer=0,renderTaskHandle=0,standbyCalls=0;
+  GfxRenderer renderer;
+  int renderTaskHandle=0,standbyCalls=0;
   const char* theme;
   explicit ActivityManager(const char* value):theme(value) { replaceActivity(page(theme)); }
   void requestUpdate() { requestedUpdate=true; }
@@ -637,7 +823,7 @@ int main() {
     ActivityManager pop(theme);
     auto* parent=pop.currentActivity.get();
     pop.tick({.pressed=true,.held=true});
-    pop.pushActivity(std::make_unique<FrontlightPanelActivity>(0,pop.mappedInput));
+    pop.pushActivity(std::make_unique<FrontlightPanelActivity>(pop.renderer,pop.mappedInput));
     pop.tick({.held=true});assert(pop.stackActivities.back().get()==parent);
     pop.popActivity();pop.tick({.pressed=true,.held=true});
     assert(pop.currentActivity.get()==parent);
@@ -727,153 +913,180 @@ int main() {
             run_cpp(program, include_dirs=(ROOT / 'src',), defines=defines)
 
     def test_inx_recent_render_and_flow_use_the_safe_content_clip(self):
+        # The home page is one dashboard layout now; the invariant that survives
+        # is that its body is drawn inside the safe content clip while the footer
+        # chrome is drawn outside it.
         source = (ROOT / 'src/activities/home/InxRecentActivity.cpp').read_text()
-        program = (r'''
+        program = r'''
+#include <algorithm>
 #include <cassert>
-#include <cstdio>
+#include <cstdint>
 #include <string>
 #include <vector>
+// The real ThemeMetrics owns the band's paddings; its header is warning-noisy
+// under -Werror, so silence the parameter warnings it trips on for this TU.
+#pragma GCC diagnostic ignored "-Wunused-parameter"
 #include "InxRecentLayout.h"
-#include "components/SubpageLayout.h"
-#include "InxItemLayout.h"
-#include "components/themes/inx/InxTheme.h"
+#include "activities/MainTab.h"
+#pragma GCC diagnostic error "-Wunused-parameter"
 #define tr(key) #key
-constexpr int kGap=8, kPagePadding=18, kProgressHeight=6;
-Rect screenSafe;
+struct CrossPointSettings { enum class HIDE_BATTERY_PERCENTAGE { SHOW, HIDE_ALWAYS }; };
+struct {
+  bool standbyShortcutEnabled=false;
+  CrossPointSettings::HIDE_BATTERY_PERCENTAGE hideBatteryPercentage=CrossPointSettings::HIDE_BATTERY_PERCENTAGE::SHOW;
+} SETTINGS;
+struct Rect SAFE{};
 class GfxRenderer {
  public:
+  int width=684,height=1216;
+  int top=5,right=5,bottom=8,left=5;
   mutable Rect clip{};
   mutable bool clipped=false;
-  bool flow=false;
-  int getScreenWidth() const { return screenSafe.x+screenSafe.width+5; }
-  int getScreenHeight() const { return screenSafe.y+screenSafe.height+8; }
-  void getOrientedViewableTRBL(int* t,int* r,int* b,int* l) const { *t=screenSafe.y; *r=5; *b=8; *l=screenSafe.x; }
-  mutable int textCalls=0, metricCalls=0;
+  mutable int commits=0;
+  bool gray=true;
   struct ClipScope {
     const GfxRenderer& r;
     ClipScope(const GfxRenderer& r,int x,int y,int w,int h):r(r) {
-      assert(!r.clipped); r.clip=Rect{x,y,w,h}; r.clipped=true;
+      assert(!r.clipped);
+      assert(w>0 && h>0);
+      r.clip=Rect{x,y,w,h};
+      r.clipped=true;
     }
     ~ClipScope() { r.clipped=false; }
   };
+  int getScreenWidth() const { return width; }
+  int getScreenHeight() const { return height; }
+  void getOrientedViewableTRBL(int* t,int* r,int* b,int* l) const { *t=top; *r=right; *b=bottom; *l=left; }
+  bool beginGrayscale16() const { return gray; }
+  void cancelGrayscale16() const { assert(clipped); }
+  void commitGrayscale16(bool) const { assert(!clipped); ++commits; }
   void clearScreen() const { assert(!clipped); }
-  void displayBuffer() const { assert(!clipped); }
-  int getLineHeight(int) const { return 18; }
-  void fillRect(int,int,int w,int h,bool) const { assert(clipped && w>0 && h>0); }
-  void drawLine(int x,int y,int right,int,bool) const {
-    assert(clipped && x==clip.x && right==clip.x+clip.width-1 && y>=clip.y && y<clip.y+clip.height);
-  }
-  void drawText(int,int x,int y,const char*) const {
-    assert(clipped && x>=clip.x && x<clip.x+clip.width && y>=clip.y && y<clip.y+clip.height);
-    ++textCalls;
-  }
+  void displayBuffer() const { assert(!clipped); ++commits; }
 };
-struct RecentBook { std::string title; };
-struct ReadingBookStats { unsigned totalReadingMs=0, lastSessionMs=0, sessions=0, chapterProgressPercent=0; };
-namespace ReadingStatsAnalytics { std::string formatDurationHm(unsigned) { return "0m"; } }
-unsigned char progressOf(const ReadingBookStats*) { return 50; }
-void drawSparseInk(const GfxRenderer& r,Rect) { assert(r.clipped); }
-void drawThickFrame(const GfxRenderer& r,Rect) { assert(r.clipped); }
-void drawProgressBadge(const GfxRenderer& r,Rect,unsigned char) { assert(r.clipped); }
-void drawDottedSeparator(const GfxRenderer& r,int,int,int) { assert(r.clipped); }
-void drawBookText(const GfxRenderer& r,const RecentBook&,int x,int,int width,bool) {
-  assert(r.clipped && x>=r.clip.x+kPagePadding && x+width<=r.clip.x+r.clip.width-kPagePadding);
-  if (r.flow) assert(x==r.clip.x+kPagePadding && width==r.clip.width-2*kPagePadding);
-}
-void drawMiniProgress(const GfxRenderer& r,Rect rect,unsigned char) {
-  assert(r.clipped && rect.x>=r.clip.x && rect.x+rect.width<=r.clip.x+r.clip.width && rect.width>0);
-  assert(rect.y>=r.clip.y && rect.y+rect.height<=r.clip.y+r.clip.height);
-  if (r.flow) assert(rect.x==r.clip.x+kPagePadding);
-}
-void drawMetric(const GfxRenderer& r,int x,int y,const char*,const char*,int width) {
-  assert(r.clipped && (x==r.clip.x+kPagePadding || x==r.clip.x+kPagePadding+width+kGap));
-  assert(y>=r.clip.y && y<r.clip.y+r.clip.height); ++r.metricCalls;
-}
-struct CrossPointSettings { enum HIDE_BATTERY_PERCENTAGE { HIDE_ALWAYS, SHOW }; };
-struct { bool standbyShortcutEnabled=false; CrossPointSettings::HIDE_BATTERY_PERCENTAGE hideBatteryPercentage=CrossPointSettings::SHOW; } SETTINGS;
-struct UITheme {
-  Rect safe{};
-  ThemeMetrics metrics=InxMetrics::values;
-  int emptyCalls=0, batteryCalls=0;
-  static UITheme& getInstance() { static UITheme instance; return instance; }
-  UITheme& getTheme() { return *this; }
-  const ThemeMetrics& getMetrics() const { return metrics; }
-  Rect getScreenSafeArea(const GfxRenderer&,bool front,bool side) {
-    assert(!front && !side); return safe;
-  }
-  static void drawCenteredWrappedText(const GfxRenderer& r,Rect bounds,int,const char*,int) {
-    assert(r.clipped && bounds.x==r.clip.x && bounds.y==r.clip.y); ++getInstance().emptyCalls;
-  }
-  void drawMainTabStatusBar(const GfxRenderer&,Rect) { assert(false); }
-  void drawButtonHints(const GfxRenderer& r,const char*,const char*,const char*,const char*) { assert(!r.clipped); }
-  void drawBatteryRight(const GfxRenderer& r,Rect rect,bool) {
-    assert(!r.clipped && rect.x+rect.width==safe.x+safe.width-12 && rect.y==safe.y+safe.height-(FREEINK_DEVICE_READPICO ? 24 : 30));
-    assert(rect.y>=r.clip.y+r.clip.height);
-    assert(rect.y+6+rect.height<=safe.y+safe.height); ++batteryCalls;
-  }
-};
-#define GUI UITheme::getInstance().getTheme()
 struct RenderLock {};
-struct InxRecentActivity {
+struct Activity {
   GfxRenderer renderer;
-  std::vector<RecentBook>* books=nullptr;
-  int selected=1, coverCalls=0;
-  InxRecentLayout chosen=InxRecentLayout::Flow;
-  struct { bool hasTouch() const { return false; } } mappedInput;
+  struct { bool hasTouch() const { return true; } } mappedInput;
+  bool bottom=false;
   bool usesMainTabBar() const { return true; }
-  bool mainTabsAtBottom() const { return false; }
+  bool mainTabsAtBottom() const { return bottom; }
   bool hasMainTabStatusBar() const { return false; }
-  Rect pageContentRect() const {
-    auto& theme=UITheme::getInstance();
-    const int top=theme.metrics.topPadding+theme.metrics.headerHeight;
-    return Rect{theme.safe.x,theme.safe.y+top,theme.safe.width,theme.safe.height-top};
+  MainTab mainTab() const { return MainTab::Recent; }
+  MainTabLayout mainTabLayout() const;
+  Rect pageContentRect() const;
+};
+// Only the two band heights Activity::mainTabLayout() asks the theme for.
+struct ThemeLike {
+  int mainTabBarHeight() const { return UiHighDpiProfile::enabled ? UiHighDpiProfile::navigationHeight : 56; }
+  int mainTabMastheadHeight() const { return 0; }
+};
+struct UITheme {
+  ThemeMetrics metrics=BaseMetrics::values;
+  static UITheme& getInstance() { static UITheme instance; return instance; }
+  bool hasMainTabs() const { return true; }
+  const ThemeMetrics& getMetrics() const { return metrics; }
+  const ThemeLike& getTheme() const { static ThemeLike theme; return theme; }
+  Rect getScreenSafeArea(const GfxRenderer&,[[maybe_unused]] bool hasFront=false,
+                         [[maybe_unused]] bool hasSide=false) const {
+    return SAFE;
   }
-  Rect contentRect() const;
-  const ReadingBookStats* statsAt(int) const { return nullptr; }
-  bool showMainTabContentSelection() const { return true; }
-  InxRecentLayout layout() const { return chosen; }
-  void setThumbnailHeight(int height) { assert(height>0); }
-  void drawBookCover(int,Rect) { assert(renderer.clipped); ++coverCalls; }
-  void drawPageHeader(Rect rect,const char*) {
-    assert(!renderer.clipped && rect.x==0 && rect.y==UITheme::getInstance().metrics.topPadding && rect.width==renderer.getScreenWidth());
+};
+struct Gui {
+  int statusCalls=0, hints=0, batteries=0;
+  Rect statusRect{};
+  mutable Rect battery{};
+  void drawButtonHints(const GfxRenderer& r,const char*,const char*,const char*,const char*) {
+    assert(!r.clipped); ++hints;
   }
+  void drawMainTabStatusBar(const GfxRenderer& r,Rect rect) {
+    assert(!r.clipped); ++statusCalls; statusRect=rect;
+    assert(rect.y>=SAFE.y && rect.y+rect.height<=SAFE.y+SAFE.height);
+  }
+  void drawBatteryRight(const GfxRenderer& r,Rect rect,bool) {
+    assert(!r.clipped); ++batteries; battery=rect;
+    assert(rect.x>=SAFE.x && rect.x+rect.width<=SAFE.x+SAFE.width);
+    assert(rect.y>=SAFE.y && rect.y+rect.height<=SAFE.y+SAFE.height);
+  }
+} gui;
+#define GUI gui
+struct ActivityManager { bool isSwitchPending() const { return false; } } activityManager;
+struct RetryPopup { template<class T> bool processRender(const GfxRenderer&,T&) const { return false; } } packRetryPopup_;
+struct RecentBook { std::string title; };
+struct InxRecentActivity : Activity {
   struct Labels { const char *btn1="", *btn2="", *btn3="", *btn4=""; };
-  Labels mainTabButtonLabels(const char*,const char*,bool,bool) { return {}; }
+  std::vector<RecentBook>* books=nullptr;
+  bool coverProgressPushed_=false;
+  uint32_t coverLoadingSinceMs_=0;
+  int dashboardCalls=0;
+  Rect dashboardRect{};
+  bool dashboardCoverArt=false;
   bool prepareNextMissingCover() { return false; }
-  void drawGrid(const Rect&);
-  void drawList(const Rect&);
-  void drawIcons(const Rect&);
-  void drawCover(const Rect&);
-  void drawFlow(const Rect&);
+  Labels mainTabButtonLabels(const char*,const char*,bool,bool) { return {}; }
+  void drawPageHeader(Rect,const char*) {}
+  Rect contentRect() const;
+  void drawDashboard(const Rect& rect,const bool drawCoverArt) {
+    // The body must be inside the content clip, and that clip IS contentRect().
+    assert(renderer.clipped);
+    assert(rect.x==renderer.clip.x && rect.y==renderer.clip.y);
+    assert(rect.width==renderer.clip.width && rect.height==renderer.clip.height);
+    ++dashboardCalls; dashboardRect=rect; dashboardCoverArt=drawCoverArt;
+  }
   void render(RenderLock&&);
 };
-''' + method(source, 'Rect InxRecentActivity::contentRect(') + method(source, 'Rect fitCoverRect(') + '\n'.join(
-            method(source, 'void InxRecentActivity::draw'+layout+'(')
-            for layout in ('Flow', 'Grid', 'List', 'Icons', 'Cover')) +
-                method(source, 'void InxRecentActivity::render(') + r'''
+''' + method((ROOT / 'src/activities/Activity.cpp').read_text(), 'MainTabLayout Activity::mainTabLayout(') \
+                   + method((ROOT / 'src/activities/Activity.cpp').read_text(), 'Rect Activity::pageContentRect(') \
+                   + method(source, 'Rect InxRecentActivity::contentRect(') \
+                   + method(source, 'void InxRecentActivity::render(') + r'''
 int main() {
-  auto& theme=UITheme::getInstance(); theme.metrics.buttonHintsHeight=0;
-  for (const Rect safe : {Rect{5,5,674,1203},Rect{8,5,1203,674},Rect{5,8,674,1203},Rect{5,5,1203,674},Rect{0,0,480,800}}) {
-    theme.safe=screenSafe=safe;
-    InxRecentActivity page;
-    std::vector<RecentBook> books{{"中文长书名测试"},{"另一本书"},{"More books"}};
-    page.books=&books;
-    for (auto layout : {InxRecentLayout::Flow,InxRecentLayout::Grid,InxRecentLayout::List,
-                        InxRecentLayout::Icons,InxRecentLayout::Cover}) {
-      page.chosen=layout; page.renderer.flow=layout==InxRecentLayout::Flow;
-      page.render(RenderLock{}); assert(!page.renderer.clipped);
+  for (const Rect safe : {Rect{5,5,674,1203},Rect{8,5,1203,674},Rect{5,8,674,1203},Rect{0,0,480,800}}) {
+    SAFE=safe;
+    for (bool bottom : {false,true}) for (bool gray : {false,true}) {
+      InxRecentActivity page;
+      page.bottom=bottom;
+      page.renderer.gray=gray;
+      page.renderer.width=safe.x+safe.width+5;
+      page.renderer.height=safe.y+safe.height+8;
+      std::vector<RecentBook> books{{"a"},{"b"}};
+      page.books=&books;
+      const Rect content=page.contentRect();
+      // Inside the shared page band and inside the visible panel.
+      const Rect pageBand=page.pageContentRect();
+      assert(content.y>=pageBand.y && content.y+content.height<=pageBand.y+pageBand.height);
+      // The band is the safe area's own width; vertically it also has to clear
+      // the panel's viewable insets.
+      assert(content.x>=SAFE.x && content.x+content.width<=SAFE.x+SAFE.width);
+      assert(content.y>=page.renderer.top && content.y+content.height<=page.renderer.getScreenHeight()-page.renderer.bottom);
+
+      const int dash=page.dashboardCalls, hints=gui.hints, statuses=gui.statusCalls, batteries=gui.batteries;
+      page.render(RenderLock{});
+      assert(page.dashboardCalls==dash+1);
+      assert(page.dashboardRect.y==content.y && page.dashboardRect.height==content.height);
+      assert(page.dashboardCoverArt);
+      assert(page.renderer.commits>0);
+      assert(gui.hints==hints+1);
+      if (!bottom) assert(gui.statusCalls==statuses+1);
+      else assert(gui.batteries==batteries+1);
     }
-    assert(page.coverCalls==13 && page.renderer.metricCalls==4 && page.renderer.textCalls==1);
-    books.clear(); page.render(RenderLock{});
-    page.books=nullptr; page.render(RenderLock{});
   }
-  assert(theme.emptyCalls==10 && theme.batteryCalls==35);
+  // A band with no usable height skips the dashboard entirely (but the page
+  // chrome still goes out, so the screen is never left unreported).
+  SAFE=Rect{5,5,674,1203};
+  InxRecentActivity tiny;
+  tiny.bottom=false;
+  tiny.renderer.width=684; tiny.renderer.height=1216;
+  UITheme::getInstance().metrics=BaseMetrics::values;
+  UITheme::getInstance().metrics.topPadding=1200;
+  const int dash=tiny.dashboardCalls, commits=tiny.renderer.commits;
+  tiny.render(RenderLock{});
+  assert(tiny.dashboardCalls==dash);
+  assert(tiny.renderer.commits==commits+1);
 }
-''')
+'''
         for readpico in (0, 1):
             with self.subTest(readpico=readpico):
                 run_cpp(f'#define FREEINK_DEVICE_READPICO {readpico}\n' + program,
-                        include_dirs=(ROOT / 'src', ROOT / 'lib/hal'))
+                        include_dirs=(ROOT / 'src', ROOT / 'lib', ROOT / 'lib/GfxRenderer',
+                                      ROOT / 'freeink-sdk/libs/assets/Icons/include'))
 
     def test_readpico_safe_area_in_all_orientations(self):
         board = (ROOT / 'freeink-sdk/libs/hardware/BoardConfig/include/BoardConfig.h').read_text()
@@ -888,24 +1101,31 @@ int main() {
 #include <cassert>
 #include <initializer_list>
 #define FREEINK_DEVICE_READPICO 1
+#include "UiViewport.h"
 namespace BoardConfig {
 struct Insets { int top, right, bottom, left; };
 struct Profile { Insets viewableInsets; };
 constexpr Profile ACTIVE{{INSETS}};
 }
+struct Rect { int x,y,width,height; };
 struct GfxRenderer {
   enum Orientation { Portrait, LandscapeClockwise, PortraitInverted, LandscapeCounterClockwise };
   Orientation orientation=Portrait;
+  bool uiSpace=false;
+  ui_viewport::Viewport viewport{};
   static constexpr int VIEWABLE_MARGIN_TOP=9, VIEWABLE_MARGIN_RIGHT=3,
                        VIEWABLE_MARGIN_BOTTOM=3, VIEWABLE_MARGIN_LEFT=3;
   Orientation getOrientation() const { return orientation; }
   bool portrait() const { return orientation==Portrait || orientation==PortraitInverted; }
   int getScreenWidth() const { return portrait() ? 684 : 1216; }
   int getScreenHeight() const { return portrait() ? 1216 : 684; }
+  bool isUiSpace() const { return uiSpace; }
+  ui_viewport::Viewport uiViewport() const { return viewport; }
   void getOrientedViewableTRBL(int*,int*,int*,int*) const;
 };
-struct Rect { int x,y,width,height; };
 struct ThemeMetrics { int buttonHintsHeight=0; };
+// One policy point: the bezel clips the safe area only on this board.
+static constexpr bool panelInsetsClipSafeArea() { return FREEINK_DEVICE_READPICO != 0; }
 struct UITheme {
   ThemeMetrics getMetrics() const { return {}; }
   Rect getScreenSafeArea(const GfxRenderer&,bool,bool);
@@ -931,61 +1151,88 @@ int main() {
     const Rect hiddenHints=theme.getScreenSafeArea(renderer,true,false);
     assert(hiddenHints.x==safe.x && hiddenHints.y==safe.y);
     assert(hiddenHints.width==safe.width && hiddenHints.height==safe.height);
+
+    // In UI space the reticle reports design units, so the safe area must be
+    // the same rectangle scaled through the viewport, never the native one.
+    renderer.uiSpace=true;
+    renderer.viewport.scalePermille=1250;
+    renderer.viewport.nativeWidth=renderer.getScreenWidth();
+    renderer.viewport.nativeHeight=renderer.getScreenHeight();
+    int dTop=0,dRight=0,dBottom=0,dLeft=0;
+    renderer.getOrientedViewableTRBL(&dTop,&dRight,&dBottom,&dLeft);
+    assert(dTop==renderer.viewport.lengthToDesign(inset.top));
+    assert(dRight==renderer.viewport.lengthToDesign(inset.right));
+    assert(dBottom==renderer.viewport.lengthToDesign(inset.bottom));
+    assert(dLeft==renderer.viewport.lengthToDesign(inset.left));
+    const Rect designSafe=theme.getScreenSafeArea(renderer,false,false);
+    assert(designSafe.x==dLeft && designSafe.y==dTop);
+    assert(designSafe.width==renderer.getScreenWidth()-dLeft-dRight);
+    assert(designSafe.height==renderer.getScreenHeight()-dTop-dBottom);
+    renderer.uiSpace=false;
   }
 }
-''')
+''', include_dirs=(ROOT / 'lib/GfxRenderer',))
 
     def test_header_subtitle_is_inside_clip(self):
-        source = (ROOT / 'src/components/themes/inx/InxTheme.cpp').read_text()
-        code = method(source, 'void InxTheme::drawHeader(')
+        # Every activity header now renders through the FreeInkUI header frame,
+        # so the band itself is the clip: the theme must hand that frame the
+        # caller's rect (callers already inset it from the safe area) and may
+        # only nudge the status block inward for the panel's rounded corner.
+        source = (ROOT / 'src/components/themes/BaseTheme.cpp').read_text()
         run_cpp(r'''
 #include <algorithm>
 #include <cassert>
-#include <cstring>
 #include <initializer_list>
+#include "PanelInsets.h"
 struct Rect { int x, y, width, height; };
-constexpr int SMALL_FONT_ID = 1, STATUS_NUMERIC_FONT_ID = 1, NOTOSERIF_12_FONT_ID = 2, UI_12_FONT_ID = 3, kIconGap = 8, kRowPadding = 20;
-namespace EpdFontFamily { enum Style { REGULAR, BOLD }; }
-struct CrossPointSettings { enum class HIDE_BATTERY_PERCENTAGE { HIDE_ALWAYS }; };
-struct { CrossPointSettings::HIDE_BATTERY_PERCENTAGE hideBatteryPercentage{}; } SETTINGS;
-namespace InxMetrics { struct { int batteryWidth=20, batteryHeight=10, batteryBarHeight=24, contentSidePadding=20; } values; }
-struct GfxRenderer {
-  mutable Rect clip{};
-  mutable bool clipped=false;
-  mutable int subtitles=0;
-  struct ClipScope {
-    const GfxRenderer& r;
-    ClipScope(const GfxRenderer& r, int x, int y, int w, int h):r(r) { r.clip={x,y,w,h}; r.clipped=true; }
-    ~ClipScope() { r.clipped=false; }
-  };
-  int getLineHeight(int font) const { return font == SMALL_FONT_ID ? 18 : 36; }
-  int getTextWidth(int, const char* text) const { return static_cast<int>(strlen(text))*6; }
-  void fillRect(int,int,int,int,bool) const {}
-  void drawLine(int,int,int,int,bool) const {}
-  void drawText(int font, int x, int y, const char* text, bool=true, EpdFontFamily::Style=EpdFontFamily::REGULAR) const {
-    if (font != SMALL_FONT_ID) return;
-    ++subtitles;
-    assert(clipped && x >= clip.x && y >= clip.y);
-    assert(x + getTextWidth(font,text) <= clip.x + clip.width);
-    assert(y + getLineHeight(font) <= clip.y + clip.height);
-  }
+namespace freeink::ui {
+struct HeaderProps {
+  struct { int edgeInset; } status;
 };
-struct InxTheme {
-  void drawBatteryRight(const GfxRenderer&, Rect, bool, int = 1) const {}
-  void drawHeader(const GfxRenderer&, Rect, const char*, const char*, bool = true) const;
-};
-''' + code + r'''
-int main() {
-  GfxRenderer r;
-  for (int width : {480, 800}) for (int y : {0, 12}) {
-    for (const char* subtitle : {"更多详情", "More Details", "2026-09-16"})
-      InxTheme{}.drawHeader(r, {0,y,width,66}, "Stats", subtitle);
-  }
-  assert(r.subtitles == 12);
-  InxTheme{}.drawHeader(r, {0,0,480,66}, "Stats", nullptr);
-  assert(r.subtitles == 12);
 }
-''')
+struct UITheme {
+  int radius=0;
+  static UITheme& getInstance() { static UITheme theme; return theme; }
+  int getCornerRadius() const { return radius; }
+};
+struct BaseTheme {
+  static void applyStatusCornerClearance(freeink::ui::HeaderProps&,int);
+  static Rect headerBand(Rect,freeink::ui::HeaderProps&);
+};
+''' + method(source, 'void BaseTheme::applyStatusCornerClearance(') \
+                   + method(source, 'Rect BaseTheme::headerBand(') + r'''
+int main() {
+  auto& theme=UITheme::getInstance();
+  for (const Rect band : {Rect{5,5,674,112},Rect{8,5,1203,112},Rect{0,0,480,84}}) {
+    for (int radius : {0,8,20,40,60}) for (int depth : {0,1,5,band.height/2,band.height}) {
+      theme.radius=radius;
+      freeink::ui::HeaderProps props{};
+      const Rect out=BaseTheme::headerBand(band,props);
+      // The band is the caller's rect, never re-inset (a second inset would
+      // double the margin and shrink the subtitle column).
+      assert(out.x==band.x && out.y==band.y);
+      assert(out.width==band.width && out.height==band.height);
+      // The status block only ever moves inward, and only by the arc at the
+      // depth the band sits at (headerBand passes rect.y).
+      const int cut=panel_insets::cornerCut(radius,std::max(0,band.y));
+      assert(props.status.edgeInset==cut);
+      assert(props.status.edgeInset<band.width);
+      // The component is redrawn with fresh props every pass, so the same
+      // depth yields the same clearance.
+      freeink::ui::HeaderProps again{};
+      BaseTheme::applyStatusCornerClearance(again,std::max(0,depth));
+      assert(again.status.edgeInset==panel_insets::cornerCut(radius,std::max(0,depth)));
+    }
+  }
+  // A square panel never moves the status block: byte-identical to the old band.
+  theme.radius=0;
+  for (int depth : {0,1,20,112}) {
+    freeink::ui::HeaderProps props{};
+    BaseTheme::applyStatusCornerClearance(props,depth);
+    assert(props.status.edgeInset==0);
+  }
+}
+''', include_dirs=(ROOT / 'lib/GfxRenderer',))
 
     def test_sync_refresh_survives_wifi_child(self):
         source = (WEREAD / 'WeReadProgressSyncActivity.cpp').read_text()
@@ -1013,11 +1260,19 @@ bool loadSession(Session&) { return loggedIn; }
 namespace NetworkStartup { void prepare(Renderer&) {} }
 constexpr int WL_CONNECTED=1;
 struct { int connected=1; int status() { return connected; } } WiFi;
+namespace weread_time_sync {
+inline bool foregroundBusy=false;
+inline uint32_t pending=0;
+inline void setForegroundBusy(bool busy) { foregroundBusy=busy; }
+inline uint32_t pendingSeconds(const char*) { return pending; }
+}
 struct WeReadProgressSyncActivity : Activity {
   enum class State { WifiSelection, Starting, LoginRequired };
   State state_ = State::WifiSelection;
   std::atomic<bool> fullRefreshPending_{true};
   Renderer renderer;
+  const char* bookId_="book";
+  struct { float localFraction=0.0f; uint32_t readingSeconds=0; } input_;
   bool wifiActivated_=false, returned=false, child=false;
   void requestUpdate() {}
   void launchWifiSelection() { child=true; }
@@ -1049,13 +1304,17 @@ int main() {
 ''')
 
     def test_resource_error_messages_and_layout(self):
+        # The resource-error screen: short failures go through the shared message
+        # card (title + optional detail), while the storage / out-of-memory cases
+        # keep the fixed translated guidance lines, laid out inside the band.
         source = (WEREAD / 'WeReadActivity.cpp').read_text()
         message = method(source, 'const char* WeReadActivity::errorMessage(')
         render = method(source, 'void WeReadActivity::render(')
         error = render.split('    case State::Error: {', 1)[1].split('    case State::LogoutError:', 1)[0]
         keys = ('STR_WEREAD_STORAGE_ERROR', 'STR_WEREAD_CHECK_STORAGE_SPACE', 'STR_WEREAD_CHECK_SD_CARD',
                 'STR_WEREAD_MEMORY_ERROR', 'STR_WEREAD_RESTART_HINT', 'STR_WEREAD_HTTP_ERROR',
-                'STR_WEREAD_NO_WIFI', 'STR_WEREAD_CACHE_NOT_AVAILABLE', 'STR_WEREAD_CACHE_WHOLE_BOOK_ONLY')
+                'STR_WEREAD_NO_WIFI', 'STR_WEREAD_CACHE_NOT_AVAILABLE', 'STR_WEREAD_CACHE_FAILED',
+                'STR_WEREAD_LOGIN_REQUIRED', 'STR_WEREAD_CACHE_WHOLE_BOOK_ONLY')
         for language in ('chinese', 'english'):
             spec = importlib.util.spec_from_file_location('gen_i18n', ROOT / 'scripts/gen_i18n.py')
             generator = importlib.util.module_from_spec(spec)
@@ -1065,15 +1324,17 @@ int main() {
             run_cpp(r'''
 #include <algorithm>
 #include <cassert>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
 #include <initializer_list>
 ''' + strings + r'''
 #define tr(key) key
-namespace WeReadClient { enum class Error { SdCard, OutOfMemory, Network, Unavailable, WholeBookOnly, Protocol }; }
+namespace WeReadClient { enum class Error { SdCard, OutOfMemory, Network, Unavailable, WholeBookOnly, Protocol,
+                                             Clock, NotPurchased, Integrity, SessionExpired }; }
 namespace EpdFontFamily { enum Style { BOLD, REGULAR }; }
-constexpr int UI_10_FONT_ID=10, WL_CONNECTED=1;
+constexpr int WL_CONNECTED=1;
 struct { int connected=1; int status() const { return connected; } } WiFi;
 struct Rect { int x,y,width,height; };
 struct Metrics { int contentSidePadding=20; };
@@ -1091,8 +1352,14 @@ struct Renderer {
   }
 };
 using GfxRenderer=Renderer;
+// Two presentation channels: the fixed guidance lines and the shared card.
 std::vector<std::string> shown;
-struct { void drawPopup(const Renderer&, const char* s) { shown.emplace_back(s); } } GUI;
+std::vector<std::pair<std::string,std::string>> cards;
+namespace status_card {
+inline void paintMessage(const Renderer&,const char* title,const char* detail) {
+  cards.emplace_back(title?title:"", detail?detail:"");
+}
+}
 namespace SubpageLayout {
 int sectionGap(const Metrics&) { return 12; }
 int centeredTop(Rect r,int h) { return r.y + std::max(0,(r.height-h)/2); }
@@ -1110,6 +1377,7 @@ struct WeReadActivity {
   Renderer renderer;
   Metrics metrics;
   Rect content;
+  char cacheSummary_[192] = {};
   enum class State { Error };
   const char* errorMessage() const;
   void renderError() { switch (State::Error) { case State::Error: { ERROR } }
@@ -1118,15 +1386,25 @@ struct WeReadActivity {
 int main() {
   using E=WeReadClient::Error;
   for (Rect bounds : {Rect{0,66,480,694},Rect{0,66,800,374}}) {
-    WeReadActivity page{E::SdCard,{}, {},bounds};
-    shown.clear(); page.renderError();
+    WeReadActivity page{E::SdCard,{}, {},bounds,{}};
+    shown.clear(); cards.clear(); page.renderError();
+    assert(cards.empty());
     assert(shown==std::vector<std::string>({STR_WEREAD_STORAGE_ERROR,STR_WEREAD_CHECK_STORAGE_SPACE,STR_WEREAD_CHECK_SD_CARD}));
-    page.error_=E::OutOfMemory; shown.clear(); page.renderError();
+    page.error_=E::OutOfMemory; shown.clear(); cards.clear(); page.renderError();
+    assert(cards.empty());
     assert(shown==std::vector<std::string>({STR_WEREAD_MEMORY_ERROR,STR_WEREAD_RESTART_HINT}));
-    page.error_=E::Network; shown.clear(); page.renderError();
-    assert(shown==std::vector<std::string>({STR_WEREAD_HTTP_ERROR}));
-    WiFi.connected=0; shown.clear(); page.renderError();
-    assert(shown==std::vector<std::string>({STR_WEREAD_NO_WIFI})); WiFi.connected=1;
+    page.error_=E::Network; shown.clear(); cards.clear(); page.renderError();
+    assert(shown.empty());
+    assert(cards.size()==1 && cards[0].first==STR_WEREAD_HTTP_ERROR && cards[0].second.empty());
+    WiFi.connected=0; shown.clear(); cards.clear(); page.renderError();
+    assert(cards.size()==1 && cards[0].first==STR_WEREAD_NO_WIFI);
+    WiFi.connected=1;
+    // A cache that skipped paid chapters keeps the count as the card's detail.
+    page.error_=E::NotPurchased;
+    std::snprintf(page.cacheSummary_,sizeof(page.cacheSummary_),"%s","3 / 20");
+    shown.clear(); cards.clear(); page.renderError();
+    assert(shown.empty());
+    assert(cards.size()==1 && cards[0].first==STR_WEREAD_CACHE_NOT_AVAILABLE && cards[0].second=="3 / 20");
   }
 }
 ''')
@@ -1298,18 +1576,21 @@ int main() {
 
 
     def test_inx_corner_status_and_touch_home_footer(self):
-        theme = (ROOT / 'src/components/themes/inx/InxTheme.cpp').read_text()
+        # The home page only owns a footer status row when the tab bar sits at
+        # the top and the board has touch; otherwise the battery replaces it.
+        # (The bar's own content is pinned by the CpyTheme test above.)
         home = (ROOT / 'src/activities/home/InxRecentActivity.cpp').read_text()
-        status = method(theme, 'void InxTheme::drawMainTabStatusBar(')
         render = method(home, 'void InxRecentActivity::render(')
         footer = render[render.index('  if (usesMainTabBar()'):render.index('  if (prepareNextMissingCover()')]
-        run_cpp(r'''
+        program = r'''
 #include <algorithm>
 #include <cassert>
 #include <cstring>
 #include <initializer_list>
-struct Rect { int x, y, width, height; };
-constexpr int STATUS_NUMERIC_FONT_ID = 1, SMALL_FONT_ID = 1;
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#include "InxRecentLayout.h"
+#pragma GCC diagnostic error "-Wunused-parameter"
+struct Rect SAFE{};
 struct CrossPointSettings {
   enum { INX_TAB_TOP, INX_TAB_BOTTOM };
   enum class HIDE_BATTERY_PERCENTAGE { SHOW, HIDE_ALWAYS };
@@ -1318,136 +1599,89 @@ struct {
   int inxTabPosition = CrossPointSettings::INX_TAB_BOTTOM, clockFormat = 0;
   CrossPointSettings::HIDE_BATTERY_PERCENTAGE hideBatteryPercentage{};
 } SETTINGS;
-struct Metrics { int batteryWidth=16, batteryHeight=12, topPadding=0; };
-struct UITheme {
-  static UITheme& getInstance() { static UITheme ui; return ui; }
-  const Metrics& getMetrics() const { static Metrics m; return m; }
-};
-namespace TimeUtils {
-bool valid=true, formatted12=false;
-int calls=0;
-bool formatCurrentTime(char* out, size_t size, bool hour12) {
-  assert(size == 9); ++calls; formatted12=hour12;
-  if (!valid) return false;
-  std::strcpy(out, hour12 ? "12:59 PM" : "23:59"); return true;
-}
-}
-struct GfxRenderer {
-  int width=480, height=800, top=9, right=3, bottom=3, left=3;
-  mutable int clocks=0, clockX=0, clockY=0;
-  mutable char clock[9]{};
-  mutable Rect clip{};
-  mutable bool clipped=false;
-  struct ClipScope {
-    const GfxRenderer& r;
-    ClipScope(const GfxRenderer& r, int x, int y, int w, int h):r(r) {
-      r.clip={x,y,w,h}; r.clipped=true;
-    }
-    ~ClipScope() { r.clipped=false; }
-  };
-  int getLineHeight(int) const { return 18; }
+class GfxRenderer {
+ public:
+  int width=684, height=1216, top=5, right=5, bottom=8, left=5;
   int getScreenWidth() const { return width; }
   int getScreenHeight() const { return height; }
   void getOrientedViewableTRBL(int* t,int* r,int* b,int* l) const { *t=top; *r=right; *b=bottom; *l=left; }
-  void drawText(int font, int x, int y, const char* text) const {
-    assert(font == STATUS_NUMERIC_FONT_ID && clipped);
-    ++clocks; clockX=x; clockY=y; std::strcpy(clock,text);
-  }
 };
-struct InxTheme {
-  mutable Rect battery{};
-  mutable bool percentage=false;
-  void drawBatteryRight(const GfxRenderer& r, Rect rect, bool show, int = 1) const {
-    assert(r.clipped); battery=rect; percentage=show;
-  }
-  void drawMainTabStatusBar(const GfxRenderer&, Rect) const;
-};
-''' + status + r'''
-namespace InxRecentGeometry {
-constexpr int footerReservedHeight=40;
-Rect batteryRect(Rect safe) { return {safe.x+safe.width-27,safe.y+safe.height-30,15,12}; }
-}
-struct Input { bool touch=true; bool hasTouch() const { return touch; } };
-struct Gui {
-  int statusCalls=0, legacyCalls=0;
-  Rect footer{};
-  InxTheme theme;
-  void drawMainTabStatusBar(const GfxRenderer& r, Rect rect) {
-    ++statusCalls; footer=rect; theme.drawMainTabStatusBar(r,rect);
-  }
-  void drawBatteryRight(const GfxRenderer&, Rect, bool) { ++legacyCalls; }
-} GUI;
-struct InxRecentActivity {
+struct Activity {
   GfxRenderer renderer;
-  Input mappedInput;
-  bool inx=true;
   bool usesMainTabBar() const { return inx; }
   bool mainTabsAtBottom() const { return SETTINGS.inxTabPosition == CrossPointSettings::INX_TAB_BOTTOM; }
-  bool hasMainTabStatusBar() const { return inx && mappedInput.touch && mainTabsAtBottom(); }
+  bool hasMainTabStatusBar() const { return inx && mappedInput.hasTouch() && mainTabsAtBottom(); }
+  struct Input { bool touch=true; bool hasTouch() const { return touch; } } mappedInput;
+  bool inx=true;
+};
+struct UITheme {
+  ThemeMetrics metrics=BaseMetrics::values;
+  static UITheme& getInstance() { static UITheme instance; return instance; }
+  const ThemeMetrics& getMetrics() const { return metrics; }
+  Rect getScreenSafeArea(const GfxRenderer&,[[maybe_unused]] bool front=false,
+                         [[maybe_unused]] bool side=false) const { return SAFE; }
+};
+struct Gui {
+  int statusCalls=0, batteryCalls=0;
+  bool percentage=false;
+  mutable Rect status{}, battery{};
+  void drawMainTabStatusBar(const GfxRenderer&,Rect rect) { ++statusCalls; status=rect; }
+  void drawBatteryRight(const GfxRenderer&,Rect rect,bool showPercent) {
+    ++batteryCalls; battery=rect; percentage=showPercent;
+  }
+} GUI;
+struct InxRecentActivity : Activity {
   void drawFooter() {
     const int width=renderer.getScreenWidth();
     const auto& metrics=UITheme::getInstance().getMetrics();
-    const Rect safeArea{renderer.left,renderer.top,width-renderer.left-renderer.right,renderer.height-renderer.top-renderer.bottom};
-''' + footer + r'''
+    const Rect safeArea=UITheme::getInstance().getScreenSafeArea(renderer,false,false);
+FOOTER
   }
 };
+'''.replace('FOOTER', footer) + r'''
 int main() {
-  for (bool landscape : {false,true}) for (bool largeInsets : {false,true})
-    for (bool hour12 : {false,true}) for (bool valid : {false,true}) for (bool hide : {false,true}) {
-      GfxRenderer r;
-      if (landscape) { r.width=800; r.height=480; }
-      if (largeInsets) { r.top=20; r.left=18; r.right=21; r.bottom=18; }
-      SETTINGS.clockFormat=hour12;
-      SETTINGS.hideBatteryPercentage=hide ? CrossPointSettings::HIDE_BATTERY_PERCENTAGE::HIDE_ALWAYS
-                                         : CrossPointSettings::HIDE_BATTERY_PERCENTAGE::SHOW;
-      TimeUtils::valid=valid;
-      for (bool bottom : {false,true}) {
-        SETTINGS.inxTabPosition=bottom ? CrossPointSettings::INX_TAB_BOTTOM : CrossPointSettings::INX_TAB_TOP;
-        const Rect rect=bottom ? Rect{r.left,r.top,r.width-r.left-r.right,28}
-                               : Rect{r.left,r.height-40,r.width-r.left-r.right,40-r.bottom};
-        InxTheme theme;
-        const int clocks=r.clocks, formats=TimeUtils::calls;
-        theme.drawMainTabStatusBar(r,rect);
-        assert(!r.clipped && theme.percentage == !hide);
-        assert(r.clocks-clocks == bottom && TimeUtils::calls-formats == bottom);
-        assert(r.width-theme.battery.x-theme.battery.width == std::max(12,r.right+1));
-        assert(theme.battery.x+theme.battery.width < rect.x+rect.width);
-        const int iconY=theme.battery.y+6;
-        if (bottom) assert(iconY == std::max(12,r.top));
-        else {
-          assert(r.height-iconY-theme.battery.height == std::max(12,r.bottom+1));
-          assert(theme.battery.y+6+theme.battery.height < rect.y+rect.height);
-        }
-        assert(iconY >= rect.y && iconY+theme.battery.height <= rect.y+rect.height);
-        if (bottom) {
-          assert(r.clockX == std::max(12,r.left) && theme.battery.y == r.clockY);
-          assert(r.clockX+8*8+6 < theme.battery.x-4*8);
-          assert(TimeUtils::formatted12 == hour12);
-          assert(std::strcmp(r.clock, !valid ? "--:--" : hour12 ? "12:59 PM" : "23:59") == 0);
-        }
-      }
-      const int clocks=r.clocks;
-      InxTheme{}.drawMainTabStatusBar(r,{0,0,0,28});
-      InxTheme{}.drawMainTabStatusBar(r,{0,0,480,0});
-      assert(r.clocks == clocks);
-    }
-  for (bool inx : {false,true}) for (bool touch : {false,true}) for (bool bottom : {false,true}) {
-    GUI.statusCalls=GUI.legacyCalls=0;
-    SETTINGS.inxTabPosition=bottom ? CrossPointSettings::INX_TAB_BOTTOM : CrossPointSettings::INX_TAB_TOP;
-    InxRecentActivity home; home.inx=inx; home.mappedInput.touch=touch;
-    const int formats=TimeUtils::calls;
-    home.drawFooter();
-    assert(home.renderer.clocks == 0 && TimeUtils::calls == formats);
-    const bool footer=inx && touch && !bottom;
-    assert(GUI.statusCalls == footer);
-    assert(GUI.legacyCalls == (!footer && !home.hasMainTabStatusBar()));
+  const Rect safe{5,5,674,1203};
+  SAFE=safe;
+  for (bool inx : {false,true}) for (bool touch : {false,true}) for (bool bottom : {false,true})
+  for (bool hide : {false,true}) for (bool landscape : {false,true}) {
+    GfxRenderer r;
+    if (landscape) { r.width=1216; r.height=684; r.top=5; r.right=8; r.bottom=5; r.left=5; }
+    SETTINGS.inxTabPosition = bottom ? CrossPointSettings::INX_TAB_BOTTOM : CrossPointSettings::INX_TAB_TOP;
+    SETTINGS.hideBatteryPercentage = hide ? CrossPointSettings::HIDE_BATTERY_PERCENTAGE::HIDE_ALWAYS
+                                          : CrossPointSettings::HIDE_BATTERY_PERCENTAGE::SHOW;
+    GUI.statusCalls=GUI.batteryCalls=0;
+    InxRecentActivity page; page.inx=inx; page.mappedInput.touch=touch; page.renderer=r;
+    page.drawFooter();
+    // The footer status row exists only for a top tab bar on a touch board.
+    const bool footer = inx && touch && !bottom;
+    assert(GUI.statusCalls == (footer?1:0));
+    // Everything else falls back to the battery, unless the status strip owns it.
+    assert(GUI.batteryCalls == (footer || page.hasMainTabStatusBar() ? 0 : 1));
     if (footer) {
-      assert(GUI.footer.y == 760 && GUI.footer.height == 37);
-      assert(GUI.theme.battery.y == 770 && GUI.theme.battery.x == 452);
+      // The row hugs the bottom edge above the visible bezel inset.
+      assert(GUI.status.y == r.getScreenHeight() - InxRecentGeometry::footerReservedHeight);
+      assert(GUI.status.height == std::max(0, r.getScreenHeight() - r.bottom - GUI.status.y));
+      assert(GUI.status.x == r.left);
+      assert(GUI.status.width == std::max(0, r.getScreenWidth() - r.left - r.right));
+    } else if (GUI.batteryCalls) {
+      assert(GUI.percentage == !hide);
+      // Right-aligned inside the safe area, never over the bezel.
+      assert(GUI.battery.x + GUI.battery.width <= SAFE.x + SAFE.width);
+      assert(GUI.battery.y >= SAFE.y && GUI.battery.y + GUI.battery.height <= SAFE.y + SAFE.height);
+      if (page.mainTabsAtBottom()) {
+        assert(GUI.battery.y == SAFE.y + UITheme::getInstance().metrics.topPadding + 5);
+      } else {
+        assert(GUI.battery.y == SAFE.y + SAFE.height - (FREEINK_DEVICE_READPICO ? 24 : 30));
+      }
     }
   }
 }
-''')
+'''
+        for readpico in (0, 1):
+            with self.subTest(readpico=readpico):
+                run_cpp(f'#define FREEINK_DEVICE_READPICO {readpico}\n' + program,
+                        include_dirs=(ROOT / 'src', ROOT / 'lib', ROOT / 'lib/GfxRenderer',
+                                      ROOT / 'freeink-sdk/libs/assets/Icons/include'))
 
 
 if __name__ == '__main__':

@@ -7,9 +7,28 @@ the middle of an on-device run.
 """
 import importlib.util
 import pathlib
+import sys
+import types
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+
+# exp/pdf_verify_matrix.py imports pyserial for its device driver. These tests exercise
+# only the log parsers, which never touch a port, and the system python that runs
+# scripts/tests has no pyserial (the PIO venv does). Stand in an empty module whose
+# Serial fails loudly if a parser test ever does try to open the device -- a silent no-op
+# stub would turn "cannot talk to the device" into "asserted nothing".
+try:
+    import serial  # noqa: F401
+except ImportError:
+    _serial = types.ModuleType("serial")
+
+    def _no_port(*_args, **_kwargs):
+        raise RuntimeError("pyserial is required to talk to the device; parser tests must not")
+
+    _serial.Serial = _no_port
+    sys.modules["serial"] = _serial
+
 spec = importlib.util.spec_from_file_location("matrix", ROOT / "exp" / "pdf_verify_matrix.py")
 matrix = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(matrix)

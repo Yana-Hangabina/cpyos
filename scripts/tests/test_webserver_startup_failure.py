@@ -1,8 +1,12 @@
 """Exercise production startup/cleanup against allocation and socket failures."""
 from pathlib import Path
 import re
+import sys
 import unittest
-from test_reading_ui_regressions import method, run_cpp
+# The sibling helper module is imported by bare name in scripts/tests, so make
+# that work whether this runs as a package module or from inside that dir.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_reading_ui_regressions import method, run_cpp  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -15,7 +19,9 @@ class WebServerStartupFailureTest(unittest.TestCase):
         handlers = sorted(set(re.findall(r'\b(handle\w+)\(', begin)))
         declarations = '\n'.join('template<class... T> void '+name+'(T&&...) {}' for name in handlers)
         run_cpp(r'''
+#include <algorithm>
 #include <cassert>
+#include <iterator>
 #include <memory>
 #include <new>
 #include <string>
@@ -26,7 +32,9 @@ template<class... T> void logMessage(T&&...) {}
 using String = std::string;
 using wifi_mode_t = int;
 constexpr int WIFI_MODE_STA=1, WIFI_MODE_AP=2, WL_CONNECTED=3, HTTP_GET=0, HTTP_POST=1;
-constexpr int LOCAL_UDP_PORT=8134, FILE_LIST_BATCH_CAPACITY=1400;
+constexpr int LOCAL_UDP_PORT=8134, FILE_LIST_BATCH_CAPACITY=1400, HTTP_HEAD=2;
+namespace NetworkStartup { inline void requestNoModemSleep() {} }
+namespace web_assets { inline void begin() {} inline void end() {} }
 int allocation=0, failAt=0, httpLive=0, wsLive=0, httpListening=0, wsListening=0;
 bool udpSuccess=true;
 void delay(int) {}
@@ -48,10 +56,17 @@ struct WebDAVHandler {
  }
  static void operator delete(void* p) noexcept { ::operator delete(p); }
 };
+struct Middleware { using Callback = bool (*)(); };
+namespace UrlUtils { inline bool isForeignHost(const char*) { return false; } }
 struct WebServer {
  std::unique_ptr<WebDAVHandler> handler;
  explicit WebServer(int) { ++httpLive; }
  ~WebServer() { --httpLive; }
+ int method() const { return HTTP_GET; }
+ String header(const char*) const { return "reader.local"; }
+ void sendHeader(const char*, const String&, bool) {}
+ void send(int, const char*, const String&) {}
+ template<class... T> void addMiddleware(T&&...) {}
  template<class... T> void on(T&&...) {}
  template<class T> void onNotFound(T) {}
  void enableCORS(bool) {}
@@ -84,16 +99,29 @@ struct UploadState { static constexpr int UPLOAD_BUFFER_SIZE=4096; Buffer buffer
 struct FontUploadState { static constexpr int BUFFER_SIZE=4096; Buffer buffer; };
 class CrossPointWebServer {
  public:
- bool running=false, apMode=false, udpActive=false;
+ bool running=false, apMode=false;
  int port=80, wsPort=81;
  std::unique_ptr<WebServer> server;
  std::unique_ptr<WebSocketsServer> wsServer;
  Buffer fileListBatch;
  UploadState upload;
  FontUploadState fontUpload;
+ // The discovery socket is production's own member; begin()/stop() only call its
+ // open/close. Model the same contract: a bound datagram socket, or -1.
+ int discoverySocket = -1;
+ int wsLastActivity[4] {};
+ void openDiscoverySocket() {
+  if (discoverySocket >= 0) return;
+  discoverySocket = udp.begin(LOCAL_UDP_PORT) ? 3 : -1;
+ }
+ void closeDiscoverySocket() {
+  if (discoverySocket >= 0) udp.stop();
+  discoverySocket = -1;
+ }
  struct {
   bool listening=false, bufferAllocated=false;
-  bool begin(int) { bufferAllocated=true; return listening=udpSuccess; }
+  // A refused datagram socket leaves nothing bound behind it.
+  bool begin(int) { listening = udpSuccess; bufferAllocated = udpSuccess; return listening; }
   void stop() { listening=false; bufferAllocated=false; }
  } udp;
  static void wsEventCallback() {}
@@ -103,7 +131,8 @@ class CrossPointWebServer {
 ''' + declarations + '\n};\n' + begin + '\n' + stop + r'''
 void assertStopped(const CrossPointWebServer& web) {
  assert(!web.running && !web.server && !web.wsServer && !web.fileListBatch);
- assert(!web.upload.buffer && !web.fontUpload.buffer && !web.udpActive && !web.udp.listening && !web.udp.bufferAllocated);
+ assert(!web.upload.buffer && !web.fontUpload.buffer && web.discoverySocket < 0 && !web.udp.listening &&
+        !web.udp.bufferAllocated);
  assert(!wsInstance && httpLive==0 && wsLive==0 && httpListening==0 && wsListening==0);
 }
 int main() {
@@ -119,17 +148,20 @@ int main() {
   assertStopped(web);
   allocation=0; failAt=0;
   assert(web.begin());
-  assert(web.running && web.udpActive && wsInstance==&web);
+  assert(web.running && web.discoverySocket >= 0 && wsInstance==&web);
   const int before=allocation;
   assert(web.begin() && allocation==before);
   web.stop(); web.stop();
   assertStopped(web);
  }
- allocation=0; udpSuccess=false;
- assert(!web.begin());
+ // Discovery is a convenience, not a prerequisite: losing it still leaves a
+ // usable file-transfer server.
+ udpSuccess=false;
+ assert(web.begin() && web.running && web.discoverySocket < 0);
+ web.stop();
  assertStopped(web);
  udpSuccess=true;
- assert(web.begin());
+ assert(web.begin() && web.discoverySocket >= 0);
  // Transfer suspension can destroy the listener before stop; clear its callback owner too.
  web.wsServer->close();
  web.wsServer.reset();
@@ -177,8 +209,9 @@ int main() {
 #include <cstring>
 #include <new>
 #include <string>
-#define LOG_DBG(...) ((void)0)
-#define LOG_ERR(...) ((void)0)
+template <class... Args> void logSink(Args&&...) {}
+#define LOG_DBG(...) logSink(__VA_ARGS__)
+#define LOG_ERR(...) logSink(__VA_ARGS__)
 constexpr int WIFI_AP = 2, AP_CHANNEL = 1, AP_MAX_CONNECTIONS = 4, DNS_PORT = 53;
 const char* AP_PASSWORD = "";
 const char* AP_SSID = "reader";
@@ -189,6 +222,7 @@ bool success = false;
 bool setMode(int, int) { return success; }
 }
 void delay(int) {}
+struct { int getFreeHeap() { return 50000; } } ESP;
 struct IPAddress { int operator[](int) const { return 1; } };
 struct {
  bool success = true;

@@ -6,9 +6,7 @@
 #include <esp_system.h>
 
 #include "components/UITheme.h"
-#include "components/themes/cpy/CpyDuckDraw.h"
-#include "components/themes/cpy/cpy_duck_assets.h"
-#include "epd_board_metalio_eink4_plus.h"
+#include "util/Shutdown.h"
 
 namespace {
 bool hit(const Rect& r, int x, int y) {
@@ -28,35 +26,15 @@ void PowerOffActivity::cancel() {
   finish();
 }
 
-void PowerOffActivity::drawShutdownScreen() {
-  // A themed "powering off" frame instead of leaving the confirmation card on
-  // the panel. The panel is bistable, so this is what the device shows while it
-  // is off (the vendor firmware draws a power-off wallpaper for the same
-  // reason); it is pushed as a full GC16 so no card residue survives.
-  RenderLock lock;
-  const int w = renderer.getScreenWidth();
-  const int h = renderer.getScreenHeight();
-  renderer.clearScreen();
-  constexpr int kDuck = 200;
-  const int duckX = (w - kDuck) / 2;
-  const int duckY = h / 2 - kDuck - 24;
-  cpy_duck::draw(renderer, cpy_duck_sleep_200, duckX, duckY);
-  constexpr const char* kLine = "已关机";
-  const int textW = renderer.getTextWidth(UI_12_FONT_ID, kLine, EpdFontFamily::BOLD);
-  renderer.drawText(UI_12_FONT_ID, (w - textW) / 2, duckY + kDuck + 32, kLine, true, EpdFontFamily::BOLD);
-  renderer.displayBuffer(HalDisplay::FULL_REFRESH);
-}
+void PowerOffActivity::drawShutdownScreen() { power_off::drawShutdownScreen(renderer); }
 
 void PowerOffActivity::confirmOff() {
   if (shuttingDown_) return;
   shuttingDown_ = true;
-  LOG_ERR("PWR", "shutdown confirmed; drawing the power-off screen");
-  drawShutdownScreen();
-  epd_board_metalio_eink4_plus_power_off_pulse();
-  // The PMU normally cuts the host here. If USB keeps it alive, restart rather
-  // than continue running a device the user asked to turn off.
-  vTaskDelay(pdMS_TO_TICKS(900));
-  esp_restart();
+  LOG_ERR("PWR", "shutdown confirmed");
+  // Same implementation as the idle power-off and the Read Pico card; the HAL's
+  // powerOff() is the P1.3 pulse on this port.
+  power_off::shutdownNow(renderer);
 }
 
 void PowerOffActivity::debugConfirm() { confirmOff(); }

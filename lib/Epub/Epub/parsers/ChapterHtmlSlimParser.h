@@ -314,6 +314,13 @@ class ChapterHtmlSlimParser {
   void flushPendingAnchor();
   void flushPartWordBuffer();
   void softFlushTextBlock();
+
+  // Resource guard for the unbounded (PSRAM) layout path: the largest text block
+  // that can be held without consuming the pool everything else needs. A quarter
+  // of the free pool at parse start, at ~32 B of layout state per word. Normal
+  // blocks are orders of magnitude below it; the guard only prevents a
+  // pathological single-paragraph chapter from aborting on allocation failure.
+  size_t unboundedWordBudget_ = 0;
   // `white-space: pre` / <pre> text: a run is emitted as one attached word token so its spaces
   // keep their exact width, and a newline ends the current line.
   void flushPreservedRun();
@@ -411,7 +418,22 @@ class ChapterHtmlSlimParser {
         imageRendering(imageRendering),
         contentBase(contentBase),
         imageBasePath(imageBasePath),
-        tocAnchors(std::move(tocAnchors)) {}
+        tocAnchors(std::move(tocAnchors)) {
+    // One probe per chapter (see unboundedWordBudget_): the guard must not shrink
+    // as this block consumes the pool, or an ordinary paragraph would start
+    // chunking once a long book is open. The host-test override has no pool to
+    // probe, so it must not impose the guard.
+#if defined(CROSSPOINT_LAYOUT_BUDGET_WORDS)
+    // Host mutant: make the resource guard behave as if the pool were tiny, so
+    // the bounded result can be reproduced without editing this header.
+    unboundedWordBudget_ = static_cast<size_t>(CROSSPOINT_LAYOUT_BUDGET_WORDS);
+#elif defined(CROSSPOINT_LAYOUT_UNBOUNDED)
+    unboundedWordBudget_ = static_cast<size_t>(-1);
+#else
+    const size_t poolFree = layout_mem::poolFreeBytes();
+    unboundedWordBudget_ = poolFree != 0 ? (poolFree / 4) / 32 : 0;
+#endif
+  }
 
   ~ChapterHtmlSlimParser();
   void setTextSpacing(const int8_t character, const uint8_t wordPercent) {

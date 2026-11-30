@@ -152,10 +152,9 @@ class Activity {
   virtual void debugOpenJjwxcImport() {}
   virtual void debugEnqueueJjwxcCacheQueue() {}
   virtual void debugEnqueueJjwxcCacheQueueRange(uint32_t from, uint32_t to) {}
-  virtual void debugPauseJjwxcCacheQueue() {}
-  virtual void debugClearJjwxcCacheQueue() {}
-  virtual void debugResumeJjwxcCacheQueue() {}
-  virtual void debugJjwxcCacheQueueStatus() {}
+  // Queues a CHAPTER item (bodies + repackage) over [from, to] instead of a comment
+  // item, so the queued whole-book path is drivable from a serial session.
+  virtual void debugEnqueueJjwxcCacheChapters(uint32_t from, uint32_t to) {}
   virtual void debugPageTurn(bool) {}
   // Serial-only: open the reader's selection bar on the current page, so the
   // [look up][highlight][note] chips can be inspected without a long press.

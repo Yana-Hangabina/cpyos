@@ -98,7 +98,18 @@ class PdfEngineSiteGate(unittest.TestCase):
     def test_xip_firmware_without_an_engine_is_refused(self):
         fw = self._tmp / "xip-firmware.bin"
         fw.write_bytes(firmware_image() + b"\0refusing the XIP engine\0")
-        self.assertIn("does not exist", self.refused(self._tmp / "no-such-site", fw))
+        # Semantics, not wording: an image that carries the XIP engine loader cannot be
+        # published without an engine to load, and the refusal must name both the reason
+        # and the missing artifact. (The sentence changed when the index moved to the
+        # rolling `pdf-engine` release; the contract did not.)
+        message = self.refused(self._tmp / "no-such-site", fw)
+        self.assertIn("XIP PDF build", message)
+        self.assertIn("pdf-engine", message)
+        # ...while the same image passes once a paired engine ships in the release.
+        release = self._tmp / "release"
+        release.mkdir()
+        (release / "readpico-pdfmod.bin").write_bytes(module_blob())
+        check_pdf_engine(self._tmp / "no-such-site", fw, release)
 
     def test_plain_firmware_needs_no_engine_directory(self):
         fw = self._tmp / "plain-firmware.bin"

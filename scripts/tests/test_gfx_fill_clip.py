@@ -1,6 +1,12 @@
 """Compare production rectangle fills with a clipped per-pixel reference."""
 from pathlib import Path
+import sys
 import unittest
+
+# `from test_reading_ui_regressions import ...` is a sibling import: it only resolves when
+# this directory is on sys.path, which `python3 -m unittest scripts.tests.<module>` does not
+# arrange.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_reading_ui_regressions import method, run_cpp
 
@@ -34,11 +40,12 @@ struct GfxRenderer {
   int getWriteOriginY() const { return strip ? 7 : 0; }
   int getWriteRows() const { return strip ? 8 : panelHeight; }
   // Present so the extracted fillRectImpl compiles. On the 16-level text path the
-  // production function mirrors 1-bit fills into that buffer -- its fast path writes
-  // framebuffer bytes directly and would otherwise miss it -- and the mirror walk
-  // needs drawPixel. Both stay at their defaults here, so that branch is never taken
-  // and the expectations below still describe the byte-level fill.
-  const uint8_t* grayscale16Buffer = nullptr;
+  // production function mirrors 1-bit fills into the 4bpp buffer and the 1-bit proxy
+  // (`grayscale16Buffer` / `frameBuffer`); its fast path writes framebuffer bytes
+  // directly and would otherwise miss them. Both stay null here, so that branch is
+  // never taken and the expectations below still describe the byte-level fill.
+  mutable uint8_t* grayscale16Buffer = nullptr;
+  uint8_t* frameBuffer = nullptr;
   void drawPixel(int, int, bool) const {}
   template<Color C> void fillRectImpl(int, int, int, int) const;
 };

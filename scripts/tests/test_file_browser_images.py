@@ -1,7 +1,11 @@
 """Exercise production image filtering, routing, preview failures and cover saving."""
 from pathlib import Path
+import sys
 import unittest
-from test_reading_ui_regressions import method, run_cpp
+# The sibling helper module is imported by bare name in scripts/tests, so make
+# that work whether this runs as a package module or from inside that dir.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_reading_ui_regressions import method, run_cpp  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -17,6 +21,7 @@ class FileBrowserImagesTest(unittest.TestCase):
             'bool checkFileExtension(', 'bool hasJpgExtension(', 'bool hasPngExtension(',
             'bool hasBmpExtension(', 'bool hasImageExtension(', 'bool hasEpubExtension(',
             'bool hasXtcExtension(', 'bool hasTxtExtension(', 'bool hasMarkdownExtension(',
+            'bool hasCbzExtension(', 'bool hasFb2Extension(',
             'bool naturalLess(', 'void sortFileList(', 'std::string extractFolderPath(',
             'bool isProtectedPathComponent(', 'bool isSameOrDescendantPath('))
         methods = '\n'.join((
@@ -26,8 +31,12 @@ class FileBrowserImagesTest(unittest.TestCase):
             *(method(viewer, name) for name in (
                 'void ImageViewerActivity::loadSiblingImages()', 'bool ImageViewerActivity::isPng()',
                 'bool ImageViewerActivity::preparePreview()',
+                'bool ImageViewerActivity::isJpeg() const',
                 'void ImageViewerActivity::showSleepCoverOptions()',
-                'void ImageViewerActivity::doSetSleepCover('))))
+                'void ImageViewerActivity::chooseSleepCoverFormat()',
+                'void ImageViewerActivity::doSetSleepCover(',
+                'void ImageViewerActivity::doSetJpegSleepCover()',
+                'void ImageViewerActivity::commitSleepImage('))))
         run_cpp(r'''
 #include <algorithm>
 #include <cassert>
@@ -39,7 +48,8 @@ class FileBrowserImagesTest(unittest.TestCase):
 #include <string>
 #include <string_view>
 #include <vector>
-#define LOG_ERR(...) ((void)0)
+template <class... Args> void logSink(Args&&...) {}
+#define LOG_ERR(...) logSink(__VA_ARGS__)
 namespace FsHelpers {
 ''' + helpers + r'''
 }
@@ -95,7 +105,10 @@ struct StorageMock {
 } Storage;
 struct CrossPointSettings {
  enum SLEEP_SCREEN_MODE { CUSTOM, TRANSPARENT };
+ enum SLEEP_SCREEN_COVER_MODE { FIT = 0, CROP = 1 };
+ enum { DEEP_SLEEP_CUSTOM_IMAGE = 1, DEEP_SLEEP_TRANSPARENT = 2 };
  bool showHiddenFiles = false; uint8_t sleepScreen = CUSTOM;
+ int sleepScreenCoverMode = FIT; uint8_t deepSleepStyle = 0;
  bool saveToFile() { return true; }
 } SETTINGS;
 struct GfxRenderer {
@@ -120,9 +133,15 @@ struct PngToBmpConverter {
    Storage.data[out] = "ALPHA-BMP"; return !conversionFails;
  }
 };
-enum class StrId { STR_NORMAL, STR_TRANSPARENT, STR_SET_SLEEP_COVER };
+// Unscoped: the production call sites spell the keys bare (tr(STR_CONFIRM)).
+enum StrId { STR_NORMAL, STR_TRANSPARENT, STR_SET_SLEEP_COVER, STR_CONFIRM };
 constexpr int STR_LOADING_POPUP = 0, STR_DONE = 1, STR_FAILED_LOWER = 2;
-const char* tr(int) { return ""; }
+template <class Key> const char* tr(Key) { return ""; }
+unsigned long millis() { return 0; }
+namespace status_card {
+template <class R> void showWait(R&, const char*, const char*, const char*, int, bool, unsigned long) {}
+template <class R> void showMessage(R&, const char*, const char*) {}
+}
 struct Gui { void drawPopup(GfxRenderer&, const char*) {} } GUI;
 void delay(int) {}
 struct Popup {
@@ -133,9 +152,19 @@ struct ImageViewerActivity {
  std::string filePath; GfxRenderer renderer;
  std::vector<std::string> siblingImages; int currentImageIndex = -1;
  bool imageReady = false; Popup sleepCoverPopup;
+ bool sleepCoverConfirmed_ = false;
+ // The overwrite now asks first; the double accepts like the popup stub above.
+ struct Confirm {
+  template <class Callback> void ask(const char*, const char*, const char*, Callback callback) { callback(); }
+  bool processRender(GfxRenderer&, int) { return false; }
+  bool handleInput(int) { return false; }
+  bool active() const { return false; }
+ } sleepCoverConfirm_;
  void requestUpdate() {}
- void loadSiblingImages(); bool isPng() const; bool preparePreview();
- void showSleepCoverOptions(); void doSetSleepCover(const char*, bool);
+ void loadSiblingImages(); bool isPng() const; bool isJpeg() const; bool preparePreview();
+ void showSleepCoverOptions(); void chooseSleepCoverFormat();
+ void doSetSleepCover(const char*, bool); void doSetJpegSleepCover();
+ void commitSleepImage(bool, bool);
 };
 std::string joinPath(const std::string& parent, const std::string& name) { return parent + "/" + name; }
 struct FileBrowserActivity {

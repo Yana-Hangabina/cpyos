@@ -1261,10 +1261,11 @@ void ActivityManager::debugDumpTaskStates() {
   TaskStatus_t tasks[24];
   const UBaseType_t count = uxTaskGetSystemState(tasks, 24, nullptr);
   TaskHandle_t holder = xSemaphoreGetMutexHolder(renderingMutex);
-  logSerial.printf("TASKS count=%u renderHolder=%s waiter=%s storageHolder=%s powerHolder=%s\n", (unsigned)count,
-                   holder ? pcTaskGetName(holder) : "(none)",
+  logSerial.printf("TASKS count=%u renderHolder=%s waiter=%s storageHolder=%s powerHolder=%s powerLocks=%u\n",
+                   (unsigned)count, holder ? pcTaskGetName(holder) : "(none)",
                    waitingTaskHandle ? pcTaskGetName(waitingTaskHandle) : "(none)",
-                   HalStorage::getInstance().debugMutexHolderName(), powerManager.debugModeMutexHolderName());
+                   HalStorage::getInstance().debugMutexHolderName(), powerManager.debugModeMutexHolderName(),
+                   (unsigned)powerManager.debugLockDepth());
   for (UBaseType_t i = 0; i < count; i++) {
     const char* state = tasks[i].eCurrentState < 6 ? kStateNames[tasks[i].eCurrentState] : "?";
     logSerial.printf("TASK %-20s st=%s prio=%u stackFree=%u\n", tasks[i].pcTaskName, state,

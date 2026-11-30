@@ -399,6 +399,17 @@ void HalPowerManager::startDeepSleep(HalGPIO& gpio) const {
 #endif
 }
 
+bool HalPowerManager::powerOff() const {
+#if FREEINK_DEVICE_READPICO && !defined(SIMULATOR)
+  // The PMU owns the only wake source on this board, so "off" is its cooperative
+  // shutdown (HOST_REQUEST_OFF -> SHUTDOWN_READY -> EN dropped). The Plus port
+  // implements the same entry point with the panel PMIC's power-off pulse.
+  return BoardReadPico::pmuPowerOff();
+#else
+  return false;
+#endif
+}
+
 bool HalPowerManager::canStandbyLightSleep(const HalGPIO& gpio) const {
 #if FREEINK_DEVICE_READPICO
   // The power key is PMU-owned and has no GPIO, so the generic
@@ -623,28 +634,34 @@ HalPowerManager::BatteryTelemetry HalPowerManager::readBatteryTelemetry() const 
   return telemetry;
 }
 
-HalPowerManager::Lock::Lock(bool quiet) : quiet_(quiet) {
+HalPowerManager::Lock::Lock(bool /*quiet*/) {
   xSemaphoreTake(powerManager.modeMutex, portMAX_DELAY);
-  // Current limitation: only one lock at a time
-  if (powerManager.currentLockMode != None) {
-    if (!quiet_) LOG_ERR("PWR", "Lock already held, ignore");
-    valid = false;
-  } else {
-    powerManager.currentLockMode = NormalSpeed;
-    valid = true;
+  // Holders nest, and nesting used to be reported as an error and then dropped on
+  // the floor: a render pass that asked for the clock while a network request held
+  // it ran without the guarantee it had asked for, and every collision printed
+  // `[ERR] Lock already held` (measured: one line per frame for the length of a
+  // book-detail fetch). Counting instead is the honest reading -- the clock stays up
+  // while any holder is alive, and the last one to leave releases it.
+  if (powerManager.lockDepth == 255) {
+    // Unreachable with balanced pairs; refusing to wrap keeps the clock pinned
+    // rather than silently dropping a holder that will still decrement.
+    xSemaphoreGive(powerManager.modeMutex);
+    return;
   }
+  const bool first = powerManager.lockDepth == 0;
+  ++powerManager.lockDepth;
+  if (first) powerManager.currentLockMode = NormalSpeed;
   xSemaphoreGive(powerManager.modeMutex);
-  if (valid) {
-    // Immediately restore normal CPU frequency if currently in low-power mode
-    powerManager.setPowerSaving(false);
-  }
+  valid = true;
+  // Immediately restore normal CPU frequency if currently in low-power mode
+  if (first) powerManager.setPowerSaving(false);
 }
 
 HalPowerManager::Lock::~Lock() {
+  if (!valid) return;
   xSemaphoreTake(powerManager.modeMutex, portMAX_DELAY);
-  if (valid) {
-    powerManager.currentLockMode = None;
-  }
+  if (powerManager.lockDepth > 0) --powerManager.lockDepth;
+  if (powerManager.lockDepth == 0) powerManager.currentLockMode = None;
   xSemaphoreGive(powerManager.modeMutex);
 }
 

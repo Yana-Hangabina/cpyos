@@ -9,8 +9,6 @@ constexpr uint32_t kLightSleepIdleMs = 35000u;
 
 bool isSynced();
 
-bool shouldLightSleep(uint32_t idleMs, bool syncActive, bool wifiActive, bool usbConnected, bool hardwareAllowed);
-
 // Use the trustworthy wall clock when available. Before sync, tick forward
 // from a plausible fallback time anchored at fallbackStartMs.
 void getNowHHMM(uint32_t fallbackStartMs, unsigned& hh, unsigned& mm);

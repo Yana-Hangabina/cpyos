@@ -273,7 +273,7 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
 
     std::vector<SettingInfo> v;
     // Rows appended by the batches below (see invariant 2 above the function).
-    // 107 is every unconditional row; guards add one row per row they enable:
+    // 108 is every unconditional row; guards add one row per row they enable:
     //   !CROSSPOINT_PORT_NO_DEEP_SLEEP_SCREENS  deep-sleep style + image rows
     //   FREEINK_CAP_FRONTLIGHT          restore light on wake
     //   CROSSPOINT_FONT_PACK_EMBEDDED   UI font scale
@@ -283,7 +283,7 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
     //   FREEINK_DEVICE_READPICO         page turn effect + fast page turn
     //   CROSSPOINT_CAP_BUZZER_FEEDBACK  buzzer source + pitch + strength
     //   CROSSPOINT_PLUS_PORT            Bluetooth audio action
-    constexpr size_t entryCount = 107
+    constexpr size_t entryCount = 108
 #if !defined(CROSSPOINT_PORT_NO_DEEP_SLEEP_SCREENS)
                                   + 2
 #endif
@@ -342,6 +342,10 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
         // Badge on the sleep face; kept next to the styles it annotates.
         SettingInfo::Toggle(StrId::STR_SLEEP_STATE_BADGE, &CrossPointSettings::sleepStateBadge,
                             "sleepStateBadge", StrId::STR_CAT_DISPLAY),
+        // Idle power-off on the standby face (0 = never). Replaces deep sleep on
+        // targets that have no hardware deep-sleep path (Read Pico / Plus).
+        SettingInfo::Value(StrId::STR_IDLE_POWER_OFF, &CrossPointSettings::idleShutdownMinutes, {0, 180, 15},
+                           "idleShutdownMinutes", StrId::STR_CAT_DISPLAY),
     });
     v.insert(v.end(), {
         // Only meaningful while the deep-sleep style is a cover; hidden otherwise

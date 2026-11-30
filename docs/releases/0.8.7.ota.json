@@ -1,0 +1,18 @@
+{
+  "en": [
+    "Whole-book caching runs from the background queue and survives leaving the app",
+    "A stalled server fails in about 12 s instead of waiting 90",
+    "Cold-start Wi-Fi bring-up no longer aborts under memory pressure",
+    "Overlapping power locks keep the CPU at full speed while work runs",
+    "A long caching run resumes after a restart instead of starting over",
+    "Update the data packs together with this release"
+  ],
+  "zh": [
+    "整本缓存转入后台队列，离开界面或休眠也继续",
+    "服务器停滞时约 12 秒报错，不再等 90 秒",
+    "冷启动联网不再因内存不足崩溃",
+    "重叠的电源锁不再被丢弃，作业保持满频",
+    "长任务重启后续跑，不必从头下载",
+    "请与固件一并更新数据包"
+  ]
+}

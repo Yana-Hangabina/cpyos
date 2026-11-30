@@ -37,6 +37,7 @@ file(GLOB BOOK_SRCS
     "${REPO_ROOT}/lib/WeReadWebApi/src/WeReadProtocol.cpp"
     "${REPO_ROOT}/freeink-sdk/libs/book/ContentProtection/src/ProtectedBook.cpp"
     "${REPO_ROOT}/freeink-sdk/libs/book/ContentProtection/src/Zip.cpp"
+    "${REPO_ROOT}/lib/Memory/LayoutMemory.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/content_crypto_psa.cpp")
 
 # The shared glue selects a platform Crypto backend with

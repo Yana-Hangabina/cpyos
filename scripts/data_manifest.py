@@ -17,13 +17,14 @@ from typing import Optional
 ROW = re.compile(r"^data\t(\w+)\t(0x[0-9a-fA-F]+)\t(0x[0-9a-fA-F]+)\t(\d+)\t([0-9a-fA-F]{64})\t(\S+)$")
 
 def asset(name: str) -> Optional[str]:
-    """The published name for a manifest role.
+    """The role, unchanged. Not a published file name -- do not use it as one.
 
-    There is no rename table any more: a blob is published under the build file
-    name the manifest lists (``cjk_core_3500.dat`` for the XIP layout).  The pack
-    list is fetched fresh from the release, so devices follow the current name;
-    a separate alias could drift from what the bundle actually shipped, and a
-    missing pack is skipped silently because data packs are optional.
+    Kept so the tests can pin that no rename table survives: there is exactly one published
+    name per blob and it is the file name the manifest row lists
+    (``Path(row['path']).name``, e.g. ``cjk_core_3500.dat``), which is what
+    ``generate_pack_manifest.py`` writes and what a device downloads. Reading this as "the
+    published name" is how the release once bundled ``core`` by name while every device
+    asked for the file name.
     """
     return name
 

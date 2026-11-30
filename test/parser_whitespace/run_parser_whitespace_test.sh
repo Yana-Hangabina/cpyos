@@ -20,11 +20,11 @@ compile() {
   "$CXX" -std=c++20 -O1 -w -fsanitize=address,undefined \
     -I test/chapter_html_slim_parser/stubs \
     -I lib -I lib/Epub -I lib/Epub/Epub -I lib/Epub/Epub/parsers -I lib/Epub/Epub/css \
-    -I lib/EpdFont -I lib/Utf8 -I lib/Memory -I lib/Serialization -I lib/MiniBidi \
+    -I lib/EpdFont -I lib/Utf8 -I lib/Memory -I lib/Callbacks -I lib/Serialization -I lib/MiniBidi \
     -I lib/FsHelpers -I lib/XmlParserUtils -I src \
     -o "$binary" test/parser_whitespace/ParserWhitespaceHostTest.cpp \
     test/chapter_html_slim_parser/ParserLinkStubs.cpp \
-    "$impl" lib/Epub/Epub/css/CssParser.cpp lib/Epub/Epub/ParsedText.cpp lib/Epub/Epub/CjkBreaks.cpp \
+    "$impl" lib/Epub/Epub/css/CssParser.cpp test/host_stubs/CallbackStubs.cpp lib/Memory/LayoutMemory.cpp lib/Epub/Epub/ParsedText.cpp lib/Epub/Epub/CjkBreaks.cpp \
     lib/Epub/Epub/Section.cpp lib/Epub/Epub/WordStore.cpp lib/Epub/Epub/converters/ImageDimsProbe.cpp \
     lib/Utf8/Utf8.cpp -lexpat
 }

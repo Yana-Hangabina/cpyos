@@ -125,6 +125,16 @@ int main() {
   expectEq(rangeMismatch, 0, "every tag prefix matches its code's domain range");
   expect(fault::tagOf(Code(0x999))[0] == '\0', "an unlisted code has no tag");
   expect(std::strcmp(fault::whatOf(Code(0x999)), "unlisted fault code") == 0, "an unlisted code says so");
+  {
+    // An unlisted code still has to be identifiable in a report. It used to print with
+    // an empty label -- a line starting with a space -- which left the number nowhere.
+    fault::Slot odd{};
+    odd.code = 0x999;
+    odd.count = 3;
+    char text[96] = {};
+    fault::formatDetail(text, sizeof(text), odd);
+    expect(std::strncmp(text, "0x0999 x3", 9) == 0, "an unlisted code prints its number");
+  }
 
   // Positive and negative controls for the checker the truncation guarantee rests
   // on; without them "wellFormed" could reject nothing and the suite would be green.
@@ -172,6 +182,56 @@ int main() {
            "formatDetail returns the length it wrote");
   expect(std::strstr(buffer, "TSK-01 x1") == buffer, "the report line starts with tag and count");
   expect(std::strstr(buffer, "PSRAM render stack refused") != nullptr, "the report line carries the meaning");
+  // Same boot, clock moved on: the report states an *age*, not an uptime. "last 41s" on a
+  // device that has been up for 41 s read as an age nobody could check; the number is now
+  // the distance from now.
+  fault::setClockForTest(52);
+  fault::Slot aged[fault::kCapacity];
+  const uint8_t agedCount = fault::copy(aged, fault::kCapacity);
+  expectEq(agedCount, 1, "one slot to age");
+  fault::formatDetail(buffer, sizeof(buffer), aged[0]);
+  expect(std::strstr(buffer, "last 11s ago") != nullptr, "an age is reported within its own boot");
+  expect(aged[0].boot != 0, "the entry is stamped with the boot that recorded it");
+  expect(aged[0].boot == fault::currentBoot(), "and that stamp is this boot's serial");
+
+  // --- an earlier boot's entry must not pretend to have an age ----------------------------
+  // Uptime restarts at zero, so subtracting an old timestamp from the new uptime produces a
+  // number that reads like the future (measured on device: "last 311s" 104 s into a boot).
+  // A panic boot keeps the ring, so this is the normal shape of a crash report.
+  clear();
+  fault::setClockForTest(90);
+  fault::raise(Code::LanguagePackReadRefused);
+  fault::Slot before[fault::kCapacity];
+  fault::copy(before, fault::kCapacity);
+  const uint32_t oldBoot = before[0].boot;
+  expect(oldBoot != 0, "the pre-reboot entry has a serial");
+  fault::onBoot(false);  // crash boot: ring survives, serial advances
+  expect(fault::currentBoot() != oldBoot, "the next boot has a different serial");
+  fault::Slot kept[fault::kCapacity];
+  const uint8_t keptCount = fault::copy(kept, fault::kCapacity);
+  expectEq(keptCount, 1, "the entry survived the reboot");
+  expectEq(kept[0].lastSec, 90, "and its timestamp was not rewritten");
+  fault::formatDetail(buffer, sizeof(buffer), kept[0]);
+  expect(std::strstr(buffer, "from an earlier boot") != nullptr,
+         "an entry from an earlier boot says so instead of inventing an age");
+  expect(std::strstr(buffer, "ago") == nullptr, "and prints no age at all");
+  // formatLine's optional timestamp follows the same rule, because a caller that prints it
+  // next to the line would otherwise show an uptime from a boot that no longer exists.
+  {
+    char lineBuffer[fault::kLineCapacity];
+    uint32_t lastSec = 12345;
+    fault::formatLine(lineBuffer, sizeof(lineBuffer), fault::kCapacity, &lastSec);
+    expectEq(lastSec, 0, "no timestamp is reported for another boot's entry");
+  }
+  // ...and a fresh entry in the new boot does get one, at its own uptime.
+  fault::setClockForTest(5);
+  fault::raise(Code::LanguagePackReadRefused);
+  {
+    char lineBuffer[fault::kLineCapacity];
+    uint32_t lastSec = 0;
+    fault::formatLine(lineBuffer, sizeof(lineBuffer), fault::kCapacity, &lastSec);
+    expectEq(lastSec, 5, "a same-boot entry reports its uptime as before");
+  }
 
   // --- capacity: recycle, never stop recording ------------------------------------------
   clear();

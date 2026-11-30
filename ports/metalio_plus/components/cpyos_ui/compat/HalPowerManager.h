@@ -35,6 +35,13 @@ public:
   // Control CPU frequency for power saving
   void setPowerSaving(bool enabled);
 
+  // CMD:TASKS reads this next to debugModeMutexHolderName() (already below). The vendor
+  // port keeps the original single-slot lock rather than the mainline refcount, so the depth
+  // is honestly 0 or 1. This header is a mirror of the shared API: when the shared caller
+  // grows a method, this side has to grow it in the same commit, or only the Plus target
+  // stops compiling.
+  uint8_t debugLockDepth() const { return currentLockMode == None ? 0 : 1; }
+
   // Standby light sleep (Plus port).
   //
   // The wake source is the TCA9555 INT# on GPIO2 (not an ESP power-key GPIO):
@@ -63,6 +70,7 @@ public:
     SleepStart = 12,  // esp_light_sleep_start() returned an error
     Restore = 13,     // a wake-restore step failed (rails/bus/SD)
     NotPorted = 14,   // lightSleep(): no generic path on this board
+    PdConfig = 15,    // VDD_SDIO retention could not be configured (PSRAM safety)
   };
 
   // True only when this board can actually park: expander alive, no USB, radio
@@ -105,6 +113,10 @@ public:
   // Setup wake up GPIO and enter deep sleep
   // Should be called inside main loop() to handle the currentLockMode
   void startDeepSleep(HalGPIO &gpio) const;
+
+  // Vendor "off": the P1.3 power-off pulse. The PMU cuts the host; the shared
+  // shutdown screen is already on the glass when this runs.
+  bool powerOff() const;
 
   // Get battery percentage (range 0-100). Polls the gauge when the 1 s throttle
   // allows; the UI loop is its normal caller. The chrome must use

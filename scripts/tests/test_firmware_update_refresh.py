@@ -1,9 +1,13 @@
 """Execute production OTA/SD writers and progress pages with a slow panel double."""
 from pathlib import Path
 import re
+import sys
 import unittest
 
-from test_reading_ui_regressions import method, run_cpp
+# The sibling helper module is imported by bare name in scripts/tests, so make
+# that work whether this runs as a package module or from inside that dir.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_reading_ui_regressions import method, run_cpp  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -159,7 +163,7 @@ HARNESS = r'''
 #define SIMULATOR
 #define SPI_FLASH_SEC_SIZE 4096
 enum class Failure { None, Download, Read, Erase, Write, Verify, Switch, WrongChip, WrongBoard };
-Failure fault = Failure::None;
+Failure simFault = Failure::None;
 std::mutex renderMutex;
 thread_local bool locked = false, inRender = false;
 std::atomic<bool> refreshPending = false;
@@ -167,7 +171,7 @@ int switches = 0, restarts = 0, aborts = 0, fontReloads = 0, writes = 0;
 void flashOperation() { assert(!refreshPending && !locked); }
 void reset(Failure f) {
   assert(!refreshPending && !locked);
-  fault = f;
+  simFault = f;
   switches = restarts = aborts = fontReloads = writes = 0;
 }
 void delay(int) { flashOperation(); }
@@ -175,7 +179,7 @@ struct { void restart() { flashOperation(); ++restarts; } } ESP;
 const char* tr(int id) { static char labels[64][32]; snprintf(labels[id],32,"label%d",id); return labels[id]; }
 struct Rect { int x,y,width,height; };
 struct Sample { size_t done,total; int expected; };
-constexpr int UI_10_FONT_ID=10, UI_12_FONT_ID=12, SMALL_FONT_ID=8;
+// UI_*_FONT_ID and SMALL_FONT_ID are macros from src/fontIds.h.
 struct EpdFontFamily { enum { REGULAR, BOLD }; };
 struct GfxRenderer {
   int clears=0, frames=0;
@@ -272,11 +276,29 @@ struct { void ensureLoaded(GfxRenderer&,bool) { assert(locked); ++fontReloads; }
          void releaseLoadedFont(GfxRenderer&) { assert(locked); } } sdFontSystem;
 namespace NetworkStartup { void prepare(GfxRenderer&) { flashOperation(); } }
 struct OptionPopup { bool processRender(GfxRenderer&,MappedInputManager&) { return false; } };
+// The confirmation dialog the SD update asks before touching flash.
+struct InlineConfirm {
+ bool shown=false;
+ template <class F> void ask(const char*, const char*, const char*, F) { shown=true; }
+ bool active() const { return shown; }
+ bool processRender(GfxRenderer&, MappedInputManager&) { return false; }
+ template <class F> bool handleInput(MappedInputManager&, F) { return false; }
+};
+struct HalPowerManager { struct Lock { explicit Lock(bool) {} }; };
+struct { int getBatteryPercentage() { return 80; } } powerManager;
+namespace font_reclaim { inline void releaseForMemory(GfxRenderer&) {} }
 struct OtaUpdater {
   enum class Channel { Stable, Nightly };
-  enum OtaUpdaterError { OK, UPDATE_OLDER_ERROR, INTERNAL_UPDATE_ERROR, WRONG_DEVICE_ERROR, HTTP_ERROR };
+  enum class Phase { Firmware, Packs };
+  enum OtaUpdaterError { OK, NO_UPDATE, UPDATE_OLDER_ERROR, INTERNAL_UPDATE_ERROR, WRONG_DEVICE_ERROR, HTTP_ERROR };
   using ProgressCallback=void(*)(void*);
-  size_t processedSize=0,totalSize=0;
+  size_t processedSize=0,totalSize=0,otaSize=0;
+  Phase phase=Phase::Firmware;
+  size_t dataProcessedSize=0,dataTotalSize=0;
+  Phase getPhase() const { return phase; }
+  size_t getPackTotalSize() const { return dataTotalSize; }
+  OtaUpdaterError installDataPacks(ProgressCallback, void*, bool) { return OK; }
+  OtaUpdaterError installDataPacksOnly(ProgressCallback, void*) { return OK; }
   std::string otaUrl="firmware";
   bool isUpdateNewer() const { return true; }
   size_t getProcessedSize() const { assert(!inRender); return processedSize; }
@@ -289,6 +311,7 @@ struct OtaUpdateActivity : Activity {
                     UpdateInProgress,NoUpdate,Failed,Finished,ShuttingDown };
   State state=State::Ready;
   OtaUpdater::Channel selectedChannel=OtaUpdater::Channel::Stable;
+  bool packsOnly=false;
   int selectedReadyRow=0;
   size_t progressBytes=0,progressTotalBytes=0;
   unsigned int lastProgressRefreshPercent=0;
@@ -305,6 +328,7 @@ struct ActivityResult { bool isCancelled=false; };
 struct SdFirmwareUpdateActivity : Activity {
   enum class State { PICKING,VALIDATING,CONFIRMING,UPDATING,SUCCESS,FAILED };
   State state=State::PICKING;
+  InlineConfirm confirm_;
   bool recoveryMode=false;
   std::string firmwarePath="/firmware.bin",errorMessage;
   size_t writtenBytes=0,firmwareSize=409600;
@@ -314,6 +338,10 @@ struct SdFirmwareUpdateActivity : Activity {
   void onConfirmationResult(const ActivityResult&);
   void performUpdate();
 };
+// Production raises diagnostic codes through this namespace; nothing here is fatal.
+namespace fault { enum class Code { OtaInstallRefused, OtaPackWriteRefused, FlasherWriteRefused,
+                                     FlasherChipIdRefused, OtaBootSwitchRefused }; }
+namespace memory { inline bool internalFlashAllowed(fault::Code) { return true; } }
 constexpr int ESP_OK=0, OTA_SIZE_UNKNOWN=-1, WIFI_PS_MIN_MODEM=0;
 using esp_err_t=int;
 using esp_ota_handle_t=int;
@@ -322,18 +350,18 @@ const esp_partition_t* esp_ota_get_next_update_partition(void*) { static esp_par
 const char* esp_err_to_name(int) { return "failure"; }
 int esp_ota_begin(const esp_partition_t*,int,esp_ota_handle_t*) { flashOperation(); return ESP_OK; }
 int esp_ota_write(esp_ota_handle_t,const uint8_t*,size_t) {
-  flashOperation(); ++writes; return fault==Failure::Write && writes==5 ? -1 : ESP_OK;
+  flashOperation(); ++writes; return simFault==Failure::Write && writes==5 ? -1 : ESP_OK;
 }
 void esp_ota_abort(esp_ota_handle_t) { flashOperation(); ++aborts; }
-int esp_ota_end(esp_ota_handle_t) { flashOperation(); return fault==Failure::Verify ? -1 : ESP_OK; }
+int esp_ota_end(esp_ota_handle_t) { flashOperation(); return simFault==Failure::Verify ? -1 : ESP_OK; }
 int esp_ota_set_boot_partition(const esp_partition_t*) {
-  flashOperation(); if (fault==Failure::Switch) return -1; ++switches; return ESP_OK;
+  flashOperation(); if (simFault==Failure::Switch) return -1; ++switches; return ESP_OK;
 }
 void esp_wifi_set_ps(int) {}
 namespace board_tag {
 struct Scanner {
   void feed(const uint8_t*,size_t) {}
-  bool mismatch() const { return fault==Failure::WrongBoard; }
+  bool mismatch() const { return simFault==Failure::WrongBoard; }
   const char* foundName() const { return "other"; }
 };
 }
@@ -342,11 +370,11 @@ template<class F> bool fetchUrl(const std::string&,F write) {
   size_t previous=0;
   for (size_t current : {10,90,100,190,200,550,640,650,990,1000}) {
     std::vector<uint8_t> chunk(current-previous,0);
-    if (fault==Failure::WrongChip && previous<=12 && current>12) chunk[12-previous]=1;
+    if (simFault==Failure::WrongChip && previous<=12 && current>12) chunk[12-previous]=1;
     if (!write(chunk.data(),chunk.size())) return false;
     flashOperation();
     previous=current;
-    if (fault==Failure::Download && current==550) return false;
+    if (simFault==Failure::Download && current==550) return false;
   }
   return true;
 }
@@ -356,27 +384,28 @@ struct HalFile {
   explicit operator bool() const { return true; }
   size_t fileSize() const { return 409600; }
   int read(uint8_t* data,size_t n) {
-    if (fault==Failure::Read && writes>=11) return 0;
+    if (simFault==Failure::Read && writes>=11) return 0;
     memset(data,0,n); return static_cast<int>(n);
   }
   void close() {}
 };
 struct { bool openFileForRead(const char*,const char*,HalFile&) { return true; } } Storage;
 int esp_partition_erase_range(const esp_partition_t*,size_t offset,size_t) {
-  flashOperation(); return fault==Failure::Erase && offset>0 ? -1 : ESP_OK;
+  flashOperation(); return simFault==Failure::Erase && offset>0 ? -1 : ESP_OK;
 }
 int esp_partition_write(const esp_partition_t*,size_t,const uint8_t*,size_t) {
-  flashOperation(); ++writes; return fault==Failure::Write && writes==15 ? -1 : ESP_OK;
+  flashOperation(); ++writes; return simFault==Failure::Write && writes==15 ? -1 : ESP_OK;
 }
 namespace ota_boot {
 bool switchTo(const esp_partition_t* p) { return esp_ota_set_boot_partition(p)==ESP_OK; }
 }
 namespace firmware_flash {
-enum class Result { OK,NO_PARTITION,OPEN_FAIL,OOM,READ_FAIL,ERASE_FAIL,WRITE_FAIL,OTADATA_FAIL,BAD_CHIP,WRONG_BOARD,BAD_SHA };
+enum class Result { OK,NO_PARTITION,OPEN_FAIL,OOM,READ_FAIL,ERASE_FAIL,WRITE_FAIL,OTADATA_FAIL,BAD_CHIP,
+                     WRONG_BOARD,BAD_SHA,WRONG_TASK_STACK };
 using ProgressCb=void(*)(size_t,size_t,void*);
 const char* resultName(Result) { return "failure"; }
 uint16_t runningPartitionChipId() { return 0; }
-Result validateImageFile(const char*,size_t) { return fault==Failure::Verify ? Result::BAD_SHA : Result::OK; }
+Result validateImageFile(const char*,size_t) { return simFault==Failure::Verify ? Result::BAD_SHA : Result::OK; }
 Result flashFromSdPath(const char*,ProgressCb,void*,bool=false);
 }
 '''

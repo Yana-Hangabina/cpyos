@@ -84,8 +84,13 @@ void logMemory(const char* stage) {
   const auto dma = HalMemory::getInternalDmaHeap();
 #endif
   const auto psram = HalMemory::getPsramHeap();
-  LOG_INF("NET", "%s: internal free=%u largest=%u, DMA free=%u largest=%u, PSRAM free=%u", stage,
+  // `min_free` is the low-water mark since boot: a snapshot that says "50 KB free right
+  // now" cannot tell whether the heap had already been drained deeper during this very
+  // bring-up, which is the open question behind plan §26.7.
+  LOG_INF("NET",
+          "%s: internal free=%u largest=%u min_free=%u, DMA free=%u largest=%u, PSRAM free=%u", stage,
           static_cast<unsigned>(internal.freeBytes), static_cast<unsigned>(internal.largestBlockBytes),
+          static_cast<unsigned>(internal.minFreeBytes),
           static_cast<unsigned>(dma.freeBytes), static_cast<unsigned>(dma.largestBlockBytes),
           static_cast<unsigned>(psram.freeBytes));
 }
@@ -137,6 +142,12 @@ std::atomic<uint32_t> g_lastNetworkActivityMs{0};
 std::atomic<bool> g_idleReleaseEnabled{false};
 std::atomic<uint32_t> g_psCheckMs{0};
 std::atomic<bool> g_psVerified{false};
+
+// Whether esp_wifi_init() has run and not been undone by esp_wifi_deinit(). It decides which
+// memory floor a bring-up is held to (see canAffiliate): a warm driver only changes mode, a
+// cold one allocates its whole context and buffers. Cleared at every deinit site, set after a
+// successful bring-up.
+bool gDriverInitialised = false;
 // Registered at boot by the app entry point so non-Activity callers can reach
 // setMode() with the render-memory reclaim intact. May legitimately stay null
 // (simulator, ports without the shared boot path).
@@ -563,6 +574,7 @@ void shutdownStation() {
   delay(100);
   WiFi.mode(WIFI_OFF);
   esp_wifi_deinit();
+  gDriverInitialised = false;  // the next bring-up pays the cold price again
   // The session ends here, so the SNTP hold setMode() took must go with it: the
   // hold is owned by the *session*, not by the mode value a caller happens to see.
 #endif
@@ -747,6 +759,7 @@ bool releaseRadioDeep() {
   WiFi.disconnect(false, false);  // association only; wifioff=true would re-enter mode()
   WiFi.mode(WIFI_OFF);
   esp_wifi_deinit();
+  gDriverInitialised = false;
   // Put the driver back on flash storage: RAM storage applies to EVERY later
   // config write, so leaving it on would silently stop new Wi-Fi credentials
   // from being saved for the rest of the session (a connected-function bug that
@@ -787,13 +800,70 @@ bool canAffiliate(const bool verbose) {
   // it is an interpolation, not a boundary, and the driver's own error stays the
   // authority -- a refused attempt is recoverable, a wrong guess here is only a
   // slower "can't connect".
-  constexpr size_t kMinInternalFree = 12 * 1024;
+  //
+  // The floor depends on whether the driver is already resident, because the two cases
+  // differ by an order of magnitude. Measured on readpico (2026-11-30, `setMode 1 ready
+  // in 109 ms (ble 0, prepare 13, gate 2, driver 94)`): a COLD bring-up took internal free
+  // from 62,167 to 19,331 -- ~42.8 KB for the driver's own context and buffers, with the
+  // low-water mark at 9,784 -- while a warm mode change moves a few KB. The 2026-11-20
+  // success at free=22,511 was a warm one, which is why it looked like the cold case needs
+  // no room at all. A cold bring-up short of room aborts the machine from inside
+  // `esp_wifi_start()` (the PLL-tracking timer is created through ESP_ERROR_CHECK, plan
+  // §26.7), so the cold floor is the measured appetite plus a margin; refusing here parks
+  // the queue and the next trigger retries.
+  constexpr size_t kMinInternalFree = 12 * 1024;      // warm: a mode change
+  constexpr size_t kColdBringUpFree = 48 * 1024;      // cold: 42.8 KB measured + margin
+  const size_t floor = gDriverInitialised ? kMinInternalFree : kColdBringUpFree;
   const size_t freeInternal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-  if (freeInternal >= kMinInternalFree) return true;
+  if (freeInternal >= floor) {
+    // Free bytes alone is still a proxy, and 2026-11-29 showed a session where the
+    // proxy said fine and the allocator said no: the abort decoded in plan §26.7 came
+    // from `esp_timer_create` inside `esp_wifi_start()` asking for tens of internal
+    // bytes while the crash context reported free=50351 largest=31732. The driver wants
+    // a *stream* of small internal allocations, not one big one, so ask for that shape
+    // here. Refusing a bring-up is recoverable; letting a driver-internal
+    // ESP_ERROR_CHECK abort the machine is not.
+    constexpr size_t kProbeSlots = 16;
+    constexpr size_t kProbeBytes = 256;
+    void* probe[kProbeSlots] = {};
+    size_t filled = 0;
+    bool refused = false;
+    for (size_t i = 0; i < kProbeSlots; ++i) {
+      probe[i] = heap_caps_calloc(1, kProbeBytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+      if (probe[i] == nullptr) {
+        refused = true;
+        break;
+      }
+      ++filled;
+    }
+    for (size_t i = 0; i < filled; ++i) heap_caps_free(probe[i]);
+    // Printed every bring-up, not only on refusal: the aggregate counters proved
+    // misleading here (the `SPIRAM_MALLOC_RESERVE_INTERNAL` pool is registered with
+    // caps a plain `MALLOC_CAP_8BIT|MALLOC_CAP_INTERNAL` request cannot use), so the
+    // only number worth comparing against a driver-side failure is whether the
+    // allocator actually handed out small internal blocks at this instant.
+    LOG_INF("NET", "radio probe: %u x %u B internal -> %s (free=%u largest=%u min_free=%u DMA largest=%u)",
+            static_cast<unsigned>(kProbeSlots), static_cast<unsigned>(kProbeBytes), refused ? "refused" : "ok",
+            static_cast<unsigned>(freeInternal),
+            static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+            static_cast<unsigned>(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+            static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL)));
+    if (!refused) return true;
+    if (verbose) {
+      LOG_ERR("NET",
+              "radio refused: the allocator would not hand out %u x %u B internal blocks "
+              "(free=%u largest=%u)",
+              static_cast<unsigned>(kProbeSlots), static_cast<unsigned>(kProbeBytes),
+              static_cast<unsigned>(freeInternal),
+              static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
+    }
+    return false;
+  }
   if (verbose) {
-    LOG_ERR("NET", "too little internal RAM for the radio: free=%u B (want %u B), largest=%u B, "
+    LOG_ERR("NET", "too little internal RAM for the radio: free=%u B (want %u B, %s), largest=%u B, "
                    "DMA largest=%u B",
-            static_cast<unsigned>(freeInternal), static_cast<unsigned>(kMinInternalFree),
+            static_cast<unsigned>(freeInternal), static_cast<unsigned>(floor),
+            gDriverInitialised ? "warm driver" : "cold driver",
             static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
             static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_DMA)));
   }
@@ -807,8 +877,16 @@ namespace {
 // worker that never registered one: every rule below still applies, and only the
 // render-memory reclaim is skipped, because that is the step needing the object.
 bool setModeInternal(GfxRenderer* renderer, const wifi_mode_t mode) {
+  // Where the time goes. The console path measured an 8.3 s loop block during a join
+  // (plan §26.4), and "the bring-up is slow" was neither actionable nor attributable: the
+  // fence, the font reclaim and the driver start are three different suspects. One line
+  // per attempt splits them, and `[LOOP] New max loop duration` then has a named cause.
+  const uint32_t tEntry = millis();
+  uint32_t tBle = tEntry;
+  uint32_t tPrepare = tEntry;
   ensureRadioEventClock();
   bleinput::stop();
+  tBle = millis();
   logMemory("after BLE stop");
   if (renderer != nullptr) {
     prepare(*renderer);
@@ -820,16 +898,28 @@ bool setModeInternal(GfxRenderer* renderer, const wifi_mode_t mode) {
     }
     logMemory("before radio bring-up");
   }
+  tPrepare = millis();
   // After prepare(): the reclaim above is frequently what makes room for the driver,
   // so deciding before it refuses work that would have succeeded.
   if ((mode & WIFI_MODE_STA) != 0 && !canAffiliate()) {
     logMemory("radio refused");
+    LOG_INF("NET", "setMode %d refused in %u ms (ble %u, prepare %u, gate %u)", static_cast<int>(mode),
+            static_cast<unsigned>(millis() - tEntry), static_cast<unsigned>(tBle - tEntry),
+            static_cast<unsigned>(tPrepare - tBle), static_cast<unsigned>(millis() - tPrepare));
     return false;
   }
+  const uint32_t tGate = millis();
   // A pending SNTP DNS callback is what makes lwIP assert when association
   // clears the DNS cache; hold the clock off for the whole radio session.
   const bool wasOff = WiFi.getMode() == WIFI_MODE_NULL;
   if (wasOff) suspendTimeSync();
+  // One more line of evidence at the only moment that matters, because the state the
+  // crash report shows is loopTask's once-a-second ambient snapshot, not this instant:
+  // 2026-11-29's abort (plan §26.7) reported free=50351 while the driver was already
+  // mid-`esp_wifi_start()`. `min_free` is the lowest internal free since boot and turns
+  // "there was 50 KB" into "there was 50 KB, and at some point it went down to X".
+  // Read in a normal task context, so taking the heap lock here is fine.
+  logMemory("radio bring-up state");
   // The mode change and its modem-sleep setting are one pair of driver calls:
   // both go inside the gate, and the retry sleeps *outside* it so a refused
   // attempt never occupies the gate while it waits.
@@ -886,8 +976,15 @@ bool setModeInternal(GfxRenderer* renderer, const wifi_mode_t mode) {
     if (recoverStationInternal()) started = applyMode();
   }
   if (!started && wasOff) resumeTimeSync();
-  if (started) noteActivity();
+  if (started) {
+    noteActivity();
+    gDriverInitialised = true;
+  }
   logMemory(started ? "WiFi mode ready" : "WiFi mode failed");
+  LOG_INF("NET", "setMode %d %s in %u ms (ble %u, prepare %u, gate %u, driver %u)", static_cast<int>(mode),
+          started ? "ready" : "failed", static_cast<unsigned>(millis() - tEntry),
+          static_cast<unsigned>(tBle - tEntry), static_cast<unsigned>(tPrepare - tBle),
+          static_cast<unsigned>(tGate - tPrepare), static_cast<unsigned>(millis() - tGate));
   return started;
 }
 

@@ -1,9 +1,5 @@
 #include "StandbyActivity.h"
 
-#if defined(CROSSPOINT_PDF_XIP_SD)
-#include "pdf/PdfModuleRuntime.h"
-#endif
-
 #include <Arduino.h>
 #include <HalClock.h>
 #include <I18n.h>
@@ -31,10 +27,13 @@
 #include "StandbyImageFace.h"
 #include "StandbyTime.h"
 #include "fontIds.h"
+#include "util/PowerGestureGate.h"
+#include "util/Shutdown.h"
 #include "util/SleepBadge.h"
 #include "util/TimeUtils.h"
 #include "WifiCredentialStore.h"
 #include "components/UITheme.h"
+#include "components/icons/listIcons.h"
 #ifdef ENABLE_CHINESE_VERSION
 #include "ChineseCalendarFace.h"
 #endif
@@ -54,6 +53,20 @@ namespace {
 constexpr uint32_t kWifiTimeoutMs = 15000u;  // Same as WifiSelectionActivity
 constexpr uint32_t kNtpTimeoutMs = 12000u;
 constexpr uint32_t kSyncDelayMs = 1500u;
+// A refused sleep attempt is retried on this cadence (not the 35 s user-idle
+// threshold): a cache worker or a cable unplugging should restore light sleep
+// soon after the blocker clears, without turning a broken park into a tight loop.
+constexpr uint32_t kLightSleepRetryMs = 10000u;
+
+// Bits reported by StandbyActivity::lightSleepBlockers(). Only the log line
+// depends on the numeric values; every consumer just tests == 0.
+enum : uint8_t {
+  kBlockBackground = 1u << 0,
+  kBlockSync = 1u << 1,
+  kBlockRadio = 1u << 2,
+  kBlockUsb = 1u << 3,
+  kBlockHardware = 1u << 4,
+};
 
 bool g_debugWakeRequested = false;
 
@@ -493,14 +506,14 @@ void StandbyActivity::processFaceTick(const bool waitForUpdate) {
       break;
     case StandbyFace::TickResult::RedrawWithGhostCleanup:
 #if CROSSPOINT_EMULATED == 0
-#if FREEINK_DEVICE_READPICO
-      // The face's own ~10-minute cleanup signal. Standby ticks present as
-      // TransientUi, so this is the only residue cleanup a calm face gets on
-      // this panel. Make it a real GC16 sweep.
-      renderer.requestNextRefresh(HalDisplay::FULL_REFRESH);
-#else
+      // Upstream semantics: a standby face never promotes itself to a
+      // whole-screen GC16. The 10-minute bucket signal is kept (the face still
+      // reports it) but is not consumed here; if the clock digits are ever seen
+      // to grey out on hardware, the fix is a rectangular local clean over the
+      // changed digit union, not a full-panel sweep. Xteink's panels keep their
+      // HALF promotion (their OTP waveform needs it); Read Pico and the Plus
+      // port, which define FREEINK_DEVICE_READPICO, do not.
       if (gpio.isXteinkDevice()) renderer.requestNextRefresh(HalDisplay::HALF_REFRESH);
-#endif
 #endif
       break;
   }
@@ -513,18 +526,59 @@ void StandbyActivity::processFaceTick(const bool waitForUpdate) {
 
 bool StandbyActivity::canEnterLightSleep() const {
 #if CROSSPOINT_EMULATED == 0
-  if (phase_ != Phase::Standby) return false;
-  if (background_work::active()) return false;
-  const bool syncActive = syncState_ == SyncState::WifiConnecting || syncState_ == SyncState::ClockSyncing;
-  const bool wifiActive = WiFi.getMode() != WIFI_MODE_NULL;
-#if defined(CROSSPOINT_PLUS_PORT)
-  const bool usbBlocks = gpio.isUsbConnected() && !HalPowerManager::debugUsbSleepAllowed();
-#else
-  const bool usbBlocks = gpio.isUsbConnected();
-#endif
-  return !syncActive && !wifiActive && !usbBlocks && powerManager.canStandbyLightSleep(gpio);
+  return phase_ == Phase::Standby && lightSleepBlockers() == 0;
 #else
   return false;
+#endif
+}
+
+// One owner for "why not sleeping". The entry gate, the re-check inside the
+// light-sleep phase and the log line all read this, so a blocker can never be
+// true in one place and false in another.
+uint8_t StandbyActivity::lightSleepBlockers() const {
+  uint8_t blockers = 0;
+  if (background_work::active()) blockers |= kBlockBackground;
+  if (syncState_ == SyncState::WifiConnecting || syncState_ == SyncState::ClockSyncing) blockers |= kBlockSync;
+  // Driver existence is not radio use. Since 0.8.0 releaseRadio() keeps the
+  // station initialised and only drops the association (mode-off/deinit panic
+  // inside tcpip_thread), so WiFi.getMode() stays STA for the rest of the boot
+  // and treating it as "busy" killed light sleep until reboot. Ask the network
+  // owner instead; parkRadioForLightSleep() stops the MAC around the sleep.
+  if (NetworkStartup::radioInUse()) blockers |= kBlockRadio;
+#if defined(CROSSPOINT_PLUS_PORT)
+  if (gpio.isUsbConnected() && !HalPowerManager::debugUsbSleepAllowed()) blockers |= kBlockUsb;
+#else
+  if (gpio.isUsbConnected()) blockers |= kBlockUsb;
+#endif
+  if (!powerManager.canStandbyLightSleep(gpio)) blockers |= kBlockHardware;
+  return blockers;
+}
+
+void StandbyActivity::restoreStandbyPhase() {
+  phase_ = Phase::Standby;
+  if (lightFace_) {
+    lightFace_->onExit();
+    lightFace_.reset();
+  }
+  // lastInputMs_ is deliberately NOT reset: it also drives the idle-shutdown
+  // deadline, and a refused sleep attempt is not user activity. Retries are
+  // paced by lastLightSleepAttemptMs_ instead.
+  requestUpdate();
+}
+
+void StandbyActivity::maybeShutdownForIdle() {
+#if CROSSPOINT_EMULATED == 0
+  const uint32_t limitMs = SETTINGS.getIdleShutdownMs();
+  if (limitMs == 0) return;
+  const uint32_t idle = millis() - lastInputMs_;
+  if (idle < limitMs) return;
+  // Never cut power under a worker (SD write / TLS) and never while the cable
+  // keeps the host alive: the PMU's "off" would be undone and the firmware
+  // would restart in a loop.
+  if (background_work::active()) return;
+  if (gpio.isUsbConnected()) return;
+  LOG_ERR("PWR", "idle shutdown after %lu ms on the standby face", static_cast<unsigned long>(idle));
+  power_off::shutdownNow(renderer);
 #endif
 }
 
@@ -539,34 +593,29 @@ void StandbyActivity::enterLightSleep() {
 bool StandbyActivity::tryLightSleep(const uint32_t idleMs) {
 #if CROSSPOINT_EMULATED == 0
   if (phase_ != Phase::LightSleep) return false;
-  if (background_work::active()) return false;
-
-  const bool syncActive = syncState_ == SyncState::WifiConnecting || syncState_ == SyncState::ClockSyncing;
-  const bool wifiActive = WiFi.getMode() != WIFI_MODE_NULL;
-#if defined(CROSSPOINT_PDF_XIP_SD)
-  // The SD PDF engine runs from a PSRAM window; parking for light sleep may cut
-  // the rails behind it and the S31 cannot unmap it safely. Stay awake after any
-  // PDF session in this boot instead of risking a return into vanished code.
-  if (pdf_module::isLoaded()) return false;
-#endif
-  const bool hardwareAllowed = powerManager.canStandbyLightSleep(gpio);
-#if defined(CROSSPOINT_PLUS_PORT)
-  const bool usbConnected = gpio.isUsbConnected() && !HalPowerManager::debugUsbSleepAllowed();
-#else
-  const bool usbConnected = gpio.isUsbConnected();
-#endif
-  if (!standby_time::shouldLightSleep(idleMs, syncActive, wifiActive, usbConnected, hardwareAllowed)) {
+  if (idleMs < standby_time::kLightSleepIdleMs) return false;
+  const uint8_t blockers = lightSleepBlockers();
+  if (blockers != 0) {
+    LOG_DBG("STBY", "light sleep deferred: blockers=0x%02x", static_cast<unsigned>(blockers));
     return false;
   }
 
   StandbyFace* face = activeFace();
   if (!face) return false;
+  // The MAC must be stopped while the CPU sleeps. The driver stays resident:
+  // park() is esp_wifi_stop(), never mode-off/deinit (those panic in
+  // tcpip_thread); resume() starts it again on the way back.
+  if (!NetworkStartup::parkRadioForLightSleep()) {
+    LOG_DBG("STBY", "light sleep skipped: the radio could not be parked");
+    return false;
+  }
   const uint32_t seconds = std::clamp<uint32_t>(face->secondsUntilNextWake(), 1, 60);
   HalPowerManager::LightSleepWakeReason wakeReason;
   {
     RenderLock lock;
     wakeReason = powerManager.lightSleepFor(seconds);
   }
+  NetworkStartup::resumeRadioAfterLightSleep();
   switch (wakeReason) {
     case HalPowerManager::LightSleepWakeReason::Timer:
       // Static light-sleep images do not repaint; a clock-following style does.
@@ -574,24 +623,26 @@ bool StandbyActivity::tryLightSleep(const uint32_t idleMs) {
       return true;
     case HalPowerManager::LightSleepWakeReason::PowerButton:
       logStandbyWake("power");
-      mappedInput.notePowerWakeFromSleep();
+      mappedInput.consumePowerGesture(power_gesture::kConsumeWindowMs);
       finish();
       return true;
     case HalPowerManager::LightSleepWakeReason::Failed: {
-      char reason[32];
-      const int n = snprintf(reason, sizeof(reason), "failed(%u/%d)",
-                             static_cast<unsigned>(HalPowerManager::lastLightSleepFailure()),
-                             static_cast<int>(HalPowerManager::lastLightSleepError()));
-      if (n > 0) logStandbyWake(reason);
+      // Retries run every kLightSleepRetryMs, so log the reason only when it
+      // changes; one line per distinct failure is evidence, one per attempt is
+      // noise on the SD card.
+      const uint8_t failure = HalPowerManager::lastLightSleepFailure();
+      if (failure == 0) {
+        lastLightSleepFailureLogged_ = 0;
+      } else if (failure != lastLightSleepFailureLogged_) {
+        lastLightSleepFailureLogged_ = failure;
+        char reason[32];
+        const int n = snprintf(reason, sizeof(reason), "failed(%u/%d)", static_cast<unsigned>(failure),
+                               static_cast<int>(HalPowerManager::lastLightSleepError()));
+        if (n > 0) logStandbyWake(reason);
+      }
       // Light sleep refused (USB/WiFi/hardware): return to the standby face
       // rather than leaving the light-sleep image on screen.
-      phase_ = Phase::Standby;
-      if (lightFace_) {
-        lightFace_->onExit();
-        lightFace_.reset();
-      }
-      lastInputMs_ = millis();
-      requestUpdate();
+      restoreStandbyPhase();
       return true;
     }
   }
@@ -625,6 +676,11 @@ void StandbyActivity::loop() {
     lastInputMs_ = millis();
     if (powerArmed_) {
       logStandbyWake("power-release");
+      // This release is the gesture that closes the overlay. The main loop's
+      // tap decision runs after its continuity window, when standby is already
+      // popped, so it must be told the gesture was consumed instead of asking
+      // whether standby is still current.
+      mappedInput.consumePowerGesture(power_gesture::kConsumeWindowMs);
       finish();
     }
     return;
@@ -639,29 +695,38 @@ void StandbyActivity::loop() {
   pumpTimeSync();
 
   const uint32_t idle = millis() - lastInputMs_;
-  if (phase_ == Phase::Standby && idle >= standby_time::kLightSleepIdleMs && canEnterLightSleep()) {
-    enterLightSleep();
-    if (tryLightSleep(idle)) return;
-    // enterLightSleep painted a face but light sleep was refused; the helper
-    // above already restored Standby.
-    return;
-  }
+  maybeShutdownForIdle();
 
-  if (phase_ == Phase::LightSleep) {
-    if (tryLightSleep(idle)) return;
-    // Conditions changed (USB, radio, or a background job started): show the
-    // standby face again and keep running.
-    phase_ = Phase::Standby;
-    if (lightFace_) {
-      lightFace_->onExit();
-      lightFace_.reset();
+  if (phase_ == Phase::Standby) {
+    // A refused attempt is paced separately from user input: lastInputMs_ also
+    // drives the idle-shutdown deadline, so a failed park/hardware check must
+    // not postpone power-off by another full idle period.
+    const uint32_t sinceAttempt = millis() - lastLightSleepAttemptMs_;
+    const bool idleEnough = idle >= standby_time::kLightSleepIdleMs && sinceAttempt >= kLightSleepRetryMs;
+    if (idleEnough) {
+      // Field diagnosis without slpdiag: say once which gate is holding sleep.
+      const uint8_t blockers = lightSleepBlockers();
+      if (blockers != lastLoggedBlockers_) {
+        lastLoggedBlockers_ = blockers;
+        if (blockers != 0) LOG_INF("STBY", "light sleep blocked by 0x%02x", static_cast<unsigned>(blockers));
+      }
     }
-    lastInputMs_ = millis();
-    requestUpdate();
+    if (idleEnough && canEnterLightSleep()) {
+      lastLightSleepAttemptMs_ = millis();
+      enterLightSleep();
+      if (tryLightSleep(idle)) return;
+      restoreStandbyPhase();
+      return;
+    }
+    processFaceTick(false);
     return;
   }
 
-  processFaceTick(false);
+  // LightSleep phase: re-check every tick so a background job, a USB cable or a
+  // newly started radio goes back to the clock face instead of sleeping through
+  // it. When the blocker clears the normal entry path above runs again.
+  if (tryLightSleep(idle)) return;
+  restoreStandbyPhase();
 }
 
 void StandbyActivity::render(RenderLock&&) {
@@ -701,9 +766,10 @@ void StandbyActivity::render(RenderLock&&) {
     drawSleepStateBadge(renderer, tr(STR_LIGHT_SLEEP));
   }
   if (background_work::active()) {
-    // A background cache is why light sleep is not being entered; say so
-    // instead of looking like a frozen clock.
-    drawSleepStateBadge(renderer, tr(STR_BACKGROUND_CACHING), /*topLeft=*/true);
+    // A background cache is why light sleep is not being entered; say so with a
+    // glyph as well as text instead of looking like a frozen clock.
+    drawSleepStateBadge(renderer, tr(STR_BACKGROUND_CACHING), /*topLeft=*/true, /*bottomLeft=*/false,
+                        &icon_download_24);
   }
 
   if (phase_ == Phase::Standby) {

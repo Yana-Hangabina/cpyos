@@ -199,6 +199,11 @@ void HalPowerManager::begin() {
 
 void HalPowerManager::startDeepSleep(HalGPIO& gpio) const { gpio.startDeepSleep(); }
 
+bool HalPowerManager::powerOff() const {
+    if (epd_current_board() == nullptr) return false;
+    return epd_board_metalio_eink4_plus_power_off_pulse() == ESP_OK;
+}
+
 void HalPowerManager::setPowerSaving(bool enable) {
     // DFS is not available on this SoC build: esp_pm_configure accepts
     // 320/240 but the clock never leaves 320 (see BRINGUP 2026-11-12), so the
@@ -332,6 +337,9 @@ HalPowerManager::LightSleepWakeReason HalPowerManager::lightSleepFor(uint32_t se
     auto abortPark = [&applied](LightSleepFailure code, esp_err_t err) {
         esp_err_t restoreErr = ESP_OK;
         restoreParkedHardware(applied, &restoreErr);
+        // A refused attempt must not leave VDD_SDIO forced on for the rest of
+        // the boot (the successful path restores AUTO after waking).
+        (void)esp_sleep_pd_config(ESP_PD_DOMAIN_VDDSDIO, ESP_PD_OPTION_AUTO);
         recordFailure(code, err);
         noteWake(LightSleepWakeReason::Failed);
         appendWakeLine(LightSleepWakeReason::Failed);
@@ -384,6 +392,14 @@ HalPowerManager::LightSleepWakeReason HalPowerManager::lightSleepFor(uint32_t se
     // 5. Wake sources: EXT1 ANY_LOW on the expander INT plus the timer.
     setStage(8);
     esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+    // The PDF engine and any open document live in PSRAM, which sits on
+    // VDD_SDIO. IDF may power that domain down in light sleep; keep it on so the
+    // mapping is still valid on wake. Failure is fatal to the attempt: sleeping
+    // with an unretained PSRAM would execute garbage on the next PDF open.
+    {
+        const esp_err_t pdErr = esp_sleep_pd_config(ESP_PD_DOMAIN_VDDSDIO, ESP_PD_OPTION_ON);
+        if (pdErr != ESP_OK) return abortPark(LightSleepFailure::PdConfig, pdErr);
+    }
     if (!esp_sleep_is_valid_wakeup_gpio(IO_EXPANDER_INT_GPIO)) {
         return abortPark(LightSleepFailure::WakeConfig, ESP_ERR_INVALID_ARG);
     }
@@ -425,6 +441,8 @@ HalPowerManager::LightSleepWakeReason HalPowerManager::lightSleepFor(uint32_t se
     }
     esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_EXT1);
     esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
+    // Restore the default policy now that the mapping has survived the sleep.
+    (void)esp_sleep_pd_config(ESP_PD_DOMAIN_VDDSDIO, ESP_PD_OPTION_AUTO);
 
     esp_err_t restoreErr = ESP_OK;
     const bool restored = restoreParkedHardware(applied, &restoreErr);

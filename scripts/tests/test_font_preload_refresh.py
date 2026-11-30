@@ -1,7 +1,11 @@
 """Execute both production preload callbacks: Flash may resume only after refresh."""
 from pathlib import Path
+import sys
 import unittest
-from test_reading_ui_regressions import method, run_cpp
+# The sibling helper module is imported by bare name in scripts/tests, so make
+# that work whether this runs as a package module or from inside that dir.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_reading_ui_regressions import method, run_cpp  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -62,7 +66,7 @@ int main() {
 #include <cstdio>
 #include <string>
 struct Rect { int x, y, width, height; };
-constexpr int UI_10_FONT_ID = 0;
+// UI_10_FONT_ID comes from src/fontIds.h (pulled in by run_cpp); it is a macro.
 struct GfxRenderer {
  mutable std::string text;
  void drawRect(int,int,int,int) const {}
