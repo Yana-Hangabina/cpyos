@@ -278,8 +278,10 @@ def read_partition_binary(path: Path) -> list[dict]:
 def write_plus_flash_manifest(release_dir: Path, downloads: Path, version: str) -> None:
     """Generate the E-INK4 Plus browser-install manifest from release assets.
 
-    The Plus needs its partition table, both OTA slots and the six data packs;
-    esp-web-tools cannot drive ESP32-S31, so plus-flasher.js consumes this file.
+    The Plus needs its partition table, both OTA slots and the six data packs. The site's
+    own installer reads install-plan-plus.json (generated below); this older manifest stays
+    published for manual/browser-flasher users, and its prompt_erase/improv fields describe
+    esp-web-tools' behaviour, which no longer applies to this project's page.
     """
     table = next((p for p in release_dir.glob('cpyos-plus-*-partition-table.bin')), None)
     firmware = next((p for p in release_dir.glob('cpyos-plus-*.bin')
