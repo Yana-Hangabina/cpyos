@@ -178,11 +178,14 @@ def published_asset_name(role: str, blob: Path) -> str:
     every device to fetch ``cjk_core.dat``, so the bundle would carry a file no device
     requests.
     """
-    published = data_manifest.asset(role)
-    if published is None:
-        fail(f'data role {role!r} has no published asset name; add it to PACK_ASSETS in '
-             'scripts/data_manifest.py (scripts/generate_pack_manifest.py refuses an '
-             'unmapped role too, so a bundle and its pack manifest cannot disagree)')
+    # The manifest's own file name is what ships (scripts/data_manifest.asset() is identity
+    # for exactly that reason, and scripts/generate_pack_manifest.py writes
+    # `Path(relative).name` into readpico-packs.txt). Passing the *role* through it instead
+    # renamed every blob to its role -- 'pinyin' where devices ask for 'pinyin.dat' -- and
+    # the 0.8.8 release job only survived that because the agreement check below caught it.
+    published = data_manifest.asset(blob.name)
+    if not published:
+        fail(f'data role {role!r} has no file name to publish under; the manifest row is malformed')
     return published
 
 
