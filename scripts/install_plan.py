@@ -275,6 +275,19 @@ def build_plan(device: str, release_dir: pathlib.Path, version: str,
     for part in plan['parts']:
         if part['offset'] + part['size'] > FLASH_BYTES:
             fail(f'{part["path"]} does not fit in 16 MB')
+    # And nothing may overflow the partition it is aimed at: an app image larger than
+    # its slot would be programmed happily by esptool and fail to boot.
+    slot_rows = sorted((row for row in rows if row['type'] == 0), key=lambda row: row['offset'])
+    for part in plan['parts']:
+        if part['role'] != 'app':
+            continue
+        row = slot_rows[part['slot']]
+        if part['offset'] != row['offset']:
+            fail(f'app part {part["path"]} is placed at 0x{part["offset"]:06x}, '
+                 f'not the slot {part["slot"]} offset 0x{row["offset"]:06x}')
+        if part['size'] > row['size']:
+            fail(f'{part["path"]} is {part["size"]} B but app slot {part["slot"]} '
+                 f'is {row["size"]} B')
     return plan
 
 
@@ -295,12 +308,22 @@ def build_readpico(release_dir: pathlib.Path, version: str, manifest_name: str =
     table_path = release_dir / table_name
     rows = parse_partition_table(table_path.read_bytes())
     apps = sorted((row for row in rows if row['type'] == 0), key=lambda row: row['offset'])
+    # A release publishes **one** firmware image and places it in app0 only
+    # (manifest-install.json of every CPYOS release so far does exactly that). The
+    # plan deliberately lists it for both slots: which slot boots is decided by
+    # otadata, and writing only app0 is a silent no-op on a device whose active slot
+    # is app1 -- esptool still prints "Hash of data verified.". AGENTS states the
+    # same rule for manual flashing: two slots, same image.
+    published = {name for name in (by_offset.get(row['offset']) for row in apps) if name}
+    if not published:
+        fail(f'{manifest_name} places firmware in no app slot at all')
+    if len(published) > 1:
+        fail(f'{manifest_name} places different firmware in different app slots '
+             f'({", ".join(sorted(published))}); the plan cannot pick one')
+    image = published.pop()
     firmware_paths: dict[int, pathlib.Path] = {}
     for index, row in enumerate(apps):
-        name = by_offset.get(row['offset'])
-        if name is None:
-            fail(f'{manifest_name} does not place firmware in app slot {index} (0x{row["offset"]:06x})')
-        firmware_paths[index] = release_dir / name
+        firmware_paths[index] = release_dir / (by_offset.get(row['offset']) or image)
     return build_plan('readpico', release_dir, version, table_path, firmware_paths,
                       read_pack_listing(release_dir, 'readpico', spiffs_base(rows)),
                       bootloader=release_dir / boot_name,

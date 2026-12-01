@@ -56,10 +56,18 @@ test('app description exposes version and project', () => {
   assert.equal(parseAppDesc(new Uint8Array(96)).valid, false);
 });
 
-test('version relation compares the numeric prefix only', () => {
+test('version relation compares the numeric version, with or without a project prefix', () => {
   assert.equal(versionRelation('0.8.6-rp', '0.8.7-rp'), 'older');
   assert.equal(versionRelation('0.8.7-rp', '0.8.7'), 'same');
   assert.equal(versionRelation('0.9.0-rp', '0.8.7-rp'), 'newer');
-  assert.equal(versionRelation('cpyos-0.8.7', '0.8.7-rp'), 'unknown');
+  // A released image names itself with the git tag: scripts/install_plan.py reads
+  // `cpyos-0.8.7` out of the asset this project actually shipped, so a leading project
+  // word is part of the version rather than something to refuse.
+  assert.equal(versionRelation('cpyos-0.8.7', '0.8.7-rp'), 'same');
+  assert.equal(versionRelation('cpyos-0.8.7', 'cpyos-0.8.8'), 'older');
+  // Strings that merely contain digits stay unparseable: treating a branch name as a
+  // version would invent a downgrade warning out of nothing.
+  assert.equal(versionRelation('backup/dev-pre-reconcile-202611', '0.8.8-rp'), 'unknown');
+  assert.equal(versionRelation('202611', '0.8.8-rp'), 'unknown');
   assert.equal(versionRelation('', '0.8.7-rp'), 'unknown');
 });

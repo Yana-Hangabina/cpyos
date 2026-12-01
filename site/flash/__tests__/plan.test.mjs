@@ -47,6 +47,26 @@ test('plan validation rejects the shapes that would flash the wrong place', () =
   assert.throws(() => validatePlan(badSlot), /槽 0 超出/);
 });
 
+test('one image at two slots is the published shape; a shared address is not', () => {
+  // scripts/install_plan.py places the release's single firmware in both app slots,
+  // so the validator must not treat a repeated path as a mistake...
+  const shared = good();
+  const apps = shared.parts.filter((part) => part.role === 'app');
+  assert.equal(apps.length, 2);
+  assert.equal(new Set(apps.map((part) => part.path)).size, 1);
+  assert.deepEqual(apps.map((part) => part.offset), [0x10000, 0x610000]);
+  // ...but two different files aiming at one address, or two regions running into each
+  // other, would have the later write destroy the earlier one.
+  const collided = plan();
+  collided.parts = collided.parts.map((part) => (part.role === 'pdf-engine'
+    ? { ...part, offset: 0x10000 } : part));
+  assert.throws(() => validatePlan(collided), /同时占用/);
+  const overlapped = plan();
+  overlapped.parts = overlapped.parts.map((part) => (part.role === 'boot-app0'
+    ? { ...part, size: 0x3000 } : part));
+  assert.throws(() => validatePlan(overlapped), /重叠/);
+});
+
 test('same layout and identical bytes is an upgrade that only rewrites the app slots', () => {
   const decision = decide(good(), matchingState());
   assert.equal(decision.action, 'upgrade');

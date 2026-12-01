@@ -71,14 +71,25 @@ export function validatePlan(raw) {
     if (!raw.slots.some((slot) => slot.index === index)) fail(`upgradeSlots 引用了不存在的槽 ${index}`);
   }
   if (!Array.isArray(raw.parts) || !raw.parts.length) fail('parts 为空');
+  // The destination is what must be unique, not the file. A release publishes one
+  // firmware image and the plan aims it at both app slots (which slot boots depends on
+  // otadata, so writing only app0 is a silent no-op on a device running from app1) --
+  // rejecting a repeated path used to reject every real plan.
   const seen = new Set();
+  const addresses = new Map();
   for (const part of raw.parts) {
     if (!ROLES.has(part.role)) fail(`未知的 part role ${part.role}`);
     if (typeof part.path !== 'string' || !part.path) fail('part 缺少 path');
-    if (seen.has(part.path)) fail(`part ${part.path} 重复`);
-    seen.add(part.path);
     integer(part.offset, 'part.offset');
     integer(part.size, 'part.size', 1);
+    const key = `${part.offset}:${part.path}`;
+    if (seen.has(key)) fail(`part ${part.path} 在 0x${part.offset.toString(16)} 重复`);
+    const other = addresses.get(part.offset);
+    if (other !== undefined && other !== part.path) {
+      fail(`0x${part.offset.toString(16)} 被 ${other} 与 ${part.path} 同时占用`);
+    }
+    seen.add(key);
+    addresses.set(part.offset, part.path);
     if (part.offset + part.size > raw.flashBytes) fail(`${part.path} 超出 16 MB Flash`);
     if (typeof part.sha256 !== 'string' || !HEX64.test(part.sha256)) fail(`part ${part.path} 缺少 sha256`);
     // The device reports MD5 (flash_md5sum); the plan pins the same digest so an
@@ -92,6 +103,14 @@ export function validatePlan(raw) {
   for (const slot of raw.slots) {
     if (!raw.parts.some((part) => part.role === 'app' && part.slot === slot.index)) {
       fail(`槽 ${slot.index} 没有对应的 app part`);
+    }
+  }
+  // Two planned writes must not run into each other: the session programs the list in
+  // order and a later region silently overwrites the tail of an earlier one.
+  const spans = raw.parts.map((part) => [part.offset, part.offset + part.size, part.path]).sort((a, b) => a[0] - b[0]);
+  for (let i = 1; i < spans.length; i += 1) {
+    if (spans[i][0] < spans[i - 1][1]) {
+      fail(`${spans[i - 1][2]} 与 ${spans[i][2]} 的写入区间重叠`);
     }
   }
   return { ...raw, upgradeSlots };

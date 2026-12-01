@@ -210,6 +210,12 @@ static bool s_scanWatchdogStarted = false;
 // storage and power mutexes, once per 10 s, so device_log/live.log carries the
 // answer for the next occurrence. Costs one atomic bump per loop pass.
 static std::atomic<uint32_t> s_loopHeartbeat{0};
+// Bench serial commands run inline in this task. A 104 KB screenshot at 115200
+// baud blocks it for ~10 s by construction, which would otherwise land in the
+// fault ring as LoopStuck (TSK-08): the ring exists to describe a wedged UI, and
+// a requested console transfer is not one. The detector only skips while a
+// command handler is executing; everything else keeps its evidence value.
+static std::atomic<int> s_serialCommandDepth{0};
 static void stuckDetectorTask(void*) {
   // What this used to do, and why it lied: it dumped as soon as the heartbeat had not
   // moved for ONE 2 s tick (the 10 s in its message was the minimum gap between dumps,
@@ -224,14 +230,28 @@ static void stuckDetectorTask(void*) {
   uint32_t lastSeen = 0;
   uint32_t stallStartMs = 0;  // 0 while the heartbeat is moving
   unsigned long lastDump = 0;
+  bool sawBeat = false;
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(2000));
+    if (s_serialCommandDepth.load(std::memory_order_relaxed) > 0) {
+      lastSeen = s_loopHeartbeat.load(std::memory_order_relaxed);
+      stallStartMs = 0;
+      continue;
+    }
     const uint32_t beat = s_loopHeartbeat.load(std::memory_order_relaxed);
     if (beat != lastSeen) {
       lastSeen = beat;
       stallStartMs = 0;
+      sawBeat = true;
       continue;
     }
+    // A heartbeat that has never moved means setup is still running: the first boot
+    // after a flash releases the font carrier, and the boot itself was measured well
+    // past 10 s. Those boots used to report a freeze at ~13 s of uptime although
+    // nothing was wedged -- a boot that stalls before the UI loop is the boot path's
+    // (and the task watchdog's) business. Wait for the loop to prove it is alive once,
+    // and only then hold it to the 10 s rule.
+    if (!sawBeat) continue;
     const uint32_t now = static_cast<uint32_t>(millis());
     if (stallStartMs == 0) stallStartMs = now;
     const uint32_t stalled = now - stallStartMs;
@@ -241,6 +261,10 @@ static void stuckDetectorTask(void*) {
     logSerial.printf("STUCK loop heartbeat stopped for %u ms; dumping task state\n",
                      static_cast<unsigned>(stalled));
     activityManager.debugDumpTaskStates();
+    // Recorded as well as printed: a freeze that the user power-cycles out of leaves
+    // no log behind, and the ring is the only place the next photograph can learn that
+    // the UI (not the panel, not the SD) was what stopped.
+    fault::raise(fault::Code::LoopStuck);
   }
 }
 
@@ -1981,6 +2005,12 @@ void loop() {
   if (logSerial.available() > 0) {
     String line = logSerial.readStringUntil('\n');
     if (line.startsWith("CMD:")) {
+      // See s_serialCommandDepth: a command may legitimately own this task for
+      // seconds (console transfers), and that must not read as a UI wedge.
+      const struct CommandScope {
+        CommandScope() { s_serialCommandDepth.fetch_add(1, std::memory_order_relaxed); }
+        ~CommandScope() { s_serialCommandDepth.fetch_sub(1, std::memory_order_relaxed); }
+      } commandScope;
       String cmd = line.substring(4);
       cmd.trim();
       // Bench-only serial hooks are compiled into development images only.

@@ -172,7 +172,13 @@ export function parseAppDesc(bytes) {
   };
 }
 
-const VERSION = /^(\d+)\.(\d+)\.(\d+)/;
+// esp_app_desc.version in the field is whatever produced the image: a released build
+// carries the git tag (`cpyos-0.8.7`), a local build the plan version plus a device
+// label (`0.8.7-rp`) or a describe suffix (`0.8.6-7-gabc-dirty`). An optional leading
+// project word is therefore part of the version, but three dotted numbers still have to
+// be there -- `backup/dev-pre-reconcile-202611` must stay unparseable rather than turn
+// into version 202611, because a wrong relation is worse than "unknown".
+const VERSION = /^(?:[A-Za-z][A-Za-z0-9_-]*)?(\d+)\.(\d+)\.(\d+)/;
 
 export function versionRelation(installed, target) {
   const a = VERSION.exec(installed || '');

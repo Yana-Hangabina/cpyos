@@ -93,7 +93,9 @@ export function plan(overrides = {}) {
     part('partition-table', 'readpico-partitions.bin', 0x8000, { size: 0x1000 }),
     part('boot-app0', 'readpico-boot_app0.bin', 0xe000, { size: 0x2000 }),
     part('app', 'readpico-firmware.bin', 0x10000, { slot: 0 }),
-    part('app', 'readpico-app1.bin', 0x610000, { slot: 1 }),
+    // One image at both slots, exactly as scripts/install_plan.py builds it from a
+    // published release: the release carries a single readpico-firmware.bin.
+    part('app', 'readpico-firmware.bin', 0x610000, { slot: 1 }),
     part('pdf-engine', ENGINE_PATH, 0xc10000, { size: 0x4000 }),
     ...PACKS.map((pack) => part('pack', pack.file, pack.offset, { name: pack.name })),
   ];
