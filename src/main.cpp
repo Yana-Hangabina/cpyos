@@ -3197,6 +3197,60 @@ void loop() {
           }
         }
 #endif
+      } else if (cmd.startsWith("JJCACHEENQCH")) {
+#ifdef BOARD_HAS_PSRAM
+        // "CMD:JJCACHEENQCH <novelId> <from> <to>" queues through the service, so it
+        // works from any screen. The old two-number form stayed activity-relative, and
+        // activity hooks are silent no-ops on Home -- that is how a setup command meant
+        // to clear the queue did nothing, and a soak then read its own crash as a mystery.
+        // The bare form still routes to the activity (it knows which book is open), but it
+        // says so instead of failing quietly.
+        String rest = cmd.substring(12);
+        rest.trim();
+        // Split by hand: this core has no String tokenizer API, and sscanf("%15s %d %d")
+        // cannot tell "<novel> <from> <to>" from "<from> <to>" (the numbers would land in
+        // the wrong fields and the command would enqueue the wrong thing).
+        String parts[4];
+        int partsCount = 0;
+        for (int i = 0, len = rest.length(); i < len && partsCount < 4;) {
+          while (i < len && rest.charAt(i) == ' ') ++i;
+          const int begin = i;
+          while (i < len && rest.charAt(i) != ' ') ++i;
+          if (i > begin) parts[partsCount++] = rest.substring(begin, i);
+        }
+        int from = 0;
+        int to = 0;
+        // "<novelId> <from> <to> [refresh]". Without `refresh` the row is an incremental
+        // queue run, which by design skips chapters already cached -- so a bench check of the
+        // network path needs the explicit mode, exactly like "refresh the cache" in the app.
+        if (partsCount >= 3) {
+          from = parts[1].toInt();
+          to = parts[2].toInt();
+          const bool refresh = partsCount == 4 && parts[3] == "refresh";
+          if (from < 0 || to < from) {
+            logSerial.printf("JJCACHEENQCH bad range %d..%d\n", from, to);
+          } else {
+            const auto result = jjwxc_cache_service::enqueue(
+                parts[0].c_str(), nullptr, static_cast<uint32_t>(from), static_cast<uint32_t>(to),
+                JjwxcCacheQueue::Kind::Chapters,
+                refresh ? jjwxc_chapter::Mode::Refresh : jjwxc_chapter::Mode::Incremental);
+            logSerial.printf("JJCACHEENQCH novel=%.15s range=%d..%d mode=%s -> result=%d\n", parts[0].c_str(), from,
+                             to, refresh ? "refresh" : "incremental", static_cast<int>(result));
+          }
+        } else if (partsCount == 2) {
+          from = parts[0].toInt();
+          to = parts[1].toInt();
+          if (from >= 0 && to >= from) {
+            if (auto* activity = activityManager.currentActivityPtr()) {
+              activity->debugEnqueueJjwxcCacheChapters(static_cast<uint32_t>(from), static_cast<uint32_t>(to));
+            } else {
+              logSerial.printf("JJCACHEENQCH no activity; use <novelId> <from> <to>\n");
+            }
+          }
+        } else {
+          logSerial.printf("usage: CMD:JJCACHEENQCH <novelId> <from> <to>\n");
+        }
+#endif
       } else if (cmd.startsWith("JJCACHEENQ")) {
 #ifdef BOARD_HAS_PSRAM
         String novelId = cmd.substring(10);
