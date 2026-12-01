@@ -98,7 +98,11 @@ class PdfEngineSiteGate(unittest.TestCase):
     def test_xip_firmware_without_an_engine_is_refused(self):
         fw = self._tmp / "xip-firmware.bin"
         fw.write_bytes(firmware_image() + b"\0refusing the XIP engine\0")
-        self.assertIn("does not exist", self.refused(self._tmp / "no-such-site", fw))
+        detail = self.refused(self._tmp / "no-such-site", fw)
+        # Named on purpose: the refusal has to say the image is an XIP build AND that both
+        # places an engine could come from are empty, because those are the two remedies.
+        self.assertIn("XIP PDF build", detail)
+        self.assertIn("pdfmod", detail)
 
     def test_plain_firmware_needs_no_engine_directory(self):
         fw = self._tmp / "plain-firmware.bin"

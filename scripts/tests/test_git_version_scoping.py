@@ -78,7 +78,14 @@ class GitVersionScopingTest(unittest.TestCase):
 
         compiled = middleware(env, user)
         self.assertIsInstance(compiled, _Compiled)
-        self.assertIn('0.7.0-dev-', compiled.defines[0][1])
+        # Derived, not hardcoded: platformio.ini's [crosspoint] version is bumped by every
+        # release, and an assertion pinned to one value fails on the next release while
+        # proving nothing about the scoping rule this test is actually about.
+        import configparser
+        configured = configparser.ConfigParser()
+        configured.read(SCRIPT.parents[1] / 'platformio.ini')
+        version = configured['crosspoint']['version']
+        self.assertIn(f'{version}-dev-', compiled.defines[0][1])
         # Unrelated objects keep their identity, so a branch/SHA change cannot
         # invalidate their cached signatures.
         self.assertIs(middleware(env, other), other)
