@@ -1,17 +1,28 @@
 #!/usr/bin/env python3
-"""Read-only hardware probe for the web flasher's install plan.
+"""Hardware probe for the web flasher's install plan: read, and optionally write.
 
 The browser path cannot be driven from a shell (Web Serial needs a human click),
 so this tool verifies the part that can be: it reads the live partition table,
 otadata, both app descriptions and byte-compares the data packs and PDF engine
 against the plan, then runs the *shipped* site/flash/plan.js decide() over those
-facts. Nothing is written.
+facts. By default nothing is written.
 
-    python3 exp/flash_plan_probe.py --plan /tmp/cpyos_dev_rel_plan.json \
-        --release /tmp/cpyos_dev_rel [--port /dev/cu.usbmodem101]
+With --write it programs exactly the regions that same decide() asked for, which
+is the strongest available evidence that the page will write the right bytes: the
+plan, the parser and the decision are the shipped modules, not a reimplementation.
+It refuses to run unless --confirm names the computed action, refuses any region
+that covers the factory bytes at spiffs+0x80000, never writes the bootloader,
+partition table or otadata during an upgrade, and never erases the chip. Afterwards
+it re-reads the device and requires every region to match and both slots to carry
+the plan's own version string.
 
-Exit status: 0 when the device was read and decide() returned a non-blocked
-action whose layout matches the plan; 1 otherwise.
+    python3 exp/flash_plan_probe.py --plan /tmp/plans/install-plan-readpico.json \
+        --release dist/cpyos/0.8.8 [--port /dev/cu.usbmodem101] [--dry-run] \
+        [--write --confirm upgrade]
+
+Exit status: 0 when the device was read and decide() returned a non-blocked action
+whose layout matches the plan (with --write: and the device converged onto the
+release); 1 otherwise.
 """
 from __future__ import annotations
 
@@ -57,25 +68,14 @@ def bytes_equal(port: str, baud: int, address: int, blob: pathlib.Path) -> bool:
     return result.returncode == 0
 
 
-def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--plan', required=True)
-    parser.add_argument('--release', required=True, help='directory the plan paths are relative to')
-    parser.add_argument('--port', default=None)
-    parser.add_argument('--baud', type=int, default=460800)
-    args = parser.parse_args(argv)
-
-    plan = json.loads(pathlib.Path(args.plan).read_text(encoding='utf-8'))
-    release = pathlib.Path(args.release)
-    port = discover_port(args.port)
-    print(f'port {port} · plan {plan["device"]} target {plan["target"]["version"]}')
-
-    table = read_region(port, args.baud, plan['tableAddress'], 0x1000, '分区表')
-    otadata = read_region(port, args.baud, plan['otadataAddress'], 0x2000, '启动记录')
+def decide_from_device(plan, release, port, baud):
+    """Read the live device and run the *shipped* decide() over what it says."""
+    table = read_region(port, baud, plan['tableAddress'], 0x1000, '分区表')
+    otadata = read_region(port, baud, plan['otadataAddress'], 0x2000, '启动记录')
     descs = {}
     for slot in plan['slots']:
         descs[str(slot['index'])] = read_region(
-            port, args.baud, slot['offset'] + 0x20, 96, f'应用槽 {slot["index"]}').hex()
+            port, baud, slot['offset'] + 0x20, 96, f'应用槽 {slot["index"]}').hex()
 
     probes = [part for part in plan['parts'] if part['role'] in ('pack', 'pdf-engine')]
     hashes = {}
@@ -83,7 +83,7 @@ def main(argv=None) -> int:
         blob = release / part['path']
         if not blob.is_file():
             raise SystemExit(f'{blob} is missing; the plan was built for another directory')
-        equal = bytes_equal(port, args.baud, part['offset'], blob)
+        equal = bytes_equal(port, baud, part['offset'], blob)
         hashes[part['path']] = {'md5': part['md5'] if equal else '0' * 32, 'matches': equal}
         print(f'  {"same" if equal else "DIFF"}  {part["role"]:10s} {part["path"]}')
 
@@ -122,7 +122,7 @@ console.log(JSON.stringify({
   action: decision.action,
   reason: decision.reason,
   slots: decision.slots,
-  parts: decision.parts.map((part) => [part.role, part.slot ?? part.name ?? null, part.offset]),
+  parts: decision.parts.map((part) => [part.role, part.slot ?? part.name ?? null, part.offset, part.path, part.size]),
   diff: decision.diff,
   warnings: decision.warnings,
   label: actionLabel(decision, plan),
@@ -138,11 +138,106 @@ console.log(JSON.stringify({
                             capture_output=True, text=True, cwd=str(ROOT))
     if result.returncode != 0:
         raise SystemExit(f'decision module failed: {result.stderr[-2000:]}')
-    print(result.stdout)
-    verdict = json.loads(result.stdout)
+    return json.loads(result.stdout)
+
+
+def reserved_window(plan):
+    """The 12 factory bytes at spiffs+0x80000 (AGENTS section: never overwrite)."""
+    spiffs = next((row for row in plan['partitions'] if row['name'] == 'spiffs'), None)
+    if spiffs is None:
+        raise SystemExit('plan has no spiffs partition; refusing to write blind')
+    start = spiffs['offset'] + 0x80000
+    return start, start + 12
+
+
+def assert_writable(plan, parts, action):
+    """Every red line the browser session also enforces, checked before any write."""
+    low, high = reserved_window(plan)
+    forbidden = {'bootloader': '引导', 'partition-table': '分区表', 'boot-app0': 'otadata'}
+    for part in parts:
+        start, end = part['offset'], part['offset'] + part['size']
+        if not (end <= low or start >= high):
+            raise SystemExit(f'refusing to write {part["path"]}: 0x{start:06x}..0x{end:06x} '
+                             f'covers the factory bytes at 0x{low:06x}')
+        if part['role'] in ('pack', 'pdf-engine') and start % 0x1000:
+            raise SystemExit(f'{part["path"]} starts at 0x{start:06x}, not sector-aligned')
+        if action == 'upgrade' and part['role'] in forbidden:
+            raise SystemExit(f'upgrade must not write {forbidden[part["role"]]} ({part["path"]})')
+
+
+def write_plan(release, parts, port, baud):
+    """One esptool invocation: it reads every image back and compares after programming."""
+    args = ['write-flash']
+    for part in parts:
+        blob = release / part['path']
+        if not blob.is_file():
+            raise SystemExit(f'{blob} is missing; the plan was built for another directory')
+        args += [hex(part['offset']), str(blob)]
+    print(f'writing {len(parts)} region(s): ' + ', '.join(f'{part["role"]}@{hex(part["offset"])}' for part in parts))
+    command = [str(PENV), '-m', 'esptool', '--chip', 'auto', '--port', port, '--baud', str(baud),
+               '--before', 'default_reset', '--after', 'hard_reset', *args]
+    done = subprocess.run(command, capture_output=True, text=True)
+    sys.stdout.write('\n'.join(done.stdout.splitlines()[-14:]) + '\n')
+    if done.returncode != 0:
+        sys.stderr.write((done.stderr or '')[-2000:] + '\n')
+        raise SystemExit('esptool write failed; nothing further was written')
+    # esptool prints this once per region it programmed and read back. Fewer lines
+    # than regions means a region went unverified, which is not a pass.
+    verified = done.stdout.count('Hash of data verified')
+    if verified < len(parts):
+        raise SystemExit(f'esptool verified {verified} of {len(parts)} regions')
+    return done
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--plan', required=True)
+    parser.add_argument('--release', required=True, help='directory the plan paths are relative to')
+    parser.add_argument('--port', default=None)
+    parser.add_argument('--baud', type=int, default=460800)
+    parser.add_argument('--write', action='store_true',
+                        help='write the regions decide() asked for (requires --confirm)')
+    parser.add_argument('--confirm', choices=('upgrade', 'install'),
+                        help='the action this run is authorised to perform')
+    parser.add_argument('--dry-run', action='store_true', help='with --write: print the plan, write nothing')
+    args = parser.parse_args(argv)
+
+    plan = json.loads(pathlib.Path(args.plan).read_text(encoding='utf-8'))
+    release = pathlib.Path(args.release)
+    port = discover_port(args.port)
+    print(f'port {port} · plan {plan["device"]} target {plan["target"]["version"]}')
+
+    verdict = decide_from_device(plan, release, port, args.baud)
+    print(json.dumps(verdict, ensure_ascii=False, indent=2))
     ok = verdict['layoutMatches'] and verdict['action'] != 'blocked'
-    print('PASS' if ok else 'FAIL')
-    return 0 if ok else 1
+    if not args.write:
+        print('PASS' if ok else 'FAIL')
+        return 0 if ok else 1
+
+    if args.confirm != verdict['action']:
+        raise SystemExit(f'--confirm {args.confirm} does not match the computed action '
+                         f'{verdict["action"]!r}; refusing to write')
+    assert_writable(plan, verdict['parts'], verdict['action'])
+    if args.dry_run:
+        print('dry run: would write ' + ', '.join(f'{p["path"]}@{hex(p["offset"])}' for p in verdict['parts']))
+        return 0
+    write_plan(release, verdict['parts'], port, args.baud)
+
+    print('--- re-reading the device after the write ---')
+    after = decide_from_device(plan, release, port, args.baud)
+    # decide() always rewrites the app slots, so convergence is about the regions it
+    # can skip: no pack or engine may still need a write, and both slots must now
+    # carry the release's own esp_app_desc version.
+    open_regions = [part for part in after['parts'] if part[0] in ('pack', 'pdf-engine')]
+    diffs = list(after['diff']['packs'].values()) + [after['diff']['engine']]
+    versions_ok = all(value == plan['target']['version'] for _, value in after['versions'] if value)
+    print(json.dumps({'action': after['action'], 'open_regions': open_regions, 'diff': after['diff'],
+                      'versions': after['versions'], 'warnings': after['warnings']},
+                     ensure_ascii=False, indent=2))
+    converged = (after['action'] == 'upgrade' and not open_regions
+                 and all(value == 'match' for value in diffs if value != 'n/a') and versions_ok)
+    print('PASS' if converged else 'FAIL: regions still differ or the version does not match the plan')
+    return 0 if converged else 1
 
 
 if __name__ == '__main__':

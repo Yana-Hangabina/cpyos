@@ -132,12 +132,12 @@ def write_release(directory: pathlib.Path, device: str) -> dict:
                 {'path': 'readpico-bootloader.bin', 'offset': 0},
                 {'path': table_name, 'offset': 0x8000},
                 {'path': 'readpico-boot_app0.bin', 'offset': 0xE000},
+                # The published shape: one firmware, placed in app0 only. app1 gets the
+                # same image because which slot boots is otadata's decision.
                 {'path': firmware_name, 'offset': 0x10000},
-                {'path': 'readpico-app1.bin', 'offset': 0x610000},
                 {'path': 'readpico-pdfmod.bin', 'offset': 0xC10000},
             ]}],
         }
-        (directory / 'readpico-app1.bin').write_bytes(firmware_binary('0.8.7-rp'))
         (directory / 'manifest-install.json').write_text(json.dumps(manifest), encoding='utf-8')
     else:
         manifest_rows = []
@@ -151,7 +151,8 @@ def write_release(directory: pathlib.Path, device: str) -> dict:
     return {'table': rows, 'spiffs': spiffs}
 
 
-def run_node(script: str, payload: dict, testcase: unittest.TestCase) -> dict:
+def run_node(script: str, payload: dict, testcase: unittest.TestCase,
+             with_plan: bool = False) -> dict:
     node = shutil.which('node')
     if node is None:
         testcase.skipTest('node is not installed')
@@ -159,14 +160,16 @@ def run_node(script: str, payload: dict, testcase: unittest.TestCase) -> dict:
         "const payload = JSON.parse(process.argv[1]);\n"
         "(async () => {\n"
         "  const fmt = await import(process.argv[2]);\n"
-        f"{script}\n"
+        + ("  const planjs = await import(process.argv[3]);\n" if with_plan else "")
+        + f"{script}\n"
         "})().then((out) => process.stdout.write(JSON.stringify(out)))\n"
         "  .catch((error) => { console.error(error); process.exit(1); });\n"
     )
-    result = subprocess.run(
-        [node, '--input-type=module', '-e', program, json.dumps(payload),
-         (ROOT / 'site/flash/format.js').as_uri()],
-        check=False, capture_output=True, text=True, cwd=str(ROOT))
+    argv = [node, '--input-type=module', '-e', program, json.dumps(payload),
+            (ROOT / 'site/flash/format.js').as_uri()]
+    if with_plan:
+        argv.append((ROOT / 'site/flash/plan.js').as_uri())
+    result = subprocess.run(argv, check=False, capture_output=True, text=True, cwd=str(ROOT))
     testcase.assertEqual(result.returncode, 0, result.stderr)
     return json.loads(result.stdout)
 
@@ -217,13 +220,46 @@ class ReadPicoPlan(unittest.TestCase):
         self.assertEqual(self.plan['target']['project'], 'cpyos')
         self.assertEqual(self.plan['upgradeSlots'], [0, 1])
 
-    def test_js_derives_the_same_layout_key_and_accepts_the_plan(self):
+    def test_js_derives_the_same_layout_key_and_the_page_accepts_the_plan(self):
         out = run_node(
             "const plan = payload.plan;\n"
             "return { key: await fmt.layoutKey(plan.partitions), target: plan.target.version };",
             {'plan': self.plan}, self)
         self.assertEqual(out['key'], self.plan['layoutKey'])
         self.assertEqual(out['target'], '0.8.7-rp')
+        # The name of this check used to be a claim it never tested: only after
+        # validatePlan() runs is the generated file something the installer can use.
+        # 0.8.8's generator produced a plan whose two app slots share one file, and the
+        # page rejected it as a duplicate path -- every device would have failed to flash.
+        accepted = run_node(
+            "planjs.validatePlan(payload.plan);\n"
+            "return { parts: payload.plan.parts.length };",
+            {'plan': self.plan}, self, with_plan=True)
+        self.assertEqual(accepted['parts'], len(self.plan['parts']))
+
+    def test_both_app_slots_get_the_released_image(self):
+        apps = [part for part in self.plan['parts'] if part['role'] == 'app']
+        self.assertEqual([part['path'] for part in apps], ['readpico-firmware.bin'] * 2)
+        self.assertEqual([part['offset'] for part in apps], [0x10000, 0x610000])
+        self.assertEqual({part['md5'] for part in apps}, {apps[0]['md5']})
+
+    def test_two_different_images_in_the_two_slots_are_refused(self):
+        (self.dir / 'readpico-app1.bin').write_bytes(firmware_binary('0.8.7-other'))
+        manifest = json.loads((self.dir / 'manifest-install.json').read_text())
+        manifest['builds'][0]['parts'].append({'path': 'readpico-app1.bin', 'offset': 0x610000})
+        (self.dir / 'manifest-install.json').write_text(json.dumps(manifest), encoding='utf-8')
+        with self.assertRaises(SystemExit) as caught:
+            install_plan.build_readpico(self.dir, '0.8.7')
+        self.assertIn('different firmware', str(caught.exception))
+
+    def test_an_image_larger_than_its_slot_is_refused(self):
+        # esptool programs an oversized image without complaint; the device just fails
+        # to boot, so the generator has to be the one that says no.
+        (self.dir / 'readpico-firmware.bin').write_bytes(
+            firmware_binary('0.8.7-rp') + bytes(0x600001 - 4096))
+        with self.assertRaises(SystemExit) as caught:
+            install_plan.build_readpico(self.dir, '0.8.7')
+        self.assertIn('but app slot 0 is', str(caught.exception))
 
 class PlusPlan(unittest.TestCase):
     def setUp(self):
