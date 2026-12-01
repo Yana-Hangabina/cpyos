@@ -50,10 +50,10 @@ class ImageCheckTest(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def check(self, blob, release=False, target=None):
+    def check(self, blob, release=False, target=None, csv_override=None):
         path = self.root / 'firmware.bin'
         path.write_bytes(blob)
-        return v.check_image(self.root, path, target or TARGETS['readpico'], release)
+        return v.check_image(self.root, path, target or TARGETS['readpico'], release, csv_override)
 
     def test_good_image_passes_and_reports_the_slot(self):
         _blob, desc, notes = self.check(make_image())
@@ -92,6 +92,35 @@ class ImageCheckTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.check(dirty, release=True)
 
+    def check_expect_error(self, blob, csv_override):
+        """Return the reason fail() gave. Any nonzero exit would otherwise look like a pass."""
+        import io
+        import contextlib
+        buffer = io.StringIO()
+        with contextlib.redirect_stderr(buffer):
+            try:
+                self.check(blob, csv_override=csv_override)
+            except SystemExit:
+                return buffer.getvalue()
+        self.fail(f'expected a refusal for {csv_override}, got none')
+
+    def test_release_layout_can_be_named_explicitly(self):
+        """The XIP release image must be measured against the XIP table.
+
+        Deriving the CSV from the target id picks partitions_readpico.csv (the non-XIP
+        layout, whose app0 is bigger). Measuring a release image against it hides an
+        overflow, which is what --partitions exists to prevent.
+        """
+        shutil.copy(ROOT / 'partitions_readpico_xip.csv', self.root / 'partitions_readpico_xip.csv')
+        blob = make_image(size=0x650000)
+        self.check(blob)  # the derived, wider table accepts it
+        detail = self.check_expect_error(blob, 'partitions_readpico_xip.csv')
+        self.assertIn('partitions_readpico_xip.csv', detail)
+        self.assertIn('app0 slot', detail)
+
+    def test_override_naming_a_missing_file_is_refused(self):
+        detail = self.check_expect_error(make_image(), 'partitions_typo.csv')
+        self.assertIn('does not exist', detail)
     def test_image_larger_than_the_slot_is_rejected(self):
         with self.assertRaises(SystemExit):
             self.check(make_image(size=0x730000 + 1))

@@ -97,7 +97,7 @@ def parse_app_desc(blob):
     }
 
 
-def check_image(root, path, target, release):
+def check_image(root, path, target, release, csv_override=None):
     """Validate one firmware image against the target's own hardware and slot."""
     if not path.is_file():
         fail(f'no firmware at {path}; build it first (pio run -e {target["environments"].get("nightly", "readpico")})')
@@ -133,7 +133,11 @@ def check_image(root, path, target, release):
     # can hand this function a PDF-build firmware while the target id describes the
     # nightly env, and measuring that image against the other table's slot would
     # either hide an overflow or invent one.
-    csv_name = nightly_targets.partitions_csv_for(root, firmware=path, target=target)
+    csv_name = csv_override or nightly_targets.partitions_csv_for(root, firmware=path, target=target)
+    if csv_override and not (root / csv_override).is_file():
+        # An override that silently falls back would measure the image against the wrong
+        # slot -- the exact thing the override exists to prevent.
+        fail(f'--partitions names {csv_override}, which does not exist in {root}')
     partitions = package_nightly_target.verify_partition_csv(root, csv_name)
     slot = partitions['app0'][1]
     if len(blob) > slot:
@@ -380,6 +384,9 @@ def main(argv=None):
     parser.add_argument('--dist', help='packaged output directory to verify as well')
     parser.add_argument('--release', action='store_true', help='reject a -dirty image')
     parser.add_argument('--no-data', action='store_true', help='skip the data manifest/blob check')
+    parser.add_argument('--partitions', help='partition CSV to measure the image against; '
+                        'default: derive it from the environment the image came from. Pass '
+                        'partitions_readpico_xip.csv when building the XIP release target.')
     parser.add_argument('--pdf-firmware', help='readpico_pdf firmware.bin whose ELF must match '
                                               'the staged site/pdf-engine image')
     args = parser.parse_args(argv)
@@ -398,7 +405,7 @@ def main(argv=None):
 
     firmware = Path(args.firmware) if args.firmware else (
         root / '.pio' / 'build' / 'readpico' / 'firmware.bin')
-    blob, _desc, notes = check_image(root, firmware, target, args.release)
+    blob, _desc, notes = check_image(root, firmware, target, args.release, args.partitions)
     image_sha = hashlib.sha256(blob).hexdigest()
 
     if not args.no_data:
