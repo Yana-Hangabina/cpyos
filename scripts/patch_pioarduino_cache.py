@@ -2,6 +2,7 @@ import hashlib
 import importlib.util
 import shutil
 import sys
+import time
 from pathlib import Path
 
 
@@ -30,7 +31,23 @@ if "--prepare-platform" in sys.argv:
     from platformio.project.config import ProjectConfig
 
     config = ProjectConfig.get_instance()
-    package = PlatformPackageManager().install(config.get("env:default", "platform"), skip_dependencies=True)
+    spec = config.get("env:default", "platform")
+    # GitHub's release endpoint answers occasionally with a status PlatformIO does not
+    # understand (618 killed the 0.8.8 release job after 20 minutes of queue and setup).
+    # That is a CDN flake, not a repository problem, and six workflows call this script, so
+    # the retry lives here rather than in each of them. Bounded, with the last error raised
+    # unchanged -- a genuinely broken spec still fails the build instead of hanging it.
+    attempts = 3
+    for attempt in range(1, attempts + 1):
+        try:
+            package = PlatformPackageManager().install(spec, skip_dependencies=True)
+            break
+        except Exception as error:
+            if attempt == attempts:
+                raise
+            print(f"pioarduino platform install failed ({error}); retry {attempt} of {attempts}",
+                  file=sys.stderr)
+            time.sleep(20 * attempt)
     platform_file = Path(package.path) / "platform.py"
     source = platform_file.read_text(encoding="utf-8")
     old_tools = 'COMMON_IDF_PACKAGES = [\n    "tool-cmake",\n    "tool-ninja",\n    "tool-scons",'
