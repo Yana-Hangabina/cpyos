@@ -137,5 +137,19 @@ CONFIG_ELF_LOADER_NUMBER_SYMBOLS=8
 # until that runs a plain `idf.py build` still links the old TO_NONE selection.
 CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
 
+# Flash budget: 0.8.8's shell image came to 6,686,192 B against a 0x660000 (6,684,672 B)
+# app slot -- 1,520 B over. Measured on this machine with CI's exact shell-image
+# invocation, these two switches take it to 6,593,696 B (90,976 B of margin).
+#
+# Neither one weakens a failure path. IDF's own wording for the silent level is "Failed
+# assertions will abort(), user needs to use the aborting address to find the line number"
+# -- the checks stay, only their printed expression text goes, and locating an abort from
+# the address in the ELF is already how this project reads crash reports. The coredump
+# keeps its ELF regions (registers, task stacks, memory map); what stops being captured is
+# IDF's log tail inside the dump, which the RTC fault ring and crash_report.txt already
+# cover. Do NOT switch to ASSERTIONS_DISABLE: that adds -DNDEBUG and deletes the checks.
+CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_SILENT=y
+CONFIG_ESP_COREDUMP_LOGS=n
+
 # Task table for the shared crash/STUCK dump (uxTaskGetSystemState).
 CONFIG_FREERTOS_USE_TRACE_FACILITY=y
