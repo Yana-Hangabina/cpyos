@@ -190,8 +190,16 @@ jobs:
           # Files only: a version with an OTA manifest also writes dist/ota/,
           # and `sha256sum *` aborts on a directory (that is how the first
           # 0.8.1 release run failed after the bundle itself was built).
+          # SHA256SUMS must be excluded from its own listing: the redirect creates
+          # the file before xargs reaches it, so the recorded digest is whatever the
+          # partially written manifest happened to hold. 0.8.7 shipped that way and
+          # `sha256sum -c SHA256SUMS` fails one line on every honest download, which
+          # is exactly the signal a user needs when a file really is corrupt.
+          # scripts/build_cpyos_release.py already excludes it; this step regenerates
+          # the list because the PDF engine is copied in above.
           (cd "dist/cpyos/$VERSION" && rm -f SHA256SUMS && \
-             find . -maxdepth 1 -type f -printf "%f\0" | sort -z | xargs -0 sha256sum > SHA256SUMS)
+             find . -maxdepth 1 -type f ! -name SHA256SUMS -printf "%f\0" | sort -z | \
+             xargs -0 sha256sum > SHA256SUMS && sha256sum -c --quiet SHA256SUMS)
 
       - uses: actions/upload-artifact@v4
         with:
