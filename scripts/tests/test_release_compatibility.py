@@ -74,6 +74,26 @@ class CompatibilityGate(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn('manifest-upgrade.json', output)
 
+    def test_a_mixed_release_directory_is_judged_per_device(self):
+        # Two-device releases ship both tables in one directory. Taking "the first table
+        # in here" made --device plus print the Read Pico layout and call it a verdict.
+        plus_dir = self.root / 'plus-only'
+        plus_dir.mkdir()
+        write_release(plus_dir, 'plus')
+        mixed = self.root / 'mixed'
+        mixed.mkdir()
+        for source in (self.previous, plus_dir):
+            for blob in source.iterdir():
+                if blob.is_file():
+                    shutil.copy2(blob, mixed / blob.name)
+        pico = gate.describe(mixed, 'readpico')
+        e4p = gate.describe(mixed, 'plus')
+        self.assertEqual(pico['table'], 'readpico-partitions.bin')
+        self.assertIn('plus', e4p['table'])
+        self.assertNotEqual(pico['layoutKey'], e4p['layoutKey'])
+        self.assertNotEqual(pico['spiffs'], e4p['spiffs'])
+        self.assertNotEqual(pico['slots'], e4p['slots'])
+
     def test_a_release_without_a_readable_table_is_refused(self):
         empty = self.root / 'empty'
         empty.mkdir()

@@ -37,7 +37,20 @@ def fail(message: str) -> 'SystemExit':
     raise SystemExit(f'release compatibility: {message}')
 
 
-def find_table(release_dir: pathlib.Path) -> pathlib.Path:
+def find_table(release_dir: pathlib.Path, device: str) -> pathlib.Path:
+    """The partition table belonging to *this* device.
+
+    A release directory for a two-device version holds both tables, and the two layouts
+    are unrelated (Read Pico 92cf8e88…, Plus 13efa8c7…), so "find any table in here"
+    silently reports the other device's layout and calls it a verdict.
+    """
+    if device == 'plus':
+        candidates = sorted(path for path in release_dir.glob('cpyos-plus*partition-table*.bin')
+                            if 'pdf' not in path.name)
+        if len(candidates) != 1:
+            fail(f'plus: expected one cpyos-plus*partition-table*.bin in {release_dir}, '
+                 f'found {[p.name for p in candidates]}')
+        return candidates[0]
     manifest = release_dir / 'manifest-install.json'
     if manifest.is_file():
         parts = json.loads(manifest.read_text(encoding='utf-8'))['builds'][0]['parts']
@@ -47,29 +60,28 @@ def find_table(release_dir: pathlib.Path) -> pathlib.Path:
                 if not path.is_file():
                     fail(f'{manifest.name} names {part["path"]}, which is not in {release_dir}')
                 return path
-    tables = sorted(release_dir.glob('*partition-table*.bin')) + sorted(release_dir.glob('*partitions*.bin'))
-    tables = [path for path in tables if 'pdf' not in path.name]
+    tables = [path for path in sorted(release_dir.glob('*partition-table*.bin'))
+              + sorted(release_dir.glob('*partitions*.bin'))
+              if 'pdf' not in path.name and 'plus' not in path.name]
     if len(tables) != 1:
-        fail(f'cannot identify one partition table in {release_dir} (found {[p.name for p in tables]})')
+        fail(f'readpico: cannot identify one partition table in {release_dir} '
+             f'(found {[p.name for p in tables]})')
     return tables[0]
 
 
 def describe(release_dir: pathlib.Path, device: str) -> dict:
     if not release_dir.is_dir():
         fail(f'{release_dir} is not a directory')
-    table = find_table(release_dir)
+    table = find_table(release_dir, device)
     rows = install_plan.parse_partition_table(table.read_bytes())
     slots = sorted((row for row in rows if row['type'] == 0), key=lambda row: row['offset'])
     spiffs = next((row for row in rows if row['name'] == 'spiffs'), None)
     if spiffs is None:
         fail(f'{table.name} has no spiffs partition')
-    packs_path = release_dir / ('data_manifest_plus.txt' if device == 'plus' else 'readpico-packs.txt')
-    try:
-        packs = {row['name']: row['address'] for row in
-                 install_plan.read_pack_listing(release_dir, device, spiffs['offset'])}
-    except SystemExit as error:
-        fail(f'{release_dir}: {error}')
+    packs = {row['name']: row['address'] for row in
+             install_plan.read_pack_listing(release_dir, device, spiffs['offset'])}
     return {
+        'device': device,
         'table': table.name,
         'layoutKey': install_plan.layout_key(rows),
         'rows': rows,
@@ -112,9 +124,11 @@ def main(argv=None) -> int:
     reasons = compare(new, previous)
 
     if not args.quiet:
-        print(f"previous: {previous_dir} layout {previous['layoutKey'][:12]} "
+        print(f"previous: {previous_dir} [{args.device}] table={previous['table']} "
+              f"layout {previous['layoutKey'][:12]} "
               f"slots {previous['slots']} spiffs {previous['spiffs']}")
-        print(f"new:      {new_dir} layout {new['layoutKey'][:12]} "
+        print(f"new:      {new_dir} [{args.device}] table={new['table']} "
+              f"layout {new['layoutKey'][:12]} "
               f"slots {new['slots']} spiffs {new['spiffs']}")
 
     ships_upgrade = [name for name in UPGRADE_MANIFESTS if (new_dir / name).is_file()]
