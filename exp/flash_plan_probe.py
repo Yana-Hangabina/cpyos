@@ -33,6 +33,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PENV = pathlib.Path.home() / '.platformio' / 'penv' / 'bin' / 'python'
@@ -189,6 +190,41 @@ def write_plan(release, parts, port, baud):
     return done
 
 
+# Markers that prove the boot is healthy. Lines matching DENY are never printed:
+# the boot log carries network configuration, and this tool's output gets pasted into
+# issue reports and shared logs.
+BOOT_MARKERS = ('Starting CrossPoint', 'version', 'pack:', '[BOOT]', '[CORE]', '[SFP]',
+                'unusable', 'language', 'HEAPINFO', '[ERR]', 'fault', 'reboot', 'boot:')
+DENY_MARKERS = ('ssid', 'password', 'pass=', 'loginpass', 'cookie', 'sid=', 'token')
+
+
+def boot_check(port: str, want_version: str, seconds: int = 25) -> dict:
+    """Read the boot banner once and report what the device says about itself."""
+    sys.path.insert(0, str(ROOT / 'exp'))
+    from serial_port import open_serial  # two-step open: plain serial.Serial wedges the port
+    handle = open_serial(port, baud=115200, timeout=0.2)
+    buf = bytearray()
+    deadline = time.time() + seconds
+    try:
+        while time.time() < deadline:
+            line = handle.readline()
+            if line:
+                buf += line
+                if want_version.encode() in buf and b'pack:' in buf:
+                    break
+    finally:
+        handle.close()
+    text = buf.decode('utf-8', 'replace')
+    lines = [l for l in text.splitlines()
+             if any(m in l for m in BOOT_MARKERS) and not any(d in l.lower() for d in DENY_MARKERS)]
+    return {
+        'version_seen': want_version in text,
+        'pack_unusable': 'unusable' in text,
+        'errors': [l for l in lines if '[ERR]' in l or 'fault' in l.lower()],
+        'lines': lines[:22],
+    }
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--plan', required=True)
@@ -200,6 +236,8 @@ def main(argv=None) -> int:
     parser.add_argument('--confirm', choices=('upgrade', 'install'),
                         help='the action this run is authorised to perform')
     parser.add_argument('--dry-run', action='store_true', help='with --write: print the plan, write nothing')
+    parser.add_argument('--boot-seconds', type=int, default=25,
+                        help='how long to watch the boot banner after writing (0 skips the boot check)')
     args = parser.parse_args(argv)
 
     plan = json.loads(pathlib.Path(args.plan).read_text(encoding='utf-8'))
@@ -236,7 +274,20 @@ def main(argv=None) -> int:
                      ensure_ascii=False, indent=2))
     converged = (after['action'] == 'upgrade' and not open_regions
                  and all(value == 'match' for value in diffs if value != 'n/a') and versions_ok)
-    print('PASS' if converged else 'FAIL: regions still differ or the version does not match the plan')
+    boot = None
+    if converged and args.boot_seconds:
+        # esptool verified the bytes; only the device can say whether it boots on them
+        # and whether the packs it now reads are accepted. Opening the port resets it,
+        # which is the point: this reads the banner from a cold start.
+        print('--- watching the boot log ---')
+        boot = boot_check(port, plan['target']['version'], args.boot_seconds)
+        print(json.dumps({k: boot[k] for k in ('version_seen', 'pack_unusable', 'errors')},
+                         ensure_ascii=False, indent=2))
+        for line in boot['lines']:
+            print(f'  {line}')
+        converged = boot['version_seen'] and not boot['pack_unusable'] and not boot['errors']
+    print('PASS' if converged else 'FAIL: regions still differ, the version does not match the plan, '
+                                   'or the boot log says otherwise')
     return 0 if converged else 1
 
 
