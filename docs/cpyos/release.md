@@ -32,13 +32,60 @@ git push fork cpyos
 - 多个人/agent 并行时，各自用 `work/<topic>`，不要改写别人的分支。
 - 公开树不放设备截图、书名、WiFi、账号；`refreshed UI` 是界面名称，`kiikoread` 是致谢名称。
 
-## 字体分层过渡版本：只发完整安装包
+## 布局过渡版本：只发完整安装包
 
-`scripts/build_cpyos_release.py` 会检查 app1/spiffs 偏移。当前布局（app1 0x670000、
-spiffs 0xCD0000）与旧版不同，脚本会拒绝生成 OTA 清单，除非显式传入
+`scripts/build_cpyos_release.py` 的 `check_ota_layout()` 把当前表与 **`OTA_LAYOUT`**
+（= 上一次「人人完整安装」的版本真正发布的布局；现在是 0.8.0 的 XIP：app1 `0x610000`、
+spiffs `0xDF0000`）比较。不一致就是布局迁移：脚本拒绝生成 OTA 清单，除非显式
 `--full-install-only`。该模式只产出 `manifest-install.json`、完整安装资产和网页刷写页面，
-不产出 `manifest-upgrade.json` / `manifest-app.json` / OTA 清单。完成一次完整安装后，
-后续版本在新布局上可以恢复普通 OTA 发布。
+不产出 `manifest-upgrade.json` / `manifest-app.json` / OTA 清单；
+`build_cpyos_site.py` 允许它们缺席（`OTA_MANIFESTS` 跳过 + 页面移除升级按钮）。
+
+**只在「随发布要求所有人完整安装」时才改 `OTA_LAYOUT`。** 0.8.1 不换表，所以它应当
+**去掉** `cpyos-release.yml` 里的 `--full-install-only`，恢复正常 OTA 发布；继续带着这个旗，
+用户就收不到 OTA，而这正是把 core 字体补到缺字设备上的那条路。
+
+## ★ 破坏性布局变更：合并回 public 前必须补的设备侧门禁
+
+> 本分支（PDF/XIP）新增了 `pdfmod` 分区，并把 app0/app1 改为 5.5 / 5.375 MiB。当前 public
+> 的发版脚本只有“旧布局才拒绝”的局部逻辑，**设备侧没有任何不兼容更新的门禁**。合并回
+> `repos/cpyos-public` 前必须完成以下事项，否则一次普通 OTA 就可能把设备刷成无法启动的布局。
+
+现状与缺口（已核对）：
+
+- OTA 清单只被 `lib/JsonParser/ReleaseJsonParser.*` 解析 `tag_name` / `assets` / `release_notes`；
+  `build_cpyos_release.py` 写入的 `sha256` **设备根本没读**。设备校验的是语义版本、chip id、
+  board tag、字节数和 `esp_ota_end` 自哈希。
+- `OtaUpdater` 只写 `esp_ota_get_next_update_partition()` + `esp_ota_set_boot_partition()`，
+  绝不写 0x0 / 0x8000，所以 **app-only OTA 永远无法改变分区布局**；app1 偏移由当前运行的分区表决定。
+- ~~布局守卫写死 `0x740000 / 0xE70000`，与任何在用的表都不一致；`--full-install-only` 又会因
+  `build_cpyos_site.py` 要求 `manifest-upgrade.json` 而让 Pages 失败。~~
+  **两条都已不成立**：守卫改为与 `OTA_LAYOUT` 比较并由
+  `test_cpyos_release_packs.OtaLayoutBaselineTest` 钉住（含「基线必须等于
+  `[env:readpico_pdf_jjwxc]` 真正构建的表」这条防漂移断言，以及「守卫被从装配流程里删掉必须变红」）；
+  Pages 侧自 `OTA_MANIFESTS` 跳过之后已支持无升级清单的发版。
+- `readpico_pdf`/XIP 没有被 `nightly_targets.py` / `verify_release_artifacts.py` 或任何
+  workflow 引用，所以 PDF 镜像本身不可能进入现有发布流水线。
+
+必须实现（推荐顺序）：
+
+1. **布局标识**：发版脚本从目标自己的 CSV 计算一个稳定的 layout id（例如
+   `sha256("app0@off:size;app1@...;spiffs@...;pdfmod@...")`），同时输出
+   `fullInstallRequired: true|false` 到 `readpico-ota.json` 与 `latest.json`；破坏性版本
+   不生成 `readpico-firmware.bin` 的 OTA 资产。
+2. **设备侧门禁**：`ReleaseJsonParser` 增加 `layout` / `fullInstallRequired`；`OtaUpdater`
+   用 `esp_partition_find_first` 读当前 app0/app1/spiffs/pdfmod 的 offset/size 计算同一个
+   id，不一致或标记为 true 时返回“需要完整安装”，不要开始下载；`OtaUpdateActivity`
+   用现有 `failedDetail` 显示“此版本需要网页完整刷写（分区布局已变化）”。
+3. **网页/站点**：`build_cpyos_site.py` 不再强制要求 `manifest-upgrade.json`；
+   `site/main.js` 在升级清单缺失或标记 `fullInstallRequired` 时隐藏「从 CPYOS 升级」，
+   只保留「首次安装 / 恢复」。
+4. **测试**：在 `scripts/tests/test_release_artifacts.py`、`test_nightly_release.py` 和
+   `test/release_json_parser/ReleaseJsonParserTest.cpp` 覆盖“同布局可 OTA / 异布局拒绝 /
+   旧固件忽略字段时仍由缺失 OTA 资产兜底”。
+
+在完成 1–4 之前：**PDF/XIP 镜像只能以完整安装包发布**，不得进入 OTA 清单；
+本分支的 `docs/engineering/pdf-xip.md` 与安装页已按此提示用户。
 
 ## 发布前检查
 
@@ -110,8 +157,7 @@ python3 scripts/build_cpyos_site.py --release-dir dist/cpyos/0.7.0 --output _sit
 | `readpico-firmware.bin` | app-only，OTA / 手动升级（app0） |
 | `readpico-app1.bin` | 同一镜像，升级/仅 app 清单写到 app1（避免设备从非活动槽启动旧固件） |
 | `readpico-bootloader.bin` / `readpico-partitions.bin` / `readpico-boot_app0.bin` | 首次安装 |
-| `pinyin.dat` / `hyphen.dat` / `i18n_pack.dat` / `web_pack.dat` / `emoji.dat` / `cjk_core_3500.dat` | Read Pico 数据分区（**Plain name = Read Pico**） |
-| `plus-pinyin.dat` / `plus-hyphen.dat` / `plus-i18n_pack.dat` / `plus-web_pack.dat` / `plus-emoji.dat` / `plus-cjk_core_*.dat` + `data_manifest_plus.txt` | Plus 数据分区，`plus-` 前缀**不可去掉**（`i18n` 与 `web` 两包两目标字节不同，0.8.3 就是同名互相覆盖）；`scripts/plus_release_bundle.py` 打包前逐个校验 manifest 摘要 |
+| `pinyin.dat` / `hyphen.dat` / `i18n_pack.dat` / `web_pack.dat` / `emoji.dat` | 数据分区 |
 | `readpico-packs.txt` | 设备 OTA 的数据包清单（偏移、大小、SHA-256、擦除上限） |
 | `manifest-install.json` | 网页刷机：完整安装 / 恢复（擦除） |
 | `manifest-upgrade.json` | 网页刷机：CPYOS 升级（保留 NVS） |

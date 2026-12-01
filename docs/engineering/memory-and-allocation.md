@@ -107,7 +107,75 @@ do not make the firmware globally OOM-safe: ordinary `std::string` and
 disabled. Bound external lengths, reserve before append loops, and avoid
 unbounded container growth on device-controlled input.
 
+## Two consequences of disabled exceptions and PSRAM stacks
+
+Because `-fno-exceptions` is in force and the render task's stack lives in
+PSRAM, two ordinary C++/IDF constructs are not "risky" but fatal, and each has
+exactly one owner:
+
+1. **`memory::guardInternalFlash()`** (`lib/Memory/StackSafety.{h,cpp}`). Any
+   operation that erases or programs internal SPI flash runs with the cache
+   disabled, which takes away the stack of a PSRAM-stacked caller -- IDF asserts
+   in `esp_task_stack_is_sane_cache_disabled()`. Ask the owner before the call
+   and treat a refusal as *unknown*, never as *absent*: caching a refusal is how
+   a working language pack or font carrier silently becomes English or tofu.
+   Enforced site by site by `scripts/tests/test_internal_flash_guard.py`, which
+   also checks that file-local predicates delegate to the owner instead of
+   re-deriving the rule, and that `Activity::onEnter()`/`onExit()` bodies do no
+   flash I/O and no throwing allocation (a hook may run on either task).
+2. **`callbacks::call` / `callbacks::callOr`**
+   (`lib/Callbacks/InvokeCallback.{h,cpp}`). Calling an empty `std::function`
+   *throws* `std::bad_function_call` even here; with no landing pad it reaches
+   `std::terminate` and `abort()`. Theme row formatters default to `nullptr`, so
+   this is a normal-path crash, not an exotic one. Use the wrappers for every
+   possibly-null callback and every popup/navigation handler; the wrapper logs
+   one line per site per boot, so a degraded column is never mistaken for
+   intended behaviour. Enforced by
+   `scripts/tests/test_callback_invocation_guard.py`.
+
+Host regressions: `test/stack_safety/`, `test/invoke_callback/`. Device-side
+proof and how to read a crash screen: [testing-and-debugging.md](testing-and-debugging.md),
+"Crash self-diagnosis without serial logs".
+
 ## Optional PSRAM
+
+### Layout working set (`lib/Memory/LayoutMemory.h`)
+
+The line-layout working set is sized by the paragraph, not by the page: word
+handles (8 B), style/boundary/focus arrays (~5 B), measured widths (2 B), the DP
+workspace (8 B) and the word-text arena (~3 B per UTF-8 byte). On the ESP32-C3
+that state has to stay in internal DRAM, so `ChapterHtmlSlimParser` cuts a text
+block at a fixed word window (750 words, 320 when styled) and the line-break
+search is truncated at each window boundary.
+
+On a target that declares `BOARD_HAS_PSRAM` that economy buys nothing: the same
+state is tens of kilobytes in a pool with megabytes free, and the truncation is
+a visible (if quiet) typography compromise. So the pool is a policy:
+
+* `layout_mem::allocate()` tries PSRAM first, then internal DRAM, and returns
+  nullptr only when both refuse (the existing readable failure paths handle it).
+* The parser disables the soft-flush window when the PSRAM pool exists, so a
+  paragraph is laid out exactly. The decision is a **runtime** probe
+  (`heap_caps_get_total_size(MALLOC_CAP_SPIRAM)`), not `BOARD_HAS_PSRAM`: the
+  metalio_plus port defines that macro per component, and a compile-time test
+  would make behaviour depend on which component compiled the caller.
+* A resource guard backs the unbounded path: a parser instance snapshots a
+  quarter of the free pool at construction (32 B of layout state per word), and a
+  block larger than that falls back to the bounded window instead of failing an
+  allocation. Normal blocks are orders of magnitude below the guard; it exists so
+  a pathological single-paragraph chapter degrades to the old layout rather than
+  aborting.
+* Containers that hold this state use `layout_mem::Allocator`; render-time
+  `TextBlock` arenas and one-line scratch stay internal because they are the hot
+  path.
+
+`test/layout_memory/run_layout_memory_test.sh` pins the mechanism on the host:
+a short chapter is byte-identical to the bounded build; a 5000-word paragraph
+holds > 150 KB through the layout pool only when the pool is available; a build
+with **no define and a caps stub that reports PSRAM** (the e4plus shape) matches
+the unbounded result exactly; a build whose stub reports a tiny pool falls back
+to the bounded result exactly (the resource guard); and a mutant that restores
+the 750-word window reproduces the bounded result.
 
 ESP32-C3 remains the no-PSRAM baseline. On targets declaring
 `BOARD_HAS_PSRAM`, use `memory::makePsramByteBufferNoThrow()` only for large,
@@ -214,3 +282,79 @@ files and orphan caches are left untouched. Sequence allocation scans disk rathe
 than the current page to avoid overwriting older archives. Test more than 20
 images, paging in both directions, restart, failed display/retry and full-SD
 archive failure; a successful build does not verify touch or optical behavior.
+
+## Allocation ledger, memory contracts and the pairing rule
+
+Four incidents in this fork's history had the same shape: something held internal
+RAM or a contiguous block, and no log line could say who. The allocator that
+quietly used internal RAM instead of PSRAM, forty font switches that took the
+largest PSRAM block from 2.75 MB to 1.18 MB, a TLS handshake that died at
+`largest=7156` while 19 KB was free, and a render-memory reclaim that never gave
+the fonts back. None of them was a shortage. All of them were missing
+attribution and a missing pair.
+
+Three pieces answer that, and none of them decides anything:
+
+**`lib/Memory/MemoryLedger.{h,cpp}` + `MemoryLedgerRules.h`** — a read-only record
+of who holds each block at or above `kFloorBytes`. It is wired by linker
+`--wrap` on eight allocator entry points, listed in `[readpico_hardware]`; the
+macro and the flags must travel together and
+`scripts/tests/test_memory_ledger_wiring.py` enforces that, because an unwired
+table would read like an idle device. Owner identity is the **caller's return
+address**, resolved offline against the ELF that produced the dump:
+
+```
+python3 exp/memledger_resolve.py <capture> .pio/build/readpico_pdf_jjwxc/firmware.elf
+```
+
+Three properties are load-bearing and easy to lose in a refactor:
+
+* The table lives in **internal RAM behind the same macro**. It cannot move to
+  PSRAM: the allocator runs with the cache disabled during internal-flash writes,
+  and a PSRAM table would vanish under its own caller. A build that does not
+  define the macro must not pay for it either.
+* The caller address is captured by a **macro evaluated in each wrapper's own
+  frame** (`LEDGER_SITE`). Reading `__builtin_return_address(0)` inside a helper
+  records the helper's caller, which after inlining is the wrapper itself: the
+  first dump after `note()` was introduced resolved every site to
+  `__wrap_heap_caps_malloc + 0x16` -- a full table of numbers attributing nothing.
+  Whether the helper is inlined is the optimiser's decision, and attribution must
+  not depend on it.
+* The index is a **multiplicative hash**, not a shift-and-mask. Heaps hand out
+  neighbours at 2/4/64 KiB strides, and `(ptr >> 8) & 255` maps those onto about
+  16 rows: the table evicts its own contents while the system sits idle.
+  `test/memory_ledger` pins the distribution and carries the shift-mask version as
+  a mutation that must fail.
+* The verdict is **agreement with the heap**, not the ledger's own total.
+  `crossCheck()` compares consumed bytes since `begin()` with attributed bytes and
+  answers `not-wired / consistent / gap / contradiction`, plus a cause: a gap the
+  recorded sub-floor churn can cover is `below-floor`, one it cannot is
+  `unwrapped-path`, and attributing more than the heap lost is `bookkeeping`.
+  A row disappearing from the dump is **not** proof of a free: with a bounded
+  table it can be an eviction, which is why the steal counter is printed next to
+  it and why `exp/memledger_scenario.py` labels such lines "released or evicted".
+
+**`lib/Memory/MemoryContracts.h`** — what each feature is allowed to hold, in one
+table: declared limit, largest single ask, whether the radio may take it, who
+puts it back, and whether the number is measured or merely asserted. Two rules are
+enforced by `test/memory_contracts`: a feature released for the network must name a
+restorer (the tofu incident in table form), and a limit of zero must be marked
+unmeasured rather than left to read as a verified zero. The known-unpaired list is
+explicit and currently empty, so adding a releasable feature without a restorer
+turns the suite red.
+
+**The pairing rule** — whoever releases render memory arms the restore
+(`NetworkStartup::armRenderMemoryRestore` side of that API), and the main loop
+performs it under the render lock when `font_restore::due()` says the network no
+longer needs the room: no driver command in flight, no station bring-up claim, no
+request or `background_work` hold, quiet floor elapsed. A new call site that
+releases font state **for memory pressure** must arm it. A site that releases
+because it is about to load something else (the text-settings preview budget, a
+reader re-entry) is not under pressure and keeps calling `ensureLoaded()` itself.
+Do not fix a pairing problem by making `prepare()` keep the memory: the gate fires
+on almost every entry on Read Pico and the reclaim exists because the driver and
+TLS need the room.
+
+Cost, stated rather than assumed: the wired build pays 4,152 B of static internal
+RAM (the table) and about 10 KB of flash; unwired builds pay nothing. The floor is
+8 KiB because at 2 KiB the table was already evicting at 43 live blocks.

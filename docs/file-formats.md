@@ -103,6 +103,22 @@ if (parsedSize != fileSize) {
 
 ## `section.bin`
 
+### Versions 98 / 99
+
+The file layout is unchanged; pagination is rebuilt because a PSRAM target no
+longer cuts a text block at the 750-word soft-flush window. The line-layout
+working set (word handles, per-word arrays, measured widths, the DP workspace
+and the word-text arena) now comes from `layout_mem` (PSRAM first, internal as
+the fallback), so a whole paragraph can be laid out exactly without spending the
+internal pool. A paragraph longer than the old window therefore breaks at
+different words and may span pages differently.
+
+Version 98 is the Latin counter, 99 the CJK-capable one; the partial-build
+sentinels are derived (`0xFE - (version - 28)`), so suspended sections rebuild
+too. No-PSRAM builds keep the bounded window and produce the same pagination as
+before; their version is bumped anyway because the version is shared by the
+build, not by the runtime pool.
+
 ### Versions 91 / 92
 
 Pages gain a `TAG_PageBorderBox` element (layout milestone M4b): a block with CSS
@@ -1112,8 +1128,17 @@ UI supplement (`assets/fonts/cpyos_ui_ext.def`) and the reading core
 | 8 | `uint32 rawSize` |
 | 12 | `uint32 rawCrc` (zlib CRC-32 of the raw TTF) |
 | 16 | `uint32 compressedSize` |
-| 20 | `uint8 reserved[12]` |
+| 20 | `char tier[8]` — ASCII tier label, NUL-padded (core only; zero in the UI packs) |
+| 28 | `uint8 reserved[4]` |
 | 32 | raw-deflate stream (no zlib wrapper), `compressedSize` bytes |
+
+The core is published under one name for two contents (`cjk_core.dat`, tier chosen by
+the target's partition), so the blob states its own tier instead of relying on the file
+name or on which generator ran last. `SystemCoreFontCheck.h::readTierLabel()` is the
+reader and `exp/verify_device_packs.py` prints it; both treat an absent or malformed
+label as "unknown", never as a fault, because a carrier written by an older build has
+zeros here. `version` stays 1 for the same reason: a bump would make a 0.8.1 data pack
+unreadable to a 0.8.0 app to record a label that older code does not consult.
 
 The embedded UI pack is inflated once into PSRAM and referenced through
 `Backend::Memory`; it is never written to or read from SD. The supplement and
@@ -1150,7 +1175,7 @@ the partition. Read Pico and the Plus use CPFZ instead.
 
 ### Reading-core release layout
 
-`build/cjk_core.dat` (CPFZ) lives at **spiffs +0x15C000** — raw flash
+`build/cjk_core.dat` (CPFZ) lives at **spiffs +0x180000** — raw flash
 `0xE50000` with the readpico/Plus OTA table, `0xB30000` with the Plus
 single-slot table. On the first boot after a full install,
 `SystemCoreFont::releaseToSd()` inflates it and writes:
@@ -1277,3 +1302,26 @@ make a real book disappear.
 
 `selfSize` is the expected file size. Comparing it against the real one is a free
 truncation guard: a build cut short by a power failure cannot pass.
+
+## CloudZao installed-resource record (`/.crosspoint/cloudzao_resources.txt`)
+
+Plain UTF-8 text, rewritten atomically (`.tmp` + `replaceFile`). It exists so a
+resource stays listed on Settings → Device resources after the partner service
+acknowledged its delivery and dropped it from `/push-resources/next`.
+
+```
+CZR1
+<type>\t<path>\t<size>\t<sha256>\n
+```
+
+- `type` is `B` (book), `G` (badge/image) or `F` (font). Any other letter rejects
+  the line, so a future writer cannot make an unknown row deletable.
+- `path` is absolute with no `..`; entries whose file has disappeared are pruned
+  (and the file rewritten) the next time the page reads it.
+- `size` and `sha256` are the delivery's advertised values; they are display and
+  deletion metadata only. Reusing a file for a re-delivery still re-hashes it.
+- At most 64 entries and 8 KiB; a missing `CZR1` magic rejects the whole file
+  rather than resurrecting arbitrary paths from a corrupted card.
+
+Codec: `ports/metalio_plus/components/cpyos_app/plus_resources_record.h`
+(host test `ports/metalio_plus/test/run_plus_resources_record_test.sh`).

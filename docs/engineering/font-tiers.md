@@ -10,7 +10,7 @@ the Metalio E-INK4 Plus port, which share `src/SystemFontPack.cpp`,
 |---|---|---|---:|---|
 | 0 | `CPYOSHanSansSC-UI.ttf` / `cpyos_han_sans.def` | app0, inflated to PSRAM | 296,572 B TTF / 193,766 B carrier | every system UI role, 8–18pt |
 | 0b | `CPYOSWorldScripts-UI.ttf` / `cpyos_ui_ext.def` | app0, inflated to PSRAM | 49,152 B TTF / 25,333 B carrier | UI supplements for Vietnamese, Czech/Polish/Turkish, Hebrew, Arabic, … |
-| 1 | `CPYOSHanSansSC-Core.ttf` / `cjk_core.dat` | data/spiffs at `+0x15C000`; released to `/fonts/CPYOSCJKCore/` | 971,556 B TTF / 642,887 B carrier | reader body text (3,500 common hanzi + ASCII/punctuation) |
+| 1 | `cjk_core.dat`, compressed from `CPYOSHanSansSC-Core.ttf` (3,500) or `CPYOSHanSansSC-Regular-8105.ttf` (8,105) | data/spiffs at `+0x15C000`; released to `/fonts/CPYOSCJKCore/` | Plus: 2,555,704 B TTF / 1,640,306 B carrier · Read Pico XIP: 971,556 B / 642,887 B | reader body text, book titles, and any dynamic CJK in UI rows |
 | 2 | `CPYOSCJK.ttf` (font-extra) | SD | 10.4 MB | optional Ext-A/rare ideographs |
 | 3 | `CPYOSWorldScripts.ttf` (font-extra) | SD | 6.76 MB | optional full non-CJK book text |
 
@@ -80,8 +80,8 @@ The data partition grew from 1.5 MiB to 3 MiB by shrinking both OTA slots from
 | Partition | Old | New |
 |---|---|---|
 | app0 / app1 | `0x730000` each | `0x660000` each (6.375 MiB) |
-| spiffs | `0xdf0000`, `0x200000` | `0xcd0000`, `0x320000` |
-| core carrier | — | spiffs `+0x15C000`, 642,887 B |
+| spiffs | `0xe70000`, `0x180000` | `0xcd0000`, `0x320000` |
+| core carrier | — | spiffs `+0x180000`, 1,640,306 B |
 
 The UI font shrank app0 by ~1.4 MB and the 8pt bitmap by 341 KB, so the image
 still has comfortable headroom in the smaller slot. `partitions.csv`,
@@ -200,6 +200,41 @@ its own ids through `removeFont()` (which prunes every chain), and clearing the
 global map also dropped `UiScriptFont`'s small-language faces until the next
 scale change re-ran `apply()`.
 
+### The reclaim must be paired with a restore
+
+`NetworkStartup::prepare()` releases the font state before the Wi-Fi driver
+allocates. On these targets that state is not only reader-grade memory: the
+supplements -- including the reading core released from the data partition --
+are the **only registered faces covering CJK beyond the ~1,500-codepoint UI
+subset baked into app0**. An unreverted reclaim therefore leaves every screen
+drawn after it boxing characters the partition carries, which is what shipped as
+"晋江书籍列表一堆缺字" in 0.8.2: `CMD:FONTCORE` reported
+`carrier=1 sd=1 ready=1 faceInUse=1 tier=3500 problem=ok` while the same session
+logged `[FCM] missing glyph U+771F/U+6551/U+80E1` -- all of them inside the
+3,500 tier.
+
+So the release is armed for restore by the module that performed it
+(`NetworkStartup::armRenderMemoryRestore` side of the API), and the main loop
+performs it under the render lock when `font_restore::due()` says the network no
+longer needs the room: no driver command in flight, no station bring-up claim,
+no request or download hold, and the quiet floor since the reclaim elapsed.
+`background_work::active()` counts as a hold -- the queue services download too.
+
+Two rules follow, and both are the kind that get broken again:
+
+* A new caller that releases font state **for memory pressure** must go through
+  the same arming. A caller that releases because it is about to load something
+  else (the text-settings preview budget, a reader re-entry) is not under
+  pressure and keeps calling `ensureLoaded()` itself; arming there would only
+  schedule a redundant reload.
+* Do not "fix" this by making `prepare()` keep the supplements. The gate fires on
+  almost every entry on Read Pico (internal free is routinely below the 64 KiB
+  threshold), and the reclaim exists because the driver and TLS need the room.
+  The pairing is what makes it safe, not a smaller release.
+
+`test/font_restore_policy/` pins all four gating terms with a mutation each, and
+`test/file_publish/` pins the publish-outcome table the pack installer uses.
+
 The core UI faces are built at exactly the role sizes of the current
 typography scale (`pointsFor(SETTINGS.uiFontScale)`): 12/14/16 at the default
 Large scale, 8/10/12/14 at Compact, 10/12/14/16 at Standard. Every role gets a
@@ -213,16 +248,32 @@ until the next reader/app entry.
 
 The CJK family never contained Vietnamese tone marks, Czech/Polish/Turkish
 diacritics or Arabic/Hebrew. `ui_script_font` registers a 25 KB supplement whose
-426 codepoints are exactly the non-CJK UI vocabulary. `resolveTextFontId` picks
+438 codepoints are exactly the non-CJK UI vocabulary. `resolveTextFontId` picks
 it for a Czech or Vietnamese label and keeps Chinese labels on the CJK face.
+
+Coverage is compiled in, not guessed: `scripts/build_language_font_coverage.py`
+reads every catalogue (including the English keys a language falls back to) and
+writes `src/LanguageFontCoverage.h`. Today it reports **zero missing codepoints for
+all 36 languages** — app0's two faces were subset from these very catalogues — so
+there is currently no language that needs a font download before it can be read.
+That is a property to keep, not to assume: the accompanying test fails if a future
+translation introduces a script the subset does not carry.
 
 Limits:
 
-* Arabic/Persian render the correct glyphs but **not joined**: the renderer has
-  no GSUB/shaping engine. Thai/Devanagari would need mark positioning and
-  reordering; there are no translations for them yet.
-* Hebrew relies on the existing bidi pass; letters are not shaped, which is
-  correct for Hebrew.
+* Arabic/Persian are drawn through **`lib/MiniBidi`**, which applies UAX#9 reordering
+  and contextual shaping (`do_shape`, including Lam-Alef ligation). The shaped output
+  uses Arabic Presentation Forms (U+FB50–U+FDFF, U+FE70–U+FEFF): **neither app0 face
+  contains a single one of them** (measured 0), and the only face in the image that
+  does is the built-in RTL family — `ubuntu_12_regular.h`, built from Ubuntu +
+  NotoSansHebrew + NotoSansArabic with those intervals added. So Arabic needs no
+  download but does need that fallback reachable, and `SystemFontPack::addFaceId()`
+  clears it as a side effect of `removeFont()`. `typography::apply()` rebinds it;
+  `src/UiRtlFontId.h` and `scripts/tests/test_rtl_fallback.py` hold the details.
+  A static catalogue scan cannot see this class of gap, because the codepoints appear
+  at draw time.
+* Hebrew relies on the same bidi pass; its letters are not shaped, which is correct
+  for Hebrew, and app0 covers them — so it is not in the table's shaping flag.
 * A mixed string such as "中文 Česky" may still choose one face for the whole
   run and draw tofu for the other script. Mixed-script UI labels are avoided;
   per-codepoint fallback is a larger layout change.
@@ -231,10 +282,16 @@ Limits:
 ## Regeneration and tests
 
 ```bash
-python3 scripts/build_ui_font_subset.py          # UI TTF/.def, ext TTF/.def, chars_ui.txt, build/cjk_core.dat
-python3 scripts/build_ui_font_subset.py --check  # fail when an asset is stale
-python3 scripts/generate_data_manifest.py         # adds the core row, verifies the partition layout
+python3 scripts/build_ui_font_subset.py          # UI TTF/.def, chars_ui.txt, cjk_core_<tier>.dat
+python3 scripts/build_ui_font_subset.py --check  # fail when an asset is stale (needs fontTools)
+python3 scripts/build_ui_font_subset.py --check-carriers   # zlib-only: does each .def match its TTF?
+python3 scripts/generate_data_manifest.py --env readpico_pdf_jjwxc  # core row + partition layout
+python3 scripts/generate_pack_manifest.py        # build/readpico-packs.txt (what a device fetches)
+python3 scripts/build_language_font_coverage.py    # src/LanguageFontCoverage.h
+python3 scripts/build_language_font_coverage.py --check
 python3 -m unittest scripts.tests.test_system_font_pack
+python3 -m unittest scripts.tests.test_cpyos_release_packs
+python3 -m unittest scripts.tests.test_language_font_coverage scripts.tests.test_rtl_fallback
 ```
 
 `build_ui_font_subset.py` fails if a UI codepoint has no face. The test suite
@@ -242,13 +299,42 @@ also checks that the supplementary face covers every non-CJK UI codepoint, that
 all three carriers inflate to their committed TTFs, that the C3 pack still fits,
 and that the committed files match a fresh generation.
 
+### Carrier file name vs published asset name
+
+The core is written per tier -- `build/cjk_core_3500.dat` for the XIP layout,
+`build/cjk_core_8105.dat` for a partition wide enough for 8,105 -- because one machine
+building both layouts must not have the second overwrite the first. `build/cjk_core.dat`
+is kept only as an alias for "whichever tier was generated last", so nothing that has to be
+correct may read it by that path: `generate_data_manifest.py` records the tiered file in the
+manifest, and `data_manifest.blob(..., "core")` is how flashers resolve it.
+
+The **published** name is different and deliberately stable: devices fetch
+`cjk_core.dat`, because that is the asset name `readpico-packs.txt` lists and the name
+0.8.0 shipped. `scripts/data_manifest.py` owns that one mapping (`PACK_ASSETS`); the bundler,
+the pack manifest and the Plus installer all read it, and `build_cpyos_release.py` compares its
+own output against `readpico-packs.txt` line by line. Getting this wrong is invisible: a pack
+the manifest does not name downloads as a 404, and the updater logs "data packs skipped for
+this app update" and finishes successfully with no reading font.
+
 ## Known limitations
 
 * Old `/.crosspoint/system_font_*.dat` files from pre-change firmware are no
   longer read; they can be deleted manually to reclaim ~2.5 MB on the card.
-* The core is also present as a downloadable font-extra (`cjk-core`) for
-  app-only upgrades. When both exist the registry de-duplicates by family name;
-  either copy is the same 8,105-character TTF.
+* **The tier is derived from the data partition, not hardcoded.**
+  `scripts/generate_data_manifest.py` measures every tier's carrier
+  (`build_ui_font_subset.py --core-sizes`) and picks the widest one that still ends
+  inside the partition, so the Plus (3.125 MiB spiffs) ships 8,105 while the Read
+  Pico XIP layout (2.0 MiB behind five other blobs) ships 3,500. One shared constant
+  previously forced 3,500 on both, which reduced Plus Han coverage without failing
+  anything; `ports/metalio_plus/test/test_data_layout.py` now fails if the Plus table
+  ever loses the room for 8,105.
+* The core is also offered as a downloadable font-extra (`cjk-core`) for app-only
+  upgrades. **Known defect (open):** on Read Pico that package is the 8,105 face while
+  the automatic carrier is 3,500, and both use the family name and path
+  `CPYOSCJKCore`, so the first boot after a download re-inflates the smaller carrier
+  over it. The tier split (`CPYOSCore3500` automatic, `CPYOSCore8105` downloadable,
+  partition-streamed registration that no longer depends on the SD copy) is specified
+  in `docs/plans/2026-11-26-readpico-unified-pdf-channel-and-fonts.md` §5.
 * `readpico_nightly` still embeds the 33-language pack; the font tiers are
   independent of that switch.
 * The core release is a one-time 2.5 MB SD write after a full install. It is

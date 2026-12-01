@@ -302,8 +302,9 @@ CPYOS 的锚定其实**强于**上游：注解存 `spineIndex` + 章内可见码
 
 ### Batch 3：字体 P1/P2 与其余计划项
 22. 行距百分比覆盖；Libron 目录数据；TTF 预热（仅在性能日志证明需要时）。
-23. 设置分组、CPY 版状态栏 overlay、前端灯图标（先量 35 语言是否溢出）、统一 clang-format 21 pass、
-   `wasTapInRect` 迁移、封面失败 RAM 备忘、`a722472c`（出现详情页时）、`414b3797`（统一测试桩）。
+23. 设置分组（用户决定不做）、CPY 版状态栏 overlay、前端灯图标（先量 35 语言是否溢出）、统一 clang-format 21 pass、
+   `wasTapInRect` 迁移（改为 Rect 重载 + `CMD:TAP` 真机门禁，不做 FreeInkUI 化；理由见"待做"）、
+   封面失败 RAM 备忘、`a722472c`（出现详情页时）、`414b3797`（统一测试桩）。
 
 验收门禁（每批）：三构建 + 宿主测试 + `refresh_soak` 36/36；排版改动额外过
 “16 级 AA / 竖排 / 底部对齐 / JJWXC 气泡”四项；圆角改动过截图 A/B。
@@ -359,6 +360,54 @@ Batch 0 约 1.5–2 周；Batch 1 与 Batch 2 可由两条工作流并行，墙�
   CSS 缓存 14、`SECTION_FILE_VERSION` 89/88。
 - **插件兼容性栈**：`FirmwareIdentity` 词汇表、动态列表索引、固定列表存活、`requires` 过滤；
   列表上限 64。
+- **排版 M2**：CSS `font-size` 在块级生效（标题/`<small>`/`.title`），块字体 provider
+  （`src/ReaderBlockFonts.*`），Section 90/89。
+- **投放修正（2026-11-09）**：列带推送必须发生在**同一屏会话内**（`presentedEpoch_ ==
+  contentEpoch_`），全页/列带/局部清理/无变化跳过/异步推送/全部灰阶提交都推进 epoch。
+  修复前 Home（灰阶页）之后进键盘首帧会拿上一屏的快照做 56×21 条带推送，屏上是首页。
+- **封面失败备忘**：`BookCoverLoader` 用 RAM 失败备忘（封面路径 + 容器大小 + override 状态）
+  取代"每次进 Home 重试"，在库重建/`clearThumbFileCache`/重启时失效；顺带修好
+  `book_cover_loader` 宿主目标（自 Cbz/Fb2 支持起就因缺桩而无法编译），25 项全绿。
+- **排版 M3（已合并、已上机）**：`PageBreakPolicy.h`（孤儿 2/寡行 2/携带 ≤6）、
+  `BlockStyle` 的排版期 `pageBreakBefore/After`+`keepWithNext`、段落 `linesAfterCurrent`、
+  携带整行（含链接/脚注游标/底部对齐重排，不重编号段落），Section 91/90。
+  宿主 `test/layout_m3` 全过并检出两个变异。真机（晋江书 spine 177）：章节页数 15 与合并前一致、
+  起页 `nextStarts=22` 与合并前一致，11 页 / 248 行 / 115 段无 y 逆序、无段落回退、无重复 `final`；
+  `refresh_soak` 热跑 **36/36**；阅读态 PSRAM **2,309,928 / MaxAlloc 2,228,212**
+  （合并前同状态 2,210,776 / 2,097,140，无退化），Home 稳态 3,864,420 / 3,801,076。
+- **排版 M4（已合并、已上机）**：CSS 解析（M4a，缓存 15）＋ `PageBorderBox`（TAG 5，
+  底色先绘/边框后绘、竖排跳过）＋ 解析器对带边框/底色的块发出盒子、跨页按"切边归零"拆分、
+  表格单元与竖排不发。Section **92/91**。宿主 `test/layout_m4` 11 例全过（发射/越界/跨页/
+  强制分页/寡行携带/表格/竖排）并检出两个变异；`layout_m2`/`layout_m3` 仍全绿。
+- **排版 M6（已合并、已上机）**：`::first-letter { font-size: em/rem ≥ 2× }` 触发，
+  2–3× 夹取；前 N 行按缩窄页宽贪心断行后覆盖回最优断行器，`extractLine` 用
+  `max(缩进, capWidth)` 作为断行宽度与绘制起点；首字从首词消费且只消费一个码位；
+  `PageDropCap` 在首行所在页发出，随 M3 携带一起搬页；竖排/表格/无规则零变化。
+  Section **93/92**。宿主 `layout_m6`（几何/3 行后回边距/<2× 与无规则逐字节等同/
+  单字词/竖排/表格 + 2 变异）全过；同书页映射与 M4b 完全一致；真机 `refresh_soak` 36/36。
+- **子页日期头去重**：`drawHeaderTopLine` 不再自绘电池（主题头已画：CPY 胶囊 / Base
+  FreeInkUI header+battery），只保留日期并左置于状态簇；真机热力图页由"两枚电池叠放"
+  变为"日期 + 单枚胶囊"。
+- **排版 M5c（已合并、已上机编译）**：`font-variant: small-caps` 端到端（位 128、大小写映射、
+  3/4 缩放绘制与测量共用同一次遍历；无驻留字面时回退普通路径）。宿主映射用例 20 项。
+- **字体包陈旧文件清理**：启动时只保留当次 `system_font_<crc>.dat`；真机首启删掉 4 份旧包
+  （≈10 MB），见 `[SFP] removed stale font pack …`。
+- **PSRAM 复测口径**（避免误判）：必须"冷启动后只打开一次书"再采样。遍历过多页会让阅读器
+  页面缓存增长（实测同一构建 2,321,312 → 1,834,420 free），那不是回归。冷启动单开：
+  **2,321,312 / MaxAlloc 2,293,748**（合并前 2,309,928 / 2,228,212）；Home 冷启 3,859,784。
+- **`verify_release_artifacts.py` 在 worktree 中不可用（预期）**：它要求
+  `esp_app_desc.project_name ∈ {crossmux, cpyos, cpyos-public}`，而 PlatformIO 用**目录名**作
+  项目名，所以 `.worktrees/upstream-sync` 的构建报 `upstream-sync`。这不是 §6 的 vendor-core
+  失效（那种情况是 `arduino-lib-builder`），RAM 也落在 87–91 KB 的健康带。发版校验仍只在
+  `cpyos` 干净检出/CI 做；worktree 内的门禁改用 `esp_app_desc` 幅度、RAM 带与符号核对。
+- **宿主全量套件盘点（2026-11-09）**：`ctest` 881 项，**96%（844）通过**。37 项失败已逐类归因：
+  11 项 `_NOT_BUILT` 是陈旧目标（`LibraryBuilder` 缺 `Fb2.h` 桩、`InxNavigation`、`Gnu` 等）；
+  其余为**本会话之前就过期的 Python 夹具**（断言上游多布局/旧接口形状，如
+  `check_recent_thumbnails.py` 找 `drawFlow/Grid/List/Icons/Cover`，而 CPYOS 早已合并为
+  `drawDashboard`；`BuiltinFontShrink` 要求三个 CJK 字面区间表相同，而本树 12pt GB2312 与
+  14/16pt 子集本就不同，脚本"拒绝共享"是正确行为）。**修掉的两处是真错**：
+  `TokenBoundary` 的旧真值表与 carried-space 规则冲突（改为实现+HostTest 一致）、
+  `HtmlToPlainText` 标题用例期望段落空行而实现/上游都只给单换行。
 
 ### 构建与真机
 
@@ -371,14 +420,26 @@ Batch 0 约 1.5–2 周；Batch 1 与 Batch 2 可由两条工作流并行，墙�
 | PSRAM（刷后稳态） | **Free 3,859,660（+32.6 KB）；MaxAlloc 3,801,076（+65.5 KB）** |
 | PSRAM（阅读态） | Free 2,127,684 / MaxAlloc 1,998,836（与刷前同状态 2,142,008 / 1,966,068 同量级） |
 | 首启 | 字体包换代触发一次落盘/重建，boot 11.4 s；第二次起 8.9 s，SFP 直接打开新文件 |
-| soak | 冷启动首跑 2 项抖动失败，复跑 **36/36** |
+| soak | 冷启动首跑 2 项抖动失败，复跑 **36/36**（已给 Home 阶段加预热进入，冷启动现为 36/36） |
+| `default` (C3) | **SUCCESS**：RAM 69,768 B (21.3%)、Flash 5,918,477 / 6,553,600 (90.3%) |
+| C3 构建配方（本树） | `sdkconfig.defaults` 是 `KEY=n` 形式，而 `patch_arduino_rom_libc.py` 只认 `# KEY is not set`。先 `cp sdkconfig.defaults <pkg>/esp32c3/sdkconfig`，再把该行换成注释形式（脚本已内置幂等补丁），然后构建；首次失败是 pioarduino 重装框架把副本冲掉，重装后再补即可 |
 | 其他 | 打开书正常；封面缓存按新校验重建一次；无崩溃/欠载 |
+| 分页夹具（新增） | `exp/pagination_soak.py`：读 `CMD:PAGEDUMP` 走 6 页 138 行 65 段，断言页号步进、y 严格递增、段落索引不回退、每段 `final` 只出现一次；M3 前基线通过，作为孤行/寡行/keep-with-next 的设备侧门禁 |
 
 ### 待做
 
-- 排版 M2–M6（块级字号、分页/孤行、边框/表格、逐词字体/small caps、drop caps）。
+- 排版 M3–M6（分页/孤行、边框/表格、逐词字体/small caps、drop caps）。**已完成**，见完成度审计 §3。
 - 字体 P1/P2（行距百分比、Libron、TTF 预热若有性能需要）。
-- Batch 3 其余计划项（设置分组、状态栏 overlay、前端灯图标、clang-format 21、wasTapInRect 迁移、
-  封面失败备忘等）。
-- C3 构建（本轮尚未跑）、az 语言 UI 目视、短语查询实际词典命中（需触摸或补 `CMD:PHRASELOOKUP`）。
-- 内圆角 1:1 标尺照片后写入 `READ_PICO.cornerRadius`（当前 0）。
+- Batch 3 其余计划项（状态栏 overlay、前端灯图标、clang-format 21、`a722472c`、`414b3797`）。
+  - ~~设置分组入口~~：用户 2026-11-09 决定**不做**，沿用 CPYOS 自己的滚动列表。
+  - ~~`wasTapInRect` 迁移~~：用户 2026-11-09 要求"既提高一致性又可调试验证"才做。核对结论：
+    27 处调用的命中矩形**全部**来自绘制同一套布局函数（`gameTouchActionRect` / `*Rect(renderer)`），
+    迁到 FreeInkUI 不会提升几何一致性，只会移除旧桥接层（上游 `d52fc820` 的删除动机），
+    因此只做了两件有据可查的事：①`wasTapInRect(Rect)` 单参数重载，命中与绘制传同一个矩形对象；
+    ②新增串口注入器 `CMD:TAP <逻辑x> <逻辑y>`，真机按手指同路径验证（见完成度审计 §4）。
+    FreeInkUI 化的页面（阅读器面板/书架等）本来就没有 `wasTapInRect`，维持现状。
+- C3 构建：M1–M6 全栈已构建通过（69,760 B / 5,921,339 B，见完成度审计 §4）；此后只改了共享 C++ 的
+  `MappedInputManager`/`ParsedText`/`ReaderActivity` 与串口钩子，**无板级差异**。本轮没有重编 C3 的原因是
+  卷只剩 3.1 GB，而切换 env 会触发框架重装 + libs 拷贝（已知需 ~4.5 GB）；不再冒险破坏同机其他会话的工具链。
+- ~~az 语言 UI 目视~~：已用 `CMD:LANG 2` 在真机上切换并截帧（`Ana ekran` / `Oxumağa davam et` / `Kitabxana`，Ə/ğ 字形正常；集合外的键按既有规则回退英文），随后 `CMD:LANG 35` 恢复中文。~~短语查询设备命中~~：已用三词条 StarDict + `CMD:DICTSELECT`/`CMD:PHRASELOOKUP` 在真机上弹出释义（完成度审计 §5 第 3 项）。
+- ~~内圆角~~：用户 2026-11-09 决定**保持 0**；`README_PICO.cornerRadius` 留作一个像素值的开关。

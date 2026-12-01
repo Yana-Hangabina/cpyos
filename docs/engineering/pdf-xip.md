@@ -226,8 +226,10 @@ web flash**.  `pdfmod` is its own data partition, so it can be replaced while th
 bootloader, partition table, app slots and the spiffs data blobs stay untouched.
 Two doors, one rule (the image must have been built against *this* firmware ELF):
 
-**1. Download it on the device** -- Settings → 应用与维护 → 「PDF 引擎」 →
-**检查更新** (`STR_CHECK_UPDATES`).  `PdfEngineUpdateActivity` then:
+**1. Download it on the device** -- 插件 page (tool drawer → 「插件」) → the pinned
+「PDF 引擎」 row (`STR_PDF_ENGINE_UPDATE`, first row, document icon) → the update
+page starts immediately; images without the native plugin runtime keep the row
+under Settings → 应用与维护 (`CROSSPOINT_PLUGIN_RUNTIME` off).  `PdfEngineUpdateActivity` then:
 
 - reuses a live Wi-Fi session, or associates silently with the last saved
   network (same recipe as the browser, 15 s bound, `NetworkStartup::setMode` so
@@ -427,7 +429,8 @@ python3 scripts/flash_pdf_xip.py --port /dev/cu.usbmodem101 --pdfmod-only
 - **No reflash needed for an engine-only change** (the common case the user
   asked about).  A new MuPDF build for the same app has an unchanged `appTag`,
   so the user copies `pdfmod.bin` to the SD root and taps
-  **Settings → 应用/维护 → 「PDF 引擎」 (PDF engine)** → 确认.  The device reads
+  **插件 → 「PDF 引擎」 (PDF engine)** (or Settings → 应用/维护 where the
+plugins page does not exist) → 确认.  The device reads
   `/pdfmod.bin`, checks the header and the running app's ELF SHA, and only then
   erases and rewrites the `pdfmod` partition — the bootloader, partition table,
   app slots and the data partition are untouched.  A blob built for a different

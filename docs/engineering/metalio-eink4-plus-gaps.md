@@ -231,7 +231,7 @@ Dev-only work that must survive the eventual sync:
 | Area | Files | Conflict point |
 |---|---|---|
 | Responsive/compact home | `src/components/ResponsiveUi.h`, `HomeDashboardLayout.h`, `InxRecentActivity.{h,cpp}`, `EpubReaderActivity.h` | Public has a fixed 318/140/370 px layout; dev computes it from the panel |
-| Small-screen targets | `platformio.ini` (EEGO A4 / Metalio E-Ink 4 partition overrides), `partitions_readpico.csv`, `scripts/nightly_targets.py`, `scripts/git_branch.py` | Public platformio has release-only `readpico_jjwxc`; never copy the whole file |
+| Small-screen targets | `platformio.ini` (EEGO A4 / Metalio E-Ink 4 partition overrides), `partitions_readpico.csv`, `scripts/nightly_targets.py`, `scripts/git_branch.py` | Public platformio has release-only `readpico_pdf_jjwxc`; never copy the whole file |
 | Docs | `docs/engineering/small-screen-targets.md`, `eego-a4.md`, `metalio-eink4.md`, `index.md` | Merge entries; do not replace `index.md` |
 | Debug hooks | `src/main.cpp` `PUTFILE`, `HEAPINFO`, `FEXT*`, `DETAIL`; `Activity.h` `debugOpenJjwxcImport` | Public has `OTAPROBE`/standby; the private hook must stay out of public |
 
@@ -253,7 +253,7 @@ Least-risk plan after the first hardware session:
    `esp_app_desc.project_name` and that the readpico ELF has **0**
    `PlusTransferActivity`/port symbols.
 4. Sync dev→public only at release, with an explicit file list; reapply public
-   release files (LICENSE, site, user guide, `readpico_jjwxc`).
+   release files (LICENSE, site, user guide, `readpico_pdf_jjwxc`).
 5. Never commit `src/jjwxc`, `ACCOUNT.txt`, cookies/tokens, `.scratch`,
    `artifacts`, `build`, `managed_components`, or device screenshots.
 

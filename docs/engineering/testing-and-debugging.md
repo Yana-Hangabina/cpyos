@@ -105,6 +105,114 @@ script or workflow changes, run the focused checks and report any limitations.
    - Add `vTaskDelay(1)` in tight loops
    - Check for blocking I/O operations
 
+### Crash self-diagnosis without serial logs
+
+Field reports arrive as a photograph of the crash screen and nothing else, and
+for a long time that screen could not carry a diagnosis. Both halves of that
+problem were fixed in one pass; the two crashes that triggered it were:
+
+```
+assert failed: spi_flash_disable_interrupts_caches_and_other_cpu
+    cache_utils.c:127 (esp_task_stack_is_sane_cache_disabled())
+abort() was called at PC 0x423569f3 on core 1
+```
+
+The first is an internal-flash operation on a task whose stack lives in PSRAM:
+disabling the cache takes the caller's own stack away, so IDF aborts rather than
+failing the call. The render task (`ActivityManagerRender`) has a 64 KB PSRAM
+stack because the CFF interpreter needs a 16 KB frame, and it also runs
+`Activity::onEnter()`/`onExit()`.
+
+The second is an empty `std::function`. This build is `-fno-exceptions`, yet
+libstdc++ still *throws* `bad_function_call`; with no landing pad in any
+application frame it reaches `std::terminate` and `abort()`. `0x423569f3` in the
+0.8.2 image is `__cxxabiv1::__terminate`, which is the whole message: no cause,
+no trace, not even which page.
+
+Neither produced a backtrace in the field, for two independent reasons that both
+mattered:
+
+* `__wrap_panic_print_backtrace()` required the stack pointer to be in DRAM
+  before capturing a single word, and a PSRAM-stacked task fails that test -- so
+  the capture was skipped on exactly the tasks that crashed;
+* `CrashActivity` displayed only `panicMessage`, one line, and the SD report kept
+  only a 64-byte copy.
+
+**What the crash screen shows now.** `HalSystem::getCrashContext()` returns a
+fixed-record snapshot kept in `RTC_NOINIT_ATTR`, and both `crash_report.txt` and
+`CrashActivity` render it (monospace, up to 12 lines, scroll-free):
+
+```
+ver 0.8.2  up 41223ms
+task ActivityManagerRender core 1 sp 3c8a41c0
+screen EpubReader stage render
+pc 423569f3 lr 420e1c22
+ret 420e1c22 420df710 420de8a4 4204c318
+     42041a90 400810a4 ...
+mem free 41208 largest 28660 psram 3670216
+throw _ZNKSt9exception4whatE   (only after an uncaught exception)
+```
+
+* `screen`/`stage` come from `ActivityManager`, which stamps the current activity
+  and phase (`enter`, `exit`, `render`, `loop`, `loop-exclusive`) before calling
+  into it -- this is what answers "which page did it die on" without a repro.
+* `ret` is a filtered word scan of the stack: only values inside the instruction
+  ranges (`esp_ptr_executable`) are kept, because a stack holds many stale words
+  that look like addresses and a bogus frame is worse than none. These are return
+  addresses, so resolve them with `xtensa-esp32s3-elf-addr2line -f -C -i -e
+  firmware.elf <addr>` and expect one frame earlier than the call site.
+* `mem`/`psram`/`up` are refreshed once per second from the loop task, so the
+  numbers are those of the last second before the crash.
+* `throw` is written by a `std::set_terminate` handler that names
+  `abi::__cxa_current_exception_type()`; a `std::set_new_handler` names
+  allocation exhaustion. The name is *mangled on purpose*: demangling allocates,
+  and an abort handler must not allocate. Decode it with `c++filt` on the host.
+
+**Proving it on the bench** (bench builds only, `-DCROSSPOINT_SERIAL_BENCH=1`):
+
+```
+CMD:CRASHTEST guarded  -> the owner degrades, device stays up, one `CB` log line
+CMD:CRASHTEST func     -> deliberate bad_function_call; check the crash screen
+CMD:CRASHTEST new      -> deliberate 1 GiB `new`; check `throw`/`mem` lines
+CMD:CRASHTEST flash    -> forces the guard refused and reads the core carrier
+```
+
+`guarded` and `flash` are the *degradation* proof: the failing operation returns
+"unknown" and the device keeps running. `func` and `new` are the *report* proof:
+they crash on purpose so the screen can be photographed. A `cb-fixture` comment
+marks those two lines; the callback gate honours the marker only per line, so it
+cannot spread into product code.
+
+**The two invariants, and what enforces them.** Each has exactly one owner, and
+neither is allowed a per-site exception:
+
+| Invariant | Owner | Enforced by |
+|---|---|---|
+| internal flash needs an internal-RAM stack | `memory::guardInternalFlash()` (`lib/Memory/StackSafety.{h,cpp}`) | `python3 scripts/tests/test_internal_flash_guard.py` |
+| never invoke a possibly-empty `std::function` bare | `callbacks::call` / `callOr` (`lib/Callbacks/InvokeCallback.{h,cpp}`) | `python3 scripts/tests/test_callback_invocation_guard.py` |
+
+The flash gate walks every call site in `src/` and `lib/`, requires the guard in
+the same function, rejects file-local predicates that re-derive the rule instead
+of delegating, and checks that a *refused read is never cached as "absent"* --
+the distinction that keeps a working language pack from becoming permanent
+English. It also classifies `Activity::onEnter()`/`onExit()` bodies: a hook may
+not touch internal flash or allocate through a throwing operator, because which
+task runs a hook depends on who opened the Activity.
+
+Both gates carry fixtures for both verdicts and a floor on the number of sites
+found, so a regex that stops matching cannot report a green over zero files. The
+host regressions `test/stack_safety/` and `test/invoke_callback/` compile the
+real owners and include mutation steps.
+
+**Accepted cost, recorded here so it is not re-litigated per bug**: repeated
+crashes do *not* make the device boot into a safe mode. The user's decision was
+that a wrong boot can destroy reading progress while a crash screen only costs a
+photo, and the crash counter is a heuristic classifier (deliberate restarts,
+brown-outs and watchdogs all look similar). The evidence stays on the screen and
+in `/.crosspoint/crash_report.txt`. `CMD:CRASHSTATS` reports the consecutive-crash
+count and the last two crash PCs for correlation; a field report that matches a
+known class needs no further triage.
+
 ### EPUB memory fallback on devices without PSRAM
 
 Styled chapter parsing stops below 48 KiB free heap or 16 KiB largest block.
@@ -282,6 +390,88 @@ GitHub publish job can continue.
 
 ---
 
+### Which host suites give trustworthy signal today
+
+`python3 -m unittest discover -s scripts/tests` is the entry point CI uses, but on a tree
+carrying several agents' in-flight work it is not a pass/fail oracle. Measured on 2026-11-25
+with 100 dirty files: `Ran 325 tests ... FAILED (failures=15, errors=57, skipped=7)`, and the
+majority of those errors are the tests' own host stubs failing to compile, not product code.
+Treat a red discovery run as three different problems:
+
+1. **Stub drift** -- the test embeds a private copy of `GfxRenderer`/`SdCardFont`/activity
+   internals, and the real class moved (missing `supplementalFontMap_`, changed
+   `SdCardFontFileInfo` signatures). Fix the stub in the same commit as the production change;
+   do not delete the assertion.
+2. **Toolchain difference** -- Apple clang turns on `-Wnon-c-typedef-for-linkage`, which the
+   suites compile with `-Werror`. CI runs ubuntu runners, so this is local noise; reproduce it
+   there before "fixing" code for it.
+3. **Real regression** -- an `AssertionError` about behaviour. That is the case the suite
+   exists for.
+
+Suites that need no fontTools and no compiled stubs, and therefore read the same on any
+machine, are the ones to trust when the tree is mid-flight:
+
+```bash
+python3 -m unittest scripts.tests.test_language_font_coverage   # coverage table + it compiles the header
+python3 -m unittest scripts.tests.test_rtl_fallback             # the RTL/shaping chain
+python3 -m unittest scripts.tests.test_system_font_pack         # carriers, tiers, spiffs budget
+python3 -m unittest scripts.tests.test_cpyos_release_packs      # release bundle completeness
+python3 -m unittest scripts.tests.test_nightly_release scripts.tests.test_release_artifacts
+python3 ports/metalio_plus/test/test_data_layout.py             # Plus partition/pack addresses
+python3 scripts/build_language_font_coverage.py --check          # and --check for the other generators
+```
+
+Three of those gates now run as a named CI step (`Run font and data-layout gates` in
+`ci.yml`): the coverage-table check, the carrier check and the Plus layout test, because none
+of them need a build. The two manifest checks stay out of CI --
+`generate_data_manifest.py --env <env> --check` and `generate_pack_manifest.py --check` read
+`build/*.dat`, which only exist after `pio run`, so they belong to the release round:
+
+```bash
+python3 scripts/generate_data_manifest.py --env readpico_pdf_jjwxc --check
+python3 scripts/generate_pack_manifest.py --check
+```
+
+The second one matters more than it looks: `build/readpico-packs.txt` is what a device reads
+to know which data packs to download and where to write them, and it went stale to five lines
+(losing the reading core) on a tree where nobody had re-run it. `build_cpyos_release.py`
+additionally compares the bundle against it line by line, because a pack the manifest does not
+name is downloaded as a 404 and then **skipped without failing the update** -- see
+[font tiers](font-tiers.md) and the PDF-channel plan kept in the development tree (not published)
+§15.13.
+
+### Compile-checking one file without a PlatformIO build
+
+`python3 scripts/check_compilation.py src/Foo.cpp [more...]` replays the recorded
+`compile_commands.json` entry for each file with `-fsyntax-only`. It is the cheap answer to
+"does this still compile in the shipping configuration" when a full `pio run` is
+inappropriate: no writable `~/.platformio` needed, no Arduino-core reinstall (which costs
+minutes and several GB of peak disk, and rewrites shared packages other sessions may be
+building against), nothing deleted from another environment's build directory, and seconds
+instead of ~19 minutes. Run from the repo root; `--db` selects a different database.
+
+The printed header line identifies what the flags came from (compiler plus the interesting
+defines such as `CROSSPOINT_PDF_XIP` / `CROSSPOINT_SYSTEM_FONT_PACK` / `BOARD_HAS_PSRAM`),
+because a compile database belongs to whichever environment was built last and that is the
+only way to know which configuration you just validated.
+
+Three limits, so it is not mistaken for a build:
+
+* it does not link -- a symbol declared but never defined still passes;
+* a source that the recorded build never compiled is reported as an **error**, not skipped:
+  a new file needs a real build, and a silent skip would read as a pass;
+* the database is a snapshot. After a `platformio.ini` flag change it is stale, so the
+  defines line must be read, not assumed.
+
+Use it as a pre-flight, not as the release gate: `pio run -e readpico_pdf_jjwxc` plus the
+`esp_app_desc`/`strings` checks (AGENTS.md 38.6, 11.10) remain the only proof that code
+reached an image.
+
+A test that skips because a dependency is missing is not a pass: `test_system_font_pack`
+skips five assertions wherever fontTools is absent, which includes CI, because `ci.yml`
+installs only pioarduino. That gap is why `--check-carriers` and the cmap-reading coverage
+generator exist (see [font tiers](font-tiers.md)).
+
 ## Serial Monitoring and Live Debugging
 
 ### Serial Monitor Options
@@ -357,3 +547,39 @@ See [download memory](network-memory-validation.md) for the BLE/static-heap
 findings, foreground statistics lifetime, diagnostic review and hardware
 regression procedure. The production lifecycle check runs as
 `DownloadMemoryLifecycle` in the host suite.
+
+## Fault codes: what the crash screen and the report file share
+
+The crash screen is the artifact a field reporter can produce, so everything that
+can end in a crash, a reboot or a hang is recorded in a 16-slot RTC ring
+(`lib/Diagnostics/FaultLog.{h,cpp}`) and printed there as language-neutral codes
+(`PNC-`, `STK-`, `CBK-`, `TSK-`, `PNL-`, `STR-`; the vocabulary and its value bands
+live in `lib/Diagnostics/FaultCodes.h`). Codes rather than sentences because the
+embedded English i18n blob has no room for new prose, and because a code in a
+photograph from an older build still decodes after an upgrade.
+
+Recording happens at the owners, not at the callers' discretion:
+
+* `memory::guardInternalFlash(site, detail)` -- a refusal is a code, so a flash site
+  cannot be added without naming itself.
+* `callbacks::noteEmpty(tag)` -- every skipped callback is counted (`CBK-01`, detail =
+  the site index; `TSK-07` when the site table is full).
+* `fault::notePanicAbort()` / `noteCppFailure()` in `lib/hal/HalSystem.cpp` -- the
+  death itself, classified from the panic text or the exception type, with the
+  assert's `file:line` kept separately.
+* `fault::onBoot()` -- the two deaths no panic hook sees (task watchdog, brown-out),
+  named from `esp_reset_reason()`.
+
+Reading a report:
+
+```
+fault=STK-08x2 PNC-06x1 +3      at=cache_utils.c:127
+```
+
+`+3` means three further entries did not fit on this page -- tap or press Confirm to
+page, Back leaves the screen. `crash_report.txt` carries one explanatory line per
+code (`fault::formatDetail`) plus `cb site <index> <tag>`, and `CMD:FAULTS` in a bench
+build prints the same ring over serial. Gates and host suites:
+`scripts/tests/test_fault_codes.py` (vocabulary reachability, tag/band agreement, line
+capacity), `test/record_faults` (ring behaviour, five mutations), `test/stack_safety`
+and `test/invoke_callback` (the owners actually record).
