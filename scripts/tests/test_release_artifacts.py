@@ -156,6 +156,29 @@ class DataManifestTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             v.check_data_manifest(self.root)
 
+    def test_freshness_check_uses_the_same_layout_as_the_image(self):
+        """build/data_manifest.txt is one filename shared by two partition layouts.
+
+        The 0.8.8 release job failed exactly here: the image was verified against
+        partitions_readpico_xip.csv while the freshness check re-generated with the
+        generator's own default table, so a correct XIP manifest was reported stale. This
+        fake generator records what it was asked for.
+        """
+        self.write_manifest(b'PYDB' + b'\0' * 60)
+        scripts = self.root / 'scripts'
+        scripts.mkdir()
+        (scripts / 'generate_data_manifest.py').write_text(
+            'import pathlib, sys; '
+            'pathlib.Path(__file__).with_name("argv.txt").write_text(chr(10).join(sys.argv))'
+            + chr(10))
+        recorded = scripts / 'argv.txt'
+        v.check_data_manifest(self.root, 'partitions_readpico_xip.csv')
+        text = recorded.read_text()
+        self.assertIn('--partitions', text)
+        self.assertIn('partitions_readpico_xip.csv', text)
+        recorded.unlink()
+        v.check_data_manifest(self.root)
+        self.assertNotIn('--partitions', recorded.read_text())
     def test_missing_blob_is_rejected(self):
         self.write_manifest(b'PYDB' + b'\0' * 60)
         (self.root / 'build/pinyin.dat').unlink()

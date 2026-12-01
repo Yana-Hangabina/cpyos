@@ -95,7 +95,10 @@ if [ "$VERIFY_ONLY" -eq 0 ]; then
   # key count, and a stale one is rejected whole -- 33 languages silently fall
   # back to English with no error anywhere.  Regenerating takes a second.
   echo "=== 2b. data manifest (i18n pack key count must match this build) ==="
-  ~/.platformio/penv/bin/python scripts/generate_data_manifest.py >/tmp/pdf_chain_manifest.log 2>&1
+  # --env is not optional here: the script's default table is the non-XIP layout, while
+  # $ENV declares partitions_readpico_xip.csv. With the default the six packs get written
+  # to spiffs+0x0.. measured from the wrong base (0xCD0000 instead of 0xDF0000).
+  ~/.platformio/penv/bin/python scripts/generate_data_manifest.py --env "$ENV" >/tmp/pdf_chain_manifest.log 2>&1
   grep -E "blob|partition" /tmp/pdf_chain_manifest.log | tail -3
 
   if [ "$SKIP_FLASH" -eq 0 ]; then
