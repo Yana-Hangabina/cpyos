@@ -111,14 +111,25 @@ int mirrorVprintf(const char* fmt, va_list args) {
     return s_original != nullptr ? s_original(fmt, args) : vprintf(fmt, args);
 }
 
+SemaphoreHandle_t s_gate = nullptr;
+volatile bool s_paused = false;
+
 void flushRing() {
     if (!s_storageReady) return;
+    if (s_paused) return;
     if (g_portRadioBusy) return;  // radio needs the internal DMA blocks
-    if (s_lock == nullptr || xSemaphoreTake(s_lock, pdMS_TO_TICKS(200)) != pdTRUE) return;
+    if (s_gate == nullptr || xSemaphoreTake(s_gate, 0) != pdTRUE) return;  // sleep gate held
+    if (s_lock == nullptr || xSemaphoreTake(s_lock, pdMS_TO_TICKS(200)) != pdTRUE) {
+        xSemaphoreGive(s_gate);
+        return;
+    }
     const bool dirty = s_dirty > 0;
     if (dirty) s_dirty = 0;
     xSemaphoreGive(s_lock);
-    if (!dirty) return;
+    if (!dirty) {
+        xSemaphoreGive(s_gate);
+        return;
+    }
 
     static char chunk[kChunk];
     for (;;) {
@@ -138,12 +149,16 @@ void flushRing() {
             Storage.remove(kLogPath);
         }
         HalFile f = Storage.open(kLogPath, O_WRONLY | O_CREAT | O_APPEND);
-        if (!f) return;
+        if (!f) {
+            xSemaphoreGive(s_gate);
+            return;
+        }
         f.write(reinterpret_cast<const uint8_t*>(chunk), n);
         f.flush();
         f.close();
         vTaskDelay(pdMS_TO_TICKS(20));
     }
+    xSemaphoreGive(s_gate);
 }
 
 void mirrorTask(void*) {
@@ -157,6 +172,19 @@ void mirrorTask(void*) {
 }
 
 }  // namespace
+
+// Exported (defined outside the anonymous namespace): the sleep gate hooks.
+void plusLogMirrorPause() {
+    if (s_gate == nullptr) s_gate = xSemaphoreCreateMutex();
+    if (s_gate == nullptr) return;
+    xSemaphoreTake(s_gate, portMAX_DELAY);
+    s_paused = true;
+}
+
+void plusLogMirrorResume() {
+    s_paused = false;
+    if (s_gate != nullptr) xSemaphoreGive(s_gate);
+}
 
 // Strong definition of the weak hook declared in Logging.cpp: every shared
 // LOG_* line lands in the same ring as ESP_LOG, so the card copy is complete.

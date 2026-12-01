@@ -146,6 +146,8 @@ extern "C" bool plus_embedded_font_enabled(void) {
 extern "C" void plus_epd_set_transient_wave(int value);
 extern "C" int plus_epd_transient_wave(void);
 extern "C" void plus_boot_hang_request(void);
+extern "C" void plus_sd_health_pause(void);
+extern "C" void plus_sd_health_resume(void);
 #include "I18n.h"
 #include "I18nPack.h"
 #include "KOReaderCredentialStore.h"
@@ -628,6 +630,16 @@ extern "C" void cpyos_shell_demo(void) {
     // Mirror ESP_LOG to the card before anything else: the USB console has
     // died mid-session before, and then there is no other trace.
     plusLogMirrorStart();
+    // Keep background SD writers out of the light-sleep park/remount window.
+    HalPowerManager::setSdSleepGateHooks(
+        [] {
+            plusLogMirrorPause();
+            plus_sd_health_pause();
+        },
+        [] {
+            plus_sd_health_resume();
+            plusLogMirrorResume();
+        });
     // Non-Activity workers (the JJWXC cache queue service) enable the radio
     // through NetworkStartup::setMode(), which needs the renderer to reclaim
     // render memory. Registering it once here keeps those workers on the same
@@ -4049,8 +4061,14 @@ extern "C" void cpyos_shell_loop(void) {
         if (gpio.wasAnyPressed() || gpio.wasAnyReleased() || gpio.wasTouchActivity()) {
             lastActivityMs = nowMs;
         }
+        // 31 is the "Never" sentinel (SLEEP_TIMEOUT_NEVER_MINUTES), not a
+        // thirty-one minute timeout. Multiplying it made a device set to Never
+        // lock itself every 31 minutes (wake.log had repeated 1,860,0xx ms
+        // entries), which drags it through the light-sleep path for no reason.
         const unsigned long timeoutMs =
-            static_cast<unsigned long>(SETTINGS.sleepTimeoutMinutes) * 60000UL;
+            SETTINGS.sleepTimeoutMinutes >= CrossPointSettings::SLEEP_TIMEOUT_NEVER_MINUTES
+                ? 0UL
+                : static_cast<unsigned long>(SETTINGS.sleepTimeoutMinutes) * 60000UL;
         if (timeoutMs != 0 && !activityManager.isStandbyActivity() && !activityManager.isSleepActivity() &&
             nowMs - lastActivityMs >= timeoutMs) {
             // The old WiFi.getMode()==NULL condition made one network session

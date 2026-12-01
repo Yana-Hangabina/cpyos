@@ -14,3 +14,10 @@
 // not print cookies or passwords.
 
 void plusLogMirrorStart();
+
+// Sleep gate: the light-sleep park unmounts and remounts the FATFS volume, so no
+// other task may sit inside a VFS write when it runs (esp_vfs_fat_unregister_path
+// asserts on a held volume lock). Pause waits for an in-flight flush and keeps
+// the flusher out until Resume; log lines keep landing in the RAM ring.
+void plusLogMirrorPause();
+void plusLogMirrorResume();

@@ -42,6 +42,8 @@ int s_lastError = 0;
 volatile uint32_t s_wakeSeq = 0;
 volatile uint8_t s_wakeReason = 0;
 bool s_debugAllowUsbSleep = false;
+HalPowerManager::SleepGateFn s_sdGatePause = nullptr;
+HalPowerManager::SleepGateFn s_sdGateResume = nullptr;
 
 // Survives a panic reset but not a power loss. The shell reads it on the next
 // boot: a stage number means the panic happened inside the park/sleep/restore
@@ -279,6 +281,11 @@ bool HalPowerManager::pendingWake(uint32_t* stage, uint8_t* reason) {
 
 void HalPowerManager::setDebugAllowUsbSleep(const bool allow) { s_debugAllowUsbSleep = allow; }
 
+void HalPowerManager::setSdSleepGateHooks(SleepGateFn pause, SleepGateFn resume) {
+    s_sdGatePause = pause;
+    s_sdGateResume = resume;
+}
+
 bool HalPowerManager::debugUsbSleepAllowed() { return s_debugAllowUsbSleep; }
 
 bool HalPowerManager::lightSleep(const HalGPIO& gpio) const {
@@ -331,6 +338,18 @@ HalPowerManager::LightSleepWakeReason HalPowerManager::lightSleepFor(uint32_t se
     }
 
     unsigned applied = 0;
+    // Hold every background SD writer off the card from before the FATFS park
+    // until after the wake remount. Without this the mirror's periodic write can
+    // still own the volume lock when the unmount runs, which asserts in
+    // _lock_close and panics the whole device (field: stage 12, 5th wake).
+    struct SdGateGuard {
+        SdGateGuard() {
+            if (s_sdGatePause != nullptr) s_sdGatePause();
+        }
+        ~SdGateGuard() {
+            if (s_sdGateResume != nullptr) s_sdGateResume();
+        }
+    } sdGateGuard;
     // Restores whatever was parked and reports Failed. Used only before the CPU
     // actually sleeps: after a successful wake the restore runs on its own so a
     // single failing step still gets logged with its own code.

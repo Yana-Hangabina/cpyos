@@ -39,10 +39,11 @@ public:
   // light sleep must not park. The open HalFiles are invalid afterwards and
   // their owners reopen them.
   //
-  // The volume stays mounted on purpose. This board powers the card from the
-  // always-on rail and light sleep retains RAM, so FatFS's cached metadata is
-  // never lost; unmounting would also make the SD health watchdog (raw fd, 15 s
-  // probe, reboot after two misses) tear the device down during a long standby.
+  // The volume stays mounted across the sleep itself (unmounting would make the
+  // SD health watchdog's raw-fd probe fail and reboot the device). Wake instead
+  // re-runs the whole mount ladder (see restoreAfterLightSleep): the card stops
+  // answering while the SDMMC clock is stopped, so reopening descriptors against
+  // the old mount is not enough.
   // It refuses while any HalFile/DIR is open, because deep sleep ends the
   // process and must not abandon a handle mid-write.
   bool prepareForDeepSleep();

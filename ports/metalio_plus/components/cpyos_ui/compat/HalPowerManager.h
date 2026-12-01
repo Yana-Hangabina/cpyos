@@ -73,6 +73,12 @@ public:
   // Bench only: let Standby park even while USB is attached, so the caller
   // path can be reproduced without unplugging. Product code never sets this.
   static void setDebugAllowUsbSleep(bool allow);
+  // Sleep gate: the port registers callbacks that pause every background SD
+  // writer (log mirror, SD health probe) across the park/unmount/remount, so no
+  // task can hold the FATFS volume lock while esp_vfs_fat_sdcard_unmount runs
+  // (that assertion panics: _lock_close xQueueGetMutexHolder(h) == NULL).
+  using SleepGateFn = void (*)();
+  static void setSdSleepGateHooks(SleepGateFn pause, SleepGateFn resume);
   static bool debugUsbSleepAllowed();
   const char* debugModeMutexHolderName() const { return "(none)"; }
   // Parks the hardware, sleeps for `seconds`, restores it, and reports why it
