@@ -10,15 +10,17 @@ facts. By default nothing is written.
 With --write it programs exactly the regions that same decide() asked for, which
 is the strongest available evidence that the page will write the right bytes: the
 plan, the parser and the decision are the shipped modules, not a reimplementation.
-It refuses to run unless --confirm names the computed action, refuses any region
-that covers the factory bytes at spiffs+0x80000, never writes the bootloader,
-partition table or otadata during an upgrade, and never erases the chip. Afterwards
-it re-reads the device and requires every region to match and both slots to carry
-the plan's own version string.
+It refuses to run unless --confirm names the computed action, requires --backup so
+the table, otadata and both app slots are read out first (this board has no BOOT or
+RESET button, so a bad write must be recoverable from what the host kept), refuses any
+region that covers the factory bytes at spiffs+0x80000, never writes the bootloader,
+partition table or otadata during an upgrade, and never erases the chip. Afterwards it
+re-reads the device, requires every region to match and both slots to carry the plan's
+own version string, then watches one cold boot.
 
     python3 exp/flash_plan_probe.py --plan /tmp/plans/install-plan-readpico.json \
         --release dist/cpyos/0.8.8 [--port /dev/cu.usbmodem101] [--dry-run] \
-        [--write --confirm upgrade]
+        [--write --confirm upgrade --backup device/pre-0.8.8-readpico]
 
 Exit status: 0 when the device was read and decide() returned a non-blocked action
 whose layout matches the plan (with --write: and the device converged onto the
@@ -225,6 +227,28 @@ def boot_check(port: str, want_version: str, seconds: int = 25) -> dict:
     }
 
 
+def back_up(plan, port, baud, directory: pathlib.Path) -> list[str]:
+    """Read the regions about to be touched before touching them.
+
+    ports/metalio_plus/scripts/flash_metalio_plus.py refuses to write without a full backup
+    for the same reason: this board has no BOOT or RESET button, so a write that goes wrong
+    has to be recoverable from what the host kept. Read Pico's bootloader and partition table
+    are not rewritten by an upgrade, so the app slots plus table and otadata are the whole
+    blast radius.
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    saved = []
+    sizes = {row['offset']: row['size'] for row in plan['partitions'] if row['type'] == 0}
+    regions = [(plan['tableAddress'], 0x1000, 'partitions'), (plan['otadataAddress'], 0x2000, 'otadata')]
+    regions += [(slot['offset'], sizes[slot['offset']], f'app{slot["index"]}') for slot in plan['slots']]
+    for address, size, label in regions:
+        blob = read_region(port, baud, address, size, label)
+        target = directory / f'{label}_{address:06x}.bin'
+        target.write_bytes(blob)
+        saved.append(f'{target.name} {len(blob)} B')
+    return saved
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--plan', required=True)
@@ -238,6 +262,9 @@ def main(argv=None) -> int:
     parser.add_argument('--dry-run', action='store_true', help='with --write: print the plan, write nothing')
     parser.add_argument('--boot-seconds', type=int, default=25,
                         help='how long to watch the boot banner after writing (0 skips the boot check)')
+    parser.add_argument('--backup', default=None,
+                        help='with --write: read the partition table, otadata and both app '
+                             'slots into this directory first (required for a real write)')
     args = parser.parse_args(argv)
 
     plan = json.loads(pathlib.Path(args.plan).read_text(encoding='utf-8'))
@@ -259,6 +286,12 @@ def main(argv=None) -> int:
     if args.dry_run:
         print('dry run: would write ' + ', '.join(f'{p["path"]}@{hex(p["offset"])}' for p in verdict['parts']))
         return 0
+    if not args.backup:
+        raise SystemExit('--write needs --backup DIR: the table, otadata and both app slots are '
+                         'read into DIR first, because this board cannot be forced into the ROM '
+                         'by a button if a write goes wrong')
+    directory = pathlib.Path(args.backup)
+    print('backup: ' + ', '.join(back_up(plan, port, args.baud, directory)))
     write_plan(release, verdict['parts'], port, args.baud)
 
     print('--- re-reading the device after the write ---')
