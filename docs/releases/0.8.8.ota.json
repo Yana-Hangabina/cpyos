@@ -5,7 +5,8 @@
     "An upgrade rewrites only the slots, packs and engine that changed",
     "JJWXC sign-in failures now name which one happened",
     "A device-approval wait can be resent instead of hanging",
-    "Partition layout and language pack are unchanged from 0.8.7"
+    "Partition layout is unchanged, so 0.8.7 devices upgrade in place",
+    "PDF needs this release's engine; the web installer writes it"
   ],
   "zh": [
     "网页刷机会自己判断该升级还是完整安装",
@@ -13,6 +14,7 @@
     "升级只重写真正有变化的槽、数据包与引擎",
     "晋江登录失败现在说清是哪一种失败",
     "主设备审批超时可重发，不再干等",
-    "分区布局与语言包未变，0.8.7 可直接升级"
+    "分区布局未变，0.8.7 可直接升级",
+    "PDF 需要本次配套的新引擎，刷机页会自动写入"
   ]
 }
