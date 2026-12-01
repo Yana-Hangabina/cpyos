@@ -1,0 +1,271 @@
+/* Page wiring for the CPYOS installer.
+ *
+ * All decisions live in plan.js/decide(); this file only renders what came back
+ * and resolves the two user answers (go / don't go, clear settings or not).
+ * The copy states the consequence of the detected state before anything is
+ * written, because "will this keep my Wi-Fi and books?" is the only question a
+ * user actually has at this point.
+ */
+
+import { cancel, run } from './browser.js';
+import { actionLabel } from './plan.js';
+
+const $ = (id) => document.getElementById(id);
+
+let pending = null;
+let busy = false;
+
+const PACK_LABEL = {
+  match: '与发布一致',
+  write: '需要更新',
+  unknown: '无法读取',
+};
+
+function setStatus(text, kind = '') {
+  const node = $('flash-status');
+  if (!node) return;
+  node.textContent = text;
+  node.dataset.kind = kind;
+}
+
+function setProgress(percent, visible = true) {
+  const node = $('flash-progress');
+  if (!node) return;
+  node.hidden = !visible;
+  if (Number.isFinite(percent)) node.value = Math.max(0, Math.min(100, percent));
+}
+
+function log(text) {
+  const node = $('flash-log');
+  if (!node) return;
+  node.textContent = `${node.textContent}${text}\n`.slice(-16000);
+  node.scrollTop = node.scrollHeight;
+}
+
+function setBadge(text) {
+  const node = $('fc-badge');
+  if (node) node.textContent = text;
+}
+
+function resetCard() {
+  const card = $('flash-card');
+  if (card) card.hidden = true;
+  for (const id of ['flash-go', 'flash-cancel', 'fc-clear-row', 'fc-warn']) {
+    const node = $(id);
+    if (node) node.hidden = true;
+  }
+  const clear = $('fc-clear');
+  if (clear) clear.checked = false;
+  setProgress(0, false);
+}
+
+function packSummary(decision, plan) {
+  const total = plan.parts.filter((part) => part.role === 'pack').length;
+  if (!total) return '—';
+  if (decision.action === 'install') return `${total} 个数据包将写入`;
+  const counts = { match: 0, write: 0, unknown: 0 };
+  for (const status of Object.values(decision.diff?.packs || {})) counts[status] = (counts[status] || 0) + 1;
+  const parts = [];
+  if (counts.match) parts.push(`${counts.match} 个${PACK_LABEL.match}`);
+  if (counts.write) parts.push(`${counts.write} 个${PACK_LABEL.write}`);
+  if (counts.unknown) parts.push(`${counts.unknown} 个${PACK_LABEL.unknown}`);
+  return `${parts.join('，')}（共 ${total} 个）`;
+}
+
+function engineLabel(decision) {
+  const status = decision.diff?.engine;
+  if (!status || status === 'n/a') return '不适用';
+  return PACK_LABEL[status] || '—';
+}
+
+function describeLayout(state, decision) {
+  if (decision.action === 'blocked') return decision.reason.text;
+  if (decision.reason.code === 'layout' && decision.action === 'upgrade') return '与发布一致';
+  if (decision.reason.code === 'layout') return '与本版本不同';
+  if (decision.reason.code === 'unread') return '无法读取';
+  return decision.reason.text;
+}
+
+function installedLabel(state) {
+  const slots = state.slots || [];
+  const active = state.otadata?.activeSlot ?? null;
+  const chosen = active !== null ? slots.find((slot) => slot.index === active) : null;
+  const desc = chosen?.desc?.valid ? chosen.desc : slots.find((slot) => slot.desc?.valid)?.desc;
+  if (!desc?.valid) return '未识别';
+  return desc.version || '未识别';
+}
+
+function showCard({ chip, state, decision, plan }) {
+  const card = $('flash-card');
+  if (!card) return;
+  card.hidden = false;
+  card.dataset.action = decision.action;
+
+  $('fc-title').textContent = `${chip.name}${chip.mac ? ` · ${chip.mac}` : ''} · ${Math.round((chip.flashBytes || 0) / 1024 / 1024)} MB`;
+  setBadge(decision.action === 'install' ? '完整安装' : decision.action === 'upgrade' ? '升级' : '无法继续');
+  $('fc-current').textContent = installedLabel(state);
+  $('fc-target').textContent = `${plan.target?.version || plan.version}`;
+  $('fc-layout').textContent = describeLayout(state, decision);
+  $('fc-packs').textContent = packSummary(decision, plan);
+  if ($('fc-engine')) $('fc-engine').textContent = engineLabel(decision);
+  $('fc-plan').textContent = actionLabel(decision, plan);
+
+  const warnList = $('fc-warn');
+  if (warnList) {
+    const items = [...(decision.warnings || [])];
+    if (state.errors?.length) items.push(`部分区域读取失败：${state.errors[0]}`);
+    warnList.replaceChildren(...items.map((text) => {
+      const li = document.createElement('li');
+      li.textContent = text;
+      return li;
+    }));
+    warnList.hidden = items.length === 0;
+  }
+
+  // Offered for both actions: a wipe is the sane escape hatch for a device with
+  // confused settings, and it is the only destructive option the flasher has.
+  const clearRow = $('fc-clear-row');
+  if (clearRow) clearRow.hidden = !(decision.clearNvsAvailable && decision.action !== 'blocked');
+  const go = $('flash-go');
+  const cancelButton = $('flash-cancel');
+  if (decision.action === 'blocked') {
+    if (go) go.hidden = true;
+    if (cancelButton) cancelButton.hidden = true;
+    return;
+  }
+  if (go) go.hidden = false;
+  if (cancelButton) cancelButton.hidden = false;
+}
+
+function selectedDevice() {
+  return document.querySelector('input[name="flash-device"]:checked')?.value === 'plus' ? 'plus' : 'readpico';
+}
+
+async function currentVersion() {
+  try {
+    const response = await fetch('./latest.json', { cache: 'no-cache' });
+    if (response.ok) {
+      const latest = await response.json();
+      if (latest && latest.version) return latest.version;
+    }
+  } catch (error) {
+    /* fall back to the rendered version */
+  }
+  return $('release-version')?.textContent?.trim() || '';
+}
+
+const ui = {
+  stage({ text, fraction }) {
+    if (text) setStatus(text);
+    if (typeof fraction === 'number') setProgress(fraction * 100, true);
+  },
+  log,
+  device(key) {
+    const value = key === 'plus' ? 'plus' : 'pico';
+    const radio = document.querySelector(`input[name="flash-device"][value="${value}"]`);
+    if (radio && !radio.checked) {
+      radio.checked = true;
+      radio.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+  },
+  decision: async (payload) => showCard(payload),
+  confirm: ({ decision, plan }) => new Promise((resolve) => {
+    pending = resolve;
+    const go = $('flash-go');
+    if (go) {
+      go.hidden = false;
+      go.textContent = decision.action === 'install' ? '开始完整安装' : '开始写入';
+      go.focus();
+    }
+    const cancelButton = $('flash-cancel');
+    if (cancelButton) cancelButton.hidden = false;
+    setStatus(`已识别设备：${actionLabel(decision, plan)}`);
+  }),
+  blocked(text) {
+    setStatus(text, 'error');
+  },
+  cancelled() {
+    pending = null;
+    setStatus('已取消，没有写入任何内容。');
+    setProgress(0, false);
+  },
+  done({ plan }) {
+    setStatus(`完成：设备已更新到 ${plan.target?.version || plan.version}，正在重启。`, 'ok');
+    setProgress(100, true);
+  },
+  error(message) {
+    pending = null;
+    setStatus(`刷机未完成：${message}`, 'error');
+  },
+};
+
+function bind() {
+  const connect = $('flash-connect');
+  if (!connect) return;
+  if (!navigator.serial) {
+    connect.disabled = true;
+    const hint = $('flash-browser-hint');
+    if (hint) hint.hidden = false;
+    setStatus('当前浏览器不支持 Web Serial。请用桌面版 Chrome 或 Edge。', 'error');
+    return;
+  }
+
+  connect.addEventListener('click', async () => {
+    if (busy) return;
+    busy = true;
+    connect.disabled = true;
+    resetCard();
+    setStatus('准备连接…');
+    try {
+      const version = await currentVersion();
+      if (!version) throw new Error('无法确定发布版本，请刷新页面后重试');
+      const base = `./downloads/${version}`;
+      await run({
+        planUrls: {
+          readpico: `${base}/install-plan-readpico.json`,
+          plus: `${base}/install-plan-plus.json`,
+        },
+        preferred: selectedDevice(),
+        ui,
+      });
+    } catch (error) {
+      ui.error(error?.message || String(error));
+    } finally {
+      busy = false;
+      connect.disabled = false;
+      pending = null;
+      for (const id of ['flash-go', 'flash-cancel']) {
+        const node = $(id);
+        if (node) node.hidden = true;
+      }
+    }
+  });
+
+  $('flash-go')?.addEventListener('click', () => {
+    const resolve = pending;
+    pending = null;
+    if (!resolve) return;
+    const go = $('flash-go');
+    const cancelButton = $('flash-cancel');
+    if (go) go.hidden = true;
+    if (cancelButton) cancelButton.hidden = true;
+    resolve({ go: true, clearNvs: Boolean($('fc-clear')?.checked) });
+  });
+
+  $('flash-cancel')?.addEventListener('click', () => {
+    if (pending) {
+      const resolve = pending;
+      pending = null;
+      resolve({ go: false });
+    } else {
+      cancel();
+    }
+    const go = $('flash-go');
+    const cancelButton = $('flash-cancel');
+    if (go) go.hidden = true;
+    if (cancelButton) cancelButton.hidden = true;
+  });
+}
+
+bind();
+document.documentElement.dataset.flasher = 'ready';

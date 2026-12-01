@@ -69,8 +69,8 @@ OTA_MIRROR_PREFIX = 'https://gh-proxy.com/'
 # Published (and OTA-requested) file name per manifest role.  Shared with
 # scripts/generate_pack_manifest.py so the bundle cannot name a blob something the pack
 # manifest never lists: the core carrier on disk is tiered (cjk_core_3500.dat) while the
-# device asks for the alias.
-DATA_FILES = data_manifest.PACK_ASSETS
+# device asks for the alias.  scripts/data_manifest.asset() resolves it; PACK_ASSETS was
+# removed there and is intentionally not restated here.
 
 
 def fail(message: str) -> None:
@@ -304,11 +304,18 @@ def parts(app_parts: list[dict], data_rows: list[dict]) -> list[dict]:
     return out
 
 
-def build_manifest(name: str, version: str, parts_list: list[dict], erase: bool) -> dict:
+def build_manifest(name: str, version: str, parts_list: list[dict]) -> dict:
+    # CPYOS firmware does not answer Improv over serial, so esp-web-tools can never
+    # recognise "same firmware" and treats prompt_erase=false as "erase silently"
+    # (install-dialog: not-same-firmware + no prompt => _startInstall(true), which
+    # runs a full chip erase). Asking is the only safe manifest value; the project
+    # site no longer uses esp-web-tools, but these manifests stay valid for manual
+    # use and for the nightly page.
     return {
         'name': f'{PRODUCT} {version}',
         'version': version,
-        'new_install_prompt_erase': erase,
+        'new_install_prompt_erase': True,
+        'new_install_improv_wait_time': 0,
         'builds': [{
             'chipFamily': 'ESP32-S3',
             'parts': parts_list,
@@ -516,12 +523,12 @@ def build(version: str, root: Path, build_dir: Path, output: Path, notes: dict,
     require_both_slots(update_parts, 'manifest-upgrade.json')
     require_both_slots(app_only, 'manifest-app.json')
 
-    write_json(output / 'manifest-install.json', build_manifest('install', version, install_parts, True))
+    write_json(output / 'manifest-install.json', build_manifest('install', version, install_parts))
     if full_install_only:
         print('  full-install-only: no manifest-upgrade.json, manifest-app.json or OTA manifest')
     else:
-        write_json(output / 'manifest-upgrade.json', build_manifest('upgrade', version, update_parts, False))
-        write_json(output / 'manifest-app.json', build_manifest('app', version, app_only, False))
+        write_json(output / 'manifest-upgrade.json', build_manifest('upgrade', version, update_parts))
+        write_json(output / 'manifest-app.json', build_manifest('app', version, app_only))
 
     download_base = f'{pages_base.rstrip("/")}/downloads/{version}'
     github_asset = f'{GITHUB_RELEASES}/cpyos-{version}/{firmware_asset["name"]}'
