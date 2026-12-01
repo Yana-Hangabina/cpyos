@@ -97,6 +97,22 @@ def parse_app_desc(blob):
     }
 
 
+def resolve_partitions_csv(root, path, target, csv_override=None):
+    """The partition table the image must be measured against.
+
+    build/data_manifest.txt is one filename shared by two layouts, so the caller has to know
+    which table generated it: derive it once here and hand the same name to both the slot
+    check and the manifest freshness check.
+    """
+    if csv_override:
+        if not (root / csv_override).is_file():
+            # An override that silently fell back would measure against the wrong slot --
+            # the exact thing the override exists to prevent.
+            fail(f'--partitions names {csv_override}, which does not exist in {root}')
+        return csv_override
+    return nightly_targets.partitions_csv_for(root, firmware=path, target=target)
+
+
 def check_image(root, path, target, release, csv_override=None):
     """Validate one firmware image against the target's own hardware and slot."""
     if not path.is_file():
@@ -133,11 +149,7 @@ def check_image(root, path, target, release, csv_override=None):
     # can hand this function a PDF-build firmware while the target id describes the
     # nightly env, and measuring that image against the other table's slot would
     # either hide an overflow or invent one.
-    csv_name = csv_override or nightly_targets.partitions_csv_for(root, firmware=path, target=target)
-    if csv_override and not (root / csv_override).is_file():
-        # An override that silently falls back would measure the image against the wrong
-        # slot -- the exact thing the override exists to prevent.
-        fail(f'--partitions names {csv_override}, which does not exist in {root}')
+    csv_name = resolve_partitions_csv(root, path, target, csv_override)
     partitions = package_nightly_target.verify_partition_csv(root, csv_name)
     slot = partitions['app0'][1]
     if len(blob) > slot:
@@ -150,7 +162,7 @@ def check_image(root, path, target, release, csv_override=None):
     return blob, desc, notes
 
 
-def check_data_manifest(root):
+def check_data_manifest(root, csv_name=None):
     """The blobs described by build/data_manifest.txt must be the blobs on disk."""
     manifest = root / 'build' / 'data_manifest.txt'
     if not manifest.is_file():
@@ -179,8 +191,13 @@ def check_data_manifest(root):
     # blob check above is what they exercise.
     generator = root / 'scripts' / 'generate_data_manifest.py'
     if generator.is_file():
-        check = subprocess.run([sys.executable, str(generator), '--check', '--repo', str(root)],
-                               capture_output=True, text=True)
+        argv = [sys.executable, str(generator), '--check', '--repo', str(root)]
+        if csv_name:
+            # Two layouts share one manifest filename: checking with the generator's default
+            # table would call a correct XIP manifest stale (that is how the 0.8.8 release job
+            # failed) and would wave through a manifest generated for the other one.
+            argv += ['--partitions', csv_name]
+        check = subprocess.run(argv, capture_output=True, text=True)
         if check.returncode != 0:
             detail = (check.stderr or check.stdout).strip().splitlines()
             fail('build/data_manifest.txt is stale (' + (detail[-1] if detail else 'no output') +
@@ -405,11 +422,12 @@ def main(argv=None):
 
     firmware = Path(args.firmware) if args.firmware else (
         root / '.pio' / 'build' / 'readpico' / 'firmware.bin')
-    blob, _desc, notes = check_image(root, firmware, target, args.release, args.partitions)
+    csv_name = resolve_partitions_csv(root, firmware, target, args.partitions)
+    blob, _desc, notes = check_image(root, firmware, target, args.release, csv_name)
     image_sha = hashlib.sha256(blob).hexdigest()
 
     if not args.no_data:
-        notes += check_data_manifest(root)
+        notes += check_data_manifest(root, csv_name)
     if args.dist:
         notes += check_dist(Path(args.dist), args.target, target, image_sha, blob)
     notes += check_pdf_engine(root, args.pdf_firmware, bool(args.pdf_firmware))
