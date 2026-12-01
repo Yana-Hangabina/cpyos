@@ -1258,19 +1258,31 @@ void ActivityManager::debugDumpTaskStates() {
   return;
 #else
   static const char* kStateNames[] = {"run", "ready", "block", "susp", "del", "invalid"};
+  TaskHandle_t holder = xSemaphoreGetMutexHolder(renderingMutex);
+  // The task table needs FreeRTOS' trace facility. Read Pico's Arduino core has
+  // it on; the Plus sdkconfig did not, so an unconditional call made the shared
+  // file unlinkable there (first time this function was ever referenced from the
+  // port). The holders below need no such config, so they always print; the
+  // table itself is reported as unavailable instead of failing the link.
+#if defined(configUSE_TRACE_FACILITY) && (configUSE_TRACE_FACILITY == 1)
   TaskStatus_t tasks[24];
   const UBaseType_t count = uxTaskGetSystemState(tasks, 24, nullptr);
-  TaskHandle_t holder = xSemaphoreGetMutexHolder(renderingMutex);
-  logSerial.printf("TASKS count=%u renderHolder=%s waiter=%s storageHolder=%s powerHolder=%s powerLocks=%u\n",
-                   (unsigned)count, holder ? pcTaskGetName(holder) : "(none)",
+  logSerial.printf("TASKS count=%u renderHolder=%s waiter=%s storageHolder=%s powerHolder=%s\n", (unsigned)count,
+                   holder ? pcTaskGetName(holder) : "(none)",
                    waitingTaskHandle ? pcTaskGetName(waitingTaskHandle) : "(none)",
-                   HalStorage::getInstance().debugMutexHolderName(), powerManager.debugModeMutexHolderName(),
-                   (unsigned)powerManager.debugLockDepth());
+                   HalStorage::getInstance().debugMutexHolderName(), powerManager.debugModeMutexHolderName());
   for (UBaseType_t i = 0; i < count; i++) {
     const char* state = tasks[i].eCurrentState < 6 ? kStateNames[tasks[i].eCurrentState] : "?";
     logSerial.printf("TASK %-20s st=%s prio=%u stackFree=%u\n", tasks[i].pcTaskName, state,
                      (unsigned)tasks[i].uxCurrentPriority, (unsigned)tasks[i].usStackHighWaterMark);
   }
+#else
+  logSerial.printf("TASKS count=-1 renderHolder=%s waiter=%s storageHolder=%s powerHolder=%s\n",
+                   holder ? pcTaskGetName(holder) : "(none)",
+                   waitingTaskHandle ? pcTaskGetName(waitingTaskHandle) : "(none)",
+                   HalStorage::getInstance().debugMutexHolderName(), powerManager.debugModeMutexHolderName());
+  logSerial.printf("TASK table unavailable: FreeRTOS trace facility is off (CONFIG_FREERTOS_USE_TRACE_FACILITY)\n");
+#endif
 #endif
 }
 

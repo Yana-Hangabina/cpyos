@@ -90,4 +90,65 @@ inline FailureKind classifyFailure(const int status, const uint8_t reason, const
   return FailureKind::General;
 }
 
+// ---------------------------------------------------------------------------
+// IDF 802.11 disconnect reasons, and the Plus port's mapping of them.
+//
+// The port's compat layer latches the raw `wifi_event_sta_disconnected_t::reason`
+// (ports/metalio_plus/components/cpyos_ui/compat/WiFi.cpp). It used to log that
+// number and throw it away, and its blocked begin() answered WL_CONNECT_FAILED for
+// every failure -- so a 4G/Wi-Fi Plus could not tell "wrong password" from "the AP
+// is not there", which is precisely the "错误:通用故障" report the S3 targets were
+// already fixed for.
+//
+// These live here rather than in the port so the mapping is one function with host
+// coverage (test/wifi_attempt) instead of a switch nobody can reach without a
+// device. Values are wifi_err_reason_t from esp_wifi_types_generic.h (IDF 6.1) and
+// are pinned by the runner against that header when it is present.
+constexpr uint8_t kIdfReasonAuthExpire = 2;
+constexpr uint8_t kIdfReasonFourWayHandshakeTimeout = 15;
+constexpr uint8_t kIdfReasonBeaconTimeout = 200;
+constexpr uint8_t kIdfReasonNoApFound = 201;
+constexpr uint8_t kIdfReasonAuthFail = 202;
+constexpr uint8_t kIdfReasonAssocFail = 203;
+constexpr uint8_t kIdfReasonHandshakeTimeout = 204;
+constexpr uint8_t kIdfReasonNoApFoundCompatSecurity = 210;
+constexpr uint8_t kIdfReasonNoApFoundAuthmodeThreshold = 211;
+constexpr uint8_t kIdfReasonNoApFoundRssiThreshold = 212;
+
+constexpr bool idfReasonMeansNoAp(const uint8_t reason) {
+  return reason == kIdfReasonNoApFound || reason == kIdfReasonNoApFoundCompatSecurity ||
+         reason == kIdfReasonNoApFoundAuthmodeThreshold || reason == kIdfReasonNoApFoundRssiThreshold;
+}
+
+// What the port's blocking begin() reports for a latched reason. wl_status_t has
+// no "wrong password" member, so only "the AP was not there" gets its own value
+// and everything else stays CONNECT_FAILED; classifyIdfReason() is what refines
+// the rest for the message.
+constexpr int statusForIdfReason(const uint8_t reason) {
+  return idfReasonMeansNoAp(reason) ? kStatusNoSsidAvail : kStatusConnectFailed;
+}
+
+// The port's reason -> verdict mapping. Deliberately separate from
+// classifyFailure(): that one also weighs a wl_status_t and a driver refusal, and
+// its behaviour on the S3 targets must not move.
+constexpr FailureKind classifyIdfReason(const uint8_t reason) {
+  switch (reason) {
+    case kIdfReasonAuthExpire:
+    case kIdfReasonAuthFail:
+    case kIdfReasonAssocFail:
+      return FailureKind::Auth;  // wrong passphrase, or the AP refused the station
+    case kIdfReasonFourWayHandshakeTimeout:
+    case kIdfReasonHandshakeTimeout:
+    case kIdfReasonBeaconTimeout:
+      return FailureKind::Timeout;
+    case kIdfReasonNoApFound:
+    case kIdfReasonNoApFoundCompatSecurity:
+    case kIdfReasonNoApFoundAuthmodeThreshold:
+    case kIdfReasonNoApFoundRssiThreshold:
+      return FailureKind::NetworkNotFound;
+    default:
+      return FailureKind::General;
+  }
+}
+
 }  // namespace wifi_attempt

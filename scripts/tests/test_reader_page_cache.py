@@ -1,12 +1,8 @@
 """Compile the production cache and render-task loop against small host seams."""
 from pathlib import Path
-import sys
 import unittest
 
-# The sibling helper module is imported by bare name in the scripts/tests dir, so
-# make that work whether this runs as a package module or as a script.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_reading_ui_regressions import method, run_cpp  # noqa: E402
+from test_reading_ui_regressions import method, run_cpp
 
 ROOT = Path(__file__).resolve().parents[2]
 READER = ROOT / 'src/activities/reader/EpubReaderActivity.cpp'
@@ -50,7 +46,6 @@ struct Manager {
 } activityManager;
 struct Settings {
   uint8_t textAntiAliasing=1, readingBackgroundEnabled=0, orientation=0, fakeBold=0;
-  uint8_t fastPageTurn=0;
   uint8_t readingGuideLineEnabled=0, readingGuideLineStyle=0;
   int8_t readingGuideLineOffset=0;
   ReaderRenderSpec spec;
@@ -106,8 +101,6 @@ struct PageLine {
   uint32_t missing=0;
   int getTag() const {return TAG_PageLine;}
   const Block* getBlock() const {return &block;}
-  // A cached rebuild bypasses Page::render(), so it pushes the writing mode itself.
-  void setVertical(bool,int,int) {}
   void render(GfxRenderer& renderer,int,int,int) {
     renderer.frame[yPos]=static_cast<uint8_t>(renderer.mode+1);
     renderer.fonts.missing=missing;
@@ -152,9 +145,7 @@ struct EpubReaderActivity {
   ReaderPageCache pageCache_[kPageCacheSlots];
   int pageCacheLiveSlot_=0;
   ReaderPageCacheKey renderedPageKey_;
-  memory::ByteBuffer clockScratch_;
-  uint32_t sectionGeneration_=1,renderEpoch_=1,commentGeneration_=0,
-      pageCacheMissingCodepoint_[kPageCacheSlots]={};
+  uint32_t sectionGeneration_=1,renderEpoch_=1,pageCacheMissingCodepoint_[kPageCacheSlots]={};
   int currentSpineIndex=2;
   bool pageCacheFailed_=false;
   enum class Overlay {None,Menu}; Overlay overlay=Overlay::None;
@@ -192,31 +183,23 @@ int main() {
     EpubReaderActivity r;
     const auto original=r.renderer.frame;
     r.renderIdle(0);
-    // One forward slot: the backward slot was dropped (a turn back re-renders).
-    assert(r.pageCache_[0].state==ReaderPageCache::State::Ready);
-    assert(r.pageCache_[1].state==ReaderPageCache::State::Empty);
-    assert(r.pageCache_[0].key.page==r.section->currentPage+1);
+    for(const auto& slot:r.pageCache_) assert(slot.state==ReaderPageCache::State::Ready);
+    assert(r.pageCache_[1].key.page==r.section->currentPage-1);
     assert(r.renderer.frame==original && r.renderer.mode==GfxRenderer::BW);
-    assert(r.pageCacheMissingCodepoint_[0]==0x4E05 && r.pageCacheMissingCodepoint_[1]==0);
-    assert(memory::live==4 && memory::allocations==4);
-    assert(r.pageCacheBase_[0].get()[0]==1 && r.pageCacheLsb_[0].get()[0]==2 && r.pageCacheMsb_[0].get()[0]==3);
-    assert(!r.pageCacheBase_[1] && !r.pageCacheLsb_[1] && !r.pageCacheMsb_[1] && !r.pageCacheStash_[1]);
-    r.renderIdle(0); assert(r.section->loads==1);       // The same page is not rebuilt.
+    assert(r.pageCacheMissingCodepoint_[0]==0x4E05 && r.pageCacheMissingCodepoint_[1]==0x4E03);
+    assert(memory::live==8 && memory::allocations==8);
+    for(int slot=0;slot<r.kPageCacheSlots;++slot)
+      assert(r.pageCacheBase_[slot].get()[0]==1 && r.pageCacheLsb_[slot].get()[0]==2 && r.pageCacheMsb_[slot].get()[0]==3);
+    r.renderIdle(0); assert(r.section->loads==2);
     assert(r.consume() && r.pageCacheLiveSlot_==0 && r.missingGlyph(true)==0x4E05);
-    r.renderIdle(0); assert(memory::allocations==4);    // Buffers are reused per slot.
-    assert(r.pageCache_[0].key.page==6 && r.section->loads==2);
-    // A turn backwards has no slot of its own: it misses, and the next idle pass
-    // rebuilds the slot forward from wherever the reader actually is.
-    assert(!r.consume(1,1,1,1,-1));
-    r.renderIdle(0);
-    assert(r.pageCache_[0].key.page==r.section->currentPage+1 && r.section->loads==3);
-    assert(r.consume());
-    assert(memory::chargedBytes==r.kPageCacheSlots*4*r.renderer.getBufferSize());
+    r.renderIdle(0); assert(memory::allocations==8);
+    assert(memory::chargedBytes==4*r.renderer.getBufferSize());
+    assert(r.consume(1,1,1,1,-1) && r.pageCacheLiveSlot_==1 && r.missingGlyph(true)==0x4E04);
     r.freePageCache(); assert(memory::live==0);
     for(const auto& slot:r.pageCache_) assert(slot.state==ReaderPageCache::State::Empty);
   }
   reset();
-  {EpubReaderActivity r; r.renderIdle(0); assert(r.consume());}
+  {EpubReaderActivity r; r.renderIdle(0); assert(r.consume(1,1,1,1,-1) && r.pageCacheLiveSlot_==1);}
   // Every key field matters, including every resolved layout setting.
   reset();
   {
@@ -226,7 +209,6 @@ int main() {
 #define CHANGE(field,value) changed=key; changed.field=value; assert(!r.pageCache_[0].ready(changed))
     CHANGE(top,2); CHANGE(right,2); CHANGE(bottom,2); CHANGE(left,2);
     CHANGE(page,0); CHANGE(spine,0); CHANGE(sectionGeneration,2); CHANGE(renderEpoch,2);
-    CHANGE(commentGeneration,2);
     CHANGE(orientation,1); CHANGE(fakeBold,1); CHANGE(antiAliasing,false); CHANGE(inverted,true);
     CHANGE(background,true); CHANGE(guideLine,true); CHANGE(guideStyle,1); CHANGE(guideOffset,1);
     CHANGE(spec.fontId,2); CHANGE(spec.lineCompression,2); CHANGE(spec.extraParagraphSpacing,1);
@@ -241,18 +223,15 @@ int main() {
   reset();
   {EpubReaderActivity r; r.renderIdle(0); ++r.sectionGeneration_; assert(!r.consume());}
   reset();
-  {EpubReaderActivity r; r.renderIdle(0); ++r.commentGeneration_; assert(!r.consume());}
-  reset();
   {EpubReaderActivity r; r.renderIdle(0); SETTINGS.spec.fontId=99; assert(!r.consume());}
   // Images use one stash, not three unused result planes; failures allocate nothing.
   for(bool fail: {false,true}) {
     reset(); EpubReaderActivity r; r.section->images=!fail; r.section->fail=fail;
     for(int i=0;i<100;++i) r.renderIdle(0);
-    assert(r.section->loads==1 && memory::allocations==(fail?0:1));
-    assert(r.pageCache_[0].state==ReaderPageCache::State::Skipped);  // one attempt, never ready
-    assert(r.pageCache_[1].state==ReaderPageCache::State::Empty);
+    assert(r.section->loads==2 && memory::allocations==(fail?0:1));
+    for(const auto& slot:r.pageCache_) assert(slot.state==ReaderPageCache::State::Skipped);
     r.section->images=false; r.section->fail=false;
-    assert(!r.consume()); r.renderIdle(0); assert(r.section->loads==2);
+    assert(!r.consume()); r.renderIdle(0); assert(r.section->loads==4);
   }
   reset();
   {EpubReaderActivity r; r.section->images=true;auto original=r.renderer.frame;
@@ -267,39 +246,35 @@ int main() {
   {EpubReaderActivity r;r.section->images=true;memory::failAt=1;r.renderIdle(0);
    assert(!r.pageCacheFailed_ && memory::live==0);}
   // Interrupt in each plane and at every element boundary; scratch never leaks.
-  for(int element=1;element<=9;++element) {
+  for(int element=1;element<=18;++element) {
     reset(); EpubReaderActivity r; const auto original=r.renderer.frame;
     r.renderer.mode=GfxRenderer::GRAYSCALE_MSB;
     cancelAt=element; r.renderIdle(0);
-    assert(r.pageCache_[0].state!=ReaderPageCache::State::Ready);
+    assert(r.pageCache_[(element-1)/9].state!=ReaderPageCache::State::Ready);
     assert(r.renderer.frame==original && r.renderer.mode==GfxRenderer::GRAYSCALE_MSB);
     assert(renders==element);
-    assert(r.renderer.fonts.clears==2);   // one reset before the planes, one on restore
+    assert(r.renderer.fonts.clears==(element<=9 ? 2 : 4));
   }
   reset();
   {EpubReaderActivity r; activityManager.cancelled=true; r.renderIdle(0); assert(r.section->loads==0);}
   reset();
   {EpubReaderActivity r; r.section->cancelOnLoad=true; r.renderIdle(0); assert(memory::allocations==0);}
-  // A failed plane allocation turns the cache off rather than handing out a partial page.
   for(int fail=1;fail<=8;++fail) {
     reset(); EpubReaderActivity r; memory::failAt=fail; r.renderIdle(0);
-    const bool broken=fail<=4;   // base + lsb + msb + stash, one forward slot
-    assert(r.pageCacheFailed_==broken && memory::live==(broken ? 0 : 4));
-    assert(!r.pageCacheEligible()==broken);
-    r.renderIdle(0); assert(r.section->loads==1);   // one forward page per idle pass
+    assert(r.pageCacheFailed_ && memory::live==0 && !r.pageCacheEligible());
+    r.renderIdle(0); assert(r.section->loads==(fail<=4 ? 1 : 2));
   }
   reset();
   {EpubReaderActivity r; memory::headroom=false; r.renderIdle(0); assert(r.pageCacheFailed_ && memory::live==0);}
-  // A chapter build in flight still serves the next page (Section::loadPage reads the LUT).
   reset();
   {EpubReaderActivity r; r.section->building=true; r.renderIdle(0);
-   assert(r.pageCache_[0].state==ReaderPageCache::State::Ready);}
+   assert(r.pageCache_[0].state==ReaderPageCache::State::Ready && r.pageCache_[1].state==ReaderPageCache::State::Ready);}
   reset();
   {EpubReaderActivity r; r.section->currentPage=0; r.renderedPageKey_=r.pageCacheKey(0,1,1,1,1);
    r.renderIdle(0); assert(r.section->loads==1 && memory::allocations==4);}
   reset();
   {EpubReaderActivity r; r.section->currentPage=19; r.renderedPageKey_=r.pageCacheKey(19,1,1,1,1);
-   r.renderIdle(0); assert(r.section->loads==0);}   // Last page: nothing forward to build.
+   r.renderIdle(0); assert(r.section->loads==1 && r.pageCache_[1].key.page==18);}
   reset();
   {EpubReaderActivity r; r.overlay=EpubReaderActivity::Overlay::Menu; r.renderIdle(0); assert(r.section->loads==0);}
   reset();
@@ -359,17 +334,12 @@ int main() {
 #include <memory>
 #include <utility>
 #include <vector>
-template <class... Args> void logSink(Args&&...) {}
-#define LOG_INF(...) logSink(__VA_ARGS__)
 using TaskHandle_t=void*;
 constexpr unsigned portMAX_DELAY=9999;
 #define pdTRUE true
 #define pdMS_TO_TICKS(ms) (ms)
 #define taskENTER_CRITICAL(x) ((void)0)
 #define taskEXIT_CRITICAL(x) ((void)0)
-#include <mutex>
-using portMUX_TYPE=std::mutex;
-#define portMUX_INITIALIZER_UNLOCKED {}
 constexpr int eIncrement=0;
 struct Stop {};
 int notifications=0, cursor=0;
@@ -383,29 +353,11 @@ struct ActivityManager;
 ActivityManager* manager;
 unsigned ulTaskNotifyTake(bool,unsigned);
 void xTaskNotify(TaskHandle_t,int,int) {++notifications;}
-unsigned long clockMs=1200;
-unsigned long millis() {return clockMs;}
-// The render loop wraps each pass in the activity's coordinate space and stamps
-// the stage for the crash page; both are RAII markers outside this seam's subject.
-struct StageStamp {StageStamp(const void*,const char*) {}};
-struct Activity;
-int coordSpaceFor(const Activity*) {return 0;}
-struct GfxRenderer {
-  struct ScopedCoordSpace {ScopedCoordSpace(GfxRenderer&,int) {}};
-  bool fullRedraw=false;
-  bool takeFullRedrawRequest() {if(!fullRedraw) return false; fullRedraw=false; return true;}
-  void clearScreen() {++clears;}
-  void noteContentSwitch() {}
-  int clears=0;
-};
-GfxRenderer renderer;
-namespace boottimings {inline void markFirstPaint() {}}
 struct Activity {
   int renders=0,idles=0;
   bool cancelDuringRender=false,queueWaiterDuringIdle=false;
   unsigned delay=400;
   unsigned idleRenderDelayMs() const {return delay;}
-  const char* debugName() const {return "Test";}
   void render(RenderLock&&);
   void renderIdle(uint32_t);
 };
@@ -416,12 +368,9 @@ struct ActivityManager {
   std::unique_ptr<Activity> currentActivity=std::make_unique<Activity>();
   TaskHandle_t waitingTaskHandle=0;
   std::atomic<bool> requestedUpdate{false};
-  bool awaitingFirstFrame_=false;
-  uint32_t activitySwitchMs_=0;
   bool isSwitchPending() const {return pendingAction!=PendingAction::None;}
 ''' + cancellation + r'''
   void renderTaskLoop();
-  portMUX_TYPE activityManagerSpinlock{};
 };
 void Activity::render(RenderLock&&) {++renders; if(cancelDuringRender) ++manager->idleRenderGeneration;}
 void Activity::renderIdle(uint32_t) {

@@ -118,6 +118,60 @@ void testFailureClassification() {
         "no failure status and no reason stays generic");
 }
 
+void testPortReasonMapping() {
+  using K = wifi_attempt::FailureKind;
+  // The Plus port latches the raw 802.11 reason and used to throw it away, so a
+  // rejected association could only report "connect failed". These are the four
+  // verdicts the user actually needs to be able to tell apart.
+  check(wifi_attempt::classifyIdfReason(wifi_attempt::kIdfReasonAuthFail) == K::Auth,
+        "reason 202 (auth fail) is the wrong-password family");
+  check(wifi_attempt::classifyIdfReason(wifi_attempt::kIdfReasonAssocFail) == K::Auth,
+        "reason 203 (association fail) is also an auth/assoc refusal");
+  check(wifi_attempt::classifyIdfReason(wifi_attempt::kIdfReasonAuthExpire) == K::Auth,
+        "reason 2 (auth expired) is the wrong-password family");
+  check(wifi_attempt::classifyIdfReason(wifi_attempt::kIdfReasonNoApFound) == K::NetworkNotFound,
+        "reason 201 means the AP is not there");
+  check(wifi_attempt::classifyIdfReason(wifi_attempt::kIdfReasonNoApFoundCompatSecurity) == K::NetworkNotFound,
+        "reason 210 (no AP with compatible security) is still 'not found', not 'wrong password'");
+  check(wifi_attempt::classifyIdfReason(wifi_attempt::kIdfReasonNoApFoundAuthmodeThreshold) == K::NetworkNotFound,
+        "reason 211 is an authmode-threshold miss");
+  check(wifi_attempt::classifyIdfReason(wifi_attempt::kIdfReasonNoApFoundRssiThreshold) == K::NetworkNotFound,
+        "reason 212 is an RSSI-threshold miss");
+  check(wifi_attempt::classifyIdfReason(wifi_attempt::kIdfReasonFourWayHandshakeTimeout) == K::Timeout,
+        "reason 15 is the 4-way handshake timing out");
+  check(wifi_attempt::classifyIdfReason(wifi_attempt::kIdfReasonHandshakeTimeout) == K::Timeout,
+        "reason 204 is the handshake timing out");
+  check(wifi_attempt::classifyIdfReason(wifi_attempt::kIdfReasonBeaconTimeout) == K::Timeout,
+        "reason 200 is the beacon disappearing");
+  check(wifi_attempt::classifyIdfReason(0) == K::General, "no reason stays generic");
+  check(wifi_attempt::classifyIdfReason(1) == K::General, "an unspecified reason stays generic");
+
+  // What the port's blocking begin() reports for the same reasons: only "AP not
+  // found" has its own wl_status_t, everything else is CONNECT_FAILED and gets
+  // refined by classifyIdfReason().
+  check(wifi_attempt::statusForIdfReason(wifi_attempt::kIdfReasonNoApFound) == wifi_attempt::kStatusNoSsidAvail,
+        "no-AP reasons map to WL_NO_SSID_AVAIL");
+  check(wifi_attempt::statusForIdfReason(wifi_attempt::kIdfReasonNoApFoundRssiThreshold) ==
+            wifi_attempt::kStatusNoSsidAvail,
+        "every no-AP variant maps to WL_NO_SSID_AVAIL");
+  check(wifi_attempt::statusForIdfReason(wifi_attempt::kIdfReasonAuthFail) == wifi_attempt::kStatusConnectFailed,
+        "a wrong passphrase stays WL_CONNECT_FAILED (the enum has no auth value)");
+  check(wifi_attempt::statusForIdfReason(wifi_attempt::kIdfReasonFourWayHandshakeTimeout) ==
+            wifi_attempt::kStatusConnectFailed,
+        "a handshake timeout stays WL_CONNECT_FAILED");
+  check(wifi_attempt::statusForIdfReason(0) == wifi_attempt::kStatusConnectFailed,
+        "no latched reason is not reported as 'AP not found'");
+
+  // A refusal still outranks the reason, and the two mappings must not drift into
+  // each other's territory: the port's status feeds the shared classifier.
+  check(wifi_attempt::classifyFailure(wifi_attempt::statusForIdfReason(wifi_attempt::kIdfReasonNoApFound),
+                                      wifi_attempt::kIdfReasonNoApFound, false) == K::NetworkNotFound,
+        "the port's status and reason agree in the shared classifier");
+  check(wifi_attempt::classifyFailure(wifi_attempt::statusForIdfReason(wifi_attempt::kIdfReasonAuthFail),
+                                      wifi_attempt::kIdfReasonAuthFail, false) == K::Auth,
+        "a latched auth failure survives the shared classifier");
+}
+
 }  // namespace
 
 int main() {
@@ -127,6 +181,7 @@ int main() {
   testPolledFailure();
   testStatusNumbersMatchTheCore();
   testFailureClassification();
+  testPortReasonMapping();
   std::printf("wifi_attempt: %d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }

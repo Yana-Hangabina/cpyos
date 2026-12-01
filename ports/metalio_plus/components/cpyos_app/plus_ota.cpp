@@ -1,20 +1,31 @@
 #include "plus_ota.h"
 
+#include <Arduino.h>
 #include <ArduinoJson.h>
 #include <HalStorage.h>
+#include <I18nPack.h>
 #include <Logging.h>
+#include <Memory.h>
 #include <SecureHttpClient.h>
+#include <StackSafety.h>
+#include <SystemCoreFont.h>
 #include <esp_app_desc.h>
 #include <esp_mac.h>
 #include <esp_ota_ops.h>
+#include <esp_partition.h>
+#include <mbedtls/sha256.h>
 
 #include <cctype>
 #include <cstdio>
 #include <cstring>
 
+#include "network/CrossMuxEndpoints.h"
+#include "network/DownloadRoutes.h"
 #include "network/FirmwareFlasher.h"
 #include "network/HttpDownloader.h"
+#include "network/PartitionPackPlan.h"
 #include "plus_cloudzao_ids.h"
+#include "util/FilePublish.h"
 
 namespace plus_ota {
 namespace {
@@ -258,6 +269,641 @@ bool install(const char* path, std::string& error) {
     return false;
   }
   LOG_INF("OTA", "installed %s; inactive slot written, otadata switched", path);
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Data packs (plus-packs.txt)
+// ---------------------------------------------------------------------------
+namespace {
+
+// The repository that publishes the Plus assets. Spelled out here for the same reason the
+// port's CMake spells it out for the PDF engine manifest: the release host is a property of
+// this fork, not of the vendor API, and there is no shared CPYOS release constant.
+constexpr const char* kReleaseRepo = "https://github.com/Yana-Hangabina/cpyos";
+constexpr const char* kPackManifestName = "plus-packs.txt";
+// Every device-specific build appends its own tag (AGENTS §66.4); the release tag never
+// carries one.
+constexpr const char* kDeviceTag = "-e4p";
+// Test builds publish `cpyos-plus-X.Y.Z-testN` while the app calls itself
+// `X.Y.Z-plus-testN-e4p` (both are set by .github/workflows/cpyos-plus-release.yml), so the
+// infix has to come out as well or a test build would look for an asset nobody published.
+constexpr const char* kTestInfix = "-plus-test";
+constexpr const char* kTestPrefix = "-test";
+
+constexpr const char* kPackRecordPath = "/.crosspoint/packs_installed.txt";
+constexpr const char* kPackRecordMagic = "CPYOS-PACKS-INSTALLED v1";
+constexpr const char* kPackTempPrefix = "/.crosspoint/pk_";
+constexpr size_t kMaxPackEntries = 8;
+constexpr size_t kPackManifestBytes = 4096;
+constexpr size_t kPackIoBytes = 4096;
+constexpr uint32_t kPackEraseBlockBytes = 16 * 1024;
+constexpr int kManifestTimeoutMs = 8000;
+constexpr int kPackTimeoutMs = 30000;
+constexpr size_t kMaxCandidates = 3;
+
+struct PackTable {
+  PackEntry entries[kMaxPackEntries];
+  size_t count = 0;
+  bool loaded = false;
+  std::string coreTier;  // the tier the manifest's core asset names ("" = no core row)
+};
+
+PackTable g_packs;
+PackStatus g_packStatus;
+// Which mirror served the last successful fetch, so the blobs take the route that is known
+// to work on this network (same reasoning as OtaUpdater's mirrorPrefixForUrl).
+std::string g_preferredMirror;
+
+int hexNibble(const char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
+bool parseSha256(const char* text, uint8_t out[32]) {
+  if (text == nullptr || std::strlen(text) != 64) return false;
+  for (size_t i = 0; i < 32; ++i) {
+    const int hi = hexNibble(text[i * 2]);
+    const int lo = hexNibble(text[i * 2 + 1]);
+    if (hi < 0 || lo < 0) return false;
+    out[i] = static_cast<uint8_t>((hi << 4) | lo);
+  }
+  return true;
+}
+
+// A pack this device can place. The release publishes target-scoped names (`plus-<build
+// file>`) because the two targets' i18n and web packs differ byte for byte under the same
+// size (0.8.3 published both under one name, and the last upload won). An unknown name is
+// refused rather than written: a pack nothing reads would be an invisible no-op, which is
+// the failure mode data packs already had.
+bool knownAssetName(const std::string& name) {
+  if (name.size() < 12 || name.compare(0, 5, "plus-") != 0) return false;
+  const std::string base = name.substr(5);
+  if (base == "pinyin.dat" || base == "web_pack.dat" || base == "hyphen.dat" || base == "i18n_pack.dat" ||
+      base == "emoji.dat") {
+    return true;
+  }
+  // The reading core carries its tier in the file name (cjk_core_3500.dat), which is how
+  // CORE_TIER_POLICY reaches the device without a second copy of the constant in C++.
+  return base.compare(0, 9, "cjk_core_") == 0 && base.size() > 13 &&
+         base.compare(base.size() - 4, 4, ".dat") == 0;
+}
+
+std::string tierFromAssetName(const std::string& name) {
+  const std::string base = name.compare(0, 5, "plus-") == 0 ? name.substr(5) : name;
+  if (base.compare(0, 9, "cjk_core_") != 0) return {};
+  const size_t dot = base.rfind('.');
+  if (dot == std::string::npos || dot <= 9) return {};
+  return base.substr(9, dot - 9);
+}
+
+const esp_partition_t* dataPartition() {
+  return esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, nullptr);
+}
+
+bool hashRange(const esp_partition_t* partition, const uint32_t offset, const uint32_t size, uint8_t out[32]) {
+  if (partition == nullptr || offset > partition->size || size > partition->size - offset) return false;
+  auto buffer = makeUniqueNoThrow<uint8_t[]>(kPackIoBytes);
+  if (!buffer) return false;
+  mbedtls_sha256_context sha;
+  mbedtls_sha256_init(&sha);
+  mbedtls_sha256_starts(&sha, 0);
+  bool ok = true;
+  for (uint32_t at = 0; at < size; at += kPackIoBytes) {
+    const uint32_t want = size - at < kPackIoBytes ? size - at : static_cast<uint32_t>(kPackIoBytes);
+    if (esp_partition_read(partition, offset + at, buffer.get(), want) != ESP_OK) {
+      ok = false;
+      break;
+    }
+    mbedtls_sha256_update(&sha, buffer.get(), want);
+  }
+  if (ok) mbedtls_sha256_finish(&sha, out);
+  mbedtls_sha256_free(&sha);
+  return ok;
+}
+
+bool hashFile(const char* path, const uint32_t expectedSize, uint8_t out[32]) {
+  HalFile file;
+  if (!Storage.openFileForRead("OTA", path, file) || !file) return false;
+  if (file.fileSize() != expectedSize) {
+    file.close();
+    return false;
+  }
+  auto buffer = makeUniqueNoThrow<uint8_t[]>(kPackIoBytes);
+  if (!buffer) {
+    file.close();
+    return false;
+  }
+  mbedtls_sha256_context sha;
+  mbedtls_sha256_init(&sha);
+  mbedtls_sha256_starts(&sha, 0);
+  bool ok = true;
+  uint32_t remaining = expectedSize;
+  while (remaining > 0) {
+    const uint32_t want = remaining < kPackIoBytes ? remaining : static_cast<uint32_t>(kPackIoBytes);
+    const int got = file.read(buffer.get(), want);
+    if (got <= 0 || static_cast<uint32_t>(got) != want) {
+      ok = false;
+      break;
+    }
+    mbedtls_sha256_update(&sha, buffer.get(), want);
+    remaining -= want;
+  }
+  if (ok) mbedtls_sha256_finish(&sha, out);
+  mbedtls_sha256_free(&sha);
+  file.close();
+  return ok;
+}
+
+bool readWholeFile(const char* path, std::string& out) {
+  out.clear();
+  HalFile file;
+  if (!Storage.openFileForRead("OTA", path, file) || !file) return false;
+  char chunk[128];
+  int got = 0;
+  while ((got = file.read(chunk, sizeof(chunk))) > 0) {
+    if (out.size() + static_cast<size_t>(got) > 4096) break;  // bounded: 8 packs × ~120 B
+    out.append(chunk, static_cast<size_t>(got));
+  }
+  file.close();
+  return !out.empty();
+}
+
+std::string recordLineFor(const PackEntry& entry) {
+  char detail[32];
+  std::snprintf(detail, sizeof(detail), "0x%06x %u", static_cast<unsigned>(entry.offset),
+                static_cast<unsigned>(entry.size));
+  return entry.name + " " + detail + " " + entry.sha256;
+}
+
+bool recordHas(const std::string& text, const PackEntry& entry) {
+  const std::string want = recordLineFor(entry);
+  size_t at = 0;
+  while (at < text.size()) {
+    size_t end = text.find('\n', at);
+    if (end == std::string::npos) end = text.size();
+    if (text.compare(at, end - at, want) == 0) return true;
+    at = end + 1;
+  }
+  return false;
+}
+
+// Remember one pack. The record is evidence and a hint, never the decision: installPacks()
+// re-hashes the partition before skipping a pack, so a record left behind by a power loss
+// (or copied from another device) cannot hide a pack that still needs writing.
+bool recordStore(const PackEntry& entry) {
+  std::string text;
+  readWholeFile(kPackRecordPath, text);
+  std::string next = std::string(kPackRecordMagic) + "\n";
+  size_t at = 0;
+  while (at < text.size()) {
+    size_t end = text.find('\n', at);
+    if (end == std::string::npos) end = text.size();
+    const std::string current = text.substr(at, end - at);
+    const bool drop = current.empty() || current.compare(0, std::strlen(kPackRecordMagic), kPackRecordMagic) == 0 ||
+                      current.compare(0, entry.name.size(), entry.name) == 0;
+    if (!drop) next += current + "\n";
+    at = end + 1;
+  }
+  next += recordLineFor(entry) + "\n";
+
+  const std::string tmp = std::string(kPackRecordPath) + ".tmp";
+  Storage.remove(tmp.c_str());
+  HalFile file;
+  if (!Storage.openFileForWrite("OTA", tmp.c_str(), file)) return false;
+  const size_t wrote = file.write(next.data(), next.size());
+  file.flush();
+  file.close();
+  if (wrote != next.size()) {
+    Storage.remove(tmp.c_str());
+    LOG_ERR("OTA", "pack record write short: %u of %u", static_cast<unsigned>(wrote),
+            static_cast<unsigned>(next.size()));
+    return false;
+  }
+  // Same publisher the font/engine/plugin installs use: FAT refuses the remove+rename pair
+  // on this card, and that failure must not be reported as "the packs failed".
+  const auto outcome = file_publish::replace("OTA", tmp, kPackRecordPath);
+  if (outcome != file_publish::Outcome::Renamed && outcome != file_publish::Outcome::Replaced &&
+      outcome != file_publish::Outcome::CopiedOver) {
+    LOG_ERR("OTA", "cannot publish the pack record (outcome %d)", static_cast<int>(outcome));
+    return false;
+  }
+  return true;
+}
+
+bool packUpToDate(const esp_partition_t* partition, const PackEntry& entry) {
+  std::string text;
+  if (!readWholeFile(kPackRecordPath, text) || !recordHas(text, entry)) return false;
+  uint8_t want[32] = {};
+  uint8_t have[32] = {};
+  if (!parseSha256(entry.sha256.c_str(), want)) return false;
+  if (!hashRange(partition, entry.offset, entry.size, have)) return false;
+  return std::memcmp(have, want, sizeof(have)) == 0;
+}
+
+// Erase + write one pack, block by block, through the shared policy. The caller has already
+// verified the file; this only refuses ranges the policy rejects.
+bool writePackAt(const esp_partition_t* partition, const char* path, const PackEntry& entry) {
+  const auto verdict = partition_pack::validate(entry.offset, entry.size, entry.limit, partition->size);
+  if (!verdict.ok()) {
+    LOG_ERR("OTA", "pack %s refused: %s", entry.name.c_str(), partition_pack::problemName(verdict.problem));
+    return false;
+  }
+  HalFile file;
+  if (!Storage.openFileForRead("OTA", path, file) || !file) return false;
+  if (file.fileSize() != entry.size) {
+    file.close();
+    return false;
+  }
+  auto buffer = makeUniqueNoThrow<uint8_t[]>(kPackIoBytes);
+  if (!buffer) {
+    file.close();
+    return false;
+  }
+  uint32_t position = 0;
+  uint32_t erasedUpTo = 0;
+  while (position < entry.size) {
+    if (position >= erasedUpTo) {
+      const uint32_t eraseLen = partition_pack::eraseLengthAt(entry.size - position, kPackEraseBlockBytes);
+      if (!partition_pack::eraseFits(entry.offset, position, eraseLen, entry.limit) ||
+          esp_partition_erase_range(partition, entry.offset + position, eraseLen) != ESP_OK) {
+        LOG_ERR("OTA", "pack %s erase failed at +0x%x", entry.name.c_str(), static_cast<unsigned>(position));
+        file.close();
+        return false;
+      }
+      erasedUpTo = position + eraseLen;
+    }
+    const uint32_t want = entry.size - position < kPackIoBytes ? entry.size - position
+                                                               : static_cast<uint32_t>(kPackIoBytes);
+    const int got = file.read(buffer.get(), want);
+    if (got <= 0 || static_cast<uint32_t>(got) != want) {
+      file.close();
+      return false;
+    }
+    if (esp_partition_write(partition, entry.offset + position, buffer.get(), want) != ESP_OK) {
+      LOG_ERR("OTA", "pack %s write failed at +0x%x", entry.name.c_str(), static_cast<unsigned>(position));
+      file.close();
+      return false;
+    }
+    position += want;
+  }
+  file.close();
+  return true;
+}
+
+// One fetch that walks its own bounded shortlist and remembers the route that worked.
+bool fetchSmall(const std::string& advertised, std::string& body, std::string& error) {
+  const auto candidates = download_routes::buildGithubShortlist(
+      advertised, g_preferredMirror, CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRRORS,
+      CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRROR_COUNT, kMaxCandidates, kManifestTimeoutMs);
+  body.clear();
+  for (const auto& candidate : candidates) {
+    std::string probe;
+    const uint32_t started = millis();
+    const bool ok = HttpDownloader::fetchUrl(
+        candidate.url,
+        [&probe](const uint8_t* data, const size_t len) {
+          if (probe.size() + len > kPackManifestBytes) return false;
+          probe.append(reinterpret_cast<const char*>(data), len);
+          return true;
+        },
+        "", "", {}, candidate.timeoutMs);
+    if (ok && !probe.empty()) {
+      g_preferredMirror = download_routes::mirrorPrefixForUrl(candidate.url, CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRRORS,
+                                                             CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRROR_COUNT);
+      LOG_INF("OTA", "pack manifest via %s in %u ms", candidate.url.c_str(), static_cast<unsigned>(millis() - started));
+      body = probe;
+      return true;
+    }
+    LOG_ERR("OTA", "pack manifest failed via %s after %u ms", candidate.url.c_str(),
+            static_cast<unsigned>(millis() - started));
+  }
+  error = "pack manifest unreachable";
+  return false;
+}
+
+}  // namespace
+
+std::string releaseTagBase(const char* version) {
+  std::string base = version != nullptr ? version : "";
+  const size_t tag = base.rfind(kDeviceTag);
+  if (tag != std::string::npos && tag + std::strlen(kDeviceTag) == base.size()) base.resize(tag);
+  const size_t infix = base.find(kTestInfix);
+  if (infix != std::string::npos) base.replace(infix, std::strlen(kTestInfix), kTestPrefix);
+  return base;
+}
+
+std::string packManifestUrl() {
+  const std::string base = releaseTagBase(currentVersion());
+  if (base.empty()) return {};
+  return std::string(kReleaseRepo) + "/releases/download/cpyos-plus-" + base + "/" + kPackManifestName;
+}
+
+bool fetchPackManifest(std::string& error) {
+  // Both public entry points ask the guard first, so no path reaches the partition from a
+  // PSRAM-stack task. `OtaPackWriteRefused` is reused rather than adding a code to the
+  // shared fault table for one read site: the label ("OTA data pack … refused") already
+  // names the subsystem, and it is the same rule being enforced.
+  if (!memory::internalFlashAllowed(fault::Code::OtaPackWriteRefused)) {
+    error = "packs: flash access refused (psram stack)";
+    LOG_ERR("OTA", "pack manifest refused: this task stack is in PSRAM");
+    return false;
+  }
+  g_packs.loaded = false;
+  g_packs.count = 0;
+  g_packs.coreTier.clear();
+  const esp_partition_t* partition = dataPartition();
+  if (partition == nullptr) {
+    error = "no data partition";
+    return false;
+  }
+  const std::string url = packManifestUrl();
+  if (url.empty()) {
+    error = "no release tag for this version";
+    return false;
+  }
+  LOG_INF("OTA", "pack manifest: %s", url.c_str());
+  std::string body;
+  if (!fetchSmall(url, body, error)) return false;
+
+  size_t cursor = 0;
+  uint32_t previousEnd = 0;
+  while (cursor < body.size()) {
+    size_t newline = body.find('\n', cursor);
+    if (newline == std::string::npos) newline = body.size();
+    const std::string line = body.substr(cursor, newline - cursor);
+    cursor = newline + 1;
+    if (line.empty() || line[0] == '#') continue;
+    if (g_packs.count >= kMaxPackEntries) {
+      error = "too many packs";
+      g_packs.count = 0;
+      return false;
+    }
+    char asset[40] = {};
+    unsigned offset = 0;
+    unsigned size = 0;
+    char shaText[72] = {};
+    unsigned limit = 0;
+    const int fields = std::sscanf(line.c_str(), "%39s %x %u %71s %x", asset, &offset, &size, shaText, &limit);
+    const std::string name = asset;
+    if (fields != 5 || !knownAssetName(name)) {
+      error = "bad pack line: " + line.substr(0, 40);
+      LOG_ERR("OTA", "pack manifest line refused: %s", error.c_str());
+      g_packs.count = 0;
+      return false;
+    }
+    for (size_t i = 0; i < g_packs.count; ++i) {
+      if (g_packs.entries[i].name == name) {
+        error = "duplicate pack " + name;
+        g_packs.count = 0;
+        return false;
+      }
+    }
+    PackEntry& entry = g_packs.entries[g_packs.count];
+    entry.name = name;
+    entry.offset = offset;
+    entry.size = size;
+    entry.limit = limit;
+    uint8_t digest[32] = {};
+    if (!parseSha256(shaText, digest)) {
+      error = "bad sha256 for " + name;
+      g_packs.count = 0;
+      return false;
+    }
+    entry.sha256 = shaText;
+    // The same four refusals as Read Pico's writer, from the same owner: an unaligned
+    // offset, a range past `limit` (the next pack), one outside the partition, or one that
+    // covers the 12 factory bytes at +0x80000.
+    const auto verdict = partition_pack::validate(entry.offset, entry.size, entry.limit, partition->size);
+    if (!verdict.ok()) {
+      error = name + ": " + partition_pack::problemName(verdict.problem);
+      LOG_ERR("OTA", "pack manifest range refused: %s", error.c_str());
+      g_packs.count = 0;
+      return false;
+    }
+    if (!partition_pack::orderedAfter(previousEnd, entry.offset)) {
+      error = name + ": out of order";
+      g_packs.count = 0;
+      return false;
+    }
+    previousEnd = verdict.eraseEnd;
+    const std::string tier = tierFromAssetName(name);
+    if (!tier.empty()) g_packs.coreTier = tier;
+    ++g_packs.count;
+  }
+  if (g_packs.count == 0) {
+    error = "empty pack manifest";
+    return false;
+  }
+  g_packs.loaded = true;
+  LOG_INF("OTA", "pack manifest: %u pack(s), core tier %s", static_cast<unsigned>(g_packs.count),
+          g_packs.coreTier.empty() ? "-" : g_packs.coreTier.c_str());
+  inspectPacks();
+  return true;
+}
+
+const PackEntry* packEntries(size_t& count) {
+  count = g_packs.count;
+  return g_packs.entries;
+}
+
+PackStatus inspectPacks() {
+  // A finished install stays "done" until the device restarts: the language-pack loader
+  // caches the header it validated at boot, so re-reading would report the old pack and
+  // flip a successful write back to "mismatch".
+  if (g_packStatus.state == PackState::Done) return g_packStatus;
+
+  PackStatus status;
+  status.manifestChecked = g_packs.loaded;
+  status.packCount = static_cast<uint32_t>(g_packs.count);
+  status.expectedTier = g_packs.coreTier;
+
+  // needsUpdate() runs init(), which refuses (and caches nothing) on a PSRAM-stack task.
+  // A refusal is "unknown", never "stale": reporting stale would send the user to rewrite
+  // a perfectly good pack because a render-task probe could not look.
+  status.languagePackStale = i18n_pack::needsUpdate();
+  status.languagePackKnown = i18n_pack::status() != i18n_pack::Validity::PsramStack;
+
+  const system_core_font::Status core = system_core_font::status();
+  const bool coreRefused = core.problem == system_core_font::Status::Problem::WrongTaskStack;
+  status.installedTier = system_core_font::tierLabel();
+  status.coreTierKnown = !coreRefused && std::strcmp(status.installedTier.c_str(), "unknown") != 0;
+
+  if (!status.languagePackKnown || coreRefused) {
+    status.state = PackState::NotChecked;
+    status.error = "flash read refused (psram stack)";
+  } else if (status.languagePackStale) {
+    status.state = PackState::Mismatch;
+    status.error = "language pack is not this image's";
+  } else if (g_packs.loaded && !g_packs.coreTier.empty()) {
+    // The manifest names the core this build publishes; the carrier tells what is installed.
+    // An absent carrier is the app-only-OTA case and is exactly what must be fixed. An
+    // untagged carrier cannot be compared by label -- its bytes are still checked at install.
+    if (!core.carrierPresent) {
+      status.state = PackState::Mismatch;
+      status.error = "reading core is missing";
+    } else if (status.coreTierKnown) {
+      status.coreTierMatches = status.installedTier == status.expectedTier;
+      status.state = status.coreTierMatches ? PackState::InSync : PackState::Mismatch;
+      if (!status.coreTierMatches) status.error = "reading core tier differs";
+    } else {
+      status.state = PackState::InSync;
+    }
+  } else {
+    status.state = PackState::InSync;
+  }
+  LOG_INF("OTA", "packs: state=%d i18n_stale=%d core=%s/%s manifest=%d", static_cast<int>(status.state),
+          status.languagePackStale ? 1 : 0, status.installedTier.c_str(),
+          status.expectedTier.empty() ? "-" : status.expectedTier.c_str(), status.manifestChecked ? 1 : 0);
+  g_packStatus = status;
+  return g_packStatus;
+}
+
+PackStatus packStatus() { return g_packStatus; }
+
+bool installPacks(void (*progress)(size_t done, size_t total, void*), void* ctx, const bool* cancelFlag,
+                  std::string& error) {
+  // Erasing the data partition disables the cache for the duration of the call; on a task
+  // whose stack lives in PSRAM that removes the caller's own stack mid-image and IDF
+  // asserts. Hard rule: this runs on the UI/main task (or a worker created with an internal
+  // stack, as PlusOtaActivity does). Refuse *before* touching anything.
+  if (!memory::internalFlashAllowed(fault::Code::OtaPackWriteRefused)) {
+    error = "packs: flash write refused (psram stack)";
+    LOG_ERR("OTA", "pack write refused: this task stack is in PSRAM");
+    return false;
+  }
+  const esp_partition_t* partition = dataPartition();
+  if (partition == nullptr) {
+    error = "no data partition";
+    return false;
+  }
+  if (!g_packs.loaded) {
+    if (!fetchPackManifest(error)) return false;
+  }
+
+  // Decide what has to be written before erasing anything: a download failure must leave
+  // every working pack untouched. `total` counts download + write so the bar is monotonic.
+  bool changed[kMaxPackEntries] = {};
+  size_t pendingCount = 0;
+  size_t pendingBytes = 0;
+  for (size_t i = 0; i < g_packs.count; ++i) {
+    changed[i] = !packUpToDate(partition, g_packs.entries[i]);
+    if (changed[i]) {
+      ++pendingCount;
+      pendingBytes += g_packs.entries[i].size;
+    }
+  }
+  LOG_INF("OTA", "packs: %u of %u need writing (%u B)", static_cast<unsigned>(pendingCount),
+          static_cast<unsigned>(g_packs.count), static_cast<unsigned>(pendingBytes));
+  if (pendingCount == 0) {
+    g_packStatus = inspectPacks();
+    g_packStatus.state = PackState::InSync;
+    if (progress) progress(1, 1, ctx);
+    return true;
+  }
+
+  g_packStatus.state = PackState::Applying;
+  g_packStatus.error.clear();
+  const size_t total = pendingBytes * 2;  // download + write
+  size_t done = 0;
+  size_t written = 0;
+
+  for (size_t i = 0; i < g_packs.count; ++i) {
+    if (!changed[i]) continue;
+    const PackEntry& entry = g_packs.entries[i];
+    if (cancelFlag != nullptr && *cancelFlag) {
+      error = "cancelled";
+      g_packStatus.state = PackState::Mismatch;
+      g_packStatus.error = error;
+      return false;
+    }
+    const std::string temp = std::string(kPackTempPrefix) + entry.name;
+    Storage.ensureDirectoryExists("/.crosspoint");
+    Storage.remove(temp.c_str());
+    const auto candidates = download_routes::buildGithubShortlist(
+        std::string(kReleaseRepo) + "/releases/download/cpyos-plus-" + releaseTagBase(currentVersion()) + "/" +
+            entry.name,
+        g_preferredMirror, CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRRORS, CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRROR_COUNT,
+        kMaxCandidates, kPackTimeoutMs);
+    bool downloaded = false;
+    for (const auto& candidate : candidates) {
+      const size_t base = done;
+      // CallerOwned: this path already is a temp name, so the default would stage twice
+      // (`<name>.part.part`) and report a FAT failure as a storage error (AGENTS §72).
+      const auto res = HttpDownloader::downloadToFile(
+          candidate.url, temp,
+          [progress, ctx, base, total](const size_t got, const size_t) {
+            if (progress) progress(base + got, total, ctx);
+          },
+          cancelFlag, "", "", {}, false, kPackTimeoutMs, HttpDownloader::Staging::CallerOwned);
+      if (res == HttpDownloader::OK) {
+        downloaded = true;
+        g_preferredMirror = download_routes::mirrorPrefixForUrl(
+            candidate.url, CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRRORS, CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRROR_COUNT);
+        break;
+      }
+      if (res == HttpDownloader::ABORTED) {
+        Storage.remove(temp.c_str());
+        error = "cancelled";
+        g_packStatus.state = PackState::Mismatch;
+        g_packStatus.error = error;
+        return false;
+      }
+      LOG_ERR("OTA", "pack %s download failed via %s (%d)", entry.name.c_str(), candidate.url.c_str(),
+              static_cast<int>(res));
+    }
+    if (!downloaded) {
+      Storage.remove(temp.c_str());
+      error = "download failed: " + entry.name;
+      g_packStatus.state = PackState::Failed;
+      g_packStatus.error = error;
+      return false;
+    }
+    done += entry.size;
+
+    // Size + SHA-256 of the bytes on the card, before the first erase.
+    uint8_t want[32] = {};
+    uint8_t have[32] = {};
+    parseSha256(entry.sha256.c_str(), want);
+    if (!hashFile(temp.c_str(), entry.size, have) || std::memcmp(have, want, sizeof(have)) != 0) {
+      Storage.remove(temp.c_str());
+      error = "verification failed: " + entry.name;
+      g_packStatus.state = PackState::Failed;
+      g_packStatus.error = error;
+      return false;
+    }
+
+    if (!writePackAt(partition, temp.c_str(), entry)) {
+      Storage.remove(temp.c_str());
+      error = "write failed: " + entry.name;
+      g_packStatus.state = PackState::Failed;
+      g_packStatus.error = error;
+      return false;
+    }
+    written += entry.size;
+    // Read back and re-hash: a write that "returned OK" but landed wrong is a failure,
+    // not a warning -- the pack loader would reject it later, out of context.
+    if (!hashRange(partition, entry.offset, entry.size, have) || std::memcmp(have, want, sizeof(have)) != 0) {
+      Storage.remove(temp.c_str());
+      error = "read-back mismatch: " + entry.name;
+      g_packStatus.state = PackState::Failed;
+      g_packStatus.error = error;
+      LOG_ERR("OTA", "pack %s read-back mismatch at 0x%x", entry.name.c_str(), static_cast<unsigned>(entry.offset));
+      return false;
+    }
+    recordStore(entry);  // best effort: installPacks re-hashes anyway
+    Storage.remove(temp.c_str());
+    if (progress) progress(done + written, total, ctx);
+  }
+
+  LOG_INF("OTA", "packs written: %u blob(s), %u B", static_cast<unsigned>(pendingCount),
+          static_cast<unsigned>(written));
+  g_packStatus = inspectPacks();
+  g_packStatus.state = PackState::Done;
+  g_packStatus.error.clear();
+  if (progress) progress(total, total, ctx);
   return true;
 }
 

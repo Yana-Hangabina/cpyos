@@ -35,30 +35,33 @@ first paint by the inline script in `<head>`.
 
 ## Flashing
 
-The Read Pico install button is an `esp-web-install-button` from esp-web-tools
-10.4.0, vendored under `vendor/esp-web-tools/` so the flasher does not depend on
-`unpkg.com`. Its manifest is set from `latest.json` at runtime. `flasher-ui.js`
-translates the English dialog (the CPYOS page forces Chinese) and adds the
-four-step progress tracker.
+The page ships its own installer (`flash/page.js`) for both boards. It no longer
+uses esp-web-tools: that library cannot identify CPYOS firmware (the device does
+not answer Improv over serial), and with `new_install_prompt_erase: false` its
+"nothing to recognise" path performs a full chip erase without asking.
 
-The E-INK4 Plus uses `plus-flasher.js` and the unmodified esptool-js 0.7.0 in
-`vendor/plus-flasher/` (the first release with an ESP32-S31 chip class). It
-reads the generated `downloads/<version>/flash-plus.json`, writes the partition
-table, both app slots and the six data packs, and verifies every range with the
-flash MD5 command. `scripts/build_cpyos_site.py` generates that manifest from
-the release assets; it never hardcodes offsets. Browsers must support Web Serial
-and the page must be served over https (or localhost for development).
+Each device gets one install plan, generated from the release assets by
+`scripts/install_plan.py` into `downloads/<version>/install-plan-<device>.json`.
+After connecting, the page reads the live partition table, OTA selection, both
+app descriptions and the six data-pack headers (read-only, bounded, MD5-checked),
+then decides:
 
-If the vendored module cannot load, `main.js` reveals `#install-loader` and the
-slot text stays hidden, so users see a download fallback rather than an
-"unsupported browser" message caused by a missing script.
+* same partition layout → write the app slots and only the data packs whose
+  headers differ; settings and the book library stay;
+* different layout, or an unreadable partition table → write bootloader,
+  partition table, `boot_app0`, both app slots and every pack; settings stay
+  unless the "清除设备设置" box is ticked;
+* wrong chip, secure boot or encrypted flash → refuse and say why.
 
-esp-web-tools 10.4.0 calls `navigator.serial.requestPort()` without filters.
-For the duration of one connection attempt, `main.js` wraps that call with:
+Every written range is verified with the device-side MD5 command, and the
+partition table / OTA selection are read back afterwards. A chip erase is not
+offered at all: it would destroy the 12 factory bytes in the data partition that
+this project has never written.
 
-```js
-[{ usbVendorId: 0x303a, usbProductId: 0x1001 }]
-```
+`vendor/plus-flasher/` keeps the unmodified esptool-js 0.7.0 (the first release
+with an ESP32-S31 chip class), the S31 RAM stub and the S31 transport.
+`vendor/esp-web-tools/` is no longer used by the site and was removed; the
+nightly standalone page still loads esp-web-tools from a CDN.
 
-That is the Read Pico's native USB-Serial/JTAG device, so the browser chooser no
-longer lists unrelated serial adapters.
+Browsers must support Web Serial and the page must be served over https (or
+localhost for development). `main.js` owns the download links and release notes.

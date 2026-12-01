@@ -9,9 +9,12 @@
 
 #include "WiFi.h"
 
+#include <atomic>
+
 #include "CrossPointSettings.h"
 #include "PlusCellular.h"
 #include "PortRadioState.h"
+#include "activities/network/WifiAttempt.h"
 
 // Set while the radio brings its driver up/down. The SD log mirror pauses its
 // file work during this window: esp_wifi_init needs large contiguous internal
@@ -103,6 +106,15 @@ bool s_scanFailed = false;
 
 esp_err_t s_lastError = ESP_OK;
 
+// Latched station-failure evidence. The handler runs on the esp_event task and the
+// readers (NetworkStartup's event clock, the Wi-Fi sheet) run on the UI or a
+// network worker, so both fields are atomic and there is no lock to get wrong.
+// Cleared at the start of every blocking begin(): a reason from an earlier session
+// must not be reported as this attempt's, which is the same trap the Arduino core's
+// stored wl_status_t has (see activities/network/WifiAttempt.h).
+std::atomic<uint8_t> s_lastReason{0};
+std::atomic<uint32_t> s_disconnectEvents{0};
+
 esp_err_t ensureInit() {
     if (s_initialised) return s_lastError;
     esp_err_t err = esp_netif_init();
@@ -117,7 +129,14 @@ esp_err_t ensureInit() {
     esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, [](void*, esp_event_base_t, int32_t id, void* data) {
         if (id == WIFI_EVENT_STA_DISCONNECTED) {
             const auto* d = static_cast<const wifi_event_sta_disconnected_t*>(data);
-            ESP_LOGW(TAG, "station disconnected reason=%d", d != nullptr ? static_cast<int>(d->reason) : -1);
+            // Latch, do not just log: this number is the only thing that separates
+            // "wrong password" from "the AP is not there" on this port, and it used
+            // to be dropped right here.
+            const uint8_t reason = d != nullptr ? static_cast<uint8_t>(d->reason) : 0;
+            s_lastReason.store(reason, std::memory_order_relaxed);
+            s_disconnectEvents.fetch_add(1, std::memory_order_relaxed);
+            ESP_LOGW(TAG, "station disconnected reason=%d events=%u", static_cast<int>(d != nullptr ? d->reason : -1),
+                     static_cast<unsigned>(s_disconnectEvents.load(std::memory_order_relaxed)));
             s_connected = false;
             if (s_events) xEventGroupSetBits(s_events, kFailedBit);
         } else if (id == WIFI_EVENT_STA_START) {
@@ -241,6 +260,10 @@ bool cellularWanted() {
 
 WiFiClass WiFi;
 
+int WiFiClass::lastDisconnectReason() const { return static_cast<int>(s_lastReason.load(std::memory_order_relaxed)); }
+
+uint32_t WiFiClass::disconnectEvents() const { return s_disconnectEvents.load(std::memory_order_relaxed); }
+
 wl_status_t WiFiClass::status() {
     if (plus_cellular_active()) return plus_cellular_ready() ? WL_CONNECTED : WL_DISCONNECTED;
     if (!s_initialised) return WL_DISCONNECTED;
@@ -278,6 +301,9 @@ int WiFiClass::begin(const char* ssid, const char* passphrase, int32_t, const ui
     // deliberate: the first attempt right after the radio starts has been seen
     // to fail once and succeed on the next try (the caller would otherwise sit
     // on the Wi-Fi sheet until the scan-based fallback, ~40 s later).
+    // Start from a clean latch: the reason reported below must belong to this
+    // attempt, not to whatever disconnected the station before it.
+    s_lastReason.store(0, std::memory_order_relaxed);
     for (int attempt = 0; attempt < 2; ++attempt) {
         if (s_events) xEventGroupClearBits(s_events, kConnectedBit | kFailedBit);
         ESP_LOGI(TAG, "connecting to '%s'%s", ssid, attempt == 0 ? "" : " (retry)");
@@ -290,8 +316,13 @@ int WiFiClass::begin(const char* ssid, const char* passphrase, int32_t, const ui
         }
         if (attempt == 0) vTaskDelay(pdMS_TO_TICKS(250));
     }
-    ESP_LOGW(TAG, "station connect failed");
-    return WL_CONNECT_FAILED;
+    // Report what the driver actually said. WL_NO_SSID_AVAIL when the AP itself was
+    // missing (reason 201/210/211/212); everything else stays CONNECT_FAILED, which
+    // is what the caller refines with wifi_attempt::classifyIdfReason().
+    const uint8_t reason = s_lastReason.load(std::memory_order_relaxed);
+    ESP_LOGW(TAG, "station connect failed (reason=%u -> status=%d)", static_cast<unsigned>(reason),
+             wifi_attempt::statusForIdfReason(reason));
+    return wifi_attempt::statusForIdfReason(reason);
 }
 
 bool WiFiClass::mode(wifi_mode_t m) {

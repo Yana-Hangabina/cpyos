@@ -305,7 +305,6 @@ class PdfReaderActivity final : public ReaderActivity {
 
   bool loadBook() override;
   uint8_t engineProblem_ = 0;  ///< pdf_module::Refusal + 1; 0 = no engine problem
-  bool engineUpdateAttempted_ = false;  ///< auto-update once per reader session
   Toast toast_;  ///< EPUB parity: declines are capsules, not blocking cards
   bool handleLoadFailure() override;
   /// Body text for the engine-refused card. Existing keys only: the EN i18n

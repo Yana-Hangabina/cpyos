@@ -126,14 +126,6 @@ mutate "tags may be truncated mid-entry" '/* XM-TRUNC */' <<'PY'
         "for (int k = 0; k < length && used < capacity - 1; ++k) line[used++] = piece[k];", 1)
 PY
 
-# 6. The age is printed for every entry, whatever boot recorded it: the report then
-#    claims a fault happened "last 311s ago" when 311 was an uptime from before the
-#    reboot. That is the shape the device actually printed (PNC-02 x2 last 311s on a
-#    104 s uptime), and it is why the age now needs the entry's boot serial.
-mutate "another boot's age is invented" '/* XM-BOOT-AGE */' <<'PY'
-    return text.replace("  if (slot.boot == gBootSerial) {", "  if (true) {  /* XM-BOOT-AGE */", 1)
-PY
-
 echo "fault ring host regression: PASS"
 
 # What is pinned here is the ring's own behaviour. Which site raises which code, and

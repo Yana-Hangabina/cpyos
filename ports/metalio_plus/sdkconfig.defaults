@@ -122,3 +122,20 @@ CONFIG_ELF_LOADER_LIBC_SYMBOLS=y
 CONFIG_ELF_LOADER_ESPIDF_SYMBOLS=n
 CONFIG_ELF_LOADER_CUSTOMER_SYMBOLS=n
 CONFIG_ELF_LOADER_NUMBER_SYMBOLS=8
+
+# Coredump to the flash partition -- parity with Read Pico (platformio.ini sets
+# CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH for its targets). This port installs no IDF
+# panic/backtrace hook (see components/cpyos_ui/HalSystem.cpp), so the coredump is
+# the only place a hardware exception's PC and the faulting task's stack can be
+# recovered from; the fault ring names the class, the coredump names the site.
+# `coredump` is already a partition in partitions_plus_ota.csv (0xFF0000, 64 KiB),
+# so nothing else has to move.
+#
+# Selecting FLASH unsets the TO_NONE and TO_UART members of the same choice. Only
+# the generated sdkconfig files take this change: sdkconfig/sdkconfig.shell are
+# checked in and are rewritten by `idf.py reconfigure` (or a clean configure), so
+# until that runs a plain `idf.py build` still links the old TO_NONE selection.
+CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
+
+# Task table for the shared crash/STUCK dump (uxTaskGetSystemState).
+CONFIG_FREERTOS_USE_TRACE_FACILITY=y

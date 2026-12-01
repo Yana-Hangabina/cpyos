@@ -29,11 +29,11 @@ constexpr uint32_t kMagic = 0x46415531u;  // 'FAU1' -- a fault ring, not a stale
 // The magic is separate from the slots so `armed()` can tell "this session really
 // recorded something" from "RTC_NOINIT happened to contain this bit pattern".
 FAULT_RTC uint32_t gMagic = 0;
-// Incremented on every boot, deliberately or not, so a stamp can tell "this boot" from
-// "an earlier one" without trusting a clock that restarted.
-FAULT_RTC uint32_t gBootSerial = 0;
 FAULT_RTC uint32_t gSeq = 0;
 FAULT_RTC uint32_t gTotal = 0;
+// Consecutive boots that ended with something recorded (abnormalBootStreak()).
+// Cleared by reset(), i.e. by any boot the device asked for.
+FAULT_RTC uint32_t gBootStreak = 0;
 FAULT_RTC Slot gSlots[kCapacity];
 // Survives the reboot, because CrashActivity only runs after it: the assert's
 // `file:line` is the most useful token a screenshot can carry.
@@ -120,6 +120,7 @@ void reset() {
   gMagic = 0;
   gSeq = 0;
   gTotal = 0;
+  gBootStreak = 0;
   gCppFailureNoted = false;
   gAssertLocation[0] = '\0';
   for (uint8_t i = 0; i < kCapacity; ++i) gSlots[i] = Slot{};
@@ -170,7 +171,6 @@ void raise(const Code code, const uint32_t detail) {
   gSlots[slot].lastSec = now;
   gSlots[slot].detail = detail;
   gSlots[slot].seq = ++gSeq;
-  gSlots[slot].boot = gBootSerial;
   __atomic_fetch_add(&gTotal, 1u, __ATOMIC_RELAXED);
   gMagic = kMagic;
 }
@@ -203,26 +203,25 @@ bool armed() { return gMagic == kMagic && gTotal != 0; }
 
 uint16_t totalOccurrences() { return static_cast<uint16_t>(gTotal > 0xFFFFu ? 0xFFFFu : gTotal); }
 
-uint32_t currentBoot() { return gBootSerial; }
+uint32_t abnormalBootStreak() { return gBootStreak; }
 
 void onBoot(const bool deliberateReset) {
 #if !defined(SIMULATOR)
   if (gBootNoted) return;  // idempotent: a second call must not count the same death twice
 #endif
-  // Read before any reset(): a panic boot keeps the ring *and* its serial, so the entries
-  // stay identifiable as the previous boot's.
-  const uint32_t previousBoot = (gMagic == kMagic) ? gBootSerial : 0;
-  gBootSerial = previousBoot + 1;
-  if (gBootSerial == 0) gBootSerial = 1;  // wrap: 0 stays reserved for "never stamped"
   if (deliberateReset) {
     // A restart the user or a flashing tool asked for ends the previous session's
     // evidence. Keeping it would let an old fault explain a reboot that had
     // nothing to do with it, which is worse than showing nothing.
     reset();
   } else if (gMagic != kMagic) {
-    // Nothing recorded, or RTC_NOINIT is random on a cold power-on: start clean so
+    // Nothing survived, or RTC_NOINIT is random on a cold power-on: start clean so
     // `armed()` can never be satisfied by garbage.
     reset();
+  } else {
+    // The ring outlived the previous boot, so that boot died with something
+    // recorded. This is the number the crash screen prints as `crash#N`.
+    ++gBootStreak;
   }
 #if !defined(SIMULATOR)
   gBootNoted = true;
@@ -230,11 +229,29 @@ void onBoot(const bool deliberateReset) {
   // those two deaths can be named at all. esp_reset_reason() reads the cause the
   // reset itself wrote, so the record is made after the fact but is not a guess.
   const esp_reset_reason_t reason = esp_reset_reason();
+  bool namedFromResetReason = false;
   if (reason == ESP_RST_TASK_WDT || reason == ESP_RST_INT_WDT) {
     raise(Code::WatchdogReset);
+    namedFromResetReason = true;
   } else if (reason == ESP_RST_BROWNOUT) {
     raise(Code::BrownoutReset);
+    namedFromResetReason = true;
   }
+#if defined(CROSSPOINT_PLUS_PORT)
+  else if ((reason == ESP_RST_PANIC || reason == ESP_RST_CPU_LOCKUP) && gTotal == 0) {
+    // This port installs no IDF panic/backtrace hooks, so an abort or a hardware
+    // exception leaves nothing in the ring; the reset reason is the only evidence
+    // the death left. The `gTotal == 0` guard keeps it from adding a second,
+    // vaguer code for a target that already named the death from its own hook --
+    // Read Pico never compiles this branch (no CROSSPOINT_PLUS_PORT there), so its
+    // recorded codes are unchanged.
+    raise(Code::PanicAbortGeneric);
+    namedFromResetReason = true;
+  }
+#endif
+  // A death that only the reset reason could name has no predecessor record to
+  // continue a streak from; it is the first of its own.
+  if (namedFromResetReason && gBootStreak == 0) gBootStreak = 1;
 #endif
 }
 
@@ -321,9 +338,7 @@ uint8_t formatLine(char* line, const uint16_t capacity, const uint8_t maxItems, 
     if (used + static_cast<uint16_t>(length) + 1 > capacity) break;
     for (int k = 0; k < length; ++k) line[used++] = piece[k];
     line[used] = '\0';
-    // Only an entry from this boot has a usable timestamp; an earlier boot's uptime would
-    // be a small number from a clock that has since restarted, which reads as "just now".
-    if (lastSecondOut != nullptr && written == 0) *lastSecondOut = slots[i].boot == gBootSerial ? slots[i].lastSec : 0;
+    if (lastSecondOut != nullptr && written == 0) *lastSecondOut = slots[i].lastSec;
     ++written;
   }
   return written;
@@ -333,24 +348,8 @@ uint16_t formatDetail(char* out, const uint16_t capacity, const Slot& slot) {
   if (out == nullptr || capacity < 16) return 0;
   const char* tag = tagOf(static_cast<Code>(slot.code));
   const char* what = whatOf(static_cast<Code>(slot.code));
-  // When it happened means something only within the boot that recorded it: uptime is
-  // per-boot, so an entry from an earlier one gets no number at all (see Slot::boot).
-  char when[32];
-  if (slot.boot == gBootSerial) {
-    const uint32_t now = nowSeconds();
-    const uint32_t age = now >= slot.lastSec ? now - slot.lastSec : 0;
-    snprintf(when, sizeof when, "last %us ago", static_cast<unsigned>(age));
-  } else {
-    snprintf(when, sizeof when, "from an earlier boot");
-  }
-  // A code with no table row used to print with an empty label, which read as a line
-  // starting with a space and gave the next report nothing to look up. The number is
-  // the one identifying fact such an entry still has.
-  const int length = tag[0] != '\0'
-                         ? snprintf(out, capacity, "%s x%u  %s  %s", tag, static_cast<unsigned>(slot.count), when,
-                                    what)
-                         : snprintf(out, capacity, "0x%04X x%u  %s  %s", static_cast<unsigned>(slot.code),
-                                    static_cast<unsigned>(slot.count), when, what);
+  const int length = snprintf(out, capacity, "%s x%u  last %us  %s", tag, static_cast<unsigned>(slot.count),
+                              static_cast<unsigned>(slot.lastSec), what);
   if (length < 0) {
     out[0] = '\0';
     return 0;

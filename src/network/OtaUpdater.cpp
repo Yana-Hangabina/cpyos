@@ -33,6 +33,9 @@
 #include "DownloadRoutes.h"
 #include "FirmwareBoardTag.h"
 #include "FirmwareFlasher.h"
+// The write policy (alignment, limit bound, partition bound, the 12 reserved factory
+// bytes) is shared with the Plus pack channel; see the header for why it is one owner.
+#include "PartitionPackPlan.h"
 
 namespace {
 constexpr std::string_view nightlyTagPrefix = "nightly-";
@@ -103,14 +106,9 @@ std::string mirrorPrefixForUrl(const std::string& url) {
 // downloaded and hashed completely before the first erase, so a network failure
 // never leaves a half-written language pack; a power loss during the write does,
 // and the pack loader rejects it (English fallback) until the user retries.
-constexpr uint32_t kPackSectorBytes = 4096;
 constexpr uint32_t kPackEraseBlockBytes = 16 * 1024;
 constexpr size_t kPackIoBytes = 4096;
 constexpr size_t kPackManifestBytes = 4096;
-// The spiffs partition has 12 factory bytes at +0x80000 that no code reads, but
-// every tool deliberately leaves untouched. No pack may cover them.
-constexpr uint32_t kReservedPackOffset = 0x80000;
-constexpr uint32_t kReservedPackBytes = 12;
 
 const esp_partition_t* dataPartition() {
   return esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, nullptr);
@@ -208,13 +206,20 @@ bool hashFile(const char* path, const uint32_t expectedSize, uint8_t out[32]) {
   return ok;
 }
 
+// The four refusals (alignment, limit, partition, the reserved hole) live in
+// src/network/PartitionPackPlan.h, which the Plus pack channel calls as well: two copies of
+// "how far may I erase" is how one port ends up writing the 12 factory bytes. This wrapper
+// adds only what is specific to this writer -- a null partition is not a policy question.
 bool packRangeValid(const esp_partition_t* partition, const uint32_t offset, const uint32_t size, const uint32_t limit) {
-  if (partition == nullptr || size == 0 || offset > partition->size || size > partition->size - offset) return false;
-  if ((offset & (kPackSectorBytes - 1)) != 0) return false;
-  if (limit > partition->size || limit < offset) return false;
-  const uint32_t eraseEnd = offset + ((size + kPackSectorBytes - 1) & ~(kPackSectorBytes - 1));
-  if (eraseEnd > limit) return false;
-  if (offset < kReservedPackOffset + kReservedPackBytes && eraseEnd > kReservedPackOffset) return false;
+  if (partition == nullptr) return false;
+  const auto verdict = partition_pack::validate(offset, size, limit, partition->size);
+  if (!verdict.ok()) {
+    // Debug level on purpose: the caller's ERR line is the shipping message, and adding a
+    // second line to it would change what a field log looks like for an unchanged refusal.
+    LOG_DBG("OTA", "pack range problem: %s (off=0x%x size=%u limit=0x%x)", partition_pack::problemName(verdict.problem),
+            static_cast<unsigned>(offset), static_cast<unsigned>(size), static_cast<unsigned>(limit));
+    return false;
+  }
   return true;
 }
 
@@ -248,9 +253,8 @@ bool writePackFromFile(const esp_partition_t* partition, const char* path, const
   uint32_t erasedUpTo = 0;
   while (position < size) {
     if (position >= erasedUpTo) {
-      uint32_t eraseLen = std::min<uint32_t>(kPackEraseBlockBytes, size - position);
-      eraseLen = (eraseLen + kPackSectorBytes - 1) & ~(kPackSectorBytes - 1);
-      if (offset + position + eraseLen > limit ||
+      const uint32_t eraseLen = partition_pack::eraseLengthAt(size - position, kPackEraseBlockBytes);
+      if (!partition_pack::eraseFits(offset, position, eraseLen, limit) ||
           esp_partition_erase_range(partition, offset + position, eraseLen) != ESP_OK) {
         LOG_ERR("OTA", "pack erase failed at +0x%x (len %u)", static_cast<unsigned>(position),
                 static_cast<unsigned>(eraseLen));

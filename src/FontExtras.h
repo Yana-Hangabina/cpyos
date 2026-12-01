@@ -69,6 +69,20 @@ bool isInstalled(const Pack& pack);
 // loads each one as a renderer supplement (at most kMaxSupplementFamilies).
 bool installedFallbackFamilies(std::vector<std::string>& out);
 bool emojiInstalled();
+// True when one of the installed fallback packs that the supplement loader will
+// actually register supplies Han codepoints. The prompt logic needs this ("a CJK
+// pack is already here, so offering the download again fixes nothing") and there
+// is exactly one definition of which families count as CJK -- the published
+// packs' family names, owned here next to the manifest format they come from.
+// RISK, stated because it is real: this is a name list, not a measured coverage
+// claim. The manifest's optional tier column is reporting-only (see
+// FontExtrasFormat.h), and nothing on the device reads what a pack covers. So a
+// publisher renaming a family, or shipping a "CJK" pack without Han glyphs, makes
+// this answer wrong in the harmless direction only -- the prompt keeps offering
+// the download for a codepoint that is in fact covered. It must never be used to
+// *suppress* a prompt for a codepoint no CJK pack covers (that is the 冥 U+51A5
+// regression world-scripts once caused).
+bool cjkFallbackInstalled();
 
 // Downloads one pack to the SD card, verifies size/SHA-256/sfnt and updates
 // the installed state. A failed attempt never replaces an existing file.

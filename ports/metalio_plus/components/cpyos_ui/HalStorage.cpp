@@ -186,12 +186,16 @@ bool HalStorage::restoreAfterLightSleep() {
   if (!parkedCardMounted) {
     return unparkOpenHandles();  // no card was mounted when we parked
   }
-  if (!cpyos_sd_is_mounted()) {
-    // The card dropped off the bus while the MCU slept. The ladder releases the
-    // pad holds itself and re-runs 40->20->10 MHz / 4-bit->1-bit.
-    if (!cpyos_sd_mount()) {
-      return false;
-    }
+  // A light sleep stops the SDMMC clock and removes the card rails, so the card
+  // itself has to be re-initialised (CMD0/ACMD41), not merely have its file
+  // descriptors reopened: the mount flag below stays true while the card stops
+  // answering (field: sdmmc_read_sectors 0x107, then the SD health watchdog
+  // rebooted the device to Home ~30 s after every wake). The vendor policy
+  // unmounts before sleeping and remounts on the way back; this port sleeps
+  // with the card mounted, so run the full mount ladder on every wake.
+  if (!cpyos_sd_remount()) {
+    fprintf(stderr, "[SD] light-sleep remount failed; refusing to hand out dead handles\n");
+    return false;
   }
   // Reopen at the exact byte offset / directory cursor every handle held. A
   // handle the remounted volume cannot reopen stays invalid; its later reads

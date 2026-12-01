@@ -129,19 +129,24 @@ def check_image(root, path, target, release):
     if release and desc['version'].endswith('-dirty'):
         fail(f'{path.name} is a dirty build ({desc["version"]}); commit before releasing')
 
-    partitions = package_nightly_target.verify_partition_csv(root, target.get('partitionsCsv', 'partitions.csv'))
+    # Derived from the environment the image actually came from: a release pipeline
+    # can hand this function a PDF-build firmware while the target id describes the
+    # nightly env, and measuring that image against the other table's slot would
+    # either hide an overflow or invent one.
+    csv_name = nightly_targets.partitions_csv_for(root, firmware=path, target=target)
+    partitions = package_nightly_target.verify_partition_csv(root, csv_name)
     slot = partitions['app0'][1]
     if len(blob) > slot:
         fail(f'{path.name} is {len(blob)} bytes but the app0 slot is {slot} bytes '
-             f'({target.get("partitionsCsv", "partitions.csv")})')
+             f'({csv_name})')
     notes.append(f'fits app0: {len(blob)} / {slot} bytes ({slot - len(blob)} spare)')
 
-    if target.get('partitionsCsv') == 'partitions_readpico.csv':
+    if csv_name == 'partitions_readpico.csv':
         notes.append('TF path: app0 + pinyin/hyphen/language pack/web pack on the data partition')
     return blob, desc, notes
 
 
-def check_data_manifest(root, partitions=None, no_core=False):
+def check_data_manifest(root):
     """The blobs described by build/data_manifest.txt must be the blobs on disk."""
     manifest = root / 'build' / 'data_manifest.txt'
     if not manifest.is_file():
@@ -170,15 +175,8 @@ def check_data_manifest(root, partitions=None, no_core=False):
     # blob check above is what they exercise.
     generator = root / 'scripts' / 'generate_data_manifest.py'
     if generator.is_file():
-        command = [sys.executable, str(generator), '--check', '--repo', str(root)]
-        # The staleness test must use the same layout the manifest was generated
-        # with; the XIP builds use partitions_readpico_xip.csv and omit the UI
-        # font core that rides inside app0.
-        if partitions:
-            command += ['--partitions', partitions]
-        if no_core:
-            command += ['--no-core']
-        check = subprocess.run(command, capture_output=True, text=True)
+        check = subprocess.run([sys.executable, str(generator), '--check', '--repo', str(root)],
+                               capture_output=True, text=True)
         if check.returncode != 0:
             detail = (check.stderr or check.stdout).strip().splitlines()
             fail('build/data_manifest.txt is stale (' + (detail[-1] if detail else 'no output') +
@@ -382,9 +380,6 @@ def main(argv=None):
     parser.add_argument('--dist', help='packaged output directory to verify as well')
     parser.add_argument('--release', action='store_true', help='reject a -dirty image')
     parser.add_argument('--no-data', action='store_true', help='skip the data manifest/blob check')
-    parser.add_argument('--partitions', help='partition csv the data manifest was generated with '
-                                             '(default: the generator\'s own default)')
-    parser.add_argument('--no-core', action='store_true', help='manifest omits the UI font core blob')
     parser.add_argument('--pdf-firmware', help='readpico_pdf firmware.bin whose ELF must match '
                                               'the staged site/pdf-engine image')
     args = parser.parse_args(argv)
@@ -394,13 +389,20 @@ def main(argv=None):
     target = nightly_targets.TARGETS[args.target]
     root = Path(__file__).resolve().parent.parent
 
+    # Same rule package_nightly_target applies before it writes anything: the
+    # release must describe the table the firmware was compiled against. Checked
+    # here too so a hand-assembled dist cannot pass by never having been packaged.
+    conflicts = nightly_targets.partition_layout_conflicts(root, {args.target: target})
+    if conflicts:
+        fail('target/env partition mismatch: ' + '; '.join(conflicts))
+
     firmware = Path(args.firmware) if args.firmware else (
         root / '.pio' / 'build' / 'readpico' / 'firmware.bin')
     blob, _desc, notes = check_image(root, firmware, target, args.release)
     image_sha = hashlib.sha256(blob).hexdigest()
 
     if not args.no_data:
-        notes += check_data_manifest(root, args.partitions, args.no_core)
+        notes += check_data_manifest(root)
     if args.dist:
         notes += check_dist(Path(args.dist), args.target, target, image_sha, blob)
     notes += check_pdf_engine(root, args.pdf_firmware, bool(args.pdf_firmware))

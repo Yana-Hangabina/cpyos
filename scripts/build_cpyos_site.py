@@ -330,16 +330,39 @@ def write_plus_flash_manifest(release_dir: Path, downloads: Path, version: str) 
             fail(f'Plus data pack {name} is missing: {path}')
         parts.append(part(path, address))
     parts.sort(key=lambda item: item['offset'])
+    # Kept for esp-web-tools users (manual flash, third-party pages); the site
+    # itself now drives install-plan-plus.json. prompt_erase must be true: CPYOS
+    # does not answer Improv, and esp-web-tools turns "unknown firmware" +
+    # prompt_erase=false into a silent full chip erase.
     payload = {
         'name': '脆皮鸭 CPYOS for Metalio E-INK4 Plus',
         'version': version,
         'chipFamily': 'ESP32-S31',
-        'new_install_prompt_erase': False,
+        'new_install_prompt_erase': True,
+        'new_install_improv_wait_time': 0,
         'parts': parts,
     }
     target = downloads / 'flash-plus.json'
     target.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     print(f'  Plus web install: {target.name} ({len(parts)} parts)')
+
+
+def check_plus_manifests_agree(downloads: Path) -> None:
+    """flash-plus.json and install-plan-plus.json must describe the same writes.
+
+    Two files now carry the Plus layout (one for esp-web-tools, one for the CPYOS
+    installer); they are generated from the same assets, and a divergence would
+    mean one of them flashies a stale offset.
+    """
+    legacy = downloads / 'flash-plus.json'
+    plan = downloads / 'install-plan-plus.json'
+    if not legacy.is_file() or not plan.is_file():
+        return
+    esptool_parts = {(part['path'], int(part['offset'])) for part in json.loads(legacy.read_text(encoding='utf-8'))['parts']}
+    plan_parts = {(part['path'], int(part['offset'])) for part in json.loads(plan.read_text(encoding='utf-8'))['parts']}
+    if esptool_parts != plan_parts:
+        fail('flash-plus.json and install-plan-plus.json disagree on parts: '
+             + repr(sorted(esptool_parts ^ plan_parts)))
 
 
 def build(release_dir: Path, source: Path, output: Path, pages_base: str) -> dict:
@@ -418,6 +441,12 @@ def build(release_dir: Path, source: Path, output: Path, pages_base: str) -> dic
             shutil.copy2(packs, output / 'ota' / 'readpico-packs.txt')
     shutil.copy2(release_dir / 'latest.json', output / 'latest.json')
     write_plus_flash_manifest(release_dir, downloads, version)
+    # The page decides nothing by version string: each device gets one install
+    # plan generated from these same assets, so offsets and digests cannot drift
+    # between the manifest, the release and the flasher.
+    import install_plan
+    install_plan.write_plans(release_dir, downloads, version)
+    check_plus_manifests_agree(downloads)
 
     print(f'Pages artifact -> {output}')
     print(f'  release {version}: {copied} files under downloads/{version}')

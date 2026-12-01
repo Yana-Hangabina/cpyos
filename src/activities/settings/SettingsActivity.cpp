@@ -50,6 +50,7 @@
 #include "components/icons/settings_icons.h"
 #endif
 #include "DictionaryDownloadActivity.h"
+#include "DiagnosticsActivity.h"
 #include "FontDownloadActivity.h"
 #if !defined(SIMULATOR)
 #include "FontExtrasActivity.h"
@@ -182,6 +183,7 @@ SettingsGroup groupForSetting(const SettingInfo& setting) {
     case SettingAction::UsbDownloadMode:
     case SettingAction::PlusResources:
     case SettingAction::UpdatesHub:
+    case SettingAction::Diagnostics:
       return {StrId::STR_SET_GROUP_APPS_MAINTENANCE, 3};
     case SettingAction::About:
       return {StrId::STR_ABOUT, 5};
@@ -651,6 +653,11 @@ void SettingsActivity::rebuildSettingsLists() {
   systemSettings.push_back(SettingInfo::Action(StrId::STR_UPDATE, SettingAction::UpdatesHub));
   systemSettings.push_back(SettingInfo::Action(StrId::STR_CLEAR_READING_CACHE, SettingAction::ClearCache));
   systemSettings.push_back(SettingInfo::Action(StrId::STR_SCREEN_REPAIR, SettingAction::ScreenRepair));
+  // Read-only state report, directly after the panel maintenance action and
+  // before the destructive restore: it is what support asks a reporter to open
+  // when a symptom needs the device's own account of itself (docs/plans §25.2
+  // G4). A hub would put the one page this exists for one level deeper.
+  systemSettings.push_back(SettingInfo::Action(StrId::STR_STATUS, SettingAction::Diagnostics));
   systemSettings.push_back(
       SettingInfo::Action(StrId::STR_RESTORE_SYSTEM_SETTINGS, SettingAction::RestoreSystemSettings));
   if (HalSystem::supportsUsbDownloadMode()) {
@@ -1327,6 +1334,12 @@ void SettingsActivity::toggleCurrentSetting() {
       break;
       case SettingAction::ScreenRepair:
         startActivityForResultWith<ScreenRepairActivity>(resultHandler);
+        break;
+      case SettingAction::Diagnostics:
+        // Nothing here is memory-hungry (the page holds ~1 KB of fixed lines),
+        // so the settings table stays resident and the list is only rebuilt on
+        // return, like the banner-only actions above.
+        startActivityForResultWith<DiagnosticsActivity>(resultHandler);
         break;
       case SettingAction::UsbDownloadMode:
         confirmUsbDownloadMode();

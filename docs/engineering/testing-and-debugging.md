@@ -437,7 +437,7 @@ to know which data packs to download and where to write them, and it went stale 
 (losing the reading core) on a tree where nobody had re-run it. `build_cpyos_release.py`
 additionally compares the bundle against it line by line, because a pack the manifest does not
 name is downloaded as a 404 and then **skipped without failing the update** -- see
-[font tiers](font-tiers.md) and the PDF-channel plan kept in the development tree (not published)
+[font tiers](font-tiers.md) and `docs/plans/2026-11-26-readpico-unified-pdf-channel-and-fonts.md`
 §15.13.
 
 ### Compile-checking one file without a PlatformIO build

@@ -139,6 +139,7 @@ void SettingsSearchActivity::buildResults() {
       {StrId::STR_WEB_PLUGINS, 3, 2},
       {StrId::STR_CLEAR_READING_CACHE, 3, -1},
       {StrId::STR_SCREEN_REPAIR, 3, -1},
+      {StrId::STR_STATUS, 3, -1},
       {StrId::STR_RESTORE_SYSTEM_SETTINGS, 3, -1},
       {StrId::STR_DATE_AND_TIME, 3, -1},
       {StrId::STR_LANGUAGE, 3, -1},

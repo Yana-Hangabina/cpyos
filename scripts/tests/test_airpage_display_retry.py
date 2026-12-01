@@ -1,12 +1,8 @@
 """Exercise production retry handling and ImageBlock's optional error propagation."""
 from pathlib import Path
 import re
-import sys
 import unittest
-# The sibling helper module is imported by bare name in scripts/tests, so make
-# that work whether this runs as a package module or from inside that dir.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_reading_ui_regressions import method, run_cpp  # noqa: E402
+from test_reading_ui_regressions import method, run_cpp
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -249,16 +245,9 @@ struct AirPageImageRenderer {
  static bool render(int&, int, int, bool clean) { if (clean) events.push_back('C'); return true; }
 };
 }
-struct HalPowerManager { struct Lock { explicit Lock(bool) {} }; };
 struct HttpDownloader {
  enum DownloadError { OK };
- // Same shape as production: the caller already owns the ".part" name, so it
- // must say so instead of the downloader appending a second suffix.
- enum class Staging : uint8_t { InPlace, CallerOwned };
- static DownloadError downloadToFile(const std::string&, const std::string&, void* = nullptr,
-                                     const bool* = nullptr, const std::string& = "",
-                                     const std::string& = "", const std::vector<void*>& = {}, bool = false,
-                                     int = 0, Staging = Staging::InPlace) { return OK; }
+ static DownloadError downloadToFile(const std::string&, const char*) { return OK; }
 };
 struct AirPageActivity : Activity {
  enum class Screen { Qr, Image };

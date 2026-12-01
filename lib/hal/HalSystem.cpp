@@ -200,10 +200,7 @@ void IRAM_ATTR __wrap_panic_print_backtrace(const void* frame, int core) {
   // one architecture and as an integer on the other, and a static_cast of the
   // member silently mis-parses into a cast of the frame pointer.
 #if __riscv
-  // IDF's RISC-V frame names the faulting PC `mepc`; the Xtensa one calls it `pc`.
-  // Writing `pc` here compiled nowhere until the C3 baseline was built again (it had
-  // not been since the panic record landed), so the first C3 build was the check.
-  panicPc = (uint32_t)((RvExcFrame*)frame)->mepc;
+  panicPc = (uint32_t)((RvExcFrame*)frame)->pc;
 #else
   panicPc = (uint32_t)((XtExcFrame*)frame)->pc;
 #endif

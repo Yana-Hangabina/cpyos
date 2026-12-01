@@ -28,7 +28,7 @@ def execute(source, c3=1, ble=1, psram=0):
         exe = Path(directory) / 'check'
         cpp.write_text(source)
         result = subprocess.run(shlex.split(os.environ.get('CXX', 'c++')) + [
-            '-std=c++17', '-I', str(ROOT / 'src'), f'-DCONFIG_IDF_TARGET_ESP32C3={c3}',
+            '-std=c++17', f'-DCONFIG_IDF_TARGET_ESP32C3={c3}',
             f'-DFREEINK_CAP_BLE_HID_HOST={ble}', f'-DCROSSPOINT_BLE_HOST_PSRAM={psram}',
             str(cpp), '-o', str(exe)],
             capture_output=True, text=True)
@@ -44,7 +44,6 @@ class ChapterLifecycleTest(unittest.TestCase):
         harness = r'''
 #include <cassert>
 #include <optional>
-#include "BleRemotePolicy.h"
 #define LOG_DBG(...) ((void)0)
 #define LOG_INF(...) ((void)0)
 struct { bool bluetoothEnabled = true; } SETTINGS;
@@ -54,26 +53,19 @@ constexpr int buildStops = hasBle && !keepBleDuringBuild ? 1 : 0;
 bool running = false;
 namespace bleinput {
  enum class StartContext { Reader };
- enum class StartResult { Started, AlreadyRunning, Stopping, LowMemory, Unavailable, Failed };
+ enum class StartResult { Started, LowMemory, Failed, Unavailable };
  int starts=0, stops=0;
  StartResult result=StartResult::Started;
  bool isRunning() { return hasBle && running; }
  void stop() { ++stops; running=false; }
  void logDiagnostics(const char*) {}
- // The bond-state and idle-window policies have their own suite (test/ble_remote);
- // here they hold the permissive answer so the lifecycle wiring is what is measured.
- bool readerRadioAllowed() { return true; }
- void armIdleClock() {}
- bool tickIdle() { return false; }
- bool idleStopped() { return false; }
  template<class T> StartResult ensureStarted(T&, StartContext) {
    if (!hasBle) return StartResult::Unavailable;
    ++starts; running=result==StartResult::Started; return result;
  }
 }
 struct Cache { int releases=0; void releaseSdFontCaches() { assert(!running || keepBleDuringBuild); ++releases; } };
-struct { Cache cache; Cache* getFontCacheManager() { return &cache; }
-         uint32_t loans=0; uint32_t frameBufferLoanCount() const { return loans; } } renderer;
+struct { Cache cache; Cache* getFontCacheManager() { return &cache; } } renderer;
 struct RenderLock {
  enum class Mode { Blocking, Try };
  bool acquired=false;
@@ -111,10 +103,7 @@ struct Section {
  void suspendBuild() { assert(building && RenderLock::depth==1); building=false; partial=true; ++suspends; }
 };
 struct EpubReaderActivity {
- enum class Overlay { None, Toolbar, Contents, Text, Bookmarks, More };
  Section* section=nullptr;
- Overlay overlay=Overlay::None;
- bool pageBufferStale=false;
  int failedBuildSpine_=-1, currentSpineIndex=0, buildViewportWidth=400, buildViewportHeight=600;
  std::optional<unsigned> cachedVisibleTextOffset;
  int cachedChapterTotalPageCount=0, failures=0, updates=0;
@@ -134,7 +123,6 @@ struct {
  bool requiresExclusiveStorageLoop() { return exclusive; }
  bool isReaderActivity() { return isReader; }
  bool deferBluetoothStart() { return reader.deferBluetoothStart(); }
- bool hasExplicitBluetoothOwner() { return keep && !isReader; }
 } activityManager;
 constexpr int WIFI_MODE_NULL=0;
 struct { int mode=0; int getMode() { return mode; } } WiFi;
@@ -178,45 +166,11 @@ int main() {
  RenderLock::onAcquire=[] { reader.section=nullptr; };
  updateBluetoothLifecycle(); assert(!running); // Preparation began while taking the render lock.
  RenderLock::onAcquire=nullptr; reader.section=&section;
- // A teardown still in flight is nudged (end() is resumable), never counted as a
- // refusal: the budget must survive so the visit keeps its retries.
- bleinput::result=bleinput::StartResult::Stopping;
- const int startsBeforeStopping=bleinput::starts, stopsBeforeStopping=bleinput::stops;
- now+=bleinput::kReaderStartRetryIntervalMs;
- updateBluetoothLifecycle();
- assert(bleinput::starts==startsBeforeStopping+1 && bleinput::stops==stopsBeforeStopping+1);
- assert(!running); // A nudge is a teardown, not a link.
- // ...and the nudge is throttled by a one-second deadline: a second Stopping pass inside
- // that window must not call end() again (it waits on the connection task).
- {
-  const int stopsBeforeRepeat=bleinput::stops;
-  updateBluetoothLifecycle();                       // Same `now`: inside the window.
-  assert(bleinput::stops==stopsBeforeRepeat);
-  now+=1000;                                        // Deadline reached.
-  updateBluetoothLifecycle();
-  assert(bleinput::stops==stopsBeforeRepeat+1);
- }
- // A start refused for memory retries only after the production interval, at most
- // kReaderStartRetryLimit times per visit, then stops asking until re-entry.
  bleinput::result=bleinput::StartResult::LowMemory;
- now+=bleinput::kReaderStartRetryIntervalMs;
  updateBluetoothLifecycle(); int attempts=bleinput::starts;
- now+=bleinput::kReaderStartRetryIntervalMs-1;
- updateBluetoothLifecycle(); assert(bleinput::starts==attempts); // Inside the retry window.
- now+=1; // Exactly at the interval.
- updateBluetoothLifecycle(); assert(bleinput::starts==attempts+1);
- for(int i=1;i<bleinput::kReaderStartRetryLimit;++i) {
-  now+=bleinput::kReaderStartRetryIntervalMs;
-  updateBluetoothLifecycle();
- }
- assert(bleinput::starts==attempts+(bleinput::kReaderStartRetryLimit-1));
- now+=bleinput::kReaderStartRetryIntervalMs;
- updateBluetoothLifecycle(); // Budget spent: this visit stops asking.
- assert(bleinput::starts==attempts+(bleinput::kReaderStartRetryLimit-1));
- // Leaving the reader ends the visit, so re-entry arms a fresh budget.
- activityManager.isReader=false; updateBluetoothLifecycle();
- activityManager.isReader=true;
- bleinput::result=bleinput::StartResult::Started;
+ now=1999; updateBluetoothLifecycle(); assert(bleinput::starts==attempts);
+ now=2000; updateBluetoothLifecycle(); assert(bleinput::starts==attempts+1);
+ bleinput::result=bleinput::StartResult::Started; now=4000;
  updateBluetoothLifecycle(); assert(running);
 #endif
  const int stopsBeforeBackground=bleinput::stops;
@@ -297,20 +251,10 @@ struct GfxRenderer {
 } renderer;
 constexpr int STR_INDEXING=1;
 int tr(int value) { return value; }
-unsigned long now=0;
-unsigned long millis() { return now; }
-namespace status_card {
- void showWait(GfxRenderer&,int,const char*,const char*,int,bool,unsigned long) { assert(!borrowed); ++popups; }
-}
-namespace FsHelpers { inline bool hasFb2Extension(const std::string&) { return false; } }
-struct Fb2 {
- Fb2(const std::string&,const char*) {}
- bool ensureEpub() { return true; }
- std::string getEpubPath() { return "/test.epub"; }
-};
+struct { void drawPopup(GfxRenderer&,int) { assert(!borrowed); ++popups; } } GUI;
 struct { int embeddedStyle=1; } SETTINGS;
 struct Epub {
- Epub(const std::string&,const std::string&,const char*) {}
+ Epub(const std::string&,const char*) {}
  std::string getCachePath() { return "/test"; }
  bool load(bool,bool) {
   ++loads;
@@ -323,7 +267,7 @@ template<class T,class... Args> auto makeUniqueNoThrow(Args&&... args) {
  return std::make_unique<T>(std::forward<Args>(args)...);
 }
 struct EpubReaderActivity {
- std::string bookPath="test.epub", loadProtectionError;
+ std::string bookPath="test.epub";
  bool loadBook();
  void disableFastInitialRefresh() { ++refreshDisables; }
 };

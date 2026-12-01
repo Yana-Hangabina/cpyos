@@ -46,11 +46,6 @@ struct Slot {
   uint32_t lastSec = 0;   // ...and of the most recent one
   uint32_t detail = 0;    // the raising site's number: a byte count, an error, an index
   uint32_t seq = 0;       // touch order, newest highest
-  // Which boot recorded it. Uptime restarts at zero on every boot, so a timestamp from an
-  // earlier boot is not an age: subtracting it from the current uptime produces a number
-  // that reads like the future (measured: "last 311s" on a device 104 s into the new boot).
-  // Those entries stay -- they are still evidence -- they just stop claiming to know when.
-  uint32_t boot = 0;
 };
 
 constexpr uint8_t kCapacity = 16;
@@ -75,6 +70,18 @@ uint16_t totalOccurrences();
 // left behind. Idempotent within a boot.
 void onBoot(bool deliberateReset);
 
+// How many boots in a row ended without the device asking for them.
+//
+// Read Pico keeps its own crash-site ring and derives the streak from panic
+// markers (lib/hal/HalSystem.cpp). A target with no panic/backtrace hook -- the
+// Plus port -- cannot see a crash site at all, but this ring still survives the
+// reboot, so "the ring was already populated when this boot started" is the same
+// fact in a weaker form: the previous session died with something recorded. A
+// boot the device asked for clears it, exactly like the shared crashStreak.
+// Never acted on, only reported (a wrong safe-boot costs the reading position; a
+// crash screen costs a photograph).
+uint32_t abnormalBootStreak();
+
 // The panic hooks' entry point: classify the abort/panic message, record the
 // matching code, and keep the assert's `file:line` when the message has one.
 // Runs inside IDF's panic path, so it is bounded, allocation-free text scanning
@@ -90,10 +97,6 @@ void noteCppFailure(const char* exceptionName, uint32_t detail = 0);
 // The number recorded most recently for `code` (0 when absent). The crash
 // screen uses it for the failed allocation's size and the heap at that moment.
 uint32_t detailOf(Code code);
-
-// The serial of the boot this code is running in. Only entries stamped with it can
-// report an age.
-uint32_t currentBoot();
 
 // "cache_utils.c:127" for an assert, "" when the death was not an assert. Points
 // into static storage; valid until the next notePanicAbort().
@@ -113,10 +116,8 @@ constexpr uint8_t kLineCapacity = 224;
 uint8_t formatLine(char* line, uint16_t capacity, uint8_t maxItems, uint32_t* lastSecondOut);
 
 // A longer, human-readable form for crash_report.txt only (never the screen):
-//   "STK-08 x2  last 12s ago  language pack read refused; UI falls back to English"
-//   "PNC-02 x2  from an earlier boot  assert failed (expression and file:line in the report)"
-// The age is only printed when the entry belongs to this boot; see Slot::boot. Takes the
-// slot, not an index: the caller has already decided the order.
+//   "STK-08 x2  last 41s  language pack read refused; UI falls back to English"
+// Takes the slot, not an index: the caller has already decided the order.
 uint16_t formatDetail(char* out, uint16_t capacity, const Slot& slot);
 
 #if defined(SIMULATOR)

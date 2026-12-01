@@ -60,31 +60,19 @@ constexpr const char* kShelfPath = "/.crosspoint/weread/shelf.bin";
 constexpr char kShelfPartPath[] = "/.crosspoint/weread/shelf.bin.part";
 }
 namespace WeReadBrowse { constexpr char kCacheRoot[] = "/.crosspoint/weread/browse-cache"; }
+struct ActivityResult { bool isCancelled = false; };
 struct MappedInputManager {
   enum class Button { Confirm, Back };
   bool confirm = false, back = false, tapped = false;
   bool wasReleased(Button button) { return button == Button::Confirm ? confirm : back; }
   bool wasScreenTapped(int&, int&) { return tapped; }
 };
-// The logout confirmation is an InlineConfirm drawn by the host (components/InlineConfirm.h),
-// not a pushed ConfirmationActivity any more: ask() stores the callback the dialog invokes
-// on Confirm, and Cancel is the dialog's default focus, which simply drops it. Model that
-// pair so the test still pins "asking does not log out, confirming does".
-class InlineConfirmStub {
- public:
-  void ask(const char*, const char*, const char*, std::function<void()> onConfirm) {
-    onConfirm_ = std::move(onConfirm);
-  }
-  bool active() const { return static_cast<bool>(onConfirm_); }
-  void cancel() { onConfirm_ = nullptr; }
-  void confirm() {
-    auto callback = std::move(onConfirm_);
-    onConfirm_ = nullptr;
-    if (callback) callback();
-  }
- private:
-  std::function<void()> onConfirm_;
+struct ConfirmationActivity {
+  ConfirmationActivity(int&, MappedInputManager&, const char*, const char*) {}
 };
+template<class T, class... Args> auto makeUniqueNoThrow(Args&&... args) {
+  return std::make_unique<T>(std::forward<Args>(args)...);
+}
 struct { int apps = 0; void goToApps() { ++apps; } } activityManager;
 class WeReadActivity {
  public:
@@ -100,9 +88,13 @@ class WeReadActivity {
   std::atomic<bool> shelfFrameInvalidated_{false};
   int shelfCount_ = 3, updates = 0, refreshes = 0, renderer = 0;
   MappedInputManager mappedInput;
-  InlineConfirmStub confirm_;
+  std::function<void(const ActivityResult&)> resultHandler;
   void requestUpdate() { ++updates; }
   bool refreshShelf() { ++refreshes; shelfFile_.open = true; return true; }
+  void startActivityForResult(std::unique_ptr<ConfirmationActivity>,
+                              std::function<void(const ActivityResult&)> handler) {
+    resultHandler = std::move(handler);
+  }
   void performLogout();
   void promptLogout();
   void handleLogoutErrorInput();
@@ -173,18 +165,14 @@ int main() {
   }
 
   seedStorage();
-  WeReadActivity prompted;
-  prompted.promptLogout();
-  // Asking is not acting: nothing is removed until the dialog's confirm callback runs,
-  // and cancelling (the dialog's default focus) drops it without logging out.
-  assert(prompted.confirm_.active() && prompted.updates == 1);
+  WeReadActivity cancelled;
+  cancelled.promptLogout();
+  assert(cancelled.resultHandler);
+  cancelled.resultHandler({true});
   assert(Storage.removals.empty() && Storage.files.size() == 6 && activityManager.apps == 0);
-  assert(prompted.operation_.resets == 0 && prompted.shelfFile_.open);
-  prompted.confirm_.cancel();
-  assert(!prompted.confirm_.active() && Storage.removals.empty() && activityManager.apps == 0);
-  prompted.promptLogout();
-  prompted.confirm_.confirm();
-  assert(!prompted.confirm_.active());
+  assert(cancelled.operation_.resets == 0 && cancelled.shelfFile_.open);
+  cancelled.promptLogout();
+  cancelled.resultHandler({false});
   assert(activityManager.apps == 1 && !Storage.exists(WeReadStore::kSessionPath));
 }
 '''

@@ -1,48 +1,6 @@
 (() => {
   'use strict';
 
-  // Read Pico exposes Espressif's native USB-Serial/JTAG device. Filtering the
-  // Web Serial chooser by this VID/PID keeps unrelated serial adapters out of
-  // the list. esp-web-tools 10.4.0 calls requestPort() without filters, so we
-  // add them for the duration of one connection attempt.
-  const CPYOS_SERIAL_FILTERS = [{ usbVendorId: 0x303a, usbProductId: 0x1001 }];
-
-  function filterNextSerialRequest() {
-    const serial = navigator.serial;
-    if (!serial || serial.__cpyosFiltered) return;
-    const original = serial.requestPort.bind(serial);
-    const filtered = async (options = {}) => {
-      try {
-        return await original({ ...options, filters: CPYOS_SERIAL_FILTERS });
-      } finally {
-        if (serial.requestPort === filtered) serial.requestPort = original;
-        delete serial.__cpyosFiltered;
-      }
-    };
-    serial.requestPort = filtered;
-    serial.__cpyosFiltered = true;
-  }
-
-  document.querySelectorAll('esp-web-install-button').forEach((host) => {
-    const target = host.querySelector('[slot="activate"]') || host;
-    target.addEventListener('click', filterNextSerialRequest, true);
-  });
-
-  // The install buttons stay hidden until the vendored module defines the
-  // custom element. If it never does (blocked file, parse error), show the
-  // download fallback instead of leaving the page without any explanation.
-  const installLoader = document.getElementById('install-loader');
-  const showInstallLoader = () => {
-    if (installLoader) installLoader.hidden = false;
-  };
-  const espToolsScript = document.getElementById('esp-web-tools');
-  if (espToolsScript) espToolsScript.addEventListener('error', showInstallLoader);
-  window.addEventListener('load', () => {
-    setTimeout(() => {
-      if (!customElements.get('esp-web-install-button')) showInstallLoader();
-    }, 1500);
-  });
-
   const root = document.documentElement;
   const themeButton = document.getElementById('theme-toggle');
   const themeOrder = ['auto', 'light', 'dark'];
@@ -73,6 +31,50 @@
       const next = themeOrder[(themeOrder.indexOf(currentTheme()) + 1) % themeOrder.length];
       applyTheme(next);
     });
+  }
+
+  // site/flash/page.js marks the page ready. If the module never loads (blocked
+  // file, syntax error) the connect button would stay inert; say so instead.
+  window.addEventListener('load', () => {
+    setTimeout(() => {
+      if (document.documentElement.dataset.flasher === 'ready') return;
+      const hint = document.getElementById('flash-browser-hint');
+      if (hint) {
+        hint.hidden = false;
+        hint.textContent = '刷机组件未能加载。请刷新页面，或下载完整安装包按文档手动刷写。';
+      }
+      const button = document.getElementById('flash-connect');
+      if (button) button.disabled = true;
+    }, 2000);
+  });
+
+  // Device picker: the flasher re-checks the chip after connecting, but the card
+  // must reflect the click (and the chosen board is remembered). The installer
+  // dispatches one change event when detection shows the other device.
+  function selectDeviceCard(value) {
+    document.querySelectorAll('.device-card').forEach((card) => {
+      const input = card.querySelector('input[type="radio"]');
+      card.classList.toggle('selected', input && input.value === value);
+    });
+  }
+
+  const deviceInputs = document.querySelectorAll('input[name="flash-device"]');
+  deviceInputs.forEach((input) => {
+    input.addEventListener('change', () => {
+      if (!input.checked) return;
+      selectDeviceCard(input.value);
+      try { localStorage.setItem('cpyos-flash-device', input.value); } catch (error) {}
+    });
+  });
+
+  {
+    let savedDevice = 'pico';
+    try { savedDevice = localStorage.getItem('cpyos-flash-device') || 'pico'; } catch (error) {}
+    const saved = document.querySelector(`input[name="flash-device"][value="${savedDevice}"]`);
+    if (saved) {
+      saved.checked = true;
+      selectDeviceCard(savedDevice);
+    }
   }
 
   function el(id) { return document.getElementById(id); }
@@ -139,19 +141,8 @@
       });
     }
 
-    const install = el('install-button');
-    if (install) install.setAttribute('manifest', `${base}/manifest-install.json`);
-    const upgrade = el('upgrade-button');
-    if (upgrade) {
-      if (latest.downloads && latest.downloads.manifestUpgrade) {
-        upgrade.setAttribute('manifest', `${base}/manifest-upgrade.json`);
-        upgrade.hidden = false;
-      } else {
-        // Layout-transition releases have no upgrade manifest on purpose.
-        upgrade.hidden = true;
-      }
-    }
-
+    // The flasher reads downloads/<version>/install-plan-<device>.json itself;
+    // this page only owns the download links and the release notes.
     const releaseUrl = `https://github.com/Yana-Hangabina/cpyos/releases/tag/cpyos-${encodeURIComponent(version)}`;
     const zipUrl = `https://github.com/Yana-Hangabina/cpyos/releases/download/cpyos-${encodeURIComponent(version)}/cpyos-readpico-${encodeURIComponent(version)}-full.zip`;
     const plusSelected = document.querySelector('input[name="flash-device"]:checked')?.value === 'plus';

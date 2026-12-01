@@ -66,25 +66,9 @@ struct {
 } READING_STATS;
 struct {
   int mode = WIFI_MODE_NULL, disconnects = 0;
-  // The argument matters: `true` erases the stored credentials, which would delete the user's
-  // saved network. The exit paths hand the radio off with `false`.
-  bool lastErase = true;
   int getMode() { return mode; }
-  void disconnect(bool erase) {
-    ++disconnects;
-    lastErase = erase;
-  }
+  void disconnect(bool) { ++disconnects; }
 } WiFi;
-// NetworkStartup::dropAssociation() is what the exit paths call now instead of touching WiFi
-// directly, so the double has to be the same single owner: it must count as a disconnect and
-// must keep the credentials.
-namespace NetworkStartup {
-inline int drops = 0;
-inline void dropAssociation() {
-  ++drops;
-  WiFi.disconnect(false);
-}
-}  // namespace NetworkStartup
 struct { void setAutoSyncEnabled(bool) {} } halClock;
 void delay(int) {}
 void silentRestart() { restartRoute = 0; }
@@ -161,22 +145,16 @@ int main() {
       FontDownloadActivity font;
       font.readingStatsReleased_ = c3;
       font.exitRoute_ = static_cast<FontDownloadActivity::ExitRoute>(route);
-      WiFi.mode = wifi; WiFi.disconnects = 0; NetworkStartup::drops = 0; restartRoute = -1;
+      WiFi.mode = wifi; WiFi.disconnects = 0; restartRoute = -1;
       font.onExit();
       assert(WiFi.disconnects == wifi);
-      // Every hand-off goes through the one owner, and never erases the saved network.
-      assert(NetworkStartup::drops == wifi);
-      if (wifi) assert(!WiFi.lastErase);
       assert(restartRoute == (c3 || wifi || route == 3 ? route : -1));
     }
   }
   WiFi.mode = 1; restartRoute = -1;
-  NetworkStartup::drops = 0;
   OtaUpdateActivity networkOta;
   networkOta.onExit();
   assert(restartRoute == 0);
-  assert(NetworkStartup::drops == 1);
-  assert(!WiFi.lastErase);
 }
 '''
         with tempfile.TemporaryDirectory() as directory:

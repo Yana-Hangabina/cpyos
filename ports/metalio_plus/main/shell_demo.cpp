@@ -146,6 +146,8 @@ extern "C" bool plus_embedded_font_enabled(void) {
 extern "C" void plus_epd_set_transient_wave(int value);
 extern "C" int plus_epd_transient_wave(void);
 extern "C" void plus_boot_hang_request(void);
+extern "C" void plus_sd_health_pause(void);
+extern "C" void plus_sd_health_resume(void);
 #include "I18n.h"
 #include "I18nPack.h"
 #include "KOReaderCredentialStore.h"
@@ -173,7 +175,9 @@ extern "C" void plus_boot_hang_request(void);
 #include "activities/Activity.h"
 #include "activities/ActivityManager.h"
 #include "FontHealth.h"
+#include <FaultLog.h>
 #include <HalSystem.h>
+#include <atomic>
 #if defined(CROSSPOINT_PLUGIN_RUNTIME)
 #include "Memory.h"
 #include "activities/apps/plugins/PluginActivity.h"
@@ -615,6 +619,69 @@ void plusPowerTick() {
     }
 }
 
+// Loop-heartbeat forensics, ported from Read Pico's src/main.cpp:212.
+//
+// A freeze leaves the UI task blocked in a wait that is NOT the render mutex
+// (the render task idles and the mutex is free), and nothing reboots, so the only
+// way to see it is from a task that keeps running. This one watches a heartbeat
+// the shell loop bumps; when it stops for 10 s it dumps every task's state plus
+// the holders of the render, storage and power mutexes, once per 10 s. Costs one
+// relaxed store per loop pass.
+//
+// It reports and records a fault code -- it never restarts the unit: a freeze a
+// reader can still get out of by pressing Back must not become a boot loop, and
+// the dump is what makes the next occurrence decidable (AGENTS 49). Defined here
+// (before the boot routine) because both boot exit paths start it.
+namespace {
+
+std::atomic<uint32_t> s_loopHeartbeat{0};
+
+void stuckDetectorTask(void*) {
+  uint32_t lastSeen = 0;
+  unsigned long lastDump = 0;
+  for (;;) {
+    vTaskDelay(pdMS_TO_TICKS(2000));
+    const uint32_t beat = s_loopHeartbeat.load(std::memory_order_relaxed);
+    if (beat != lastSeen) {
+      lastSeen = beat;
+      continue;
+    }
+    if (millis() - lastDump < 10000) continue;
+    lastDump = millis();
+    // ESP_LOGE, not ESP_LOGI: the console's default level drops INFO, and a
+    // forensic line nobody can read is the same as no line.
+    const Activity* current = activityManager.currentActivityPtr();
+    ESP_LOGE("PLUS", "STUCK loop heartbeat stopped for 10 s; activity=%s heap free=%u largest=%u psram=%u",
+             current != nullptr ? current->debugName() : "(none)",
+             static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
+             static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)),
+             static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
+    // The mutex holders and per-task states: on the reported freeze the render
+    // mutex was free and the render task idle, which is what ruled out the two
+    // obvious suspects.
+    activityManager.debugDumpTaskStates();
+    fault::raise(fault::Code::LoopStuck);
+  }
+}
+
+// Started once the routes are in place, so the first 10 s window cannot overlap
+// the boot work (SD retry, index scan) it would otherwise blame. Every boot path
+// that reaches a usable UI calls it, including the storage-error page: a freeze
+// there is exactly as invisible without it.
+void startStuckDetector() {
+  static bool started = false;
+  if (started) return;
+  started = true;
+  if (xTaskCreate(stuckDetectorTask, "stuckdet", 4096, nullptr, 0, nullptr) != pdPASS) {
+    // A freeze this boot would then be undecidable (AGENTS 49), so the missing
+    // reporter is itself recorded.
+    ESP_LOGE("PLUS", "stuck-forensics task could not start; a freeze would be undiagnosable");
+    fault::raise(fault::Code::StuckDetectorAbsent);
+  }
+}
+
+}  // namespace
+
 extern "C" void cpyos_shell_demo(void) {
 #if defined(CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG)
     // The USB-Serial/JTAG VFS defaults to ESP_LINE_ENDINGS_CR on receive, which
@@ -628,6 +695,16 @@ extern "C" void cpyos_shell_demo(void) {
     // Mirror ESP_LOG to the card before anything else: the USB console has
     // died mid-session before, and then there is no other trace.
     plusLogMirrorStart();
+    // Keep background SD writers out of the light-sleep park/remount window.
+    HalPowerManager::setSdSleepGateHooks(
+        [] {
+            plusLogMirrorPause();
+            plus_sd_health_pause();
+        },
+        [] {
+            plus_sd_health_resume();
+            plusLogMirrorResume();
+        });
     // Non-Activity workers (the JJWXC cache queue service) enable the radio
     // through NetworkStartup::setMode(), which needs the renderer to reclaim
     // render memory. Registering it once here keeps those workers on the same
@@ -915,12 +992,22 @@ extern "C" void cpyos_shell_demo(void) {
     }
     if (!cpyos_sd_is_mounted()) {
         ESP_LOGE("PLUS", "no SD card at boot; showing the storage error page");
+        startStuckDetector();
         plus_boot_done();
         activityManager.goToFullScreenMessage(tr(STR_SD_CARD_ERROR), EpdFontFamily::BOLD,
                                              tr(STR_SD_CARD_ERROR_DETAIL), true);
         activityManager.requestUpdateAndWait();
         return;
     }
+
+    // Crash evidence parity with Read Pico (lib/hal/HalSystem.cpp:305 writes the
+    // same file there): an abnormal previous boot writes /crash_report.txt once,
+    // now that the card has answered. This runs on app_main -- an internal-RAM
+    // stack -- and only ever touches the SD card, never the internal flash, so it
+    // needs no memory::guardInternalFlash. It stays out of the panic path on
+    // purpose: a panic handler that writes the card can turn one death into a
+    // wedged device.
+    HalSystem::checkPanic();
 
     // The JJWXC app hands a finished book to the reader by rebooting (that is
     // what reclaims the Wi-Fi heap). The reference build carries the target in
@@ -949,6 +1036,7 @@ extern "C" void cpyos_shell_demo(void) {
         activityManager.goHome(HomeMenuItem::RECENTS);
     }
     plus_boot_done();
+    startStuckDetector();
     STEP_MEM("route returned");
 }
 
@@ -3663,10 +3751,10 @@ void hideVolumeOverlayIfDue() {
 
 #if defined(ENABLE_CHINESE_VERSION) && defined(BOARD_HAS_PSRAM)
 // Read Pico consumes FontCacheManager's missing codepoints in its main loop and
-// offers the downloadable packs once per boot. The Plus shell had no consumer,
-// so a missing glyph (a rare book title, a font-extra pack name) stayed tofu
-// with no way to fix it. Keep the same stable-page guard: never stack the
-// prompt over Wi-Fi selection or a reader page.
+// offers the downloadable packs once per boot. The Plus shell has the same
+// consumer, and it must keep the *same* rule: stable-page guard, epoch-checked
+// consumption, and a CJK pack (not just any pack) as the fix for a Han glyph.
+// Diverging here would resurrect the false-prompt behaviour on one device only.
 static void maybeOfferFontExtrasForMissingUiGlyph() {
     if (activityManager.isReaderActivity() || activityManager.isStandbyActivity()) return;
     if (FontExtrasActivity::wasPromptShownThisBoot()) return;
@@ -3683,17 +3771,23 @@ static void maybeOfferFontExtrasForMissingUiGlyph() {
     if (fcm == nullptr || !fcm->hasMissingCodepoint()) return;
 
     uint32_t codepoints[4] = {};
-    const uint8_t count = fcm->consumeMissingCodepoints(codepoints, 4);
+    // Same rule as the shared main loop: only entries captured under the current
+    // font-registry epoch and still uncovered are trusted. A blind consume made
+    // this prompt fire after a network session had released the faces and
+    // font_health had already restored them (the "false missing glyph" report).
+    const uint8_t count = fcm->consumeStillMissing(codepoints, 4);
     if (count == 0) return;
 
-    std::vector<std::string> families;
-    font_extras::installedFallbackFamilies(families);
     const bool emojiReady = font_extras::emojiInstalled();
+    // A CJK codepoint is only fixable by a CJK pack; "some fallback family is
+    // installed" used to count, which silenced the prompt for every Han glyph
+    // outside the shipped core once a world-scripts pack was present.
+    const bool cjkReady = font_extras::cjkFallbackInstalled();
     bool fixable = false;
     for (uint8_t i = 0; i < count; ++i) {
         const uint32_t cp = codepoints[i];
         const bool emojiLike = (cp >= 0x1F000 && cp <= 0x1FAFF) || (cp >= 0x2600 && cp <= 0x27BF);
-        if ((emojiLike && !emojiReady) || (!emojiLike && families.empty())) {
+        if ((emojiLike && !emojiReady) || (!emojiLike && !cjkReady)) {
             fixable = true;
             break;
         }
@@ -3709,6 +3803,10 @@ static void maybeOfferFontExtrasForMissingUiGlyph() {
 #endif
 
 extern "C" void cpyos_shell_loop(void) {
+    // Bumped before every early return below (the USB-MSC branch returns on every
+    // pass too): the stuck detector must only fire when the task itself stopped,
+    // never because this function chose not to do any work this pass.
+    s_loopHeartbeat.store(s_loopHeartbeat.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
     // loop() owns input polling, activity dispatch and render requests; the
     // render task created by begin() performs the panel pushes.
     plusPowerTick();
@@ -4049,8 +4147,14 @@ extern "C" void cpyos_shell_loop(void) {
         if (gpio.wasAnyPressed() || gpio.wasAnyReleased() || gpio.wasTouchActivity()) {
             lastActivityMs = nowMs;
         }
+        // 31 is the "Never" sentinel (SLEEP_TIMEOUT_NEVER_MINUTES), not a
+        // thirty-one minute timeout. Multiplying it made a device set to Never
+        // lock itself every 31 minutes (wake.log had repeated 1,860,0xx ms
+        // entries), which drags it through the light-sleep path for no reason.
         const unsigned long timeoutMs =
-            static_cast<unsigned long>(SETTINGS.sleepTimeoutMinutes) * 60000UL;
+            SETTINGS.sleepTimeoutMinutes >= CrossPointSettings::SLEEP_TIMEOUT_NEVER_MINUTES
+                ? 0UL
+                : static_cast<unsigned long>(SETTINGS.sleepTimeoutMinutes) * 60000UL;
         if (timeoutMs != 0 && !activityManager.isStandbyActivity() && !activityManager.isSleepActivity() &&
             nowMs - lastActivityMs >= timeoutMs) {
             // The old WiFi.getMode()==NULL condition made one network session

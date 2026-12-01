@@ -176,11 +176,6 @@ def _strip_comments(text: str) -> str:
 EXTERNAL_FILES = (
     "lib/Epub/Epub/htmlEntities.cpp",
     "src/activities/apps/chinese-chess/",
-    # The synthetic JJWXC book (src/jjwxc/app/JjwxcMockBook.*) is a bench fixture: it
-    # compiles only with CROSSPOINT_SERIAL_BENCH and never reaches a release UI, so its
-    # prose must not enlarge the shipped UI font. Before this entry its sentences demanded
-    # 62 codepoints the UI subset has no other reason to carry.
-    "JjwxcMockBook",
 )
 
 # The port ships its own activities (power-off confirmation, OTA page, transfer

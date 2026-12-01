@@ -417,7 +417,7 @@ Every `cpyos-plus-*` release carries, next to the firmware:
 | `plus-pdf-assets.bin` | font/CMap bundle for the engine | card root `/pdf_assets.bin`; installed at boot |
 | `plus-pdf-engine-manifest.txt` | one manifest line for this exact tag | consumed by the in-reader updater |
 | `pinyin.dat`, `web_pack.dat` … | data partition blobs, **Read Pico only** (published under their plain build names) | spiffs via `exp/flash_device.sh` / `data_manifest.txt` |
-| `plus-pinyin.dat`, `plus-web_pack.dat`, `plus-hyphen.dat`, `plus-i18n_pack.dat`, `plus-emoji.dat`, `plus-cjk_core_8105.dat` | the same six blobs for **Plus**, published under a `plus-` prefix | spiffs via `flash_plus_data.py` / `data_manifest_plus.txt` |
+| `plus-pinyin.dat`, `plus-web_pack.dat`, `plus-hyphen.dat`, `plus-i18n_pack.dat`, `plus-emoji.dat`, `plus-cjk_core_8105.dat` | the same six blobs for **Plus**, published under a `plus-` prefix (the core carrier is named after its tier; `cjk_core.dat` is only the last-built alias) | spiffs via `flash_plus_data.py` / `data_manifest_plus.txt` |
 
 ★ **The prefix is not cosmetic.** `i18n_pack.dat` and `web_pack.dat` differ
 between the targets (same size, different bytes), and 0.8.3 published both

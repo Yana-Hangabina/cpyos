@@ -265,6 +265,10 @@ inline const freeink::Icon* forSetting(const StrId id) {
     // Three full-screen refreshes; the arrow glyph reads as "restore the panel".
     case StrId::STR_SCREEN_REPAIR:
       return &icon_maximize_48;
+    // Read-only state report; the label is STR_STATUS ("Status"), reused because
+    // the embedded English i18n blob has no room for a key of its own.
+    case StrId::STR_STATUS:
+      return &icon_info_48;
     case StrId::STR_PLUGINS:
     case StrId::STR_WEB_PLUGINS:
       return &icon_blocks_48;

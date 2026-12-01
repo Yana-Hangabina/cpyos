@@ -35,13 +35,6 @@ public:
   // Control CPU frequency for power saving
   void setPowerSaving(bool enabled);
 
-  // CMD:TASKS reads this next to debugModeMutexHolderName() (already below). The vendor
-  // port keeps the original single-slot lock rather than the mainline refcount, so the depth
-  // is honestly 0 or 1. This header is a mirror of the shared API: when the shared caller
-  // grows a method, this side has to grow it in the same commit, or only the Plus target
-  // stops compiling.
-  uint8_t debugLockDepth() const { return currentLockMode == None ? 0 : 1; }
-
   // Standby light sleep (Plus port).
   //
   // The wake source is the TCA9555 INT# on GPIO2 (not an ESP power-key GPIO):
@@ -80,6 +73,12 @@ public:
   // Bench only: let Standby park even while USB is attached, so the caller
   // path can be reproduced without unplugging. Product code never sets this.
   static void setDebugAllowUsbSleep(bool allow);
+  // Sleep gate: the port registers callbacks that pause every background SD
+  // writer (log mirror, SD health probe) across the park/unmount/remount, so no
+  // task can hold the FATFS volume lock while esp_vfs_fat_sdcard_unmount runs
+  // (that assertion panics: _lock_close xQueueGetMutexHolder(h) == NULL).
+  using SleepGateFn = void (*)();
+  static void setSdSleepGateHooks(SleepGateFn pause, SleepGateFn resume);
   static bool debugUsbSleepAllowed();
   const char* debugModeMutexHolderName() const { return "(none)"; }
   // Parks the hardware, sleeps for `seconds`, restores it, and reports why it

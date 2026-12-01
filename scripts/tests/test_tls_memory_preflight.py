@@ -1,14 +1,8 @@
 """Run the production TLS guard with internal-only and PSRAM-backed heaps."""
-import sys
 from pathlib import Path
 import re
 import unittest
-
-# The sibling helper lives next to this file. Importing it by name only works when
-# scripts/tests is on sys.path, which `python3 -m unittest scripts.tests.X` does not do --
-# that made this suite "fail" with an ImportError for anyone running it the documented way.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_reading_ui_regressions import method, run_cpp  # noqa: E402
+from test_reading_ui_regressions import method, run_cpp
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -63,12 +57,7 @@ int main() {
             self.assertIn('if (!HttpDownloader::hasMemoryForTls())', source)
             self.assertNotIn('HttpDownloader::MIN_TLS_', source)
         opds = (ROOT / 'src/activities/browser/OpdsBookBrowserActivity.cpp').read_text()
-        # What matters is that OPDS goes through the shared wrapper (CatalogActivity::downloadFile,
-        # which releases font caches and applies the TLS heap floor) instead of reading the
-        # constants itself. The call gained a fifth argument for custom auth headers, and pinning
-        # the exact argument list made this check red for a change it was never about, so the
-        # assertion stops at the arguments that identify the call.
-        self.assertRegex(opds, r'downloadFile\(downloadUrl, filename, server\.username, server\.password[,)]')
+        self.assertIn('downloadFile(downloadUrl, filename, server.username, server.password)', opds)
         self.assertNotIn('HttpDownloader::MIN_TLS_', opds)
 
 

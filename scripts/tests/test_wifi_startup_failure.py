@@ -1,11 +1,7 @@
 """Run production WiFi entry points against a failing driver; retries must be explicit."""
 from pathlib import Path
-import sys
 import unittest
-# The sibling helper module is imported by bare name in scripts/tests, so make
-# that work whether this runs as a package module or from inside that dir.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_reading_ui_regressions import method, run_cpp  # noqa: E402
+from test_reading_ui_regressions import method, run_cpp
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -14,7 +10,7 @@ class WifiStartupFailureTest(unittest.TestCase):
     def test_failed_init_stops_scan_and_connection_until_retry(self):
         source = (ROOT / 'src/activities/network/WifiSelectionActivity.cpp').read_text()
         methods = '\n'.join(method(source, signature) for signature in (
-            'void WifiSelectionActivity::showNetworkError(const char*',
+            'void WifiSelectionActivity::showNetworkError()',
             'void WifiSelectionActivity::startWifiScan(',
             'void WifiSelectionActivity::attemptConnection()',
             'void WifiSelectionActivity::onScanEvent('))
@@ -24,41 +20,21 @@ class WifiStartupFailureTest(unittest.TestCase):
 #include <cstdio>
 #include <string>
 #include <vector>
-template <class... Args> void logSink(Args&&...) {}
-#define LOG_ERR(...) logSink(__VA_ARGS__)
-#define LOG_INF(...) logSink(__VA_ARGS__)
-#define LOG_DBG(...) logSink(__VA_ARGS__)
-constexpr int WIFI_STA = 1;
+#define LOG_ERR(...) ((void)0)
+constexpr int WIFI_STA = 1, WIFI_SCAN_FAILED = -2;
 constexpr int WIFI_ALL_CHANNEL_SCAN = 0, WIFI_CONNECT_AP_BY_SIGNAL = 0;
 unsigned long millis() { return 0; }
 void delay(int) {}
 bool readStationMac(uint8_t (&)[6]) { return false; }
 namespace fui { struct ActionEvent {}; }
 enum class WifiSelectionState { SCANNING, NETWORK_ERROR, NETWORK_LIST, AUTO_CONNECTING, CONNECTING, CONNECTION_FAILED };
-namespace wifi_attempt {
-enum class FailureKind { Refused, Timeout, Rejected, Other };
-enum class Verdict { Issued, DriverRefused };
-struct Snapshot { int status = 0; unsigned disconnectEvents = 0; };
-inline Verdict classifyBegin(const Snapshot&, const Snapshot&, bool) { return Verdict::Issued; }
-}
-wifi_attempt::Snapshot readAttemptSnapshot() { return {}; }
-uint8_t lastDisconnectReason() { return 0; }
-int failureText(wifi_attempt::FailureKind, bool) { return 0; }
-struct { int get(int) { return 0; } } I18N;
 namespace NetworkStartup {
-int starts = 0, drops = 0, asyncScans = 0;
-bool success = false, scanAccepted = true;
+int starts = 0;
+bool success = false;
 bool setMode(int, int) { ++starts; return success; }
-void dropAssociation() { ++drops; }
-bool scanStationAsync() { ++asyncScans; return scanAccepted; }
-bool canAffiliate(bool) { return true; }
-void logMemory(const char*) {}
-int joinStation(const char*, const char*) { return 0; }
-bool tracksRadioEvents() { return true; }
 }
 struct {
  int disconnects = 0, scans = 0, connections = 0, scanResult = -1;
- int getMode() { return 1; }
  void persistent(bool) {}
  void disconnect(bool = false, bool = false) { ++disconnects; }
  int scanNetworks(bool) { ++scans; return scanResult; }
@@ -71,9 +47,6 @@ class WifiSelectionActivity {
  public:
  int renderer = 0, realNetworkCount = 0;
  bool autoConnecting = true, manualNetworkListRequested = false, selectedRequiresPassword = false;
- bool hadFailure_ = false; int lastFailure_ = 0; int selectedNetworkIndex = 0;
- bool beginRefused_ = false, staleFailureNoted_ = false;
- wifi_attempt::Snapshot attemptStart_;
  unsigned long connectionStartTime = 0;
  std::string connectedIP, connectionError, selectedSSID, enteredPassword;
  std::vector<int> networks, networkStatuses, networkRowItems;
@@ -83,7 +56,7 @@ class WifiSelectionActivity {
  void closeRouting() { ++routingCloses; }
  int routingCloses = 0;
  void requestUpdate() {}
- void showNetworkError(const char* cause);
+ void showNetworkError();
  void startWifiScan(bool autoScan = false);
  void attemptConnection();
  static void onScanEvent(const fui::ActionEvent&, void*);
@@ -94,24 +67,21 @@ int main() {
  activity.startWifiScan(true);
  assert(activity.state == WifiSelectionState::NETWORK_ERROR && !activity.autoConnecting);
  assert(activity.routingCloses >= 2);
- assert(NetworkStartup::starts == 1 && NetworkStartup::asyncScans == 0 && WiFi.connections == 0);
+ assert(NetworkStartup::starts == 1 && WiFi.disconnects == 0 && WiFi.scans == 0);
  activity.attemptConnection();
  assert(activity.state == WifiSelectionState::NETWORK_ERROR);
- assert(NetworkStartup::starts == 2 && NetworkStartup::asyncScans == 0 && WiFi.connections == 0);
+ assert(NetworkStartup::starts == 2 && WiFi.disconnects == 0 && WiFi.connections == 0);
  // Retry is routed from the error screen and succeeds after memory becomes available.
  NetworkStartup::success = true;
  WifiSelectionActivity::onScanEvent({}, &activity);
  assert(activity.state == WifiSelectionState::SCANNING);
- assert(NetworkStartup::starts == 3 && NetworkStartup::asyncScans == 1);
+ assert(NetworkStartup::starts == 3 && WiFi.disconnects == 1 && WiFi.scans == 1);
  // A stale/double touch during scanning must not start another scan.
  WifiSelectionActivity::onScanEvent({}, &activity);
- assert(NetworkStartup::starts == 3 && NetworkStartup::asyncScans == 1);
- // A refused scan start is retried once, then reported.
- NetworkStartup::scanAccepted = false;
+ assert(NetworkStartup::starts == 3 && WiFi.scans == 1);
+ WiFi.scanResult = WIFI_SCAN_FAILED;
  activity.startWifiScan();
- assert(NetworkStartup::asyncScans == 3);
  assert(activity.state == WifiSelectionState::NETWORK_ERROR);
- NetworkStartup::scanAccepted = true;
 }
 ''')
 

@@ -31,6 +31,7 @@ from __future__ import annotations
 import argparse
 import configparser
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -40,13 +41,21 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import data_manifest  # noqa: E402
 import generate_ota_notes  # noqa: E402
 import nightly_targets  # noqa: E402
 import package_nightly_target  # noqa: E402
 import verify_release_artifacts  # noqa: E402
 
 TARGET_ID = 'readpico'
-ENVIRONMENT = 'readpico'
+# The CPYOS Read Pico image is the XIP one: app slots, the pdfmod partition and the
+# data-pack offsets all come from [env:readpico_pdf_jjwxc]. 'readpico' alone builds the
+# non-XIP layout, whose spiffs base is different -- bundling that table into an XIP
+# release is how a device ends up booting fine with an unreadable language pack.
+ENVIRONMENT = 'readpico_pdf_jjwxc'
+# The partition layout of the last release that every user full-installed (0.8.0). An OTA
+# only makes sense to a device already on it; see check_ota_layout().
+OTA_LAYOUT = {'app1': 0x610000, 'spiffs': 0xDF0000}
 PRODUCT = '脆皮鸭 CPYOS'
 PAGES_BASE = 'https://yana-hangabina.github.io/cpyos'
 # Device OTA downloads the GitHub release asset, not the Pages copy: Pages is
@@ -57,14 +66,38 @@ GITHUB_RELEASES = 'https://github.com/Yana-Hangabina/cpyos/releases/download'
 # downloads through the fastest route.
 OTA_MIRROR_PREFIX = 'https://gh-proxy.com/'
 
-# Data blobs are published under their build file names (the manifest's last column):
-# the reading core is tiered (cjk_core_3500.dat on Read Pico), and an alias table here
-# once disagreed with the pack list the device reads.
+# Published (and OTA-requested) file name per manifest role.  Shared with
+# scripts/generate_pack_manifest.py so the bundle cannot name a blob something the pack
+# manifest never lists: the core carrier on disk is tiered (cjk_core_3500.dat) while the
+# device asks for the alias.  scripts/data_manifest.asset() resolves it; PACK_ASSETS was
+# removed there and is intentionally not restated here.
 
 
 def fail(message: str) -> None:
     print(f'error: {message}', file=sys.stderr)
     raise SystemExit(1)
+
+
+# The release is defined as the XIP PDF environment with the private book source linked.
+# Both halves can go missing while the build still succeeds: building readpico_nosource (or
+# a checkout without src/jjwxc) produces an image with no JJWXC app, and a link filter or a
+# reverted build_src_filter can drop the PDF loader -- and in each case the device boots and
+# the app menu just has fewer things in it. Checking bytes in the bundle is the only way the
+# release pipeline notices, because every other check here compares metadata.
+REQUIRED_IMAGE_MARKERS = (
+    b'VIP chain ok:',                  # lib/JjwxcApi WAP path, from src/jjwxc
+    b'not a CPYOS PDF engine image',    # src/pdf module-load path
+)
+
+
+def check_release_contents(blob: bytes) -> None:
+    missing = [marker.decode() for marker in REQUIRED_IMAGE_MARKERS if marker not in blob]
+    if missing:
+        fail('the firmware does not contain: ' + ', '.join(missing)
+             + '. That means it was built without the private book source or without the XIP '
+               'PDF loader (wrong environment, or src/jjwxc absent) -- shipping it would put '
+               'a firmware on the release page that quietly lacks the two features this '
+               'release is named for. Build readpico_pdf_jjwxc with src/jjwxc cloned.')
 
 
 def sha256_file(path: Path) -> str:
@@ -77,8 +110,126 @@ def read_config_version(root: Path) -> str:
     return config.get('crosspoint', 'version')
 
 
-def read_data_manifest(root: Path) -> list[dict]:
-    """Rows of build/data_manifest.txt, with absolute flash addresses."""
+# Every one of these has a reader in the firmware, and each one that is absent degrades
+# a different part of the device silently: no i18n means 33 languages fall back to English,
+# no web pack means the file-transfer page is a recovery stub, no core means ordinary Han
+# in dynamic UI strings draws boxes. The generator refuses to describe a layout that omits
+# the core when it fits (scripts/generate_data_manifest.py), so an incomplete manifest here
+# means someone wrote the file by hand or ran the generator for another partition table.
+REQUIRED_DATA_ROLES = ('pinyin', 'web', 'hyphen', 'i18n', 'emoji', 'core')
+
+
+def check_ota_layout(partitions: dict, full_install_only: bool) -> None:
+    """Refuse an OTA manifest when this release moves the partition layout.
+
+    An OTA writes the data packs at the offsets in *this* release's table, and a device
+    still on the previous layout has no such space there: the flasher reports success while
+    the firmware reads a different partition, and if the app slots moved it can keep booting
+    the old app. That is the 0.8.0 'written but still the old version' shape, so a layout
+    change must be published as a full install only.
+
+    The baseline is the layout 0.8.0 shipped (readpico_pdf_jjwxc, i.e. the XIP table), not
+    the numbers this function used to hardcode: those predated the XIP migration and matched
+    *neither* current Read Pico table, so every release looked like a layout move and the
+    guard only survived because CI always passed --full-install-only. The next release that
+    wants OTA -- 0.8.1 -- would have been blocked by it. Bump OTA_LAYOUT only together with a
+    release whose notes tell every user to full-install.
+    """
+    moved = [f'{role}: 0x{partitions[role][0]:06x} (baseline 0x{OTA_LAYOUT[role]:06x})'
+             for role in OTA_LAYOUT if partitions[role][0] != OTA_LAYOUT[role]]
+    if moved and not full_install_only:
+        fail('this tree moved the partition layout versus the last full-installed release ('
+             + ', '.join(moved) + '); an OTA manifest would write data packs at offsets '
+             'devices on the previous layout do not have, and can corrupt their app1 slot. '
+             'Publish with --full-install-only; later app-only OTA releases from the new '
+             'layout are safe.')
+
+
+def check_full_install_claim(partitions: dict, full_install_only: bool, reason: str) -> None:
+    """--full-install-only has to be a stated decision, not a flag someone left behind.
+
+    The layout guard above is silent while --full-install-only is set, which is correct for a
+    real transition but means a stale flag hides it forever: 0.8.0 shipped no upgrade manifest
+    at all, and the next release would have inherited that invisibly. Requiring a reason in
+    the one case where nothing forces the flag turns "did we mean to drop OTA?" into a line in
+    the build log instead of a question asked by a user who cannot update.
+    """
+    if not full_install_only:
+        return
+    if any(partitions[role][0] != OTA_LAYOUT[role] for role in OTA_LAYOUT):
+        return  # a layout move forces this; check_ota_layout owns that case
+    reason = (reason or '').strip()
+    if not reason:
+        fail('--full-install-only was passed but this tree still matches OTA_LAYOUT '
+             '(app1 0x%06x, spiffs 0x%06x), so nothing forces it: this release would ship no '
+             'manifest-upgrade.json, no manifest-app.json and no OTA manifest, and devices on '
+             'the previous version could only be upgraded by reflashing from a computer. If '
+             'that is deliberate, pass --no-ota-reason "<why>"; if not, drop '
+             '--full-install-only (0.8.1 is the release meant to restore OTA).'
+             % (OTA_LAYOUT['app1'], OTA_LAYOUT['spiffs']))
+    print(f'  full install by explicit choice: {reason}')
+
+
+def published_asset_name(role: str, blob: Path) -> str:
+    """The name this role is bundled under, which a device also asks for by name.
+
+    Falling back to the carrier's own file name would be the quiet version of the tier
+    hazard: the core on disk is ``cjk_core_3500.dat`` while ``readpico-packs.txt`` tells
+    every device to fetch ``cjk_core.dat``, so the bundle would carry a file no device
+    requests.
+    """
+    published = data_manifest.asset(role)
+    if published is None:
+        fail(f'data role {role!r} has no published asset name; add it to PACK_ASSETS in '
+             'scripts/data_manifest.py (scripts/generate_pack_manifest.py refuses an '
+             'unmapped role too, so a bundle and its pack manifest cannot disagree)')
+    return published
+
+
+def check_pack_manifest_agreement(data_rows: list[dict], packs_text: str) -> None:
+    """readpico-packs.txt must name, size, hash and place exactly what was bundled.
+
+    A device builds each download URL from the asset name in this file and refuses a
+    partition write whose size or SHA-256 differs from the same line, so a pack manifest
+    that disagrees with the release directory does not fail the update: the download 404s
+    or the write is skipped, the app update still completes, and the device keeps whatever
+    fonts it already had.  This is the only place that can notice, and it is the reason the
+    role-to-name table is shared rather than restated.
+    """
+    listed: dict[str, list[str]] = {}
+    for line in packs_text.splitlines():
+        if not line or line.startswith('#'):
+            continue
+        fields = line.split()
+        if len(fields) != 5:
+            fail(f'readpico-packs.txt has a malformed line: {line!r}')
+        if fields[0] in listed:
+            fail(f'readpico-packs.txt lists {fields[0]} twice')
+        listed[fields[0]] = fields
+    for row in data_rows:
+        fields = listed.get(row['name'])
+        if fields is None:
+            fail(f'the bundle carries {row["name"]} but readpico-packs.txt never lists it, '
+                 'so a device OTA would never download it')
+        offset, size, digest = int(fields[1], 16), int(fields[2]), fields[3]
+        if offset != row['partitionOffset'] or size != row['size'] or digest != row['sha256']:
+            fail(f'readpico-packs.txt describes {row["name"]} as 0x{offset:06x} {size} B '
+                 f'{digest[:12]}... but the bundle has 0x{row["partitionOffset"]:06x} '
+                 f'{row["size"]} B {row["sha256"][:12]}...; re-run '
+                 'scripts/generate_data_manifest.py --env ' + ENVIRONMENT)
+    extra = set(listed) - {row['name'] for row in data_rows}
+    if extra:
+        fail('readpico-packs.txt lists pack(s) the bundle does not carry: '
+             + ', '.join(sorted(extra)))
+
+
+def read_data_manifest(root: Path, spiffs: tuple | None = None) -> list[dict]:
+    """Rows of build/data_manifest.txt, with absolute flash addresses.
+
+    `spiffs` is the (base, size) the firmware's own partition table gives. A manifest can
+    be regenerated for any layout, so comparing them here is what stops a bundle from
+    carrying Read Pico's non-XIP offsets into an XIP image.
+    """
     path = root / 'build' / 'data_manifest.txt'
     if not path.is_file():
         fail(f'no {path}; run scripts/generate_data_manifest.py after building the packs')
@@ -104,13 +255,35 @@ def read_data_manifest(root: Path) -> list[dict]:
             'size': int(size),
             'sha256': digest,
             'source': blob,
-            'name': blob.name,
+            'name': published_asset_name(name, blob),
         })
     if not rows:
         fail('the data manifest contains no blobs')
-    missing = {'pinyin', 'hyphen', 'i18n', 'web', 'emoji'} - {row['role'] for row in rows}
+    if spiffs is not None:
+        line = next((l for l in path.read_text(encoding='utf-8').splitlines()
+                     if l.startswith('partition\tspiffs\t')), None)
+        if line is None:
+            fail('build/data_manifest.txt has no partition/spiffs row')
+        fields = line.split('\t')
+        found = (int(fields[2], 0), int(fields[3], 0))
+        if found != tuple(spiffs):
+            fail('build/data_manifest.txt describes spiffs at 0x%06x size 0x%x, but this '
+                 'firmware was built with 0x%06x size 0x%x; regenerate it with '
+                 '--env <the environment you built>' % (found[0], found[1], spiffs[0], spiffs[1]))
+
+    if not rows:
+        fail('the data manifest contains no blobs')
+    # This list used to be {'pinyin','hyphen','i18n','web','emoji'} -- coreless on purpose
+    # or by omission, and a release assembled through it shipped no reading font while every
+    # size and SHA check still passed. REQUIRED_DATA_ROLES is now the only place that says
+    # what a complete partition is.
+    missing = [role for role in REQUIRED_DATA_ROLES if role not in {r['role'] for r in rows}]
     if missing:
-        fail('the data manifest is missing required blobs: ' + ', '.join(sorted(missing)))
+        fail('the data manifest is missing required blobs: ' + ', '.join(missing)
+             + '. Each absent role fails silently on the device (no i18n row means 33 '
+               'languages fall back to English, no core row means Han in book titles and '
+               'shelf rows draws boxes), so the bundle step refuses instead. Re-run '
+               'python3 scripts/generate_data_manifest.py --env ' + ENVIRONMENT)
     return rows
 
 
@@ -131,11 +304,18 @@ def parts(app_parts: list[dict], data_rows: list[dict]) -> list[dict]:
     return out
 
 
-def build_manifest(name: str, version: str, parts_list: list[dict], erase: bool) -> dict:
+def build_manifest(name: str, version: str, parts_list: list[dict]) -> dict:
+    # CPYOS firmware does not answer Improv over serial, so esp-web-tools can never
+    # recognise "same firmware" and treats prompt_erase=false as "erase silently"
+    # (install-dialog: not-same-firmware + no prompt => _startInstall(true), which
+    # runs a full chip erase). Asking is the only safe manifest value; the project
+    # site no longer uses esp-web-tools, but these manifests stay valid for manual
+    # use and for the nightly page.
     return {
         'name': f'{PRODUCT} {version}',
         'version': version,
-        'new_install_prompt_erase': erase,
+        'new_install_prompt_erase': True,
+        'new_install_improv_wait_time': 0,
         'builds': [{
             'chipFamily': 'ESP32-S3',
             'parts': parts_list,
@@ -215,7 +395,8 @@ strongly recommended.
 
 
 def build(version: str, root: Path, build_dir: Path, output: Path, notes: dict,
-          pages_base: str, allow_dirty: bool = False, full_install_only: bool = False) -> dict:
+          pages_base: str, allow_dirty: bool = False, full_install_only: bool = False,
+          no_ota_reason: str = '') -> dict:
     configured = read_config_version(root)
     if configured != version:
         fail(f'platformio.ini version is {configured}, but --version is {version}')
@@ -224,21 +405,31 @@ def build(version: str, root: Path, build_dir: Path, output: Path, notes: dict,
     firmware_source = build_dir / 'firmware.bin'
     if not firmware_source.is_file():
         fail(f'no {firmware_source}; run pio run -e {ENVIRONMENT} first')
-    # The table must describe the image being packaged, not whichever env the
-    # target id names: this bundle is built from readpico_pdf_jjwxc (XIP: 6.0 MiB
-    # app slots, pdfmod, 2.0 MiB spiffs), while target['partitionsCsv'] still
-    # describes the nightly env. Measuring the PDF image against that table made
-    # every 0.8.1 bundle "move app1/spiffs" and refuse to emit an OTA manifest.
-    partitions_csv = nightly_targets.partitions_csv_for(
-        root, TARGET_ID, firmware=firmware_source, target=target)
-    print(f'partition table: {partitions_csv}')
-    partitions = package_nightly_target.verify_partition_csv(root, partitions_csv)
 
+    # The table comes from the environment that produced this image, not from what a
+    # target declaration remembers. Read Pico ships two layouts (partitions_readpico.csv
+    # and the XIP one readpico_pdf_jjwxc uses), and a bundle written from the wrong one
+    # places every data pack in a partition the firmware never reads -- the device still
+    # boots, which is why 0.8.0's language pack surfaced as "unusable: built for a
+    # different number of keys" rather than as a failed release.
+    env = nightly_targets.environment_from_firmware(firmware_source)
+    if env and env != ENVIRONMENT:
+        fail(f'{firmware_source} came from env {env!r}, but this release is defined for '
+             f'{ENVIRONMENT!r}; their partition tables and data packs differ')
+    csv_name = nightly_targets.env_partition_csv(root, ENVIRONMENT) or target.get('partitionsCsv')
+    if not csv_name:
+        fail(f'neither [env:{ENVIRONMENT}] nor TARGETS[{TARGET_ID!r}] declares '
+             'board_build.partitions; the data-pack addresses cannot be derived')
+    partitions = package_nightly_target.verify_partition_csv(root, csv_name)
+
+    # Pass the table this image was actually built with, so the artifact checker cannot
+    # validate the image against one layout while the bundle is written for another.
     blob, desc, notes_lines = verify_release_artifacts.check_image(
-        root, firmware_source, target, release=not allow_dirty)
+        root, firmware_source, dict(target, partitionsCsv=csv_name), release=not allow_dirty)
     # esp_app_desc.version is the git revision (dirty builds end in -dirty), not
     # CROSSPOINT_VERSION. The UI and OTA compare CROSSPOINT_VERSION, which is a
     # literal in the image; check that instead.
+    check_release_contents(blob)
     expected_build_version = f'{version}-rp'
     if expected_build_version.encode() not in blob:
         fail(f'{firmware_source.name} does not contain CROSSPOINT_VERSION {expected_build_version!r}')
@@ -274,21 +465,11 @@ def build(version: str, root: Path, build_dir: Path, output: Path, notes: dict,
     elif full_install_only:
         fail('build/pdfmod.bin is missing; build the paired PDF engine before a full install')
 
-    # 0.8.0 was the transition release that moved app1/spiffs for the XIP PDF
-    # layout (app1 0x740000 -> 0x610000, spiffs 0xE70000 -> 0xDF0000) and was
-    # published as a full install only. From 0.8.1 on, those addresses ARE the
-    # shipping layout, so an app-only OTA writes where every 0.8.0+ device
-    # already has its slots. The guard stays for any future move: comparing
-    # against the old 0x740000/0xE70000 baseline would refuse every release
-    # since 0.8.0 and silently push everyone back onto full installs.
-    LAYOUT_BASELINE = (0x610000, 0xDF0000)  # app1 base, spiffs base as shipped by 0.8.0
-    layout_moved = (partitions['app1'][0] != LAYOUT_BASELINE[0]
-                    or partitions['spiffs'][0] != LAYOUT_BASELINE[1])
-    if layout_moved and not full_install_only:
-        fail('this tree moved app1/spiffs away from the 0.8.0 layout (app1=0x%x, spiffs=0x%x); '
-             'an OTA manifest would write at offsets an existing device does not have and can '
-             'corrupt its app1 slot. Publish that transition as a full install.'
-             % (partitions['app1'][0], partitions['spiffs'][0]))
+    # A layout migration must be a full install: the new spiffs base is inside the old
+    # app1 range, so an OTA written from a moved table lands in a slot the device still
+    # boots from. 0.8.0 is the release that moved it; the baseline now lives in OTA_LAYOUT.
+    check_ota_layout(partitions, full_install_only)
+    check_full_install_claim(partitions, full_install_only, no_ota_reason)
 
     for part in app_parts:
         limit = package_nightly_target.full_install_segment_limit(part['role'])
@@ -314,7 +495,7 @@ def build(version: str, root: Path, build_dir: Path, output: Path, notes: dict,
     if app1_part['sha256'] != firmware_asset['sha256']:
         fail('the app1 copy is not byte-identical to the app0 firmware')
 
-    data_rows = read_data_manifest(root)
+    data_rows = read_data_manifest(root, spiffs=partitions.get('spiffs'))
     for row in data_rows:
         copy(row['source'], output / row['name'])
         print(f'  data {row["role"]:<6} 0x{row["offset"]:06x} {row["size"]:>8} B  {row["name"]}')
@@ -324,20 +505,9 @@ def build(version: str, root: Path, build_dir: Path, output: Path, notes: dict,
     # OTA can only update the app slot.
     subprocess.run([sys.executable, str(root / 'scripts' / 'generate_pack_manifest.py'), '--repo', str(root)],
                    check=True)
+    packs_text = (root / 'build' / 'readpico-packs.txt').read_text(encoding='utf-8')
+    check_pack_manifest_agreement(data_rows, packs_text)
     copy(root / 'build' / 'readpico-packs.txt', output / 'readpico-packs.txt')
-    # The device fetches each blob by this name from the release.  A name the
-    # bundle does not carry fails as a skipped pack (data packs are optional), so
-    # compare the list against what was just copied instead of trusting two
-    # scripts to agree.
-    for line in (output / 'readpico-packs.txt').read_text(encoding='utf-8').splitlines():
-        if not line or line.startswith('#'):
-            continue
-        asset, _offset, size, digest, _limit = line.split()
-        path = output / asset
-        if not path.is_file():
-            fail(f'readpico-packs.txt names {asset}, which the bundle does not carry')
-        if path.stat().st_size != int(size) or sha256_file(path) != digest:
-            fail(f'readpico-packs.txt disagrees with the bundle for {asset}')
     print('  data packs manifest: readpico-packs.txt')
 
     install_app_parts = app_parts + ([pdfmod_part] if pdfmod_part is not None else [])
@@ -353,12 +523,12 @@ def build(version: str, root: Path, build_dir: Path, output: Path, notes: dict,
     require_both_slots(update_parts, 'manifest-upgrade.json')
     require_both_slots(app_only, 'manifest-app.json')
 
-    write_json(output / 'manifest-install.json', build_manifest('install', version, install_parts, True))
+    write_json(output / 'manifest-install.json', build_manifest('install', version, install_parts))
     if full_install_only:
         print('  full-install-only: no manifest-upgrade.json, manifest-app.json or OTA manifest')
     else:
-        write_json(output / 'manifest-upgrade.json', build_manifest('upgrade', version, update_parts, False))
-        write_json(output / 'manifest-app.json', build_manifest('app', version, app_only, False))
+        write_json(output / 'manifest-upgrade.json', build_manifest('upgrade', version, update_parts))
+        write_json(output / 'manifest-app.json', build_manifest('app', version, app_only))
 
     download_base = f'{pages_base.rstrip("/")}/downloads/{version}'
     github_asset = f'{GITHUB_RELEASES}/cpyos-{version}/{firmware_asset["name"]}'
@@ -451,6 +621,9 @@ def main(argv=None) -> int:
     parser.add_argument('--pages-base', default=PAGES_BASE)
     parser.add_argument('--full-install-only', action='store_true',
                         help='emit the full-install bundle but no OTA/upgrade manifest (layout transition)')
+    parser.add_argument('--no-ota-reason', default=os.environ.get('CPYOS_NO_OTA_REASON', '').strip(),
+                        help='why this release blocks app-only OTA; required with --full-install-only '
+                             'when the partition layout still matches the OTA baseline')
     parser.add_argument('--allow-dirty', action='store_true',
                         help='local dry runs only; CI releases must use a clean tree')
     args = parser.parse_args(argv)
@@ -476,7 +649,7 @@ def main(argv=None) -> int:
             ],
         })
     build(args.version, root, build_dir, output, notes, args.pages_base, args.allow_dirty,
-          args.full_install_only)
+          args.full_install_only, args.no_ota_reason)
     return 0
 
 

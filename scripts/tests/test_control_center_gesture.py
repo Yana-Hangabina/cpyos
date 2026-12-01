@@ -13,7 +13,7 @@ class ControlCenterGestureTest(unittest.TestCase):
     def test_dispatch_and_input_ownership(self):
         source = (ROOT / "src/activities/ActivityManager.cpp").read_text()
         start = source.index("void ActivityManager::loop() {")
-        end = source.index("  while (pendingAction.load() != PendingAction::None || deferredPush)", start)
+        end = source.index("  while (pendingAction.load() != PendingAction::None)", start)
         dispatch = source[start:end] + "}\n"
         harness = r'''
 #include <atomic>
@@ -36,8 +36,7 @@ struct Activity {
   bool isHomeActivity() { return false; }
   bool handleHomeGesture() { return false; }
   bool usesMainTabBar() { return mainTabs; }
-  bool wantsBandUpdates() const { return false; }
-  MainTabLayout mainTabLayout() { return {Rect{}, status, Rect{}, Rect{}}; }
+  MainTabLayout mainTabLayout() { return {Rect{}, status, Rect{}}; }
   void loop() { ++loops; }
 };
 struct Input {
@@ -51,17 +50,7 @@ struct Input {
   bool wasLightPanelGesture() { return light && topSwipe; }
   bool wasMenuGesture() { return topSwipe; }
 };
-// The UI draws in the activity's coordinate space and stamps the stage for the
-// crash page; both are RAII markers around this seam's subject.
-struct GfxRenderer {
-  struct ScopedCoordSpace { ScopedCoordSpace(GfxRenderer&, int) {} };
-  bool bandUpdates = false;
-  void setBandUpdates(bool on) { bandUpdates = on; }
-};
-GfxRenderer renderer;
-int coordSpaceFor(const Activity*) { return 0; }
-struct StageStamp { StageStamp(const void*, const char*) {} };
-struct FrontlightPanelActivity { FrontlightPanelActivity(GfxRenderer&, Input&) {} };
+struct FrontlightPanelActivity { FrontlightPanelActivity(int, Input&) {} };
 bool failAllocation = false;
 template<class T, class... Args> std::unique_ptr<T> makeUniqueNoThrow(Args&&... args) {
   return failAllocation ? nullptr : std::make_unique<T>(std::forward<Args>(args)...);
@@ -70,17 +59,9 @@ struct ActivityManager {
   enum class PendingAction { None, Push };
   std::atomic<PendingAction> pendingAction{PendingAction::None};
   std::atomic<bool> requestedUpdate{false};
-  // Same shape as the production member: a unique_ptr-like handle that is only
-  // ever dereferenced after a null check.
-  struct ActivityRef {
-    Activity* p = nullptr;
-    Activity* get() const { return p; }
-    Activity* operator->() const { return p; }
-    explicit operator bool() const { return p != nullptr; }
-  };
-  ActivityRef currentActivity;
+  Activity* currentActivity;
   Input mappedInput;
-  int renderTaskHandle = 0, pushes = 0;
+  int renderer = 0, renderTaskHandle = 0, pushes = 0;
   bool handleMainTabInput() { return false; }
   bool handleHomeStandbyInput() { return false; }
   void resetHomeStandbyInput() {}

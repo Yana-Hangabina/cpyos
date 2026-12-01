@@ -24,26 +24,8 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 ROOT = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
 
-import data_manifest  # noqa: E402
-
-# 962acfe9 replaced the PACK_ASSETS rename table with asset(): a blob is published under
-# the build file name the manifest lists, so asset(role) is the role's own name. The
-# bundler in this dev tree still asks for the removed table at import time (it is
-# maintained on the public tree, where the rename landed first). Rebuild that table
-# through the current accessor so the bundler's manifest gate can be imported and
-# tested, then drop it again so the shim cannot leak into other test modules.
-_installed_pack_assets = not hasattr(data_manifest, "PACK_ASSETS")
-if _installed_pack_assets:
-    data_manifest.PACK_ASSETS = {
-        role: data_manifest.asset(role) or role
-        for role in ("pinyin", "web", "hyphen", "i18n", "emoji", "core")
-    }
-
 import build_cpyos_release as bundle  # noqa: E402
-
-if _installed_pack_assets:
-    del data_manifest.PACK_ASSETS
-
+import data_manifest  # noqa: E402
 import generate_pack_manifest as packgen  # noqa: E402
 
 
@@ -144,19 +126,6 @@ class RequiredDataRolesTest(unittest.TestCase):
 
 
 
-class PublishedNameContractTest(unittest.TestCase):
-    """A blob is published under the name its manifest row lists -- no rename table.
-
-    That is what 962acfe9 settled: the bundle shipped `cjk_core_3500.dat` while
-    readpico-packs.txt asked for `cjk_core.dat`, and because data packs are optional the
-    update completed with no reading font. `asset()` now returns the manifest's own name.
-    """
-
-    def test_asset_is_the_manifest_name(self):
-        for role in ("pinyin", "web", "hyphen", "i18n", "emoji", "core"):
-            self.assertEqual(data_manifest.asset(role), role)
-
-
 class ReleaseContentsTest(unittest.TestCase):
     """The image must actually contain what this release is named for.
 
@@ -251,33 +220,25 @@ class ManifestMatchesFirmwareConstantsTest(unittest.TestCase):
             self.assertFalse(row['offset'] < reserved < end,
                              f"{row['name']} would overwrite the reserved factory bytes")
 
-    def test_both_readpico_layouts_select_the_same_core_tier(self):
-        # 962acfe9: every target ships the 3,500-character tier; the 8,105 core is a
-        # downloadable "Chinese extras" pack, not a per-layout carrier. So both layouts
-        # name the same file with the same bytes, and only its address moves with the
-        # partition table. This still catches a silent switch back to a per-target tier.
+    def test_the_two_readpico_layouts_select_different_tiers(self):
         xip = {r['name']: r for r in self.rows_for('readpico_pdf_jjwxc')}['core']
         wide = {r['name']: r for r in self.rows_for('readpico_jjwxc')}['core']
-        self.assertEqual(xip['size'], wide['size'])
-        self.assertEqual(xip['sha256'], wide['sha256'])
+        self.assertGreater(wide['size'], xip['size'])
         self.assertTrue(xip['path'].endswith('cjk_core_3500.dat'), xip['path'])
-        self.assertTrue(wide['path'].endswith('cjk_core_3500.dat'), wide['path'])
-        self.assertNotEqual(xip['address'], wide['address'], 'the two tables stopped differing')
+        self.assertTrue(wide['path'].endswith('cjk_core_8105.dat'), wide['path'])
 
 
 class PackManifestAgreementTest(unittest.TestCase):
     """The bundle and the OTA pack manifest must describe the same files by the same names.
 
-    962acfe9 retired the role->alias table: a blob is published under the file name its
-    manifest row carries (``cjk_core_3500.dat``, not the old ``cjk_core.dat`` alias), and
-    readpico-packs.txt is generated from that same row. The two sides therefore agree by
-    construction; these tests pin that they still do, and that neither side invents a name
-    the other never lists. The original failure (bundle shipped the tiered name while the
-    pack list named the alias, so every device OTA 404'd the core and kept whichever font
-    it had) is exactly what a name mismatch still costs.
+    This reproduces the tier-rename drift rather than trusting that it cannot happen:
+    build/data_manifest.txt names a tiered carrier (``cjk_core_3500.dat``) while
+    readpico-packs.txt names the alias a device asks for (``cjk_core.dat``). When the
+    bundler derived its published name from the file on disk, it shipped the tiered name,
+    every device OTA 404'd on the core, and -- because an app update is still useful without
+    its data packs -- the update completed with no reading font. Nothing else in the release
+    checks noticed, so the agreement is asserted here.
     """
-
-    CORE_ASSET = 'cjk_core_3500.dat'
 
     def bundle_root(self, tmp: str) -> Path:
         """A manifest whose core row points at a tier-named carrier file.
@@ -292,7 +253,7 @@ class PackManifestAgreementTest(unittest.TestCase):
         index = list(bundle.REQUIRED_DATA_ROLES).index('core')
         data = (build / 'core.dat').read_bytes()
         (build / 'core.dat').unlink()
-        tiered = build / self.CORE_ASSET
+        tiered = build / 'cjk_core_3500.dat'
         tiered.write_bytes(data)
         lines = [
             line for line in (build / 'data_manifest.txt').read_text(encoding='utf-8').splitlines()
@@ -317,15 +278,15 @@ class PackManifestAgreementTest(unittest.TestCase):
             out.append(line)
         return '\n'.join(out) + '\n'
 
-    def test_a_tiered_carrier_is_published_under_its_manifest_name(self):
+    def test_a_tiered_carrier_is_still_published_under_the_alias(self):
         import tempfile
 
         with tempfile.TemporaryDirectory() as tmp:
             root = self.bundle_root(tmp)
             row = next(r for r in bundle.read_data_manifest(root) if r['role'] == 'core')
             self.assertTrue(row['source'].name.startswith('cjk_core_3500'), row['source'].name)
-            self.assertEqual(row['name'], row['source'].name,
-                             'the bundle must ship the file readpico-packs.txt names')
+            self.assertEqual(row['name'], 'cjk_core.dat',
+                             'devices fetch this name from readpico-packs.txt')
 
     def test_generator_and_bundler_agree_on_the_real_tree(self):
         """The pair this repo can actually build today must pass the same check."""
@@ -336,8 +297,8 @@ class PackManifestAgreementTest(unittest.TestCase):
 
         rows = bundle.read_data_manifest(ROOT, spiffs=None)
         bundle.check_pack_manifest_agreement(rows, packgen.render(ROOT))
-        for row in rows:
-            self.assertEqual(row['name'], row['source'].name)
+        core = next(r for r in rows if r['role'] == 'core')
+        self.assertEqual(core['name'], 'cjk_core.dat')
 
     def test_a_pack_line_that_was_dropped_is_refused(self):
         import tempfile
@@ -346,7 +307,7 @@ class PackManifestAgreementTest(unittest.TestCase):
             root = self.bundle_root(tmp)
             rows = bundle.read_data_manifest(root)
             packs = '\n'.join(
-                line for line in render_packs(root).splitlines() if not line.startswith(self.CORE_ASSET)
+                line for line in render_packs(root).splitlines() if not line.startswith('cjk_core.dat')
             )
             stderr = io.StringIO()
             with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit):
@@ -359,11 +320,11 @@ class PackManifestAgreementTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = self.bundle_root(tmp)
             rows = bundle.read_data_manifest(root)
-            packs = self.tamper(root, self.CORE_ASSET, size='999999')
+            packs = self.tamper(root, 'cjk_core.dat', size='999999')
             stderr = io.StringIO()
             with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit):
                 bundle.check_pack_manifest_agreement(rows, packs)
-            self.assertIn(f'describes {self.CORE_ASSET}', stderr.getvalue())
+            self.assertIn('describes cjk_core.dat', stderr.getvalue())
 
     def test_a_stale_offset_in_a_pack_line_is_refused(self):
         import tempfile
@@ -371,16 +332,11 @@ class PackManifestAgreementTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = self.bundle_root(tmp)
             rows = bundle.read_data_manifest(root)
-            # Both the name and the wrong offset come from the row under test. The previous
-            # literal ("0x0e6000") had been updated to the *current* i18n offset when the
-            # partition moved, so the "stale" line was byte-identical to the truth and the
-            # check under test was never reached.
-            row = next(r for r in rows if r['role'] == 'i18n')
-            packs = self.tamper(root, row['name'], offset=f"0x{row['partitionOffset'] + 0x1000:06x}")
+            packs = self.tamper(root, 'i18n_pack.dat', offset='0x0e6000')
             stderr = io.StringIO()
             with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit):
                 bundle.check_pack_manifest_agreement(rows, packs)
-            self.assertIn(f'describes {row["name"]}', stderr.getvalue())
+            self.assertIn('describes i18n_pack.dat', stderr.getvalue())
 
     def test_a_pack_line_for_an_unbundled_blob_is_refused(self):
         import tempfile
@@ -394,28 +350,31 @@ class PackManifestAgreementTest(unittest.TestCase):
                 bundle.check_pack_manifest_agreement(rows, packs)
             self.assertIn('does not carry', stderr.getvalue())
 
-    def test_alias_table_is_gone_and_names_come_from_the_manifest(self):
-        """There is no rename table any more; a name is the manifest row's own file name.
+    def test_alias_names_are_the_ones_already_shipped_devices_ask_for(self):
+        """Sharing the table stops the two scripts drifting; this stops the table moving.
 
-        962acfe9 removed PACK_ASSETS. `asset()` returns the name unchanged, and the pack
-        list is generated from each row's file, so the only way to change a published name
-        is to change the manifest -- which is also what the device follows.
+        Devices resolve ``<pack asset>`` next to ``readpico-ota.json``, and 0.8.0 published
+        ``cjk_core.dat`` (verified against the live release asset list). Renaming an alias
+        here would be byte-identical on both sides of the check above and still 404 on every
+        device, so the names themselves are pinned.
         """
-        for role in bundle.REQUIRED_DATA_ROLES:
-            self.assertEqual(data_manifest.asset(role), role)
-        self.assertEqual(set(packgen.ASSET_ROLES), set(bundle.REQUIRED_DATA_ROLES))
+        self.assertEqual(data_manifest.PACK_ASSETS, {
+            'pinyin': 'pinyin.dat',
+            'web': 'web_pack.dat',
+            'hyphen': 'hyphen.dat',
+            'i18n': 'i18n_pack.dat',
+            'emoji': 'emoji.dat',
+            'core': 'cjk_core.dat',
+        })
+        self.assertEqual(packgen.ASSETS, data_manifest.PACK_ASSETS)
+        self.assertEqual(bundle.DATA_FILES, data_manifest.PACK_ASSETS)
 
-    def test_an_unknown_role_is_refused_by_the_pack_generator(self):
-        """The bug class: inventing a name for a role nobody declared."""
-        import tempfile
-
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            write_manifest(root, ('pinyin', 'mystery'))
-            stderr = io.StringIO()
-            with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit):
-                render_packs(root)
-            self.assertIn('unknown data pack role', stderr.getvalue())
+    def test_an_unmapped_role_has_no_filename_fallback(self):
+        """The bug class: inventing a name from the carrier file instead of refusing."""
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit):
+            bundle.published_asset_name('mystery', Path('build/mystery.dat'))
+        self.assertIn('PACK_ASSETS', stderr.getvalue())
 
     def test_a_malformed_pack_line_is_refused(self):
         import tempfile

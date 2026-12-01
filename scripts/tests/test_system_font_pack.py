@@ -11,10 +11,8 @@ carrier does not inflate back to its TTF, or if the UI coverage contract drifts
 from the translation catalogs and hard-coded UI strings.
 """
 
-import contextlib
 import csv
 import hashlib
-import io
 import re
 import struct
 import subprocess
@@ -103,29 +101,7 @@ class SystemFontPackTest(unittest.TestCase):
         ui = build_ui_font_subset.ui_codepoints()
         covered = font_cmap.rendered_codepoints(UI_TTF) | font_cmap.rendered_codepoints(EXT_TTF)
         missing = sorted(ui - covered)
-        if missing:
-            # Say which source needs the font rebuilt: shipped text (translations, almanac,
-            # manifest names, the committed charset) is a product gap, while a C++ literal
-            # can belong to a bench-only fixture that never reaches a release UI.
-            shipped = (build_ui_font_subset.translation_codepoints()
-                       | build_ui_font_subset.almanac_codepoints()
-                       | build_ui_font_subset.manifest_codepoints()
-                       | {ord(c) for c in CHARSET.read_text(encoding='utf-8') if c.strip()})
-            from_shipped = [cp for cp in missing if cp in shipped]
-            from_literals = [cp for cp in missing if cp not in shipped]
-            # Comments are stripped by the generator, so strip them here too; otherwise
-            # the hint names every file that merely mentions the character in prose.
-            literal_files = sorted(str(path.relative_to(ROOT)) for path in
-                                   list((ROOT / 'src').rglob('*.cpp')) + list((ROOT / 'src').rglob('*.h'))
-                                   if any(chr(cp) in build_ui_font_subset._strip_comments(
-                                              path.read_text(encoding='utf-8', errors='ignore'))
-                                          for cp in from_literals))
-            self.fail('no face can draw '
-                      + ', '.join(f'U+{cp:04X}' for cp in missing[:20])
-                      + f' ({len(missing)} total); shipped text: '
-                      + ', '.join(f'U+{cp:04X}' for cp in from_shipped)
-                      + '; C++ literals: ' + ', '.join(literal_files))
-        self.assertEqual(missing, [])
+        self.assertEqual(missing, [], 'no face can draw ' + ', '.join(f'U+{c:04X}' for c in missing[:20]))
 
     def test_manifest_pack_names_are_covered_by_the_ui_face(self):
         # The font-extras list prints each pack's `name` straight out of the
@@ -280,35 +256,16 @@ class CoreTierArtifactsTest(unittest.TestCase):
             return out.read_text(encoding='utf-8')
 
     def test_each_tier_has_its_own_blob(self):
-        """Every tier that is built gets its own file, named after it.
-
-        One tier (CORE_TIER_POLICY) is what this tree ships, and
-        scripts/generate_data_manifest.py only builds that one, so a checkout normally
-        holds a single tier blob. The naming contract and the policy tier's contents are
-        what must hold here; a tier that this build did not produce is simply absent
-        rather than stale, and is reported as such.
-        """
         sys.path.insert(0, str(ROOT / 'scripts'))
         import build_ui_font_subset as sub
-        import generate_data_manifest as gen
 
         paths = {tier: sub.core_tier_path(tier) for tier in sub.CORE_TIERS}
         self.assertEqual(sorted(path.name for path in paths.values()),
                          ['cjk_core_3500.dat', 'cjk_core_8105.dat'])
-        policy = paths[gen.CORE_TIER_POLICY]
-        self.assertTrue(policy.is_file(),
-                        f'the shipped tier ({gen.CORE_TIER_POLICY}) has no blob; run '
-                        'scripts/generate_data_manifest.py')
-        carriers = sub.core_carriers()
         for tier, path in paths.items():
-            if not path.is_file():
-                self.assertNotEqual(tier, gen.CORE_TIER_POLICY)
-                continue  # this build produces the policy tier only
-            self.assertEqual(path.read_bytes(), carriers[tier],
+            self.assertEqual(path.read_bytes(), sub.core_carriers()[tier],
                              f'{path.name} is not the {tier} carrier')
-        built = [p for p in paths.values() if p.is_file()]
-        if len(built) > 1:
-            self.assertNotEqual(built[0].read_bytes(), built[1].read_bytes())
+        self.assertNotEqual(paths['3500'].read_bytes(), paths['8105'].read_bytes())
 
     def test_carrier_declares_its_own_tier(self):
         """The blob says which tier it holds, so the shared alias name cannot hide it.
@@ -340,14 +297,9 @@ class CoreTierArtifactsTest(unittest.TestCase):
         for tier, blob in carriers.items():
             self.assertEqual(sub.core_outputs(tier)[str(sub.CORE_DAT)][offset:end],
                              blob[offset:end], f'the alias for {tier} declares another tier')
-            path = sub.core_tier_path(tier)
-            if not path.is_file():
-                # Only the policy tier is built in an ordinary checkout; an absent tier is
-                # not a stale one, and the label assertion above still covers its bytes.
-                self.assertNotEqual(tier, gen.CORE_TIER_POLICY)
-                continue
-            self.assertEqual(path.read_bytes()[offset:end], blob[offset:end],
-                             f'{path.name} predates the tier label: '
+            on_disk = sub.core_tier_path(tier).read_bytes()
+            self.assertEqual(on_disk[offset:end], blob[offset:end],
+                             f'{sub.core_tier_path(tier).name} predates the tier label: '
                              're-run scripts/generate_data_manifest.py')
         # A label must not be the only difference between two tiers, or a corrupt label
         # would make them indistinguishable in practice.
@@ -414,34 +366,8 @@ class CarrierCheckWithoutFontToolsTest(unittest.TestCase):
             self.skipTest('build_ui_font_subset unavailable')
         self.sub = build_ui_font_subset
 
-    def built_tiers(self):
-        """The core tiers this checkout actually built.
-
-        scripts/generate_data_manifest.py builds one tier (CORE_TIER_POLICY); the other
-        tier's blob only exists on a machine that generated that layout on purpose. The
-        check is tree-global, so it is run against the tiers that are present -- with the
-        policy tier required, so a tree that built nothing cannot pass.
-        """
-        import generate_data_manifest as gen
-
-        present = {tier: source for tier, source in self.sub.CORE_TIERS.items()
-                   if self.sub.core_tier_path(tier).is_file()}
-        self.assertIn(gen.CORE_TIER_POLICY, present,
-                      'the shipped core tier has no blob; run scripts/generate_data_manifest.py')
-        return present
-
     def test_real_tree_passes(self):
-        saved = self.sub.CORE_TIERS
-        try:
-            self.sub.CORE_TIERS = self.built_tiers()
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out):
-                rc = self.sub.carriers_only_check()
-            self.assertEqual(rc, 0, out.getvalue())
-            self.assertIn('carriers match', out.getvalue())
-            self.assertNotIn('MISSING', out.getvalue())
-        finally:
-            self.sub.CORE_TIERS = saved
+        self.assertEqual(self.sub.carriers_only_check(), 0)
 
     def test_a_carrier_that_does_not_match_its_ttf_is_reported_stale(self):
         import contextlib
@@ -478,18 +404,13 @@ class CarrierCheckWithoutFontToolsTest(unittest.TestCase):
             ttf.write_bytes(raw)
             carrier.write_bytes(self.sub._carrier(raw))
             saved = (self.sub.UI_TTF, self.sub.UI_DEF)
-            tiers = self.sub.CORE_TIERS
             try:
                 self.sub.UI_TTF, self.sub.UI_DEF = ttf, carrier
-                # The pair under test is the UI carrier; the core tiers are whatever this
-                # checkout built (see built_tiers).
-                self.sub.CORE_TIERS = self.built_tiers()
                 out = io.StringIO()
                 with contextlib.redirect_stdout(out):
                     rc = self.sub.carriers_only_check()
             finally:
                 self.sub.UI_TTF, self.sub.UI_DEF = saved
-                self.sub.CORE_TIERS = tiers
             self.assertEqual(rc, 0, out.getvalue())
 
 class DocumentedCoverageTest(unittest.TestCase):

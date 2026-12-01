@@ -1,0 +1,18 @@
+{
+  "en": [
+    "The web installer decides upgrade or full install by itself",
+    "No erase checkbox, and no full chip erase is offered at all",
+    "An upgrade rewrites only the slots, packs and engine that changed",
+    "JJWXC sign-in failures now name which one happened",
+    "A device-approval wait can be resent instead of hanging",
+    "Partition layout and language pack are unchanged from 0.8.7"
+  ],
+  "zh": [
+    "网页刷机会自己判断该升级还是完整安装",
+    "不再要勾“擦除设备”，也不提供整片擦除",
+    "升级只重写真正有变化的槽、数据包与引擎",
+    "晋江登录失败现在说清是哪一种失败",
+    "主设备审批超时可重发，不再干等",
+    "分区布局与语言包未变，0.8.7 可直接升级"
+  ]
+}

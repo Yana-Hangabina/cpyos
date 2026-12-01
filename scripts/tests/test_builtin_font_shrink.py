@@ -59,67 +59,27 @@ class BuiltinFontShrinkTest(unittest.TestCase):
             for cp, glyph in subset.items():
                 self.assertEqual(glyph, original[cp], f"{style}: U+{cp:04X}")
 
-    def test_shared_indices_cover_only_the_ui_sizes(self):
-        """8/10 pt share one interval table; 12 pt deliberately carries its own wider one.
-
-        The three tables were identical when the sharing helper was written; 12 pt has
-        since been rebuilt from the GB2312 set, so the helper now refuses to run (it is a
-        different charset, not a wider view of the same one). Pinning "all three identical"
-        would make a correct tree look broken. What must hold instead: the shared table
-        addresses exactly the glyph array of each face that uses it, 12 pt keeps its own
-        table, and the two charsets stay distinguishable.
-        """
-        shared = (FONTS / share.SHARED_FILE).read_text()
-        intervals = rows(shared, 'Intervals')
-        self.assertTrue(intervals, 'the shared table is empty')
-        shared_cps = {cp for first, last, _ in intervals for cp in range(first, last + 1)}
-        for size in (8, 10):
-            text = (FONTS / f"notosans_cjk_{size}.h").read_text()
-            # Storage only: the face includes the shared header and owns no table.
-            self.assertIn(f'#include "{share.SHARED_FILE}"', text)
-            self.assertIn(f'{share.SHARED_NAME},', text)
-            self.assertNotIn(f'notosans_cjk_{size}Intervals', text)
-            # ... and the shared offsets address exactly this face's glyph array.
-            glyphs = rows(text, 'Glyphs')
-            self.assertEqual(max(offset + (last - first) for first, last, offset in intervals),
-                             len(glyphs) - 1, f'{size}pt indices do not cover its glyphs exactly')
-        wide_text = (FONTS / 'notosans_cjk_12.h').read_text()
-        wide = rows(wide_text, 'Intervals')
-        wide_cps = {cp for first, last, _ in wide for cp in range(first, last + 1)}
-        self.assertNotIn(f'#include "{share.SHARED_FILE}"', wide_text,
-                         '12 pt must keep its own wider table')
-        self.assertEqual(max(offset + (last - first) for first, last, offset in wide),
-                         len(rows(wide_text, 'Glyphs')) - 1)
-        # The two charsets are not ordered: 12 pt carries the GB2312 Han range the UI
-        # subset lacks, and the UI subset carries Latin-1/kana/full-width forms 12 pt
-        # does not. Asserting either direction would silently bless a regression in the
-        # other, so the test records that both directions exist.
-        self.assertTrue(wide_cps - shared_cps, '12 pt no longer adds the GB2312 range')
-        self.assertTrue(shared_cps - wide_cps, 'the UI subset no longer adds anything')
+    def test_shared_outputs_are_current(self):
+        for path, output in share.shared_outputs(FONTS):
+            self.assertEqual(path.read_text(), output)
 
     def test_sharing_changes_only_interval_storage(self):
-        """The shared header is byte-for-byte what the helper writes from the 8/10 tables.
-
-        Reconstructing the per-size tables from the shared body (which is what "sharing
-        changes only storage" means) must reproduce every field of the shared file; the
-        12 pt face is compared against its own table instead, because it is a different
-        charset by design.
-        """
         shared = (FONTS / share.SHARED_FILE).read_text()
-        body = array(shared, 'Intervals')
-        for size in (8, 10):
-            text = (FONTS / f"notosans_cjk_{size}.h").read_text()
-            rebuilt = text.replace(f'#include "{share.SHARED_FILE}"\n', '')
-            rebuilt = rebuilt.replace(f'{share.SHARED_NAME},',
-                                      f'static const EpdUnicodeInterval notosans_cjk_{size}Intervals[] = {{{body}\n}};\n'
-                                      f'    notosans_cjk_{size}Intervals,')
-            self.assertEqual(rows(rebuilt, 'Intervals'), rows(shared, 'Intervals'),
-                             f'{size}pt lost or reordered intervals')
-        # 12 pt is a separate charset, so its table is checked against its own face.
-        wide = (FONTS / 'notosans_cjk_12.h').read_text()
-        wide_intervals = rows(wide, 'Intervals')
-        self.assertEqual(max(offset + (last - first) for first, last, offset in wide_intervals),
-                         len(rows(wide, 'Glyphs')) - 1)
+        body = array(shared, "Intervals")
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            for size in (8, 10, 12):
+                name = f"notosans_cjk_{size}"
+                text = (FONTS / f"{name}.h").read_text()
+                text = text.replace(f'#include "{share.SHARED_FILE}"\n', '')
+                text = text.replace(f'{share.SHARED_NAME},', f'{name}Intervals,')
+                declaration = f'static const EpdUnicodeInterval {name}Intervals[] = {{{body}\n}};\n'
+                # Restore the generator's original location, immediately before the font descriptor.
+                text = text.replace(f'\n\nstatic const EpdFontData {name}',
+                                    f'\n{declaration}\nstatic const EpdFontData {name}')
+                (directory / f"{name}.h").write_text(text)
+            for path, output in share.shared_outputs(directory):
+                self.assertEqual(output, (FONTS / path.name).read_text())
 
     def test_mismatched_indices_do_not_write_anything(self):
         with tempfile.TemporaryDirectory() as directory:

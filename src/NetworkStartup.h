@@ -34,8 +34,13 @@ void pollIdle(uint32_t nowMs);
 // One snapshot per network lifecycle transition; no persistent buffers.
 void logMemory(const char* stage);
 
-// Preserve render memory when PSRAM/internal SRAM headroom is healthy; otherwise
-// release it before the Wi-Fi driver starts allocating.
+// Preserve render memory when PSRAM headroom is healthy; otherwise release it
+// before the Wi-Fi driver starts allocating.
+//
+// The decision is PSRAM-only (free and largest block) -- see
+// lib/Memory/NetworkReclaim.h for the thresholds and for why internal-RAM
+// shortfall must not fire it. It was internal-RAM conditions that made every
+// bring-up take the UI's CJK faces away for no memory gain (0.8.2 tofu).
 void prepare(GfxRenderer& renderer);
 
 // ---------------------------------------------------------------------------
@@ -150,6 +155,12 @@ void dropAssociation();
 // hand when they owned the whole radio session; it lives here so that the gate
 // rule cannot be forgotten at a later call site.  Screens that merely borrowed a
 // session keep using releaseRadio().
+//
+// All teardowns in this file now run through one owner, which makes the
+// "keep the 4G modem" decision once. Before that, only releaseRadio() knew the
+// Plus compat layer maps the modem onto WIFI_STA, so this function and
+// powerDownRadio() reached plus_cellular_stop() on a cellular unit and killed the
+// configured transport from the exit path of any app that had merely used it.
 void shutdownStation();
 
 // Mode-off only, under the gate. For the path whose intent is literally "turn
@@ -175,10 +186,12 @@ void powerDownRadio();
 // reconnect and the background queue both read a status they did not write. The
 // clock starts with the first radio command any caller makes through this module.
 //
-// Targets without an Arduino event API (the simulator, and the Plus compat
-// layer, which logs the IDF reason inside its own WiFi.cpp) report
-// tracksRadioEvents() == false, and wifi_attempt then keeps a failure to the
-// attempt it can date.
+// Targets without an Arduino event API used to report
+// tracksRadioEvents() == false, and wifi_attempt then kept a failure to the
+// attempt it could date. That is now only the simulator: the Plus compat layer
+// latches the 802.11 reason and counts the events itself
+// (ports/metalio_plus/components/cpyos_ui/compat/WiFi.cpp) and hands both over
+// through the accessors below, because it used to log the reason and drop it.
 // ---------------------------------------------------------------------------
 bool tracksRadioEvents();
 // The two values an attempt is bracketed by: the status the core currently
@@ -187,6 +200,11 @@ wifi_attempt::Snapshot radioSnapshot();
 // Last 802.11 reason code the clock saw (0 when untracked). Logged, never
 // shown: 「错误:通用故障」 cannot tell a wrong password from an auth timeout.
 uint8_t lastDisconnectReason();
+// One short technical line describing the last join attempt: status, 802.11
+// reason and disconnect-event count ("wifi=4 reason=15 events=3"). No i18n, no
+// allocation, safe to call on every redraw -- diagnostics pages show it next to
+// the localised sentence so a report carries the cause, not only the symptom.
+const char* lastFailureDetail();
 
 // Background workers (queue services, download jobs) are not Activities and so
 // hold no renderer reference. Registering the app's renderer once at boot lets

@@ -71,6 +71,10 @@ enum class SettingAction {
   // door belongs to Network & Transfer, not to Apps & Maintenance where it used
   // to read as another kind of "plugin" next to the native ELF packages.
   WebPluginsHub,
+  // Read-only state report (docs/plans §25.2 G4): one screen a field user can
+  // photograph to answer "what state is this device in". Present in release
+  // builds on every target; it is a page, not a status badge.
+  Diagnostics,
 };
 
 struct SettingInfo {

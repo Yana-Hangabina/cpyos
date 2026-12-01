@@ -205,19 +205,7 @@ int main() {
                     self.assertNotIn("configure_c3_ble_controller.py", scripts)
                     self.assertFalse(resolve(section, "custom_nimble_config"))
                     if "FREEINK_CAP_USB_MSC=1" in flags:
-                        # The USB-MSC image is its base image plus an opt-in class
-                        # driver, so it must not declare a core config of its own: a
-                        # per-env custom_sdkconfig re-packs the Arduino framework for
-                        # one env even though it shares the board and panel with the
-                        # base build (0.8.x lost the 64 KB data cache that way and
-                        # booted to a white screen). The inherited config is used
-                        # verbatim, and for this board it must not be empty.
-                        self.assertNotIn("custom_sdkconfig", config[section])
-                        if section == "env:readpico_usbmsc":
-                            inherited = resolve(section, "custom_sdkconfig")
-                            self.assertTrue(inherited)
-                            self.assertIn("CONFIG_ESP32S3_DATA_CACHE_64KB=y", inherited)
-                            self.assertEqual(inherited, resolve("readpico_hardware", "custom_sdkconfig"))
+                        self.assertFalse(resolve(section, "custom_sdkconfig"))
                         self.assertEqual(resolve(section, "board_build.arduino.memory_type"), "dio_opi")
                     else:
                         self.assertIn("CONFIG_BT_CONTROLLER_ONLY=y", resolve(section, "custom_sdkconfig"))

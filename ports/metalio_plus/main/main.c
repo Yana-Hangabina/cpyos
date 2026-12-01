@@ -204,11 +204,33 @@ static constexpr uint32_t kSdMaxReboots = 3;
 // watchdog's detection + remount path can be exercised on demand.
 void plus_sd_health_force_fail(void) { s_sdHealthForceFail = true; }
 
+// Sleep gate shared with the light-sleep park: the park unmounts/remounts the
+// FATFS volume, and esp_vfs_fat_unregister_path asserts while any task still
+// holds the volume lock. Pause waits for an in-flight probe and keeps the task
+// off the card until resume.
+static SemaphoreHandle_t s_sdHealthGate;
+static volatile bool s_sdHealthPaused;
+
+void plus_sd_health_pause(void) {
+    if (s_sdHealthGate == nullptr) s_sdHealthGate = xSemaphoreCreateMutex();
+    if (s_sdHealthGate == nullptr) return;
+    xSemaphoreTake(s_sdHealthGate, portMAX_DELAY);
+    s_sdHealthPaused = true;
+}
+
+void plus_sd_health_resume(void) {
+    s_sdHealthPaused = false;
+    if (s_sdHealthGate != nullptr) xSemaphoreGive(s_sdHealthGate);
+}
+
 static void sdHealthTask(void*) {
     int consecutiveFailures = 0;
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(15000));
         if (!s_sdHealthEnabled) { consecutiveFailures = 0; continue; }
+        if (s_sdHealthPaused) continue;
+        if (s_sdHealthGate == nullptr) s_sdHealthGate = xSemaphoreCreateMutex();
+        if (s_sdHealthGate == nullptr || xSemaphoreTake(s_sdHealthGate, 0) != pdTRUE) continue;
         const char* probePath = s_sdHealthForceFail ? "/nonexistent/.sdhealth" : "/sdcard/.sdhealth";
         const int fd = open(probePath, O_RDWR | O_CREAT, 0644);
         bool ok = false;
@@ -217,6 +239,7 @@ static void sdHealthTask(void*) {
             ok = write(fd, probe, sizeof(probe)) == (ssize_t)sizeof(probe);
             close(fd);
         }
+        xSemaphoreGive(s_sdHealthGate);
         if (ok) {
             if (consecutiveFailures) ESP_LOGW(TAG, "SD health: writes recovered");
             consecutiveFailures = 0;

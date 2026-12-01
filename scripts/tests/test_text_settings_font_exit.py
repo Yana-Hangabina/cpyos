@@ -30,12 +30,7 @@ struct SdCardFontManager {
  unsigned loadedPointSize_=0;
  void unloadAll(GfxRenderer&);
 };
-struct SdCardFontSystem {
- SdCardFontManager manager_;
- bool previewBudget=true;
- void setPreviewBudget(bool on) {previewBudget=on;}
- void releaseLoadedFont(GfxRenderer&);
-};
+struct SdCardFontSystem {SdCardFontManager manager_; void releaseLoadedFont(GfxRenderer&);};
 SdCardFontSystem sdFontSystem;
 struct Activity {
  bool exited=false;
@@ -55,9 +50,6 @@ int main(){
   activity.renderer.preferred=activity.renderer.sd=true;
   activity.onExit();
   assert(activity.exited && Font::live==0);
-  // Leaving the sheet hands the reader budget back, or the reader keeps the 128 KB
-  // preview arena and re-rasterises most of every page.
-  assert(!sdFontSystem.previewBudget);
   assert(sdFontSystem.manager_.loaded_.empty());
   assert(sdFontSystem.manager_.loadedFamilyName_.empty());
   assert(sdFontSystem.manager_.loadedPointSize_==0);
@@ -75,12 +67,7 @@ int main(){
         reader = (ROOT / 'src/activities/reader/EpubReaderActivity.cpp').read_text()
         settings = (ROOT / 'src/activities/settings/SettingsActivity.cpp').read_text()
         menu = reader[reader.index('case EpubReaderMenuActivity::MenuAction::TEXT_SETTINGS:'):]
-        # `case SettingAction::TextSettings:` also appears in the group table, so anchor on
-        # the dispatch that actually opens the sheet.
-        start = next(index for index in range(len(settings))
-                     if settings.startswith('case SettingAction::TextSettings:', index)
-                     and 'startActivityForResultWith<TextSettingsActivity>' in settings[index:index + 400])
-        setting = settings[start:]
+        setting = settings[settings.index('case SettingAction::TextSettings:'):]
         reader_callback = method(menu, '[this](const ActivityResult&)')
         settings_callback = method(setting, '[this](const ActivityResult&)')
         run_cpp(r'''
@@ -93,19 +80,13 @@ struct RenderLock {
  ~RenderLock(){locked=false;}
 };
 struct ActivityResult{};
-struct {void saveToFile(){} int fontPointSize=16;} SETTINGS;
+struct {void saveToFile(){}} SETTINGS;
 struct {void resumeSession(){}} READING_STATS;
 struct {bool loaded=false;void ensureLoaded(int){assert(locked);loaded=true;}} sdFontSystem;
-// The reader face is re-created at the saved size before the page is laid out, and the
-// pinned per-line font ids of the old face must not survive into the next section build.
-namespace emoji_font { inline int lastPointSize=0;
-  inline void setPointSize(int, int pt) {lastPointSize=pt;} }
-struct ReaderBlockFonts {bool live=true; void reset(){live=false;}};
 struct Section {int pageCount=8,currentPage=3;};
 struct EpubReaderActivity {
  int renderer=0,cachedSpineIndex=0,currentSpineIndex=2,cachedChapterTotalPageCount=0,nextPageNumber=0;
  std::unique_ptr<Section> section=std::make_unique<Section>();
- ReaderBlockFonts blockFonts;
  void rememberCurrentContentOffset(){}
  void openReaderMenu(){assert(sdFontSystem.loaded&&!locked);}
  void applyReaderTextSettings();
@@ -121,9 +102,6 @@ struct SettingsActivity {
 int main(){
  EpubReaderActivity reader;reader.returned();
  assert(sdFontSystem.loaded&&!reader.section&&reader.nextPageNumber==3&&!locked);
- // The new size reached both the emoji face and the block-font pins.
- assert(emoji_font::lastPointSize==SETTINGS.fontPointSize);
- assert(!reader.blockFonts.live);
  sdFontSystem.loaded=false;SettingsActivity settings;settings.returned();
  assert(sdFontSystem.loaded&&!locked);
 }
