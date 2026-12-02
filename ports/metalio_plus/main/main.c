@@ -186,8 +186,18 @@ static void scan_i2c1_bus(void) {
 
 // A confirmed SD write timeout leaves every later write failing for the rest of
 // the boot (0x107), while reads keep working; the user otherwise has to
-// power-cycle. Probe with a tiny write and remount the card when it fails
-// twice; if the remount itself cannot produce a working card, restart.
+// power-cycle. Probe with a tiny write; after two failures try the safe
+// park/remount recovery first, and only reset if that cannot produce a working
+// card.
+//
+// Implemented in cpyos_ui/HalStorage.cpp: it owns the descriptor registry, so it
+// is the only place that can unmount without tripping _lock_close.
+extern bool cpyos_sd_recover_now(void);
+// Registers writers that must be paused while the card is unmounted. The shell
+// replaces this with a pause that also parks the log mirror; this call covers
+// the health probe in builds that have no shell.
+extern void cpyos_sd_set_health_gate(void (*pause)(void), void (*resume)(void));
+
 static volatile bool s_sdHealthForceFail = false;
 static volatile bool s_sdHealthEnabled = true;
 
@@ -248,6 +258,14 @@ static void sdHealthTask(void*) {
         ++consecutiveFailures;
         ESP_LOGW(TAG, "SD health: probe write failed (%d)", consecutiveFailures);
         if (consecutiveFailures < 2) continue;
+        // A reboot is the last resort; try the same park/remount the reader uses
+        // first. The recovery pauses this probe through s_sdHealthGate, so the
+        // gate must be free while it runs (it was released above).
+        if (cpyos_sd_recover_now()) {
+            ESP_LOGW(TAG, "SD health: write path recovered by remounting the card (no reset)");
+            consecutiveFailures = 0;
+            continue;
+        }
         // Do NOT unmount here: other tasks hold open FATFS files, and closing
         // them from this task trips `_lock_close` (xQueueGetMutexHolder(h) == 0).
         // A reboot closes everything safely and the card mounts clean, which is
@@ -349,6 +367,7 @@ void app_main(void) {
             plus_sd_format_clear();
         }
         sdHealthStart();
+        cpyos_sd_set_health_gate(plus_sd_health_pause, plus_sd_health_resume);
     } else {
         ESP_LOGE(TAG, "SD mount failed");
     }

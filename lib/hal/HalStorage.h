@@ -25,6 +25,13 @@ class HalStorage {
   HalStorage();
   bool begin();
   bool ready() const;
+  // Last-resort recovery after a storage write failure (the reader's section
+  // build reports Io). A port whose card can be safely re-initialised remounts
+  // it here; the caller retries the failed work once and otherwise shows a
+  // retryable card. Must be called from the UI task, never the render task.
+  // readpico's SdFat path has no handle parking, so it reports "not recovered"
+  // instead of invalidating live handles behind the caller's back.
+  bool recoverAfterWriteFailure();
   bool getSpace(uint64_t& totalBytes, uint64_t& freeBytes);
   // Physical card-detect hint, when the board has one (Read Pico: FCA9555 P0.6,
   // active-low). ADVISORY ONLY, never a mount gate: the frozen round-1 decision

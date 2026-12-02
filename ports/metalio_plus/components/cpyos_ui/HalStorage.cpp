@@ -1,5 +1,6 @@
 #include "HalStorage.h"
 
+#include "HalPowerManager.h"
 #include "cpyos_sd.h"
 
 #include <dirent.h>
@@ -149,6 +150,58 @@ bool HalStorage::begin() {
   return ::mkdir(root.c_str(), 0777) == 0 || errno == EEXIST;
 }
 bool HalStorage::ready() const { return true; }
+
+bool HalStorage::recoverAfterWriteFailure() {
+  // A confirmed 0x107 write timeout wedges the SDMMC host for the rest of the
+  // boot: reads keep working, every write fails. Merely reopening a descriptor
+  // does not clear it (the host itself is wedged), so run the whole mount
+  // ladder. The parked/reopen step is what makes unmounting safe: the reader and
+  // the log mirror keep FATFS handles, and unmounting with any of them live trips
+  // _lock_close (field: stage-12 panic on the fifth wake).
+  if (!cpyos_sd_is_mounted()) {
+    if (!cpyos_sd_mount()) {
+      fprintf(stderr, "[SD] recover: card is not mounted and could not be mounted\n");
+      return false;
+    }
+  }
+
+  // Same gate the light-sleep park uses: the health probe and the log mirror
+  // must not hold the volume while it is unmounted.
+  HalPowerManager::pauseSdWriters();
+  const bool parked = quiesceForLightSleep();
+  bool restored = false;
+  if (parked) restored = restoreAfterLightSleep();
+  HalPowerManager::resumeSdWriters();
+
+  if (!parked) {
+    fprintf(stderr, "[SD] recover: park refused; the card was not remounted\n");
+    return false;
+  }
+  if (!cpyos_sd_is_mounted()) {
+    fprintf(stderr, "[SD] recover: remount failed\n");
+    return false;
+  }
+  if (!restored) {
+    // The card is back but at least one parked handle could not be reopened; its
+    // owner's next I/O fails visibly. Retrying the failed work is still safe.
+    fprintf(stderr, "[SD] recover: card remounted, some parked handles were not restored\n");
+  }
+  fprintf(stderr, "[SD] recover: write path remounted after a failure\n");
+  return true;
+}
+
+// C entry point for the port's main task (the SD health watchdog) and the shell.
+extern "C" bool cpyos_sd_recover_now(void) {
+  return HalStorage::getInstance().recoverAfterWriteFailure();
+}
+
+// Install the writers that must stay off the card while it is unmounted. The
+// shell later overwrites this with the richer pause that also parks the log
+// mirror; builds without the shell still get the health probe covered, which is
+// the writer that exists in every port flavour.
+extern "C" void cpyos_sd_set_health_gate(void (*pause)(void), void (*resume)(void)) {
+  HalPowerManager::setSdSleepGateHooks(pause, resume);
+}
 
 bool HalStorage::prepareForDeepSleep() {
   // The recursive storage mutex serialises this against every other multi-step

@@ -16,6 +16,12 @@ class ZipFile;
 
 class Epub {
  public:
+  // Why the last load() failed. The reader shows a different card for each:
+  // StorageIo is retryable after a card remount, Format is the book, and
+  // OutOfMemory needs the current attempt abandoned. None means load() succeeded
+  // (or never ran). Protection failures are carried by getProtectionError().
+  enum class LoadError : uint8_t { None, StorageIo, Format, OutOfMemory };
+
   // Bibliographic fields carried by the KOReader sync "extended metadata"
   // payload (series / ISBN / ASIN). Only read on demand: the reader's metadata
   // cache does not store them, so loadSyncMetadata() re-parses the OPF.
@@ -55,6 +61,8 @@ class Epub {
   std::unique_ptr<freeink::content::ContentDecryptor> decryptor;
   // User-presentable reason the encrypted-entry accessor could not be opened.
   std::string protectionError;
+  // Cause of the last failed load(); see the public enum.
+  LoadError loadError = LoadError::None;
 
   bool findContentOpfFile(std::string* contentOpfFile, ZipFile* sharedZip = nullptr) const;
   bool parseContentOpf(BookMetadataCache::BookMetadata& bookMetadata, bool writeSpineEntries = true,
@@ -72,6 +80,7 @@ class Epub {
   ~Epub() = default;
   std::string& getBasePath() { return contentBasePath; }
   bool load(bool buildIfMissing = true, bool skipLoadingCss = false);
+  LoadError getLoadError() const { return loadError; }
   bool loadMetadata(std::string& title, std::string& author);
   bool loadSyncMetadata(SyncMetadata& metadata);
   bool clearCache() const;

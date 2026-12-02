@@ -301,6 +301,14 @@ void HalPowerManager::setSdSleepGateHooks(SleepGateFn pause, SleepGateFn resume)
     s_sdGateResume = resume;
 }
 
+void HalPowerManager::pauseSdWriters() {
+    if (s_sdGatePause != nullptr) s_sdGatePause();
+}
+
+void HalPowerManager::resumeSdWriters() {
+    if (s_sdGateResume != nullptr) s_sdGateResume();
+}
+
 bool HalPowerManager::debugUsbSleepAllowed() { return s_debugAllowUsbSleep; }
 
 bool HalPowerManager::lightSleep(const HalGPIO& gpio) const {
