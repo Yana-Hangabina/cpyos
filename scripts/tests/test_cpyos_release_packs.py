@@ -66,6 +66,27 @@ def write_manifest(root: Path, roles) -> Path:
     return path
 
 
+
+def check_pack_agreement(root: Path) -> list:
+    """Names/offsets/sizes/digests where bundle and pack manifest disagree (empty = agree)."""
+    rows = bundle.read_data_manifest(root)
+    listed = {}
+    for line in render_packs(root).splitlines():
+        if not line or line.startswith('#'):
+            continue
+        fields = line.split()
+        listed[fields[0]] = fields
+    problems = []
+    for row in rows:
+        fields = listed.get(row['name'])
+        if fields is None:
+            problems.append(f'{row["name"]} missing from the pack manifest')
+            continue
+        if int(fields[1], 16) != row['partitionOffset'] or int(fields[2]) != row['size'] or fields[3] != row['sha256']:
+            problems.append(f'{row["name"]} described differently')
+    return problems
+
+
 class RequiredDataRolesTest(unittest.TestCase):
     def test_complete_manifest_is_accepted(self):
         import tempfile

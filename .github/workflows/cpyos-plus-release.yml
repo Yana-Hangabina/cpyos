@@ -81,8 +81,6 @@ jobs:
         run: |
           set -euo pipefail
           bash patches/freeink-sdk/apply.sh
-          bash patches/freeink-sdk-cff/apply.sh
-
       - name: Check out the private JJWXC component
         env:
           JJWXC_DEPLOY_KEY: ${{ secrets.JJWXC_DEPLOY_KEY }}
@@ -110,10 +108,20 @@ jobs:
           fi
           test -f src/jjwxc/app/JjwxcActivity.cpp
 
-      # Nothing in this workflow used to run the host tests, so a stale flash
-      # planner / bundler / release-notes check stayed invisible until a device
-      # behaved oddly (AGENTS.md §70.5).  These are seconds; the firmware build
-      # below is minutes.
+      - name: Generate the app-side generated headers
+        run: |
+          set -euo pipefail
+          # These files are build artifacts (git-ignored). The PlatformIO build
+          # generates them from pre-scripts; the CMake/IDF build needs them
+          # explicitly.
+          python3 scripts/gen_i18n.py lib/I18n/translations lib/I18n/ --strip-unused
+          python3 scripts/build_html.py
+          python3 scripts/build_web_pack.py
+          python3 scripts/generate_userguide_epub.py --bundled
+
+      # The flash planners, the pack bundler and the release-notes check are seconds;
+      # the firmware build below is minutes. Running them first is what kept a stale
+      # expectation from staying red and invisible behind a long build.
       - name: "Gate: Python host tests (flash planner, packs, release notes)"
         run: |
           set -euo pipefail
@@ -139,9 +147,9 @@ jobs:
           cd ports/metalio_plus
           rm -rf build_shell sdkconfig
           CPYOS_PDF=1 CPYOS_PLUS_JJWXC=1 CPYOS_SHELL_DEMO=1 CPYOS_ACTIVITY_PROBE=1 CPYOS_UI_PROBE=1 \
-            idf.py -B build_shell set-target esp32s31
+            idf.py --preview -B build_shell set-target esp32s31
           CPYOS_PDF=1 CPYOS_PLUS_JJWXC=1 CPYOS_SHELL_DEMO=1 CPYOS_ACTIVITY_PROBE=1 CPYOS_UI_PROBE=1 \
-            idf.py -B build_shell -DPROJECT_VER="$APP_VERSION" reconfigure build
+            idf.py --preview -B build_shell -DPROJECT_VER="$APP_VERSION" reconfigure build
           python3 - "$APP_VERSION" <<'PY'
           import struct, sys
           path = "build_shell/cpyos_metalio_plus.bin"
@@ -253,24 +261,19 @@ jobs:
           python3 scripts/plus_release_bundle.py --out "dist/cpyos-plus/$BASE"
           # The device-side pack channel (plus-packs.txt). CloudZao publishes one app
           # image and no data partition, so after a market update the language pack, the
-          # emoji set, pinyin, hyphenation and the reading core are the previous build's
-          # -- English fallback and tofu, with nothing on screen explaining it. This list
-          # lets the device repair them from the release itself, and it is generated for
-          # *this version* (never `latest`) because packs are tied to the image's i18n key
-          # set and core tier. The app asks for `cpyos-<base>` first and `cpyos-plus-<base>`
-          # second (src/network/PackRelease.h), so a list published here is found whether the
-          # release is shared with Read Pico or tagged for Plus alone.
+          # emoji set, pinyin, hyphenation and the reading core are the previous build's --
+          # English fallback and tofu, with nothing on screen explaining it. This list lets
+          # the device repair them from the release itself, and it is generated for *this
+          # version* (never `latest`) because packs are tied to the image's i18n key set.
           #
-          # --asset-prefix must stay in step with the bundler: the names here are the
-          # names plus_release_bundle.py publishes (plus-<build file>), and
-          # scripts/tests/test_plus_packs_manifest.py is what keeps the two equal.
+          # This step is what 0.8.8 was missing: the file is not optional, because a release
+          # without it leaves the in-device update button with nothing to fetch. The check
+          # below refuses to publish a list that names assets this release does not carry.
           python3 scripts/generate_pack_manifest.py \
             --manifest build/data_manifest_plus.txt \
             --asset-prefix plus- \
             --out build/plus-packs.txt
           cp build/plus-packs.txt "dist/cpyos-plus/$BASE/plus-packs.txt"
-          # A list that names an asset this release does not carry is a 404 per pack on the
-          # device, reported only as "download failed". Refuse to publish it instead.
           python3 - "$BASE" <<'PY'
           import pathlib, sys
           dist = pathlib.Path("dist/cpyos-plus") / sys.argv[1]
@@ -281,30 +284,10 @@ jobs:
               sys.exit(f"plus-packs.txt names {len(names)} assets, missing from this release: {missing}")
           print(f"plus-packs.txt names {len(names)} assets, all present")
           PY
+          # Both device jobs publish into one release. The readpico job keeps the
+          # plain SHA256SUMS; this one is named so neither overwrites the other
+          # and a Plus user can verify the assets it actually downloads.
           (cd "dist/cpyos-plus/$BASE" && sha256sum * > plus-SHA256SUMS)
-
-      - name: Publish to the CloudZao firmware market
-        env:
-          CLOUDZAO_ACCESS_TOKEN: ${{ secrets.CLOUDZAO_ACCESS_TOKEN }}
-          CLOUDZAO_EMAIL: ${{ secrets.CLOUDZAO_EMAIL }}
-          CLOUDZAO_PASSWORD: ${{ secrets.CLOUDZAO_PASSWORD }}
-          CLOUDZAO_FIRMWARE_ID: ${{ vars.CLOUDZAO_FIRMWARE_ID }}
-          CLOUDZAO_HARDWARE_MODEL_ID: ${{ vars.CLOUDZAO_HARDWARE_MODEL_ID }}
-          CLOUDZAO_PRODUCT_NAME: ${{ vars.CLOUDZAO_PRODUCT_NAME }}
-        run: |
-          set -euo pipefail
-          NOTES="docs/releases/plus-$BASE.md"
-          if [ -f "$NOTES" ]; then
-            REMARK=(--remark-file "$NOTES")
-          else
-            REMARK=(--remark "CPYOS Plus $APP_VERSION")
-          fi
-          python3 ports/metalio_plus/scripts/publish_cloudzao_plus.py \
-            --firmware "dist/cpyos-plus/$BASE/cpyos-plus-$APP_VERSION.bin" \
-            --version "$APP_VERSION" \
-            --status "$STATUS" \
-            --flash-start-address 0x10000 \
-            "${REMARK[@]}"
 
       - name: Create or update the GitHub release
         env:
@@ -322,9 +305,52 @@ jobs:
             PRERELEASE=(--prerelease)
           fi
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            # A combined cpyos-X.Y.Z release already carries the Read Pico notes;
+            # only a standalone plus tag owns the body.
             gh release upload "$TAG" "dist/cpyos-plus/$BASE/"* --repo "$GITHUB_REPOSITORY" --clobber
-            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" "${NOTES_ARGS[@]}" "${PRERELEASE[@]}"
+            if [[ "$TAG" == cpyos-plus-* ]]; then
+              gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" "${NOTES_ARGS[@]}" "${PRERELEASE[@]}"
+            fi
           else
             gh release create "$TAG" "dist/cpyos-plus/$BASE/"* --repo "$GITHUB_REPOSITORY" \
-              "${NOTES_ARGS[@]}" "${PRERELEASE[@]}"
+              --draft=false "${NOTES_ARGS[@]}" "${PRERELEASE[@]}"
           fi
+      - name: Publish to the CloudZao firmware market
+        env:
+          CLOUDZAO_ACCESS_TOKEN: ${{ secrets.CLOUDZAO_ACCESS_TOKEN }}
+          CLOUDZAO_EMAIL: ${{ secrets.CLOUDZAO_EMAIL }}
+          CLOUDZAO_PASSWORD: ${{ secrets.CLOUDZAO_PASSWORD }}
+          CLOUDZAO_FIRMWARE_ID: ${{ vars.CLOUDZAO_FIRMWARE_ID }}
+          CLOUDZAO_HARDWARE_MODEL_ID: ${{ vars.CLOUDZAO_HARDWARE_MODEL_ID }}
+          CLOUDZAO_PRODUCT_NAME: ${{ vars.CLOUDZAO_PRODUCT_NAME }}
+        run: |
+          set -euo pipefail
+          # CloudZao caps a version remark at 500 characters. Prefer the short
+          # market-specific note; fall back to the release notes only for a
+          # standalone plus tag.
+          SHORT="docs/releases/plus-$BASE.cloudzao.txt"
+          NOTES="docs/releases/plus-$BASE.md"
+          if [ -f "$SHORT" ]; then
+            REMARK=(--remark-file "$SHORT")
+          elif [ -f "$NOTES" ]; then
+            REMARK=(--remark-file "$NOTES")
+          else
+            REMARK=(--remark "CPYOS Plus $APP_VERSION")
+          fi
+          # The firmware is one ~6.5 MB multipart POST; CloudZao answered with a
+          # write timeout on two consecutive 0.8.2 attempts, so retry rather
+          # than lose the market release to a slow window.
+          for attempt in 1 2 3; do
+            if python3 ports/metalio_plus/scripts/publish_cloudzao_plus.py \
+                 --firmware "dist/cpyos-plus/$BASE/cpyos-plus-$APP_VERSION.bin" \
+                 --version "$APP_VERSION" \
+                 --status "$STATUS" \
+                 --flash-start-address 0x10000 \
+                 "${REMARK[@]}"; then
+              exit 0
+            fi
+            echo "::warning::CloudZao publish attempt $attempt failed; retrying"
+            sleep $((attempt * 30))
+          done
+          echo "::error::CloudZao publish failed three times"
+          exit 1

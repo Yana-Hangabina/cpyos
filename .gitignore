@@ -59,3 +59,6 @@ patches/mupdf/source/
 # CloudZao publishing credentials (local-only; kept outside the tree too).
 cloudzao.env
 exp/fixtures/*.pdf
+
+# Local release staging, nested checkouts and device backups (never source).
+/repos/

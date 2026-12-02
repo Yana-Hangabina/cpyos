@@ -87,7 +87,6 @@ jobs:
         run: |
           set -euo pipefail
           bash patches/freeink-sdk/apply.sh
-
       - name: Mark the expected SDK patch as clean for versioning
         run: |
           set -euo pipefail
@@ -126,9 +125,33 @@ jobs:
           fi
           test -f src/jjwxc/app/JjwxcActivity.cpp
 
-      # Run the host-side checks that guard the flash planners and the release
-      # scripts before the long firmware build, not after it: a stale expectation
-      # here used to stay red and invisible (AGENTS.md §70.5).
+      # A release must not carry an internal-flash read that runs on a PSRAM-stack
+      # task. 0.8.1/0.8.2 did (SystemFontPack/EmojiFont/...): copying the field
+      # report, the device asserted in esp_task_stack_is_sane_cache_disabled() the
+      # moment a book needed a glyph the UI subset didn't have. Failing here is
+      # cheaper than failing there, and it makes the rule survive a file copied
+      # back from an older tree.
+      - name: "Gate: diagnostics, pushes, font releases and notes"
+        run: >
+          python3 -m unittest
+          scripts.tests.test_fault_codes
+          scripts.tests.test_crash_screen_alloc
+          scripts.tests.test_new_trace_wiring
+          scripts.tests.test_activity_push_alloc
+          scripts.tests.test_font_release_arming
+          scripts.tests.test_release_notes_gate -v
+
+      - name: "Gate: no unguarded internal-flash access"
+        run: python3 -m unittest scripts.tests.test_internal_flash_guard -v
+
+      # The note validator inside the packager runs after the ~20 minute build;
+      # 0.8.4's first run failed there. Fail in a second instead.
+      - name: "Gate: OTA release notes are valid"
+        run: python3 scripts/check_release_notes.py "$VERSION"
+
+      # The flash planners, the pack bundler and the release-notes check are seconds;
+      # the firmware build below is minutes. Running them first is what kept a stale
+      # expectation from staying red and invisible behind a long build.
       - name: "Gate: Python host tests (flash planner, packs, release notes)"
         run: |
           set -euo pipefail
@@ -137,16 +160,27 @@ jobs:
             ports.metalio_plus.test.test_flash_plus_data \
             ports.metalio_plus.test.test_stage_port_packs \
             scripts.tests.test_plus_release_bundle \
+            scripts.tests.test_plus_packs_manifest \
             scripts.tests.test_release_notes_gate -v
 
       - name: Build Read Pico (XIP PDF + private book source)
-        run: pio run -e readpico_pdf_jjwxc
+        run: |
+          set -euo pipefail
+          pio run -e readpico_pdf_jjwxc
+          # compiledb rewrites .pio/build and has emptied it on CI, taking the
+          # bootloader/partition images with it. Keep the whole directory.
+          rm -rf "$RUNNER_TEMP/build_pico"
+          cp -a .pio/build/readpico_pdf_jjwxc "$RUNNER_TEMP/build_pico"
 
       - name: Build the paired PDF engine
         run: |
           set -euo pipefail
           pio run -t compiledb -e readpico_pdf_jjwxc
-          python3 scripts/build_pdf_module.py             --firmware-elf .pio/build/readpico_pdf_jjwxc/firmware.elf
+          python3 scripts/build_pdf_module.py             --firmware-elf "$RUNNER_TEMP/build_pico/firmware.elf"
+          # Restore every artifact the verifier and packager read.
+          rm -rf .pio/build/readpico_pdf_jjwxc
+          mkdir -p .pio/build
+          cp -a "$RUNNER_TEMP/build_pico" .pio/build/readpico_pdf_jjwxc
 
       - name: Generate data packs
         run: |
@@ -161,7 +195,8 @@ jobs:
       - name: Verify the image and data manifest
         run: |
           python3 scripts/verify_release_artifacts.py --release \
-            --firmware .pio/build/readpico_pdf_jjwxc/firmware.bin
+            --firmware .pio/build/readpico_pdf_jjwxc/firmware.bin \
+            --partitions partitions_readpico_xip.csv
 
       # The Plus job publishes its packs as plus-<name>; this side keeps plain
       # names. One shared namespace per release is how 0.8.3 shipped the wrong
@@ -169,24 +204,27 @@ jobs:
       - name: "Gate: data packs keep target-scoped names"
         run: python3 -m unittest scripts.tests.test_plus_release_bundle -v
 
-      - name: "Gate: OTA release notes are valid"
-        run: |
-          if [ -f "docs/releases/$VERSION.ota.json" ]; then
-            python3 scripts/check_release_notes.py "$VERSION"
-          else
-            echo "no OTA notes for $VERSION in this tree; the release tree carries them"
-          fi
-
       - name: Assemble the release bundle
         run: |
           set -euo pipefail
           python3 scripts/build_cpyos_release.py \
             --version "$VERSION" \
             --build-dir .pio/build/readpico_pdf_jjwxc \
-            --notes-json "docs/releases/$VERSION.ota.json" \
-            --full-install-only
+            --notes-json "docs/releases/$VERSION.ota.json"
           cp build/pdfmod.bin "dist/cpyos/$VERSION/readpico-pdfmod.bin"
-          (cd "dist/cpyos/$VERSION" && rm -f SHA256SUMS && sha256sum * > SHA256SUMS)
+          # Files only: a version with an OTA manifest also writes dist/ota/,
+          # and `sha256sum *` aborts on a directory (that is how the first
+          # 0.8.1 release run failed after the bundle itself was built).
+          # SHA256SUMS must be excluded from its own listing: the redirect creates
+          # the file before xargs reaches it, so the recorded digest is whatever the
+          # partially written manifest happened to hold. 0.8.7 shipped that way and
+          # `sha256sum -c SHA256SUMS` fails one line on every honest download, which
+          # is exactly the signal a user needs when a file really is corrupt.
+          # scripts/build_cpyos_release.py already excludes it; this step regenerates
+          # the list because the PDF engine is copied in above.
+          (cd "dist/cpyos/$VERSION" && rm -f SHA256SUMS && \
+             find . -maxdepth 1 -type f ! -name SHA256SUMS -printf "%f\0" | sort -z | \
+             xargs -0 sha256sum > SHA256SUMS && sha256sum -c --quiet SHA256SUMS)
 
       - uses: actions/upload-artifact@v4
         with:
@@ -207,10 +245,10 @@ jobs:
             gh release upload "$TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
               --title "脆皮鸭 CPYOS $VERSION" \
-              --notes-file "docs/releases/$VERSION.md" --latest
+              --notes-file "docs/releases/$VERSION.md" --draft=false --latest
           else
             gh release create "$TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" \
-              --title "脆皮鸭 CPYOS $VERSION" \
+              --title "脆皮鸭 CPYOS $VERSION" --draft=false \
               --notes-file "docs/releases/$VERSION.md" --latest
           fi
 

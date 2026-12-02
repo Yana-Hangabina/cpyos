@@ -77,40 +77,55 @@ JS（`site/flash/format.js`）与 Python（`scripts/install_plan.py`）必须算
 ```json
 {
   "schema": 1, "device": "readpico", "chipId": 2, "chipName": "ESP32-S3",
-  "flashBytes": 16777216,
-  "target": {"version": "0.8.7-rp", "project": "cpyos"},
+  "flashBytes": 16777216, "version": "0.8.7",
+  "target": {"version": "cpyos-0.8.7", "project": "cpyos"},
   "tableAddress": 32768, "otadataAddress": 57344,
   "nvs": {"offset": 36864, "size": 20480},
   "partitions": [ {"name": "app0", "type": 0, "subtype": 16, "offset": 65536, "size": 6291456}, ... ],
-  "layoutKey": "92cf8e88…",
+  "layoutKey": "92cf8e8878b88599…",
   "slots": [{"index": 0, "offset": 65536}, {"index": 1, "offset": 6356992}],
   "upgradeSlots": [0, 1],
   "parts": [
-    {"role": "partition-table", "path": "readpico-partitions.bin", "offset": 32768, "size": 4096, "sha256": "…"},
-    {"role": "app", "slot": 0, "path": "readpico-firmware.bin", "offset": 65536, "size": 64, "sha256": "…"},
-    {"role": "pack", "name": "i18n", "path": "i18n_pack.dat", "offset": 15556608, "size": 354379,
+    {"role": "partition-table", "path": "readpico-partitions.bin", "offset": 32768, "size": 3072,
      "sha256": "…", "md5": "…"},
-    {"role": "pdf-engine", "path": "readpico-pdfmod.bin", "offset": 12648448, "size": 1863304,
+    {"role": "app", "slot": 0, "path": "readpico-firmware.bin", "offset": 65536, "size": 6036448,
      "sha256": "…", "md5": "…"},
-    …]
+    {"role": "app", "slot": 1, "path": "readpico-firmware.bin", "offset": 6356992, "size": 6036448,
+     "sha256": "…", "md5": "…"},
+    {"role": "pack", "name": "i18n", "path": "i18n_pack.dat", "offset": 15556608, "size": 354380,
+     "sha256": "…", "md5": "…"},
+    {"role": "pdf-engine", "path": "readpico-pdfmod.bin", "offset": 12648448, "size": 1929200,
+     "sha256": "…", "md5": "…"}
+  ]
 }
 ```
+
+（这段是从 **0.8.7 已发布资产**真跑 `install_plan.py` 得到的，不是设想出来的形状：12 个 part、
+两个 app 槽共用一份 `readpico-firmware.bin`、`target.version` 就是 tag 串。）
 
 规则：
 
 * `role` 只有 `bootloader` / `partition-table` / `boot-app0` / `app` / `pdf-engine` / `pack`；
   `app` 必须带 `slot`，`pack` 必须带 `name`，每个 part 必须同时带 `sha256`（下载后校验）
   与 `md5`（与设备侧 `flash_md5sum` 对比，决定是否重写）。
-* 所有 part 的 `offset + size ≤ flashBytes`（页面和生成器各查一次）。
+* **一份固件写两个槽**是发布约定（`manifest-install.json` 只在 `0x10000` 放镜像），所以
+  唯一性按 `(offset, path)` 判定，不能按 `path` 判定——按 path 判重会拒绝掉每一份真实清单。
+  同一个地址被两个不同文件占用、或两段写入区间互相压头，都是硬错误（会话按计划顺序写，
+  后一段会静默吃掉前一段的尾巴）。
+* 所有 part 的 `offset + size ≤ flashBytes`；`app` 另查 **镜像不得超过该槽自身容量**
+  （`check_sizes.py` 在真机构建里就是这么拦的），且必须落在该槽的偏移上。
+* `esp_app_desc.version` 在出货镜像里是 git tag（`cpyos-0.8.7`），本地构建可能是
+  `0.8.7-rp` 或带 `-dirty` 的 describe 串，所以 `versionRelation()` 允许一个字母前缀；
+  只含数字的杂串（分支名、`202611`）必须继续判 `unknown`，不能凭空造出一个"降级"告警。
 * 缺失任一数据包角色、包文件与清单大小/摘要不符、出现未知包文件名 → **站点构建失败**。
-  这几个错误在设备上都只会表现为“某个功能悄悄没更新”。
+  这几个错误在设备上都只会表现为"某个功能悄悄没更新"。
 
 Plus 的包在发布时带 `plus-` 前缀（0.8.3 的两个目标同名覆盖事故），计划直接引用发布名。
 
 ## 5. 写入与自证（`site/flash/session.js`）
 
-1. 下载每个 part，校验 size + SHA-256（与计划一致才写）；需要重写哪些区域已由第 3 节的
-   MD5 对比在确认前算好。
+1. 下载每个 part（同一路径只下一份：两个 app 槽用的是同一个 6 MB 镜像），校验 size + SHA-256
+   （与计划一致才写）；需要重写哪些区域已由第 3 节的 MD5 对比在确认前算好。
 2. 一次 `writeFlash`（`eraseAll: false`，压缩）。
 3. 逐 part 用设备端 `flashMd5sum` 与本地 MD5 比对。
 4. 可选：NVS 写 0xFF 并读回校验。
@@ -129,16 +144,35 @@ Plus 的包在发布时带 `plus-` 前缀（0.8.3 的两个目标同名覆盖事
 ## 7. 回归与验证
 
 ```bash
-# 纯逻辑 + 假 loader 驱动的写入序列（31 项，Node 自带 test runner）
+# 纯逻辑 + 假 loader 驱动的写入序列（34 项，Node 自带 test runner）
 node --test "site/flash/__tests__/*.test.mjs"
 
-# 计划生成、跨语言一致性、发布资产一致性（12 项）
-python3 -m unittest scripts.tests.test_install_plan scripts.tests.test_flash_site_js
+# 计划生成、跨语言一致性、发布资产一致性（17 项）与发版兼容门禁（6 项，含按设备选表）
+python3 -m unittest scripts.tests.test_install_plan scripts.tests.test_flash_site_js \
+  scripts.tests.test_release_compatibility
 
 # 站点整体构建（含计划生成）
 python3 scripts/build_cpyos_site.py --release-dir <release> --output /tmp/site
 ```
 
-**没有真机覆盖的部分**：S3 的 stub 上传与写入时序（复用 esp-web-tools 的既有路径）、
+★ **上一条命令要用"上一版已发布资产"跑一次，不能只用测试夹具**。0.8.8 的三处形状错误
+（每槽必须各有一个固件文件、按 `path` 判重、版本串必须是 `X.Y.Z-rp`）全部只在真实资产上现形，
+当时 33 项 Node + 63 项宿主测试全绿：
+
+```bash
+python3 scripts/install_plan.py --release-dir <上一版发布目录> --out /tmp/plans
+node --input-type=module -e '
+import { validatePlan } from "./site/flash/plan.js";
+import fs from "node:fs";
+validatePlan(JSON.parse(fs.readFileSync("/tmp/plans/install-plan-readpico.json", "utf8")));
+console.log("real plan accepted");'
+```
+
+**真机侧**：`repos/crossmux/exp/flash_plan_probe.py` 用同一份 `plan.js`/`format.js` 跑判定，
+默认只读（读表/otadata/两个描述符 + 逐段 `verify-flash` 比字节）。加 `--write --confirm <动作>`
+才按 `decide()` 给出的区域写入，写前拒绝任何压到 `spiffs+0x80000` 出厂字节的区间、拒绝在升级里
+写引导/分区表/otadata，写完重读并要求全部 match 且两槽版本串等于计划目标。
+
+**没有真机覆盖的部分**：S3 的 stub 上传与写入时序（浏览器路径需要人点击"连接"，脚本无法代跑）、
 S31 的 ROM 解锁（沿用 0.8.0 起的同一段代码）、以及 512 字节读取在两种芯片上的实际吞吐。
 上机验收时先看日志里的 `已连接…`、`分区布局`、`设备端 MD5` 与最终版本串。

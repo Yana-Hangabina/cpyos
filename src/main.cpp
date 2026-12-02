@@ -3459,7 +3459,7 @@ void loop() {
           LOG_INF("DBG", "MAKEPDF wrote %u bytes", static_cast<unsigned>(sizeof(kPdf) - 1));
         }
       } else if (cmd == "PDF" || cmd.startsWith("PDF ")) {
-        String openPath = "/BOOKS/陈天宇.pdf";
+        String openPath = "/BOOKS/bench.pdf";
         if (cmd.length() > 4) {
           openPath = cmd.substring(4);
           openPath.trim();
@@ -3493,7 +3493,7 @@ void loop() {
         PdfReaderActivity::debugInitialPage = page;
         LOG_ERR("PDF", "serial CMD:PDFNOTE seeding a note on page %d", page + 1);
         activityManager.pushActivityWith<PdfReaderActivity>(
-            renderer, mappedInputManager, "/BOOKS/Machine Learning Yearning - 吴恩达.pdf", false);
+            renderer, mappedInputManager, "/BOOKS/bench.pdf", false);
       } else if (cmd.startsWith("PDFHL")) {
         int page = 0;
         const int space = cmd.indexOf(' ');
@@ -3503,13 +3503,13 @@ void loop() {
         PdfReaderActivity::debugInitialPage = page;
         LOG_ERR("PDF", "serial CMD:PDFHL seeding a highlight on page %d", page + 1);
         activityManager.pushActivityWith<PdfReaderActivity>(
-            renderer, mappedInputManager, "/BOOKS/Machine Learning Yearning - 吴恩达.pdf", false);
+            renderer, mappedInputManager, "/BOOKS/bench.pdf", false);
       } else if (cmd == "SELFTEST") {
         PdfReaderActivity::debugSelfTest = true;
         PdfReaderActivity::debugInitialPage = -1;
         LOG_ERR("PDF", "serial CMD:SELFTEST walking every page");
         activityManager.pushActivityWith<PdfReaderActivity>(
-            renderer, mappedInputManager, "/BOOKS/Machine Learning Yearning - 吴恩达.pdf", false);
+            renderer, mappedInputManager, "/BOOKS/bench.pdf", false);
       } else if (cmd == "REFLOW") {
         PdfReaderActivity::debugReflowEnabled = true;
         LOG_ERR("PDF", "serial CMD:REFLOW enabled for the next page render");
@@ -3521,7 +3521,7 @@ void loop() {
         PdfReaderActivity::debugInitialPage = -1;
         LOG_ERR("PDF", "serial CMD:PDFCACHE rebuilding the big-PDF cache");
         activityManager.pushActivityWith<PdfReaderActivity>(
-            renderer, mappedInputManager, "/BOOKS/Machine Learning Yearning - 吴恩达.pdf", false);
+            renderer, mappedInputManager, "/BOOKS/bench.pdf", false);
       } else if (cmd.startsWith("PRUNE")) {
         // "CMD:PRUNE <book path>": run the product's per-book cache clear and report what
         // it kept.  This is the check that matters for that action -- a cleared cache must
@@ -3563,7 +3563,7 @@ void loop() {
         if (Storage.exists(stale.c_str())) Storage.remove(stale.c_str());
         LOG_ERR("PDF", "serial CMD:PDFBIG opening big PDF at page %d", page + 1);
         activityManager.pushActivityWith<PdfReaderActivity>(
-            renderer, mappedInputManager, "/BOOKS/Machine Learning Yearning - 吴恩达.pdf", false);
+            renderer, mappedInputManager, "/BOOKS/bench.pdf", false);
       } else if (cmd.startsWith("PDFSEL ")) {
         // ★ The trailing space is load-bearing: "PDFSELACTION" also starts with
         // "PDFSEL", and with a bare prefix here every chip / key-widen code fell into
