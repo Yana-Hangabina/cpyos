@@ -65,8 +65,11 @@ gh release create plugin-catalog --repo Yana-Hangabina/cpyos \
 
 # GitHub's --latest=false is not enough on its own (0.8.7/0.8.8 experience):
 gh release edit cpyos-0.8.8 --repo Yana-Hangabina/cpyos --latest
-python3 exp/verify_release_assets.py --version 0.8.8 --previous 0.8.7 --proxy
 ```
+
+Then re-check the device entrypoints
+(`releases/latest/download/readpico-ota.json` and `readpico-packs.txt`) and run
+the outer repository's `exp/verify_release_assets.py`, which asserts both.
 
 When packages change, regenerate the manifest, re-upload the changed assets to
 the same tag (`gh release upload plugin-catalog … --clobber`), and re-run the

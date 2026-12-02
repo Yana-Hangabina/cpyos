@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Build the native-plugin catalog TSV from packaged ELF files.
 
-    python3 scripts/build_plugin_catalog.py --out plugins/catalog/manifest-v1.txt \
-      --base-url https://yana-hangabina.github.io/cpyos/plugins \
-      --artifact 2048:2048:1.0.0:riscv32:plugins/native/2048/dist/plugin.elf \
-      --artifact 2048:2048:1.0.0:xtensa:plugins/native/2048/dist-xtensa/plugin.elf
+    python3 scripts/build_plugin_catalog.py --out site/plugins/manifest-v1.txt \
+      --base-url https://github.com/Yana-Hangabina/cpyos/releases/download/plugin-catalog \
+      --artifact 2048:2048:1.1.0:riscv32:site/plugins/2048-riscv32.elf \
+      --artifact 2048:2048:1.1.0:xtensa:site/plugins/2048-xtensa.elf
 
 Each artifact is `id:name:version:arch:path`; the URL is
 `<base-url>/<id>-<arch>.elf`. The device verifies size and SHA-256 before
