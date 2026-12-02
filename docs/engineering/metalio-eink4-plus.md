@@ -103,7 +103,7 @@
 | 书库/书籍引擎 | `components/cpyos_books/` | 共享 `lib/Epub`、`lib/Txt`、`lib/Fb2`、`lib/Xtc`、`lib/Cbz`、`lib/ZipFile`、`lib/miniz`、`lib/LibraryIndex` 等；expat/uzlib 为独立组件 |
 | 阅读 demo | `main/reader_demo.cpp` | SD 书架、真实 `Epub`/`Section`/`Page` 渲染、触摸/盖板键翻页与跨章；不含 Activity/设置/网络 UI |
 | 活动壳 | `main/shell_demo.cpp` + `components/cpyos_app/` | 完整 `ActivityManager` 与共享 activities；游戏全部编入；网页服务/Calibre 以 port guard 排除；BLE HID 为主机真实实现 |
-| 图像解码 | `components/imgcodecs/` | JPEGDEC / PNGdec / AnimatedGIF（Apache-2.0，来自 CPYOS 依赖树） |
+| 图像解码 | `components/imgcodecs/` | JPEGDEC / PNGdec / AnimatedGIF（Apache-2.0，来自 CPYOS 依赖树）+ `plus_jpeg_hw.cpp`（ESP32-S31 JPEG 硬解胶水，见 §2.5b） |
 | 压缩/字体 | `components/uzlib_lib/`、`components/freeink_font/` | uzlib；FreeInkFont + FreeType（含 CFF 包装源） |
 | 兼容垫片 | `components/cpyos_ui/compat/` | Arduino/Preferences/MD5/base64/WiFi/Client、wolfCrypt→PSA 的 AES-GCM/SHA-256 |
 
@@ -315,7 +315,7 @@ PixelSwitch 全部参与编译（`CROSSPOINT_PORT_MINIMAL_APPS` 已移除）；�
 | SD 挂载 | `docs/BOARDS.md`「挂卡配置最多八次」：四线 40/40/20/10/5/1 MHz，然后单线 5/1 MHz；成功后 RAM 复用、RTC 提示仅在深睡后接受 | **端口已实现同样的回退阶梯**（`cpyos_sd.c`：4 线 40/20/10/5/1 MHz → 单线 5/1 MHz），但不做 RAM 复用/RTC hint（每次冷启动从高速开始） |
 | 睡眠/关机 | `docs/BOARDS.md`「S31关机与锁屏省电」：浅睡保留 RAM/索引，P17/GPIO2 + EXT1、RTC hint；默认浅睡 10 分钟后断电。vendor BSP 已提供全部原语（见 §2.7） | 端口只有待机覆盖层与电源键短按，**浅睡/深睡/定时断电均未实现**：厂商应用层 `power_policy` 源码已取得并逐条对照（§2.7）；端口未移植浅睡，因为 S31 必须回填 MPLL 初始化/偏置，且无真机无法验证（`HalGPIO::startDeepSleep()` 明确拒绝并打日志） |
 | 显示加速 | `docs/BOARDS.md`：S31 PIE（Core1）、DMA 双缓冲按 64 B 边界拆描述符、Core1 刷屏协处理、内部 RAM 行队列 | 未移植（走 vendored epdiy 同步扫描）。**但刷新模式已接通**：FULL→GC16、HALF/FAST→GL16 差分；`panel` / `panel fast` 可在真机 A/B |
-| JPEG | `docs/BOARDS.md`「S31 JPEG混合解码」：SDK 硬解 + libjpeg-turbo 渐进式回退 | 未移植；端口使用 CPYOS 原有流式解码 |
+| JPEG | `docs/BOARDS.md`「S31 JPEG混合解码」：SDK 硬解 + libjpeg-turbo 渐进式回退 | **混合解码已接入（见 §2.5b）**：基线 8-bit 走 SDK 硬解，其余（渐进式、降采样请求、超预算）仍走 CPYOS 原有流式软解；未引入 libjpeg-turbo，渐进式由 JPEGDEC 的 DC-only 路径承担 |
 | 前光/马达/音量 | `boards/metalio47/kiiko_board_config.h`：前光、马达、音量、TPS/USB route、anti-fade；`components/metalio_hw/` | 马达（TCA P0.3，20/35/60 ms 脉冲、≥100 ms 间隔）、音量键（P1.0/P1.1 → Up/Down）已实现；TPS/USB route 走 vendor BSP。**前光当前未启用（capability=0）**；启用前必须加 10% duty 上限。马达与按键极性未实机验证 |
 | USB 虚拟盘 | 厂商文档：HS UTMI + **ANA_SW GPIO36** 选路、TinyUSB MSC **16 KiB** 栈、烧录前安全弹出 | 端口 `usbmsc on` 先拉低 ANA_SW，TinyUSB 用 S31 单 OTG 端口 0（该端口本身即 HS UTMI），任务栈 16 KiB；FAT 单向后不重挂，重启恢复。未实机验证 |
 | BLE 翻页器 | `components/ble_page_turner/` | 端口以 IDF NimBLE **重新实现**中央/报告解码，未复制该组件 |
@@ -331,6 +331,26 @@ vendor MIT/IDF；rc110 只作为差异与行为参考。因此 `ports/metalio_pl
 
 **结论**：rc110 与 Read Pico 的差异不止驱动替换，还包括波形表、分区、SD 回退、睡眠策略与显示加速；
 本端口的软件面覆盖已按上表逐项标注，**未移植项不得在发布文案中声称支持**。
+
+### 2.5b JPEG 混合解码（2026-12-03 落地）
+
+判定与机器侧分离；判定是纯函数并有宿主门禁，机器侧只负责喂字节与收平面。
+
+| 部分 | 位置 | 约束 |
+|---|---|---|
+| 判定 | `lib/JpegHybrid/JpegHybridPolicy.h` | 只读文件前 2 KiB 标记流：接受 **SOF0（8-bit 基线）**、分量数 1 或 3、第一分量采样 1x1/2x1/2x2；MCU 填充后的平面 >4 MiB、位流 >4 MiB、或 `最大空闲 PSRAM < 平面 + 2 MiB` 一律回退。**只有 1:1 解码才用硬解**——调用方若已选 1/2～1/8 的降采样 IDCT，软解在内存与耗时上都更省（与厂商「小封面的大图回退流式」一致） |
+| 机器侧 | `ports/metalio_plus/components/imgcodecs/plus_jpeg_hw.{h,cpp}` | 单帧 1 s 驱动超时；输出缓冲必须出自 `jpeg_alloc_decoder_mem()`（对齐/DMA 校验会拒绝普通堆内存）；灰度源走 `JPEG_DECODE_OUT_FORMAT_GRAY`，**彩色源不能直接出灰**（`jpeg_color_space_support_check` 明确拒绝），故走 RGB565 再原地压缩成亮度平面；一把 `std::mutex` 串行整帧（封面预热与阅读器解码不在同一任务） |
+| 接入 | `lib/JpegToBmpConverter/JpegToBmpConverter.cpp`、`lib/Epub/Epub/converters/JpegToFramebufferConverter.cpp` | 两个消费方都把原绘制回调体抽成 `consumeGrayBlock(...)`，硬解平面按 ≤16 行带喂进同一消费者，故裁剪/缩放/抖动/BMP 写入/像素缓存**一行语义未改**。开关宏 `CROSSPOINT_PORT_JPEG_HW` 只在 `components/cpyos_books/CMakeLists.txt` 定义；readpico / C3 / simulator 编译的仍是原路径 |
+
+```bash
+bash test/jpeg_hybrid/run_jpeg_hybrid_policy_test.sh    # 43 项判定 + 5 个必须被杀的变异（已接进 ctest: JpegHybridPolicy）
+```
+
+真机判据（**未做**）：打开一张全尺寸 JPEG 插图，串口出现
+`I (… ) JPG: Hardware JPEG frame <W>x<H> in <ms> ms` 即走硬解；出现
+`Hardware JPEG not used: <reason>` 即按计划回退。两处必须上机确认的事实：
+① RGB565→亮度的字节序（错序时画面仍像灰度图，只有与软解同图 A/B 才看得出来）；
+② 硬解实际耗时，用来收紧 1 s 超时。渐进式、>4 MiB 位流、缩略图请求继续软解，是设计而非缺陷。
 
 ### 2.6 rc110 文件级许可清单（可复跑）
 

@@ -267,6 +267,14 @@ No decoder or full-screen buffer is retained between attempts, and internal
 DMA reserves are unchanged. Verify repeated JPEG/BMP pushes, retries and sleep
 wallpaper conversion on Read Pico; host tests cannot establish optical quality.
 
+On the Metalio E-INK4 Plus the hybrid path adds one PSRAM-only cost per decode: the
+bitstream copy and the MCU-padded gray plane (`lib/JpegHybrid/JpegHybridPolicy.h`
+caps both at 4 MiB and requires `largest free PSRAM >= plane + 2 MiB` before it
+commits). Neither touches internal RAM, and the codec engine is created and deleted
+inside one call, so no engine or plane survives the decode. The JPEGDEC floors above
+are unchanged — the hybrid branch only *adds* an alternative for requests that already
+passed them. See `metalio-eink4-plus.md` §2.5b.
+
 ### AirPage image storage and paging
 
 New AirPage downloads, current images (`latest.bmp`/`latest.jpg`), timestamp-named

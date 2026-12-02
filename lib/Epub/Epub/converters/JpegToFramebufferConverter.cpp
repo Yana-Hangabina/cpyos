@@ -19,6 +19,13 @@
 #include "PixelCache.h"
 #include "SampleRowClamp.h"
 
+#if defined(CROSSPOINT_PORT_JPEG_HW)
+// ports/metalio_plus defines the macro and implements the codec side; every other
+// target compiles this file exactly as before.
+#include <JpegHybridPolicy.h>
+#include <plus_jpeg_hw.h>
+#endif
+
 namespace {
 
 // Context struct passed through JPEGDEC callbacks to avoid global mutable state.
@@ -147,20 +154,19 @@ constexpr int FP_SHIFT = 16;
 constexpr int32_t FP_ONE = 1 << FP_SHIFT;
 constexpr int32_t FP_MASK = FP_ONE - 1;
 
-int jpegDrawCallback(JPEGDRAW* pDraw) {
-  JpegContext* ctx = reinterpret_cast<JpegContext*>(pDraw->pUser);
+// Consumes one band of 8-bit grayscale source pixels: maps it through the crop and
+// the fine scale onto the destination and pushes it to the framebuffer and/or the
+// streaming cache. Both decode paths funnel through here, so a frame from the S31
+// codec and a frame streamed out of JPEGDEC land identically.
+int consumeGrayBlock(JpegContext* ctx, const uint8_t* pixels, const int stride, const int validW, const int blockH,
+                     const int drawX, const int drawY) {
   if (!ctx || !ctx->config || !ctx->renderer) return 0;
   if (ctx->config->cancellation.isCancelled()) return 0;
 
   ImageToFramebufferDecoder::yieldDuringDecode(ctx->lastYieldMs);
 
-  // In EIGHT_BIT_GRAYSCALE mode, pPixels contains 8-bit grayscale values
-  // Buffer is densely packed: stride = pDraw->iWidth, valid columns = pDraw->iWidthUsed
-  uint8_t* pixels = reinterpret_cast<uint8_t*>(pDraw->pPixels);
-  const int stride = pDraw->iWidth;
-  const int validW = pDraw->iWidthUsed;
-  const int blockH = pDraw->iHeight;
-
+  // In EIGHT_BIT_GRAYSCALE mode the band is densely packed: one byte per source
+  // pixel, `stride` bytes per row, `validW` usable columns.
   if (stride <= 0 || blockH <= 0 || validW <= 0) return 1;
 
   const bool useDithering = ctx->config->useDithering;
@@ -173,8 +179,8 @@ int jpegDrawCallback(JPEGDRAW* pDraw) {
   GfxRenderer& renderer = *ctx->renderer;
   const int cfgX = ctx->config->x;
   const int cfgY = ctx->config->y;
-  const int blockX = pDraw->x - ctx->cropLeft;
-  const int blockY = pDraw->y - ctx->cropTop;
+  const int blockX = drawX - ctx->cropLeft;
+  const int blockY = drawY - ctx->cropTop;
 
   // Determine destination pixel range covered by this source block
   const int srcYEnd = blockY + blockH;
@@ -350,6 +356,123 @@ int jpegDrawCallback(JPEGDRAW* pDraw) {
   return 1;
 }
 
+// JPEGDEC draw callback.
+int jpegDrawCallback(JPEGDRAW* pDraw) {
+  return consumeGrayBlock(reinterpret_cast<JpegContext*>(pDraw->pUser),
+                          reinterpret_cast<const uint8_t*>(pDraw->pPixels), pDraw->iWidth, pDraw->iWidthUsed,
+                          pDraw->iHeight, pDraw->x, pDraw->y);
+}
+
+#if defined(CROSSPOINT_PORT_JPEG_HW)
+// One bounded frame per attempt: the codec is configured for a whole picture, so
+// the driver timeout is the only backstop against a stalled transaction. A JPEG
+// MCU is at most 16 rows tall, which is the band shape JPEGDEC delivers too.
+constexpr uint32_t kHardwareTimeoutMs = 1000;
+constexpr int MAX_MCU_HEIGHT = 16;
+
+struct HardwareFrame {
+  uint8_t* plane{nullptr};
+  uint32_t stride{0};
+
+  void release() {
+    if (plane != nullptr) jpeg_hybrid::freePlane(plane);
+    plane = nullptr;
+  }
+};
+
+// Reads the frame header from the image file itself, so this never disturbs the
+// handle JPEGDEC is using. On any refusal the caller decodes in software as before.
+HardwareFrame attemptHardwareFrame(const std::string& imagePath, const uint32_t scaleDenominator,
+                                   const int srcWidth, const int srcHeight) {
+  HardwareFrame frame;
+  HalFile file;
+  if (!Storage.openFileForRead("JPG", imagePath, file)) return frame;
+  const uint64_t fileSize = file.size();
+  if (fileSize == 0 || fileSize > jpeg_hybrid::kMaxStreamBytes) return frame;
+
+  auto probe = makeUniqueNoThrow<uint8_t[]>(jpeg_hybrid::kProbeBytes);
+  if (!probe) return frame;
+  const size_t wanted = fileSize < jpeg_hybrid::kProbeBytes ? static_cast<size_t>(fileSize) : jpeg_hybrid::kProbeBytes;
+  size_t filled = 0;
+  while (filled < wanted) {
+    const int n = file.read(probe.get() + filled, static_cast<int>(wanted - filled));
+    if (n <= 0) break;
+    filled += static_cast<size_t>(n);
+  }
+  const jpeg_hybrid::Facts facts = jpeg_hybrid::probe(probe.get(), filled);
+  if (!facts.valid()) {
+    LOG_DBG("JPG", "Hardware JPEG not used for %s: %s", imagePath.c_str(), jpeg_hybrid::reasonName(facts.reject));
+    return frame;
+  }
+  // The plane is sized from this header while the mapping grid comes from the
+  // streaming decoder's own reading of the file; a mismatch would run the band loop
+  // past the plane, so it disqualifies the hardware frame.
+  if (static_cast<int>(facts.width) != srcWidth || static_cast<int>(facts.height) != srcHeight) {
+    LOG_ERR("JPG", "Header probe %ux%u disagrees with the decoder %dx%d for %s, staying on software", facts.width,
+            facts.height, srcWidth, srcHeight, imagePath.c_str());
+    return frame;
+  }
+
+  const auto psram = HalMemory::getPsramHeap();
+  const jpeg_hybrid::Decision decision =
+      jpeg_hybrid::decide(facts, fileSize, psram.largestBlockBytes, scaleDenominator);
+  if (!decision.useHardware) {
+    LOG_DBG("JPG", "Hardware JPEG not used for %s: %s", imagePath.c_str(), jpeg_hybrid::reasonName(decision.reason));
+    return frame;
+  }
+
+  if (!file.seek(0)) return frame;
+  uint8_t* stream = jpeg_hybrid::allocStreamBuffer(static_cast<size_t>(fileSize));
+  if (stream == nullptr) return frame;
+  size_t got = 0;
+  uint32_t lastYieldMs = millis();
+  while (got < fileSize) {
+    const int n = file.read(stream + got, static_cast<int>(fileSize - got));
+    if (n <= 0) break;
+    got += static_cast<size_t>(n);
+    // A multi-megabyte read is not free; keep the idle task able to run.
+    if ((got & 0xFFFF) == 0) ImageToFramebufferDecoder::yieldDuringDecode(lastYieldMs);
+  }
+  if (got != fileSize) {
+    LOG_ERR("JPG", "Short read of %s (%u of %u bytes)", imagePath.c_str(), static_cast<unsigned>(got),
+            static_cast<unsigned>(fileSize));
+    jpeg_hybrid::freeStreamBuffer(stream);
+    return frame;
+  }
+
+  uint32_t elapsedMs = 0;
+  const bool decoded =
+      jpeg_hybrid::decodeGrayPlane(stream, static_cast<uint32_t>(fileSize), decision.graySource, decision.paddedWidth,
+                                   decision.paddedHeight, kHardwareTimeoutMs, &frame.plane, &elapsedMs);
+  jpeg_hybrid::freeStreamBuffer(stream);
+  if (!decoded) {
+    frame.release();
+    return frame;
+  }
+  frame.stride = decision.paddedWidth;
+  LOG_INF("JPG", "Hardware JPEG frame %ux%u in %u ms: %s", static_cast<unsigned>(decision.paddedWidth),
+          static_cast<unsigned>(decision.paddedHeight), static_cast<unsigned>(elapsedMs), imagePath.c_str());
+  return frame;
+}
+
+// Hands the plane to the same band consumer JPEGDEC drives. The crop is applied by
+// offsetting the band, so the destination mapping, the screen clamp and the cache
+// rows all see exactly what a full-width MCU column would have produced.
+int feedHardwareFrame(JpegContext* ctx, const HardwareFrame& frame) {
+  const int lastRow = ctx->cropTop + ctx->scaledSrcHeight;
+  for (int drawY = ctx->cropTop; drawY < lastRow; drawY += MAX_MCU_HEIGHT) {
+    const int rows = std::min(MAX_MCU_HEIGHT, lastRow - drawY);
+    const uint8_t* band = frame.plane + static_cast<size_t>(drawY) * frame.stride + ctx->cropLeft;
+    if (consumeGrayBlock(ctx, band, static_cast<int>(frame.stride), ctx->scaledSrcWidth, rows, ctx->cropLeft,
+                         drawY) != 1) {
+      return 0;
+    }
+    if (ctx->config->cancellation.isCancelled()) return 0;
+  }
+  return 1;
+}
+#endif  // CROSSPOINT_PORT_JPEG_HW
+
 }  // namespace
 
 bool JpegToFramebufferConverter::getDimensionsStatic(const std::string& imagePath, ImageDimensions& out) {
@@ -509,6 +632,15 @@ bool JpegToFramebufferConverter::decodeToFramebuffer(const std::string& imagePat
           destHeight, targetScale, jpegScaleDenom, (float)destWidth / ctx.scaledSrcWidth,
           isProgressive ? " [progressive]" : "");
 
+#if defined(CROSSPOINT_PORT_JPEG_HW)
+  // Hybrid decode, decided now that the coarse scale is known (a reduced-DCT
+  // request stays on the streaming path) and before any cache file is opened, so a
+  // refusal leaves this function exactly as it behaved without the codec.
+  HardwareFrame hardwareFrame =
+      attemptHardwareFrame(imagePath, static_cast<uint32_t>(jpegScaleDenom), srcWidth, srcHeight);
+  const ScopedCleanup releaseHardwareFrame{[&hardwareFrame]() { hardwareFrame.release(); }};
+#endif
+
   // Set pixel type to 8-bit grayscale (must be after open())
   jpeg->setPixelType(EIGHT_BIT_GRAYSCALE);
   jpeg->setUserPointer(&ctx);
@@ -528,7 +660,14 @@ bool JpegToFramebufferConverter::decodeToFramebuffer(const std::string& imagePat
 
   unsigned long decodeStart = millis();
   ctx.lastYieldMs = decodeStart;
-  rc = jpeg->decode(0, 0, jpegScaleOption);
+#if defined(CROSSPOINT_PORT_JPEG_HW)
+  if (hardwareFrame.plane != nullptr) {
+    rc = feedHardwareFrame(&ctx, hardwareFrame);
+  } else
+#endif
+  {
+    rc = jpeg->decode(0, 0, jpegScaleOption);
+  }
   unsigned long decodeTime = millis() - decodeStart;
   if (config.cancellation.isCancelled()) {
     if (config.error) *config.error = ImageRenderError::Cancelled;

@@ -192,6 +192,10 @@ add_test(NAME SettingsRowMapping
 add_test(NAME HalTiltGestures
   COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/test/hal_tilt/test_hal_tilt.py)
 
+# The JPEG hybrid policy plus five mutations that must each turn it red. Self-
+# contained (g++ + the header), so it runs without the simulator tree.
+add_test(NAME JpegHybridPolicy COMMAND bash ${REPO_ROOT}/test/jpeg_hybrid/run_jpeg_hybrid_policy_test.sh)
+
 add_test(NAME NativeGrayscale
   COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/scripts/tests/test_native_grayscale.py
     ${crosspoint_simulator_SOURCE_DIR} ${CMAKE_CXX_COMPILER} ${jpegdec_SOURCE_DIR}/src)
