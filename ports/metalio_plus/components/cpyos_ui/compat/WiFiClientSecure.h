@@ -2,12 +2,16 @@
 
 #include "WiFiClient.h"
 
-// TLS client placeholder for the Plus port.
+// TLS client for the Plus port, implemented on IDF esp_tls/mbedTLS in
+// compat/WiFiClient.cpp. The HTTPS stack the readers, the OTA updater, the
+// in-image browser and KOReader sync actually use is freeink::SecureClient,
+// implemented on the same esp_tls in components/cpyos_ui/SecureClient_port.cpp;
+// neither links wolfSSL, so TLS 1.3 availability follows
+// CONFIG_MBEDTLS_SSL_PROTO_TLS1_3.
 //
-// The IDF build has no wolfSSL component yet; every connect() fails loudly so
-// an HTTPS-dependent activity reports a network error instead of silently
-// sending plaintext. Replacing this with esp-tls/wolfSSL is the next network
-// milestone.
+// connect() runs a real handshake and validates against esp_crt_bundle.
+// setInsecure() is the only thing that skips that check; setCACert(),
+// setCertificate() and setPrivateKey() are accepted and ignored.
 struct esp_tls;
 
 class WiFiClientSecure : public Client {

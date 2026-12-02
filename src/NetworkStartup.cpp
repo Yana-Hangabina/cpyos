@@ -5,6 +5,7 @@
 #include <HalClock.h>
 #include <HalMemory.h>
 #include <Logging.h>
+#include <NetworkReclaim.h>
 #include <StackSafety.h>
 #include <WiFi.h>
 
@@ -21,6 +22,7 @@
 
 #include <atomic>
 #include <cassert>
+#include <cstdio>
 
 #include "BackgroundWork.h"
 #include "BleInput.h"
@@ -39,34 +41,21 @@
 
 namespace {
 
-constexpr size_t MIN_FREE_PSRAM = 256 * 1024;
-constexpr size_t MIN_FREE_INTERNAL = 64 * 1024;
-constexpr size_t MIN_LARGEST_INTERNAL_BLOCK = 32 * 1024;
-
-struct MemorySnapshot {
-  size_t freePsram;
-  size_t freeInternal;
-  size_t largestInternalBlock;
-};
-
-constexpr bool shouldReleaseRenderMemory(const MemorySnapshot& memory) {
-  return memory.freePsram < MIN_FREE_PSRAM || memory.freeInternal < MIN_FREE_INTERNAL ||
-         memory.largestInternalBlock < MIN_LARGEST_INTERNAL_BLOCK;
-}
-
-static_assert(shouldReleaseRenderMemory({0, MIN_FREE_INTERNAL, MIN_LARGEST_INTERNAL_BLOCK}));
-static_assert(shouldReleaseRenderMemory({MIN_FREE_PSRAM - 1, MIN_FREE_INTERNAL, MIN_LARGEST_INTERNAL_BLOCK}));
-static_assert(shouldReleaseRenderMemory({MIN_FREE_PSRAM, MIN_FREE_INTERNAL - 1, MIN_LARGEST_INTERNAL_BLOCK}));
-static_assert(shouldReleaseRenderMemory({MIN_FREE_PSRAM, MIN_FREE_INTERNAL, MIN_LARGEST_INTERNAL_BLOCK - 1}));
-static_assert(!shouldReleaseRenderMemory({MIN_FREE_PSRAM, MIN_FREE_INTERNAL, MIN_LARGEST_INTERNAL_BLOCK}));
-
-MemorySnapshot readMemorySnapshot() {
+// The decision itself lives in lib/Memory/NetworkReclaim.h: a pure header with the
+// four thresholds as named constants, host-tested in test/network_reclaim, and
+// includable by both ports (it needs no Arduino header on the host). What matters
+// here is only *where* the numbers come from.
+memory::reclaim::Snapshot readMemorySnapshot() {
 #if defined(SIMULATOR)
-  return {MIN_FREE_PSRAM, MIN_FREE_INTERNAL, MIN_LARGEST_INTERNAL_BLOCK};
+  // No esp heap caps on the host. Report the boundary of "healthy" rather than
+  // zeros, so the simulator takes the same branch as a device with room to spare
+  // (test/network_reclaim asserts this tuple stays healthy).
+  return memory::reclaim::kHealthySnapshot;
 #elif defined(BOARD_HAS_PSRAM) && defined(CONFIG_SPIRAM_USE_MALLOC) && CONFIG_SPIRAM_USE_MALLOC
   constexpr uint32_t INTERNAL_CAPS = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
-  return {heap_caps_get_free_size(MALLOC_CAP_SPIRAM), heap_caps_get_free_size(INTERNAL_CAPS),
-          heap_caps_get_largest_free_block(INTERNAL_CAPS)};
+  return {heap_caps_get_free_size(MALLOC_CAP_SPIRAM),           // total room for TLS + scratch
+          heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM),  // the ask fragmentation actually breaks
+          heap_caps_get_free_size(INTERNAL_CAPS), heap_caps_get_largest_free_block(INTERNAL_CAPS)};
 #else
   return {};
 #endif
@@ -106,17 +95,33 @@ void prepare(GfxRenderer& renderer) {
   plus_audio_release_i2s();
 #endif
   logMemory("before font reclaim");
-  const MemorySnapshot before = readMemorySnapshot();
-  if (!shouldReleaseRenderMemory(before)) return;
+  const memory::reclaim::Snapshot before = readMemorySnapshot();
+  // PSRAM only -- see the header. Reading it here, after plus_audio_release_i2s()
+  // above, keeps the numbers honest: that call is the one internal-RAM action this
+  // function is allowed to take.
+  if (!memory::reclaim::shouldReleaseRenderMemory(before)) {
+    if (memory::reclaim::internalLooksShort(before)) {
+      // DEBUG, once per bring-up: the 0.8.x policy released every UI CJK face here
+      // and the trace above shows it could not move this number. The internal
+      // shortfall is answered by bleinput::stop() (already run), canAffiliate()
+      // (runs next) and, on the Plus port, plus_audio_release_i2s(). Naming it is
+      // cheaper than the next reader re-adding it to the release condition.
+      LOG_DBG("NET", "internal RAM short (free=%u largest=%u) but PSRAM is healthy; fonts stay loaded",
+              static_cast<unsigned>(before.freeInternal),
+              static_cast<unsigned>(before.largestInternalBlock));
+    }
+    return;
+  }
 
   {
     RenderLock lock;
     sdFontSystem.releaseLoadedFont(renderer);
     if (auto* fontCache = renderer.getFontCacheManager()) {
       // clearCache() only drops glyph references; the SD font arenas and the
-      // decompressor's resident buffers stay allocated. Wi-Fi init needs
-      // internal/DMA RAM, so release those too (the same call the browser
-      // makes before its first handshake).
+      // decompressor's resident buffers stay allocated. Those are PSRAM, which is
+      // the pool this reclaim is decided on -- not the driver's internal pool (it
+      // is released because PSRAM is short, never to feed esp_wifi_init). Same
+      // pair the browser makes before its first handshake.
       fontCache->clearCache();
       fontCache->releaseSdFontCaches();
     }
@@ -320,7 +325,157 @@ class CommandLock {
 }  // namespace
 
 // ---------------------------------------------------------------------------
+// The radio teardown owner
+//
+// Four public entry points used to spell out their own teardown, and only one of
+// them knew that the Plus compat layer maps the cellular modem onto WIFI_STA
+// (ports/metalio_plus/components/cpyos_ui/compat/WiFi.cpp:297-309, where
+// WIFI_OFF reaches plus_cellular_stop()). So releaseRadio() kept the modem while
+// shutdownStation() and powerDownRadio() took it down: leaving WeRead,
+// PixelSwitch or AirPage on a 4G unit silently killed the always-on data path.
+//
+// This is the same shape as the 0.8.0 Wi-Fi closure -- one rule enforced at one
+// of N call sites -- so the rule now has one owner. Every level below performs
+// the cellular decision exactly once, then runs the level's sequence. The
+// sequences themselves were moved here verbatim: their order, their gate and
+// their logging are unchanged for the Wi-Fi transport, because this extraction is
+// about where the decision lives, not about improving any teardown.
+// ---------------------------------------------------------------------------
+namespace {
+
+enum class TeardownLevel : uint8_t {
+  DropAssociation,     // dropAssociation(): association only
+  ReleaseAssociation,  // releaseRadio(): auto-reconnect off, association only
+  PowerDown,           // powerDownRadio(): mode off
+  ShutdownStation,     // shutdownStation(): disconnect, mode off, driver deinit
+  DeepRelease,         // releaseRadioDeep(): storage swap + full teardown
+};
+
+// Only the modem branch logs the level name, so this is unused on readpico/the
+// simulator; [[maybe_unused]] keeps that explicit instead of relying on how a
+// given compiler treats an unused constexpr in an anonymous namespace.
+[[maybe_unused]] constexpr const char* teardownLevelName(const TeardownLevel level) {
+  switch (level) {
+    case TeardownLevel::DropAssociation:
+      return "drop-association";
+    case TeardownLevel::ReleaseAssociation:
+      return "release-association";
+    case TeardownLevel::PowerDown:
+      return "power-down";
+    case TeardownLevel::ShutdownStation:
+      return "shutdown-station";
+    case TeardownLevel::DeepRelease:
+      return "deep-release";
+  }
+  return "unknown";
+}
+
+#if !defined(SIMULATOR)
+// One level's driver sequence. Each body is what its public function used to run
+// inline, in the same order and behind the same CommandLock.
+void runTeardown(const TeardownLevel level) {
+  switch (level) {
+    case TeardownLevel::DropAssociation: {
+      CommandLock lock;
+      WiFi.disconnect(false);
+      return;
+    }
+    case TeardownLevel::ReleaseAssociation: {
+      if (WiFi.getMode() == WIFI_MODE_NULL) return;
+      LOG_INF("NET", "releasing radio (mode=%d)", static_cast<int>(WiFi.getMode()));
+      // Drop the association only.  Both esp_wifi_deinit() and WiFi.mode(WIFI_OFF)
+      // can tear down state that lwIP still references, and the failure is a panic
+      // inside tcpip_thread (`assert xQueueSemaphoreTake ((pxQueue))`, frames
+      // sys_mutex_lock <- tcpip_thread, reproduced 2026-11-20 with each variant).
+      // Staying associated-but-idle costs power; a dead network stack costs the
+      // session, so this stays conservative until a real drain condition exists.
+      // Without this the station re-associates within a second (Arduino's
+      // auto-reconnect), so the "release" measured status=6 forever.  setMode()
+      // turns it back on for the next feature that needs the network.
+      {
+        CommandLock lock;
+        WiFi.setAutoReconnect(false);
+        WiFi.disconnect(false);
+      }
+      LOG_INF("NET", "radio released (association dropped, stack intact), mode=%d",
+              static_cast<int>(WiFi.getMode()));
+      return;
+    }
+    case TeardownLevel::PowerDown: {
+      CommandLock lock;
+      WiFi.mode(WIFI_OFF);
+      return;
+    }
+    case TeardownLevel::ShutdownStation: {
+      CommandLock lock;
+      // The three calls the screens used to write out by hand, in the same order:
+      // the association first (sockets and DHCP close on top of it), then the mode
+      // off, then the deinit that Arduino's mode() short-circuits past when it
+      // already believes itself off.
+      WiFi.disconnect(false);
+      delay(100);
+      WiFi.mode(WIFI_OFF);
+      esp_wifi_deinit();
+      return;
+    }
+    case TeardownLevel::DeepRelease: {
+      // Order matters: disconnect drops sockets/DHCP first, mode(WIFI_OFF) stops
+      // and deinits the driver and releases the netif, and the explicit
+      // esp_wifi_deinit() covers the case where mode() short-circuits because it
+      // already believed off.
+      // ★ The storage pin (WIFI_STORAGE_RAM before, FLASH after) is the *caller's*
+      // prologue, not part of this level: it exists because this path used to run
+      // from the render task (PSRAM stack), where an NVS write trips IDF's
+      // cache-disabled stack guard. releaseRadioDeep() keeps it, and
+      // scripts/tests/test_render_path_no_flash.py checks that ordering.
+      // ★ This is a diagnostic/bench path now: the PDF reader stopped using it
+      // after a reproducible `Cache error` panic (2026-11-22) and went back to
+      // releaseRadio().  CMD:WIFIDEINIT still runs it from the main loop.
+      WiFi.disconnect(false, false);  // association only; wifioff=true would re-enter mode()
+      WiFi.mode(WIFI_OFF);
+      esp_wifi_deinit();
+      return;
+    }
+  }
+}
+#endif  // !SIMULATOR
+
+// The one place that decides whether a teardown may touch the modem, and the one
+// place that runs it. Returns false when the teardown was refused: the caller
+// then keeps the link (and, for releaseRadio(), must not claim it was released).
+bool teardownRadio(const TeardownLevel level) {
+#if defined(CROSSPOINT_PLUS_PORT) && !defined(SIMULATOR)
+  // 4G: the compat layer reports the modem link as WIFI_STA (so the Arduino API
+  // behaves), which means WIFI_OFF and disconnect(radioOff=true) reach
+  // plus_cellular_stop(). The modem is the configured transport and the boot path
+  // started it, so no teardown level may take it down. Guarded by the port macro:
+  // readpico has no modem and this whole block compiles out.
+  if (plus_cellular_active()) {
+    LOG_INF("NET", "radio teardown (%s): cellular link active, keeping the modem", teardownLevelName(level));
+    return false;
+  }
+#else
+  (void)level;
+#endif
+#if defined(SIMULATOR)
+  return true;  // no driver under the native stub; every level is a no-op there
+#else
+  runTeardown(level);
+  return true;
+#endif
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
 // Radio event clock -- see the block comment in NetworkStartup.h.
+//
+// Two implementations, one interface. On the Arduino targets this module counts
+// the disconnect events itself; on the Plus port the compat layer already receives
+// the 802.11 reason and counts them, and latches both (it used to log the reason
+// and drop it, which is why a failed association there could only say "connect
+// failed"). The port's values are returned through WiFi.disconnectEvents() /
+// WiFi.lastDisconnectReason(); nothing is duplicated on this side.
 // ---------------------------------------------------------------------------
 namespace {
 
@@ -343,20 +498,22 @@ void ensureRadioEventClock() {
   });
 }
 #else
-// The simulator has no radio, and the Plus compat layer logs the IDF reason
-// inside its own WiFi.cpp without offering an event API, so nothing can be
-// attributed to the join that is running. Callers are told, in the one place
-// that decides, rather than being handed a count that would always say zero.
+// Simulator: no radio at all. Plus: the compat layer owns the handler and latches
+// the reason and the count in its own WiFi.cpp, so there is nothing to install
+// here -- installing a second Arduino-style handler on that port would count the
+// same event twice.
 void ensureRadioEventClock() {}
 #endif
 
 }  // namespace
 
 bool tracksRadioEvents() {
-#if !defined(SIMULATOR) && !defined(CROSSPOINT_PLUS_PORT)
-  return true;
-#else
+#if defined(SIMULATOR)
+  // No radio, so no event can ever date an attempt; wifi_attempt keeps its old
+  // "never fail early" behaviour on a count that would always read zero.
   return false;
+#else
+  return true;
 #endif
 }
 
@@ -367,7 +524,9 @@ wifi_attempt::Snapshot radioSnapshot() {
   snap.status = wifi_attempt::kStatusDisconnected;
 #else
   snap.status = static_cast<int>(WiFi.status());
-#if !defined(CROSSPOINT_PLUS_PORT)
+#if defined(CROSSPOINT_PLUS_PORT)
+  snap.disconnectEvents = WiFi.disconnectEvents();
+#else
   snap.disconnectEvents = g_staDisconnectEvents.load(std::memory_order_relaxed);
 #endif
 #endif
@@ -375,11 +534,35 @@ wifi_attempt::Snapshot radioSnapshot() {
 }
 
 uint8_t lastDisconnectReason() {
-#if !defined(SIMULATOR) && !defined(CROSSPOINT_PLUS_PORT)
-  return g_lastDisconnectReason.load(std::memory_order_relaxed);
-#else
+#if defined(SIMULATOR)
   return 0;
+#elif defined(CROSSPOINT_PLUS_PORT)
+  // The port latches it; clamping into uint8_t is intentional because every
+  // consumer compares against 802.11 reason codes.
+  return static_cast<uint8_t>(WiFi.lastDisconnectReason());
+#else
+  return g_lastDisconnectReason.load(std::memory_order_relaxed);
 #endif
+}
+
+namespace {
+// The last join's verdict, recorded by joinStation(). Three scalars rather than a
+// struct so the reader can never see a half-updated tuple that mixes two attempts.
+std::atomic<int> g_lastJoinStatus{wifi_attempt::kStatusDisconnected};
+std::atomic<uint8_t> g_lastJoinReason{0};
+std::atomic<uint32_t> g_lastJoinEvents{0};
+}  // namespace
+
+const char* lastFailureDetail() {
+  // Fixed buffer, no allocation, no lock. It is written on the network worker once
+  // per association and read from the UI task; a torn value would cost one
+  // misleading log line, never state. Cheap enough to call on every redraw.
+  static char detail[64];
+  snprintf(detail, sizeof(detail), "wifi=%d reason=%u events=%u",
+           g_lastJoinStatus.load(std::memory_order_relaxed),
+           static_cast<unsigned>(g_lastJoinReason.load(std::memory_order_relaxed)),
+           static_cast<unsigned>(g_lastJoinEvents.load(std::memory_order_relaxed)));
+  return detail;
 }
 
 // Restart the station in place. Lives in this module because every join goes
@@ -522,6 +705,12 @@ int joinStation(const char* ssid, const char* password, const bool connect) {
       LOG_INF("NET", "join retry after a station reset: status=%d", status);
     }
   }
+  // Record the verdict for lastFailureDetail(): one write per join, on every path,
+  // so the accessor can say "the last attempt ended with status X because of
+  // reason Y after N disconnect events" without the caller reconstructing it.
+  g_lastJoinStatus.store(status, std::memory_order_relaxed);
+  g_lastJoinReason.store(lastDisconnectReason(), std::memory_order_relaxed);
+  g_lastJoinEvents.store(radioSnapshot().disconnectEvents, std::memory_order_relaxed);
   return status;
 #endif
 }
@@ -537,8 +726,7 @@ bool scanStationAsync() {
 
 void dropAssociation() {
 #if !defined(SIMULATOR)
-  CommandLock lock;
-  WiFi.disconnect(false);
+  teardownRadio(TeardownLevel::DropAssociation);
 #endif
 }
 
@@ -554,15 +742,9 @@ void requestNoModemSleep() {
 
 void shutdownStation() {
 #if !defined(SIMULATOR)
-  CommandLock lock;
-  // The three calls the screens used to write out by hand, in the same order:
-  // the association first (sockets and DHCP close on top of it), then the mode
-  // off, then the deinit that Arduino's mode() short-circuits past when it
-  // already believes itself off.
-  WiFi.disconnect(false);
-  delay(100);
-  WiFi.mode(WIFI_OFF);
-  esp_wifi_deinit();
+  // Sequence, gate and logging live in runTeardown(); the cellular decision is
+  // made once, there, for every level (see the owner block above).
+  teardownRadio(TeardownLevel::ShutdownStation);
   // The session ends here, so the SNTP hold setMode() took must go with it: the
   // hold is owned by the *session*, not by the mode value a caller happens to see.
 #endif
@@ -571,8 +753,7 @@ void shutdownStation() {
 
 void powerDownRadio() {
 #if !defined(SIMULATOR)
-  CommandLock lock;
-  WiFi.mode(WIFI_OFF);
+  teardownRadio(TeardownLevel::PowerDown);
 #endif
   resumeTimeSync();
 }
@@ -596,35 +777,11 @@ void releaseRadio() {
   // Session-scoped SNTP hold: release ends the session on every path below,
   // including the cellular early return and the already-NULL mode.
   resumeTimeSync();
-#if defined(CROSSPOINT_PLUS_PORT)
-  // 4G: the compat layer reports the modem link as WIFI_STA (so the Arduino API
-  // behaves), which means the teardown below would stop the data path the caller
-  // is about to use. An immediate "release on exit" would silently kill the
-  // modem on exit. The modem is the configured transport and the boot path
-  // starts it, so releasing the radio leaves it up.
-  if (plus_cellular_active()) {
-    LOG_INF("NET", "releaseRadio: cellular link active, keeping the modem");
-    return;
-  }
-#endif
   if (WiFi.getMode() == WIFI_MODE_NULL) return;
-  LOG_INF("NET", "releasing radio (mode=%d)", static_cast<int>(WiFi.getMode()));
-  // Drop the association only.  Both esp_wifi_deinit() and WiFi.mode(WIFI_OFF)
-  // can tear down state that lwIP still references, and the failure is a panic
-  // inside tcpip_thread (`assert xQueueSemaphoreTake ((pxQueue))`, frames
-  // sys_mutex_lock <- tcpip_thread, reproduced 2026-11-20 with each variant).
-  // Staying associated-but-idle costs power; a dead network stack costs the
-  // session, so this stays conservative until a real drain condition exists.
-  // Without this the station re-associates within a second (Arduino's
-  // auto-reconnect), so the "release" measured status=6 forever.  setMode()
-  // turns it back on for the next feature that needs the network.
-  {
-    CommandLock lock;
-    WiFi.setAutoReconnect(false);
-    WiFi.disconnect(false);
-  }
-  LOG_INF("NET", "radio released (association dropped, stack intact), mode=%d",
-          static_cast<int>(WiFi.getMode()));
+  // Was an inline cellular check plus an inline disconnect. Both now live in the
+  // teardown owner, so a 4G unit keeps its modem here for the same single reason
+  // it does in shutdownStation()/powerDownRadio().
+  teardownRadio(TeardownLevel::ReleaseAssociation);
 #endif
 }
 
@@ -726,31 +883,20 @@ bool releaseRadioDeep() {
   g_idleReleaseEnabled.store(false, std::memory_order_relaxed);
   g_psVerified.store(false, std::memory_order_relaxed);
   g_psCheckMs.store(0, std::memory_order_relaxed);
-  // Order matters: disconnect drops sockets/DHCP first, mode(WIFI_OFF) stops and
-  // deinits the driver and releases the netif, and the explicit esp_wifi_deinit()
-  // covers the case where mode() short-circuits because it already believed off.
-  // ★ This is a diagnostic/bench path now: the PDF reader stopped using it after
-  // a reproducible `Cache error` panic (2026-11-22) and went back to
-  // releaseRadio().  It remains callable from tasks whose stack is in PSRAM
-  // (CMD:WIFIDEINIT runs it from the main loop; the storage switch below exists
-  // because onEnter used to call it from the render task).  Internal-flash
-  // writes from a PSRAM stack trip
-  // IDF's cache guard (`esp_task_stack_is_sane_cache_disabled`), and Arduino's
-  // WiFi.mode() persists the mode to NVS while storage is FLASH.  Switching the
-  // driver to RAM storage first keeps this teardown entirely off internal flash;
-  // the mode is re-established by whatever network feature runs next anyway.
-  // One gate for the entire teardown: a half-applied one -- driver deinit'd
-  // while another task still believes the station is up, or storage left on RAM
-  // because a second caller interleaved -- is worse than a slow one.
+  // One gate for the entire teardown: a half-applied one -- driver deinit'd while
+  // another task still believes the station is up, or storage left on RAM because
+  // a second caller interleaved -- is worse than a slow one.
   CommandLock teardownLock;
+  // Keep the driver off internal flash for the whole sequence (see the note in
+  // runTeardown(DeepRelease)): this path is reachable from a PSRAM stack, and
+  // Arduino's WiFi.mode() persists the mode to NVS.  Restored below, because RAM
+  // storage applies to EVERY later config write and leaving it on would silently
+  // stop new credentials from being saved for the rest of the session.
   esp_wifi_set_storage(WIFI_STORAGE_RAM);
-  WiFi.disconnect(false, false);  // association only; wifioff=true would re-enter mode()
-  WiFi.mode(WIFI_OFF);
-  esp_wifi_deinit();
-  // Put the driver back on flash storage: RAM storage applies to EVERY later
-  // config write, so leaving it on would silently stop new Wi-Fi credentials
-  // from being saved for the rest of the session (a connected-function bug that
-  // would only show up the next boot).  Setting it before the next init is fine.
+  if (!teardownRadio(TeardownLevel::DeepRelease)) {
+    esp_wifi_set_storage(WIFI_STORAGE_FLASH);
+    return false;
+  }
   esp_wifi_set_storage(WIFI_STORAGE_FLASH);
   if (!memory::internalFlashAllowed(fault::Code::RadioStorageSwitchRefused)) {
     LOG_INF("NET", "deep radio release ran on a PSRAM stack; storage was RAM, no flash write");

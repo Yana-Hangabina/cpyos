@@ -36,6 +36,15 @@ class WiFiClass {
   wl_status_t status();
   int begin(const char* ssid, const char* passphrase = nullptr, int32_t channel = 0,
             const uint8_t* bssid = nullptr, bool connect = true);
+  // 802.11 reason carried by the last WIFI_EVENT_STA_DISCONNECTED (0 when none has
+  // happened since boot). The station handler used to log this and drop it, so a
+  // failed association on this port could only ever say "connect failed"; the
+  // NetworkStartup event clock reads it now (see below).
+  int lastDisconnectReason() const;
+  // Number of station-disconnect events since boot. NetworkStartup pairs it with
+  // the status to date a failure to the attempt that owns it, exactly as the
+  // Arduino event clock does on the S3 targets.
+  uint32_t disconnectEvents() const;
   bool mode(wifi_mode_t m);
   wifi_mode_t getMode();
   bool disconnect(bool radioOff = false, bool eraseAp = false);

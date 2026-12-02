@@ -98,6 +98,41 @@ mutate 'polled failures ignore the event clock' 'XM-ALWAYS' \
 mutate 'untracked builds start failing early' 'XM-UNTRACKED' \
   's/if \(!eventsTracked\) return Verdict::Issued;/if (false) return Verdict::Issued; \/* XM-UNTRACKED *\//'
 
+# The Plus port's mapping: it turns the latched 802.11 reason into a verdict and a
+# wl_status_t. Collapsing either one puts "wrong password", "AP not there" and a
+# handshake timeout back into one generic sentence, which is the 0.8.4 report.
+mutate 'port reasons collapse to a generic verdict' 'XM-PORTGEN' \
+  's/constexpr FailureKind classifyIdfReason\(const uint8_t reason\) \{/constexpr FailureKind classifyIdfReason(const uint8_t reason) { return FailureKind::General; \/* XM-PORTGEN *\//'
+
+mutate 'port status ignores the no-AP reason' 'XM-PORTSTATUS' \
+  's/return idfReasonMeansNoAp\(reason\) \? kStatusNoSsidAvail : kStatusConnectFailed;/return kStatusConnectFailed; \/* XM-PORTSTATUS *\//'
+
+# The 802.11 reason numbers are IDF's, not ours. Pin them against the installed
+# header when it is there, the same way wl_status_t is pinned above: a silent
+# renumbering would make every comparison above look correct and be wrong.
+IDF_HEADER=${CPYOS_IDF_WIFI_TYPES_HEADER:-$HOME/Documents/projects/cpyos/.scratch/esp-idf-6.1/components/esp_wifi/include/esp_wifi_types_generic.h}
+if [ -f "$IDF_HEADER" ]; then
+  for pair in "WIFI_REASON_AUTH_EXPIRE 2" "WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT 15" \
+              "WIFI_REASON_BEACON_TIMEOUT 200" "WIFI_REASON_NO_AP_FOUND 201" \
+              "WIFI_REASON_AUTH_FAIL 202" "WIFI_REASON_ASSOC_FAIL 203" \
+              "WIFI_REASON_HANDSHAKE_TIMEOUT 204" \
+              "WIFI_REASON_NO_AP_FOUND_W_COMPATIBLE_SECURITY 210" \
+              "WIFI_REASON_NO_AP_FOUND_IN_AUTHMODE_THRESHOLD 211" \
+              "WIFI_REASON_NO_AP_FOUND_IN_RSSI_THRESHOLD 212"; do
+    name=$(printf '%s' "$pair" | cut -d' ' -f1)
+    want=$(printf '%s' "$pair" | cut -d' ' -f2)
+    got=$(grep -E "^[[:space:]]*$name[[:space:]]*=" "$IDF_HEADER" |
+          sed -E 's/.*=[[:space:]]*([0-9]+).*/\1/' | head -1)
+    if [ "$got" != "$want" ]; then
+      echo "FAIL: $IDF_HEADER says $name=$got, the pinned constant says $want" >&2
+      exit 1
+    fi
+  done
+  echo "ok: pinned wifi_err_reason_t values match $IDF_HEADER"
+else
+  echo "SKIP: IDF reason pinning (no header at $IDF_HEADER)"
+fi
+
 AFTER_SHA=$(shasum -a 256 "$REPO_ROOT/src/$HEADER_REL" | awk '{print $1}')
 if [ "$AFTER_SHA" != "$PRISTINE_SHA" ]; then
   echo "FAIL: the pristine header changed during the run" >&2
