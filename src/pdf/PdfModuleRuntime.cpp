@@ -156,25 +156,37 @@ bool ensureLoaded() {
   // kPdfModuleCodeVaddr and .rodata at a fixed offset, so the linker's absolute
   // calls and literals remain valid without a runtime relocation pass.
   g_codeSize = h.codeSize;
-  // Use the high-level mapper: it performs the MMU write, cache-bus enable and
-  // instruction/data cache invalidation in one operation.  The module is
-  // linked at kPdfModuleCodeVaddr, so the allocator must choose that exact
-  // window; the app image layout was rebased once (0x42D20000 -> 0x42D30000)
-  // when the UI code grew across a 64 KiB boundary.
+  // Map through the allocator: the proven path.  A raw fixed-address mapping via
+  // mmu_hal_map_region executed the engine and reset the device on 2026-11-28
+  // (it skipped the allocator's cache-stop around the MMU writes), and the
+  // private reservation call did not move the allocator's choice, so neither is
+  // used.  The allocator places the image at this app image's first free
+  // instruction slot; kPdfModuleCodeVaddr is measured from exactly that, and a
+  // mismatch means the engine was built for a different app layout: report
+  // Incompatible (the reader offers the matching engine) instead of a memory
+  // error, and release the block properly so the next attempt starts clean.
   g_codeMapSize = alignUp(g_codeSize, kPage);
   void* mappedCode = nullptr;
-  const esp_err_t codeMapErr = esp_mmu_map(g_part->address + h.codeOffset, g_codeMapSize, MMU_TARGET_FLASH0,
-                                           static_cast<mmu_mem_caps_t>(MMU_MEM_CAP_EXEC | MMU_MEM_CAP_READ), 0,
-                                           &mappedCode);
+  const esp_err_t codeMapErr =
+      esp_mmu_map(g_part->address + h.codeOffset, g_codeMapSize, MMU_TARGET_FLASH0,
+                  static_cast<mmu_mem_caps_t>(MMU_MEM_CAP_EXEC | MMU_MEM_CAP_READ), 0, &mappedCode);
   g_debugMappedCodeAddr = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(mappedCode));
-  if (codeMapErr != ESP_OK || mappedCode != reinterpret_cast<void*>(kPdfModuleCodeVaddr)) {
+  if (codeMapErr != ESP_OK) {
     g_refusal = Refusal::MapFailed;
-    LOG_ERR("PDFM", "code map err=%d at %p (need 0x%08x)", static_cast<int>(codeMapErr), mappedCode,
-            static_cast<unsigned>(kPdfModuleCodeVaddr));
+    LOG_ERR("PDFM", "code map err=%d", static_cast<int>(codeMapErr));
     clearState();
     return false;
   }
-  LOG_INF("PDFM", "code mapped at %p", mappedCode);
+  if (mappedCode != reinterpret_cast<void*>(kPdfModuleCodeVaddr)) {
+    LOG_ERR("PDFM", "code window moved: got 0x%08x, engine linked for 0x%08x",
+            static_cast<unsigned>(reinterpret_cast<uintptr_t>(mappedCode)),
+            static_cast<unsigned>(kPdfModuleCodeVaddr));
+    esp_mmu_unmap(mappedCode);
+    g_refusal = Refusal::Incompatible;
+    clearState();
+    return false;
+  }
+  LOG_INF("PDFM", "code mapped at %p (%u bytes)", mappedCode, static_cast<unsigned>(g_codeMapSize));
 
   // .literal stays in .text near code (l32r range), but string/table data is
   // .rodata and must be in a data-readable DROM window.

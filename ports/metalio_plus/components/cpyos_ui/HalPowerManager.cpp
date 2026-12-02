@@ -62,9 +62,33 @@ void noteWake(const HalPowerManager::LightSleepWakeReason reason) {
     s_wakeSeq = s_wakeSeq + 1;
 }
 
+// Append one complete line to a sleep-evidence log. stdio comes first because it
+// is the path the reference firmware uses; the storage wrapper (same FAT volume)
+// is the fallback when stdio is unavailable in this component's link order.
+bool appendLineToFile(const char* stdioPath, const char* halPath, const char* line, const size_t length) {
+    FILE* f = fopen(stdioPath, "a");
+    if (f != nullptr) {
+        const bool written = fwrite(line, 1, length, f) == length;
+        fclose(f);
+        if (written) return true;
+    }
+    HalFile h = Storage.open(halPath, O_WRONLY | O_CREAT | O_APPEND);
+    if (!h) return false;
+    const bool ok = h.write(reinterpret_cast<const uint8_t*>(line), length) == length;
+    h.close();
+    return ok;
+}
+
 // Appended from the UI task after the board is restored, before control returns
 // to the activity: a panic in that activity can no longer erase the evidence
 // that the sleep/wake itself completed.
+//
+// Written to BOTH /.crosspoint/power.log and /.crosspoint/wake.log. Read Pico puts
+// its sleep evidence in wake.log and this port put its own in power.log, so field
+// tooling had to know which device it came from before it knew which file to look
+// at. Neither name is renamed: a log already on a card keeps being read, and a
+// support script can look for one name on either device. The line format stays
+// this port's ("wake reason=..."), which is what its own reader expects.
 bool appendWakeLine(const HalPowerManager::LightSleepWakeReason reason) {
     plus_battery_sample_t sample{};
     const bool have = PlusBattery_Read(&sample);
@@ -75,19 +99,10 @@ bool appendWakeLine(const HalPowerManager::LightSleepWakeReason reason) {
                            have ? sample.milliamps : 0, have ? sample.soc_percent : 0,
                            PlusBattery_IsCharging() ? 1 : 0);
     if (n <= 0) return false;
-    FILE* f = fopen("/sdcard/.crosspoint/power.log", "a");
-    if (f != nullptr) {
-        fwrite(line, 1, static_cast<size_t>(n), f);
-        fclose(f);
-        return true;
-    }
-    // stdio can be unavailable in this component's link order; the storage
-    // wrapper uses the same FAT volume and can append directly.
-    HalFile h = Storage.open("/.crosspoint/power.log", O_WRONLY | O_CREAT | O_APPEND);
-    if (!h) return false;
-    const bool ok = h.write(reinterpret_cast<const uint8_t*>(line), static_cast<size_t>(n)) == n;
-    h.close();
-    return ok;
+    const size_t length = static_cast<size_t>(n);
+    const bool toPower = appendLineToFile("/sdcard/.crosspoint/power.log", "/.crosspoint/power.log", line, length);
+    const bool toWake = appendLineToFile("/sdcard/.crosspoint/wake.log", "/.crosspoint/wake.log", line, length);
+    return toPower || toWake;
 }
 
 void recordFailure(HalPowerManager::LightSleepFailure code, esp_err_t err) {

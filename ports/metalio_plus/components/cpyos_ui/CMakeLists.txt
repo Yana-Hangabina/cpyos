@@ -205,6 +205,22 @@ target_compile_definitions(${COMPONENT_LIB} PUBLIC CROSSPOINT_PORT_STUCK_JOB_RES
 # P1.3 power-off pulse, so hide only the deep-sleep rows.
 target_compile_definitions(${COMPONENT_LIB} PUBLIC CROSSPOINT_PORT_NO_DEEP_SLEEP_SCREENS=1)
 
+# Failed-allocation evidence (Read Pico parity). --wrap routes operator new/new[]
+# through lib/Diagnostics/NewTrace.cpp's shims so the new_handler can name the
+# request that failed (`new=<bytes>B` on the crash screen, STR-04/PNC-04 in the
+# ring); without it the abort PC is the handler itself and no symbolization can
+# reach the caller.
+#
+# The mangled name carries the size type. size_t is 32-bit on this ILP32 ABI, so
+# the symbols are `_Znwj`/`_Znaj` -- exactly as on xtensa -- and NOT `_Znwm`/
+# `_Znam`. Checked against the toolchain archive this build uses:
+#   riscv32-esp-elf-nm .../rv32imafc_zicsr_zifencei_zaamo_zalrsc_zcb_zcmp_zcmt/ilp32f/libstdc++.a
+#   -> "T _Znaj", "T _Znwj"
+# Wrapping the wrong name links clean and records nothing, which is what
+# scripts/tests/test_new_trace_wiring.py exists to catch.
+target_compile_definitions(${COMPONENT_LIB} PUBLIC CROSSPOINT_NEW_TRACE=1)
+target_link_options(${COMPONENT_LIB} PUBLIC "-Wl,--wrap=_Znwj" "-Wl,--wrap=_Znaj")
+
 # These change public class layouts (FontCacheManager, SdCardFontSystem, ...).
 # They MUST be PUBLIC: a dependent TU compiled without them builds a smaller
 # object and the library's constructor writes past its end. That is exactly how

@@ -671,11 +671,11 @@ bool PdfReaderActivity::handleLoadFailure() {
   if (refusal != pdf_module::Refusal::None) {
     engineProblem_ = pdf_module::encodeRefusal(refusal);
     LOG_ERR("PDF", "engine refused (reason=%u)", static_cast<unsigned>(refusal));
-    if (pdf_module::refusalIsDownloadable(refusal) && !engineUpdateAttempted_) {
-      engineUpdateAttempted_ = true;
-      openEngineUpdate();
-      return true;
-    }
+    // Do NOT start the network update here.  It used to open
+    // PdfEngineUpdateActivity automatically, which meant opening a book with a
+    // stale engine blocked on a manifest fetch (measured 2026-11-28: 20 s with no
+    // usable network, and Back looked dead for that whole time).  The card names
+    // the fix and a tap runs it; Back leaves immediately.
     requestUpdate();
     return true;
   }
@@ -1114,9 +1114,21 @@ int PdfReaderActivity::currentOutlineIndex() const {
 }
 
 void PdfReaderActivity::onExit() {
+  // This runs on the render task while it holds the render lock, so every
+  // phase below is time the panel is not being served.  An earlier "12-15 s
+  // exit" reading turned out to be the serial harness never leaving the
+  // reader (debugBack was a no-op off the last page), so the phases are timed
+  // before anything is moved to another task: the font rebuilds depend on the
+  // document releasing PSRAM first, and reordering that blindly degrades the
+  // home screen to the built-in 8pt face.
+  const uint32_t exitStartedAt = millis();
+  const auto markPhase = [exitStartedAt](const char* phase) {
+    LOG_ERR("PDF", "exit: %s at %ums", phase, static_cast<unsigned>(millis() - exitStartedAt));
+  };
   READING_STATS.endSession();
   discardToolbarPage();
   pdfPassword_.clear();
+  markPhase("bookkeeping");
   if (reflowProbePending_) {
     // The probe job holds pdf and runs on the worker; deleting the task now
     // would free the document under MuPDF.  Three sampled pages take a few
@@ -1126,11 +1138,13 @@ void PdfReaderActivity::onExit() {
     reflowProbePending_ = false;
     LOG_ERR("PDF", "reflow probe joined in %ums", static_cast<unsigned>(millis() - started));
   }
+  markPhase("probe");
 #if defined(CROSSPOINT_PDF_XIP)
   const bool workerStopped = stopPdfWorker();
 #else
   stopPdfWorker();  // no engine module to unmap in this build
 #endif
+  markPhase("worker");
   // The MuPDF context still owns several megabytes of page resources while
   // this object is alive.  Drop the document before reloading the SD family,
   // the external CJK pack, hyphenation tables and the emoji TTF: otherwise
@@ -1138,12 +1152,14 @@ void PdfReaderActivity::onExit() {
   // to the built-in faces (observed "not enough PSRAM for the SD emoji font"
   // right after leaving a PDF).
   pdf.reset();
+  markPhase("document");
   resetReflow();
   if (selectionBase_ != nullptr) {
     heap_caps_free(selectionBase_);
     selectionBase_ = nullptr;
     selectionBaseBytes_ = 0;
   }
+  markPhase("reflow");
 #if defined(CROSSPOINT_PDF_XIP)
   // Resident only while reading (the user's rule): the engine is 1.8 MB of code
   // and rodata mapped from its partition plus its .data/.bss in PSRAM (~54 KB),
@@ -1180,6 +1196,7 @@ void PdfReaderActivity::onExit() {
             static_cast<unsigned>(pdf_module::openDocuments()));
   }
 #endif
+  markPhase("engine");
   // loadBook() released the hyphenation tries to make room for MuPDF.  Reload
   // them only on an internal-RAM stack: preloadAll() reads the data partition,
   // and an internal-flash read from a PSRAM stack trips the IDF cache guard.
@@ -1188,20 +1205,25 @@ void PdfReaderActivity::onExit() {
   } else {
     LOG_ERR("PDF", "hyphenation reload skipped on PSRAM stack; next boot will reload");
   }
+  markPhase("hyphenation");
   // Restore the external CJK pack that loadBook() released to make room for
   // MuPDF.  If the reload fails, refreshExternalFontFaces() leaves the
   // built-in face installed rather than dangling pointers.
   refreshExternalFontFaces();
+  markPhase("external-fonts");
   // loadBook() also dropped the SD font family (the core CJK TTF alone holds
   // 2.5 MB of PSRAM) and the emoji TTF.  Reload emoji first: it needs one
   // 0.9 MB contiguous block, which the 2.5 MB core family would fragment away.
   emoji_font::reload(renderer, SETTINGS.fontPointSize);
+  markPhase("emoji");
   if (memory::internalFlashAllowed(fault::Code::PdfReaderCacheRefused)) {
     sdFontSystem.ensureLoaded(renderer);
   } else {
     LOG_ERR("PDF", "SD font reload skipped on PSRAM stack; next reader will reload");
   }
+  markPhase("sd-fonts");
   ReaderActivity::onExit();
+  markPhase("base-exit");
 }
 
 int PdfReaderActivity::progressPercent() const {
@@ -2917,7 +2939,18 @@ void PdfReaderActivity::debugConfirm() {
 }
 
 void PdfReaderActivity::debugBack() {
-  if (!isAtEndOfBook()) return;
+  if (!isAtEndOfBook()) {
+    // The same decision ReaderUtils::handleBackNavigation makes for a short
+    // Back press on a normal reading page (it runs inside loop(), which this
+    // hook bypasses).  Returning silently here used to make the serial harness
+    // believe Back never left the reader and misreport the latency.
+    if (SETTINGS.backShortToFileBrowser) {
+      activityManager.goToFileBrowser(bookPath.c_str());
+    } else {
+      onGoHome();
+    }
+    return;
+  }
   // Exactly what the end-of-book menu does on a short Back press.
   onReturnFromEndOfBook();
   requestUpdate();
@@ -3495,6 +3528,19 @@ void PdfReaderActivity::paintRenderFailed() {
 }
 
 void PdfReaderActivity::renderPage() {
+  // Bench-only phase timing (the serial open sets debugInitialPage): the first
+  // page of a one-page PDF kept the reading surface busy for ~6 s between
+  // "opened:" and the first paint, and none of the candidate phases (worker
+  // stext, worker raster, BMP read, 16-level commit) is obviously the one.
+  // Kept behind debugInitialPage so page turns do not log.
+  const uint32_t renderStartedAt = millis();
+  const bool debugPhaseLog = debugInitialPage >= 0;
+  const auto markRenderPhase = [&](const char* phase) {
+    if (debugPhaseLog) {
+      LOG_ERR("PDF", "render phase %s at %ums", phase,
+              static_cast<unsigned>(millis() - renderStartedAt));
+    }
+  };
   if (renderFailed_) {
     // Set by the failure branch below, by the bench, or by a caller that gave up
     // on a page: the card is the page until the user acts.  It must be PUSHED
@@ -3548,6 +3594,7 @@ void PdfReaderActivity::renderPage() {
     const uint32_t reflowStart = millis();
     buildReflow(usableWidth, pageHeight);
     lastReflowMs_ = millis() - reflowStart;
+    markRenderPhase("reflow");
     LOG_ERR("PDF", "reflow build %ums (page %d%s)", static_cast<unsigned>(lastReflowMs_), currentPage + 1,
             slowExpected ? ", card was shown" : "");
   }
@@ -3577,6 +3624,7 @@ void PdfReaderActivity::renderPage() {
     sdFontSystem.releaseSdFamilies(renderer);
     if (auto* fontCache = renderer.getFontCacheManager()) fontCache->releaseSdFontCaches();
     const bool hasText = pdf->pageCount() <= 32 && pdfPageHasText(*pdf, currentPage);
+    markRenderPhase("has-text");
     const bool cover = pdf->pageCount() <= 32 && !hasText;
     // A page can take seconds (whole-page rasterisation of a heavy PDF).  Put
     // the theme's own wait card on screen first -- duck wave, page number -- so
@@ -3585,6 +3633,7 @@ void PdfReaderActivity::renderPage() {
     char pageLabel[24];
     std::snprintf(pageLabel, sizeof(pageLabel), "%d / %d", currentPage + 1, pdf->pageCount());
     status_card::showWait(renderer, tr(STR_LOADING), pageLabel, nullptr, -1, false, millis());
+    markRenderPhase("wait-card");
     struct TickCtx {
       GfxRenderer* r;
       const char* label;
@@ -3601,6 +3650,7 @@ void PdfReaderActivity::renderPage() {
     const bool rendered = renderPdfPage(*pdf, currentPage, bmpPath, usableWidth, pageHeight, cover);
     gPdfWaitTick = nullptr;
     gPdfWaitTickCtx = nullptr;
+    markRenderPhase("raster");
     if (!rendered) {
       // The bitmap path is out of memory.  If this page has extractable text,
       // show it as reflowed text (figures may be missing) instead of an error.
@@ -3646,6 +3696,7 @@ void PdfReaderActivity::renderPage() {
     renderer.displayBuffer(HalDisplay::HALF_REFRESH);
     return;
   }
+  markRenderPhase("bmp-open");
 
   const int x = marginLeft + (usableWidth - bitmap.getWidth()) / 2;
   // Centre the fitted page vertically: a top-aligned page leaves all the slack
@@ -3691,6 +3742,7 @@ void PdfReaderActivity::renderPage() {
       pagesUntilFullRefresh--;
     }
   }
+  markRenderPhase(shown ? "present-16" : "present-1bit");
 
   // Small PDFs: warm the next page while the current one is already on screen.
   // This turns the next page turn into a cache hit; large PDFs skip it because
@@ -3703,6 +3755,7 @@ void PdfReaderActivity::renderPage() {
       renderPdfPage(*pdf, currentPage + 1, nextPath, usableWidth, pageHeight, nextCover);
     }
   }
+  markRenderPhase("done");
 }
 
 bool PdfReaderActivity::pageTurn(const bool isForward) {

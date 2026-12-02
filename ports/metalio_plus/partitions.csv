@@ -5,10 +5,14 @@
 # requires `flash_metalio_plus.py --layout port --full-install`, a full 16 MiB
 # backup, and it is refused when otadata is initialised (there is no ota_1 here).
 #
-# Single application slot on purpose: OTA is hard-disabled on this port until
-# the firmware has been validated on real hardware. The shell image fits the
-# 0x9A0000 (9.625 MiB) slot; the 6.25 MiB spiffs partition carries the language
-# pack, emoji and the compressed 8,105-character reading core at +0x180000.
+# Single application slot on purpose: this is the LEGACY pre-OTA layout and it
+# must not be used for the product image (the product table is
+# partitions_plus_ota.csv, shared byte-for-byte with partitions_readpico.csv).
+# The shell image fits the 0x9A0000 (9.625 MiB) slot; the 6.25 MiB spiffs
+# partition carried the language pack, emoji and a compressed reading core at
+# +0x180000 under the OLD 8,105-character policy. Today's policy is the 3,500
+# tier at +0x15C000 of the product table (scripts/generate_data_manifest.py
+# CORE_TIER_POLICY), with 8,105 available only as a font-extras download.
 #
 # Name,    Type, SubType,  Offset,   Size,     Flags
 nvs,       data, nvs,      0x9000,   0x4000,

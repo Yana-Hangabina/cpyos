@@ -17,6 +17,8 @@
 #include "my_waveform.h"
 #include "HalPowerManager.h"
 
+#include <FaultLog.h>
+
 // The vendor board header defines DISPLAY_WIDTH/HEIGHT as macros; our
 // HalDisplay exposes the same names as class constants.
 #undef DISPLAY_WIDTH
@@ -99,7 +101,15 @@ static void scanWatchdogTask(void*) {
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(200));
         if (s_scanBusy && static_cast<long>(millis() - s_scanDeadlineMs) > 0) {
-            ESP_LOGE("PLUS", "windowed scan did not return in time; restarting");
+            // Record before restarting: a wedged scan produces no panic message, so
+            // without this the ring would show a clean boot followed by nothing and
+            // the next report would be undecidable (AGENTS 71). raise() neither
+            // allocates nor locks, so it is safe here. The restart stays the last
+            // resort: the board has no reset key, and a scan that never returns
+            // leaves the panel half driven with the UI task blocked forever.
+            ESP_LOGE("PLUS", "windowed scan did not return in time; recording a fault and restarting");
+            fault::raise(fault::Code::PanelPushHang);
+            vTaskDelay(pdMS_TO_TICKS(100));
             esp_restart();
         }
     }
@@ -109,7 +119,12 @@ static void armScanWatchdog(unsigned long ms) {
     static bool started = false;
     if (!started) {
         started = true;
-        xTaskCreate(scanWatchdogTask, "scanwd", 3072, nullptr, 1, nullptr);
+        if (xTaskCreate(scanWatchdogTask, "scanwd", 3072, nullptr, 1, nullptr) != pdPASS) {
+            // A watchdog that does not exist is a fact the next report needs; the
+            // windowed path then runs unguarded (same code Read Pico records).
+            ESP_LOGE("PLUS", "scan watchdog task creation failed; windowed scans unguarded");
+            fault::raise(fault::Code::ScanWatchdogAbsent);
+        }
     }
     s_scanDeadlineMs = millis() + ms;
     s_scanBusy = true;
@@ -735,3 +750,16 @@ uint32_t HalDisplay::getBufferSize() const { return BUFFER_SIZE; }
 
 // Port helper: did the last panel push get a working EPD PMIC?
 extern "C" bool plus_last_push_tps_ok() { return s_lastPushTpsOk; }
+
+// Shared-tree entry points for the scan watchdog.
+//
+// lib/GfxRenderer/GfxRenderer.cpp and src/activities/reader/EpubReaderActivity.cpp
+// declare `armScanWatchdog`/`disarmScanWatchdog` as free functions and call them
+// around a windowed push. On this port the watchdog is the busy flag above (the
+// push paths arm/disarm it themselves), and these two entry points let the shared
+// callers reach that same watchdog -- stubs.cpp forwards to them. The windowed
+// paths keep their own arm/disarm pair unchanged, so the timing verified on the
+// glass is unaffected; a second, earlier arm only moves the deadline, and the
+// shared call sites always disarm in the same straight-line scope they armed in.
+extern "C" void plus_scanWatchdogArm(unsigned long ms) { armScanWatchdog(ms); }
+extern "C" void plus_scanWatchdogDisarm(void) { disarmScanWatchdog(); }
