@@ -70,7 +70,7 @@ def _repo_scripts() -> Path:
     copy of those numbers in this file is what let three of the five data-pack addresses
     printed below go stale when the core offset moved.
     """
-    return Path(__file__).resolve().parents[2] / "scripts"
+    return Path(__file__).resolve().parents[3] / "scripts"
 
 
 sys.path.insert(0, str(_repo_scripts()))
