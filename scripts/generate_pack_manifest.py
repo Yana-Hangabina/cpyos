@@ -74,6 +74,20 @@ def erase_end(offset: int, size: int) -> int:
     return offset + ((size + SECTOR_BYTES - 1) & ~(SECTOR_BYTES - 1))
 
 
+def published_asset(build_name: str, asset_prefix: str) -> str:
+    """The asset name, prefixed exactly once.
+
+    Two manifests reach this function: the build one (bare names, `build/i18n_pack.dat`) and
+    the bundler's published one (already `build/plus-i18n_pack.dat`). Prefixing the second
+    again names assets nobody published, and a device reports that only as "download failed"
+    per pack -- which is why the prefix rule lives here instead of in each caller.
+    """
+    name = Path(build_name).name
+    if asset_prefix and name.startswith(asset_prefix):
+        return name
+    return asset_prefix + name
+
+
 def render(repo: Path, manifest: Path | None = None, asset_prefix: str = '') -> str:
     """The pack list for `manifest` (default build/data_manifest.txt) with optional prefix."""
     manifest = manifest or (repo / 'build' / 'data_manifest.txt')
@@ -102,7 +116,7 @@ def render(repo: Path, manifest: Path | None = None, asset_prefix: str = '') -> 
             if name not in ASSET_ROLES:
                 fail(f'unknown data pack role {name!r}')
             rows.append({
-                'asset': asset_prefix + Path(relative).name,
+                'asset': published_asset(Path(relative).name, asset_prefix),
                 'offset': int(offset, 0),
                 'size': int(size, 0),
                 'sha256': digest,

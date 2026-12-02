@@ -108,6 +108,23 @@ class PlusPackManifestTest(unittest.TestCase):
         for a, b in zip(plain, published):
             self.assertNotEqual(a[0], b)
 
+    def test_a_published_manifest_is_not_prefixed_twice(self):
+        """The bundler's own output must survive a round trip through this generator.
+
+        `plus_release_bundle.py` rewrites the manifest it stages, so its last column already
+        reads `build/plus-pinyin.dat`. Feeding that file back with `--asset-prefix plus-`
+        used to produce `plus-plus-pinyin.dat` -- a name no release carries, which a device
+        reports only as "download failed" for each pack. Both shapes are now safe.
+        """
+        published_rows = [(role, offset, (f"plus-{payload[0]}", payload[1]))
+                          for role, offset, payload in FIXTURE_ROWS]
+        root, manifest = self.fixture(rows=published_rows)
+        rows = pack_lines(packgen.render(root, manifest, PREFIX))
+        self.assertEqual(len(rows), len(FIXTURE_ROWS))
+        for row in rows:
+            self.assertFalse(row[0].startswith("plus-plus-"), row[0])
+            self.assertTrue(row[0].startswith(PREFIX), row[0])
+
     def test_offsets_sizes_and_digests_come_from_the_manifest(self):
         root, manifest = self.fixture()
         rows = pack_lines(packgen.render(root, manifest, PREFIX))

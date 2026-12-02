@@ -185,16 +185,27 @@ The list is **pinned to the running app version**, never `latest`: packs must
 match the image's i18n key set and core tier, so another version's list would
 describe bytes this image rejects.
 
+Two tags are tried, in the order the build implies, because a shared two-device
+release and a Plus-only tag publish the same files under different names:
+
 ```text
-https://github.com/Yana-Hangabina/cpyos/releases/download/cpyos-plus-<base>/plus-packs.txt
+https://github.com/Yana-Hangabina/cpyos/releases/download/cpyos-<base>/plus-packs.txt       (normal build, first)
+https://github.com/Yana-Hangabina/cpyos/releases/download/cpyos-plus-<base>/plus-packs.txt  (fallback; first for a test build)
 ```
 
 `<base>` is `esp_app_desc.version` with the device tag removed (`0.8.6-e4p` →
 `0.8.6`) and, for a test build, with the `-plus` infix removed (`0.8.1-plus-test1-e4p`
-→ `0.8.1-test1`, which is exactly the tag `cpyos-plus-release.yml` publishes).
-The derivation lives in `plus_ota::releaseTagBase()`; `plus_ota::packManifestUrl()`
-builds the URL. Asset URLs are siblings of the list, so the blobs and the list
-always come from the same release.
+→ `0.8.1-test1`). The rule lives in one place, `src/network/PackRelease.h`
+(host-tested in `test/pack_release/`); `plus_ota::releaseTagBase()` and
+`plus_ota::packManifestUrl()` report it for logs and diagnostics. Asset URLs use the
+same tag as the list that named them, so blobs and list always come from one release.
+
+A 404 on the first candidate is expected for whichever shape did not publish, and is
+logged before the second is tried. The publishing job must also carry the list: it
+generates `build/plus-packs.txt`, stages it next to the blobs, and refuses to publish
+when any asset the list names is missing from the staging directory. 0.8.8 shipped
+without that step and without the file, which is why its in-device update could
+never resolve (see `docs/release` notes / the chronology entry for 2026-12-02).
 
 Mirrors: the list and each blob go through `DownloadRoutes`
 (`buildGithubShortlist`, at most three candidates: the route that last worked,

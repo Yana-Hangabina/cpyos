@@ -23,6 +23,7 @@
 #include "network/DownloadRoutes.h"
 #include "network/FirmwareFlasher.h"
 #include "network/HttpDownloader.h"
+#include "network/PackRelease.h"
 #include "network/PartitionPackPlan.h"
 #include "plus_cloudzao_ids.h"
 #include "util/FilePublish.h"
@@ -277,19 +278,9 @@ bool install(const char* path, std::string& error) {
 // ---------------------------------------------------------------------------
 namespace {
 
-// The repository that publishes the Plus assets. Spelled out here for the same reason the
-// port's CMake spells it out for the PDF engine manifest: the release host is a property of
-// this fork, not of the vendor API, and there is no shared CPYOS release constant.
-constexpr const char* kReleaseRepo = "https://github.com/Yana-Hangabina/cpyos";
+// The tag a build's packs travel under is derived in src/network/PackRelease.h, which the
+// host test compiles: the device and the release workflow each had their own idea of it once.
 constexpr const char* kPackManifestName = "plus-packs.txt";
-// Every device-specific build appends its own tag (AGENTS §66.4); the release tag never
-// carries one.
-constexpr const char* kDeviceTag = "-e4p";
-// Test builds publish `cpyos-plus-X.Y.Z-testN` while the app calls itself
-// `X.Y.Z-plus-testN-e4p` (both are set by .github/workflows/cpyos-plus-release.yml), so the
-// infix has to come out as well or a test build would look for an asset nobody published.
-constexpr const char* kTestInfix = "-plus-test";
-constexpr const char* kTestPrefix = "-test";
 
 constexpr const char* kPackRecordPath = "/.crosspoint/packs_installed.txt";
 constexpr const char* kPackRecordMagic = "CPYOS-PACKS-INSTALLED v1";
@@ -554,31 +545,39 @@ bool writePackAt(const esp_partition_t* partition, const char* path, const PackE
 }
 
 // One fetch that walks its own bounded shortlist and remembers the route that worked.
-bool fetchSmall(const std::string& advertised, std::string& body, std::string& error) {
-  const auto candidates = download_routes::buildGithubShortlist(
-      advertised, g_preferredMirror, CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRRORS,
-      CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRROR_COUNT, kMaxCandidates, kManifestTimeoutMs);
+// Two tags, in the order the version implies: a shared `cpyos-X.Y.Z` release and a Plus-only
+// `cpyos-plus-X.Y.Z` (see network/PackRelease.h). A 404 for the first is expected on one of
+// the two shapes, so it is logged and the other tag is tried before giving up.
+bool fetchSmall(const pack_release::Tags& tags, const char* asset, std::string& body, std::string& error) {
+  const std::string advertised[2] = {pack_release::urlFor(tags.primary, asset),
+                                     pack_release::urlFor(tags.fallback, asset)};
   body.clear();
-  for (const auto& candidate : candidates) {
-    std::string probe;
-    const uint32_t started = millis();
-    const bool ok = HttpDownloader::fetchUrl(
-        candidate.url,
-        [&probe](const uint8_t* data, const size_t len) {
-          if (probe.size() + len > kPackManifestBytes) return false;
-          probe.append(reinterpret_cast<const char*>(data), len);
-          return true;
-        },
-        "", "", {}, candidate.timeoutMs);
-    if (ok && !probe.empty()) {
-      g_preferredMirror = download_routes::mirrorPrefixForUrl(candidate.url, CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRRORS,
-                                                             CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRROR_COUNT);
-      LOG_INF("OTA", "pack manifest via %s in %u ms", candidate.url.c_str(), static_cast<unsigned>(millis() - started));
-      body = probe;
-      return true;
+  for (const std::string& url : advertised) {
+    if (url.empty()) continue;
+    const auto candidates = download_routes::buildGithubShortlist(
+        url, g_preferredMirror, CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRRORS,
+        CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRROR_COUNT, kMaxCandidates, kManifestTimeoutMs);
+    for (const auto& candidate : candidates) {
+      std::string probe;
+      const uint32_t started = millis();
+      const bool ok = HttpDownloader::fetchUrl(
+          candidate.url,
+          [&probe](const uint8_t* data, const size_t len) {
+            if (probe.size() + len > kPackManifestBytes) return false;
+            probe.append(reinterpret_cast<const char*>(data), len);
+            return true;
+          },
+          "", "", {}, candidate.timeoutMs);
+      if (ok && !probe.empty()) {
+        g_preferredMirror = download_routes::mirrorPrefixForUrl(candidate.url, CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRRORS,
+                                                               CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRROR_COUNT);
+        LOG_INF("OTA", "pack manifest via %s in %u ms", candidate.url.c_str(), static_cast<unsigned>(millis() - started));
+        body = probe;
+        return true;
+      }
+      LOG_ERR("OTA", "pack manifest failed via %s after %u ms", candidate.url.c_str(),
+              static_cast<unsigned>(millis() - started));
     }
-    LOG_ERR("OTA", "pack manifest failed via %s after %u ms", candidate.url.c_str(),
-            static_cast<unsigned>(millis() - started));
   }
   error = "pack manifest unreachable";
   return false;
@@ -586,19 +585,12 @@ bool fetchSmall(const std::string& advertised, std::string& body, std::string& e
 
 }  // namespace
 
-std::string releaseTagBase(const char* version) {
-  std::string base = version != nullptr ? version : "";
-  const size_t tag = base.rfind(kDeviceTag);
-  if (tag != std::string::npos && tag + std::strlen(kDeviceTag) == base.size()) base.resize(tag);
-  const size_t infix = base.find(kTestInfix);
-  if (infix != std::string::npos) base.replace(infix, std::strlen(kTestInfix), kTestPrefix);
-  return base;
-}
+std::string releaseTagBase(const char* version) { return pack_release::baseFromVersion(version); }
 
 std::string packManifestUrl() {
-  const std::string base = releaseTagBase(currentVersion());
-  if (base.empty()) return {};
-  return std::string(kReleaseRepo) + "/releases/download/cpyos-plus-" + base + "/" + kPackManifestName;
+  const pack_release::Tags tags = pack_release::tagsFor(currentVersion());
+  if (tags.empty()) return {};
+  return pack_release::urlFor(tags.primary, kPackManifestName);
 }
 
 bool fetchPackManifest(std::string& error) {
@@ -619,14 +611,14 @@ bool fetchPackManifest(std::string& error) {
     error = "no data partition";
     return false;
   }
-  const std::string url = packManifestUrl();
-  if (url.empty()) {
+  const pack_release::Tags tags = pack_release::tagsFor(currentVersion());
+  if (tags.empty()) {
     error = "no release tag for this version";
     return false;
   }
-  LOG_INF("OTA", "pack manifest: %s", url.c_str());
+  LOG_INF("OTA", "pack manifest: %s (fallback %s)", tags.primary.c_str(), tags.fallback.c_str());
   std::string body;
-  if (!fetchSmall(url, body, error)) return false;
+  if (!fetchSmall(tags, kPackManifestName, body, error)) return false;
 
   size_t cursor = 0;
   uint32_t previousEnd = 0;
@@ -822,37 +814,43 @@ bool installPacks(void (*progress)(size_t done, size_t total, void*), void* ctx,
     const std::string temp = std::string(kPackTempPrefix) + entry.name;
     Storage.ensureDirectoryExists("/.crosspoint");
     Storage.remove(temp.c_str());
-    const auto candidates = download_routes::buildGithubShortlist(
-        std::string(kReleaseRepo) + "/releases/download/cpyos-plus-" + releaseTagBase(currentVersion()) + "/" +
-            entry.name,
-        g_preferredMirror, CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRRORS, CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRROR_COUNT,
-        kMaxCandidates, kPackTimeoutMs);
+    // Same two tags, same order as the manifest: whichever one carried the list carries the
+    // blobs, and a device must not depend on the publisher having chosen its preferred shape.
+    const pack_release::Tags tags = pack_release::tagsFor(currentVersion());
+    const std::string advertised[2] = {pack_release::urlFor(tags.primary, entry.name.c_str()),
+                                       pack_release::urlFor(tags.fallback, entry.name.c_str())};
     bool downloaded = false;
-    for (const auto& candidate : candidates) {
-      const size_t base = done;
-      // CallerOwned: this path already is a temp name, so the default would stage twice
-      // (`<name>.part.part`) and report a FAT failure as a storage error (AGENTS §72).
-      const auto res = HttpDownloader::downloadToFile(
-          candidate.url, temp,
-          [progress, ctx, base, total](const size_t got, const size_t) {
-            if (progress) progress(base + got, total, ctx);
-          },
-          cancelFlag, "", "", {}, false, kPackTimeoutMs, HttpDownloader::Staging::CallerOwned);
-      if (res == HttpDownloader::OK) {
-        downloaded = true;
-        g_preferredMirror = download_routes::mirrorPrefixForUrl(
-            candidate.url, CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRRORS, CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRROR_COUNT);
-        break;
+    for (const std::string& url : advertised) {
+      if (downloaded || url.empty()) continue;
+      const auto candidates = download_routes::buildGithubShortlist(
+          url, g_preferredMirror, CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRRORS,
+          CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRROR_COUNT, kMaxCandidates, kPackTimeoutMs);
+      for (const auto& candidate : candidates) {
+        const size_t base = done;
+        // CallerOwned: this path already is a temp name, so the default would stage twice
+        // (`<name>.part.part`) and report a FAT failure as a storage error (AGENTS §72).
+        const auto res = HttpDownloader::downloadToFile(
+            candidate.url, temp,
+            [progress, ctx, base, total](const size_t got, const size_t) {
+              if (progress) progress(base + got, total, ctx);
+            },
+            cancelFlag, "", "", {}, false, kPackTimeoutMs, HttpDownloader::Staging::CallerOwned);
+        if (res == HttpDownloader::OK) {
+          downloaded = true;
+          g_preferredMirror = download_routes::mirrorPrefixForUrl(
+              candidate.url, CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRRORS, CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRROR_COUNT);
+          break;
+        }
+        if (res == HttpDownloader::ABORTED) {
+          Storage.remove(temp.c_str());
+          error = "cancelled";
+          g_packStatus.state = PackState::Mismatch;
+          g_packStatus.error = error;
+          return false;
+        }
+        LOG_ERR("OTA", "pack %s download failed via %s (%d)", entry.name.c_str(), candidate.url.c_str(),
+                static_cast<int>(res));
       }
-      if (res == HttpDownloader::ABORTED) {
-        Storage.remove(temp.c_str());
-        error = "cancelled";
-        g_packStatus.state = PackState::Mismatch;
-        g_packStatus.error = error;
-        return false;
-      }
-      LOG_ERR("OTA", "pack %s download failed via %s (%d)", entry.name.c_str(), candidate.url.c_str(),
-              static_cast<int>(res));
     }
     if (!downloaded) {
       Storage.remove(temp.c_str());

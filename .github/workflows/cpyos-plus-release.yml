@@ -234,6 +234,31 @@ jobs:
           # The bundler also re-verifies every blob against the manifest digest,
           # so the two targets' packs cannot be mixed up inside one bundle.
           python3 scripts/plus_release_bundle.py --out "dist/cpyos-plus/$BASE"
+          # The device-side pack channel (plus-packs.txt). CloudZao publishes one app
+          # image and no data partition, so after a market update the language pack, the
+          # emoji set, pinyin, hyphenation and the reading core are the previous build's --
+          # English fallback and tofu, with nothing on screen explaining it. This list lets
+          # the device repair them from the release itself, and it is generated for *this
+          # version* (never `latest`) because packs are tied to the image's i18n key set.
+          #
+          # This step is what 0.8.8 was missing: the file is not optional, because a release
+          # without it leaves the in-device update button with nothing to fetch. The check
+          # below refuses to publish a list that names assets this release does not carry.
+          python3 scripts/generate_pack_manifest.py \
+            --manifest build/data_manifest_plus.txt \
+            --asset-prefix plus- \
+            --out build/plus-packs.txt
+          cp build/plus-packs.txt "dist/cpyos-plus/$BASE/plus-packs.txt"
+          python3 - "$BASE" <<'PY'
+          import pathlib, sys
+          dist = pathlib.Path("dist/cpyos-plus") / sys.argv[1]
+          names = [line.split()[0] for line in (dist / "plus-packs.txt").read_text().splitlines()
+                   if line and not line.startswith("#")]
+          missing = [n for n in names if not (dist / n).is_file()]
+          if not names or missing:
+              sys.exit(f"plus-packs.txt names {len(names)} assets, missing from this release: {missing}")
+          print(f"plus-packs.txt names {len(names)} assets, all present")
+          PY
           # Both device jobs publish into one release. The readpico job keeps the
           # plain SHA256SUMS; this one is named so neither overwrites the other
           # and a Plus user can verify the assets it actually downloads.
