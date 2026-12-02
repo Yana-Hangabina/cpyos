@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { createTransport } from '../browser.js';
+import { createTransport, resolvePlanUrl } from '../browser.js';
 
 // Only the fields the transport constructors touch. Neither constructor opens
 // the port or calls into navigator.*.
@@ -30,4 +30,16 @@ test('browser.js never routes a Web Serial port into the WebUSB CH340 shim', () 
   // and masked the real S31 failure when the fallback ran.
   const source = readFileSync(new URL('../browser.js', import.meta.url), 'utf8');
   assert.doesNotMatch(source, /new\s+WebUSBSerialPort\s*\(/);
+});
+
+test('a relative plan URL is made absolute before it is used as a base', () => {
+  // new URL('.', planUrl) throws "Invalid base URL" when planUrl is relative.
+  assert.equal(
+    resolvePlanUrl('./downloads/0.8.8/install-plan-plus.json', 'https://example.com/cpyos/'),
+    'https://example.com/cpyos/downloads/0.8.8/install-plan-plus.json',
+  );
+  assert.equal(
+    resolvePlanUrl('downloads/0.8.8/install-plan-plus.json', 'https://example.com/cpyos/index.html'),
+    'https://example.com/cpyos/downloads/0.8.8/install-plan-plus.json',
+  );
 });

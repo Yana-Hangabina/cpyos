@@ -71,6 +71,14 @@ export function createTransport(port, kind) {
   return kind === 's31' ? new S31Transport(port) : new Transport(port, false, true);
 }
 
+/**
+ * Resolve a plan URL against the page. run() uses new URL('.', planUrl) to make
+ * the base for every part, and that constructor rejects a relative base.
+ */
+export function resolvePlanUrl(planUrl, baseHref = document.baseURI) {
+  return new URL(planUrl, baseHref).toString();
+}
+
 async function openLoader(loader, kind) {
   const timeout = kind === 's31'
     ? 'S31 下载握手超时。请关闭串口监视器或其它刷机页，拔掉 USB，按住 AI（BOOT）再插上，进入下载模式后重试。'
@@ -184,7 +192,7 @@ async function reset(loader, kind) {
 
 /**
  * @param {object} options
- * @param {{readpico?: string, plus?: string}} options.planUrls absolute URLs
+ * @param {{readpico?: string, plus?: string}} options.planUrls plan URLs; relative values are resolved against the page
  * @param {'readpico'|'plus'} options.preferred device card the user picked
  * @param {object} options.ui callbacks (see README "installer events")
  */
@@ -231,8 +239,9 @@ export async function run({ planUrls, preferred = 'readpico', ui }) {
     chip.mac = mac;
     log(`${chip.name} · ${mac || 'MAC 未知'} · ${Math.round(flashBytes / 1024 / 1024)} MB Flash`);
 
-    const planUrl = planUrls[deviceKey];
-    if (!planUrl) throw new Error('这个版本没有该设备的网页安装清单，请下载完整包按文档手动刷写。');
+    const planHref = planUrls[deviceKey];
+    if (!planHref) throw new Error('这个版本没有该设备的网页安装清单，请下载完整包按文档手动刷写。');
+    const planUrl = resolvePlanUrl(planHref);
     stage('plan', '正在读取安装清单…', 0.1);
     const plan = await fetchPlan(planUrl);
 

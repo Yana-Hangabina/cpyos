@@ -219,11 +219,14 @@ function bind() {
     try {
       const version = await currentVersion();
       if (!version) throw new Error('无法确定发布版本，请刷新页面后重试');
-      const base = `./downloads/${version}`;
+      // Build absolute URLs here: browser.js turns the plan URL into the base
+      // for the part downloads with new URL('.', planUrl), and that throws
+      // "Invalid base URL" for a relative plan URL.
+      const base = new URL(`./downloads/${version}/`, document.baseURI);
       await run({
         planUrls: {
-          readpico: `${base}/install-plan-readpico.json`,
-          plus: `${base}/install-plan-plus.json`,
+          readpico: new URL('install-plan-readpico.json', base).href,
+          plus: new URL('install-plan-plus.json', base).href,
         },
         preferred: selectedDevice(),
         ui,
