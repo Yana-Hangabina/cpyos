@@ -94,7 +94,18 @@ jobs:
           printf '%s\n' "$JJWXC_DEPLOY_KEY" > "$HOME/.ssh/jjwxc"
           chmod 600 "$HOME/.ssh/jjwxc"
           export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/jjwxc -o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes"
-          git clone --depth 1 git@github.com:Yana-Hangabina/cpyos-jjwxc.git src/jjwxc
+          git clone git@github.com:Yana-Hangabina/cpyos-jjwxc.git src/jjwxc
+          # release-lock.json names the exact private-repo commit the release was verified
+          # against; without it the build silently follows main, which is how a fix can be
+          # "in the release" while the device runs the previous private component.
+          if [ -f release-lock.json ]; then
+            LOCK=$(python3 -c "import json;print(json.load(open('release-lock.json'))['private_component']['commit'])")
+            git -C src/jjwxc fetch --depth 1 origin "$LOCK"
+            git -C src/jjwxc checkout -q FETCH_HEAD
+            echo "private component pinned at $LOCK"
+          else
+            echo "no release-lock.json in this tree; building against main"
+          fi
           test -f src/jjwxc/app/JjwxcActivity.cpp
 
       - name: Generate the app-side generated headers
