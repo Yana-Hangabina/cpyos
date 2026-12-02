@@ -122,6 +122,12 @@ JS（`site/flash/format.js`）与 Python（`scripts/install_plan.py`）必须算
 
 Plus 的包在发布时带 `plus-` 前缀（0.8.3 的两个目标同名覆盖事故），计划直接引用发布名。
 
+★ **计划 URL 必须先变成绝对地址**：`new URL('.', planUrl)` 的第二个参数不能是相对路径，
+否则安装会先正常识别设备，等到准备下载分段时才抛
+`Failed to construct 'URL': Invalid base URL`。页面用
+`new URL('./downloads/<ver>/', document.baseURI)` 生成计划 URL，`browser.js` 的
+`resolvePlanUrl()` 再兜底一次；`site/flash/__tests__/transport.test.mjs` 两个相对形式都钉住了。
+
 ## 5. 写入与自证（`site/flash/session.js`）
 
 1. 下载每个 part（同一路径只下一份：两个 app 槽用的是同一个 6 MB 镜像），校验 size + SHA-256
@@ -152,7 +158,7 @@ WebUSB/CH340 传输层，只有 open/read/write，没有 `connect()`/`readLoop()
 ## 7. 回归与验证
 
 ```bash
-# 纯逻辑 + 假 loader 驱动的写入序列（37 项，Node 自带 test runner）
+# 纯逻辑 + 假 loader 驱动的写入序列（38 项，Node 自带 test runner）
 node --test "site/flash/__tests__/*.test.mjs"
 
 # 计划生成、跨语言一致性、发布资产一致性（17 项）与发版兼容门禁（6 项，含按设备选表）
