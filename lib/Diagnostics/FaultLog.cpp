@@ -31,6 +31,9 @@ constexpr uint32_t kMagic = 0x46415531u;  // 'FAU1' -- a fault ring, not a stale
 FAULT_RTC uint32_t gMagic = 0;
 FAULT_RTC uint32_t gSeq = 0;
 FAULT_RTC uint32_t gTotal = 0;
+// Consecutive boots that ended with something recorded (abnormalBootStreak()).
+// Cleared by reset(), i.e. by any boot the device asked for.
+FAULT_RTC uint32_t gBootStreak = 0;
 FAULT_RTC Slot gSlots[kCapacity];
 // Survives the reboot, because CrashActivity only runs after it: the assert's
 // `file:line` is the most useful token a screenshot can carry.
@@ -117,6 +120,7 @@ void reset() {
   gMagic = 0;
   gSeq = 0;
   gTotal = 0;
+  gBootStreak = 0;
   gCppFailureNoted = false;
   gAssertLocation[0] = '\0';
   for (uint8_t i = 0; i < kCapacity; ++i) gSlots[i] = Slot{};
@@ -199,6 +203,8 @@ bool armed() { return gMagic == kMagic && gTotal != 0; }
 
 uint16_t totalOccurrences() { return static_cast<uint16_t>(gTotal > 0xFFFFu ? 0xFFFFu : gTotal); }
 
+uint32_t abnormalBootStreak() { return gBootStreak; }
+
 void onBoot(const bool deliberateReset) {
 #if !defined(SIMULATOR)
   if (gBootNoted) return;  // idempotent: a second call must not count the same death twice
@@ -209,9 +215,13 @@ void onBoot(const bool deliberateReset) {
     // nothing to do with it, which is worse than showing nothing.
     reset();
   } else if (gMagic != kMagic) {
-    // Nothing recorded, or RTC_NOINIT is random on a cold power-on: start clean so
+    // Nothing survived, or RTC_NOINIT is random on a cold power-on: start clean so
     // `armed()` can never be satisfied by garbage.
     reset();
+  } else {
+    // The ring outlived the previous boot, so that boot died with something
+    // recorded. This is the number the crash screen prints as `crash#N`.
+    ++gBootStreak;
   }
 #if !defined(SIMULATOR)
   gBootNoted = true;
@@ -219,11 +229,29 @@ void onBoot(const bool deliberateReset) {
   // those two deaths can be named at all. esp_reset_reason() reads the cause the
   // reset itself wrote, so the record is made after the fact but is not a guess.
   const esp_reset_reason_t reason = esp_reset_reason();
+  bool namedFromResetReason = false;
   if (reason == ESP_RST_TASK_WDT || reason == ESP_RST_INT_WDT) {
     raise(Code::WatchdogReset);
+    namedFromResetReason = true;
   } else if (reason == ESP_RST_BROWNOUT) {
     raise(Code::BrownoutReset);
+    namedFromResetReason = true;
   }
+#if defined(CROSSPOINT_PLUS_PORT)
+  else if ((reason == ESP_RST_PANIC || reason == ESP_RST_CPU_LOCKUP) && gTotal == 0) {
+    // This port installs no IDF panic/backtrace hooks, so an abort or a hardware
+    // exception leaves nothing in the ring; the reset reason is the only evidence
+    // the death left. The `gTotal == 0` guard keeps it from adding a second,
+    // vaguer code for a target that already named the death from its own hook --
+    // Read Pico never compiles this branch (no CROSSPOINT_PLUS_PORT there), so its
+    // recorded codes are unchanged.
+    raise(Code::PanicAbortGeneric);
+    namedFromResetReason = true;
+  }
+#endif
+  // A death that only the reset reason could name has no predecessor record to
+  // continue a streak from; it is the first of its own.
+  if (namedFromResetReason && gBootStreak == 0) gBootStreak = 1;
 #endif
 }
 

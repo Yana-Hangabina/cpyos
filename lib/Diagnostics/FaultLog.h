@@ -70,6 +70,18 @@ uint16_t totalOccurrences();
 // left behind. Idempotent within a boot.
 void onBoot(bool deliberateReset);
 
+// How many boots in a row ended without the device asking for them.
+//
+// Read Pico keeps its own crash-site ring and derives the streak from panic
+// markers (lib/hal/HalSystem.cpp). A target with no panic/backtrace hook -- the
+// Plus port -- cannot see a crash site at all, but this ring still survives the
+// reboot, so "the ring was already populated when this boot started" is the same
+// fact in a weaker form: the previous session died with something recorded. A
+// boot the device asked for clears it, exactly like the shared crashStreak.
+// Never acted on, only reported (a wrong safe-boot costs the reading position; a
+// crash screen costs a photograph).
+uint32_t abnormalBootStreak();
+
 // The panic hooks' entry point: classify the abort/panic message, record the
 // matching code, and keep the assert's `file:line` when the message has one.
 // Runs inside IDF's panic path, so it is bounded, allocation-free text scanning

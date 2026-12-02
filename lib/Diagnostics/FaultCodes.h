@@ -91,7 +91,7 @@ enum class Code : uint16_t {
   CallbackEmpty = 0x42,  // an empty std::function was skipped instead of called
                         // (detail = its index in the callback report table)
 
-  // --- 0x60..0x7F: a safety net or worker that does not exist ---------------------------
+  // --- 0x60..0x7F: a safety net, worker or loop that is missing or wedged --------------
   RenderStackFallback = 0x60,  // PSRAM render stack refused -> internal RAM (TLS can starve)
   PluginStackFallback = 0x61,  // PSRAM plugin stack refused -> internal RAM
   ScanWatchdogAbsent = 0x62,   // the panel scan watchdog task could not be created
@@ -99,6 +99,7 @@ enum class Code : uint16_t {
   WorkerCreateFailed = 0x64,   // a named worker task could not start (which one: detail)
   WorkerStackFallback = 0x65,  // a worker's PSRAM stack was refused; it runs on an internal RAM stack
   CallbackTableFull = 0x66,    // more distinct empty-callback sites than the fixed table holds
+  LoopStuck = 0x67,            // the main loop stopped heartbeating for 10 s (UI wedged, no reboot)
 
   // --- 0x80..0x9F: display path --------------------------------------------------------
   PresentBarrierTimeout = 0x80,  // a settings/SD write had to wait past the scan barrier
@@ -194,6 +195,7 @@ inline constexpr Entry kTable[] = {
     {Code::WorkerCreateFailed, "TSK-05", "a background worker task could not start"},
     {Code::WorkerStackFallback, "TSK-06", "worker PSRAM stack refused; it runs on an internal RAM stack"},
     {Code::CallbackTableFull, "TSK-07", "more empty-callback sites than the report table holds"},
+    {Code::LoopStuck, "TSK-08", "loop heartbeat stopped for 10 s: the UI task is wedged, no reboot"},
 
     {Code::PresentBarrierTimeout, "PNL-01", "present barrier timed out before an SD write"},
     {Code::AreaCleanRefused, "PNL-02", "local clean refused; a full-screen clean ran instead"},

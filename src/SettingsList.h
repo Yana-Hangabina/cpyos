@@ -273,7 +273,8 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
 
     std::vector<SettingInfo> v;
     // Rows appended by the batches below (see invariant 2 above the function).
-    // 108 is every unconditional row; guards add one row per row they enable:
+    // 109 is every unconditional row (the diagnostics ACTION row included);
+    // guards add one row per row they enable:
     //   !CROSSPOINT_PORT_NO_DEEP_SLEEP_SCREENS  deep-sleep style + image rows
     //   FREEINK_CAP_FRONTLIGHT          restore light on wake
     //   CROSSPOINT_FONT_PACK_EMBEDDED   UI font scale
@@ -283,7 +284,7 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
     //   FREEINK_DEVICE_READPICO         page turn effect + fast page turn
     //   CROSSPOINT_CAP_BUZZER_FEEDBACK  buzzer source + pitch + strength
     //   CROSSPOINT_PLUS_PORT            Bluetooth audio action
-    constexpr size_t entryCount = 108
+    constexpr size_t entryCount = 109
 #if !defined(CROSSPOINT_PORT_NO_DEEP_SLEEP_SCREENS)
                                   + 2
 #endif
@@ -685,6 +686,15 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
                            "wifiIdleTimeoutSeconds", StrId::STR_CAT_SYSTEM),
         SettingInfo::Toggle(StrId::STR_SHOW_HIDDEN_FILES, &CrossPointSettings::showHiddenFiles, "showHiddenFiles",
                             StrId::STR_CAT_SYSTEM),
+    });
+    v.insert(v.end(), {
+        // Read-only state report. Category-less like the standby-image actions:
+        // SettingsActivity appends the visible row to the System tab (Apps &
+        // Maintenance), and the base entry is what keeps this ACTION in the one
+        // shared table. Its label reuses STR_STATUS ("Status" / "状态") on
+        // purpose: the embedded English i18n blob has six bytes of headroom, so
+        // naming it was not an option (AGENTS 67.12).
+        SettingInfo::Action(StrId::STR_STATUS, SettingAction::Diagnostics),
     });
     v.insert(v.end(), {
 #if defined(CROSSPOINT_BOOKSOURCE_JJWXC)

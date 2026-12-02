@@ -287,6 +287,22 @@ int main() {
   expectEq(readOne(), 1, "the abort after a C++ failure does not add a second entry");
   expectEq(first.code, static_cast<uint32_t>(Code::PanicBadFunctionCall), "and the real cause is what stays");
 
+  // --- the boot streak that CrashActivity prints as `crash#N` ------------------------------
+  // Read Pico derives its streak from panic markers in its own RTC ring; a target
+  // with no panic hook (the Plus port) has only this ring, so the rule here is
+  // "the ring outlived the previous boot" -- which must count, must accumulate,
+  // and must be broken by any boot the device asked for.
+  clear();
+  expectEq(fault::abnormalBootStreak(), 0, "a clean boot starts the streak at zero");
+  fault::raise(Code::PanicBadAlloc, 4096);
+  fault::onBoot(false);  // the ring survived this boot, i.e. the previous one died
+  expectEq(fault::abnormalBootStreak(), 1, "a boot that found a populated ring counts once");
+  fault::onBoot(false);
+  expectEq(fault::abnormalBootStreak(), 2, "and accumulates while the ring keeps surviving");
+  fault::onBoot(true);  // flash / restart / deep-sleep wake
+  expectEq(fault::abnormalBootStreak(), 0, "a boot the device asked for breaks the streak");
+  expect(!fault::armed(), "and clears the ring with it");
+
   std::printf("fault ring host regression: %d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }

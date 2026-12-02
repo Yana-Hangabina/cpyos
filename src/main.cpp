@@ -123,6 +123,7 @@
 #include "activities/settings/FontExtrasActivity.h"
 #include "pdf/PdfPagingProbe.h"
 #include "activities/settings/AppVisibilitySettingsActivity.h"
+#include "activities/settings/DiagnosticsActivity.h"
 #include "activities/settings/SettingsActivity.h"
 #include "activities/settings/SettingsSearchActivity.h"
 #include "activities/settings/TextSettingsActivity.h"
@@ -209,20 +210,46 @@ static bool s_scanWatchdogStarted = false;
 // storage and power mutexes, once per 10 s, so device_log/live.log carries the
 // answer for the next occurrence. Costs one atomic bump per loop pass.
 static std::atomic<uint32_t> s_loopHeartbeat{0};
+// Bench serial commands run inline in this task.  A 104 KB screenshot at
+// 115200 baud blocks it for ~10 s by construction, which used to land in the
+// fault ring as LoopStuck (TSK-08): the ring exists to describe a wedged UI,
+// and a requested console transfer is not one.  The detector only skips while
+// a command handler is executing; everything else keeps its evidence value.
+static std::atomic<int> s_serialCommandDepth{0};
 static void stuckDetectorTask(void*) {
   uint32_t lastSeen = 0;
-  unsigned long lastDump = 0;
+  unsigned long lastChange = 0;
+  bool sawBeat = false;
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(2000));
+    const unsigned long now = millis();
+    if (s_serialCommandDepth.load(std::memory_order_relaxed) > 0) {
+      lastSeen = s_loopHeartbeat.load(std::memory_order_relaxed);
+      lastChange = now;
+      continue;
+    }
     const uint32_t beat = s_loopHeartbeat.load(std::memory_order_relaxed);
     if (beat != lastSeen) {
       lastSeen = beat;
+      lastChange = now;
+      sawBeat = true;
       continue;
     }
-    if (millis() - lastDump < 10000) continue;
-    lastDump = millis();
+    // A heartbeat that has never moved means setup is still running: the first
+    // boot after a flash releases the font carrier, and the boot itself was
+    // measured well past 10 s.  Those boots used to raise TSK-08 at ~13 s of
+    // uptime although nothing was wedged -- a boot that stalls before the UI
+    // loop is the boot path's (and the task watchdog's) business.  Wait for the
+    // loop to prove it is alive once, and only then hold it to the 10 s rule.
+    if (!sawBeat) continue;
+    if (now - lastChange < 10000) continue;
+    lastChange = now;
     logSerial.printf("STUCK loop heartbeat stopped for 10 s; dumping task state\n");
     activityManager.debugDumpTaskStates();
+    // Recorded as well as printed: a freeze that the user power-cycles out of
+    // leaves no log behind, and the ring is the only place the next photograph
+    // can learn that the UI (not the panel, not the SD) was what stopped.
+    fault::raise(fault::Code::LoopStuck);
   }
 }
 
@@ -1110,19 +1137,21 @@ void maybeOfferFontExtrasForMissingUiGlyph() {
   if (fcm == nullptr || !fcm->hasMissingCodepoint()) return;
 
   uint32_t codepoints[4] = {};
-  const uint8_t count = fcm->consumeMissingCodepoints(codepoints, 4);
+  // Not consumeMissingCodepoints(): font_health::tick() restores the UI faces that
+  // NetworkStartup::prepare() released, and both run in this same main-loop pass.
+  // A codepoint that was only missing while those faces were gone must not raise
+  // a "download fonts" prompt one line after the restore. consumeStillMissing()
+  // keeps only entries recorded under the current face set that are still
+  // uncovered now.
+  const uint8_t count = fcm->consumeStillMissing(codepoints, 4);
   if (count == 0) return;
 
-  std::vector<std::string> families;
-  font_extras::installedFallbackFamilies(families);
   const bool emojiReady = font_extras::emojiInstalled();
   // Only a CJK pack can fix a Han codepoint. "some family is installed" used to
   // count, so installing world-scripts silenced the prompt for 冥 (U+51A5, outside
-  // the 3,500 core) forever: tofu with no way to learn why.
-  bool cjkPackInstalled = false;
-  for (const auto& family : families) {
-    if (family == "CPYOSCJKCore" || family == "CPYOSCJK") cjkPackInstalled = true;
-  }
+  // the 3,500 core) forever: tofu with no way to learn why. The family list lives
+  // in FontExtras (font_extras::cjkFallbackInstalled).
+  const bool cjkPackInstalled = font_extras::cjkFallbackInstalled();
   bool fixable = false;
   for (uint8_t i = 0; i < count; ++i) {
     const uint32_t cp = codepoints[i];
@@ -1959,6 +1988,12 @@ void loop() {
   if (logSerial.available() > 0) {
     String line = logSerial.readStringUntil('\n');
     if (line.startsWith("CMD:")) {
+      // See s_serialCommandDepth: a command may legitimately own this task for
+      // seconds (console transfers), and that must not read as a UI wedge.
+      const struct CommandScope {
+        CommandScope() { s_serialCommandDepth.fetch_add(1, std::memory_order_relaxed); }
+        ~CommandScope() { s_serialCommandDepth.fetch_sub(1, std::memory_order_relaxed); }
+      } commandScope;
       String cmd = line.substring(4);
       cmd.trim();
       if (cmd.startsWith("UISCALE")) {
@@ -1996,11 +2031,25 @@ void loop() {
         // of the footer rule) simply were not there yet -- a paint-order tear
         // that looks exactly like a layout/clipping bug. Take the lock so every
         // dump is one complete frame.
+        //
+        // Copy under the lock, then stream from the copy: the transfer takes
+        // ~9 s at 115200 baud, and holding the render lock for that long stalls
+        // every repaint (and used to look like a hang). The copy is a PSRAM
+        // block because the caller is the loop task, whose stack is internal.
+        auto* snapshot = static_cast<uint8_t*>(heap_caps_malloc(bufferSize, MALLOC_CAP_SPIRAM));
         logSerial.printf("SCREENSHOT_START:%d\n", bufferSize);
         {
           RenderLock lock;
-          uint8_t* buf = display.getFrameBuffer();
-          logSerial.write(buf, bufferSize);
+          const uint8_t* buf = display.getFrameBuffer();
+          if (snapshot != nullptr) {
+            memcpy(snapshot, buf, bufferSize);
+          } else {
+            logSerial.write(buf, bufferSize);  // no PSRAM block: fall back to the locked stream
+          }
+        }
+        if (snapshot != nullptr) {
+          logSerial.write(snapshot, bufferSize);
+          heap_caps_free(snapshot);
         }
         logSerial.printf("SCREENSHOT_END\n");
       } else if (cmd.startsWith("TAP ")) {
@@ -2134,6 +2183,10 @@ void loop() {
         activityManager.pushActivityWith<FindBooksActivity>(renderer, mappedInputManager);
       } else if (cmd == "MY") {
         activityManager.pushActivityWith<MyActivity>(renderer, mappedInputManager);
+      } else if (cmd == "DIAG") {
+        // Bench: open the read-only state page directly so a serial harness can
+        // screenshot it (Settings → System → Status is the user-facing route).
+        activityManager.pushActivityWith<DiagnosticsActivity>(renderer, mappedInputManager);
       } else if (cmd == "LIBDIRTY") {
         // Force the next Library entry through the reconciliation walk, for the
         // cold-entry latency measurement (the popup that used to follow it is gone).
