@@ -1,9 +1,15 @@
 # Native ELF plugins (Phase 1)
 
 Status: **e4plus (ESP32-S31) implemented, built, flashed and on-device tested
-2026-11-17.** Read Pico has the Phase 0 host (`readpico_plugins`); the shared
-Phase 1 host/activities are compiled there too but have not been run on that
-board.
+2026-11-17.** Read Pico's runtime was exercised through the `readpico_plugins`
+bench image; since 2026-12-02 the shipping target `readpico_pdf_jjwxc` also
+compiles it (shared `[readpico_plugin_runtime]` block in `platformio.ini`), so
+the release image has the same Plugins tile, catalog and ELF loader as the Plus
+shell. That release image was built but not flashed in this round.
+
+Both shipping images therefore treat the six games as plugin packages: their
+built-in sources are excluded (see "Full migration" below), and the packages are
+installed from the catalog or a card-side `catalog.txt`.
 
 ## Package
 
@@ -310,15 +316,17 @@ Read Pico in this round.
 
 ### Full migration: built-ins removed from plugin-runtime images
 
-Plugin-runtime builds (`readpico_plugins`; Plus with `CPYOS_SHELL_DEMO=1`) no
-longer compile the six built-in games:
+Plugin-runtime builds (`readpico_plugins`; the Read Pico release target
+`readpico_pdf_jjwxc`; Plus with `CPYOS_SHELL_DEMO=1`) no longer compile the six
+built-in games:
 
 - `ActivityManager` includes and `goTo*` definitions, and `AppCatalog` rows and
   open callbacks, are gated on `CROSSPOINT_PLUGIN_RUNTIME`.
 - The Plus app CMakeLists excludes
   `apps/{2048,sokoban,gomoku,minesweeper,sudoku,chinese-chess}` via
-  `list(FILTER ... EXCLUDE)`; `readpico_plugins` uses the equivalent
-  `build_src_filter` entries.
+  `list(FILTER ... EXCLUDE)`; both Read Pico plugin-runtime envs (the bench
+  target and the release target) take the exclusion from the shared
+  `[readpico_plugin_runtime]` `build_src_filter` block.
 - Read Pico's `MINES` / `SOKOBAN` / `2048` bench hooks are disabled in the same
   configuration.
 - Do **not** exclude `GameUi.cpp`: reading-stats and avatar still use
@@ -333,8 +341,34 @@ Verified after removal: e4plus image dropped from 6,126,144 B to **6,015,328 B**
 the six symbols are absent. The Xtensa packages still need installation on a
 connected Read Pico.
 
-Non-plugin builds keep the built-in games as a rollback path until the plugin
-versions reach feature parity and the plugin runtime becomes the default.
+Non-plugin builds (`readpico`, `readpico_jjwxc`, `readpico_pdf`) keep the
+built-in games as a rollback path.
+
+### Release parity (2026-12-02)
+
+`readpico_pdf_jjwxc` takes the runtime from `[readpico_plugin_runtime]`; the
+Plus release already had it. Measured on the dev tree:
+
+| image | Flash | firmware.bin | RAM |
+|---|---|---|---|
+| `readpico_pdf_jjwxc` | 6,011,683 / 6,291,456 B (95.6%) | 6,016,944 B | 99,584 / 327,680 B (30.4%) |
+| Plus release (0.8.8) | 6,594,080 B / slot 6,684,672 B | — | — |
+
+The Read Pico ELF contains `PluginHost::start`, `native_plugins::scan`,
+`PluginCatalog` and `esp_elf_*`, and none of the six built-in game activity
+symbols. The plus check used `strings` on the shipped
+`cpyos-plus-0.8.8-e4p.bin` (plugin root, `PEXT1`, `plugin.elf` present).
+
+The default remote catalog is the rolling asset-only release
+`https://github.com/Yana-Hangabina/cpyos/releases/download/plugin-catalog/manifest-v1.txt`.
+It exists because `site/plugins/**` is excluded from the release-tree sync, so
+Pages never carried the packages. The tag matches neither `cpyos-X.Y.Z` nor
+`cpyos-plus-*` and is created with `--latest=false` (then `cpyos-<ver>` is
+re-pinned as latest, so Read Pico's OTA entrypoint keeps working). Publishing and
+the local/remote checker are documented in `plugins/catalog/README.md`;
+`scripts/verify_plugin_catalog.py --remote` validates the PEXT1 rows, both
+architectures per id, local and remote size/SHA-256, and the ELF machine word.
+A card-side `/.crosspoint/plugins/catalog.txt` still overrides the URL.
 
 
 ### Tool drawer, app visibility and plugin i18n

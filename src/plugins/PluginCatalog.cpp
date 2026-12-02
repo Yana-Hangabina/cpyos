@@ -75,12 +75,20 @@ bool writeManifest(const std::string& dir, const CatalogEntry& entry) {
 
 }  // namespace
 
+// Rolling asset-only release (tag `plugin-catalog`), not the Pages tree.
+// `site/plugins/**` is deliberately excluded from the release-tree sync, so the
+// Pages URL stayed 404 after the builds began shipping the plugin runtime. The
+// tag is re-uploaded in place when packages change; a card-side
+// `/.crosspoint/plugins/catalog.txt` still overrides this path.
+constexpr const char* kDefaultCatalogUrl =
+    "https://github.com/Yana-Hangabina/cpyos/releases/download/plugin-catalog/manifest-v1.txt";
+
 const char* catalogUrl() {
   if (!g_catalogOverride.empty()) return g_catalogOverride.c_str();
 #if defined(CPYOS_PLUGIN_CATALOG_URL)
   return CPYOS_PLUGIN_CATALOG_URL;
 #else
-  return "https://yana-hangabina.github.io/cpyos/plugins/manifest-v1.txt";
+  return kDefaultCatalogUrl;
 #endif
 }
 

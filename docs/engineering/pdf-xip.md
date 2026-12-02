@@ -228,8 +228,10 @@ Two doors, one rule (the image must have been built against *this* firmware ELF)
 
 **1. Download it on the device** -- 插件 page (tool drawer → 「插件」) → the pinned
 「PDF 引擎」 row (`STR_PDF_ENGINE_UPDATE`, first row, document icon) → the update
-page starts immediately; images without the native plugin runtime keep the row
-under Settings → 应用与维护 (`CROSSPOINT_PLUGIN_RUNTIME` off).  `PdfEngineUpdateActivity` then:
+page starts immediately.  The shipping `readpico_pdf_jjwxc` carries the native
+plugin runtime, so it uses that row; the bare `readpico_pdf` (engine/loader work)
+has no runtime and keeps the row under Settings → 应用与维护
+(`CROSSPOINT_PLUGIN_RUNTIME` off).  `PdfEngineUpdateActivity` then:
 
 - reuses a live Wi-Fi session, or associates silently with the last saved
   network (same recipe as the browser, 15 s bound, `NetworkStartup::setMode` so

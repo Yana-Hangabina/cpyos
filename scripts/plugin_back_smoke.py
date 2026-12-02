@@ -9,9 +9,10 @@ pyserial open/close can wedge the Read Pico USB-Serial/JTAG unit. The script
 opens the plugin picker, selects the first plugin row, launches it, presses
 Back, and checks that the plugin exited while the manager stayed on screen.
 
-Row offsets differ per image: the e4plus shell is built with the PDF engine, so
-its pinned "PDF engine" row is 0 and the first plugin row is ring 3; the Read
-Pico plugin image has no PDF engine and keeps the first plugin row at 2.
+Row offsets differ per image. Both shipping images (e4plus and
+readpico_pdf_jjwxc) are built with the PDF engine, so the pinned "PDF engine"
+row is 0 and the first plugin row is ring 3. The readpico_plugins bench image
+has no PDF engine and keeps the first plugin row at 2; pass --row 2 for it.
 """
 from __future__ import annotations
 
@@ -64,7 +65,13 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--target", choices=("e4plus", "readpico"), required=True)
     parser.add_argument("--port", default=None)
+    parser.add_argument(
+        "--row", type=int, default=3,
+        help="ring index of the first plugin row (default 3: both release images "
+             "carry the pinned PDF-engine row; the readpico_plugins bench image needs 2)")
     args = parser.parse_args()
+    if args.row < 0:
+        raise SystemExit("--row must be >= 0")
     port = args.port or (sorted(glob.glob("/dev/cu.usbmodem*")) or [""])[0]
     if not port:
         raise SystemExit("no /dev/cu.usbmodem* found")
@@ -72,10 +79,11 @@ def main() -> int:
     try:
         dev.drain(6)
         if args.target == "e4plus":
-            # 0 = pinned PDF engine row, 1 = rescan, 2 = check, 3 = first plugin.
-            sequence = ["plugins", "ring 3", "confirm", "key back"]
+            sequence = ["plugins", f"ring {args.row}", "confirm", "key back"]
         else:
-            sequence = ["CMD:PLUGINS", "CMD:ROWDOWN", "CMD:ROWDOWN", "CMD:CONFIRM", "CMD:BACK"]
+            # No ring command on the Read Pico console: step down from row 0.
+            # 0 = pinned PDF engine row, 1 = rescan, 2 = check, 3 = first plugin.
+            sequence = ["CMD:PLUGINS"] + ["CMD:ROWDOWN"] * args.row + ["CMD:CONFIRM", "CMD:BACK"]
         log = bytearray()
         for command in sequence:
             dev.write(command)
