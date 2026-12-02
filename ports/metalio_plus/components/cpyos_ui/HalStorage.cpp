@@ -158,6 +158,18 @@ bool HalStorage::recoverAfterWriteFailure() {
   // ladder. The parked/reopen step is what makes unmounting safe: the reader and
   // the log mirror keep FATFS handles, and unmounting with any of them live trips
   // _lock_close (field: stage-12 panic on the fifth wake).
+  if (cpyos_sd_is_write_protected()) {
+    (void)cpyos_sd_take_io_error();
+    fprintf(stderr, "[SD] recover: write-protected/full card; nothing to remount\n");
+    return false;
+  }
+  // This failure is being handled here; do not let the health task treat the
+  // same flag as a second, independent wedge (that would demote twice).
+  (void)cpyos_sd_take_io_error();
+  // A write failure also means the current clock profile is suspect. Demote it
+  // now so the remount below does not come straight back at the same frequency
+  // (the default 20 MHz profile is one step below the bench-only 40 MHz one).
+  cpyos_sd_demote_profile();
   if (!cpyos_sd_is_mounted()) {
     if (!cpyos_sd_mount()) {
       fprintf(stderr, "[SD] recover: card is not mounted and could not be mounted\n");
@@ -170,7 +182,7 @@ bool HalStorage::recoverAfterWriteFailure() {
   HalPowerManager::pauseSdWriters();
   const bool parked = quiesceForLightSleep();
   bool restored = false;
-  if (parked) restored = restoreAfterLightSleep();
+  if (parked) restored = restoreAfterLightSleep(/*verifyWrites=*/true);
   HalPowerManager::resumeSdWriters();
 
   if (!parked) {
@@ -237,7 +249,7 @@ bool HalStorage::quiesceForLightSleep() {
   return true;
 }
 
-bool HalStorage::restoreAfterLightSleep() {
+bool HalStorage::restoreAfterLightSleep(const bool verifyWrites) {
   StorageLock lock;
   if (!parkedForLightSleep) {
     return cpyos_sd_is_mounted();
@@ -249,11 +261,13 @@ bool HalStorage::restoreAfterLightSleep() {
   // A light sleep stops the SDMMC clock and removes the card rails, so the card
   // itself has to be re-initialised (CMD0/ACMD41), not merely have its file
   // descriptors reopened: the mount flag below stays true while the card stops
-  // answering (field: sdmmc_read_sectors 0x107, then the SD health watchdog
-  // rebooted the device to Home ~30 s after every wake). The vendor policy
-  // unmounts before sleeping and remounts on the way back; this port sleeps
-  // with the card mounted, so run the full mount ladder on every wake.
-  if (!cpyos_sd_remount()) {
+  // answering (field: sdmmc_read_sectors 0x107 after every wake). The vendor
+  // policy unmounts before sleeping and remounts on the way back; this port
+  // sleeps with the card mounted, so run the full mount ladder on every wake.
+  // The write-failure recovery passes verifyWrites=true so the demoted profile
+  // is proven with a real write; a wake does not pay that write every time.
+  const bool remounted = verifyWrites ? cpyos_sd_remount_verified() : cpyos_sd_remount();
+  if (!remounted) {
     fprintf(stderr, "[SD] light-sleep remount failed; refusing to hand out dead handles\n");
     return false;
   }

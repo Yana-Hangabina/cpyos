@@ -67,7 +67,10 @@ public:
   // Counterpart used after wake: remounts a card that vanished during sleep and
   // reopens every parked handle at its saved offset. False = at least one handle
   // could not be reopened (it stays invalid; later I/O fails visibly).
-  bool restoreAfterLightSleep();
+  // `verifyWrites` is the write-failure recovery: it also runs the mount's write
+  // test so a demoted profile is not accepted on a read-only check. The wake
+  // path leaves it false (no 4 KiB write on every light-sleep exit).
+  bool restoreAfterLightSleep(bool verifyWrites = false);
   // True when parking needs nothing (no card mounted) or is provably possible
   // right now: no SD transaction holds the lock. Open descriptors are fine —
   // they are parked and reopened.
