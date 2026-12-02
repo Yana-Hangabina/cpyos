@@ -3899,3 +3899,352 @@ PMU 松手后 ~110 ms 的幽灵按压也能落进 tap 分支。
 - readpico 真机（发布镜像 + 六包）：8×`Hash of data verified`、`0.8.6-rp`、i18n 1886 键、
   补充脸 7 UI 角色完整；HEAPINFO largest 31,732；**实机配对归还**日志 1,910 ms。
 - 待人工验收项见 AGENTS §77。
+
+## 25. 下一步任务方案（2026-11-28）：缺字提示噪声 / 现场与开发机差异 / e4plus 对齐
+
+三条分析合并为一份可执行清单。逐条 Plus 证据（`path:line`）在
+`ports/metalio_plus/docs/plus-feature-matrix.md` 的「Parity gaps vs Read Pico」章节；本文只放
+方案、验收与顺序，不重复抄行号。
+
+### 25.0 三条贯穿原则
+
+1. **一个属主**：每条规则只在一个模块里判定，调用点只转发。0.8.0 的教训——只在部分调用点
+   生效的规则不是规则。
+2. **坏状态不可表示**：能用结构消掉的状态不做自愈（缺字记录、内部 flash 拒绝、回收配对都按这条）。
+3. **现场必须能自证**：凡是"用户报了、我们复现不了"的判定，都要能在屏幕上（或一张照片里）
+   读出来，而不是等下一次串口日志。
+
+### 25.1 现场与开发机为什么表现不同（口径更正）
+
+**先更正上一轮的说法**：现场设备**没有**长期状态累积——产品上线不到一个月，不存在"多年设置 /
+几百本批注"这类解释。差异全部落在一周内可达的状态轴上，而且此前漏掉了一条关键：
+**我们观测的时刻与它崩溃的时刻不是同一个时刻**。现场照片是
+`up=4s fult=PNC-04 screen=Crash stage=enter`，即崩溃发生在开机几秒内（并且第二死在崩溃屏自己身上），
+而我们在 bench 上通常等系统稳定几十秒后才取 `HEAPINFO`——拿稳定态的 57 KB 去解释启动瞬态的
+35 KB，本身就是错误对照。
+
+| 轴 | 现场 | 开发机 | 它解释了什么 | 怎么变成可复现 |
+|---|---|---|---|---|
+| 观测时刻 | 开机约 4 s，建索引/加载字体包/首帧同时进行 | 多为稳定态；CMD 注入时还可能已降到 80 MHz | `mem=35211/24564` 的窄带是**启动瞬态**，不是累积 | 启动阶段计时 + 第 N 秒堆快照；把设置页操作放进启动窗口复跑（G7/R2） |
+| 安装路径 | 0.7.0 → 网页整片刷（NVS 被清）→ app-only OTA 到 0.8.4：数据分区是旧包、`.key` 包裹键已换 | 每次六包全刷、同源 | 旧 key 判 ForeignDevice →「重新缓存」静默回首页；语言包签名/键数不符静默回英文 | G5 升级彩排：上一版全刷 → 新版 app-only → 判据 |
+| 构建旗标 | 发布镜像：无 `CROSSPOINT_SERIAL_BENCH`、无 ledger `--wrap`、无 `CPYOS_DEV_SLEEP_DEFAULT_NEVER` | bench 镜像带以上全部，常是 dirty 树 | 睡眠默认值、静态 RAM 多约 4 KB、可用诊断命令不同 | G6 旗标差异表；诊断卡打印关键旗标 |
+| 供电 | 电池（可能边用边掉电） | USB 充电：浅睡准入被拒、SOC 钉住、无欠压 | 睡眠/重启类现象在 bench 结构性不可见 | 设备验收必须有一次"拔线"轮 |
+| 输入方式 | 手指触摸（抬频、事件顺序、长按分类） | `CMD:` 注入不算用户活动 → 3 s 后 80 MHz | 设置页死锁、欠载、ECC 时长一类只在触摸路径出现 | G7 触摸等价回放（持 quiet 电源锁 + 走 mappedInput 链） |
+| 射频环境 | 自己的 AP（制式/信道/隔离/热点） | 办公室 AP | "一次被拒 → 整场粘滞"需要一次真实失败才出现 | 手机热点 + 弱信号，脚本化制造一次失败 |
+| 账号/会话 | sid 已失效 | 导入的活会话 | 晋江重缓存走不同分支 | 不主动重登（风控）；用失效会话做负路径验收 |
+| 卡内容体积 | 一周内可达：整本缓存一本书就是上千章文件，字体扩展约 10 MB，表情包 | 少量测试书 | 开机建索引耗时与瞬态堆形状 | G7 golden 卡夹具（含一本整本缓存） |
+| 用户设置 | 一小时就能改出不同分支（密度/字号/快速翻页/翻页效果/SD 字族/夜间/休眠） | 出厂或固定组合 | 字体面、刷新节律、菜单样式不同 | 诊断卡打印这些值；验收跑两套 profile |
+
+结论不是"再等一次现场日志"，而是：把「观测时刻 / 安装路径 / 构建旗标 / 供电 / 输入方式」
+做成 bench 可选条件（G5/G6/G7），把「射频 / 会话 / 卡内容 / 用户设置」做成现场自述（G4）。
+
+### 25.2 共通任务（共享代码与流程）
+
+**G1 缺字队列：覆盖纪元 + 采信前复判**（既有任务 #14）
+
+- 根因：`reportMissingCodepoint`（`lib/GfxRenderer/FontCacheManager.cpp:227`）记录的是"记录时刻
+  没有任何面覆盖"；而决策发生在 `font_health::tick()` 恢复之后、同一轮主循环里
+  （`src/main.cpp:1837` 早于 `src/main.cpp:3829`）。队列里只有裸码位，不带样式也不带纪元。
+- 方案：`FontCacheManager` 增加注册表 epoch；缺失项存 `codepoint + style + epoch`；提示前调用
+  `retainStillMissingCodepoints()`，**复用记录侧同一条覆盖判定**（同一函数，不允许两份定义）。
+  纪元不符或"现在已被覆盖"的直接丢弃；`[FCM] missing glyph` 日志保留（它是诊断面）。
+- 验收：宿主三态测试 + 变异（去掉 epoch 比较必须红、去掉覆盖复判必须红）；设备判据：一次联网
+  往返后不再弹提示，而真缺字（3,500 档之外的"冥"）仍弹。
+- 附带：`fixable` 判定不再靠硬编码字族名（`src/main.cpp:1124` 的 `CPYOSCJKCore/CPYOSCJK`），
+  改问已装包的 kind/覆盖，否则 tier 改名会让提示永久静默或永久误弹。
+
+**G2 联网字体回收按"能兑现的池"判定**（既有任务 #13）
+
+- 证据（本机 `device_log/live.log` 中 265 次 readpico 回收）：`internal largest < 32768` 在
+  265/265 次触发；释放后仍低于该阈值 264/265；internal free 中位增益 **0 B**（最大 9,240 B）；
+  PSRAM 增益 <8 KB 占 156/265。即"用 internal 条件触发、在 PSRAM 兑现"——它连自己的触发条件
+  都无法满足。
+- 方案：`shouldReleaseRenderMemory()`（`src/NetworkStartup.cpp:52`）摘掉 internal 两项（internal 池
+  由 `canAffiliate()`、BLE 停止、Plus 的 I2S 释放负责），只看 PSRAM free + **largest block**
+  （真正的大消费者要连续块，现有 `MIN_FREE_PSRAM=256 KB` 抓不到碎片化）。释放与
+  `rearmRenderMemoryRestore` 同址不动。
+- 验收：同卡同脚本 A/B——`radio bring-up refused` 计数不变、`NET` 行行为不变（因为 internal
+  数字逐字节相同），联网后的 `[FCM] missing glyph` 与假提示归零；浏览器 2 MB / carrier inflate
+  等真实 PSRAM 需求仍由各自显式 `font_reclaim::releaseForMemory()` 释放。
+
+**G3 一次性预算守恒**：`wasPromptShownThisBoot()` 的每次开机一次额度不得被假阳性花掉。G1 落地
+即自动满足，作为 G1 的一条宿主断言写死。
+
+**G4 发布镜像内的只读"诊断卡"**（既有任务 #15，两端口同源实现）
+
+- 一屏、无堆分配、可拍照。字段：版本与 `esp_app_desc`、i18n 本机键数 vs 包键数 + 内容签名、
+  字体覆盖档位（UI 子集 / core tier / 补充脸 / emoji 来源）、internal 与 PSRAM 的 free+largest、
+  最近一次 Wi-Fi 失败分类（不带 SSID 明文）、sid 是否存在 + readerId、PDF 引擎 abi/layoutKey、
+  复位原因 + 开机阶段计时、故障环、**关键构建旗标**。
+- 崩溃屏追加两行：覆盖档位、键数比对。
+- 验收：一张照片能分清"0.8.4 的方框是没装字体，还是包不同源"。UX 约束：只读页，离开即消失，
+  不做常驻徽标（诊断信息收敛到崩溃屏/一屏，符合既有取向）。
+
+**G5 升级彩排进发布门禁**（新）
+
+- 每版两台各一次：上一版全刷（app + 数据包）→ 新版**按用户方式**只更 app → 跑启动判据
+  （版本、i18n 键数、覆盖档位、语言是否仍是中文、`[ERR]` 计数）。
+- 0.8.3 的包名互覆盖、app1 静默不生效、`.key` 失效、语言包静默回英文，都只有这条路径能捕到。
+- 同时把 Python 测试接进发布工作流：现状是发布**不跑任何** Python 测试，而
+  `ports/metalio_plus/test/test_flash_metalio_plus.py` 在 HEAD 上就 2/22 红（见 P5）。
+
+**G6 构建旗标对齐**（新，并入 G5 检查表）
+
+- bench 与发布镜像的旗标/默认值差异列成一张表（`SERIAL_BENCH`、`MEMORY_LEDGER --wrap`、
+  `CPYOS_DEV_SLEEP_DEFAULT_NEVER`、dirty 树）。任何"bench 上正常"的结论必须注明旗标；
+  诊断卡打印它们。
+
+**G7 现场状态夹具 + 触摸等价回放**（新）
+
+- golden 卡目录：含一本整本缓存书、旧 v1 `.key`、已装字体扩展记录、含 emoji 的保存 SSID、
+  两套 settings profile；bench 侧 `CMD:HEAPPRESSURE` 把 internal largest 压到约 24 KB；
+  `CMD:` 注入时持 quiet 电源锁并走 mappedInput 事件链（让频率与事件顺序不再是隐藏变量）。
+
+**G8 失败原因不得塌成一句话**（跨所有网络消费者）
+
+- 一个属主把 802.11 reason / HTTP / 超时映射成分类，调用点只显示，不各自造文案。readpico 已有
+  一半（0.8.6 的 `wifi_attempt::classifyFailure` + `WifiResult.failure`），Plus 侧缺输入（见 P2）。
+
+### 25.3 readpico 专门
+
+- **R1 把"回收-归还"变成每版固定断言**：每次联网往返都必须出现
+  `render memory reclaimed for the network was given back: N ms` 且 PSRAM 回落；0.8.6 已实测
+  1,910 ms，纳入 soak 判据而不是人工看日志。
+- **R2 启动瞬态可复现**（新）：目标是把 PNC-04 的窄带（开机几秒内 largest 落在两次约 18 KB
+  分配之间）变成可重复回归。手段：启动阶段计时 + 第 N 秒堆快照 + `CMD:HEAPPRESSURE`；host 侧
+  保留"设置页峰值只允许一张表"的门禁（0.8.6 已实现，禁止为别的改动放宽）。
+- **R3 既有结构修复纳入回归清单**：一次表、零分配崩溃屏、`pushActivityWith`、内部 flash 守卫——
+  每版重跑对应 host 门禁；任何"临时放宽"必须在本文留痕。
+- **R4 阅读器**：无新工作；0.8.6 的翻页/字体修复进入常规 soak（30 页 + 拨线轮）。
+
+### 25.4 e4plus 专门
+
+按依赖排序，**P1 是一切的前提**：
+
+- **P1 证据面**（#16）：`crash_report.txt`、`getCrashHistory()`、失败分配大小、coredump
+  （当前 `TO_NONE`）、STUCK 取证任务、memory ledger、刷新统计 console。没有它，P4/P6 的验收
+  不存在（`exp/refresh_soak.py` 的 38 项断言在 Plus 上一项都跑不了）。
+- **P2 射频释放归一 + Wi-Fi 原因**（#17）：四级释放收成一个带 `Level` 的属主入口，蜂窝护栏
+  只做一次（`shutdownStation()/powerDownRadio()` 目前会经 compat 停掉调制解调器）；compat 闩住
+  `d->reason` 并由共享属主读取，`begin()` 不再把一切失败压成 `WL_CONNECT_FAILED`。
+- **P3 数据包更新通道 + 刷包来源门禁**（#18）：app-only 更新必须能察觉"包与本机键数/签名不符"
+  并在屏幕上说明需要完整安装；`flash_dev.sh` 与 CI 共用同一个包来源。
+- **P4 扫描看门狗同语义**（#19）：记录 `PNL-*` 后降级整页，而不是静默 `esp_restart()`；
+  共享 arm/disarm 要么接真实现，要么删掉（空壳会让读者误以为有保护）。
+- **P5 刷写偏移断言随清单推导**（#20）：当前 HEAD 2/22 红且不进 CI；断言改为从 manifest/分区表
+  推导，并入 Plus 发布前置门禁。
+- **P6 体验差异的实测与取舍**（#21）：async 推屏/合成底图/页缓存、16 级区域提交、autohint、
+  扫描排序。全部以 P1 的统计与照片门禁为前提；autohint 是照片决策，不翻旗标了事。
+- **P7 命名与陈旧说明**（#22）：`power.log` vs `wake.log`、`shell_demo.cpp:4044` 死注释、
+  `WiFiClientSecure.h` placeholder 注释、`CROSSPOINT_VERSION` 硬编码、Plus 船运的 dead web 包。
+
+### 25.5 UX 契约（验收逐条对照）
+
+1. 提示只在"真的缺字且可修"时出现；每次开机最多一次，同一原因不重复（G1/G3）。
+2. 提示必须说明缺什么（哪个字、哪个界面）与装哪个包能修，禁止"通用故障"式空话（G4/G8）。
+3. 等待超过 2 s 的操作一律有真实进度或阶段文字，并且可取消（既有规范）。
+4. Wi-Fi 失败给出具体原因 + 重试；不把三种不同失败说成同一句（P2）。
+5. 升级后语言包/字体档位不匹配时，必须在屏幕上明说"需要完整安装/重装数据包"，禁止静默回英文（P3）。
+6. 诊断信息只出现在崩溃屏与 G4 的只读页，不做常驻徽标。
+
+### 25.6 顺序与出口判据
+
+| 阶段 | 内容 | 出口判据 |
+|---|---|---|
+| 0 前提 | G4、G6、G7、P1 | 一张照片可读出机型/版本/包/覆盖/堆/失败原因；Plus 有与 readpico 等价的断言面 |
+| 1 静默错误 | G1、G2、G8、R2、P2、P3、P5 | host 门禁全绿 + 两次升级彩排（两机型各一次）+ 一次拔线轮 |
+| 2 体验对齐 | R1、R4、P4、P6 | soak 断言 + 照片对照（autohint / 灰阶 / 翻页） |
+| 3 收尾 | P7、G5 固化 | 发布工作流自带 Python 门禁与升级彩排 |
+
+### 25.6b 进度（2026-11-28，代码与门禁层；设备列仍空）
+
+| 项 | 状态 | 证据 |
+|---|---|---|
+| G1 缺字队列纪元 + 采信复判 | 已实现 | 队列项带 `{cp, style, epoch}`；记录与采信共用 `anyRegisteredFaceCovers()`；`insertFont/removeFont` 仅在注册表真变时通知。`test/font_missing` 35 项 + 3 变异红；Plus 端口那份提示改成同一规则（不再"装了任意字族就算有"） |
+| G2 回收按池拆分 | 已实现 | 新纯头 `lib/Memory/NetworkReclaim.h`；判据只看 PSRAM free + largest（1 MiB，按 PDF 预留/浏览器缓冲的真实连续请求定），internal 仅上报。`test/network_reclaim` 26 项 + 3 变异红 |
+| G3 一次性预算守恒 | 已满足 | G1 落地后假阳性不再入队，额度只给真缺字 |
+| G4 只读诊断页 | 已实现 | 设置→系统「状态」；24×48 定长缓冲、render 零分配；含版本/关键旗标/i18n 键数+签名/覆盖档位/堆/网络分类/PDF 配对/复位原因/故障环；30 s 无操作自动返回；已入设置搜索。三道设置门禁全绿，EN blob 前后均 32,761 B |
+| G5/G6/G7 升级彩排与夹具 | 部分 | Python 门禁已进两个发布工作流（42 项）；彩排脚本/golden 卡/HEAPPRESSURE 未做（需要设备轮） |
+| G8 失败原因归一 | readpico 已具备，Plus 已补输入 | 见 P2 |
+| R1/R4 | 待设备 | — |
+| R2 启动瞬态复现 | 未做 | 依赖 bench 命令；`HEAPPRESSURE` 与第 N 秒快照待实现 |
+| P1 Plus 证据面 | 已实现（仅编译验证） | 共享环 + `abnormalBootStreak`、开机写 `/crash_report.txt`、失败分配大小/异常类型进崩溃屏、STUCK 取证、`PNC-08`、coredump 落盘、`power.log`+`wake.log` 双写 |
+| P2 释放归一 + reason 闩锁 | 已实现 | `runTeardown/teardownRadio` 属主；`test_radio_teardown_owner` 7 项（含自变异）；`wifi_attempt` 43 项，IDF reason 常量对 6.1 头文件实校 |
+| P3 数据包通道 | 已实现（仅编译验证） | 清单 `plus-packs.txt` 由 `generate_pack_manifest.py --manifest … --asset-prefix plus-` 生成并进 Plus 发布；URL 按 `cpyos-plus-<base>` 版本钉死（`-e4p`/`-plus` 由 `releaseTagBase()` 归一）；写入规则收进 `src/network/PartitionPackPlan.h`，readpico 的 `OtaUpdater` 与 Plus 共用（`test/partition_pack_plan` 111 项 + 4 变异，含三套真实布局）；Plus 侧下载/校验/写分区/回读哈希 + `/.crosspoint/packs_installed.txt` 记录跳过已同步包，UI 在更新页显示语言包/核心档差并原地修复后重启；`test_plus_packs_manifest` 12 项（1 项因构建产物属别的树而诚实跳过） |
+| P4 看门狗同语义 | 已实现（仅编译验证） | 记 `PNC-08` 后重启；共享 arm/disarm 转发到端口实现 |
+| P5 刷写断言随推导 | 已实现 | Plus 刷写测试 23/23、布局 7/7（改为从属主头/`CORE_TIER_POLICY` 推导，策略变异必红）、包暂存 5/5 |
+| P6 体验对齐 | 待设备 | 依赖 P1 的测量面 |
+| P7 命名与陈旧说明 | 已做一半 | `power.log`+`wake.log` 双写、`WiFiClientSecure.h` 注释已改；`shell_demo` 死注释、版本 stamp、dead web 包待做 |
+
+构建：`readpico_pdf_jjwxc` **SUCCESS**（首次干净缓存 + 最终增量复验两次），RAM
+**98,672 B (30.1%)**、Flash **6,032,839 / 6,291,456 (95.9%，余 ≈258 KB)**；新符号与特征串均在
+ELF 中（DiagnosticsActivity、consumeStillMissing、shouldReleaseRenderMemory、TeardownLevel、
+classifyIdfReason、abnormalBootStreak、LoopStuck）；按大小排序的静态符号前十里**没有**
+本次新增的大块数组（仍是既有字体/i18n/GBK 表），RAM 增量分散在多个小静态量上。
+任务表分支在 readpico 上被保留（`uxTaskGetSystemState` 引用 1 处，降级文案字符串 0 次），
+Plus 的两个分支各被一次真实链接验证过（facility 开/关各一轮）。
+Plus 与本轮其余目标的链接验证留到设备轮；C3/nosource 因共享树下切 env 会删掉别人的
+`.pio/build`，按既有纪律改用逐 TU 编译核查（待办 #3）。
+
+已知的**既有红**（不是本轮引入，不要拿它当回归）：`scripts/tests/test_cpyos_release_packs.py`
+在 import 期就报 `data_manifest has no attribute PACK_ASSETS` —— `scripts/build_cpyos_release.py`
+与 `scripts/data_manifest.py` 的接口漂移（AGENTS §75 已记），两文件本轮均未改动
+（`git status` 为空）。Plus 侧的刷写/清单类 Python 门禁已改由新增的三套套件覆盖。
+
+### 25.6c Plus 构建与槽位（2026-11-28 实测）
+
+- `idf.py --preview -B build_verify_plan reconfigure build`（`CPYOS_PDF=1 CPYOS_PLUS_JJWXC=1
+  CPYOS_SHELL_DEMO=1 CPYOS_ACTIVITY_PROBE=1 CPYOS_UI_PROBE=1`）**Project build complete**；
+  镜像 **6,668,160 B / 槽 6,684,672 B（余 16,512 B，0%）**。
+- 链接期抓到一个真实缺口：共享 `ActivityManager::debugDumpTaskStates()` 无条件调用
+  `uxTaskGetSystemState()`，而 Plus 的 sdkconfig 没开 `CONFIG_FREERTOS_USE_TRACE_FACILITY`
+  —— 这次 STUCK 取证第一次引用该函数才暴露。**两处都改了**：共享函数在宏关闭时改为
+  只打印锁持有者并说明"任务表不可用"（共享代码不得假设只有部分目标才有的配置），
+  Plus 的 `sdkconfig`/`sdkconfig.shell`/`sdkconfig.defaults` 都开启该配置。
+- **实测成本**：开启与关闭同一棵树差 **976 B**（6,668,160 vs 6,666,184），所以保留——
+  去掉既救不回容量，又会让冻结取证丢掉任务表。
+- STUCK 任务栈 3,072 → **4,096**（`debugDumpTaskStates` 内含 24×`TaskStatus_t` ≈1 KB 与
+  printf）；栈是运行期堆分配，不占 Flash。
+- ★ **Plus 槽位已到 99.75%**：任何后续 Plus 功能都必须先解决容量。本轮不擅自处理，
+  三个选项留给你定：(a) 把 `src/components/themes/cpy/cpy_sleep_scene.h` 的
+  `kSleepSceneBits`（0x19880 ≈ **104 KB**）移出 app（数据分区或按需生成），代价是睡眠画
+  面渲染路径要改、分区布局要动；(b) 接受现状并把 Plus 新功能冻结到扩容之后；
+  (c) 另找 app 内可回收项（本轮没有发现比它更大的单一静态块）。
+
+### 25.6f XIP 引擎窗口：从"打开才知道"变成构建期失败（2026-11-28 真机）
+
+**现场**：app-only 刷写后打开 PDF 报"内存错误"，Back 要等十几秒。根因不是内存：引擎在编译期常量
+`kPdfModuleCodeVaddr` 链接，而 `esp_mmu_map` 给的是**本 app 镜像的首个空闲 IROM 窗口**；app 长大
+跨过 64 KiB 边界，窗口移动（0x42DA0000 → 0x42DB0000），映射被自己拒绝。旧代码把这种"布局漂移"
+归成 `MapFailed`，于是显示成内存错误。
+
+**试过并否掉的两条**（都留在代码注释里，别再走）：
+1. **裸 `mmu_hal_map_region` 固定地址映射**：日志显示 entries 写入、entry 被调用，随后**设备复位**
+   （下一次开机是全新的）。它绕过了 `esp_mmu_map` 内部在写 MMU 前后停 cache 的步骤。
+2. **`esp_mmu_map_reserve_block_with_caps` 把分配器推到保留窗口**：调用成功但 `esp_mmu_map` 仍
+   返回 0x42DB0000（旧 MMU 库的簿记不按此推进）。
+
+**现在的做法（构建期把耦合变成显式失败）**：
+- `scripts/check_pdf_engine_window.py` 从链接符号 `_instruction_reserved_*` / `_rodata_reserved_*`
+  按 IDF 的 64 KiB 对齐规则复算窗口，并加上 PSRAM 静态项（本板 8 MiB）：
+  `0x42000000 + align(0x3C786C→0x3C0000) + align(0x1E594C→0x1F0000) + 8 MiB = 0x42DB0000`
+  —— **与设备实测逐字节相同**。窗口一变，脚本以非零退出并打印新地址、常量名、`layoutKey` 需重算
+  与 `build_pdf_module.py` 命令。宿主测试 `scripts/tests/test_pdf_engine_window.py` 6 项（含设备
+  样本复算与 +1 页变异）。
+- 拒绝语义改为 `Incompatible`：窗口不一致 = 引擎与本 app 布局不匹配 → 阅读器给"引擎需要更新"，
+  并在 `esp_mmu_unmap()` 之后返回（不再把簿记留在原地）。
+- **打开不再自动联网更新**：原先 `handleLoadFailure` 直接推 `PdfEngineUpdateActivity`，无可用网络时
+  打开一本书要卡 20 s，Back 看起来是死的。现在只出卡片（文案已含"点按重试"），点按才更新。
+- 设备证据：`code mapped at 0x42db0000 (1245184 bytes)` → `opened: pages=1`（约 250 ms）；
+  状态页自截 `artifacts/diag_final_20261128.png` 显示 `pdf abi=4 lay=6832634F`、`pdf live=0 abi=4`。
+
+**退出延迟：先纠正一次误判，再给出实测（2026-11-28 真机，本树镜像）**。上一版把
+`back returned after 15.14s` 读成"退出要 15 s"，这个读数**不成立**：备份驱动用 `CMD:BACK`，而
+`PdfReaderActivity::debugBack()` 只在"越过最后一页"时才有动作，一页文档停在第 1 页时是空操作
+——15.14 s 恰是驱动的 15 s 等待上限，即 Back 根本没离开阅读器（另一次 12.22 s 是固定地址映射把
+设备复位后的重新开机，`InxRecent` 是开机产生的）。
+
+`fault TSK-08x8`（LoopStuck）也不是退出路径造成的，而是取证环自己的两个噪声源：
+1. **串口命令在本任务内联执行**：一次 104 KB 截屏按构造就要 ~10 s，八次截图就是八个计数；
+2. **检测器在 UI 主循环第一次心跳之前就开始计时**：`lastSeen/lastDump` 从 0 起算，刷写后的慢启动
+   （字体载体释放、库索引）一旦超过 10 s，就在 ~13 s 处记一次"卡死"——真机 `FAULTS` 里
+   `TSK-08 x11 last 13s` 正是这个形状（13 s 是那次开机的时间戳，不是本机这一次）。
+
+本轮改动（都为了让取证环只描述真实 wedged UI）：
+- `main.cpp`：`SCREENSHOT` 改为**持渲染锁只做 memcpy**（PSRAM 快照块），出锁后再流式发送；
+  渲染任务不再被一次控制台传输挡住近 10 s（分配失败时退回旧的锁内发送）。
+- `main.cpp`：命令处理期间 `s_serialCommandDepth>0`，检测器在这段时间**重置判据而不记码**。
+- `main.cpp`：检测器改成"**先看见心跳动过一次**才开始 10 s 计时"（`sawBeat`）；开机前段的停顿
+  交给启动路径与任务看门狗，不再污染 `TSK-08`。
+- `PdfReaderActivity::debugBack()` 对普通阅读页执行与短按 Back 相同的去向
+  （`SETTINGS.backShortToFileBrowser` 决定文件浏览器或主页），不再静默返回。
+- `PdfReaderActivity::onExit()` 每阶段计时；`renderPage()` 增加仅在串口打开时（`debugInitialPage>=0`）
+  输出的 `render phase <name> at <ms>`。
+
+**实测（README 里的单会话驱动 `exp/rp_pdf_diag.py`，先等 `render phase done` 再 HOME）**：
+- **退出（阅读页空闲时）**：`bookkeeping 1ms → probe 1 → worker 1 → document 4 → reflow 4 →
+  engine 4 → hyphenation 4 → external-fonts 5 → emoji 266 → sd-fonts 743 → base-exit 826 ms`；
+  `HOME → Entering activity: InxRecent` **1.04 s**。即 `pdf.reset()` 只有 3 ms，
+  **不需要把文档析构交给分离任务**；0.74 s 是离开 PDF 后必须的重建（emoji 0.9 MB + SD 字族），
+  它们依赖文档先释放 PSRAM，顺序不能颠倒。
+- **首屏（`test.pdf`，1 页）**：`reflow 0 → has-text 30 → wait-card 603 → raster 3365 →
+  bmp-open 3377 → present-16 6126 ms`。拆开是 **worker 光栅 2.76 s + 16 级呈现 2.75 s +
+  等待卡推送 0.57 s**。先前看到的"HOME 6.99 s 才回首页"就是 HOME 发在第一页仍在渲染时，
+  loopTask 在 `RenderLock` 上等这一帧——不是退出成本。
+  这是**下一个可量化的体验项**（首屏 6.1 s），候选：光栅/呈现各自的成本是否随页面复杂度增长、
+  等待卡是否值得在快页上省掉一次推送；在拿到多页样本前不改。
+- **取证环稳定性**：刷入带上述修复的镜像后，`FAULTS` 在开机、静置 25 s、104 KB 截屏前后**都是
+  `TSK-08x11 STK-04x2 PNL-03x1` 不变**（计数来自修复前的开机，RTC_NOINIT 保留），
+  证明截屏与开机窗口都不再记账。`PNL-03 x1 last 1s` 与 `STK-04 x2 last 136s` 是历史记录
+  （IO 扩展器上电探测、PSRAM 栈读内部 flash 被守卫拒绝），保留即为现场证据。
+
+### 25.6d 设备轮清单（代码轮之后）
+
+**readpico 已完成的第一轮（2026-11-28 12:1x，本树镜像）**：按 XIP 表只写 app0 `0x10000` +
+app1 `0x610000`，两次 `Hash of data verified.`；横幅 `0.8.2-rp`（dev 基版本，非旧镜像）、
+i18n 1886 键 / 354,380 B @+0xE6000、补充脸 7 个 UI 角色、`[BOOT] boot` 有阶段计时、
+开机块 **0 个 `[ERR]`**；`exp/refresh_soak.py --no-photo` **36 checks, 0 failures**。
+仍待人工看/点：①设置→系统→「状态」页拍照（新页只有编译证据）；②PDF 打开/退出已用单会话驱动
+验收（见 §25.6f：首屏 6.1 s、退出 0.83 s），剩下的只是观感；
+③任一联网往返后确认不再弹扩展字体、串口有 `render memory ... given back`；④拔线一轮浅睡。
+
+readpico（已在机）：
+1. 设置 → 系统 →「状态」拍照：i18n 键数 1886、覆盖档位、internal/PSRAM、复位原因、故障环。
+2. 任一联网功能走一遍 → 回首页 → 串口应出现 `render memory ... given back`，且**不再**弹
+   扩展字体；状态页无新方框。
+3. 开一本书翻 10 页；`exp/refresh_soak.py` 期望 36/36。
+4. 拔线一轮：浅睡/待机（本轮未改睡眠，作为回归）。
+
+e4plus（需换机）：
+1. 刷 `build_verify_plan/cpyos_metalio_plus.bin` 到 app0+app1（chip 先确认 esp32s31；
+   串口 230400），数据分区按 `data_manifest_plus.txt` 同步。
+2. 开机：状态页拍照（`flags` 行应含 `plus`）；`/.crosspoint/crash_report.txt` 首启不应存在。
+3. Wi-Fi：错密码/AP 不在范围各一次，确认屏幕上给出不同原因；正常网络能连。
+4. 更新页：数据包卡片显示语言包/核心档与镜像的差异；用本地 HTTPS 清单跑一次"检查+修复"
+   → 重启后语言与核心生效（清单需按 `cpyos-plus-<base>` 版本钉死）。
+5. 崩溃面：一次真实 abort → 崩溃屏 `new=<bytes>B`、`crash#N`；重启后 `/crash_report.txt` 出现，
+   `crash#N` 带到下一次崩溃屏。
+6. `wake.log` 与 `power.log` 同时增长。
+7. 仍未验证：看门狗重启路径（无法主动制造）、coredump 解码、4G 护栏、autohint/异步推屏。
+
+### 25.6e 明确不做的
+
+- 不在没有设备时改 Plus 的观感参数（autohint、异步推屏）——沿用"不可测目标不改"的纪律。
+- 不整体删掉 `prepare()` 的回收（浏览器 2 MB、carrier inflate 真的需要它），只拆判据。
+- 不再拟合阈值（历史教训：7 KB / 17 KB 的阈值拟合）；判据一律用"这个池是否被兑现"。
+- 不为缺字提示增加常驻入口或徽标。
+- 新增任何英文可见文案前先量 EN blob 余量（当前 1,886 键、约 6 B）；G4/G8 的字段优先复用
+  既有键或走非翻译的技术标记。
+
+## 26. 阅读器排版工作集迁出内部 RAM：无内容阈值、无降级（2026-11-28，已并入 dev：74ae6d51）
+
+**问题**：阅读器的行排版工作集（词句柄 8 B/词、样式/边界/焦点数组 ~5 B/词、行宽 2 B/词、
+DP 工作区 8 B/词、词文本 ~3 B/UTF-8 字节）按段落增长，而它一直落在内部堆。`ChapterHtmlSlimParser`
+的 750/320 词 soft flush 就是为了给内部堆封顶，代价是**每个窗口边界处的断行搜索被截断**
+（最后一个已输出的行看不到后面的词）。这不是可以继续加阈值解决的问题，也不是"再省一点"的
+问题：内部堆只有 ~270 KB，Wi-Fi 关联一次就要 ~39 KB，实测稳态只剩 38.8 KB。
+
+**机制（不是封顶）**：`lib/Memory/LayoutMemory.h`（header-only）把池策略收在一处：
+PSRAM 优先 → 内部兜底 → 两者都拒才返回 nullptr；`ParsedText` 的段落级容器与 `WordStore`
+的 2 KB 词块、DP 工作区、`Section` 的构建期页 LUT 全部走它。PSRAM 池存在时 soft flush 被禁用；判定是**运行期**的
+（`heap_caps_get_total_size(MALLOC_CAP_SPIRAM)`），不是 `BOARD_HAS_PSRAM`——e4plus 端口按组件
+定义该宏，编译期判断会让行为取决于哪个组件编了调用方。另加一道**资源型**保险：parser 构造时
+按空闲池的 1/4（32 B/词）快照预算，块超过预算才回退有界窗口，正常书永不触发；无 PSRAM 的
+C3 保持原窗口，行为逐字节不变。`.pxc` 槽改为 PSRAM 优先，不再在内部有余量时抢占内部堆。
+`SECTION_FILE_VERSION` 98/99：长段落的分页可能变化，旧分页缓存一次性重建。
+
+**验证（宿主，先于实机）**：`test/layout_memory/run_layout_memory_test.sh`
+- 短章：bounded / unbounded / mutant 三者摘要**逐字节相同**（普通内容零变化）；
+- 5000 词单段：bounded 与 unbounded 摘要不同（阈值确实生效），且 mutant（在 unbounded 构建里
+  用 sed 把窗口改回 750）**精确复现 bounded 结果**；
+- 工作集峰值：bounded/mutant 41.5 KB，unbounded/runtime **231.4 KB**，全部经注入的 layout 后端计入——
+  证明整段工作集在排版池里，而不是被砍掉了；
+- **runtime 构建（无宏，caps 桩报 PSRAM）与 unbounded 摘要/峰值逐字节相同**——即 e4plus 的
+  运行期判定路径；**guard 构建（同一路径但桩只报 64 KB 池）精确复现 bounded**——资源保险生效；
+- 拒绝分配：`WordStore::append` 返回 false（可读失败），不 abort；同一输入两次结果一致。
+- 受影响的既有套件全绿：`layout_m2/m3/m4/m5b/m6`、`hyphenated_line_breaks`（顺带修掉一条
+  因 M6 插入 drop-cap 后**指向错函数**而永远存活的变异）、`parser_whitespace`。
+
+**边界**：本分支未做"阅读中预取"；Plus/C3 未在本会话链接（Plus 的完整 shell 构建需 IDF
+会话，C3 切 env 会删别的构建目录）。Plus 与 readpico 的差异只有池是否存在，而
+`BOARD_HAS_PSRAM` 在两者都定义；C3 走 bounded 路径且宿主 bounded 构建即其行为。

@@ -16,7 +16,7 @@ machine and are summarized here by their key lines.
 | Boot | cold boot to home, storage-error page when the card is missing | V | boot banner + `route returned`; storage page verified earlier |
 | Boot | Real Metalio Plus board profile | V | `METALIO_PLUS` selected via `CPYOS_PLUS_BOARD_PROFILE`; boot/home/gates clean, runtime ACTIVE mutation removed (2026-11-12). Frontlight duties now use the vendor 10 % cap (`80 40` -> 81/64; the 245/163 measured under the profile switch was the old half-scale mapping, 5× vendor current, removed 2026-11-13) |
 | Boot | settings + language persistence across reboot | V | `lang en` -> `reboot` -> `info` `language=0`, sleep=31 |
-| Language | 33 UI languages from the data-partition pack | V | `CROSSPOINT_I18N_PACK=1`; EN/ZH stay in the image, the other 33 come from `i18n_pack.dat` (JILP v2, 345,504 B) flashed at spiffs+0x100000. `lang 9` (de) -> `[I18N] 'DE' loaded from the pack: 9497 B blob + 3636 B offsets`, German Home ("Keine Bücher", "Bibliothek") and Settings ("Einstellungen / Lesen / Anzeige / Bedienung / System") render; `lang 34` returns to Chinese (2026-11-13). Long German labels are ellipsized instead of running under the row value |
+| Language | 33 UI languages from the data-partition pack | V | `CROSSPOINT_I18N_PACK=1`; EN/ZH stay in the image, the other 33 come from `i18n_pack.dat` (JILP v2, 345,504 B) flashed at spiffs+0x100000. `lang 9` (de) -> `[I18N] 'DE' loaded from the pack: 9497 B blob + 3636 B offsets`, German Home ("Keine Bücher", "Bibliothek") and Settings ("Einstellungen / Lesen / Anzeige / Bedienung / System") render; `lang 34` returns to Chinese (2026-11-13). Long German labels are ellipsized instead of running under the row value. **Layout moved after this row was verified**: as of 0.8.x the pack is `i18n_pack.dat` 354,380 B at spiffs+**0xE6000** (1,886 keys), and the reading core is `cjk_core_3500.dat` at +0x15C000 -- see the 2026-11-28 parity audit below before reusing the numbers in this row |
 | Boot | OTA-slot fallback when boot stalls | V | `boothang` (bench) stalls the next boot before init; after the 60 s watchdog the unit rebooted from the other slot: `running=app0@0x00010000` -> `running=app1@0x00740000` (2026-11-12). Limit: a panic **loop** ends in a reset before the 60 s timer, so this covers silent stalls, not crash loops |
 | Input | touch (FT6336), cover keys, power key | V | taps navigate the whole UI; `key back/right/power` drive the reader and standby |
 | Display | 1-bit UI, 16-level text, standby clock | V | `/tmp/soak6` screenshots; standby clock + duck page |
@@ -90,7 +90,7 @@ machine and are summarized here by their key lines.
 | Network | CloudZao partner resources (pairing, BOOK/BADGE/FONT deliveries, ack) | U (code/build) | Settings → System → Device resources. No secret is embedded: `integrationId`/`firmwareId` are public, pairing issues per-device tokens stored obfuscated at `/.crosspoint/cloudzao.json`. **Identity must be the Wi-Fi STA MAC** (`esp_read_mac(ESP_MAC_WIFI_STA)`). Delivery list, size+SHA download, atomic install, ack. Books → `/books`, badges/wallpapers → `/badges`, fonts → `/.fonts`/`/fonts`. `.ebook` and `.ef` are shown unsupported and not acked. Build is verified; the live pairing/token/delivery path still needs one on-device tap-through with an internet-connected Plus. See `docs/plus-developer-resources.md` |
 | Network | JJWXC chapter purchase | B (account risk) | purchase path is private-code parity; not exercised on this account (risk-controlled; the maintainer asked not to spend) |
 | Network | OTA update check | V | page and Wi-Fi path work; the port answers `OTA is disabled on this port (no release channel before hardware validation)` by design. A worker that outlives the page now forces a reset instead of freeing its owner (use-after-free) or tearing lwIP down under its socket (2026-11-16) |
-| Network | Web transfer (HTTP upload/download/delete, settings/frontlight/screenshot APIs) | V | 17 B / 4 KiB / 128 KiB uploads 201, download sha256 equal, delete 200 (LAN session 2026-11-12). The transfer page draws the shared `http://<ip>/` scan QR in STA mode. Live 2026-11-16: the device joined `yyyyyyyhb` (192.168.101.18), the QR decoded with OpenCV to exactly `http://192.168.101.18/`, and the host on the same subnet got HTTP 200; `/`, `/files`, `/settings`, `/api/status`, `/api/files`, `/api/fonts`, `/files/en`, `/files/zh`, `/js/jszip.min.js` and `/api/screenshot.bmp` all returned 200 with expected types/sizes (screenshot 104,030 B). Hotspot path cannot run on this image (SoftAP row) |
+| Network | Web transfer (HTTP upload/download/delete, settings/frontlight/screenshot APIs) | V | 17 B / 4 KiB / 128 KiB uploads 201, download sha256 equal, delete 200 (LAN session 2026-11-12). The transfer page draws the shared `http://<ip>/` scan QR in STA mode. Live 2026-11-16: the device joined a test AP (192.168.101.18), the QR decoded with OpenCV to exactly `http://192.168.101.18/`, and the host on the same subnet got HTTP 200; `/`, `/files`, `/settings`, `/api/status`, `/api/files`, `/api/fonts`, `/files/en`, `/files/zh`, `/js/jszip.min.js` and `/api/screenshot.bmp` all returned 200 with expected types/sizes (screenshot 104,030 B). Hotspot path cannot run on this image (SoftAP row) |
 | Network | Calibre wireless (WebSocket :81) | V | The port's `web_transfer` starts the esp_http_server WebSocket listener (`upload websocket ready on port 81`). A standards-compliant client (`websocket-client`) uploaded 200,000 B: `READY` → `PROGRESS:65536/131072/196608/200000` → `DONE`, device log `uploaded /sdcard/calibre_probe2.bin (200000 bytes)`, and an HTTP download matched the payload byte-for-byte (2026-11-13). Two real fixes made it work: the main server's control socket was stealing port 81 and both httpd instances exceeded `CONFIG_LWIP_MAX_SOCKETS` (see BRINGUP) |
 | Network | WebDAV mount | V | `OPTIONS /` advertises `DAV: 1, 2` (RFC form; class 2 for LOCK/UNLOCK) and `Allow: OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, PROPPATCH, MKCOL, COPY, MOVE, LOCK, UNLOCK`; `PROPFIND` 207, `PUT` 201, `GET` 200 (body echoed), `DELETE` 204 on the LAN server (2026-11-13). `scripts/webdav_smoke.py` against `10.13.12.128` (2026-11-24): **11/11 PASS**, including the private-path aliases (`/CROSSP~1`, `/.CROSSPOINT`) answering **403** in every verb (they used to be 400) and the WS listener answering on :81 |
 | Power | Battery percentage (hysteresis + critical warning) | V | `battery: 4379 mV 5 mA 100% valid=1 charging=0`; the bar uses the gauge SOC through `plus_battery_filter` (2-point dead band, end snaps; host test 14 cases) and logs `battery critical … connect power` once below 4 % (2026-11-12) |
@@ -251,3 +251,214 @@ worker (16 KiB largest) and BLE (48/16 KB reader, 40/12 KB explicit start).
 handles, restores, and verifies the stream continues at the same offset — the
 light-sleep path without sleeping). JJWXC logs `state -> N` on every page
 change.
+
+## Parity gaps vs Read Pico — 2026-11-28 four-domain audit
+
+Four read-only audits (network/radio, power/sleep/input, display/refresh,
+fonts+packs+i18n+PDF+diagnostics) each reported `path:line` evidence, and every
+finding below was re-checked in code before being written here. The question was
+never "does Plus compile" but "does the shared rule actually reach the Plus
+binary". Paths are relative to this repository root.
+
+Classification used throughout: **defect** = accidental divergence, fix it;
+**silent** = it produces a wrong answer the user cannot see; **gap** = a
+readpico capability the port never took; **deliberate** = documented choice or
+hardware/toolchain limit, do not "align" it.
+
+### A. Silent-wrong (fix before any other Plus work)
+
+1. **The cellular guard lives on one of four teardown levels.**
+   `releaseRadio()` keeps the modem up (`src/NetworkStartup.cpp:599-608`), but
+   `shutdownStation()` (:555) and `powerDownRadio()` (:572) call
+   `WiFi.mode(WIFI_OFF)` → `plus_cellular_stop()`
+   (`ports/metalio_plus/components/cpyos_ui/compat/WiFi.cpp:297-301`). Callers
+   Plus compiles: `WeReadActivity.cpp:563`, PixelSwitch `:304`, AirPage `:300`.
+   On a 4G unit, leaving WeRead silently kills the transport the user configured
+   as always-on, and bringing it back pays the 45 s cold attach inside the
+   command gate. Fix shape: one owner entry with a `Level` enum doing the
+   cellular test once — not another `#ifdef` at the reported call site. (This is
+   the same failure class the 0.8.0 Wi-Fi closure had to reach every teardown
+   site for.) *defect, med-high confidence; needs a 4G unit to observe.*
+   **Done 2026-11-28:** `runTeardown()`/`teardownRadio()` own all five levels and
+   make the cellular decision once (`CROSSPOINT_PLUS_PORT` only); the four public
+   entry points are thin wrappers with unchanged sequences; host gate
+   `scripts/tests/test_radio_teardown_owner.py` (7 checks, 3 self-mutations).
+2. **Data packs: a version-pinned channel from the GitHub release.** CloudZao
+   carries one app image and no data partition, so a market update left
+   i18n/emoji/core/pinyin/hyphen at the previous build (33 languages silently
+   falling back to English, or missing glyphs, with nothing on screen saying
+   why). `plus_ota.cpp` fetches `cpyos-<base>/plus-packs.txt` and falls back to
+   `cpyos-plus-<base>/plus-packs.txt` (`src/network/PackRelease.h` strips `-e4p`
+   and the `-plus` test infix and orders the two), validates it through
+   `partition_pack::validate()` — the
+   same four refusals Read Pico's `OtaUpdater` shares, including the 12 factory
+   bytes at spiffs+`0x80000` — and writes only what differs, size+SHA-256
+   verified before the first erase and each range re-hashed after. The update
+   page shows the state (language pack vs image, core tier from
+   `cjk_core_<tier>.dat`) and repairs in place, then restarts. The app update
+   stays on CloudZao (`CPYOS_OTA_DISABLED=1` unchanged).
+   *Done in dev (compile/syntax verified); one device round needed.*
+3. **`flash_dev.sh` can flash a pack the boot will reject.** CI deliberately
+   copies the port-generated pack first ("a pack built from the source tree's
+   all-language header is rejected at boot",
+   `.github/workflows/cpyos-plus-release.yml:187-192`), while
+   `ports/metalio_plus/scripts/flash_dev.sh:18-20` regenerates the manifest from
+   repo `build/i18n_pack.dat` with no such step → `KeySignature`/
+   `ContentSignature` refusal (`lib/I18n/I18nPackFormat.h:77-78`) → English
+   fallback on a bench unit that "flashed fine". *defect (missing gate), med.*
+   **Done 2026-11-28:** `scripts/stage_port_packs.py` copies the port-built pack
+   when present and refuses without an explicit `--allow-repo-packs`; test
+   `test_stage_port_packs.py` (5 checks, mutation).
+4. **Two scan watchdogs with opposite remedies.** The shared
+   `armScanWatchdog` extern resolves to an empty stub
+   (`ports/metalio_plus/components/cpyos_ui/stubs.cpp:5-6`) while the port's own
+   windowed-scan watchdog calls `esp_restart()`
+   (`components/cpyos_ui/HalDisplay.cpp:98-118`). Read Pico records `PNL-*` and
+   degrades to a full push; Plus reboots with no fault code left behind. *silent,
+   med.*
+   **Done 2026-11-28:** the port raises `PNC-08` (and `ScanWatchdogAbsent` if the
+   task cannot start) before restarting, and the shared `arm/disarm` stubs now
+   forward to the port's own arm/disarm.
+
+### B. Evidence surface the port never took (this blocks fixing A and C)
+
+Read Pico's self-proving machinery lives in `src/main.cpp` / `lib/hal`, both
+replaced on this port (`components/cpyos_app/CMakeLists.txt:41-42` excludes
+`src/main.cpp`; the port ships a 185-line `components/cpyos_ui/HalSystem.cpp`):
+
+| Evidence | Read Pico | Plus |
+|---|---|---|
+| `crash_report.txt` writer | `lib/hal/HalSystem.cpp:309` | absent |
+| crash history / `crash#N` streak | `getCrashHistory()` | `components/cpyos_ui/HalSystem.cpp:115` returns `{}` |
+| failed `new` size on the crash screen | new_handler records bytes+heap | `portNewHandler()` (:31) names `bad_alloc`, no size |
+| coredump | `platformio.ini:1176` `ENABLE_TO_FLASH=y` | `sdkconfig.shell:3456/3460` `ENABLE_TO_NONE` |
+| STUCK loop-heartbeat forensics task | `src/main.cpp:212/1757` | absent (file excluded) |
+| memory ledger / `--wrap` malloc set | `platformio.ini:1284-1293` | not compiled, no `CROSSPOINT_MEMORY_LEDGER` |
+| refresh statistics console (`PUSHSTATS/GRAYSTATS/REFRESHMAP/PHOTODEMO/DU/BAND`) | `CMD:` in `src/main.cpp` | absent; port console (`shell_demo.cpp:963-980`) has no refresh counters |
+
+Consequence: `exp/refresh_soak.py`'s 38 assertions — the harness that certified
+every refresh change since 0.8.x — cannot run on Plus at all, so every display
+claim below is code-evidence only. Closing B is the precondition for verifying
+C, and it is the same argument as "a field report must be decidable from a
+photo": the counters have to exist on the screen or in the port console, not only
+in the excluded file. *gap, high.*
+
+**Status 2026-11-28 (compile/syntax verified, no device yet).** The evidence
+surface above now exists in the port: `getCrashHistory()` reads the shared
+`fault::` ring (with a new `abnormalBootStreak()`), `/crash_report.txt` is written
+at boot from the RTC record, `portNewHandler()` records the requested size
+(`new=<bytes>B heap=<free>K/<largest>K` on the crash screen) and the exception
+type, a STUCK heartbeat task dumps activity/heap/mutex holders and records
+`TSK-08` without rebooting, the windowed-scan watchdog raises `PNC-08` before its
+`esp_restart()`, the shared `arm/disarmScanWatchdog` now forwards to the port
+implementation instead of doing nothing, coredump-to-flash is enabled in
+`sdkconfig.defaults` (takes effect on the next `idf.py reconfigure`), and
+`power.log`/`wake.log` are written side by side. Refresh-statistics console
+commands remain absent; the read-only Settings page ("Status") is the shared
+replacement on both boards. One build-level fact learned here: the shared task
+dump needs FreeRTOS' trace facility, which the Plus sdkconfig had off (the
+function had never been referenced on this port before), so the shared dump now
+degrades to lock holders with a named reason when the facility is absent, and
+Plus enables `CONFIG_FREERTOS_USE_TRACE_FACILITY` (measured cost 976 B of app).
+Device evidence (a real abort, a wedged scan, a coredump decode) is still
+required.
+
+### C. User-visible divergence (measurable once B exists)
+
+1. **Wi-Fi failure causes collapse to one sentence.** `tracksRadioEvents()` and
+   `lastDisconnectReason()` return `false`/`0` under
+   `CROSSPOINT_PLUS_PORT` (`src/NetworkStartup.cpp:355-361`, `:379-383`) even
+   though the port receives the real code and throws it away after logging
+   (`compat/WiFi.cpp:119-122`), and compat `begin()` returns `WL_CONNECT_FAILED`
+   for every failure, never `WL_NO_SSID_AVAIL` (:281-295). So
+   `wifi_attempt::classifyFailure(status, 0, false)`
+   (`src/activities/network/WifiAttempt.h:84-91`) can only ever say
+   timeout/generic — wrong password is indistinguishable from a missing AP, for
+   the sheet and for every consumer (JJWXC re-cache, browser, font extras, OTA).
+   Cheap: latch `d->reason` in the compat layer and let the shared owner read it
+   instead of hard-coding 0. *defect (fix not reachable), high.*
+   **Done 2026-11-28:** the compat layer latches the 802.11 reason and the
+   disconnect count, `begin()` maps "AP not found" to `WL_NO_SSID_AVAIL`, and
+   `NetworkStartup` returns the latched values on Plus (readpico's event-clock
+   path untouched). `test/wifi_attempt` pins the IDF constants against the real
+   IDF 6.1 header. Honest limit: reason 15 (4-way handshake timeout) still reads
+   as a timeout — 802.11 cannot separate a wrong passphrase from a marginal
+   signal, and readpico's existing classifier makes the same choice.
+2. **Reader page turns lose two optimizations through one capability bit.**
+   `supportsAsyncRefresh()` (`components/cpyos_ui/HalDisplay.cpp:476`) and
+   `supportsTextOnlyCombinedBase()` (:662) both return false; the second is a
+   hard input to `EpubReaderActivity::pageCacheEligible()`
+   (`src/activities/reader/EpubReaderActivity.cpp:4275`), so idle pre-rendered
+   page cache is off as well. The synchronous GL16 cost is already recorded in
+   this file (`gray GL16 ~869ms`), against Read Pico's ~300 ms DU page, so
+   "Plus feels slower to turn" is structural, not imagined — but the exact
+   multiplier is unmeasured here. `pageCacheEligible()` names all ten inputs in
+   its log (:4329-4345), so once B lands this is one line to confirm. *gap,
+   high; needs vendor-stack work for the async/combined-base halves.*
+3. **16-level area commits ignore the rect** (`components/cpyos_ui/HalDisplay.cpp:717-725`)
+   → every grayscale partial update re-drives the whole sheet. Documented as a
+   fallback ("the vendor area scan drives whole lines anyway"), so the cost is
+   driven pixels/ghosting rather than time, but the UI path still pays a full
+   scan. *deliberate-with-cost, high on code, user impact unknown.*
+4. **Autohinter is off on this port, on by default on Read Pico.**
+   `platformio.ini:83` `-DFREEINK_FONT_ENABLE_AUTOHINT=1` (comment: the 2-bit
+   quantizer needs it) vs `components/freeink_font/CMakeLists.txt:29`
+   `FREEINK_FONT_ENABLE_AUTOHINT=0` citing an unhinted A/B. Thin strokes and
+   small text can therefore differ between the two boards with no hardware
+   cause. Changing it is a photo-gated decision, not a flag flip. *divergent
+   default, med-high.*
+5. **Scan policy stubs.** The sheet asks for all-channel + RSSI-sorted scans
+   (`src/activities/network/WifiSelectionActivity.cpp:956-957`),
+   `setScanMethod`/`setSortMethod` are empty (`compat/WiFi.h:75-76`). Plus scans
+   all channels anyway (`compat/WiFi.cpp:445-449`) but keeps driver order, so
+   saved-network auto-connect can pick a different BSSID than Read Pico.
+   *defect-minor, high on code.*
+6. **No idle high-voltage rail release.** `idlePowerTick()` returns false
+   (`components/cpyos_ui/HalDisplay.cpp:631`) and the port main never calls it,
+   while Read Pico drops the rails 8 s after the last push
+   (`src/main.cpp:3768`). Partly compensated: this port powers the rails down
+   after each scan (:267-268) and each push holds a power lock, at the price of a
+   PMIC ramp per frame. `waitForScanIdle()` → true (:629) means the
+   present-barrier before SD writes is vacuously satisfied; that is safe only
+   because pushes here are synchronous. *mixed deliberate/gap, med.*
+
+### D. Deliberate or hardware — keep, do not "align"
+
+Fixed 320 MHz and the no-op `HalPowerManager::Lock` (DFS unavailable on this
+SoC build, `components/cpyos_ui/HalPowerManager.cpp:207-212`); power-off via the
+TPS65185 P1.3 pulse instead of deep sleep (`powerOff()` :202-205), with
+`startDeepSleep()` a deliberate refusing stub
+(`components/cpyos_ui/HalGPIO.cpp:519-525`); CloudZao/partner-API OTA instead of
+the GitHub manifest/mirror machinery (both compiled, only the vendor path taken);
+a second web server/WebDAV/upload implementation
+(`main/webdav.cpp`, `ws_upload.cpp`, `web_transfer.cpp` replace the excluded
+shared ones — a standing "fix must be ported twice" risk, not a current gap);
+PDF engine in SD→PSRAM with its own layoutKey `0xEE4B634F`
+(`src/pdf/PdfModuleApi.h:134-138`); `lendFrameBufferStorage()` nullptr (the FB
+already lives in PSRAM); empty overlay-plane grayscale API surface (documented
+caps; no product path calls it); `power.log` here vs `wake.log` on Read Pico for
+sleep evidence — one name, or both names documented, before tooling assumes.
+
+### E. Premises the audit disproved (write these down so nobody re-investigates)
+
+- **Font tiers are at parity, not divergent.** Both boards ship the 3,500-tier
+  core (`scripts/generate_data_manifest.py:121` `CORE_TIER_POLICY="3500"`,
+  `plus-cjk_core_3500.dat` 642,887 B at +0x15C000) and embed the same UI subset
+  + `cpyos_ui_ext.def`; 8,105 is a font-extras download on **both**. Note the
+  table split: the product table is `partitions_plus_ota.csv` (deliberately
+  byte-for-byte the Read Pico table — app0/app1 `0x660000`, spiffs `0xCD0000`),
+  while `partitions.csv` is the legacy single-slot layout whose header comment
+  still described an 8,105 core at +0x180000; that comment is corrected here so
+  it cannot be mistaken for the current layout.
+- **Plus does have a real light sleep** with a hardware park sequence
+  (`components/cpyos_ui/HalPowerManager.cpp:317-490`); only
+  `shell_demo.cpp:4044`'s comment still says otherwise.
+- **The shared `esp_wifi_deinit()` in `releaseRadio()` is not a hazard here**:
+  `compat/WiFi.cpp:175-199` probes with `esp_wifi_get_mode()` and re-inits, by
+  design, precisely for that call.
+- **The band/partial-refresh chain, 16-level canvas, GrayCoverage AA, box-average
+  downscale, `_g8` thumbnails, clock-tick banding, water-ripple row and the
+  0.8.4/0.8.6 hardening are live on this port** because
+  `FREEINK_DEVICE_READPICO=1` is defined here too
+  (`components/cpyos_app/CMakeLists.txt:206`) — do not assume a readpico-guarded
+  branch is dead on Plus.
