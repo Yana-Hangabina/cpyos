@@ -149,6 +149,20 @@ jobs:
       - name: "Gate: OTA release notes are valid"
         run: python3 scripts/check_release_notes.py "$VERSION"
 
+      # The flash planners, the pack bundler and the release-notes check are seconds;
+      # the firmware build below is minutes. Running them first is what kept a stale
+      # expectation from staying red and invisible behind a long build.
+      - name: "Gate: Python host tests (flash planner, packs, release notes)"
+        run: |
+          set -euo pipefail
+          python3 -m unittest \
+            ports.metalio_plus.test.test_flash_metalio_plus \
+            ports.metalio_plus.test.test_flash_plus_data \
+            ports.metalio_plus.test.test_stage_port_packs \
+            scripts.tests.test_plus_release_bundle \
+            scripts.tests.test_plus_packs_manifest \
+            scripts.tests.test_release_notes_gate -v
+
       - name: Build Read Pico (XIP PDF + private book source)
         run: |
           set -euo pipefail

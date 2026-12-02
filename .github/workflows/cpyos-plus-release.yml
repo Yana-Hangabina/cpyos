@@ -119,6 +119,20 @@ jobs:
           python3 scripts/build_web_pack.py
           python3 scripts/generate_userguide_epub.py --bundled
 
+      # The flash planners, the pack bundler and the release-notes check are seconds;
+      # the firmware build below is minutes. Running them first is what kept a stale
+      # expectation from staying red and invisible behind a long build.
+      - name: "Gate: Python host tests (flash planner, packs, release notes)"
+        run: |
+          set -euo pipefail
+          python3 -m unittest \
+            ports.metalio_plus.test.test_flash_metalio_plus \
+            ports.metalio_plus.test.test_flash_plus_data \
+            ports.metalio_plus.test.test_stage_port_packs \
+            scripts.tests.test_plus_release_bundle \
+            scripts.tests.test_plus_packs_manifest \
+            scripts.tests.test_release_notes_gate -v
+
       - name: Build the Plus shell image
         run: |
           set -euo pipefail
@@ -340,4 +354,3 @@ jobs:
           done
           echo "::error::CloudZao publish failed three times"
           exit 1
-

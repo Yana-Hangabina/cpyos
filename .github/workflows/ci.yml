@@ -83,8 +83,18 @@ jobs:
 
       - name: Install cppcheck runtime dependency
         run: |
+          # pioarduino's Linux cppcheck binary links against libpcre.so.3.
+          # Newer Ubuntu runner images may drop libpcre3 from apt sources, so
+          # fall back to the archive package with a pinned SHA-256.
           sudo apt-get update
-          sudo apt-get install -y libpcre3
+          if ! sudo apt-get install -y --no-install-recommends libpcre3; then
+            PKG="libpcre3_8.39-13ubuntu0.22.04.1_amd64.deb"
+            SHA256="0d1eb051047eb0c637c893f618f45e1d419863bfa3bc821897ee05ad418ba22e"
+            wget -q "https://security.ubuntu.com/ubuntu/pool/main/p/pcre3/${PKG}"
+            echo "${SHA256}  ${PKG}" | sha256sum -c -
+            sudo dpkg -i "${PKG}"
+            rm -f "${PKG}"
+          fi
 
       - name: Run cppcheck
         run: pio check --fail-on-defect low --fail-on-defect medium --fail-on-defect high
@@ -205,6 +215,17 @@ jobs:
 
       - name: Run hardware packaging tests
         run: python3 -m unittest discover -v -s scripts/tests
+
+      # These three answer "did the committed font and layout assets actually change?"
+      # without needing a build; the data-manifest --check does need one (its blobs come from
+      # the app build), so it stays in the release workflows. The Plus layout test is not
+      # under scripts/tests, so the step above never reaches it even though a wrong pack
+      # offset is a release-blocker on that device.
+      - name: Run font and data-layout gates
+        run: |
+          python3 scripts/build_language_font_coverage.py --check
+          python3 scripts/build_ui_font_subset.py --check-carriers
+          python3 ports/metalio_plus/test/test_data_layout.py
 
   # This job is used as the PR required actions check, allows for changes to other steps in the future without breaking
   # PR requirements.
