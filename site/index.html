@@ -245,6 +245,11 @@
         <p>0.8.0 的 Read Pico 固件使用新的 6.0 MiB 应用槽和独立 PDF 引擎分区。0.7.0 及更早版本<strong>不能通过设备 OTA 升级</strong>，请使用本页的「完整安装」并保留 SD 卡；安装完成后再恢复后续 OTA。E-INK4 Plus 同样在这里做首次完整安装。</p>
         <p class="muted">0.8.0 changes the Read Pico partition layout. Devices on 0.7.0 or older must use the web full installer, not OTA. The Plus uses the same page for its first full install.</p>
       </div>
+      <div class="panel reveal" style="margin-bottom:26px;border-color:#b04a3a">
+        <h3>Metalio E-INK4 Plus：首次安装不要用无名/CloudZao 固件市场的“安装”</h3>
+        <p>固件市场的安装只写一份应用镜像（地址 <span class="mono">0x10000</span>），不会替换分区表，也不会写数据分区。CPYOS Plus 镜像约 <strong>6.3 MB</strong>，写到原厂布局会覆盖两个 <strong>5 MB 应用槽</strong>的头部：页面显示“刷写成功”，设备却无法启动，只能停在最后一页。首次安装、从原厂或 kiikoread 切换、以及设备已经卡在最后一页时，<strong>都必须用本页的“完整安装”</strong>，不要再用固件市场的安装/更新包反复尝试。</p>
+        <p class="muted">The CloudZao/无名 firmware-market install writes one app image at 0x10000 and cannot replace the partition table. On a stock 5 MB-slot layout it overwrites both app-slot headers: the write reports success but the device cannot boot. Use this page's full install for the first install or to recover a stuck unit.</p>
+      </div>
       <div class="device-picker reveal" id="device-picker" role="radiogroup" aria-label="选择要刷写的设备">
         <span class="picker-label mono">01 / 选择设备（连接后会按芯片自动校正）· SELECT DEVICE</span>
         <label class="device-card selected">
@@ -322,10 +327,11 @@
               <li>用支持数据传输的 USB-C 线直连电脑；设备应显示为 <span class="mono">USB JTAG/serial debug unit</span>。</li>
               <li>关掉任何占用串口的程序（串口助手、Arduino IDE、监视脚本）。</li>
               <li>小纸 Pico 没有按键下载模式：本页会自己把设备复位进下载模式，失败时拔插 USB 再试。</li>
-              <li>Metalio E-INK4 Plus 可以先在设备上进入「设置 → 系统 → USB 下载模式」，再点连接。</li>
+              <li>Metalio E-INK4 Plus 的 AI 键就是 <span class="mono">BOOT</span>（GPIO61）。设备卡住或没有菜单时：<strong>拔掉 USB → 按住 AI 不放 → 插上 USB → 电脑出现串口后松手</strong>。屏幕保持最后一页是正常的，不是死机。</li>
+              <li>刷完后退出下载模式：拔掉 USB、松开 AI，长按电源彻底断电，再短按电源开机。<strong>按住 AI 上电会一直停在下载模式</strong>；AI+电源是进入下载模式，不是重启。</li>
               <li>写入过程中不要断开 USB。中断通常只需重新连接一次，不会损坏设备。</li>
             </ul>
-            <p class="muted">要换到 kiikoread 等第三方固件时，先在电脑执行 <span class="mono">python -m esptool --chip esp32s31 --no-stub --before usb_reset --after no_reset chip-id</span> 让 Plus 停在 ROM 下载模式，再打开对方的刷机页；第三方刷机失败后长按电源彻底断电再上电即可。</p>
+            <p class="muted">如果刚在无名/CloudZao 固件市场装过 CPYOS，设备卡在最后一页，请不要再刷市场里的安装包；市场安装只写 app，修不了分区表。用本页的完整安装一次恢复。要换到 kiikoread 等第三方固件时，也请使用对方提供完整包，不要用单镜像更新。</p>
           </details>
           <p class="muted">开始前建议先备份整片 Flash。刷机不会删除 SD 卡里的书、字体与笔记；除非勾选“清除设备设置”，Wi-Fi 与全部设置也会保留。</p>
         </div>
@@ -401,6 +407,6 @@
 </footer>
 
 <script src="./main.js"></script>
-<script type="module" src="./flash/page.js"></script>
+<script type="module" src="./flash/page.js?v=20261202-transport"></script>
 </body>
 </html>

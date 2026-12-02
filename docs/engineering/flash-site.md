@@ -135,6 +135,14 @@ Plus 的包在发布时带 `plus-` 前缀（0.8.3 的两个目标同名覆盖事
 任何一步失败都会先尝试复位再关闭端口；**失败后不会把设备留在 download 模式**（S31 有专门的
 复位序列，S3 用 `loader.after('hard_reset')`）。
 
+★ Web Serial 端口必须交给 esptool-js 的 `Transport`，**不能**用 `WebUSBSerialPort`。后者是
+WebUSB/CH340 传输层，只有 open/read/write，没有 `connect()`/`readLoop()`；
+`ESPLoader.openAndSync()` 的 `await this.transport.connect(...)` 会直接报
+`this.transport.connect is not a function`。更糟的是 Plus 的 S31 首次握手失败时，回退到 S3
+路径会把这个错误当成最终原因显示，掩盖真正的 S31 失败。`site/flash/__tests__/transport.test.mjs`
+钉住了 S3/S31 两条传输层都有 `connect()`，并禁止 `browser.js` 再实例化 `WebUSBSerialPort`；
+`connectAny()` 在两条路径都失败时必须同时报出两个原因。
+
 ## 6. 页面文案与状态（`site/flash/page.js`）
 
 连接后卡片只回答四个问题：设备是什么、当前固件是什么、目标版本是什么、会不会丢数据。
@@ -144,7 +152,7 @@ Plus 的包在发布时带 `plus-` 前缀（0.8.3 的两个目标同名覆盖事
 ## 7. 回归与验证
 
 ```bash
-# 纯逻辑 + 假 loader 驱动的写入序列（34 项，Node 自带 test runner）
+# 纯逻辑 + 假 loader 驱动的写入序列（37 项，Node 自带 test runner）
 node --test "site/flash/__tests__/*.test.mjs"
 
 # 计划生成、跨语言一致性、发布资产一致性（17 项）与发版兼容门禁（6 项，含按设备选表）

@@ -7,7 +7,7 @@
  * user actually has at this point.
  */
 
-import { cancel, run } from './browser.js';
+import { cancel, run } from './browser.js?v=20261202-transport';
 import { actionLabel } from './plan.js';
 
 const $ = (id) => document.getElementById(id);
