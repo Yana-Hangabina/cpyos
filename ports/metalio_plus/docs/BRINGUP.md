@@ -493,10 +493,14 @@ default, and the bottom tab labels fit the screen.
   implements the small Arduino surface the JJWXC cookie-import page uses
   (on/onNotFound/begin/send/arg) on top of `esp_http_server`, so the import page
   works without the Arduino network shell.
-- **Web pages are served gzip-compressed**: `scripts/gen_web_pages.py` emits gzip
-  blobs (`kFilesPageZh`, … plus a `…Len`) and `web_transfer.cpp` answers with
-  `Content-Encoding: gzip`. The two Files pages alone shrink from ~465 KB to
-  ~80 KB of flash.
+- **Web pages: only the small ones are embedded.** `scripts/gen_web_pages.py`
+  emits gzip blobs for the home and font pages (`kHomePageZh`, `kFontsPageZh`, …
+  plus a `…Len`); `web_transfer.cpp` answers with `Content-Encoding: gzip`. The
+  file-transfer page and JSZip (~154 KB of gzip) are served from the shared
+  `web_pack.dat` in the data partition through `src/network/WebAssets.cpp`,
+  exactly like Read Pico. The pack is part of the data manifest; a stale pack is
+  rejected whole and `/files` shows the recovery page. The shared
+  `FilesPage.html` declares the `PLUS` 1216×684 profile itself.
 - **USB MSC leaves on its own**: the storage callback sees the host release the
   volume (`MOUNT_COMPLETE` back to the app mount point) and the shell reboots,
   so a transfer no longer strands the device in U-disk mode.

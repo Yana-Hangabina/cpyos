@@ -19,7 +19,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
-#include <sstream>
 #include <vector>
 
 HalStorage HalStorage::instance;
@@ -64,12 +63,20 @@ std::string configuredStorageRoot() {
 }
 
 bool containsUnsafeSegment(const std::string &path) {
-  std::stringstream stream(path);
-  std::string segment;
-  while (std::getline(stream, segment, '/')) {
-    if (segment == "..") {
+  // Hand-rolled split: <sstream> pulls the iostream/locale facets into the
+  // image (~100 KB on this target) for one three-line path check.
+  for (size_t start = 0; start <= path.size();) {
+    size_t end = path.find('/', start);
+    if (end == std::string::npos) {
+      end = path.size();
+    }
+    if (end - start == 2 && path[start] == '.' && path[start + 1] == '.') {
       return true;
     }
+    if (end == path.size()) {
+      break;
+    }
+    start = end + 1;
   }
   return false;
 }

@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
-"""Inline the shared CPYOS web pages into a C++ include for the Plus server.
+"""Inline the small CPYOS pages into a C++ include for the Plus server.
 
-The shared FilesPage.html is a template with `<!--#include file="../shared/...">`
-directives. The port serves the resolved page from flash, so this script expands
-the includes and emits a header with a raw string literal per language.
+The file-transfer page and JSZip are served from the shared web asset pack in
+the data partition (src/network/WebAssets.cpp), exactly like Read Pico: they are
+~154 KB of gzip data and do not belong in app0. Only the home and font pages
+stay embedded -- they are small, and "/" must work even when the pack is
+missing.
+
+The shared FilesPage.html declares the Metalio Plus panel profile itself, so the
+pack built from it has the correct 1216x684 image target for this device.
 
     python3 scripts/gen_web_pages.py --out build/web_pages.inc
 """
@@ -11,41 +16,22 @@ the includes and emits a header with a raw string literal per language.
 from __future__ import annotations
 
 import argparse
-import re
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PORT = HERE.parent
 REPO = PORT.parents[1]
 HTML = REPO / "src" / "network" / "html"
-INCLUDE = re.compile(r'<!--#include file="([^"]+)"\s*-->')
 
-PAGES = (("en", "FilesPage.html", "kFilesPageEn"), ("zh-CN", "FilesPage.html", "kFilesPageZh"),
-         ("en", "FontsPage.html", "kFontsPageEn"), ("zh-CN", "FontsPage.html", "kFontsPageZh"),
+PAGES = (("en", "FontsPage.html", "kFontsPageEn"), ("zh-CN", "FontsPage.html", "kFontsPageZh"),
          ("en", "HomePage.html", "kHomePageEn"), ("zh-CN", "HomePage.html", "kHomePageZh"))
 
 
-def expand(path: Path) -> str:
-    text = path.read_text(encoding="utf-8")
-
-    def repl(match: re.Match[str]) -> str:
-        target = (path.parent / match.group(1)).resolve()
-        return expand(target)
-
-    text = INCLUDE.sub(repl, text)
-    # Teach the shared page about this panel so "auto" image conversion uses the
-    # real 1216x684 target instead of falling back to the X4 profile.
-    text = text.replace("const DEVICE_PROFILES = {",
-                        "const DEVICE_PROFILES = {\n  PLUS: { width: 1216, height: 684, label: 'Metalio Plus' },")
-    text = text.replace("const STATUS_DEVICE_MAP = {",
-                        "const STATUS_DEVICE_MAP = {\n  cpyos_metalio_plus: 'PLUS',")
-    return text
-
-
-def literal(name: str, text: str) -> str:
-    "Emit the page as a gzip blob: the browser decompresses it, the device keeps\n    # only ~5x smaller bytes in flash (the pages are mostly inline JS/CSS)."
+def literal(name: str, source: Path) -> str:
+    "Emit the page as gzip: the browser inflates it and flash keeps ~5x less."
     import gzip
 
+    text = source.read_text(encoding="utf-8")
     data = gzip.compress(text.encode("utf-8"), compresslevel=9, mtime=0)
     lines = []
     for i in range(0, len(data), 24):
@@ -66,7 +52,7 @@ def main() -> int:
         source = HTML / language / filename
         if not source.is_file():
             raise SystemExit(f"missing {source}")
-        chunks.append(literal(symbol, expand(source)))
+        chunks.append(literal(symbol, source))
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text("".join(chunks), encoding="utf-8")
     print(f"wrote {args.out} ({args.out.stat().st_size:,} B)")

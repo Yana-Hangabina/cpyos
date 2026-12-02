@@ -206,6 +206,10 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
     FREEINK_DEVICE_READPICO=1
     SIMULATOR_DEVICE_READPICO=1
     BOARD_HAS_PSRAM=1
+    # The file-transfer page and JSZip are ~154 KB of gzip data. Read them from
+    # the shared web pack in the data partition (same bytes/schema as Read Pico)
+    # instead of embedding them in app0; the home and font pages stay embedded.
+    CROSSPOINT_WEB_ASSETS_FROM_PARTITION=1
     # Activity-layer LOG_* were compiled out without these: the browser and
     # JJWXC reported nothing at all on the console. DBG is kept for bring-up;
     # lower to 1 for a quieter product build.

@@ -18,8 +18,17 @@ class WebFontsTest(unittest.TestCase):
         self.assertGreaterEqual(SOURCE.count("sdFontSystem.markRegistryDirty()"), 2)
 
     def test_official_pages_are_embedded(self):
-        for symbol in ("kFilesPageZh", "kFontsPageZh", "kHomePageZh", "kHomePageEn"):
+        # FilesPage/JSZip moved to the shared data-partition pack; only the small
+        # home and font pages stay in app0.
+        for symbol in ("kFontsPageZh", "kHomePageZh", "kHomePageEn"):
             self.assertIn(symbol, GEN)
+        self.assertNotIn("kFilesPage", GEN)
+
+    def test_files_page_is_served_from_the_asset_pack(self):
+        self.assertIn("web_assets::Asset::FilesPage", SOURCE)
+        self.assertIn("web_assets::Asset::JsZip", SOURCE)
+        self.assertIn("web_assets::begin()", SOURCE)
+        self.assertIn("web_assets::end()", SOURCE)
 
 
 if __name__ == "__main__":

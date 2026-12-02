@@ -21,6 +21,11 @@ variants=(
 
 mkdir -p "$out"
 cd "$here"
+# The shell image serves FilesPage/JSZip from the shared web asset pack. Regenerate
+# the pack and its compile-time schema together, or an edited page leaves app0
+# embedding a signature the flashed pack does not match (the page then falls back
+# to the recovery screen).
+python3 "$here/../../scripts/build_web_pack.py"
 for entry in "${variants[@]}"; do
   name="${entry%%:*}"
   envs="${entry#*:}"

@@ -20,10 +20,7 @@
 #include "font_store.h"
 #include "sleep_wake.h"
 #include <SdCardFontSystem.h>
-#ifndef PROGMEM  // the generated asset header uses the Arduino qualifier
-#define PROGMEM
-#endif
-#include <network/html/js/jszip_minJs.generated.h>
+#include <WebAssets.h>
 
 #include <PinyinDb.h>
 #include <Epub/hyphenation/HyphenationStore.h>
@@ -654,12 +651,19 @@ esp_err_t diagHandler(httpd_req_t* req) {
     return httpd_resp_send(req, body, HTTPD_RESP_USE_STRLEN);
 }
 
-// The official page loads JSZip for folder uploads. The generated header holds
-// the gzip stream; serve it with Content-Encoding so the browser inflates it.
+// The official page loads JSZip for folder uploads. Both it and the file page
+// live in the shared web asset pack (data partition), like Read Pico; app0 has
+// no room for ~154 KB of gzip pages. A missing pack leaves the rest of the
+// server working and /files answers with the recovery page.
 esp_err_t jszipHandler(httpd_req_t* req) {
+    const auto asset = web_assets::view(web_assets::Asset::JsZip, false);
     httpd_resp_set_type(req, "application/javascript");
+    if (!asset) {
+        ESP_LOGE(TAG, "/js/jszip.min.js unavailable");
+        return httpd_resp_send(req, "", 0);
+    }
     httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
-    return httpd_resp_send(req, jszip_minJs, sizeof(jszip_minJs));
+    return httpd_resp_send(req, asset.data, asset.size);
 }
 
 // Settings on the Plus are shared with the CPYOS web server: GET reports a
@@ -722,13 +726,21 @@ esp_err_t homePageHandler(httpd_req_t* req) {
     return sendGzPage(req, zh ? kHomePageZh : kHomePageEn, zh ? kHomePageZhLen : kHomePageEnLen);
 }
 
-// Official CPYOS FilesPage served from flash. The page uses exactly the API
-// implemented below (/api/files, /upload, /mkdir, /rename, /move, /delete), so
-// no Arduino WebServer shim is needed.
+// Official CPYOS FilesPage, served from the shared web asset pack. The page uses
+// exactly the API implemented below (/api/files, /upload, /mkdir, /rename,
+// /move, /delete), so no Arduino WebServer shim is needed.
 esp_err_t filesPageHandler(httpd_req_t* req) {
     const bool zh = std::strstr(req->uri, "/en") == nullptr;
-    httpd_resp_set_type(req, "text/html; charset=utf-8");
-    return sendGzPage(req, zh ? kFilesPageZh : kFilesPageEn, zh ? kFilesPageZhLen : kFilesPageEnLen);
+    const auto asset = web_assets::view(web_assets::Asset::FilesPage, zh);
+    if (!asset) {
+        const char* reason = web_assets::statusText();
+        ESP_LOGE(TAG, "/files unavailable: %s", reason != nullptr ? reason : "no asset pack");
+        size_t size = 0;
+        const char* page = web_assets::recoveryPage(size);
+        httpd_resp_set_type(req, "text/html; charset=utf-8");
+        return httpd_resp_send(req, page, size);
+    }
+    return sendGzPage(req, reinterpret_cast<const unsigned char*>(asset.data), asset.size);
 }
 
 // Official CPYOS FontsPage: list/upload/delete SD-card font families under
@@ -1273,6 +1285,14 @@ bool start() {
         ESP_LOGE(TAG, "httpd_start failed");
         return false;
     }
+    // Load the shared web asset pack (file page + JSZip) from the data
+    // partition. Failure is not fatal: "/" (embedded) and /api/status still
+    // work, and /files falls back to the recovery page that explains the fix.
+    if (!web_assets::begin()) {
+        const char* reason = web_assets::statusText();
+        ESP_LOGW(TAG, "web asset pack unavailable (%s); /files uses the recovery page",
+                 reason != nullptr ? reason : "unknown");
+    }
     const httpd_uri_t page = makeUri("/simple", HTTP_GET, pageHandler);
     const httpd_uri_t home = makeUri("/", HTTP_GET, homePageHandler);
     const httpd_uri_t homeEn = makeUri("/home/en", HTTP_GET, homePageHandler);
@@ -1358,6 +1378,7 @@ bool start() {
 
 void stop() {
     ws_upload::stop();
+    web_assets::end();
     if (s_server == nullptr) return;
     httpd_stop(s_server);
     s_server = nullptr;
