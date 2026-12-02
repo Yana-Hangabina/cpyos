@@ -21,7 +21,7 @@ import { sha256Hex } from './format.js';
 import { createReader } from './reader.js';
 import { detect } from './detect.js';
 import { decide, validatePlan } from './plan.js';
-import { program } from './session.js';
+import { program } from './session.js?v=20261202-session';
 
 const FILTERS = [{ usbVendorId: 0x303a }];
 const DEVICE_BY_CHIP = { 2: 'readpico', 32: 'plus' };

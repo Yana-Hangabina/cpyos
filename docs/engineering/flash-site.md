@@ -49,7 +49,7 @@ JS（`site/flash/format.js`）与 Python（`scripts/install_plan.py`）必须算
 | 芯片 ID / Flash 容量与计划不符 | **拒绝**，说明是哪一个 |
 | 安全启动或 Flash 加密 | **拒绝**（网页不可能完成） |
 | 布局指纹一致 | **升级**：写计划的 `upgradeSlots`（两台都是两个槽），只写 MD5 与发布文件不同的数据包与 PDF 引擎 |
-| 布局指纹不同 | **完整安装**：bootloader + 分区表 + `boot_app0` + 两个槽 + 六个包 + PDF 引擎 |
+| 布局指纹不同 | **完整安装**：写计划里有的 bootloader/分区表/`boot_app0` + 两个槽 + 六个包 + PDF 引擎（Plus 发布不带 `boot_app0`，保留原厂启动记录） |
 | 分区表读不到 | **完整安装**，并在卡片上说明“无法读取” |
 | 某个区域算不出 MD5 | 该区域按“需要更新”处理（宁写不猜） |
 
@@ -135,8 +135,8 @@ Plus 的包在发布时带 `plus-` 前缀（0.8.3 的两个目标同名覆盖事
 2. 一次 `writeFlash`（`eraseAll: false`，压缩）。
 3. 逐 part 用设备端 `flashMd5sum` 与本地 MD5 比对。
 4. 可选：NVS 写 0xFF 并读回校验。
-5. 复核：分区表必须等于计划值（安装）或与写入前逐字节相同（升级）；安装时 otadata 必须等于
-   `boot_app0`，升级时 otadata 必须未被改动。
+5. 复核：分区表必须等于计划值（安装）或与写入前逐字节相同（升级）；计划带 `boot_app0` 时
+   otadata 必须等于它，不带时（Plus）必须与写入前逐字节相同；升级时 otadata 必须未被改动。
 
 任何一步失败都会先尝试复位再关闭端口；**失败后不会把设备留在 download 模式**（S31 有专门的
 复位序列，S3 用 `loader.after('hard_reset')`）。
@@ -149,6 +149,11 @@ WebUSB/CH340 传输层，只有 open/read/write，没有 `connect()`/`readLoop()
 钉住了 S3/S31 两条传输层都有 `connect()`，并禁止 `browser.js` 再实例化 `WebUSBSerialPort`；
 `connectAny()` 在两条路径都失败时必须同时报出两个原因。
 
+★ **Plus 的安装计划没有 `boot-app0`**：它的发布资产只有分区表、应用与数据包，原厂 bootloader
+和 otadata 保留。因此安装复核不能直接取 `role('boot-app0').path`——那会在全部写入完成后抛
+TypeError；没有该 part 时必须断言 otadata **与写入前逐字节相同**。`session.test.mjs` 同时
+钉住了“未改动通过”和“被意外改动必须失败”两个方向。
+
 ## 6. 页面文案与状态（`site/flash/page.js`）
 
 连接后卡片只回答四个问题：设备是什么、当前固件是什么、目标版本是什么、会不会丢数据。
@@ -158,7 +163,7 @@ WebUSB/CH340 传输层，只有 open/read/write，没有 `connect()`/`readLoop()
 ## 7. 回归与验证
 
 ```bash
-# 纯逻辑 + 假 loader 驱动的写入序列（38 项，Node 自带 test runner）
+# 纯逻辑 + 假 loader 驱动的写入序列（40 项，Node 自带 test runner）
 node --test "site/flash/__tests__/*.test.mjs"
 
 # 计划生成、跨语言一致性、发布资产一致性（17 项）与发版兼容门禁（6 项，含按设备选表）

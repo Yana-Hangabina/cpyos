@@ -7,7 +7,7 @@
  * user actually has at this point.
  */
 
-import { cancel, run } from './browser.js?v=20261202-urlbase';
+import { cancel, run } from './browser.js?v=20261202-session';
 import { actionLabel } from './plan.js';
 
 const $ = (id) => document.getElementById(id);
