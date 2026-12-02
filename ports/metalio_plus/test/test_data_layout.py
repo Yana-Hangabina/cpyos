@@ -13,37 +13,24 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 CSV = ROOT / "ports/metalio_plus/partitions_plus_ota.csv"
 
-HEADERS = {
-    "pinyin": None,  # fixed at partition offset 0 by PinyinDb
-    "web": ROOT / "src/network/WebPackFormat.h",
-    "hyphen": ROOT / "lib/Epub/Epub/hyphenation/HyphenationStore.h",
-    "i18n": ROOT / "lib/I18n/I18nPack.h",
-    "emoji": ROOT / "src/EmojiPackFormat.h",
-    "core": ROOT / "src/SystemCoreFont.h",
-}
-CONSTANTS = {
-    "web": "WEB_PACK_PARTITION_OFFSET",
-    "hyphen": "HYPN_PARTITION_OFFSET",
-    "i18n": "I18N_PACK_PARTITION_OFFSET",
-    "emoji": "kPartitionOffset",
-    "core": "kPartitionOffset",
-}
+import sys  # noqa: E402
+
+for _path in (ROOT / "scripts", ROOT / "ports/metalio_plus/scripts"):
+    if str(_path) not in sys.path:
+        sys.path.insert(0, str(_path))
+
+# The offsets live in the owner headers and are parsed in exactly one place
+# (flash_metalio_plus.PACK_OFFSET_HEADERS); this suite must not keep a second
+# copy of the role->(header, constant) table. The shipped core tier comes from
+# the generator, so "which carrier" is a policy fact, not a literal here.
+import flash_metalio_plus as flash  # noqa: E402
+import generate_data_manifest  # noqa: E402
+
+PACKS = ("web", "hyphen", "i18n", "emoji", "core")
 
 
 def spiffs() -> tuple[int, int]:
-    for line in CSV.read_text(encoding="utf-8").splitlines():
-        fields = [f.strip() for f in line.split(",")]
-        if len(fields) >= 5 and fields[1] == "data" and fields[2] == "spiffs":
-            return int(fields[3], 0), int(fields[4], 0)
-    raise AssertionError("%s has no data/spiffs row" % CSV)
-
-
-def offset(header: Path, name: str) -> int:
-    match = re.search(r"\b%s\s*=\s*(0[xX][0-9A-Fa-f]+|\d+)u?\s*;" % name,
-                      header.read_text(encoding="utf-8"))
-    if not match:
-        raise AssertionError("cannot find %s in %s" % (name, header))
-    return int(match.group(1), 0)
+    return flash.parse_partitions(CSV)["spiffs"]
 
 
 class DataLayoutTest(unittest.TestCase):
@@ -51,37 +38,35 @@ class DataLayoutTest(unittest.TestCase):
         base, size = spiffs()
         self.assertEqual(base, 0xCD0000, "the Plus dual-OTA table moved; update this test")
         seen = [("pinyin", 0)]
-        for name in ("web", "hyphen", "i18n", "emoji", "core"):
-            seen.append((name, offset(HEADERS[name], CONSTANTS[name])))
+        for name in PACKS:
+            seen.append((name, flash.pack_offset(name, base) - base))
         for (prev, a), (name, b) in zip(seen, seen[1:]):
             self.assertLess(a, b, "%s (0x%x) must follow %s (0x%x)" % (name, b, prev, a))
             self.assertLess(b, size, "%s (0x%x) is outside the 0x%x partition" % (name, b, size))
 
-    def test_the_plus_partition_still_holds_the_widest_core(self) -> None:
-        # The carrier tier is chosen from the partition (scripts/generate_data_manifest.py),
-        # so a table that shrinks below the 8,105 carrier does not fail a build -- it
-        # quietly ships the 3,500 core and cuts Han coverage on the device that used to
-        # have the most room. Read Pico genuinely cannot hold 8,105; the Plus can, and
-        # that difference is the whole reason the tier is derived instead of hardcoded.
+    def test_the_plus_partition_keeps_room_for_the_widest_core(self) -> None:
+        # Capacity floor, not the shipped tier: what actually ships is
+        # generate_data_manifest.CORE_TIER_POLICY (today 3,500). This test only
+        # guards headroom so a future table edit cannot silently remove the
+        # option of carrying the 8,105 face without anyone noticing.
         import zlib
 
         raw = (ROOT / "assets/fonts/CPYOSHanSansSC-Regular-8105.ttf").read_bytes()
         packer = zlib.compressobj(9, zlib.DEFLATED, -15)
         carrier = 32 + len(packer.compress(raw) + packer.flush())
-        _base, size = spiffs()
-        core_off = offset(HEADERS["core"], CONSTANTS["core"])
+        base, size = spiffs()
+        core_off = flash.pack_offset("core", base) - base
         self.assertLessEqual(
             core_off + carrier, size,
-            "the Plus data partition no longer holds the 8,105-glyph reading core "
-            "(needs 0x%x bytes at 0x%x, partition is 0x%x); regenerating the manifest "
-            "will fall back to the 3,500 tier" % (carrier, core_off, size))
+            "the Plus data partition no longer holds an 8,105-glyph reading core "
+            "(needs 0x%x bytes at partition+0x%x, partition is 0x%x)" % (carrier, core_off, size))
 
     def test_reserved_factory_bytes_are_untouched(self) -> None:
         # pinyin ends well before the 0x80000 hole; hyphen starts after it.
         base, size = spiffs()
         reserved = 0x80000
-        self.assertLess(offset(HEADERS["web"], CONSTANTS["web"]), reserved)
-        self.assertGreater(offset(HEADERS["hyphen"], CONSTANTS["hyphen"]), reserved)
+        self.assertLess(flash.pack_offset("web", base) - base, reserved)
+        self.assertGreater(flash.pack_offset("hyphen", base) - base, reserved)
         self.assertLess(reserved, size)
 
 
@@ -116,10 +101,10 @@ class ManifestDrivenAddressesTest(unittest.TestCase):
 
     def test_addresses_match_the_headers(self) -> None:
         base, _size = spiffs()
-        for name in CONSTANTS:
+        for name in PACKS:
             row = next((r for r in self.rows if r["name"] == name), None)
             self.assertIsNotNone(row, f"manifest has no {name} row")
-            want = base + offset(HEADERS[name], CONSTANTS[name])
+            want = flash.pack_offset(name, base)
             self.assertEqual(int(row["address"]), want,
                              "%s: manifest says 0x%X, headers say 0x%X"
                              % (name, int(row["address"]), want))
@@ -127,19 +112,29 @@ class ManifestDrivenAddressesTest(unittest.TestCase):
     def test_core_resolves_to_the_tiered_carrier(self) -> None:
         core = self.dm.blob(ROOT, self.MANIFEST, "core")
         self.assertIsNotNone(core, "manifest names no readable core blob")
-        self.assertEqual(core.name, "cjk_core_8105.dat",
-                         "the Plus partition holds the wide carrier; the alias cannot prove it")
+        expected = "cjk_core_%s.dat" % generate_data_manifest.CORE_TIER_POLICY
+        self.assertEqual(core.name, expected,
+                         "the shipped core must follow CORE_TIER_POLICY; a different "
+                         "carrier here means the manifest and the policy disagree")
         self.assertEqual(self.flash.core_blob(None), core)
 
     def test_pack_address_refuses_a_mismatched_blob(self) -> None:
-        # Negative control: hand the packer the other tier under the core row. It is a
-        # valid CPFZ carrier, so a header check would pass it -- only size/sha against the
-        # manifest catches it.
-        other = ROOT / "build/cjk_core_3500.dat"
-        if not other.is_file():
-            self.skipTest("no cjk_core_3500.dat to test the guard against")
-        with self.assertRaises(SystemExit):
-            self.pack.pack_address(self.rows, other, "core")
+        # Negative control: a *valid* CPFZ carrier of the wrong content must be refused
+        # by the size/sha cross-check, not by a header sniff. Built here so the test does
+        # not depend on which tiers happen to be in build/.
+        import struct
+        import tempfile
+        import zlib
+
+        raw = b"\x5a" * 4096
+        packer = zlib.compressobj(9, zlib.DEFLATED, -15)
+        packed = packer.compress(raw) + packer.flush()
+        header = b"CPFZ" + struct.pack("<HHIII", 1, 32, len(raw), zlib.crc32(raw), len(packed))
+        with tempfile.TemporaryDirectory() as tmp:
+            other = Path(tmp) / "cjk_core_other.dat"
+            other.write_bytes(header + bytes(12) + packed)
+            with self.assertRaises(SystemExit):
+                self.pack.pack_address(self.rows, other, "core")
 
     def test_no_hardcoded_pack_addresses_remain(self) -> None:
         text = (ROOT / "ports/metalio_plus/scripts/package_metalio_plus.py").read_text(encoding="utf-8")

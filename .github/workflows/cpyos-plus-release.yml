@@ -96,8 +96,34 @@ jobs:
           printf '%s\n' "$JJWXC_DEPLOY_KEY" > "$HOME/.ssh/jjwxc"
           chmod 600 "$HOME/.ssh/jjwxc"
           export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/jjwxc -o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes"
-          git clone --depth 1 git@github.com:Yana-Hangabina/cpyos-jjwxc.git src/jjwxc
+          git clone git@github.com:Yana-Hangabina/cpyos-jjwxc.git src/jjwxc
+          # release-lock.json names the exact private-repo commit the release was verified
+          # against; without it the build silently follows main, which is how a fix can be
+          # "in the release" while the device runs the previous private component.
+          if [ -f release-lock.json ]; then
+            LOCK=$(python3 -c "import json;print(json.load(open('release-lock.json'))['private_component']['commit'])")
+            git -C src/jjwxc fetch --depth 1 origin "$LOCK"
+            git -C src/jjwxc checkout -q FETCH_HEAD
+            echo "private component pinned at $LOCK"
+          else
+            echo "no release-lock.json in this tree; building against main"
+          fi
           test -f src/jjwxc/app/JjwxcActivity.cpp
+
+      # Nothing in this workflow used to run the host tests, so a stale flash
+      # planner / bundler / release-notes check stayed invisible until a device
+      # behaved oddly (AGENTS.md §70.5).  These are seconds; the firmware build
+      # below is minutes.
+      - name: "Gate: Python host tests (flash planner, packs, release notes)"
+        run: |
+          set -euo pipefail
+          python3 -m unittest \
+            ports.metalio_plus.test.test_flash_metalio_plus \
+            ports.metalio_plus.test.test_flash_plus_data \
+            ports.metalio_plus.test.test_stage_port_packs \
+            scripts.tests.test_plus_release_bundle \
+            scripts.tests.test_plus_packs_manifest \
+            scripts.tests.test_release_notes_gate -v
 
       - name: Build the Plus shell image
         run: |
@@ -225,6 +251,36 @@ jobs:
           # The bundler also re-verifies every blob against the manifest digest,
           # so the two targets' packs cannot be mixed up inside one bundle.
           python3 scripts/plus_release_bundle.py --out "dist/cpyos-plus/$BASE"
+          # The device-side pack channel (plus-packs.txt). CloudZao publishes one app
+          # image and no data partition, so after a market update the language pack, the
+          # emoji set, pinyin, hyphenation and the reading core are the previous build's
+          # -- English fallback and tofu, with nothing on screen explaining it. This list
+          # lets the device repair them from the release itself, and it is generated for
+          # *this version* (never `latest`) because packs are tied to the image's i18n key
+          # set and core tier. The app asks for `cpyos-<base>` first and `cpyos-plus-<base>`
+          # second (src/network/PackRelease.h), so a list published here is found whether the
+          # release is shared with Read Pico or tagged for Plus alone.
+          #
+          # --asset-prefix must stay in step with the bundler: the names here are the
+          # names plus_release_bundle.py publishes (plus-<build file>), and
+          # scripts/tests/test_plus_packs_manifest.py is what keeps the two equal.
+          python3 scripts/generate_pack_manifest.py \
+            --manifest build/data_manifest_plus.txt \
+            --asset-prefix plus- \
+            --out build/plus-packs.txt
+          cp build/plus-packs.txt "dist/cpyos-plus/$BASE/plus-packs.txt"
+          # A list that names an asset this release does not carry is a 404 per pack on the
+          # device, reported only as "download failed". Refuse to publish it instead.
+          python3 - "$BASE" <<'PY'
+          import pathlib, sys
+          dist = pathlib.Path("dist/cpyos-plus") / sys.argv[1]
+          names = [line.split()[0] for line in (dist / "plus-packs.txt").read_text().splitlines()
+                   if line and not line.startswith("#")]
+          missing = [n for n in names if not (dist / n).is_file()]
+          if not names or missing:
+              sys.exit(f"plus-packs.txt names {len(names)} assets, missing from this release: {missing}")
+          print(f"plus-packs.txt names {len(names)} assets, all present")
+          PY
           (cd "dist/cpyos-plus/$BASE" && sha256sum * > plus-SHA256SUMS)
 
       - name: Publish to the CloudZao firmware market

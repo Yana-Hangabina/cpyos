@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <HalDisplay.h>
 #include <HalPowerManager.h>
+#include <I18n.h>
 #include <WiFi.h>
 #include <Logging.h>
 #include <Memory.h>
@@ -11,6 +12,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <string>
 
 #include "BackgroundWork.h"
 #include "NetworkStartup.h"
@@ -25,8 +27,55 @@ void otaProgress(size_t done, size_t total, void* ctx) {
   if (auto* self = static_cast<PlusOtaActivity*>(ctx)) self->publishProgress(done, total);
 }
 
+// Wire format for plus_ota::installPacks(): same (done, total) shape as the firmware
+// download, so the one progress bar serves both.
+void packProgress(size_t done, size_t total, void* ctx) {
+  if (auto* self = static_cast<PlusOtaActivity*>(ctx)) self->publishProgress(done, total);
+}
+
 bool hit(const Rect& r, int x, int y) {
   return x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
+}
+
+// The data-pack row's value. Technical, language-neutral, and deliberately not a new
+// translation key: the English i18n blob has ~6 bytes of headroom, and a pack state is a
+// technical fact ("i18n stale", "core 3500/8105") before it is prose. The two labels that
+// are real prose reuse keys this tree already ships for the Read Pico pack channel.
+std::string packValueFor(const plus_ota::PackStatus& packs, const size_t done, const size_t total) {
+  char percent[8];
+  switch (packs.state) {
+    case plus_ota::PackState::NotChecked:
+      return "-";
+    case plus_ota::PackState::InSync:
+    case plus_ota::PackState::Done:
+      return "OK";
+    case plus_ota::PackState::Mismatch:
+      return tr(STR_UPDATE);
+    case plus_ota::PackState::Applying:
+      if (total == 0) return "...";
+      std::snprintf(percent, sizeof(percent), "%u%%", static_cast<unsigned>(done * 100 / total));
+      return percent;
+    case plus_ota::PackState::Failed:
+      return tr(STR_ERROR_MSG);
+  }
+  return "-";
+}
+
+// One ASCII line saying *which* part of the pack set is off, so the user is not asked to
+// trust a colour. `core -/-` means "not checked", which is different from "wrong".
+std::string packDetailFor(const plus_ota::PackStatus& packs) {
+  std::string out = "i18n ";
+  out += packs.languagePackKnown ? (packs.languagePackStale ? "stale" : "ok") : "?";
+  out += " | core ";
+  out += packs.installedTier.empty() ? "?" : packs.installedTier;
+  out += "/";
+  out += packs.expectedTier.empty() ? "-" : packs.expectedTier;
+  if (packs.packCount > 0) {
+    out += " | ";
+    out += std::to_string(packs.packCount);
+    out += " packs";
+  }
+  return out;
 }
 }  // namespace
 
@@ -96,6 +145,16 @@ void PlusOtaActivity::startInstall(const plus_ota::Info& info) {
   startJob(Job::Install);
 }
 
+// Data packs: fetch this version's manifest, then write only what differs. Unlike the
+// firmware check this needs no CloudZao identity -- packs are GitHub release assets.
+void PlusOtaActivity::startPackSync() {
+  if (busy()) return;
+  packsError_.clear();
+  progressBytes_.store(0);
+  progressTotal_.store(0);
+  startJob(Job::Packs);
+}
+
 // Silent connect to the last saved AP on the UI task (the worker must not touch
 // the renderer). OTA needs the radio for the check and the download.
 bool PlusOtaActivity::ensureWifi() {
@@ -134,7 +193,7 @@ void PlusOtaActivity::startJob(const Job job) {
   job_ = job;
   cancelRequested_ = false;
   workerDone_.store(false);
-  stage_.store(job == Job::Check ? 0 : 1);
+  stage_.store(job == Job::Check ? 0 : job == Job::Packs ? 3 : 1);
   if (job == Job::Check) state_ = State::Checking;
   // Internal stack on purpose: the install step erases/writes internal flash,
   // and a PSRAM stack trips esp_task_stack_is_sane_cache_disabled() during the
@@ -170,6 +229,14 @@ void PlusOtaActivity::runWorker() {
     stage_.store(0);
     return;
   }
+  if (job_ == Job::Packs) {
+    // This task has an internal stack on purpose (see startJob), which is what the pack
+    // writer requires: it erases the data partition, and that would remove a PSRAM-stack
+    // caller's own stack mid-image.
+    std::string error;
+    if (!plus_ota::installPacks(packProgress, this, &cancelRequested_, error)) packsError_ = error;
+    return;
+  }
   // Install: download first (informational), then flash.
   stage_.store(1);
   std::string error;
@@ -190,11 +257,33 @@ void PlusOtaActivity::runWorker() {
 
 void PlusOtaActivity::pollWorker() {
   if (worker_ == nullptr || !workerDone_.load()) return;
-  const bool wasInstall = job_ == Job::Install;
+  const Job finished = job_;
   reapWorker();
   job_ = Job::None;
+  if (finished == Job::Packs) {
+    packs_ = plus_ota::packStatus();
+    packsDirty_ = false;
+    if (packs_.state == plus_ota::PackState::Done) {
+      // The language pack and the core face are read once at boot, so a restart is what
+      // makes the new bytes take effect -- same handshake as a firmware install.
+      state_ = State::Done;
+      rebootPending_ = true;
+      rebootForPacks_ = true;
+      rebootAt_ = millis() + 1500;
+    } else if (!packsError_.empty() && packsError_ != "cancelled") {
+      // The pack row carries the reason; the firmware state line stays as it was so the
+      // user can still check/install the app from the same page.
+      state_ = State::Failed;
+      error_ = packsError_;
+    } else {
+      state_ = State::Idle;
+      error_.clear();
+    }
+    requestUpdate();
+    return;
+  }
   if (state_ == State::Failed) return;
-  if (!wasInstall) {
+  if (finished != Job::Install) {
     if (!info_.ok) {
       setError(info_.error.empty() ? "cannot check for updates" : info_.error);
     } else if (!info_.hasUpdate) {
@@ -209,6 +298,7 @@ void PlusOtaActivity::pollWorker() {
     } else {
       state_ = State::Done;
       rebootPending_ = true;
+      rebootForPacks_ = false;
       rebootAt_ = millis() + 1500;
     }
   }
@@ -260,6 +350,15 @@ void PlusOtaActivity::loop() {
     LOG_INF("OTA", "rebooting into the new slot");
     esp_restart();
   }
+  // The pack verdict reads internal flash (language pack header, core carrier), so it is
+  // taken here on the UI task: a pushed activity's onEnter() can run on the render task,
+  // whose stack is in PSRAM, and a refused read there must not be turned into a verdict.
+  if (packsDirty_) {
+    const auto before = packs_.state;
+    packs_ = plus_ota::inspectPacks();
+    packsDirty_ = false;
+    if (packs_.state != before) requestUpdate();
+  }
   int x = 0, y = 0;
   if (mappedInput.wasScreenTapped(x, y)) {
     if (hit(primaryRect_, x, y)) {
@@ -268,6 +367,12 @@ void PlusOtaActivity::loop() {
     }
     if (hit(secondaryRect_, x, y)) {
       onSecondary();
+      return;
+    }
+    // The whole pack card is the target: the capsule is small and this is the only way to
+    // repair a stale data partition without a computer.
+    if (!busy() && hit(packsRect_, x, y)) {
+      startPackSync();
       return;
     }
   }
@@ -325,6 +430,51 @@ void PlusOtaActivity::render(RenderLock&&) {
   infoRow("设备 ID", plus_ota::deviceId());
   y += cardH + 18;
 
+  // Data packs. This card exists because CloudZao publishes one app image and no data
+  // partition: after a market update the language pack and the reading core are the
+  // previous build's, which reads as English fallback and tofu with no explanation on
+  // screen. Its state is taken from the device (language pack key set + core tier), not
+  // from the network, so it is already right on the first frame after a market update.
+  {
+    const plus_ota::PackStatus packs = packs_;
+    const int pillH = 44;
+    const int packH = pad * 2 + pillH + 6 + line10;
+    renderer.drawRoundedRect(x, y, cardW, packH, 2, 16, true);
+    const int innerY = y + pad;
+    renderer.drawText(UI_12_FONT_ID, x + pad, innerY + (pillH - line12) / 2, tr(STR_UPDATE_PACKS));
+    std::string detail = packDetailFor(packs);
+    if (packs.state == plus_ota::PackState::Applying && progressTotal_.load() > 0) {
+      detail += " | ";
+      detail += std::to_string(progressBytes_.load() / 1024);
+      detail += "/";
+      detail += std::to_string(progressTotal_.load() / 1024);
+      detail += " KB";
+    } else if (!packs.error.empty() && packs.state == plus_ota::PackState::Failed) {
+      detail += " | ";
+      detail += packs.error;
+    }
+    renderer.drawText(UI_10_FONT_ID, x + pad, innerY + pillH, detail.c_str());
+
+    // The action sits on the card's right edge; the card as a whole is the hit target.
+    // Filled when it can run, outlined while a job owns the network/flash.
+    const std::string value = packValueFor(packs, progressBytes_.load(), progressTotal_.load());
+    const bool actionable = !busy() && packs.state != plus_ota::PackState::Applying;
+    const int valueW = renderer.getTextWidth(UI_10_FONT_ID, value.c_str());
+    const int chipW = std::max(96, valueW + 32);
+    const int chipH = 40;
+    const int chipX = x + cardW - pad - chipW;
+    const int chipY = innerY + (pillH - chipH) / 2;
+    if (actionable) {
+      renderer.fillRoundedRect(chipX, chipY, chipW, chipH, chipH / 2, Color::Black);
+    } else {
+      renderer.drawRoundedRect(chipX, chipY, chipW, chipH, 2, chipH / 2, true);
+    }
+    renderer.drawText(UI_10_FONT_ID, chipX + (chipW - valueW) / 2, chipY + (chipH - line10) / 2, value.c_str(),
+                      actionable, actionable ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
+    packsRect_ = Rect{x, y, cardW, packH};
+    y += packH + 18;
+  }
+
   char buf[192];
   switch (state_) {
     case State::Checking:
@@ -361,7 +511,8 @@ void PlusOtaActivity::render(RenderLock&&) {
       renderer.drawText(UI_12_FONT_ID, x + 4, y, "正在写入新版本…");
       break;
     case State::Done:
-      renderer.drawText(UI_12_FONT_ID, x + 4, y, "更新已写入，正在重启…", true, EpdFontFamily::BOLD);
+      renderer.drawText(UI_12_FONT_ID, x + 4, y, rebootForPacks_ ? "数据包已写入，正在重启…" : "更新已写入，正在重启…",
+                        true, EpdFontFamily::BOLD);
       break;
     case State::Failed:
       renderer.drawText(UI_12_FONT_ID, x + 4, y, "更新失败", true, EpdFontFamily::BOLD);

@@ -34,6 +34,7 @@ python3 -m unittest ports.metalio_plus.test.test_package_metalio_plus \
                    ports.metalio_plus.test.test_reference_inventory \
                    ports.metalio_plus.test.test_pdf_port \
                    ports.metalio_plus.test.test_flash_plus_data \
+                   ports.metalio_plus.test.test_stage_port_packs \
                    ports.metalio_plus.test.test_data_layout
 
 bundle="$root/../../artifacts/cpyos-metalio-plus-0.0.0-untested.zip"

@@ -70,6 +70,25 @@ VENDOR_PARTITIONS_CSV = PORT_DIR / "partitions_vendor.csv"
 PARTITION_TABLE_OFFSET = 0x8000
 PARTITION_TABLE_READ = 0x1000
 
+# Where every data pack lives inside the spiffs partition. The owner header is
+# the single source of truth: the firmware loader reads the same constant at
+# runtime and scripts/generate_data_manifest.py reads it too, so the flasher,
+# the manifest and the device cannot drift apart. `None` means "partition
+# offset 0" (PinyinDb always reads the very first sector).
+PACK_OFFSET_HEADERS: dict[str, tuple[Path, str] | None] = {
+    "pinyin": None,
+    "web": (REPO / "src" / "network" / "WebPackFormat.h", "WEB_PACK_PARTITION_OFFSET"),
+    "hyphen": (REPO / "lib" / "Epub" / "Epub" / "hyphenation" / "HyphenationStore.h",
+               "HYPN_PARTITION_OFFSET"),
+    "i18n": (REPO / "lib" / "I18n" / "I18nPack.h", "I18N_PACK_PARTITION_OFFSET"),
+    "emoji": (REPO / "src" / "EmojiPackFormat.h", "kPartitionOffset"),
+    "core": (REPO / "src" / "SystemCoreFont.h", "kPartitionOffset"),
+}
+# Pack order of each CPYOS layout. `port` (single-slot, legacy) predates the web
+# pack; `port-ota` is the product table and carries all six.
+PORT_PACKS = ("pinyin", "hyphen", "i18n", "emoji", "core")
+PORT_OTA_PACKS = ("pinyin", "web", "hyphen", "i18n", "emoji", "core")
+
 
 def parse_size(text: str) -> int:
     text = text.strip()
@@ -163,6 +182,15 @@ def read_constant(header: Path, name: str) -> int:
     if not match:
         raise SystemExit(f"{header}: cannot read {name}")
     return int(match.group(1), 0)
+
+
+def pack_offset(label: str, spiffs_base: int) -> int:
+    """Absolute flash address of one data pack, read from its owner header."""
+    entry = PACK_OFFSET_HEADERS[label]
+    if entry is None:
+        return spiffs_base
+    header, constant = entry
+    return spiffs_base + read_constant(header, constant)
 
 
 def describe(app: Path) -> tuple[str, str]:
@@ -270,31 +298,15 @@ def build_plan(args) -> tuple[list[tuple[int, Path]], str]:
             i18n = getattr(args, "i18n", None) or PORT_DIR / "build" / "i18n_pack.dat"
             emoji = getattr(args, "emoji", None) or REPO / "build" / "emoji.dat"
             core = core_blob(getattr(args, "core", None))
-            for label, path in (("pinyin", pinyin), ("web", web), ("hyphen", hyphen),
-                                ("i18n", i18n), ("emoji", emoji), ("core", core)):
+            packs = (("pinyin", pinyin), ("web", web), ("hyphen", hyphen),
+                     ("i18n", i18n), ("emoji", emoji), ("core", core))
+            for label, path in packs:
                 if not path.is_file():
                     raise SystemExit(f"missing {label} pack {path} (use --no-data to skip packs)")
-            offsets = {
-                "pinyin": spiffs_base,
-                "web": spiffs_base + read_constant(REPO / "src" / "network" / "WebPackFormat.h",
-                                                   "WEB_PACK_PARTITION_OFFSET"),
-                "hyphen": spiffs_base + read_constant(
-                    REPO / "lib" / "Epub" / "Epub" / "hyphenation" / "HyphenationStore.h",
-                    "HYPN_PARTITION_OFFSET"),
-                "i18n": spiffs_base + read_constant(REPO / "lib" / "I18n" / "I18nPack.h",
-                                                    "I18N_PACK_PARTITION_OFFSET"),
-                "emoji": spiffs_base + read_constant(REPO / "src" / "EmojiPackFormat.h",
-                                                     "kPartitionOffset"),
-                "core": spiffs_base + read_constant(REPO / "src" / "SystemCoreFont.h",
-                                                    "kPartitionOffset"),
-            }
-            check_ranges([(label, offsets[label], path.stat().st_size)
-                          for label, path in (("pinyin", pinyin), ("web", web), ("hyphen", hyphen),
-                                              ("i18n", i18n), ("emoji", emoji), ("core", core))],
-                         spiffs_base, spiffs_size)
-            for label, path in (("pinyin", pinyin), ("web", web), ("hyphen", hyphen),
-                                ("i18n", i18n), ("emoji", emoji), ("core", core)):
-                segments.append((offsets[label], path))
+            check_ranges([(label, pack_offset(label, spiffs_base), path.stat().st_size)
+                          for label, path in packs], spiffs_base, spiffs_size)
+            for label, path in packs:
+                segments.append((pack_offset(label, spiffs_base), path))
         segments.sort(key=lambda item: item[0])
         return segments, version
 
@@ -340,29 +352,16 @@ def build_plan(args) -> tuple[list[tuple[int, Path]], str]:
         # generate_emoji_pack.py writes into the repository-level build/ dir.
         emoji = getattr(args, "emoji", None) or REPO / "build" / "emoji.dat"
         core = core_blob(getattr(args, "core", None))
-        for label, path in (("pinyin", pinyin), ("hyphen", hyphen), ("i18n", i18n), ("emoji", emoji),
-                            ("core", core)):
+        # PinyinDb reads the spiffs partition from offset 0; every other pack's
+        # offset comes from its owner header (see PACK_OFFSET_HEADERS).
+        packs = (("pinyin", pinyin), ("hyphen", hyphen), ("i18n", i18n), ("emoji", emoji),
+                 ("core", core))
+        for label, path in packs:
             if not path.is_file():
                 raise SystemExit(f"missing {label} pack {path} (use --no-data to skip packs)")
-        # PinyinDb reads the spiffs partition from offset 0; the hyphenation
-        # container offset comes from the loader header (0x90000).
-        pinyin_off = spiffs_base
-        hyphen_off = spiffs_base + read_constant(
-            REPO / "lib" / "Epub" / "Epub" / "hyphenation" / "HyphenationStore.h",
-            "HYPN_PARTITION_OFFSET")
-        i18n_off = spiffs_base + read_constant(REPO / "lib" / "I18n" / "I18nPack.h",
-                                               "I18N_PACK_PARTITION_OFFSET")
-        emoji_off = spiffs_base + read_constant(REPO / "src" / "EmojiPackFormat.h",
-                                                "kPartitionOffset")
-        core_off = spiffs_base + read_constant(REPO / "src" / "SystemCoreFont.h",
-                                               "kPartitionOffset")
-        check_ranges([("pinyin", pinyin_off, pinyin.stat().st_size),
-                      ("hyphen", hyphen_off, hyphen.stat().st_size),
-                      ("i18n", i18n_off, i18n.stat().st_size),
-                      ("emoji", emoji_off, emoji.stat().st_size),
-                      ("core", core_off, core.stat().st_size)], spiffs_base, spiffs_size)
-        segments += [(pinyin_off, pinyin), (hyphen_off, hyphen), (i18n_off, i18n), (emoji_off, emoji),
-                     (core_off, core)]
+        check_ranges([(label, pack_offset(label, spiffs_base), path.stat().st_size)
+                      for label, path in packs], spiffs_base, spiffs_size)
+        segments += [(pack_offset(label, spiffs_base), path) for label, path in packs]
     segments.sort(key=lambda item: item[0])
     return segments, version
 

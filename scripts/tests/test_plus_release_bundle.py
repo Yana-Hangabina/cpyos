@@ -141,5 +141,37 @@ class PlusReleaseBundleTest(unittest.TestCase):
         self.assertIn("is 123 B but the manifest says 124 B", str(caught.exception))
 
 
+
+class ReleaseWorkflow(unittest.TestCase):
+    """The manifest the device asks for must be produced by the job that publishes it.
+
+    0.8.8 shipped 44 assets and no plus-packs.txt: the step existed only in the dev tree's
+    copy of this workflow, so the in-device "update data packs" button had nothing to fetch
+    and a market (app-only) upgrade could never repair its language pack. Nothing else
+    noticed, because every other check is about the assets that *are* there.
+    """
+
+    WORKFLOW = REPO / ".github/workflows/cpyos-plus-release.yml"
+
+    def setUp(self):
+        self.text = self.WORKFLOW.read_text(encoding="utf-8")
+
+    def test_the_pack_manifest_is_generated_from_this_build(self):
+        self.assertIn("generate_pack_manifest.py", self.text)
+        self.assertIn("--manifest build/data_manifest_plus.txt", self.text)
+        self.assertIn("--out build/plus-packs.txt", self.text)
+        self.assertIn('cp build/plus-packs.txt "dist/cpyos-plus/$BASE/plus-packs.txt"', self.text)
+
+    def test_the_manifest_is_staged_before_the_checksums_that_cover_it(self):
+        generate = self.text.index("generate_pack_manifest.py")
+        stage = self.text.index("cp build/plus-packs.txt")
+        sums = self.text.index("plus-SHA256SUMS")
+        self.assertLess(generate, stage)
+        self.assertLess(stage, sums)
+
+    def test_a_list_naming_absent_assets_cannot_be_published(self):
+        # The inline check refuses a list that names a file this release does not carry.
+        self.assertIn("missing from this release", self.text)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
