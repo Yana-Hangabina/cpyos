@@ -56,8 +56,65 @@ esp_err_t plus_audio_pa(bool on);
 
 /* Speaker: mono int16 PCM. The sample rate must be plus_audio_sample_rate()
  * (the BH1098 provides a fixed 16 kHz clock in mode 1). Returns frames
- * written, or -1 when the path is not ready. */
+ * written, or -1 when the path is not ready.
+ *
+ * Compatibility wrapper: it now enqueues into the asynchronous media stream
+ * below (it no longer blocks until the samples have left the DMA queue). */
 int plus_audio_write_pcm(const int16_t* mono, int samples);
+
+/* --------------------------------------------------- asynchronous output ----
+ *
+ * One output worker owns the I2S TX path. Producers never write the DMA
+ * directly, so a media file, the AI-voice stream and a UI cue can no longer
+ * interleave samples or fight over the amplifier. The worker mixes a single
+ * media stream with one overlaid cue, owns PA on/off (with a silence hangover),
+ * and ramps volume changes so a key press does not pop.
+ *
+ * All PCM is 16 kHz mono int16, matching the BH1098 mode-1 clock.
+ */
+
+/* Start (or resume) the media stream. Waits for mode 1 and creates the worker
+ * on first use. Returns ESP_ERR_TIMEOUT when the BH1098 handshake did not
+ * finish, ESP_ERR_INVALID_STATE in a Bluetooth mode other than 1. */
+esp_err_t plus_audio_media_open(void);
+
+/* Stop accepting media. The worker drains what is already queued, then parks
+ * with the amplifier off. Use plus_audio_media_flush() first for an immediate
+ * stop. */
+void plus_audio_media_close(void);
+
+/* Queue mono PCM for the media stream. Blocks while the ring is full, up to
+ * timeout_ms; returns the frames accepted (0 when stopped, -1 on bad args). */
+int plus_audio_media_write(const int16_t* mono, int frames, int timeout_ms);
+
+/* Drop queued media without waiting for it to play. */
+void plus_audio_media_flush(void);
+
+/* Frames the media ring can accept right now (0 when the stream is stopped). */
+int plus_audio_media_free(void);
+
+bool plus_audio_media_active(void);
+
+/* Overlay a short UI cue on top of the media stream. `gain` is the absolute
+ * 0..100 output level for the cue (callers combine the cue level with the
+ * user's speaker volume); media uses the user volume set via
+ * plus_audio_set_volume(). A newer cue replaces one already playing. */
+esp_err_t plus_audio_play_cue(const int16_t* mono, int frames, int gain);
+
+/* Change the gain of the cue already playing (and the default for the next
+ * one). Media keeps its own plus_audio_set_volume() level. */
+void plus_audio_set_cue_gain(int gain);
+
+/* Rewind the active cue to its start (used when keys arrive faster than the
+ * cue). Returns false when no cue is active. */
+bool plus_audio_restart_cue(int gain);
+
+void plus_audio_stop_cue(void);
+bool plus_audio_cue_active(void);
+
+/* Stop the media stream, the cue and the worker; the next open restarts them.
+ * Used by mode switches, Wi-Fi reclaim and sleep. */
+void plus_audio_stop_all(void);
 
 /* Microphone: fills interleaved int16 stereo frames (mic + reference), which is
  * what the vendor codec returns; returns frames read, 0 on timeout, -1 when

@@ -77,18 +77,110 @@ The first attempt crashed `plus-console` (12 KiB stack) while the I2S driver
 initialised. I2S init now runs on the audio worker (8 KiB) and the console stack
 is 20 KiB; playback from the UI task was never affected.
 
+## Local file playback and the output engine (2026-12-02)
+
+`/music` on the SD card is the local audio library:
+
+| Container | Decoder | Notes |
+|---|---|---|
+| `.wav` | built-in PCM parser | 8/16/24/32-bit, 1-2 channels, 8-48 kHz; the only seekable format |
+| `.mp3` | vendored minimp3 (CC0) | streamed; duration estimated from the first frame's bitrate |
+| `.opus`, `.ogg` | libopus (the AI-voice dependency) + Ogg page parser | decoded directly at 16 kHz; no seek yet |
+
+Everything is resampled to the BH1098's fixed 16 kHz mono link. 8/12/24/48 kHz
+use the SILK resampler already shipped with `78/esp-opus-encoder`; other rates
+(11.025/22.05/32/44.1 kHz) use a linear resampler. The UI is **Tools -> Music**:
+Confirm plays a file, Confirm pauses/resumes, Up/Down changes track, Left/Right
+seeks +/-10 s (WAV) or changes track (MP3/OGG), Back stops and returns to the
+list. Audio files are also listed in the **file browser** with their
+WAV/MP3/OGG/OPUS format badge (list rows also use a music-note icon; the grid
+keeps its book tile and the badge). Tapping one pushes the player, and Back
+returns to the folder (the file browser stays underneath).
+Playback stops when the player page is popped (no background playback yet).
+
+The code lives in `components/cpyos_media`:
+
+- `plus_media_decoder.cpp` -- WAV/MP3/OGG demux + decode to 16 kHz mono. Decoder
+  objects are allocated in PSRAM because their scratch buffers are tens of KiB.
+- `plus_media_player.cpp` -- one **32 KiB PSRAM-stack** worker; `play/stop/
+  togglePause/seekSeconds`; position/duration/error are atomics so the UI never
+  blocks. Do not shrink that stack: the first device MP3 test used 12 KiB and
+  panicked with a stack-protection fault inside minimp3's `mp3dec_decode_frame`;
+  32 KiB is the working value.
+- The activity is `src/activities/apps/audio/PlusAudioPlayerActivity.cpp`,
+  compiled only under `CROSSPOINT_PLUS_PORT`. MP3/OGG cover extraction
+  (`readCover`: ID3v2 APIC, OpusTags `METADATA_BLOCK_PICTURE`) is implemented,
+  but the 456 px card currently shows the system music-note placeholder:
+  `kShowCover=false` because the 1-bit `drawBitmapCropToFill` path shears the
+  page on this panel. Re-enable it only after that draw path is fixed.
+
+The output path in `plus_audio.c` is now one worker, not direct DMA writes:
+
+- a 1 s PSRAM media ring plus one overlaid cue; media, AI voice, voice-memo and
+  UI cues all enqueue instead of racing `i2s_channel_write()`;
+- the worker owns the PA (on while data is flowing, off after 800 ms of silence)
+  and ramps volume changes; a cue is mixed over the media stream;
+- a Bluetooth mode change, `plus_audio_release_i2s()` (Wi-Fi init) and
+  `plus_audio_shutdown()` stop the worker before touching the channels.
+
+Bench commands:
+
+```
+music play /music/x.mp3   # or .wav/.ogg/.opus
+music                     # state, position/duration, path, error
+music pause               # toggle
+music seek 30             # WAV only
+music stop
+```
+
+Host evidence: `test/media_decode_host_test/` generates 16 k/44.1 k/8-bit WAV,
+MP3 and Ogg-Opus fixtures with ffmpeg and decodes them through the real decoder
+code (WAV seek, stereo downmix, resampling, OGG packet assembly). The full Plus
+host suite passes (126 unit tests + this suite).
+
+Device evidence (2026-12-02, e4p, image `0.0.0-untested`): `audio tone 300`
+wrote 4800 frames at state=2; `/test16.wav` (16 kHz), `/test44.mp3` (44.1 kHz)
+and `/test48.ogg` (48 kHz Opus) each reached `music: state=2` with position
+advancing and ended at `state=4`; the file browser shows WAV/MP3 badges and
+clicking `test44.mp3` entered `PlusAudioPlayer`, played it, and Back returned to
+`FileBrowser`. Speaker loudness/ears and the Bluetooth mode-3 phone pairing are
+still pending. Evidence: `artifacts/plus-audio-20261202/` in the outer repo.
+The shell/probe image is 6,357,760 B, 326,912 B below the 6,684,672 B app slot.
+
+The i18n key set grew by two (`STR_MUSIC`, `STR_BT_MUSIC_MODE`). A full flash
+must carry the regenerated `i18n_pack.dat`; otherwise the other languages fall
+back to English.
+
 ## Side volume keys (TCA9555 P1.0 / P1.1)
 
 Same rule as the official UI (`display/lv_adapter_epdiy.cc`, `OnVolUpClick` /
 `OnVolUpLong`): **inside the reader the keys turn pages** (they keep the old
 BTN_UP / BTN_DOWN mapping); everywhere else a click changes the speaker volume
-by 10 % and a long press (600 ms) jumps to 100 % / 0 %. Each change is saved in
-`SETTINGS.audioVolume` and shown as a short speaker + 10-segment overlay
-(no new i18n key: the English blob is at its 15-bit offset limit).
+by 10 % and a long press (600 ms) jumps to 100 % / 0 %. The overlay is a short
+speaker + 10-segment card (no new i18n key: the English blob is at its 15-bit
+offset limit).
 
-`HalGPIO::setSideKeysNavigate(bool)` switches the mapping per frame; while it is
-off the keys surface as `wasVolumeUp/DownPressed/Released` and
-`isVolumeUp/DownHeld` instead of logical Up/Down. Bench: `volume [0-100]`.
+The decision uses the **current page**, not `ActivityManager::isReaderActivity()`
+(which scans the whole stack). Using the stack made the keys page-turn while a
+player or the file browser was on top of a reader, so playback showed no volume
+UI; this was fixed 2026-12-02.
+
+The keys are sampled by a **dedicated 10 ms task** (`volumeKeysTask` in
+`shell_demo.cpp`), debounced for 30 ms, mirroring the vendor
+`metalio_keys.cc` + `PollOneSideKey()`:
+
+- press: record the timestamp; no change yet;
+- release before 500 ms: **click**, change by 10 %;
+- held 500 ms: **long**, jump to 100 % / 0 % and suppress the click;
+- events are queued, so a 0.4 s HUD/page push cannot swallow a press. The UI
+  drains the queue and coalesces several pending clicks into one HUD update.
+
+This replaced the earlier main-loop press-on state machine, whose press time
+depended on when the blocked UI loop next ran: a 300 ms press could look longer
+than the threshold (random 100 %/0 % jumps), and a press+release inside a HUD
+push vanished (two presses moved one segment). The HUD push is also
+`displayBufferAsync`. The e-ink fast refresh itself is still about 0.4 s. Bench:
+`volume [0-100]`.
 
 ## Limits
 
@@ -131,7 +223,10 @@ confirm the S31 build has no AFE; the client is push-to-talk only.
 
 - **Bluetooth audio page** (Settings → Controls → BT audio): the vendor mode
   2/3 handshake, `AT+INQUIRING` / `AT+BT:<addr><name>` / `AT+CONNECT=<addr>`,
-  `AT+BTSCO=0` disconnect; mode 1 is restored on exit. No cloud.
+  `AT+BTSCO=0` disconnect; mode 1 is restored on exit. The page now also has a
+  **Music mode** row: `AT+RX=1` + `AT+MODE=3`, then the vendor `AT+BTSCO=0` /
+  `AT+PP=1` pair and the local PA on, so a phone can stream to the board as a
+  Bluetooth speaker. No cloud.
 - **Voice memo** (tools tile): mic → mono 16 kHz WAV under `/recordings`, and
   playback through the same PA path. No codec, no cloud.
 - **AI voice client is implemented (2026-11-15), untested without a server.**

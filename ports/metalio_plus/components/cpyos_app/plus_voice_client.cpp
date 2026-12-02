@@ -418,9 +418,10 @@ void closeSocket() {
   g_ctx.ws = nullptr;
 }
 
-/* Decode everything the WebSocket task queued and push it to the speaker. */
-void drainIncoming(OpusDecoderWrapper& decoder, std::vector<uint8_t>& packet, std::vector<int16_t>& pcm,
-                   bool& paOn, uint32_t& lastPlayMs) {
+/* Decode everything the WebSocket task queued and push it to the shared output
+ * engine. The engine owns the amplifier and the DMA queue; a slow socket only
+ * fills the media ring. */
+void drainIncoming(OpusDecoderWrapper& decoder, std::vector<uint8_t>& packet, std::vector<int16_t>& pcm) {
   Slot slot;
   while (popAudio(slot)) {
     packet.assign(slot.data, slot.data + slot.len);
@@ -429,21 +430,11 @@ void drainIncoming(OpusDecoderWrapper& decoder, std::vector<uint8_t>& packet, st
       continue;
     }
     if (!pcm.empty()) {
-      if (!paOn) {
-        plus_audio_pa(true);
-        paOn = true;
-      }
-      if (plus_audio_write_pcm(pcm.data(), static_cast<int>(pcm.size())) < 0) {
-        LOG_ERR(kTag, "speaker write failed");
+      if (plus_audio_media_write(pcm.data(), static_cast<int>(pcm.size()), 1000) <= 0) {
+        LOG_ERR(kTag, "speaker queue write failed");
         break;
       }
-      lastPlayMs = millis();
     }
-  }
-  /* Amp off after a quiet second: it hisses while idle and would feed the mic. */
-  if (paOn && millis() - lastPlayMs > 1500) {
-    plus_audio_pa(false);
-    paOn = false;
   }
 }
 
@@ -510,7 +501,11 @@ void runWorker() {
     return;
   }
   plus_audio_set_volume(SETTINGS.audioVolume);
-  plus_audio_pa(false);
+  if (plus_audio_media_open() != ESP_OK) {
+    LOG_ERR(kTag, "output engine unavailable");
+    g_ctx.error.store(kErrAudioReady);
+    return;
+  }
 
   g_ctx.slots = static_cast<Slot*>(heap_caps_malloc(sizeof(Slot) * kAudioSlots, MALLOC_CAP_SPIRAM));
   if (g_ctx.slots == nullptr) {
@@ -607,20 +602,18 @@ void runWorker() {
   g_ctx.phase.store(static_cast<int>(Phase::Connected));
   LOG_INF(kTag, "channel open: server %d Hz/%d ms, ptt ready", g_ctx.serverSampleRate, g_ctx.serverFrameMs);
 
-  bool paOn = false;
   bool listening = false;
-  uint32_t lastPlayMs = millis();
   uint32_t pttStartMs = 0;
 
   while (!g_ctx.stop.load() && !g_ctx.disconnected.load()) {
-    drainIncoming(decoder, packet, pcm, paOn, lastPlayMs);
+    drainIncoming(decoder, packet, pcm);
 
     const bool wantTalk = g_ctx.ptt.load();
     if (wantTalk && !listening) {
-      if (paOn) {
-        plus_audio_pa(false); /* half duplex: never drive the speaker while capturing */
-        paOn = false;
-      }
+      /* Half duplex: drop server audio still queued so the speaker does not
+       * play into the microphone while this turn is being captured. */
+      plus_audio_media_flush();
+      plus_audio_stop_cue();
       if (!sendListen("start")) break;
       listening = true;
       pttStartMs = millis();
@@ -639,7 +632,8 @@ void runWorker() {
   }
 
   if (listening) sendListen("stop");
-  plus_audio_pa(false);
+  plus_audio_media_flush();
+  plus_audio_media_close();
   LOG_INF(kTag, "channel closing (%u sent, %u received)", static_cast<unsigned>(g_ctx.sent.load()),
           static_cast<unsigned>(g_ctx.recv.load()));
 }
@@ -647,7 +641,8 @@ void runWorker() {
 void workerTrampoline(void*) {
   runWorker();
   closeSocket();
-  plus_audio_pa(false);
+  plus_audio_media_flush();
+  plus_audio_media_close();
   if (g_ctx.slots != nullptr) {
     heap_caps_free(g_ctx.slots);
     g_ctx.slots = nullptr;

@@ -11,19 +11,23 @@
  *
  * The readpico backend streams to a local I2S DAC through the SDK AudioManager.
  * This board has no such DAC: PCM goes to the BH1098G over an I2S slave link
- * that only carries data after the vendor "mode 1" handshake, so the backend is
- * a thin shim over plus_audio.c (ported from the vendor firmware, MIT).
+ * that only carries data after the vendor "mode 1" handshake. The shared output
+ * engine in plus_audio.c owns the DMA channel, mixes this cue over any media
+ * stream and owns the amplifier, so this backend only has to copy one short cue
+ * into the engine.
  *
- * The SDK contract is simple: seek(0), then read() until it returns 0. There is
- * no restartable engine here, so restart() reports false and every cue is played
- * synchronously - exactly the fallback path readpico takes the first time.
+ * The SDK contract is simple: seek(0), then read() until it returns 0. Cues are
+ * small (the two embedded WAVs are 2.9 k frames at most), so playing one is a
+ * copy, not a stream.
  */
 
 namespace HalAudioOutput {
 namespace {
 
 constexpr uint32_t kSupportedRate = 16000;
-constexpr int kSilenceFrames = 160; /* 10 ms at 16 kHz: drains the I2S DMA */
+/* 4,096 frames = 8 KiB; both embedded cues fit with room to spare. */
+constexpr int kMaxCueFrames = 4096;
+int16_t g_cue[kMaxCueFrames];
 
 // The cue level selects a relative loudness; the user's speaker volume (side
 // keys, SETTINGS.audioVolume) scales it. Both are 0..100.
@@ -32,25 +36,18 @@ uint8_t effectiveVolume(const uint8_t levelVolume) {
   return static_cast<uint8_t>(scaled < 0 ? 0 : (scaled > 100 ? 100 : scaled));
 }
 
-bool stream(const ReadCallback read, const SeekCallback seek) {
+bool playCue(const ReadCallback read, const SeekCallback seek, const uint8_t gain) {
   if (!seek(0)) return false;
-  plus_audio_pa(true);
-  int16_t chunk[256];
-  bool ok = true;
-  for (;;) {
-    const int bytes = read(reinterpret_cast<uint8_t*>(chunk), sizeof(chunk));
+  int frames = 0;
+  while (frames < kMaxCueFrames) {
+    const int bytes = read(reinterpret_cast<uint8_t*>(g_cue + frames),
+                           static_cast<size_t>(kMaxCueFrames - frames) * sizeof(int16_t));
     if (bytes <= 0) break;
-    const int frames = bytes / static_cast<int>(sizeof(int16_t));
-    if (frames <= 0) break;
-    if (plus_audio_write_pcm(chunk, frames) < 0) {
-      ok = false;
-      break;
-    }
+    frames += bytes / static_cast<int>(sizeof(int16_t));
   }
-  int16_t silence[kSilenceFrames] = {0};
-  plus_audio_write_pcm(silence, kSilenceFrames);
-  plus_audio_pa(false);
-  return ok;
+  if (frames <= 0) return false;
+  if (frames == kMaxCueFrames) LOG_ERR("SND", "cue longer than %d frames; truncated", kMaxCueFrames);
+  return plus_audio_play_cue(g_cue, frames, gain) == ESP_OK;
 }
 
 }  // namespace
@@ -70,21 +67,23 @@ bool playPcm(const ReadCallback read, const SeekCallback seek, const uint32_t sa
     LOG_INF("SND", "audio path warming up; cue dropped");
     return false;
   }
-  plus_audio_set_volume(effectiveVolume(volume));
-  return stream(read, seek);
+  const uint8_t gain = effectiveVolume(volume);
+  plus_audio_set_cue_gain(gain);
+  return playCue(read, seek, gain);
 }
 
 bool restart(const uint8_t volume) {
-  plus_audio_set_volume(effectiveVolume(volume));
-  return false; /* no async engine: caller falls back to playPcm() */
+  const uint8_t gain = effectiveVolume(volume);
+  plus_audio_set_cue_gain(gain);
+  return plus_audio_restart_cue(gain);
 }
 
-void setVolume(const uint8_t volume) { plus_audio_set_volume(effectiveVolume(volume)); }
+void setVolume(const uint8_t volume) { plus_audio_set_cue_gain(effectiveVolume(volume)); }
 
 void shutdown() {
-  /* Keep the BH1098 mode: only mute the amplifier. A full re-handshake costs
-   * ~2.5 s and a BT power reset, which is not what turning feedback off means. */
-  plus_audio_pa(false);
+  /* Turning sound feedback off must not cut a media stream: stop only the cue.
+   * Media owns the user volume set through plus_audio_set_volume(). */
+  plus_audio_stop_cue();
 }
 
 }  // namespace HalAudioOutput

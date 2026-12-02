@@ -73,6 +73,17 @@ void runJob(const int job, const char* address) {
       (void)plus_audio_bt_sco(false);
       err = plus_audio_bt_set_mode(1);
       break;
+    case static_cast<int>(PlusBtAudioActivity::Job::MusicMode):
+      /* Mode 3 makes the BH1098 an A2DP sink: the phone streams to the board and
+       * the ESP does not drive I2S. plus_audio_bt_set_mode() stops the local
+       * stream/PA before sending AT+RX=1 / AT+MODE=3. */
+      if (!plus_audio_wait_ready(8000)) {
+        err = ESP_ERR_TIMEOUT;
+        break;
+      }
+      plus_audio_bt_scan_stop();
+      err = plus_audio_bt_set_mode(3);
+      break;
     default:
       break;
   }
@@ -216,6 +227,12 @@ void PlusBtAudioActivity::finishJob() {
       connectedIndex_ = -1;
       LOG_INF("BTAUD", "disconnected, module back in mode %d", plus_audio_bt_mode());
       break;
+    case Job::MusicMode:
+      phase_ = Phase::Music;
+      deviceCount_ = 0;
+      selected_ = kMusicRow;
+      LOG_INF("BTAUD", "music mode ready: connect the phone to the speaker");
+      break;
     case Job::None:
       break;
   }
@@ -226,6 +243,9 @@ void PlusBtAudioActivity::finishJob() {
 
 void PlusBtAudioActivity::drainModule() {
   if (worker_ != nullptr) return; /* never read while a command is in flight */
+  /* In mode 3 the module is an A2DP sink; inquiry replies from the scan that
+   * preceded the switch are stale and must not repopulate the list. */
+  if (phase_ == Phase::Music) return;
   const unsigned long now = millis();
   if (lastDrainMs_ != 0 && now - lastDrainMs_ < kDrainIntervalMs) return;
   lastDrainMs_ = now;
@@ -308,7 +328,7 @@ void PlusBtAudioActivity::addDevice(const char* address, const char* name) {
   trim(slot.name);
   ++deviceCount_;
   LOG_INF("BTAUD", "found %s (%s)", slot.name[0] ? slot.name : "-", slot.address);
-  if (selected_ == kRescanRow && deviceCount_ == 1) selected_ = 1;
+  if (selected_ == kRescanRow && deviceCount_ == 1) selected_ = kFirstDeviceRow;
 }
 
 /* --------------------------------------------------------------- actions -- */
@@ -340,7 +360,7 @@ void PlusBtAudioActivity::setFailed(const StrId reason) {
   notifyUpdate();
 }
 
-int PlusBtAudioActivity::rowCount() const { return 1 + deviceCount_; }
+int PlusBtAudioActivity::rowCount() const { return kFirstDeviceRow + deviceCount_; }
 
 int PlusBtAudioActivity::rowHeight() const { return GUI.getListRowStep(true); }
 
@@ -371,7 +391,14 @@ void PlusBtAudioActivity::activateRow(const int row) {
     rescan();
     return;
   }
-  const int index = row - 1;
+  if (row == kMusicRow) {
+    if (workerBusy()) return;
+    phase_ = Phase::Preparing;
+    requestUpdate();
+    startJob(Job::MusicMode, nullptr);
+    return;
+  }
+  const int index = row - kFirstDeviceRow;
   if (index < 0 || index >= deviceCount_) return;
   if (workerBusy()) return;
   phase_ = Phase::Connecting;
@@ -481,6 +508,8 @@ const char* PlusBtAudioActivity::statusText(char* buf, const size_t cap) const {
       snprintf(buf, cap, tr(STR_BT_CONNECTED_TO), name);
       return buf;
     }
+    case Phase::Music:
+      return tr(STR_BT_MUSIC_MODE);
     case Phase::Failed:
       return I18N.get(failReason_);
   }
@@ -489,7 +518,8 @@ const char* PlusBtAudioActivity::statusText(char* buf, const size_t cap) const {
 
 std::string PlusBtAudioActivity::rowTitleOf(const int row) const {
   if (row == kRescanRow) return tr(STR_BT_SCAN_PAIR);
-  const int index = row - 1;
+  if (row == kMusicRow) return tr(STR_BT_MUSIC_MODE);
+  const int index = row - kFirstDeviceRow;
   if (index < 0 || index >= deviceCount_) return "";
   const Device& device = devices_[index];
   return device.name[0] ? device.name : device.address;
@@ -499,8 +529,8 @@ std::string PlusBtAudioActivity::rowSubtitleOf(const int row) const {
   /* The name is the row title; the address stays visible so two headsets with
    * the same name remain distinguishable. Which one is connected is the status
    * line's job (it always names the device). */
-  if (row == kRescanRow) return "";
-  const int index = row - 1;
+  if (row == kRescanRow || row == kMusicRow) return "";
+  const int index = row - kFirstDeviceRow;
   if (index < 0 || index >= deviceCount_) return "";
   const Device& device = devices_[index];
   return device.name[0] != '\0' ? device.address : "";

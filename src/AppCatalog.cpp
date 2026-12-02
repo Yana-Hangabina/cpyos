@@ -44,6 +44,7 @@ void openWoodfish() { activityManager.goToWoodfish(); }
 void openCamera() { activityManager.goToCamera(); }
 void openVoiceMemo() { activityManager.goToVoiceMemo(); }
 void openVoiceClient() { activityManager.goToVoiceClient(); }
+void openMusic() { activityManager.goToMusic(); }
 #endif
 #if defined(CROSSPOINT_PLUGIN_RUNTIME)
 void openNativePlugins() { activityManager.goToNativePlugins(); }
@@ -117,6 +118,9 @@ constexpr app_catalog::Entry kEntries[] = {
     // AI voice client (push-to-talk over a xiaozhi WebSocket). Like the memo
     // tile it has no UIIcon glyph; MyActivity substitutes the Lucide speaker.
     {AppId::VoiceClient, StrId::STR_VOICE_CLIENT, UIIcon::Text, &openVoiceClient},
+    // Local audio player (/music WAV/MP3/OGG-Opus), using the music-note glyph
+    // through MyActivity's mask path.
+    {AppId::Music, StrId::STR_MUSIC, UIIcon::Text, &openMusic},
 #endif
 #if defined(CROSSPOINT_PLUGIN_RUNTIME)
     // Out-of-tree native ELF packages on the SD card. The tile reuses the

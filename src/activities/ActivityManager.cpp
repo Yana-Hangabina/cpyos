@@ -74,6 +74,7 @@
 #if defined(CROSSPOINT_PLUS_PORT)
 // Port-local page: the file lives in the Plus component (cpyos_app), which is
 // also what compiles this translation unit.
+#include "apps/audio/PlusAudioPlayerActivity.h"
 #include "plus_camera_activity.h"
 #include "plus_voice_activity.h"
 #include "plus_voice_memo_activity.h"
@@ -986,6 +987,16 @@ void ActivityManager::goToCalculator() {
 void ActivityManager::goToCamera() { replaceActivityWith<PlusCameraActivity>(); }
 void ActivityManager::goToVoiceMemo() { replaceActivityWith<PlusVoiceMemoActivity>(); }
 void ActivityManager::goToVoiceClient() { replaceActivityWith<PlusVoiceActivity>(); }
+void ActivityManager::goToMusic(const std::string& path) {
+  if (path.empty()) {
+    replaceActivityWith<PlusAudioPlayerActivity>();
+    return;
+  }
+  /* Launched from the file browser: push so Back returns to the folder rather
+   * than to the Tools music list. pushActivityWith forwards renderer/mappedInput
+   * verbatim. */
+  (void)pushActivityWith<PlusAudioPlayerActivity>(renderer, mappedInput, path, true);
+}
 #endif
 
 void ActivityManager::goToWoodfish() {

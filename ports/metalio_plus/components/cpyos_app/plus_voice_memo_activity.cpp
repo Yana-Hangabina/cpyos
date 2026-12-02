@@ -96,8 +96,9 @@ void runRecord(WorkerCtx& c) {
     c.error.store(kErrNotReady);
     return;
   }
-  /* A cue that was left playing would be picked up by the microphone. */
-  plus_audio_pa(false);
+  /* A cue or media stream that was left playing would be picked up by the
+   * microphone; stopping the engine also mutes the amplifier immediately. */
+  plus_audio_stop_all();
 
   const uint32_t rate = audioRate();
   c.rate.store(rate);
@@ -219,9 +220,13 @@ void runPlay(WorkerCtx& c) {
   }
   c.totalFrames.store(remaining / sizeof(int16_t));
 
-  /* Full-scale playback scaled by the user's speaker volume (audio settings). */
+  /* Full-scale playback scaled by the user's speaker volume (audio settings).
+   * The shared output engine owns PA and the DMA queue. */
   plus_audio_set_volume(SETTINGS.audioVolume);
-  plus_audio_pa(true);
+  if (plus_audio_media_open() != ESP_OK) {
+    c.error.store(kErrNotReady);
+    return;
+  }
 
   int16_t chunk[kPlayChunkSamples];
   while (!c.stop.load() && remaining >= sizeof(int16_t)) {
@@ -231,20 +236,15 @@ void runPlay(WorkerCtx& c) {
     if (got <= 0) break;
     const int samples = got / static_cast<int>(sizeof(int16_t));
     if (samples <= 0) break;
-    if (plus_audio_write_pcm(chunk, samples) < 0) {
+    if (plus_audio_media_write(chunk, samples, 1000) <= 0) {
       c.error.store(kErrNotReady);
       break;
     }
     remaining -= static_cast<uint32_t>(samples) * sizeof(int16_t);
     c.frames.fetch_add(static_cast<uint32_t>(samples));
   }
-  if (remaining == 0 || c.stop.load()) {
-    /* 10 ms of silence drains the I2S DMA so the tail is not clipped. */
-    int16_t silence[kChunkFrames] = {0};
-    plus_audio_write_pcm(silence, kChunkFrames);
-  }
-  /* Every exit path above lands here with the amplifier muted. */
-  plus_audio_pa(false);
+  /* Let the queue drain; the engine mutes the amplifier after the hangover. */
+  plus_audio_media_close();
   LOG_INF(kTag, "playback %s: %u/%u frame(s), err %d", c.path, static_cast<unsigned>(c.frames.load()),
           static_cast<unsigned>(c.totalFrames.load()), c.error.load());
 }
@@ -288,7 +288,7 @@ void PlusVoiceMemoActivity::onExit() {
   confirm_.dismiss();
   /* Never leave the speaker driven or a half-written job racing the page. */
   stopWorker();
-  plus_audio_pa(false);
+  plus_audio_stop_all();
   LOG_INF(kTag, "page exit");
   Activity::onExit();
 }
@@ -297,7 +297,7 @@ void PlusVoiceMemoActivity::prepareForSleep() {
   /* A memo is not worth keeping the card awake for, and a parked card cannot be
    * written: stop at the request boundary and leave a valid WAV behind. */
   stopWorker();
-  plus_audio_pa(false);
+  plus_audio_stop_all();
 }
 
 bool PlusVoiceMemoActivity::preventAutoSleep() {

@@ -52,10 +52,10 @@ class PlusBtAudioActivity final : public Activity {
  public:
   /* Job kinds are also the worker hand-off protocol (plus_bt_audio_activity.cpp
    * runs them from a task), so they are visible to that translation unit. */
-  enum class Job : uint8_t { None, Prepare, Rescan, Connect, Disconnect };
+  enum class Job : uint8_t { None, Prepare, Rescan, Connect, Disconnect, MusicMode };
 
  private:
-  enum class Phase : uint8_t { Preparing, Scanning, Idle, Connecting, Connected, Failed };
+  enum class Phase : uint8_t { Preparing, Scanning, Idle, Connecting, Connected, Music, Failed };
 
   struct Device {
     char address[13]; /* 12 hex digits, as the module reports them */
@@ -63,8 +63,11 @@ class PlusBtAudioActivity final : public Activity {
   };
 
   static constexpr int kMaxDevices = 16;
-  /* Row 0 is the rescan action; devices follow, so row = index + 1. */
+  /* Two action rows precede the devices: rescan and "music mode" (the board as
+   * a Bluetooth speaker). Devices follow, so row = index + 2. */
   static constexpr int kRescanRow = 0;
+  static constexpr int kMusicRow = 1;
+  static constexpr int kFirstDeviceRow = 2;
 
   void startJob(Job job, const char* address);
   void finishJob();

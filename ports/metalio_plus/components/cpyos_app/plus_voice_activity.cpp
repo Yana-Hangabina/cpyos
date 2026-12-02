@@ -69,7 +69,7 @@ void PlusVoiceActivity::onEnter() {
 void PlusVoiceActivity::onExit() {
   exiting_ = true;
   const bool stopped = plus_voice::stop();
-  plus_audio_pa(false);
+  plus_audio_stop_all();
   /* Only release a radio this page brought up, and only once the worker has
    * actually released the socket; a timed-out worker may still be inside TLS. */
   if (wifiOwned_) {
@@ -106,7 +106,7 @@ void PlusVoiceActivity::prepareForSleep() {
   pendingAutoTalk_ = false;
   autoConnectPending_ = false;
   setTalk(false);
-  plus_audio_pa(false);
+  plus_audio_stop_all();
   const bool stopped = plus_voice::stop();
   if (wifiOwned_) {
     // Same rule as onExit: never tear the radio down under a worker that is
@@ -319,7 +319,7 @@ void PlusVoiceActivity::endSession() {
   touchTalk_ = false;
   setTalk(false);
   plus_voice::stop();
-  plus_audio_pa(false);
+  plus_audio_stop_all();
   lastPhase_ = plus_voice::status().phase;
   requestUpdate();
 }

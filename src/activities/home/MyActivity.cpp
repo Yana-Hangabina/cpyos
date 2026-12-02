@@ -606,6 +606,10 @@ void MyActivity::drawTools() {
       if (app_catalog::at(appIndex).id == appVisibility::AppId::VoiceClient && maskIcon == nullptr) {
         maskIcon = &icon_volume_2_48;
       }
+      // Local audio player: the same Lucide music note as the memo tile.
+      if (app_catalog::at(appIndex).id == appVisibility::AppId::Music && maskIcon == nullptr) {
+        maskIcon = &icon_music_48;
+      }
 #endif
     }
 

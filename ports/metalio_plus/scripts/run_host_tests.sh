@@ -131,4 +131,7 @@ if [[ -n "${KIIKOREAD_RC110_DIR:-}" ]]; then
   echo "inventory ok"
 fi
 
+echo "== audio decoders (WAV/MP3/OGG)"
+bash ports/metalio_plus/test/media_decode_host_test/run_media_decode_host_test.sh
+
 echo "all host tests passed"

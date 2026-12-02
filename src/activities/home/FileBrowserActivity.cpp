@@ -10,6 +10,7 @@
 
 #include <algorithm>
 
+#include "../ActivityManager.h"
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
 #include "InxItemLayout.h"
@@ -31,6 +32,16 @@ namespace fui = freeink::ui;
 
 namespace {
 constexpr unsigned long GO_HOME_MS = 1000;
+
+/* File-browser row icon: audio files get the Lucide music note on the Plus,
+ * everything else keeps the existing format icon. The 48 px bitmap is contained
+ * in the row's icon box by the list renderer. */
+freeink::ui::BitmapRef fileRowIcon(const std::string& entry) {
+#if defined(CROSSPOINT_PLUS_PORT) && defined(CROSSMUX_UI_PROFILE_HIGH_DPI)
+  if (book_format::isAudioFile(entry)) return freeink::ui::bitmapFromIcon(icon_music_48);
+#endif
+  return listIconFor(UITheme::getFileIcon(entry));
+}
 constexpr size_t NAME_BUFFER_SIZE = 500;
 constexpr size_t MAX_COMPONENT_BYTES = 255;
 constexpr char MOVE_HERE_ENTRY[] = "\x01";
@@ -103,7 +114,11 @@ void FileBrowserActivity::loadFiles() {
 #if defined(CROSSPOINT_MUPDF)
               FsHelpers::hasPdfExtension(filename) ||
 #endif
-              FsHelpers::hasImageExtension(filename)) {
+              FsHelpers::hasImageExtension(filename)
+#if defined(CROSSPOINT_PLUS_PORT)
+                  || book_format::isAudioFile(filename)
+#endif
+          ) {
             files.emplace_back(filename);
           }
           break;
@@ -160,7 +175,7 @@ void FileBrowserActivity::rebuildRowItems() {
     fui::ListItem item;
     item.label = rowNames[i].c_str();
     if (!rowExtensions[i].empty()) item.value = rowExtensions[i].c_str();
-    if (files[i] != MOVE_HERE_ENTRY) item.icon = listIconFor(UITheme::getFileIcon(files[i]));
+    if (files[i] != MOVE_HERE_ENTRY) item.icon = fileRowIcon(files[i]);
     item.actionValue = static_cast<int16_t>(i);
     rowItems.push_back(item);
   }
@@ -659,6 +674,12 @@ void FileBrowserActivity::activateSelected() {
   } else {
     const std::string fullPath = basepath + entry;
     lock.unlock();
+#if defined(CROSSPOINT_PLUS_PORT)
+    if (book_format::isAudioFile(fullPath)) {
+      activityManager.goToMusic(fullPath);
+      return;
+    }
+#endif
     onSelectBook(fullPath);
   }
 }
@@ -962,7 +983,7 @@ void FileBrowserActivity::provideRow(void* ctx, const uint16_t index, fui::ListI
   if (self->rowExtBuf[0] != '\0') {
     item.value = self->rowExtBuf;
   }
-  item.icon = listIconFor(UITheme::getFileIcon(entry));
+  item.icon = fileRowIcon(entry);
   item.actionValue = static_cast<int16_t>(index);
 }
 
