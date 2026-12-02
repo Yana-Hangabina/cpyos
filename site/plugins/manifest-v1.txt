@@ -1,0 +1,13 @@
+PEXT1
+2048	2048	1.1.0	1	riscv32	2732	9e9f9a0e40cd5076edd5d223b6a5fe6b91c9e0e6a54367ae12a1f76e8fe09d01	https://github.com/Yana-Hangabina/cpyos/releases/download/plugin-catalog/2048-riscv32.elf	CPYOS native plugin
+2048	2048	1.1.0	1	xtensa	2996	7b53c4933d8fa5ece91f64a0dd8517e91df9b3a247471d79e0fa8df97016de5e	https://github.com/Yana-Hangabina/cpyos/releases/download/plugin-catalog/2048-xtensa.elf	CPYOS native plugin
+sokoban	Sokoban	1.0.0	1	riscv32	3220	3c1ec9bfca981c76126ba97131fbd7050e27a7ef0943ca973a71df8b79822f51	https://github.com/Yana-Hangabina/cpyos/releases/download/plugin-catalog/sokoban-riscv32.elf	CPYOS native plugin
+sokoban	Sokoban	1.0.0	1	xtensa	3528	dde80f61c67ce1ca73b540d1af5a5a6b2c277ac0cb5ebaae6f63b629e5d6baed	https://github.com/Yana-Hangabina/cpyos/releases/download/plugin-catalog/sokoban-xtensa.elf	CPYOS native plugin
+gomoku	Gomoku	1.0.0	1	riscv32	2352	249e4c5b1cad0f6c6ae8345362a6e0451954fd331421e513a25208da2892ba8d	https://github.com/Yana-Hangabina/cpyos/releases/download/plugin-catalog/gomoku-riscv32.elf	CPYOS native plugin
+gomoku	Gomoku	1.0.0	1	xtensa	2704	d4273a195becab4cb0edfd38c74c42a20c9eeee1b11fe3fcac6ab2a7bf72f848	https://github.com/Yana-Hangabina/cpyos/releases/download/plugin-catalog/gomoku-xtensa.elf	CPYOS native plugin
+minesweeper	Minesweeper	1.0.0	1	riscv32	2548	320c5d055a887fe7e112b39420d5c35a422eabb0d306546e0dd8fd59644986a4	https://github.com/Yana-Hangabina/cpyos/releases/download/plugin-catalog/minesweeper-riscv32.elf	CPYOS native plugin
+minesweeper	Minesweeper	1.0.0	1	xtensa	2804	f6a55db4ffdb5c2bfba10f5614b0d6d638b7af4c9ff5d2189fd705dd7f6feea0	https://github.com/Yana-Hangabina/cpyos/releases/download/plugin-catalog/minesweeper-xtensa.elf	CPYOS native plugin
+sudoku	Sudoku	1.0.0	1	riscv32	2424	52d2fa62a502bd3afacd6ed48c382f5b81255da650228a3465fe624027d88c9a	https://github.com/Yana-Hangabina/cpyos/releases/download/plugin-catalog/sudoku-riscv32.elf	CPYOS native plugin
+sudoku	Sudoku	1.0.0	1	xtensa	2736	e29a2f0cbec07fb9d95020968e8a31f04779a352e6b2deff7328b689fc7fa0a0	https://github.com/Yana-Hangabina/cpyos/releases/download/plugin-catalog/sudoku-xtensa.elf	CPYOS native plugin
+chinese-chess	Chinese Chess	1.0.0	1	riscv32	3308	b7a25e86d16cd86c4791b9a4f064a8f296584511ac47a1ab7ecea2238efedff4	https://github.com/Yana-Hangabina/cpyos/releases/download/plugin-catalog/chinese-chess-riscv32.elf	CPYOS native plugin
+chinese-chess	Chinese Chess	1.0.0	1	xtensa	3788	30a4fa1d8dc76831c90cf278ccacc1761a9c0cc1785792378067cc07374c988a	https://github.com/Yana-Hangabina/cpyos/releases/download/plugin-catalog/chinese-chess-xtensa.elf	CPYOS native plugin
