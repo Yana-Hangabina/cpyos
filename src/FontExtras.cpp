@@ -48,6 +48,11 @@ std::string g_preferredMirror;
 // UI appends it to the reason so a field report can name the file and the step
 // instead of the single "无法写入存储卡" that 0.8.2 offered.
 std::string g_lastDetail;
+// Families the published CJK packs install under (font-extras/packs.json).
+// Kept here -- the module that owns the installed-pack state -- so callers ask a
+// question ("can a CJK pack fix this?") instead of each carrying a copy of the
+// names. See cjkFallbackInstalled() for the limits of a name-based answer.
+constexpr const char* kCjkPackFamilies[] = {"CPYOSCJKCore", "CPYOSCJK"};
 constexpr size_t kFileBufferBytes = 4096;
 constexpr int kManifestAttemptTimeoutMs = 20000;
 constexpr int kPackAttemptTimeoutMs = 30000;
@@ -478,6 +483,20 @@ bool emojiInstalled() {
   for (const auto& entry : installed) {
     if (entry.kind != Kind::Emoji) continue;
     return fileSizeMatches(kEmojiPath, entry.size);
+  }
+  return false;
+}
+
+bool cjkFallbackInstalled() {
+  // Ask the loader's own view rather than re-reading the state file, so "a pack
+  // is installed" and "the loader will register it" cannot disagree (the loader
+  // stops after kMaxSupplementFamilies, and the last entries would never load).
+  std::vector<std::string> families;
+  if (!installedFallbackFamilies(families)) return false;
+  for (const auto& family : families) {
+    for (const char* known : kCjkPackFamilies) {
+      if (family == known) return true;
+    }
   }
   return false;
 }

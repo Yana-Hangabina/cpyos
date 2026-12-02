@@ -391,11 +391,22 @@ void GfxRenderer::FrameBufferLoan::end() {
 
 bool GfxRenderer::isFontCacheScanning() const { return fontCacheManager_ && fontCacheManager_->isScanning(); }
 
+void GfxRenderer::noteFontRegistryChanged() {
+#ifdef ENABLE_CHINESE_VERSION
+  // The coverage epoch only exists on the Chinese-capable builds; everywhere else
+  // this is intentionally empty code so the multi-tree build behaviour is
+  // unchanged.
+  if (fontCacheManager_ != nullptr) fontCacheManager_->noteFontMapChanged();
+#endif
+}
+
 void GfxRenderer::insertFont(const int fontId, EpdFontFamily font) {
   auto result = fontMap.insert({fontId, font});
   if (!result.second) {
     LOG_ERR("GFX", "Font ID %d already registered, ignoring duplicate", fontId);
+    return;
   }
+  noteFontRegistryChanged();
 }
 
 int GfxRenderer::resolveFontFamilyId(const int fontId) const {

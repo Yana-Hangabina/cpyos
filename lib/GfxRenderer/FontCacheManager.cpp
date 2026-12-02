@@ -224,23 +224,38 @@ bool isIgnorableMissingCodepoint(const uint32_t cp) {
 }
 }  // namespace
 
+bool FontCacheManager::anyRegisteredFaceCovers(const uint32_t codepoint, const EpdFontFamily::Style style) const {
+  // Only a registered face decides this: if another face covers the codepoint,
+  // resolveTextFontId() should have selected that face and a report here would
+  // make the prompt fire on every render of a fallback run.
+  for (const auto& [id, family] : fontMap_) {
+    (void)id;
+    if (family.hasCodepoint(codepoint, style)) return true;
+  }
+  return false;
+}
+
 void FontCacheManager::reportMissingCodepoint(const int fontId, const uint32_t codepoint,
                                               const EpdFontFamily::Style style) {
   (void)fontId;  // kept for symmetry with the old API / future per-face policy
   if (codepoint == 0 || isIgnorableMissingCodepoint(codepoint)) return;
-  // Only report a character when *no* registered face can draw it. If another
-  // face covers it, resolveTextFontId() should have selected that face; a
-  // report here would make the prompt fire on every render of a fallback run.
-  for (const auto& [id, family] : fontMap_) {
-    (void)id;
-    if (family.hasCodepoint(codepoint, style)) return;
-  }
+  if (anyRegisteredFaceCovers(codepoint, style)) return;
   if (missingCodepointCount_ >= MAX_MISSING_CODEPOINTS) return;
   for (uint8_t i = 0; i < missingCodepointCount_; ++i) {
-    if (missingCodepoints_[i] == codepoint) return;
+    if (missingCodepoints_[i].codepoint != codepoint) continue;
+    // Re-stamp an entry that is still being reported: this draw proves the miss
+    // is current, so the prompt must not discard it as stale merely because the
+    // face set changed since it was first noticed. Without this, a genuinely
+    // uncovered codepoint (e.g. one outside the 3,500-glyph core) would go
+    // silent forever after the first font reclaim/restore pair.
+    missingCodepoints_[i].style = style;
+    missingCodepoints_[i].epoch = coverageEpoch_;
+    return;
   }
+  // The diagnostic line is deliberately not gated by the epoch: it is how field
+  // reports are read, and it describes a draw that just happened.
   LOG_INF("FCM", "missing glyph U+%04X; no registered face covers it", static_cast<unsigned>(codepoint));
-  missingCodepoints_[missingCodepointCount_++] = codepoint;
+  missingCodepoints_[missingCodepointCount_++] = MissingCodepoint{codepoint, style, coverageEpoch_};
 }
 
 void FontCacheManager::reportMissingChineseCodepoint(const int fontId, const uint32_t codepoint) {
@@ -251,12 +266,12 @@ void FontCacheManager::reportMissingChineseCodepoint(const int fontId, const uin
 uint32_t FontCacheManager::consumeMissingChineseCodepoint() {
   uint32_t first = 0;
   for (uint8_t i = 0; i < missingCodepointCount_; ++i) {
-    if (isDownloadableChineseCodepoint(missingCodepoints_[i])) {
-      first = missingCodepoints_[i];
+    if (isDownloadableChineseCodepoint(missingCodepoints_[i].codepoint)) {
+      first = missingCodepoints_[i].codepoint;
       break;
     }
   }
-  if (first == 0 && missingCodepointCount_ != 0) first = missingCodepoints_[0];
+  if (first == 0 && missingCodepointCount_ != 0) first = missingCodepoints_[0].codepoint;
   clearMissingCodepoints();
   return first;
 }
@@ -267,14 +282,36 @@ uint8_t FontCacheManager::consumeMissingCodepoints(uint32_t* out, const uint8_t 
     return 0;
   }
   const uint8_t count = missingCodepointCount_ < capacity ? missingCodepointCount_ : capacity;
-  for (uint8_t i = 0; i < count; ++i) out[i] = missingCodepoints_[i];
+  for (uint8_t i = 0; i < count; ++i) out[i] = missingCodepoints_[i].codepoint;
   clearMissingCodepoints();
   return count;
 }
 
+uint8_t FontCacheManager::consumeStillMissing(uint32_t* out, const uint8_t capacity) {
+  if (out == nullptr || capacity == 0) {
+    clearMissingCodepoints();
+    return 0;
+  }
+  // Two independent gates, on purpose. The epoch catches "the faces that were
+  // released are back" (the common false prompt); the coverage query catches
+  // "a face was added after the entry was recorded but before the next
+  // mutation". Either one alone leaves a path to a prompt for a glyph that is
+  // drawable right now.
+  uint8_t kept = 0;
+  for (uint8_t i = 0; i < missingCodepointCount_; ++i) {
+    const MissingCodepoint& entry = missingCodepoints_[i];
+    if (entry.epoch != coverageEpoch_) continue;
+    if (anyRegisteredFaceCovers(entry.codepoint, entry.style)) continue;
+    if (kept >= capacity) continue;
+    out[kept++] = entry.codepoint;
+  }
+  clearMissingCodepoints();
+  return kept;
+}
+
 void FontCacheManager::clearMissingCodepoints() {
   missingCodepointCount_ = 0;
-  for (auto& cp : missingCodepoints_) cp = 0;
+  for (auto& entry : missingCodepoints_) entry = MissingCodepoint{};
 }
 #endif
 

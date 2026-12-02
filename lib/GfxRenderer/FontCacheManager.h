@@ -46,9 +46,26 @@ class FontCacheManager {
   void reportMissingChineseCodepoint(int fontId, uint32_t codepoint);
   uint32_t consumeMissingChineseCodepoint();
   // Copies up to `capacity` distinct missing codepoints and clears the list.
+  // Blind: it hands back whatever was recorded, however old (the reader uses it
+  // to annotate a page it is rendering right now, where age does not matter).
   uint8_t consumeMissingCodepoints(uint32_t* out, uint8_t capacity);
+  // Same, but only for entries that are still missing *now*: the entry must have
+  // been recorded under the current coverage epoch (so the face set it was
+  // measured against is the one registered today) and no registered face may
+  // cover it. Everything else is dropped. This is what the "download fonts?"
+  // prompt must use: a codepoint noticed only because the UI faces were released
+  // for networking (NetworkStartup::prepare() -> releaseLoadedFont()) must not
+  // survive the restore that follows in the same main-loop pass.
+  uint8_t consumeStillMissing(uint32_t* out, uint8_t capacity);
   void clearMissingCodepoints();
   bool hasMissingCodepoint() const { return missingCodepointCount_ != 0; }
+  // Called by GfxRenderer on every registered face-set change (insertFont /
+  // removeFont). Bumping the epoch here -- at the only place the map is mutated,
+  // not at each release call site -- is what makes "a queue entry cannot outlive
+  // the face set it was recorded under" a property of the data instead of a
+  // rule callers have to remember.
+  void noteFontMapChanged() { ++coverageEpoch_; }
+  uint32_t coverageEpoch() const { return coverageEpoch_; }
 #endif
 
   // The FontDecompressor pointer, needed by GfxRenderer::getGlyphBitmap()
@@ -101,7 +118,22 @@ class FontCacheManager {
   bool scanOverflowWarned_ = false;
 #ifdef ENABLE_CHINESE_VERSION
   static constexpr uint8_t MAX_MISSING_CODEPOINTS = 4;
-  uint32_t missingCodepoints_[MAX_MISSING_CODEPOINTS] = {};
+  // The style is kept because the recorder had it: a codepoint can be covered in
+  // one design and absent in another, so re-validating with REGULAR would keep a
+  // stale bold-only miss alive. The epoch says which face set produced it.
+  struct MissingCodepoint {
+    uint32_t codepoint = 0;
+    EpdFontFamily::Style style = EpdFontFamily::REGULAR;
+    uint32_t epoch = 0;
+  };
+  MissingCodepoint missingCodepoints_[MAX_MISSING_CODEPOINTS] = {};
   uint8_t missingCodepointCount_ = 0;
+  // Starts at 0; every boot re-registers the faces, so the first recorded entry
+  // already carries a non-zero epoch.
+  uint32_t coverageEpoch_ = 0;
+  // The single definition of "no registered face covers this codepoint".
+  // reportMissingCodepoint() and consumeStillMissing() both go through it, so the
+  // answer cannot differ between recording time and decision time.
+  bool anyRegisteredFaceCovers(uint32_t codepoint, EpdFontFamily::Style style) const;
 #endif
 };

@@ -266,6 +266,12 @@ class GfxRenderer {
   // looks a family up -- glyph coverage, metrics, preloading -- must go through this,
   // or a rebound id is laid out with the built-in face and drawn in the SD one.
   int resolveFontFamilyId(int fontId) const;
+  // Tells the cache manager that the registered face set changed. Called from
+  // insertFont()/removeFont() -- the only two places fontMap is mutated -- so the
+  // missing-glyph queue is invalidated by the mutation itself. A codepoint
+  // recorded while a face was absent (released for networking, for instance)
+  // must not be offered as "download a font" after that face comes back.
+  void noteFontRegistryChanged();
 
   // Resolve a missing-glyph fallback; the high-density profile checks whole-run coverage.
   int resolveTextFontId(int fontId, const char* text, EpdFontFamily::Style style) const;
@@ -345,7 +351,9 @@ class GfxRenderer {
   // reference fontId. Coupled to avoid dangling font pointers/ids when callers
   // free the underlying font and forget the renderer-side unregister.
   void removeFont(int fontId) {
-    fontMap.erase(fontId);
+    // Coverage first: erase() tells us whether this call really changed the face
+    // set, and only a real change may invalidate recorded missing glyphs.
+    const bool hadFamily = fontMap.erase(fontId) != 0;
     sdCardFonts_.erase(fontId);
     sdCardFontScales_.erase(fontId);
     std::erase_if(preferredFontMap_,
@@ -361,6 +369,7 @@ class GfxRenderer {
     }
     std::erase_if(supplementalFontMap_,
                   [fontId](const auto& mapping) { return mapping.first == fontId || mapping.second.empty(); });
+    if (hadFamily) noteFontRegistryChanged();
   }
   void setFontCacheManager(FontCacheManager* m) { fontCacheManager_ = m; }
   FontCacheManager* getFontCacheManager() const { return fontCacheManager_; }
