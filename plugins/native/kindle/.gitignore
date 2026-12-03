@@ -1,0 +1,3 @@
+# Converter packages produced by build.sh; publish them via releases, not git.
+dist-xtensa/
+dist-e4p/

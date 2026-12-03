@@ -51,3 +51,15 @@ See `2048/` for the reference package and build script.
 
 These are the externalized, playable plugin versions; the in-app games remain
 available in non-plugin builds as a rollback while parity work continues.
+
+## Format converters (ABI v2)
+
+`kindle/` builds three converter packages (`mobi`, `azw3`, `fb2`) for both architectures.
+They use the appended conversion services, not the game ABI: the host opens the
+selected source and creates one hidden output, and the plugin only parses bytes
+and writes a store-only EPUB. Converter manifests use `api: 2`,
+`kind: "converter"` and `input_extensions`; they never claim a native reader
+extension. XTC/XTCH and CBZ stay native readers for now: an external converter
+would have to produce image-page EPUBs, which is a different pipeline. See
+`kindle/README.md` and
+`docs/engineering/native-plugins.md` ("Format converter plugins").

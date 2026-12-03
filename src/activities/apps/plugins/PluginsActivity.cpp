@@ -260,6 +260,12 @@ void PluginsActivity::activateIndex(const int index) {
     startInstall(cat);
     return;
   }
+  if (plugin.kind == native_plugins::PluginInfo::Kind::Converter) {
+    // A converter needs a source file; the file browser is the only entry
+    // point. Launching it as a normal app would show "update firmware".
+    setError(plugin.name.empty() ? plugin.id.c_str() : plugin.name.c_str(), tr(STR_BROWSE_FILES));
+    return;
+  }
   auto activity = makeUniqueNoThrow<PluginActivity>(renderer, mappedInput, plugin);
   if (!activity) {
     LOG_ERR("PLUG", "OOM: plugin activity");

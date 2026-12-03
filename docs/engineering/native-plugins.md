@@ -393,3 +393,80 @@ are required. Older plugins ignore the field through `struct_size`; the
 The six game packages now use it for titles, score, wins/clears, restart and
 input hints. Board glyphs, piece characters and digits remain language-neutral.
 The plugin manager also uses the localized game titles for installed/catalog rows.
+
+## Format converter plugins (ABI v2)
+
+The converter extension is **append-only**: `CPYOS_PLUGIN_API_VERSION` stays
+`1`, so every existing game package still sees the value it was compiled with.
+New fields are appended to `CpyosPluginApi` and must be guarded with
+`CPYOS_HAS_FIELD()` / `struct_size` by the plugin. The manifest uses
+`api: 2` only as a package-level requirement so an old host rejects a converter
+at scan time instead of launching it into a missing service.
+
+The host owns both paths. `PluginLaunchRequest{sourcePath, convert}` opens the
+selected source read-only and creates one hidden `.part` output next to it;
+`PluginHost` exposes only:
+
+- `capabilities()` — `CPYOS_CAP_CONVERT_SOURCE|OUTPUT` for a conversion launch;
+- `source_name()/source_size()/source_read(offset, …)` — random access, 64 KiB
+  per call, no path. A converter must loop for anything larger: a single read of
+  a 181 KB MOBI image section fails with `CPYOS_PLUGIN_ERR_RANGE` on hardware
+  while succeeding on the host harness;
+- `output_name()/output_write(…)/output_finish(commit)` — one sequential output,
+  64 KiB per call, capped at 512 MiB; `output_write()` returns a
+  `CpyosPluginStatus` (`CPYOS_PLUGIN_OK == 0`), **not** a byte count; commit is
+  an atomic rename, abort/failure deletes the temporary.
+
+Converter manifests declare `kind: "converter"`, `input_extensions` (never a
+native reader extension), `output: "epub"` and `requires`. `AppCatalog` keeps
+converters out of the app drawer; the file browser queries the scan cache for a
+converter per extension and launches `PluginActivity` with a conversion
+request. A successful conversion returns `ConvertedBookResult`; the browser
+reloads and opens the EPUB.
+
+`/.crosspoint/plugin_convert/index.txt` records source → EPUB, source size and
+mtime. The file browser hides the generated EPUB row while its source exists,
+and a tap reuses the existing conversion until the source changes. Missing
+sources are pruned on the next folder load, which makes the generated EPUB
+visible again. Conversion never deletes or modifies the source.
+
+Reference packages live in `plugins/native/kindle/` (`mobi`, `azw3`, `fb2`;
+Xtensa and RISC-V). FB2 is now an external converter too: the core no longer
+links `lib/Fb2` or lists `.fb2` in the file browser. XTC/XTCH and CBZ remain
+native raster readers for now; externalizing them needs an image-page EPUB
+converter (the plugin can copy/decode page bitmaps), not the text pipeline. They are built with `./build.sh xtensa|riscv32` and contain no libc
+imports. Read Pico's shipping `readpico_pdf_jjwxc` image now includes the
+plugin runtime (`readpico_pdf_jjwxc_plugins` is kept as an alias); the Plus
+shell image already compiles the runtime.
+
+### Hardware validation (Metalio E-INK4 Plus, 2026-12-03)
+
+Flashed both app slots (`build_shell`, `feat-plugin-formats`) and converted, on
+the device, `test-v4.mobi` (MOBI6/PalmDOC), `test-early.azw` (early AZW),
+`test.fb2` and the 231 KB KF8 `Sway.azw3`. All four opened in the reader with
+TOC, CSS and images; the generated `Sway.epub` is byte-identical to the host
+converter output (same 217,192 B and FNV-1a `344ad7d7`). Generated EPUBs are
+hidden in `/plugin-test`, and a second tap reopens the EPUB without launching
+the converter. The existing 2048 package still launches (ABI v1 path intact).
+
+Four defects only showed up on hardware (all fixed in this tree):
+
+1. `output_write()` returns `CPYOS_PLUGIN_OK` (0), not the byte count. A plugin
+   that passes it through as "bytes written" fails every conversion at the
+   first 32 KB flush; the POSIX test harness returns `fwrite`'s count, so the
+   bug is invisible on the host.
+2. `source_read()` is capped at 64 KiB per call. Reading a whole PDB section
+   (the 181 KB cover) returns `CPYOS_PLUGIN_ERR_RANGE`; use a chunked read loop
+   (`ktl_read_exact` in the reference converter).
+3. The S31 plugin task stack is 24 KB and not PSRAM-backed. Multi-KB cursor /
+   render / INDX tables must live on the heap; an attempt to move the task stack
+   into PSRAM asserted inside the ELF loader before the first frame, so the
+   port keeps it internal.
+4. The SD VFS on this port rejects `rename()` onto an existing file. The
+   registry writer must remove the old index and retry; otherwise only the
+   first conversion ever persists.
+
+`ConvertedBooks::refresh()` had a host-visible logic bug too: it moved every
+entry into a temporary vector and, when nothing was pruned, discarded the
+vector but not the move, leaving empty entries behind. That broke both hiding
+and reuse until it only moves when an entry is actually stale.

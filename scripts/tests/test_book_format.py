@@ -58,7 +58,8 @@ int main() {
   assert(std::strcmp(badgeFor("novel.epub"), "EPUB") == 0);
   assert(std::strcmp(badgeFor("NOVEL.EPUB"), "EPUB") == 0);
   assert(std::strcmp(badgeFor("scan.pdf"), "PDF") == 0);
-  assert(std::strcmp(badgeFor("book.fb2"), "FB2") == 0);
+  // FB2 is an external converter plugin now; the core no longer opens it.
+  assert(badgeFor("book.fb2") == nullptr);
   assert(std::strcmp(badgeFor("comic.xtc"), "XTC") == 0);
   assert(std::strcmp(badgeFor("comic.xtch"), "XTC") == 0);
   assert(std::strcmp(badgeFor("volume.cbz"), "CBZ") == 0);

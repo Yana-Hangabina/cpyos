@@ -26,6 +26,11 @@ struct CatalogEntry {
   std::string sha256;
   std::string url;
   std::string description;
+  // Optional trailing columns (rows may stay at the original 9 fields).
+  std::string kind = "app";
+  std::vector<std::string> inputExtensions;
+  std::string output;
+  std::vector<std::string> requiresCaps;
 };
 
 constexpr const char* kCatalogHeader = "PEXT1";

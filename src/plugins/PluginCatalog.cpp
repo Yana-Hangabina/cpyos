@@ -66,11 +66,31 @@ bool writeManifest(const std::string& dir, const CatalogEntry& entry) {
   doc["elf"] = kDefaultElfName;
   doc["description"] = entry.description;
   doc["sha256"] = entry.sha256;
+  if (entry.api >= 2 || entry.kind == "converter") {
+    doc["kind"] = entry.kind;
+    doc["output"] = entry.output;
+    JsonArray extensions = doc["input_extensions"].to<JsonArray>();
+    for (const std::string& extension : entry.inputExtensions) extensions.add(extension);
+    JsonArray requiresArray = doc["requires"].to<JsonArray>();
+    for (const std::string& capability : entry.requiresCaps) requiresArray.add(capability);
+  }
   std::string json;
   serializeJson(doc, json);
   const std::string temp = dir + "/manifest.part";
   if (!writeTextFile(temp.c_str(), json.data(), json.size())) return false;
   return installFile(temp, dir + "/" + kManifestName);
+}
+
+void splitComma(const std::string& text, std::vector<std::string>& out) {
+  out.clear();
+  size_t start = 0;
+  while (start <= text.size()) {
+    const size_t comma = text.find(',', start);
+    const std::string item = text.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+    if (!item.empty()) out.push_back(item);
+    if (comma == std::string::npos) break;
+    start = comma + 1;
+  }
 }
 
 }  // namespace
@@ -130,8 +150,8 @@ bool parseCatalog(const char* text, const size_t length, std::vector<CatalogEntr
       fields.push_back(lines[i].substr(fieldStart, tab - fieldStart));
       fieldStart = tab + 1;
     }
-    if (fields.size() != 9) {
-      error = "catalog row does not have 9 fields";
+    if (fields.size() != 9 && fields.size() != 13) {
+      error = "catalog row must have 9 or 13 fields";
       return false;
     }
     CatalogEntry entry;
@@ -142,6 +162,16 @@ bool parseCatalog(const char* text, const size_t length, std::vector<CatalogEntr
     entry.sha256 = fields[6];
     entry.url = fields[7];
     entry.description = fields[8];
+    if (fields.size() == 13) {
+      entry.kind = fields[9];
+      splitComma(fields[10], entry.inputExtensions);
+      entry.output = fields[11];
+      splitComma(fields[12], entry.requiresCaps);
+      if (entry.kind != "app" && entry.kind != "converter") {
+        error = "catalog kind is invalid";
+        return false;
+      }
+    }
     if (!safeEntryId(entry.id) || entry.name.empty() || entry.version.empty() ||
         fields[3].empty() || fields[3].find_first_not_of("0123456789") != std::string::npos ||
         (entry.arch != "riscv32" && entry.arch != "xtensa") || !parseUnsigned(fields[5], entry.size) ||
@@ -152,8 +182,16 @@ bool parseCatalog(const char* text, const size_t length, std::vector<CatalogEntr
       return false;
     }
     entry.api = static_cast<uint32_t>(std::strtoul(fields[3].c_str(), nullptr, 10));
-    if (entry.api != CPYOS_PLUGIN_API_VERSION) {
+    if (entry.api < 1 || entry.api > kMaxManifestApi) {
       error = "catalog api version is not supported";
+      return false;
+    }
+    if (entry.api >= 2 && entry.kind != "converter") {
+      error = "catalog api 2 rows must be converters";
+      return false;
+    }
+    if (entry.kind == "converter" && (entry.output != "epub" || entry.inputExtensions.empty() || entry.requiresCaps.empty())) {
+      error = "catalog converter row is incomplete";
       return false;
     }
     if (out.size() >= kMaxCatalogEntries) {
@@ -295,6 +333,7 @@ bool installCatalogEntry(const CatalogEntry& entry, const CatalogProgress& progr
   }
   LOG_INF("PLUG", "installed %s %s (%u bytes)", entry.id.c_str(), entry.version.c_str(),
           static_cast<unsigned>(actualSize));
+  invalidateScanCache();
   return true;
 }
 

@@ -59,7 +59,6 @@ extern void disarmScanWatchdog();
 #include "AchievementsStore.h"
 #include "BleInput.h"
 #include <ChangedRegion.h>
-#include <Fb2.h>
 #include <PanelInsets.h>
 #include "BookmarkEntry.h"
 #include "CrossPointSettings.h"
@@ -603,22 +602,7 @@ void EpubReaderActivity::releaseEmbeddedFont() {
 
 bool EpubReaderActivity::loadBook() {
   faultKind_ = FaultKind::None;
-  std::string contentPath = bookPath;
-  const bool isFb2 = FsHelpers::hasFb2Extension(bookPath);
-  if (isFb2) {
-    // FB2 is converted once into a store-only EPUB under /.crosspoint; the
-    // reader then uses the normal EPUB path, while progress/bookmarks/recents
-    // stay keyed to the .fb2 the user sees on the card.
-    status_card::showWait(renderer, tr(STR_INDEXING), nullptr, nullptr, -1, false, millis());
-    Fb2 converter(bookPath, "/.crosspoint");
-    if (!converter.ensureEpub()) {
-      LOG_ERR("ERS", "Failed to convert FB2: %s", bookPath.c_str());
-      loadProtectionError = "fb2 conversion failed";
-      return false;
-    }
-    contentPath = converter.getEpubPath();
-  }
-  auto loadedEpub = makeUniqueNoThrow<Epub>(contentPath, bookPath, "/.crosspoint");
+  auto loadedEpub = makeUniqueNoThrow<Epub>(bookPath, bookPath, "/.crosspoint");
   if (!loadedEpub) {
     LOG_ERR("ERS", "Failed to allocate EPUB object");
     faultKind_ = FaultKind::OutOfMemory;
@@ -3742,8 +3726,6 @@ bool EpubReaderActivity::handleLoadFailure() {
   bool offerRecache = false;
   if (perr == "txt progress migration failed") {
     msg = StrId::STR_TXT_PROGRESS_MIGRATION_FAILED;
-  } else if (perr == "fb2 conversion failed") {
-    msg = StrId::STR_FILE_OPEN_FAILED;
   } else if (perr == "access expired") {
     msg = StrId::STR_LOAN_EXPIRED;
   } else if (perr == "loan date unverified") {

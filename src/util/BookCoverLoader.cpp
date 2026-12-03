@@ -4,7 +4,6 @@
 #include <Bitmap.h>
 #include <Cbz.h>
 #include <Epub.h>
-#include <Fb2.h>
 #include <FsHelpers.h>
 #include <HalStorage.h>
 #include <Logging.h>
@@ -185,12 +184,6 @@ std::string thumbPathUncached(const std::string& bookPath, int height) {
   if (FsHelpers::hasCbzExtension(bookPath)) {
     return Cbz(bookPath, "/.crosspoint").getThumbBmpPath(height);
   }
-  if (FsHelpers::hasFb2Extension(bookPath)) {
-    const Fb2 fb2(bookPath, "/.crosspoint");
-    if (!Storage.exists(fb2.getEpubPath().c_str())) return {};
-    Epub epub(fb2.getEpubPath(), "/.crosspoint");
-    return epub.getThumbBmpPath(height);
-  }
   return {};
 }
 
@@ -302,20 +295,6 @@ std::string ensureThumbnail(const std::string& bookPath, const int height, bool*
     });
   }
 
-  if (FsHelpers::hasFb2Extension(bookPath)) {
-    const Fb2 fb2(bookPath, "/.crosspoint");
-    const std::string epubPath = fb2.getEpubPath();
-    if (!Storage.exists(epubPath.c_str())) return "";
-    Epub epub(epubPath, "/.crosspoint");
-    const std::string path = epub.getThumbBmpPath(height);
-    return ensureCachedCover(path, epubPath, false, false, generated, [&]() {
-      // Rebuild a wiped thumbnail from the EPUB source instead of a full index.
-      if (!epub.load(false, true)) return epub.generateThumbBmpFromSource(height);
-      epub.setupCacheDir();
-      return epub.generateThumbBmp(height);
-    });
-  }
-
   return "";
 }
 
@@ -364,22 +343,6 @@ std::string ensureFullCover(const std::string& bookPath, std::string* title, std
       cbz.setupCacheDir();
       if (title) *title = cbz.getTitle();
       return cbz.generateCoverBmp();
-    });
-  }
-
-  if (FsHelpers::hasFb2Extension(bookPath)) {
-    const Fb2 fb2(bookPath, "/.crosspoint");
-    const std::string epubPath = fb2.getEpubPath();
-    if (!Storage.exists(epubPath.c_str())) return "";
-    const Epub cached(epubPath, "/.crosspoint");
-    const std::string path = cached.getCoverBmpPath();
-    return ensureCachedCover(path, epubPath, false, false, generated, [&]() {
-      Epub epub(epubPath, "/.crosspoint");
-      if (!epub.load(true, true)) return false;
-      epub.setupCacheDir();
-      if (title) *title = epub.getTitle();
-      if (author) *author = epub.getAuthor();
-      return epub.generateCoverBmp();
     });
   }
 

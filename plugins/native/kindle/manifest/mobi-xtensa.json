@@ -1,0 +1,22 @@
+{
+  "version": "1.0.0",
+  "api": 2,
+  "kind": "converter",
+  "entry": "app_main",
+  "elf": "plugin.elf",
+  "output": "epub",
+  "requires": [
+    "convert.source",
+    "convert.output"
+  ],
+  "id": "mobi",
+  "name": "MOBI 转换",
+  "arch": "xtensa",
+  "input_extensions": [
+    ".mobi",
+    ".azw",
+    ".prc"
+  ],
+  "description": "MOBI 4/5/6、PalmDOC、KF8 combo（.mobi/.azw/.prc；不支持 DRM）",
+  "author": "CPYOS"
+}

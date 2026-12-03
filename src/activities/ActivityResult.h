@@ -84,6 +84,13 @@ struct FilePathResult {
   std::string path;
 };
 
+// A format plugin converted `sourcePath` into `epubPath`. The file browser uses
+// both to open the generated book and to keep one row per book.
+struct ConvertedBookResult {
+  std::string sourcePath;
+  std::string epubPath;
+};
+
 // Word picked inside a definition by DictionaryWordSelectActivity's
 // select-only mode. The dictionary viewer looks it up itself, so the nested
 // lookup stays inside one activity and the back stack owns its history.
@@ -102,7 +109,8 @@ struct DictionaryPickerRequest {};
 using ResultVariant = std::variant<std::monostate, WifiResult, KeyboardResult, MenuResult, ChapterResult, PercentResult,
                                    IntervalResult, ChapterRangeResult, PageResult, TxtOffsetResult,
                                    ProgressChangeResult, NetworkModeResult, FootnoteResult, FilePathResult,
-                                   DictionarySelectionResult, DictionaryPickerRequest, booksource::AppResult>;
+                                   DictionarySelectionResult, DictionaryPickerRequest, booksource::AppResult,
+                                   ConvertedBookResult>;
 
 struct ActivityResult {
   bool isCancelled = false;

@@ -242,10 +242,14 @@ void refreshPlugins() {
   // The visibility page writes the file before returning; reload it so the
   // tool drawer, the visibility page and a fresh boot all use the same source.
   loadHiddenPlugins();
+  native_plugins::invalidateScanCache();
   auto scanned = native_plugins::scan();
   gPlugins.clear();
   for (auto& plugin : scanned) {
     if (!plugin.error.empty()) continue;
+    // Converter packages are file-browser actions, not app tiles: showing a
+    // "MOBI converter" tile with no input would be a dead end.
+    if (plugin.kind == native_plugins::PluginInfo::Kind::Converter) continue;
     PluginRow row;
     row.id = plugin.id;
     row.name = plugin.name.empty() ? plugin.id : plugin.name;
@@ -264,7 +268,10 @@ void refreshPlugins() {
           static_cast<unsigned>(gHiddenPlugins.size()));
 }
 
-void invalidatePlugins() { gDirty = true; }
+void invalidatePlugins() {
+  gDirty = true;
+  native_plugins::invalidateScanCache();
+}
 
 bool pluginsDirty() { return gDirty; }
 

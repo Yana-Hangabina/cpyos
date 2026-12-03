@@ -6,10 +6,28 @@
 #include <freertos/task.h>
 
 #include <atomic>
+#include <cstdint>
 #include <string>
+
+#include <HalStorage.h>
 
 #include "PluginManager.h"
 #include "cpyos_plugin_api.h"
+
+// A conversion launch is one selected source file in, one EPUB out. The host
+// owns both paths: the plugin never receives a filesystem path and cannot
+// touch any other file.
+struct PluginLaunchRequest {
+  std::string sourcePath;
+  bool convert = false;
+};
+
+struct PluginLaunchResult {
+  int32_t pluginRc = 0;
+  bool converted = false;
+  bool cancelled = false;
+  std::string outputPath;
+};
 
 // Owns the single native-plugin execution slot: one ELF task at a time, a
 // bounded input queue filled by the hosting activity, and a crash marker that
@@ -20,7 +38,8 @@ class PluginHost {
 
   static PluginHost& instance();
 
-  bool start(const native_plugins::PluginInfo& info);
+  bool start(const native_plugins::PluginInfo& info) { return start(info, PluginLaunchRequest{}); }
+  bool start(const native_plugins::PluginInfo& info, const PluginLaunchRequest& request);
   void requestExit();
   void stop();
   void pushEvent(const CpyosPluginEvent& event);
@@ -29,6 +48,7 @@ class PluginHost {
   bool active() const { return state() == State::Running; }
   const char* lastError() const { return lastError_; }
   const native_plugins::PluginInfo& info() const { return info_; }
+  const PluginLaunchResult& launchResult() const { return launchResult_; }
 
  private:
   PluginHost() = default;
@@ -36,6 +56,9 @@ class PluginHost {
   void taskMain();
   void fail(const char* message);
   void freeAllocations();
+  bool prepareConversion(const std::string& sourcePath);
+  void closeConversionFiles(bool commit);
+  void abortUncommittedOutput();
 
   static void apiLog(const char* message);
   static void apiRequestExit();
@@ -52,17 +75,41 @@ class PluginHost {
   static void apiRelease(void* pointer);
   static int32_t apiDataRead(const char* name, uint8_t* buffer, int32_t capacity);
   static int32_t apiDataWrite(const char* name, const uint8_t* data, int32_t length);
+  static uint32_t apiCapabilities();
+  static const char* apiSourceName();
+  static uint64_t apiSourceSize();
+  static int32_t apiSourceRead(uint64_t offset, void* buffer, int32_t capacity);
+  static const char* apiOutputName();
+  static int32_t apiOutputWrite(const void* data, int32_t length);
+  static int32_t apiOutputFinish(int32_t commit);
 
   native_plugins::PluginInfo info_{};
   CpyosPluginApi api_{};
+  PluginLaunchRequest launch_{};
+  PluginLaunchResult launchResult_{};
   size_t allocatedBytes_ = 0;
-  static constexpr size_t kMaxAllocations = 32;
+  static constexpr size_t kMaxAllocations = 512;
   void* allocations_[kMaxAllocations] = {};
   std::atomic<State> state_{State::Idle};
   std::atomic<bool> exitRequested_{false};
+  std::atomic<int32_t> pluginRc_{0};
   TaskHandle_t task_ = nullptr;
   bool taskStackInPsram_ = false;
   const char* lastError_ = "";
+
+  // Conversion I/O. Only the plugin task touches these while it runs.
+  HalFile source_;
+  uint64_t sourceSize_ = 0;
+  uint32_t sourceMtime_ = 0;
+  std::string sourceName_;
+  std::string outputName_;
+  std::string outputTempPath_;
+  std::string outputFinalPath_;
+  HalFile output_;
+  uint64_t outputBytes_ = 0;
+  bool outputCommitted_ = false;
+  bool outputAborted_ = false;
+  uint32_t capabilities_ = 0;
 };
 
 #endif  // CROSSPOINT_PLUGIN_RUNTIME

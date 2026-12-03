@@ -35,7 +35,6 @@ inline const char* badgeFor(std::string_view name) {
   if (name.empty() || name.back() == '/') return nullptr;
   if (FsHelpers::hasEpubExtension(name)) return "EPUB";
   if (FsHelpers::hasPdfExtension(name)) return "PDF";
-  if (FsHelpers::hasFb2Extension(name)) return "FB2";
   if (FsHelpers::hasXtcExtension(name)) return "XTC";
   if (FsHelpers::hasCbzExtension(name)) return "CBZ";
   if (FsHelpers::hasMarkdownExtension(name)) return "MD";
