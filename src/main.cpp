@@ -1786,8 +1786,9 @@ void setup() {
   // last point in setup() where nothing of the reader is loaded, and the driver is never
   // torn down afterwards (NetworkStartup.h:267), so the expensive ask happens exactly
   // once per boot instead of the first time a book screen asks for a page -- by which
-  // point the panel's feed queues and the reader's own allocations have taken the internal
-  // pool down to ~38.6 KB, which is a few KB short of what the driver needs.
+  // point the reader's own allocations have taken the internal pool to ~38.6 KB, a few KB
+  // short of what the driver needs. The helper parks the RF again when it is done, so a
+  // device that reads offline all day does not pay radio current for this.
   //
   // It is deliberately NOT left to deliverSleepPluginEvents(): that path is the one that
   // already documents "sleep can be the first WiFi use since boot" and does the bring-up

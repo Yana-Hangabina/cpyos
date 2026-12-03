@@ -228,6 +228,22 @@ class RadioCommandOwnerTest(unittest.TestCase):
                       "the boot-time warm-up no longer releases only the association")
         self.assertNotIn("shutdownStation", body[1].split("\n}", 1)[0],
                          "the warm-up tears the driver down, so the next join re-pays it")
+        # Paying the driver at boot must not leave the RF listening: an e-reader that
+        # reads offline all day would otherwise pay radio current for a network it did not
+        # ask for. esp_wifi_stop() is the primitive that drops the RF and keeps the
+        # buffers, which is the whole reason the light-sleep path uses it too.
+        warm = body[1].split("\n}", 1)[0]
+        self.assertIn("esp_wifi_stop", warm,
+                      "the warm-up leaves the modem started, so boot costs battery")
+        # ... and parking has to tolerate being already parked: StandbyActivity skips
+        # light sleep outright when park reports failure, so treating
+        # ESP_ERR_WIFI_NOT_STARTED as a refusal would trade a radio fix for a dead
+        # standby timer.
+        park = startup.split("bool parkRadioForLightSleep()", 1)
+        self.assertEqual(2, len(park), "the light-sleep park helper is gone")
+        self.assertIn("ESP_ERR_WIFI_NOT_STARTED", park[1].split("\n}", 1)[0],
+                      "park calls an already-stopped station a failure, which blocks "
+                      "light sleep for a device whose radio was parked at boot")
 
 
 if __name__ == "__main__":

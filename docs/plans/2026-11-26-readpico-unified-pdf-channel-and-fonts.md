@@ -4501,7 +4501,7 @@ C3 保持原窗口，行为逐字节不变。`.pxc` 槽改为 PSRAM 优先，不
 **改法**（三处，无新增共享组件 API、无 sdkconfig、无 framework 重装）：
 
 - `NetworkStartup::warmUpDriverOnceAfterBoot(bool haveSavedNetwork)`：在 `setup()` 末尾
-  （boot 堆形状还在、`registerRenderer()` 之后）做一次冷启动，**只 `dropAssociation()`**
+  （boot 堆形状还在、`registerRenderer()` 之后）做一次冷启动，**随后 `dropAssociation()` + `esp_wifi_stop()` 把 RF 停掉但保留驱动**
   以保留驱动常驻；每 boot 只试一次；已有 claim 或 `background_work::active()` 时不参与；
   没有已存网络时一分钱不花（凭据由调用方回答，本模块不碰凭据存储）。
 - 冷启动前的门改成比 **驱动真正取用的那组 caps**（`INTERNAL|DMA|8BIT` vs 44 KiB），
@@ -4566,3 +4566,49 @@ e4plus 本来就没有此症状，Plus 的 `esp_wifi_init` 由 compat 层拥有�
 而那份文件正被另一会话改动；故只记为**待确认项**，不在本会话代改。
 Plus 侧本轮只做到逐 TU 编译 OK，未重链整 shell；C3/X4 未构建。
 `src/jjwxc/` 无本轮改动（该文件不打 SSID）。
+
+**AGENTS 6.1 那条本轮又抓了一次，而且是 readpico 构建永远看不见的形状**：
+`warmUpDriverOnceAfterBoot()` 起初写 `setMode(WIFI_MODE_STA)`——
+① 该公开重载定义在本函数**之后**，匿名 namespace 里看不到；② 改成
+`setModeInternal(g_registeredRenderer, WIFI_MODE_STA)` 后 **readpico 全绿，
+但 Plus 报 `cannot convert 'idf_wifi_mode_t' to 'wifi_mode_t'`**
+（`compat/WiFi.h:8` 的 `#define wifi_mode_t idf_wifi_mode_t` 只封一个方向，
+函数体内那个裸字面量属于另一个枚举）。正解
+`static_cast<wifi_mode_t>(WIFI_MODE_STA)`，两侧同形。
+⇒ 与 §27.3 记的 `stationDriverResident()` 是同一个坑的两个方向：
+Arduino 与 Plus 的 `wifi_mode_t` 身份不等价，
+凡在本文件内以射频模式字面量作实参的调用点，都必须过
+`scripts/check_compilation.py --db ports/metalio_plus/build_shell/compile_commands.json`
+（★ 该脚本本轮修好了相对路径谎报——否则这一步只会给出假红灯或假绿灯）。
+
+**顺带否证了一条本轮自己刚写的判据**：44 KiB 冷启动门最初用
+`stationDriverResident()`（`esp_wifi_get_channel()`）判断"是否还要付那次 init"，
+但 **`parkRadioForLightSleep()` 是刻意调 `esp_wifi_stop()` 的**（停 RF、保留驱动，
+否则浅睡整晚带电）——"已停止"与"未初始化"在这个探针里是同一种答法，
+于是**第一次浅睡之后门会把已付过的 40 KB 当成没付，拒绝此后每一次连接**，
+且面板还会写"需要重启"。这正是本文件反复撞的那类"拿代理量当事实"：
+`started != initialized`。
+⇒ 探针改成 **`get_channel()` 或 `get_config()` 任一为 OK 即算在位**：
+两个调用的契约都只写 `ESP_ERR_WIFI_NOT_INIT`，而配置在停止后仍可读，
+所以"未初始化"必须两个都否，误判方向被关掉（不会假在位，只会假不在位——
+而后者正是被消掉的那一侧）。
+**浅睡→唤醒→连接的组合未在真机点验**（台架跑 `CMD:NOSLEEP` 不进浅睡），
+已列入 backlog：需要一次真实浅睡周期的复验。
+
+**暖机之后必须把 RF 关掉，否则是拿续航换连接**：`setMode()` 里带的是
+`WiFi.setSleep(false)`（PS off 是为躲 `phy_track_pll_init()` 的 ESP_ERROR_CHECK abort），
+所以"驱动常驻 + station 仍 started"= **从开机起整晚吃射频电流**；
+对一台离线读几小时的书机，这比它修掉的故障更难被用户接受。
+⇒ 冷启动成功后立刻 `esp_wifi_stop()`（**这是 `parkRadioForLightSleep()` 用的同一个原语：
+停 RF、保留驱动缓冲**），后续 `applyMode()` 里的 `esp_wifi_start()` 再抬起来。
+
+**而这条改动当场揭出一个更糟的耦合**：`StandbyActivity.cpp:608` 是
+`if (!parkRadioForLightSleep()) { light sleep skipped }`，
+而 park 把 `esp_wifi_stop()` 的任何非 OK 都算失败——
+一个已经被开机暖机停过的 station 会返回 `ESP_ERR_WIFI_NOT_STARTED`，
+⇒ **浅睡从此再也不进，待机页的定时唤醒全部失效**。
+这比它要修的省电问题更大（`NetworkStartup.h:299` 本来就写着
+"Both are safe to call when the radio is already off"，是实现没兑现自己的契约）。
+⇒ park 现在接受 `ESP_ERR_WIFI_NOT_STARTED` 为成功，
+`test_radio_command_owner` 同时钉住"暖机必须 stop"与"park 必须容忍已停"两条，
+缺任一条即红。

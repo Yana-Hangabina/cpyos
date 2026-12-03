@@ -592,17 +592,30 @@ bool stationDriverResident() {
 #else
   // Asked of the driver rather than tracked in a flag of our own: the core deinits on
   // paths this module does not own, and a stale "resident" answer would silence the
-  // only gate that protects esp_wifi_init. `esp_wifi_get_channel()` is the probe whose
-  // contract names ESP_ERR_WIFI_NOT_INIT ("WiFi is not initialized by esp_wifi_init"),
-  // which is exactly the question -- and its arguments are plain integer types because
-  // the Plus compat layer renames IDF's wifi_mode_t (compat/WiFi.h:8), so an API that
-  // takes it would not compile on that port. That is the wl_status_t trap of 0.8.8 all
-  // over again: buildable on readpico, broken on the other target.
-  // Read-only query, so no CommandLock (this is called from the UI task to classify a
+  // only gate that protects esp_wifi_init.
+  //
+  // ★ Two probes OR-ed, because the question is "has esp_wifi_init been paid", and
+  // started-ness is not that question. parkRadioForLightSleep() calls esp_wifi_stop()
+  // -- deliberately, since it keeps the driver initialised while dropping the RF -- so a
+  // probe that also answers NOT_STARTED would report "no driver" on a device whose
+  // ~40 KB is very much still spent. On that reading the cold bring-up gate below would
+  // refuse every join after the first light sleep, which is the 0.8.x bug this file keeps
+  // re-discovering wearing a different hat. `esp_wifi_get_channel()`'s documented
+  // contract names only ESP_ERR_WIFI_NOT_INIT, and `esp_wifi_get_config()` does the same,
+  // but only the second is unambiguous about a stopped station, so both are asked and
+  // either answer settles it.
+  //
+  // Both take plain IDF types: the Plus compat layer renames IDF's wifi_mode_t
+  // (compat/WiFi.h:8), so an API whose argument is that enum would not compile on that
+  // port -- the wl_status_t trap of 0.8.8 all over again, buildable on readpico and
+  // broken on the other target.
+  // Read-only queries, so no CommandLock (this is called from the UI task to classify a
   // failure, and the lock has a bounded wait).
   uint8_t primary = 0;
   wifi_second_chan_t second = WIFI_SECOND_CHAN_NONE;
-  return esp_wifi_get_channel(&primary, &second) == ESP_OK;
+  if (esp_wifi_get_channel(&primary, &second) == ESP_OK) return true;
+  wifi_config_t conf{};
+  return esp_wifi_get_config(WIFI_IF_STA, &conf) == ESP_OK;
 #endif
 }
 
@@ -1043,7 +1056,12 @@ bool parkRadioForLightSleep() {
   // stop() keeps the driver initialised; mode-off/deinit are the calls that
   // panic inside tcpip_thread (see releaseRadio).
   const esp_err_t err = esp_wifi_stop();
-  if (err != ESP_OK) {
+  // ★ "Already stopped" is success here, not failure. StandbyActivity skips light sleep
+  // outright when park returns false, so treating ESP_ERR_WIFI_NOT_STARTED as a refusal
+  // would quietly disable the standby face's timed wakes -- a battery regression in the
+  // name of saving battery. The goal of park is "the MAC is off while the CPU sleeps",
+  // and a station that is already stopped has met it.
+  if (err != ESP_OK && err != ESP_ERR_WIFI_NOT_STARTED) {
     WiFi.setAutoReconnect(g_autoReconnectBeforePark);
     LOG_ERR("NET", "light-sleep park failed: stop=%d", static_cast<int>(err));
     return false;
@@ -1404,15 +1422,37 @@ void warmUpDriverOnceAfterBoot(const bool haveSavedNetwork) {
   const size_t dmaFree = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
   LOG_INF("NET", "boot-time driver warm-up asking for the radio (DMA free=%u B)", static_cast<unsigned>(dmaFree));
   StationClaim claim;
-  if (!setMode(WIFI_MODE_STA)) {
+  // The cast is the cross-target spelling: inside this function body `WIFI_MODE_STA`
+  // resolves to IDF's enum while the parameter type is the compat layer's alias
+  // (`compat/WiFi.h:8` renames `wifi_mode_t` to `idf_wifi_mode_t`), so the bare literal
+  // compiles on Arduino -- with a -Wenum-compare warning -- and fails to convert on the
+  // Plus. Same trap as `stationDriverResident()` above, arriving from the other direction.
+  if (!setModeInternal(g_registeredRenderer, static_cast<wifi_mode_t>(WIFI_MODE_STA))) {
     LOG_ERR("NET", "boot-time warm-up refused; leaving the heap untouched for the next ask");
     return;
   }
   // Association only, never mode-off/deinit: the point of the warm-up is that the
-  // ~40 KB stays spent. dropAssociation() is what releaseRadio() reaches for the
-  // same reason, so the driver comes back up on the 2 KB resident path from here on.
+  // ~40 KB stays spent. But "stays spent" must not mean "stays listening" -- leaving the
+  // station started with modem sleep forced off would draw radio current for hours of
+  // offline reading, which is a worse user-facing cost than the one being fixed. So park
+  // the MAC the same way light sleep does: esp_wifi_stop() keeps the driver's buffers
+  // allocated (that is precisely why it is the chosen primitive), and every later
+  // bring-up re-arms it with esp_wifi_start() in applyMode().
+  //
+  // Done inline, and deliberately **inside** the claim still held by this function:
+  // parkRadioForLightSleep() starts with `if (radioInUse()) return false`, so calling it
+  // from here would refuse on our own claim, and its parked/resume flag belongs to the
+  // sleep cycle rather than to boot. Holding the claim is also what stops another task
+  // from issuing a radio command between the two calls -- the same reason every other
+  // multi-call driver sequence in this file takes a claim.
   dropAssociation();
-  LOG_INF("NET", "boot-time driver warm-up done; later joins run on the resident driver");
+  {
+    CommandLock lock;
+    const esp_err_t stopErr = esp_wifi_stop();
+    LOG_INF("NET", "boot-time driver warm-up done (stop=%d): driver stays paid, RF off",
+            static_cast<int>(stopErr));
+  }
+  LOG_INF("NET", "later joins run on the resident driver");
 #endif
 }
 

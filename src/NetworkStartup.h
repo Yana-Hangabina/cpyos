@@ -277,13 +277,17 @@ bool canAffiliate(bool verbose = true);
 // what produced 「连接失败 / reason=0」, and the refusal was sticky for the whole boot.
 //
 // So: after the boot heap is built and before anything has taken internal RAM, if a
-// network is actually saved, allocate the driver and drop the association immediately.
+// network is actually saved, allocate the driver and then park the RF -- `dropAssociation()`
+// plus `esp_wifi_stop()`, which keeps the driver's buffers allocated. Leaving the station
+// *started* with modem sleep forced off would draw radio current through hours of offline
+// reading, which is a worse user-facing cost than the one being fixed.
+//
 // Costs ~40 KB of internal for the rest of the boot on a device that has said it wants
-// Wi-Fi, and turns every later join into the resident path. Returns false (and keeps the
-// heap untouched) when the pool cannot pay, when there is nothing saved, or on ports that
-// own their radio stack elsewhere. `haveSavedNetwork` is the caller's question -- this
-// module deliberately does not read the credential store, so a device with no saved
-// network pays nothing.
+// Wi-Fi, and turns every later join into the resident path. Returns silently (heap
+// untouched) when the pool cannot pay, when there is nothing saved, or on ports that own
+// their radio stack elsewhere. `haveSavedNetwork` is the caller's question -- this module
+// deliberately does not read the credential store, so a device with no saved network pays
+// nothing.
 void warmUpDriverOnceAfterBoot(bool haveSavedNetwork);
 
 // "The radio is actually being used": a screen/worker holds it, a command is
