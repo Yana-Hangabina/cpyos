@@ -4612,8 +4612,20 @@ Arduino 与 Plus 的 `wifi_mode_t` 身份不等价，
 两个调用的契约都只写 `ESP_ERR_WIFI_NOT_INIT`，而配置在停止后仍可读，
 所以"未初始化"必须两个都否，误判方向被关掉（不会假在位，只会假不在位——
 而后者正是被消掉的那一侧）。
-**浅睡→唤醒→连接的组合未在真机点验**（台架跑 `CMD:NOSLEEP` 不进浅睡），
-已列入 backlog：需要一次真实浅睡周期的复验。
+**这条修复对显示安全吗**（`CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=32768` 那 32 KB 是给 epdiy 的，
+AGENTS 又写着"显示 DMA 需要 45 KB 连续内部 RAM，不足会黑屏且不报错"）——
+**答案是不能靠推理，已按真机量过**：`setup()` 末尾的暖机发生在 splash 与首次成帧之后
+（面板在 2.7 s 报 `panel 1216x684 … internal free=81851`，5.5 s 出首帧，暖机在 3.86 s 的
+`millis()` 上开问、3.93 s 付完），付完之后**画面照常刷新**：`[GFX] Time = 8628 ms …`、
+`WifiSelection first frame: render=695ms`、`[RDP] EPD rails on/off` 多次成对出现，
+四次换页也都画出来了。⇒ 顺序是"显示先付、射频后付"，不是抢同一块钱的两个人。
+
+★ 但要留一句硬约束给后来人：**暖机之后 `DMA free` 只剩 2.5–4.9 KB**。
+这台板上任何**新的** `MALLOC_CAP_INTERNAL|MALLOC_CAP_DMA` 常驻分配都会直接把
+`esp_wifi_init` 挤到 42 KB 需求以下；写新代码前先看 `after BLE stop` 那行的 DMA 数，
+别看 `ESP.getFreeHeap()`。
+
+**浅睡→唤醒→连接的真机周期仍未点验**（台架跑 `CMD:NOSLEEP` 不进浅睡），列入 P1。
 
 **暖机之后必须把 RF 关掉，否则是拿续航换连接**：`setMode()` 里带的是
 `WiFi.setSleep(false)`（PS off 是为躲 `phy_track_pll_init()` 的 ESP_ERROR_CHECK abort），
