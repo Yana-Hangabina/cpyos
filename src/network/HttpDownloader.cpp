@@ -99,22 +99,6 @@ HttpDownloader::DownloadError runGetSecure(const std::string& url, const std::st
   return HttpDownloader::OK;
 }
 
-// Maps a session transfer's result onto the enum every caller already switches on.
-// Transport and HTTP failures collapse the same way runGetSecure collapses them, so
-// a call site cannot tell the two paths apart.
-HttpDownloader::DownloadError fromSessionOutcome(netdl::Outcome outcome) {
-  switch (outcome) {
-    case netdl::Outcome::Ok: return HttpDownloader::OK;
-    case netdl::Outcome::Http: return HttpDownloader::HTTP_ERROR;
-    case netdl::Outcome::File: return HttpDownloader::FILE_ERROR;
-    case netdl::Outcome::Aborted: return HttpDownloader::ABORTED;
-    case netdl::Outcome::Unauthorized: return HttpDownloader::UNAUTHORIZED;
-    case netdl::Outcome::NoWifi: return HttpDownloader::NO_WIFI;
-    case netdl::Outcome::Transport: return HttpDownloader::HTTP_ERROR;
-  }
-  return HttpDownloader::HTTP_ERROR;
-}
-
 // The tail every download shares: delete a partial, refuse an empty body, and rename
 // into place only a whole one. Both the connection-per-fetch path and the
 // session-owned path run through here, because the rules that produced the 0.8.2
@@ -148,6 +132,24 @@ HttpDownloader::DownloadError finishFileTransfer(const std::string& partPath, co
 }
 
 }  // namespace
+
+// The one owner of the engine-result -> DownloadError table. A call site that runs
+// netdl::downloadSegmented() directly holds the same Outcome as a call site that goes
+// through downloadToFile(), and two copies of this mapping is how one path ends up
+// reporting a dead route as a storage error. Transport and HTTP failures collapse the
+// same way runGetSecure collapses them, so a caller cannot tell the two paths apart.
+HttpDownloader::DownloadError HttpDownloader::fromOutcome(const netdl::Outcome outcome) {
+  switch (outcome) {
+    case netdl::Outcome::Ok: return HttpDownloader::OK;
+    case netdl::Outcome::Http: return HttpDownloader::HTTP_ERROR;
+    case netdl::Outcome::File: return HttpDownloader::FILE_ERROR;
+    case netdl::Outcome::Aborted: return HttpDownloader::ABORTED;
+    case netdl::Outcome::Unauthorized: return HttpDownloader::UNAUTHORIZED;
+    case netdl::Outcome::NoWifi: return HttpDownloader::NO_WIFI;
+    case netdl::Outcome::Transport: return HttpDownloader::HTTP_ERROR;
+  }
+  return HttpDownloader::HTTP_ERROR;
+}
 
 int HttpDownloader::lastStatus() { return g_lastStatus; }
 
@@ -187,7 +189,7 @@ bool HttpDownloader::fetchUrl(const std::string& url, const DataCallback& onData
 }
 
 HttpDownloader::ProbeResult HttpDownloader::probeUrl(const std::string& url, const size_t maxBytes,
-                                                     const int timeoutMs) {
+                                                     const int timeoutMs, const bool* cancelFlag) {
   ProbeResult result;
   const uint32_t started = millis();
   freeink::FetchSink sink;
@@ -199,9 +201,12 @@ HttpDownloader::ProbeResult HttpDownloader::probeUrl(const std::string& url, con
     return result.bytes < maxBytes;
   };
   LOG_DBG("HTTP", "Probing: %s", url.c_str());
-  runGetSecure(url, "", "", {}, sink, nullptr, nullptr, false, timeoutMs);
+  runGetSecure(url, "", "", {}, sink, cancelFlag, nullptr, false, timeoutMs);
   result.elapsedMs = millis() - started;
-  result.ok = result.bytes > 0;
+  // A sample the caller cancelled is not a measurement: it says only that the user
+  // pressed a button. Reporting it as ok would hand the comparator a partial body's
+  // bytes-per-second and let a cancelled probe decide the route.
+  result.ok = result.bytes > 0 && !(cancelFlag != nullptr && *cancelFlag);
   return result;
 }
 
@@ -235,7 +240,7 @@ HttpDownloader::DownloadError HttpDownloader::downloadToFile(const std::string& 
     const netdl::Outcome outcome = netdl::fetchToFile(*session, url, partPath, 0, std::move(progress), &written);
     g_lastStatus = session->lastStatus();
     g_lastRedirected = session->lastAnswerRedirected();
-    return finishFileTransfer(partPath, destPath, ownsStaging, fromSessionOutcome(outcome), written);
+    return finishFileTransfer(partPath, destPath, ownsStaging, HttpDownloader::fromOutcome(outcome), written);
   }
 
   Storage.remove(partPath.c_str());

@@ -22,7 +22,10 @@
 #include "network/CrossMuxEndpoints.h"
 #include "network/DownloadProbe.h"
 #include "network/DownloadRoutes.h"
+#include "network/DownloadSession.h"
 #include "network/HttpDownloader.h"
+#include "network/RouteMemory.h"
+#include "network/SegmentedDownload.h"
 #include "util/FilePublish.h"
 
 namespace font_extras {
@@ -40,9 +43,13 @@ constexpr char kRawManifestUrl[] = "";
 #endif
 
 std::string g_manifestOverride;
-// Mirror (or empty for direct GitHub) that served the last manifest or pack.
-// Pack downloads try it first; a successful pack can update it for the next one.
-std::string g_preferredMirror;
+// Which route worked is not held here any more. It used to be a RAM string
+// (`g_preferredMirror`) that this file both stored and cleared, so every boot re-paid
+// route discovery for something the device had learned minutes earlier. network/
+// RouteMemory.h owns that answer now -- the TTL, the consecutive-failure eviction, the
+// on-disk record and its fail-closed parse -- and this file only asks it and reports to
+// it. A second holder of the same answer is what src/pdf/PdfEngineUpdate.cpp's stale
+// mirror list became.
 // Language-neutral diagnostics for the last failure: path, byte counts, the
 // publish outcome label. Never a translated string and never a credential -- the
 // UI appends it to the reason so a field report can name the file and the step
@@ -158,11 +165,6 @@ bool fileSizeMatches(const char* path, const uint64_t size) {
   return actualSize == size;
 }
 
-const char* const* mirrorList(size_t& count) {
-  count = CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRROR_COUNT;
-  return CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRRORS;
-}
-
 bool parseInstalledLine(const std::string& line, InstalledPack& pack) {
   // <id>\t<kind>\t<family>\t<file>\t<size>\t<sha256>
   std::vector<std::string> fields;
@@ -264,7 +266,10 @@ const std::string& lastDetail() { return g_lastDetail; }
 
 void setManifestUrlOverride(const char* url) {
   g_manifestOverride = (url != nullptr) ? url : "";
-  g_preferredMirror.clear();
+  // A different manifest network is a different answer to "which route is fast", so the
+  // remembered one is not just unhelpful here, it is wrong. route_memory::clear() drops
+  // both the RAM record and the file.
+  route_memory::clear();
 }
 
 namespace {
@@ -302,8 +307,11 @@ bool fetchManifest(std::vector<Pack>& packs, bool& fromCache, std::string& error
   }
   ensureStateDir();
 
-  size_t mirrorCount = 0;
-  const char* const* mirrors = mirrorList(mirrorCount);
+  // The mirror list is CrossMuxEndpoints' own, read at each site rather than through a
+  // private wrapper here: the array, its length and its shape are static_asserted there,
+  // and a local alias was just a second place to be wrong.
+  constexpr size_t mirrorCount = CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRROR_COUNT;
+  const char* const* mirrors = CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRRORS;
   std::vector<download_routes::Candidate> candidates;
   if (!g_manifestOverride.empty()) {
     candidates.push_back({"override", url, kManifestAttemptTimeoutMs});
@@ -351,7 +359,17 @@ bool fetchManifest(std::vector<Pack>& packs, bool& fromCache, std::string& error
         return false;
       }
       if (ok && !networkText.empty()) {
-        g_preferredMirror = download_routes::mirrorPrefixForUrl(candidate.url, mirrors, mirrorCount);
+        // Report the route the manifest actually came in on -- and only when its answer
+        // is evidence about routes. mirrorPrefixForUrl() returns "" for "not one of the
+        // mirrors", which route_memory stores as its direct-GitHub token; that is right
+        // for the `raw` candidate (raw.githubusercontent.com, genuinely GitHub direct)
+        // and wrong for the Pages one, which says nothing about GitHub at all. Recording
+        // Pages as "direct won" would make buildGithubShortlist put the 2026-12-03 table's
+        // slowest host (1.3-7.7 KB/s) first for every later pack.
+        const std::string prefix = download_routes::mirrorPrefixForUrl(candidate.url, mirrors, mirrorCount);
+        if (!prefix.empty() || download_routes::isGithubHosted(candidate.url)) {
+          route_memory::noteSuccess(prefix.c_str());
+        }
         LOG_INF("FEXT", "manifest served by %s", candidate.label.c_str());
         networkOk = true;
         break;
@@ -568,9 +586,19 @@ bool downloadAndInstall(const Pack& pack, const ProgressCallback& progress, cons
   const std::string temp = target + ".part";
   clearScratch(temp);
 
-  size_t mirrorCount = 0;
-  const char* const* mirrors = mirrorList(mirrorCount);
-  auto candidates = download_routes::buildGithubShortlist(pack.url, g_preferredMirror, mirrors, mirrorCount, 3,
+  // The mirror list is CrossMuxEndpoints' own (the array, its count and its shape are
+  // static_asserted there). Reading it at each site replaces this file's private
+  // `mirrorList()` wrapper, whose only content was the same two names -- the shape that
+  // left src/pdf/PdfEngineUpdate.cpp holding a list that had gone stale.
+  constexpr size_t mirrorCount = CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRROR_COUNT;
+  const char* const* mirrors = CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRRORS;
+  // Which route to try first is route_memory's answer, not a string this file keeps.
+  // The buffer keeps the sentinel untouched: "" means "no record" and route_memory's
+  // direct-GitHub token is handed to buildGithubShortlist as it was stored, because
+  // interpreting that token is the shortlist's job alone (DownloadRoutes.h:31).
+  char remembered[route_memory::kMaxRouteBytes + 1] = {};
+  route_memory::route(remembered, sizeof(remembered));
+  auto candidates = download_routes::buildGithubShortlist(pack.url, remembered, mirrors, mirrorCount, 3,
                                                           kPackAttemptTimeoutMs);
   if (candidates.empty()) candidates.push_back({"direct", pack.url, kPackAttemptTimeoutMs});
   if (pack.size >= kProbeMinBytes && candidates.size() > 1) {
@@ -588,24 +616,110 @@ bool downloadAndInstall(const Pack& pack, const ProgressCallback& progress, cons
     }
   }
 
+  // One TLS connection, owned by this run (network/DownloadSession.h). Before it, every
+  // attempt built its own client through freeink::fetchResumable, so a pack whose body
+  // was resumed, and a run that then walked two more mirrors, paid a 4-11 s handshake for
+  // each. The reuse rules are not relaxed here: Session::fetch drops the socket the
+  // moment an answer is not provably whole, which is SecureHttpClient's own
+  // "reuse only a provably clean connection" condition.
+  const std::string userAgent = netdl::deviceUserAgent();
+  netdl::Request runRequest;
+  runRequest.userAgent = userAgent;
+  runRequest.timeoutMs = kPackAttemptTimeoutMs;
+  // The caller's flag goes *into* the connection, not only between attempts: Request's
+  // cancelFlag is polled during DNS/TCP/TLS and on every body chunk, which is what makes
+  // Cancel a cancel (AGENTS networking rule 5). downloadToFile() re-adopts it per call.
+  runRequest.cancelFlag = cancelFlag;
+  netdl::Session session(std::move(runRequest));
+
+  // The facts behind "is this pack worth more than one connection", read once for the
+  // run. netdl::planTransfer() owns the decision and downloadSegmented() re-reads the
+  // same facts at its own moment, so this copy only picks the entry point.
+  // hasMemoryForTls() is asked once rather than per candidate: the activity ran the
+  // identical preflight before starting this task, and a refusal logs an error line.
+  netdl::Capability caps = netdl::currentCapability();
+  caps.memoryOk = HttpDownloader::hasMemoryForTls();
+  netdl::Limits limits;  // the shipped policy defaults; a call site must not tune them
+
   bool downloaded = false;
+  // A route that answers a bounded Range with a whole body cannot be cut into segments.
+  // Learned per attempt from the engine's own report, and kept for the rest of the run on
+  // purpose: paying four legs and four handshakes to re-learn it on the next mirror costs
+  // the whole body, while losing parallelism there costs seconds.
+  bool routeRefusesRange = false;
+  uint32_t attemptHandshakes = 0;
+  unsigned attemptLegs = 1;
   Failure networkFailure = Failure::Download;
   for (const auto& candidate : candidates) {
+    // Cancel is checked here as well as inside the transfer: the probe above can run for
+    // kRouteProbeBudgetMs without looking at the flag, and a user who pressed Cancel then
+    // should not first pay for another whole attempt.
+    if (cancelFlag != nullptr && *cancelFlag) {
+      session.close();
+      error = "已取消";
+      if (failure != nullptr) *failure = Failure::Network;
+      return false;
+    }
     LOG_INF("FEXT", "download %s [%s]: %s", pack.id, candidate.label.c_str(), candidate.url.c_str());
     const uint32_t attemptStarted = millis();
-    // CallerOwned: `temp` is already this module's scratch name, and it is
-    // verified before it is published. Letting the downloader stage it a second
-    // time added a rename whose failure looked like a dead card.
-    const auto result = HttpDownloader::downloadToFile(candidate.url, temp, progress, cancelFlag, "", "", {}, false,
-                                                       candidate.timeoutMs, HttpDownloader::Staging::CallerOwned);
+    HttpDownloader::DownloadError result = HttpDownloader::OK;
+    const netdl::Plan plan = netdl::planTransfer(pack.size, caps, limits, routeRefusesRange);
+    if (plan.parallel) {
+      // The legs each need a socket, so the run's own connection goes down first rather
+      // than spending one of CONFIG_LWIP_MAX_SOCKETS's slots on an idle client.
+      // downloadSegmented() owns the legs' sessions and closes them on every path,
+      // including the range-rejected restart onto one connection.
+      session.close();
+      netdl::SegmentedOptions options;
+      options.request.userAgent = userAgent;
+      options.request.timeoutMs = candidate.timeoutMs;
+      options.request.cancelFlag = cancelFlag;
+      options.limits = limits;
+      // Honoured per leg *and* by the join loop, which stops asking the legs to continue
+      // as soon as it is set. The legs are joined, never killed, so no socket or SD handle
+      // is left owned by nobody.
+      options.cancelFlag = cancelFlag;
+      options.logTag = "FEXT";
+      options.progress = [progress](const uint64_t done, const uint64_t total) {
+        if (progress != nullptr) progress(static_cast<size_t>(done), static_cast<size_t>(total));
+      };
+      const netdl::SegmentedReport report = netdl::downloadSegmented(candidate.url, temp, pack.size, options);
+      routeRefusesRange = report.rangeRejected;
+      attemptHandshakes = report.handshakes;
+      attemptLegs = report.started;
+      result = HttpDownloader::fromOutcome(report.outcome);
+    } else {
+      // CallerOwned: `temp` is already this module's scratch name, and it is verified
+      // before it is published. Letting the downloader stage it a second time added a
+      // rename whose failure looked like a dead card. `&session` is the point of the
+      // exercise: the transfer then runs over this run's connection (netdl::fetchToFile
+      // inside downloadToFile) instead of a client built for the occasion.
+      result = HttpDownloader::downloadToFile(candidate.url, temp, progress, cancelFlag, "", "", {}, false,
+                                              candidate.timeoutMs, HttpDownloader::Staging::CallerOwned, &session);
+      attemptHandshakes = session.handshakes();
+      attemptLegs = 1;
+    }
+    // Read before close(): the verdict is the session's, and close() does not reset it, so
+    // this is the only point where it can still be attributed to the route that earned it.
+    const bool sawIgnoredRange = session.rangeIgnored();
     if (result == HttpDownloader::OK) {
-      g_preferredMirror = download_routes::mirrorPrefixForUrl(candidate.url, mirrors, mirrorCount);
+      route_memory::noteSuccess(download_routes::mirrorPrefixForUrl(candidate.url, mirrors, mirrorCount).c_str());
+      LOG_INF("FEXT", "pack body complete via %s: %u legs, %u handshakes, %llu bytes", candidate.label.c_str(),
+              attemptLegs, static_cast<unsigned>(attemptHandshakes), static_cast<unsigned long long>(pack.size));
+      // The socket goes down before the card work. The sha256 pass reads the whole pack
+      // back and the rename follows; neither needs a TLS session, and holding one open
+      // across a multi-second SD read buys nothing but a socket the next attempt cannot
+      // prove is clean. The destructor would do this at scope exit; saying it here is what
+      // keeps the claim checkable instead of relying on which return path runs.
+      session.close();
       downloaded = true;
       break;
     }
     if (!Storage.remove(temp.c_str())) {
       g_lastDetail = "could not remove " + temp;
     }
+    // A route that just failed must not be the connection the next route inherits.
+    session.close();
     if (result == HttpDownloader::ABORTED) {
       error = "已取消";
       if (failure != nullptr) *failure = Failure::Network;
@@ -614,8 +728,28 @@ bool downloadAndInstall(const Pack& pack, const ProgressCallback& progress, cons
     const bool timedOut = millis() - attemptStarted >= static_cast<uint32_t>(candidate.timeoutMs) - 500;
     networkFailure = classifyHttp(result, timedOut);
     if (networkFailure == Failure::Network || networkFailure == Failure::Download) networkFailure = Failure::Download;
+    // Name the four causes apart in the one channel the error card shows, because
+    // DownloadError has a single value for "the transfer did not produce a file". A served
+    // status survives on the session path too (downloadToFile records the session's own),
+    // so a 404 stays a 404, a body that stopped early says "no response" with its leg
+    // count, a route that will not honour Range says so, and the checksum mismatch is still
+    // reported by the verifier below as Failure::Verify. The segmented engine keeps no HTTP
+    // status in its report, so reading HttpDownloader::lastStatus() there would show the
+    // *previous* candidate's answer as this one's cause -- which is exactly the kind of
+    // plausible wrong reason this file was rewritten to stop producing.
+    const int servedStatus = plan.parallel ? 0 : HttpDownloader::lastStatus();
+    g_lastDetail = std::string(candidate.label) + ": " +
+                   (servedStatus != 0 ? "status " + std::to_string(servedStatus)
+                                      : (plan.parallel ? "segmented run short" : "no response")) +
+                   ", legs " + std::to_string(attemptLegs) +
+                   (routeRefusesRange || sawIgnoredRange ? ", range ignored" : "");
   }
   if (!downloaded) {
+    // The remembered route is charged once per failed pack, not once per candidate: a
+    // candidate that was never the remembered one has no claim on its failure count, and a
+    // run that recovered on a later route already rewrote the record through
+    // noteSuccess(). Two of these and route_memory stops trusting the route.
+    route_memory::noteFailure();
     error = "下载失败";
     if (failure != nullptr) *failure = networkFailure;
     return false;

@@ -15,7 +15,15 @@ class Stream;
 
 namespace netdl {
 class Session;
-}
+// Declared, not included: `Outcome` is defined in src/network/DownloadSession.h, which
+// pulls <ResumableFetch.h> (the whole wolfSSL/WiFiClient surface) and would reach every
+// file that includes this header, including ones that pin HalStorage.h before
+// Logging.h to keep that chain's macros from colliding. A scoped enum with a fixed
+// underlying type is legal to declare without its enumerators; the definition lives in
+// HttpDownloader.cpp, which includes DownloadSession.h. If DownloadSession.h ever changes
+// the underlying type, this declaration stops matching and the compiler says so here.
+enum class Outcome : uint8_t;
+}  // namespace netdl
 
 /**
  * HTTP client utility for fetching content and downloading files.
@@ -55,6 +63,12 @@ class HttpDownloader {
   // Measures how fast a URL delivers the first `maxBytes`. Used to pick an OTA
   // mirror: the body is aborted as soon as the sample is complete, so the
   // probe costs a few dozen KB rather than the whole file.
+  // `cancelFlag` is polled exactly as fetchUrl() polls it -- during DNS/TCP/TLS and on
+  // every chunk -- because a sampling loop that ignores Cancel is not cancellable
+  // (AGENTS networking rule 5). When it fires the sample is reported as not-ok: a
+  // half-read body says nothing about the route's speed, and pretending otherwise would
+  // let a cancelled probe hand its partial timing to the comparator as a measurement.
+  // Defaulted so no existing caller changes.
   struct ProbeResult {
     bool ok = false;
     size_t bytes = 0;
@@ -64,7 +78,14 @@ class HttpDownloader {
       return elapsedMs == 0 ? 0 : static_cast<uint32_t>((static_cast<uint64_t>(bytes) * 1000) / elapsedMs);
     }
   };
-  static ProbeResult probeUrl(const std::string& url, size_t maxBytes = 32768, int timeoutMs = 8000);
+  static ProbeResult probeUrl(const std::string& url, size_t maxBytes = 32768, int timeoutMs = 8000,
+                              const bool* cancelFlag = nullptr);
+
+  // Maps one engine transfer's result onto the enum every caller already switches on,
+  // so a call site that runs netdl::downloadSegmented() directly (font packs) and one
+  // that goes through downloadToFile() over a session cannot drift into two different
+  // vocabularies for the same failure. This is the only owner of that mapping.
+  static DownloadError fromOutcome(netdl::Outcome outcome);
 
   using Header = std::pair<std::string, std::string>;
 

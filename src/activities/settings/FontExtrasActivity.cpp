@@ -25,6 +25,7 @@
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "network/HttpDownloader.h"
+#include "network/RouteMemory.h"
 
 namespace fui = freeink::ui;
 
@@ -459,6 +460,13 @@ void FontExtrasActivity::runWorker() {
   // few idle seconds (ECC then takes far longer and the handshake deadline can
   // expire even though the server answered).
   vTaskDelay(pdMS_TO_TICKS(1000));
+  // Read the remembered route here and nowhere else: route_memory::load() opens a file on
+  // the card, and this task is the one the whole download runs on -- it is already doing
+  // every SD write in the flow (manifest cache, pack body, installed ledger). Not the
+  // render/UI task, whose stack is the one that must never block on the card, and not
+  // inside the TLS path, where a card read would land mid-handshake. Idempotent, so
+  // fetchManifest()'s and downloadAndInstall()'s own calls into route_memory stay free.
+  route_memory::load();
   HalPowerManager::Lock powerLock(/*quiet=*/true);
   font_extras::Failure failure = font_extras::Failure::None;
   if (job == Job::Manifest) {
