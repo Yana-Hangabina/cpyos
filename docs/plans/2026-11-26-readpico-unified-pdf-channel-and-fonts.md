@@ -4567,6 +4567,19 @@ e4plus 本来就没有此症状，Plus 的 `esp_wifi_init` 由 compat 层拥有�
 Plus 侧本轮只做到逐 TU 编译 OK，未重链整 shell；C3/X4 未构建。
 `src/jjwxc/` 无本轮改动（该文件不打 SSID）。
 
+**私有组件的推送状态按 `diff -rq` 量过，别再当已完成**（2026-12-04）：
+`repos/cpyos-jjwxc` 工作树是干净的，且**仍没有**本轮之前那些改动——
+`app/JjwxcCacheService.cpp` 私有侧还是 `kWifiConnectTimeoutMs = 15000` 且无
+`NetworkStartup::stationPhase` 等待环，`app/JjwxcActivity.cpp` /
+`app/JjwxcCommentActivity.cpp` 私有侧仍是 `shutdownStation()` 而没有
+`releaseRadio()`。⇒ **发版树 CI 是把私有仓 clone 到 `src/jjwxc` 的，
+所以在推送之前，出厂镜像里的后台缓存路径不带这两项**。
+本轮不在私有仓单方面动刀的原因是归属：dev 树里那几个文件**同时含另一会话未推的
+缓存引擎改动**，整文件覆盖等于替别人发半成品；须与那一批同批提交并更新
+`release-lock.json` 的 SHA（§27.1 那条 P0 依旧未闭）。
+主修复不在此列：`src/main.cpp` 与 `src/NetworkStartup.cpp` 是 dev 树跟踪的文件，
+发版快照会带走。
+
 **AGENTS 6.1 那条本轮又抓了一次，而且是 readpico 构建永远看不见的形状**：
 `warmUpDriverOnceAfterBoot()` 起初写 `setMode(WIFI_MODE_STA)`——
 ① 该公开重载定义在本函数**之后**，匿名 namespace 里看不到；② 改成
