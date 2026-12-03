@@ -4445,6 +4445,11 @@ C3 保持原窗口，行为逐字节不变。`.pxc` 槽改为 PSRAM 优先，不
 **err=0 成功但只回来 1,648 B**（文档常见的几十 KB 在这里不成立，缺的是 3.4 KB，量级不够）；
 `CONFIG_ESP_WIFI_CSI_ENABLED` 虽为 y 但全仓无 CSI 调用方（改它要动 `custom_sdkconfig`，
 而改 `custom_sdkconfig` 会触发 pioarduino 重装 framework —— 那是跨会话动共享包，本轮不做）。
+这条 BT 假设是本轮**先信了常见文档再实测推翻**的：readpico 是
+`CONFIG_BT_CONTROLLER_ONLY=y` 且 `CONFIG_BT_NIMBLE_ENABLED is not set`（NimBLE host 由
+`BleKeyboardHost` 自带、运行时才从堆取），所以控制器常驻的只有 1.6 KB 而不是 20–30 KB。
+`after BLE stop` 的读数由 38,595 抬到 **40,243** —— 方向对、量级不够；
+调用 err=0 且全 boot 只做一次，保留但不构成修复。
 
 **27.1–27.3 里被本轮推翻的两条**：① 「旧的 12 KiB 单一门是根因」——它确实是错的**判据**，
 但不是这次失败的原因，真正缺的是 ~4 KB 头寸；② 「不必拒绝，让驱动自答 + 重试兜底」——
