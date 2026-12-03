@@ -291,6 +291,28 @@ static void writerScene() {
   CHECK(!segmentComplete(segment, 1024 * 1024 - 1));
   CHECK(segmentComplete(segment, 1024 * 1024));
   CHECK(segmentComplete(segment, 1024 * 1024 + 5));  // an over-read is still done
+
+  // Hole accounting: the check that decides whether the file may be published.
+  const std::vector<Segment> parts{{0, 100}, {100, 100}};
+  CHECK(uncoveredBytes(200, parts, {100, 100}) == 0);
+  CHECK(uncoveredBytes(200, parts, {100, 0}) == 100);
+  CHECK(uncoveredBytes(200, parts, {50, 50}) == 100);
+  // A leg that over-delivered must not hide a leg that under-delivered: without
+  // the per-span clamp the surplus fills the arithmetic and a file with a hole in
+  // it is published as complete.
+  CHECK(uncoveredBytes(200, parts, {150, 50}) == 50);  // clamped: 100 + 50 covered
+  CHECK(uncoveredBytes(200, parts, {150, 0}) == 100);  // clamped: 100 + 0 covered
+  CHECK(uncoveredBytes(200, parts, {}) == 200);           // no counts at all
+  CHECK(uncoveredBytes(200, parts, {100}) == 100);        // a missing entry is zero
+  CHECK(uncoveredBytes(0, {}, {}) == 0);
+  const std::vector<Segment> none;
+  CHECK(uncoveredBytes(200, none, {}) == 200);
+  // The function is promised a tiling (Plan::tiles) and the caller does check, but
+  // it must not underflow if that promise is ever broken: a wrapped 64-bit gap
+  // would be reported as the reason a 150-byte file failed.
+  const std::vector<Segment> overlapping{{0, 100}, {50, 100}};
+  CHECK(uncoveredBytes(150, overlapping, {100, 100}) == 0);
+  CHECK(uncoveredBytes(150, overlapping, {0, 0}) == 150);
 }
 
 static void stringsScene() {

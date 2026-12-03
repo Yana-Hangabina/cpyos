@@ -142,6 +142,16 @@ run_mutation clamp-removed \
   "" \
   "the plan ignores what the heap can actually afford"
 
+run_mutation hole-clamp-removed \
+  "covered += got > segments[i].length ? segments[i].length : got;" \
+  "covered += got;" \
+  "one leg's surplus hides another leg's hole and a file with card data in it is published"
+
+run_mutation hole-underflow \
+  "return covered > size ? 0 : size - covered;" \
+  "return size - covered;" \
+  "a short transfer reports a colossal gap and the caller's zero test can go either way"
+
 if [ "$status" -ne 0 ]; then
   echo "download engine policy suite: FAILED"
 else

@@ -309,4 +309,23 @@ inline uint64_t gapToFill(uint64_t eof, uint64_t target) { return target > eof ?
 // decides whether the file may be renamed into place.
 inline bool segmentComplete(const Segment& segment, uint64_t received) { return received >= segment.length; }
 
+// How many bytes of [0, size) no leg filled, given what each leg delivered.
+// `received[i]` means "the first n bytes of segments[i]'s span are in the file",
+// which is what a contiguous reader of one span produces; the caller checks
+// Plan::tiles() first, so the spans are disjoint and the sum is the union.
+//
+// This is the hole a segmented writer must never leave. Padding keeps the FAT
+// chain whole, but a span nobody finished holds whatever the card had there
+// before, and the only downstream sign is a sha256 mismatch that reads like a
+// corrupt download rather than a short one.
+inline uint64_t uncoveredBytes(uint64_t size, const std::vector<Segment>& segments,
+                               const std::vector<uint64_t>& received) {
+  uint64_t covered = 0;
+  for (size_t i = 0; i < segments.size(); ++i) {
+    const uint64_t got = i < received.size() ? received[i] : 0;
+    covered += got > segments[i].length ? segments[i].length : got;  // clamp to the span
+  }
+  return covered > size ? 0 : size - covered;
+}
+
 }  // namespace netdl
