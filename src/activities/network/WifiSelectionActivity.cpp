@@ -280,7 +280,10 @@ WifiSelectionActivity::WifiSelectionActivity(GfxRenderer& renderer, MappedInputM
     : Activity("WifiSelection", renderer, mappedInput),
       UiAppHost(renderer),
       allowAutoConnect(autoConnect),
-      keepRadioOnExit_(keepRadioOnExit) {}
+      keepRadioOnExit_(keepRadioOnExit),
+      // Claimed before this screen can be pushed, so no caller has to remember to
+      // guard the window between deciding it needs the network and the sheet existing.
+      stationClaim_(std::in_place) {}
 
 void WifiSelectionActivity::onRowEvent(const fui::ActionEvent& event, void* user) {
   auto* self = static_cast<WifiSelectionActivity*>(user);
@@ -389,12 +392,9 @@ void WifiSelectionActivity::onPromptEvent(const fui::ActionEvent& event, void* u
 
 void WifiSelectionActivity::onEnter() {
   Activity::onEnter();
-  // Own the station before anything else: this screen is about to issue mode,
-  // scan and join commands, and a background queue doing the same at the same
-  // time is what the driver answers with ESP_ERR_WIFI_STATE. Released in
-  // onExit(), after the radio teardown this screen may still do.
-  NetworkStartup::claimStation();
-  stationClaimHeld_ = true;
+  // The station was claimed in the constructor (see stationClaim_): this screen is
+  // about to issue mode, scan and join commands, and a background queue doing the
+  // same at the same time is what the driver answers with ESP_ERR_WIFI_STATE.
   // Snapshot the page that launched us before we paint anything: it is the
   // real context the sheet floats over (the design's "page stays visible").
   captureBackdrop();
@@ -430,9 +430,12 @@ void WifiSelectionActivity::onEnter() {
   lastWifiStatus_ = 0;
   attemptStart_ = wifi_attempt::Snapshot{};
   beginRefused_ = false;
-  staleFailureNoted_ = false;
   scanRetryUsed_ = false;
   hadFailure_ = false;
+  failureCause_.clear();
+  waitingForAddress_ = false;
+  coreReconnectSuspended_ = false;
+  scanStartedAtMs_ = millis();
   const size_t savedCredentialCount = WIFI_STORE.getCredentialCount();
   autoAttemptedSsids.reserve(savedCredentialCount);
 
@@ -461,6 +464,14 @@ void WifiSelectionActivity::onEnter() {
 
   // Trigger first update to show scanning message
   requestUpdate();
+
+  // A link the user already had is the answer this screen exists to produce, so it is
+  // taken before anything is asked of the driver. Re-joining on top of a working
+  // association costs that association's stability for nothing, and the callers reach
+  // this screen through a `networkReady()` that reads a status field the core may not
+  // have updated yet -- which is how a device the access point was already carrying
+  // ended up on a Wi-Fi sheet at all.
+  if (noticeLinkIfUp()) return;
 
 #if defined(CROSSPOINT_PLUS_PORT)
   // 4G: nothing to scan and nothing to pick, so saved-credential auto-connect
@@ -524,20 +535,30 @@ void WifiSelectionActivity::onExit() {
   // configured quiet period. Sleep/standby/debug screens request the immediate
   // teardown instead.
   NetworkStartup::releaseHold();
+  // The scan path suspended the core's association retry so the driver would be
+  // quiet; whoever has the station next should not inherit a permanently passive
+  // one, and a link that comes up on its own is now taken by noticeLinkIfUp().
+  if (coreReconnectSuspended_) {
+    coreReconnectSuspended_ = false;
+    NetworkStartup::resumeCoreReconnect();
+  }
   // A cancelled/failed sheet has no link worth keeping; only a successful
   // association gets the idle grace period.
   if (!keepRadioOnExit_ || WiFi.status() != WL_CONNECTED) NetworkStartup::releaseRadio();
 
   // The station comes back to whoever wants it next only after this screen's
   // own teardown has run, so a queue never resumes into a radio we are still
-  // holding down.
-  if (stationClaimHeld_) {
-    NetworkStartup::releaseStation();
-    stationClaimHeld_ = false;
-  }
-
+  // holding down. stationClaim_ is RAII and goes with the object, which the
+  // activity manager destroys immediately after onExit() returns.
   NetworkStartup::logMemory("WiFi selection exit end");
   LOG_DBG("WIFI", "Free heap at onExit end: %d bytes", ESP.getFreeHeap());
+}
+
+void WifiSelectionActivity::recordFailure(const wifi_attempt::FailureKind kind, const char* cause) {
+  lastFailure_ = failureText(kind, !NetworkStartup::canAffiliate(false));
+  hadFailure_ = true;
+  connectionError = I18N.get(lastFailure_);
+  failureCause_ = cause != nullptr ? cause : "?";
 }
 
 void WifiSelectionActivity::showNetworkError(const char* cause) {
@@ -556,6 +577,12 @@ void WifiSelectionActivity::showNetworkError(const char* cause) {
   app.clearTapFlash();
   autoConnecting = false;
   realNetworkCount = 0;
+  // Every failure site records its cause. This one used to be the exception, and it
+  // was the site the shelf tap fell into: with `hadFailure_` clear, onComplete()
+  // reported the refusal as a user cancellation, the caller logged nothing, and the
+  // screen kept the constructor's default 「错误:通用故障」 -- the exact string the
+  // 0.8.0 field reports contained and the reason none of them could be told apart.
+  recordFailure(wifi_attempt::FailureKind::Refused, cause);
   state = WifiSelectionState::NETWORK_ERROR;
   requestUpdate();
 }
@@ -595,31 +622,52 @@ void WifiSelectionActivity::startWifiScan(const bool autoScan) {
 
   // Set WiFi mode to station
   if (!NetworkStartup::setMode(renderer, WIFI_STA)) {
-    LOG_ERR("WIFI", "Station initialization failed");
     showNetworkError("station init");
     return;
   }
-  NetworkStartup::dropAssociation();
-  delay(100);
+  // A scan wants the driver to itself, and two things keep taking it: a half-open
+  // association, and the Arduino core's own retry loop, which re-issues the join from
+  // the event task after any reconnectable failure. The retry is suspended for as long
+  // as this screen is asking, and the association is only dropped when there is
+  // nothing to lose by doing so. Dropping a working link to prove that it can be
+  // re-acquired is what turned "the network is fine" into this screen's most
+  // expensive failure: the scan then races the reconnect, gets refused, and the user
+  // is left on an error sheet for a connection they already had.
+  coreReconnectSuspended_ = NetworkStartup::suspendCoreReconnect();
+  if (!NetworkStartup::stationAssociated()) NetworkStartup::dropAssociation();
 
+  scanStartedAtMs_ = millis();
   // Start async scan. A refusal to start one is transient in kind -- the driver
-  // answers that way while it is still inside some other operation, and the
-  // sheet has no way to tell which. One short retry costs a frame and keeps that
-  // from becoming a screen the user can only dismiss.
-  if (!NetworkStartup::scanStationAsync()) {
-    LOG_INF("WIFI", "scan start refused; retrying once");
-    delay(300);
-    if (!NetworkStartup::scanStationAsync()) {
-      showNetworkError("scan start");
-    }
+  // answers that way while it is still inside some other operation, and the sheet has
+  // no way to tell which. Ask around a short quiet window rather than twice inside
+  // 300 ms, because a scan that only needs a moment more is not worth a screen the
+  // user can only dismiss.
+  for (int ask = 0; ask < 3; ++ask) {
+    if (NetworkStartup::scanStationAsync()) return;
+    LOG_INF("WIFI", "scan start refused (ask %d); waiting for a quiet driver", ask + 1);
+    NetworkStartup::waitForRadioQuiet(500);
+    delay(350);
   }
+  showNetworkError("scan start refused");
 }
 
 void WifiSelectionActivity::processWifiScanResults() {
+  // A join that completed on its own while the sheet was listing networks is a
+  // better answer than any scan result.
+  if (noticeLinkIfUp()) return;
+
   const int16_t scanResult = WiFi.scanComplete();
 
   if (scanResult == WIFI_SCAN_RUNNING) {
-    // Scan still in progress
+    // "Still running" is also what a scan the driver abandoned reads as, and with no
+    // deadline here that state was permanent -- the sheet sat on 「扫描中」 until the
+    // user left it (device log 2026-10-26, recorded in the comment on the high-DPI
+    // poll). Bound the wait, and name which of the two cases ended it.
+    if (static_cast<int32_t>(millis() - scanStartedAtMs_) > static_cast<int32_t>(kScanBudgetMs)) {
+      LOG_ERR("WIFI", "scan never reported back");
+      WiFi.scanDelete();
+      showNetworkError("scan never reported");
+    }
     return;
   }
 
@@ -683,7 +731,7 @@ void WifiSelectionActivity::processWifiScanResults() {
 
   WiFi.scanDelete();
 
-  if (autoConnecting && !manualNetworkListRequested && tryNextSavedNetworkFromScan()) {
+  if (autoConnecting && !manualNetworkListRequested && tryNextSavedCredential()) {
     return;
   }
 
@@ -855,28 +903,41 @@ bool WifiSelectionActivity::tryAutoConnectCredential(const WifiCredential& cred)
   return true;
 }
 
-bool WifiSelectionActivity::tryNextSavedNetworkFromScan() {
+bool WifiSelectionActivity::tryNextSavedCredential() {
+  // Visible saved networks first, in the signal order the scan left them in, then
+  // any remaining credential on the card. The candidate list used to come only from
+  // scan results -- which is exactly what a driver busy with a failed join will not
+  // deliver -- so a device with three saved networks gave up after the first.
   for (const auto& network : networks) {
-    if (!network.hasSavedPassword || hasAttemptedAutoSsid(network.ssid)) {
-      continue;
-    }
-
+    if (!network.hasSavedPassword || hasAttemptedAutoSsid(network.ssid)) continue;
     const auto cred = WIFI_STORE.findCredential(network.ssid);
-    if (cred && tryAutoConnectCredential(*cred)) {
-      return true;
-    }
+    if (cred && tryAutoConnectCredential(*cred)) return true;
+  }
+  const size_t count = WIFI_STORE.getCredentialCount();
+  for (size_t i = 0; i < count; i++) {
+    const auto cred = WIFI_STORE.getCredentialAt(i);
+    if (!cred || hasAttemptedAutoSsid(cred->ssid)) continue;
+    if (tryAutoConnectCredential(*cred)) return true;
   }
   return false;
 }
 
-void WifiSelectionActivity::handleAutoConnectFailure() {
-  LOG_DBG("WIFI", "Saved network failed: %s", selectedSSID.c_str());
-  NetworkStartup::dropAssociation();
+void WifiSelectionActivity::endAttemptAndAdvance(const char* cause) {
+  LOG_DBG("WIFI", "attempt ended: cause=%s ssid=%s", cause ? cause : "?", selectedSSID.c_str());
+  // Bounded rotation: a candidate list long enough to be honest about every saved
+  // network is also long enough to hold the sheet open for minutes.
+  const bool outOfBudget =
+      autoConnecting && autoConnectStartedAtMs_ != 0 &&
+      static_cast<int32_t>(millis() - autoConnectStartedAtMs_) > static_cast<int32_t>(kAutoConnectTotalBudgetMs);
+  if (outOfBudget) {
+    LOG_INF("WIFI", "auto-connect rotation stopped at its ceiling (%u ms)",
+            static_cast<unsigned>(millis() - autoConnectStartedAtMs_));
+  } else if (autoConnecting && tryNextSavedCredential()) {
+    return;
+  }
 
   if (!networks.empty()) {
-    if (tryNextSavedNetworkFromScan()) {
-      return;
-    }
+    // The list is already in hand, so show it rather than re-driving the radio.
     autoConnecting = false;
     state = WifiSelectionState::NETWORK_LIST;
     selectedNetworkIndex = 0;
@@ -884,16 +945,28 @@ void WifiSelectionActivity::handleAutoConnectFailure() {
     return;
   }
 
-  startWifiScan(true);
+  if (autoConnecting && allowAutoConnect && !scanRetryUsed_) {
+    // Out of saved networks without ever having seen one: ask the air once. The scan
+    // path suspends the core's retry loop first, which is what used to make this the
+    // branch that could not succeed.
+    scanRetryUsed_ = true;
+    startWifiScan(false);
+    return;
+  }
+
+  autoConnecting = false;
+  state = WifiSelectionState::CONNECTION_FAILED;
+  requestUpdate();
 }
 
 void WifiSelectionActivity::showNetworkListFromAutoConnect() {
   LOG_DBG("WIFI", "User requested manual network list");
-  NetworkStartup::dropAssociation();
   autoConnecting = false;
   manualNetworkListRequested = true;
 
   if (networks.empty()) {
+    // No drop here: startWifiScan() breaks a link only when there is no link to
+    // break, and the user asking for the list is not a reason to disconnect them.
     startWifiScan(false);
     manualNetworkListRequested = true;
     return;
@@ -918,7 +991,7 @@ void WifiSelectionActivity::attemptConnection() {
     lastWifiStatus_ = 0;
     requestUpdate();
     if (kickCellularBringUp() == kCellJobFailed) {
-      connectionError = tr(STR_ERROR_GENERAL_FAILURE);
+      recordFailure(wifi_attempt::FailureKind::General, "4G bring-up refused");
       state = WifiSelectionState::CONNECTION_FAILED;
       requestUpdate();
     }
@@ -933,14 +1006,11 @@ void WifiSelectionActivity::attemptConnection() {
   requestUpdate();
 
   WiFi.persistent(false);  // Credentials are managed by WifiCredentialStore; suppress SDK NVS auto-connect
+  waitingForAddress_ = false;
   if (!NetworkStartup::setMode(renderer, WIFI_STA)) {
     // Recovery belongs to NetworkStartup (it restarts the driver once and retries
-    // there), so this screen only reports the final failure -- with the cause the
-    // owner already measured: affordability is the one part the sheet can name.
-    LOG_ERR("WIFI", "Station initialization failed");
-    lastFailure_ = failureText(wifi_attempt::FailureKind::Refused, !NetworkStartup::canAffiliate(false));
-    hadFailure_ = true;
-    connectionError = I18N.get(lastFailure_);
+    // there) and so does naming the cause: showNetworkError() asks the affordability
+    // gate, which is the one part that can tell a user their heap is the problem.
     showNetworkError("station init (connect)");
     return;
   }
@@ -949,7 +1019,7 @@ void WifiSelectionActivity::attemptConnection() {
   // station off and asks to erase the NVS AP. On a fresh WiFi.mode(WIFI_STA)
   // the station is not started yet, so the erase path also returns early with
   // "STA not started! You must call begin first."; the first join can then sit
-  // at status 6 until the 7 s sheet timeout. persistent(false) already prevents
+  // at status 6 until the attempt deadline. persistent(false) already prevents
   // NVS saves, and begin() replaces the config in RAM.
   delay(100);
 
@@ -974,7 +1044,7 @@ void WifiSelectionActivity::attemptConnection() {
   const wifi_attempt::Snapshot before = readAttemptSnapshot();
   attemptStart_ = before;
   beginRefused_ = false;
-  staleFailureNoted_ = false;
+  if (autoConnecting && autoConnectStartedAtMs_ == 0) autoConnectStartedAtMs_ = millis();
 
   const bool useEnteredPassword = selectedRequiresPassword && !enteredPassword.empty();
   const int beginStatus =
@@ -984,8 +1054,8 @@ void WifiSelectionActivity::attemptConnection() {
   // begin() answers with the same value for "the driver refused to start this
   // join" and for "an earlier attempt was rejected" (the core keeps the last
   // event's status in one field), so the value is read against the event clock.
-  // A real refusal means no join was issued at all, and waiting 7 s for an event
-  // that can never arrive is what turned that into "错误:通用故障" for a network
+  // A real refusal means no join was issued at all, and waiting out the budget for an
+  // event that can never arrive is what turned that into "错误:通用故障" for a network
   // that was fine. The next poll takes the existing failure path immediately.
   const wifi_attempt::Snapshot after{beginStatus, readAttemptSnapshot().disconnectEvents};
   if (wifi_attempt::classifyBegin(before, after, NetworkStartup::tracksRadioEvents()) ==
@@ -997,6 +1067,95 @@ void WifiSelectionActivity::attemptConnection() {
     LOG_ERR("WIFI", "join not issued: ssid=%s status=%d reason=%u", selectedSSID.c_str(), beginStatus,
             static_cast<unsigned>(lastDisconnectReason()));
   }
+}
+
+// Everything this screen does when a link with an address exists, whether it was the
+// join this screen asked for or one that completed while the screen was elsewhere.
+void WifiSelectionActivity::handleLinkReady() {
+  // Successfully connected
+  IPAddress ip = WiFi.localIP();
+  char ipStr[16];
+  snprintf(ipStr, sizeof(ipStr), "%d.%d.%d.%d", ip[0], ip[1], ip[2], ip[3]);
+  connectedIP = ipStr;
+  lastWifiStatus_ = wifi_attempt::kStatusConnected;
+  // Keep the connecting frame's footer for the acknowledgement frame so the
+  // band diff stays confined to the badge and the two status lines.
+  ackAutoConnecting_ = autoConnecting;
+  autoConnecting = false;
+  waitingForAddress_ = false;
+
+#if defined(ENABLE_SERIAL_LOG) && LOG_LEVEL >= 2
+  uint8_t connectedBssid[6] = {};
+  WiFi.BSSID(connectedBssid);
+  LOG_DBG("WIFI", "Connected BSSID: %02x:%02x:%02x:%02x:%02x:%02x, channel: %d, RSSI: %d dBm",
+          static_cast<unsigned>(connectedBssid[0]), static_cast<unsigned>(connectedBssid[1]),
+          static_cast<unsigned>(connectedBssid[2]), static_cast<unsigned>(connectedBssid[3]),
+          static_cast<unsigned>(connectedBssid[4]), static_cast<unsigned>(connectedBssid[5]), WiFi.channel(),
+          WiFi.RSSI());
+#endif
+
+  // Sync RTC from NTP on the first successful WiFi connection only. The DS3231
+  // drifts ~2 ppm so one sync is enough; users can force a re-sync from
+  // Settings > System > Clock > Sync clock now.
+  if (halClock.isAvailable() && !SETTINGS.clockHasBeenSynced) {
+    if (halClock.syncFromNTP()) {
+      SETTINGS.clockHasBeenSynced = 1;
+      SETTINGS.saveToFile();
+    }
+  }
+
+  // Every station join is a chance to snap the loan-clock floor to real
+  // time (non-blocking; see TrustedTime).
+  trustedtime::startSync();
+
+  // Save this as the last connected network - SD card operations need lock as
+  // we use SPI for both. Only when this screen actually chose a network: a link that
+  // arrived on its own has no SSID here, and writing an empty one would erase the
+  // credential the next screen auto-connects with.
+  if (!selectedSSID.empty()) {
+    RenderLock lock(*this);
+    WIFI_STORE.setLastConnectedSsid(selectedSSID);
+  }
+
+  // Every station join is a window where plugin senders are deliverable, so
+  // drain the plugin outboxes here (web server up and sleep entry are the
+  // other such moments). Cheap no-op when nothing is queued.
+  pluginevents::drain(&renderer);
+
+  // If we entered a new password, ask if user wants to save it
+  // Otherwise, immediately complete so parent can start web server
+  if (!usedSavedPassword && !enteredPassword.empty()) {
+    state = WifiSelectionState::SAVE_PROMPT;
+    savePromptSelection = 0;  // Default to "Yes"
+    requestUpdate();
+  } else {
+    // Using saved password or open network - show the connected sheet, then
+    // continue the caller's job after the 2 s hold (design frame 17).
+    LOG_DBG("WIFI",
+            "Connected with saved/open credentials, "
+            "showing connected sheet");
+    enterConnectedState();
+  }
+}
+
+bool WifiSelectionActivity::noticeLinkIfUp() {
+  // Only the frames that are waiting on, or have given up on, the radio. A network
+  // list the user is reading and the password/forget prompts stay untouched: taking
+  // a link there would close the sheet under them.
+  if (state != WifiSelectionState::SCANNING && state != WifiSelectionState::NETWORK_ERROR &&
+      state != WifiSelectionState::CONNECTION_FAILED && state != WifiSelectionState::AUTO_CONNECTING &&
+      state != WifiSelectionState::CONNECTING) {
+    return false;
+  }
+  // An address this screen did not wait for is still an address. Without taking it the
+  // sheet has no way to be wrong and recover: the failure and scanning frames used to
+  // stop looking at the radio entirely, so the device ended up connected behind a page
+  // that said it was not -- and the caller read that page as the user pressing Back.
+  if (readAttemptSnapshot().status != wifi_attempt::kStatusConnected) return false;
+  LOG_INF("WIFI", "taking a link that came up while the sheet was not waiting for one (state=%d)",
+          static_cast<int>(state));
+  handleLinkReady();
+  return true;
 }
 
 void WifiSelectionActivity::checkConnectionStatus() {
@@ -1037,13 +1196,13 @@ void WifiSelectionActivity::checkConnectionStatus() {
       return;
     }
     if (job == kCellJobFailed) {
-      connectionError = tr(STR_ERROR_GENERAL_FAILURE);
+      recordFailure(wifi_attempt::FailureKind::General, "4G attach failed");
       state = WifiSelectionState::CONNECTION_FAILED;
       requestUpdate();
       return;
     }
     if (millis() - connectionStartTime > kCellularUiDeadlineMs) {
-      connectionError = tr(STR_ERROR_CONNECTION_TIMEOUT);
+      recordFailure(wifi_attempt::FailureKind::Timeout, "4G attach deadline");
       state = WifiSelectionState::CONNECTION_FAILED;
       requestUpdate();
       return;
@@ -1052,134 +1211,68 @@ void WifiSelectionActivity::checkConnectionStatus() {
   }
 #endif
 
-  const wl_status_t status = WiFi.status();
-  lastWifiStatus_ = static_cast<int>(status);
+  const wifi_attempt::Snapshot now = readAttemptSnapshot();
+  lastWifiStatus_ = now.status;
+  // The phase, not the status field, is what decides whether this attempt is worth
+  // waiting for: `WiFi.status()` says WL_IDLE_STATUS for the whole stretch between
+  // association and an address, and the value it holds when a join is refused is
+  // frequently the *previous* attempt's verdict.
+  const wifi_attempt::Phase phase = NetworkStartup::stationPhase(attemptStart_);
 
-  if (status == WL_CONNECTED) {
-    // Successfully connected
-    IPAddress ip = WiFi.localIP();
-    char ipStr[16];
-    snprintf(ipStr, sizeof(ipStr), "%d.%d.%d.%d", ip[0], ip[1], ip[2], ip[3]);
-    connectedIP = ipStr;
-    // Keep the connecting frame's footer for the acknowledgement frame so the
-    // band diff stays confined to the badge and the two status lines.
-    ackAutoConnecting_ = autoConnecting;
-    autoConnecting = false;
-
-#if defined(ENABLE_SERIAL_LOG) && LOG_LEVEL >= 2
-    uint8_t connectedBssid[6] = {};
-    WiFi.BSSID(connectedBssid);
-    LOG_DBG("WIFI", "Connected BSSID: %02x:%02x:%02x:%02x:%02x:%02x, channel: %d, RSSI: %d dBm",
-            static_cast<unsigned>(connectedBssid[0]), static_cast<unsigned>(connectedBssid[1]),
-            static_cast<unsigned>(connectedBssid[2]), static_cast<unsigned>(connectedBssid[3]),
-            static_cast<unsigned>(connectedBssid[4]), static_cast<unsigned>(connectedBssid[5]), WiFi.channel(),
-            WiFi.RSSI());
-#endif
-
-    // Sync RTC from NTP on the first successful WiFi connection only. The DS3231
-    // drifts ~2 ppm so one sync is enough; users can force a re-sync from
-    // Settings > System > Clock > Sync clock now.
-    if (halClock.isAvailable() && !SETTINGS.clockHasBeenSynced) {
-      if (halClock.syncFromNTP()) {
-        SETTINGS.clockHasBeenSynced = 1;
-        SETTINGS.saveToFile();
-      }
-    }
-
-    // Every station join is a chance to snap the loan-clock floor to real
-    // time (non-blocking; see TrustedTime).
-    trustedtime::startSync();
-
-    // Save this as the last connected network - SD card operations need lock as
-    // we use SPI for both
-    {
-      RenderLock lock(*this);
-      WIFI_STORE.setLastConnectedSsid(selectedSSID);
-    }
-
-    // Every station join is a window where plugin senders are deliverable, so
-    // drain the plugin outboxes here (web server up and sleep entry are the
-    // other such moments). Cheap no-op when nothing is queued.
-    pluginevents::drain(&renderer);
-
-    // If we entered a new password, ask if user wants to save it
-    // Otherwise, immediately complete so parent can start web server
-    if (!usedSavedPassword && !enteredPassword.empty()) {
-      state = WifiSelectionState::SAVE_PROMPT;
-      savePromptSelection = 0;  // Default to "Yes"
-      requestUpdate();
-    } else {
-      // Using saved password or open network - show the connected sheet, then
-      // continue the caller's job after the 2 s hold (design frame 17).
-      LOG_DBG("WIFI",
-              "Connected with saved/open credentials, "
-              "showing connected sheet");
-      enterConnectedState();
-    }
+  if (phase == wifi_attempt::Phase::Ready) {
+    handleLinkReady();
     return;
   }
 
   if (beginRefused_) {
     // attemptConnection() found that the driver never took this join. Ending the
     // attempt now is the whole point: waiting for an event that cannot arrive
-    // turns a transient refusal into a 7 s stall and then a generic error.
+    // turns a transient refusal into a stall and then a generic error.
     beginRefused_ = false;
     LOG_ERR("WIFI", "join not issued; ending the attempt: ssid=%s status=%d reason=%u", selectedSSID.c_str(),
-            static_cast<int>(status), static_cast<unsigned>(lastDisconnectReason()));
-    lastFailure_ = failureText(wifi_attempt::FailureKind::Refused, !NetworkStartup::canAffiliate(false));
-    hadFailure_ = true;
-    connectionError = I18N.get(lastFailure_);
-    if (autoConnecting) {
-      handleAutoConnectFailure();
-      return;
-    }
-    state = WifiSelectionState::CONNECTION_FAILED;
-    requestUpdate();
+            now.status, static_cast<unsigned>(lastDisconnectReason()));
+    recordFailure(wifi_attempt::FailureKind::Refused, "join not issued");
+    endAttemptAndAdvance("join not issued");
     return;
   }
 
-  if (status == WL_CONNECT_FAILED || status == WL_NO_SSID_AVAIL) {
+  if (phase == wifi_attempt::Phase::Rejected) {
     // Only a disconnect event belongs to the join that is running. The core
     // stores the last event's status, so after one rejected network every later
     // attempt reads that rejection and used to end itself here -- a healthy
-    // association abandoned as "错误:通用故障".
-    if (!wifi_attempt::polledFailureIsLive(attemptStart_, readAttemptSnapshot(),
-                                      NetworkStartup::tracksRadioEvents())) {
-      if (!staleFailureNoted_) {
-        staleFailureNoted_ = true;
-        LOG_INF("WIFI", "ignoring a stored failure status (%d) from an earlier attempt; events=%u",
-                static_cast<int>(status), static_cast<unsigned>(readAttemptSnapshot().disconnectEvents));
-      }
-      return;
-    }
-    lastFailure_ = failureText(
-        wifi_attempt::classifyFailure(status, lastDisconnectReason(), /*refused=*/false),
-        !NetworkStartup::canAffiliate(false));
-    hadFailure_ = true;
-    connectionError = I18N.get(lastFailure_);
-    LOG_ERR("WIFI", "join rejected: ssid=%s status=%d reason=%u events=%u", selectedSSID.c_str(),
-            static_cast<int>(status), static_cast<unsigned>(lastDisconnectReason()),
-            static_cast<unsigned>(readAttemptSnapshot().disconnectEvents));
-    if (autoConnecting) {
-      handleAutoConnectFailure();
-      return;
-    }
-    state = WifiSelectionState::CONNECTION_FAILED;
-    requestUpdate();
+    // association abandoned as 「错误:通用故障」.
+    recordFailure(wifi_attempt::classifyFailure(now.status, lastDisconnectReason(), false), "join rejected");
+    LOG_ERR("WIFI", "join rejected: ssid=%s status=%d reason=%u events=%u", selectedSSID.c_str(), now.status,
+            static_cast<unsigned>(lastDisconnectReason()), static_cast<unsigned>(now.disconnectEvents));
+    endAttemptAndAdvance("join rejected");
     return;
   }
 
-  // Check for timeout
-  const unsigned long timeoutMs = autoConnecting ? AUTO_CONNECTION_TIMEOUT_MS : CONNECTION_TIMEOUT_MS;
-  if (millis() - connectionStartTime > timeoutMs) {
-    NetworkStartup::dropAssociation();
-    connectionError = tr(STR_ERROR_CONNECTION_TIMEOUT);
-    if (autoConnecting) {
-      handleAutoConnectFailure();
-      return;
-    }
-    state = WifiSelectionState::CONNECTION_FAILED;
+  // The access point is carrying us and only the lease is missing. That is progress
+  // worth saying out loud, and it needs its own budget: `WL_CONNECTED` on these
+  // targets means "has an address", so a screen that budgets the whole join for the
+  // association ends a connection in the middle of DHCP.
+  if (phase == wifi_attempt::Phase::Associated && !waitingForAddress_) {
+    waitingForAddress_ = true;
+    LOG_INF("WIFI", "associated, waiting for an address: ssid=%s at=%u ms", selectedSSID.c_str(),
+            static_cast<unsigned>(millis() - connectionStartTime));
     requestUpdate();
+  }
+
+  // Check for timeout. The deadline reports, it does not tear anything down: the
+  // previous version called dropAssociation() here and then re-planned a scan, which
+  // cancelled the very join the screen was waiting for -- the core's own retry then
+  // completed it, and the sheet stayed on 「连接失败」 for a device the access point
+  // listed as connected.
+  const unsigned long budgetMs = waitingForAddress_ ? kAddressBudgetMs : kAssociateBudgetMs;
+  if (static_cast<int32_t>(millis() - connectionStartTime) > static_cast<int32_t>(budgetMs)) {
+    recordFailure(phase == wifi_attempt::Phase::DriverDown ? wifi_attempt::FailureKind::Refused
+                                                           : wifi_attempt::FailureKind::Timeout,
+                  waitingForAddress_ ? "no address after association" : "association deadline");
+    LOG_ERR("WIFI", "attempt deadline: ssid=%s phase=%d status=%d reason=%u waited=%u ms (budget %lu)",
+            selectedSSID.c_str(), static_cast<int>(phase), now.status, static_cast<unsigned>(lastDisconnectReason()),
+            static_cast<unsigned>(millis() - connectionStartTime), budgetMs);
+    endAttemptAndAdvance(waitingForAddress_ ? "no address after association" : "association deadline");
     return;
   }
 }
@@ -1219,6 +1312,7 @@ void WifiSelectionActivity::loop() {
       break;
   }
   if (state == WifiSelectionState::NETWORK_ERROR) {
+    if (noticeLinkIfUp()) return;
     if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
       closeRouting();
       onComplete(false);
@@ -1613,7 +1707,11 @@ void WifiSelectionActivity::buildListScreen(UiScreen& screen) {
 
   if (state == WifiSelectionState::NETWORK_ERROR) {
     if (mappedInput.hasTouch()) addTouchControls(screen, tr(STR_RETRY), ACTION_SCAN);
-    screen.centeredText(tr(STR_ERROR_GENERAL_FAILURE), screen.theme().bodyText);
+    // Same rule as the sheet: say the cause this screen knows. This layout used to
+    // draw 「错误:通用故障」 unconditionally, so every non-touch target kept shipping
+    // the undiagnosable string even after the sheet learned better.
+    screen.centeredText(connectionError.empty() ? tr(STR_ERROR_GENERAL_FAILURE) : connectionError.c_str(),
+                        screen.theme().bodyText);
     return;
   }
 
@@ -2127,11 +2225,23 @@ void WifiSelectionActivity::renderSheet() {
       // refusal, driver refusal); the generic string is only the last resort.
       const char* failureLine = connectionError.empty() ? tr(STR_ERROR_GENERAL_FAILURE) : connectionError.c_str();
       renderer.drawText(SMALL_FONT_ID, g.sheet.x + kSheetSidePad, reasonY, failureLine);
-      if (lastWifiStatus_ != 0) {
-        char raw[32];
-        snprintf(raw, sizeof(raw), "status %d", lastWifiStatus_);
-        renderer.drawText(SMALL_FONT_ID, g.sheet.x + kSheetSidePad,
-                          reasonY + renderer.getLineHeight(SMALL_FONT_ID) + 6, raw);
+      {
+        // What the driver said, not what the screen guessed. Every report of this
+        // frame was undiagnosable before because the only line here was "status 6";
+        // the cause word plus NetworkStartup's own triple separates "the AP rejected
+        // us (reason 15)" from "the driver refused to scan" from "no address after
+        // association", which are four different user experiences.
+        const char* detail = NetworkStartup::lastFailureDetail();
+        char raw[96];
+        if (failureCause_.empty()) {
+          snprintf(raw, sizeof(raw), "%s", detail);
+        } else {
+          snprintf(raw, sizeof(raw), "%s / %s", failureCause_.c_str(), detail);
+        }
+        const int detailY = reasonY + renderer.getLineHeight(SMALL_FONT_ID) + 6;
+        const int detailWidth = (g.sheet.x + g.sheet.width) - 2 * kSheetSidePad;
+        const std::string shown = renderer.truncatedText(SMALL_FONT_ID, raw, detailWidth);
+        renderer.drawText(SMALL_FONT_ID, g.sheet.x + kSheetSidePad, detailY, shown.c_str());
       }
 
       bool twoButtons = state == WifiSelectionState::NETWORK_ERROR;
@@ -2313,6 +2423,7 @@ void WifiSelectionActivity::handleSheetInput() {
       return;
     }
     case WifiSelectionState::CONNECTION_FAILED: {
+      if (noticeLinkIfUp()) return;
       // Design frame 17: Back on the failure sheet cancels the whole flow
       // (the row's Left-hold still offers "forget saved network").
       if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
@@ -2331,7 +2442,8 @@ void WifiSelectionActivity::handleSheetInput() {
       if (cellularNetworkActive()) return;
 #endif
       if (tapped(g.btn2)) {
-        NetworkStartup::dropAssociation();
+        // No drop here either: startWifiScan() breaks a link only when there is no
+        // link to break.
         startWifiScan();
         return;
       }
@@ -2342,6 +2454,9 @@ void WifiSelectionActivity::handleSheetInput() {
       return;
     }
     case WifiSelectionState::NETWORK_ERROR: {
+      // The frame is a dead end unless it can be corrected: a link that came up after
+      // the sheet gave up used to stay invisible forever.
+      if (noticeLinkIfUp()) return;
       if (mappedInput.wasPressed(MappedInputManager::Button::Back) || tapped(g.btn3)) {
         onComplete(false);
         return;

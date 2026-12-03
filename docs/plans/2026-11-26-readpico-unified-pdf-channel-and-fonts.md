@@ -4248,3 +4248,137 @@ C3 保持原窗口，行为逐字节不变。`.pxc` 槽改为 PSRAM 优先，不
 **边界**：本分支未做"阅读中预取"；Plus/C3 未在本会话链接（Plus 的完整 shell 构建需 IDF
 会话，C3 切 env 会删别的构建目录）。Plus 与 readpico 的差异只有池是否存在，而
 `BOARD_HAS_PSRAM` 在两者都定义；C3 走 bounded 路径且宿主 bounded 构建即其行为。
+
+## 27. readpico Wi-Fi 连接判据重做：面板不再拿"缓存状态 + 一个短截止"当事实（2026-12-03，dev）
+
+**问题**：0.8.8 现场仍能复现「连接失败 / `<SSID>` / 错误:通用故障」——复现动作就是找书页
+点「晋江书架」；设备**实际已接入**，页面停在失败页不动。e4plus 同版本没有此问题。
+本节把根因判到代码，并把 §22.3/§22.5/§22.8 那条"分类已覆盖所有失败点"的结论纠正掉。
+
+**根因（三条耦合，全部由代码判定，不需要上机确认是哪一条）**
+
+1. **判据模型错**：面板只认 `WiFi.status()`，而 Arduino core 只在 **DHCP 拿到地址**时才写
+   `WL_CONNECTED`（`libraries/WiFi/src/STA.cpp:183`），关联成功那一刻写的是
+   `WL_IDLE_STATUS`（`:128`）；失败侧旧判据只认 `WL_CONNECT_FAILED`/`WL_NO_SSID_AVAIL`，
+   core 又只在 reason 202/201 才写它们（`:147-155`）。reason 15（含错密码的 4 路握手超时）
+   → `WL_DISCONNECTED`，reason 200/204 → **`WL_CONNECTION_LOST`(=5)，该值既不在
+   `isFailureStatus()` 也不在面板判据里**。于是"成功"和"失败"两个信号在最常见情形下**同时
+   不存在**，唯一还在做决定的是墙上时钟——旧值 `AUTO_CONNECTION_TIMEOUT_MS = 7000`，而从
+   `setMode` 起算的路径含全信道扫描 + 认证 + 关联 + 握手 + DHCP（`attemptConnection` 显式
+   要求 `WIFI_ALL_CHANNEL_SCAN`）。7 s 不是这条链的预算。
+2. **失败漏斗必然二次失败**：到点后旧代码 `dropAssociation()` 再兜圈进 `startWifiScan()`
+   （因为本会话 `networks` 是空的，"下一个已存网络"只从扫描结果里挑）；而扫描需要驱动安静，
+   此时驱动正被 core 自己的重连链占着（`STA.cpp:159-170`：reason 落在可重连集合就
+   `disconnect(); connect();`，应用既看不见也停不掉）。扫描被拒 → `showNetworkError()`。
+3. **失败页既不可判读也不能自愈**：`showNetworkError()` 是唯一不写 `connectionError` /
+   `lastFailure_` / `hadFailure_` 的失败点，于是渲染取构造默认串「错误:通用故障」
+   （`failureText()` 永远不会返回该串，所以它**只可能**来自这里），而 `onComplete()` 的
+   `isCancelled = !connected && !hadFailure_` 把射频拒绝上报成"用户按了返回"，调用方
+   `JjwxcActivity` 因此只弹「Wi-Fi 未连接」且不打那条 `Wi-Fi failed before the job`。
+   进入 NETWORK_ERROR 后 `checkConnectionStatus()` 首行即返回，**没有任何代码再看链路**——
+   链路随后起来也看不见，这就是"已接入但停在失败页"。
+
+**放大项（同轮收口）**：`JjwxcActivity::onExit()` 的 `wifiSessionActive_` 在面板**仅被构造**
+时就置位，于是取消/失败也会 `shutdownStation()`（disconnect + mode-off + `esp_wifi_deinit`），
+第二次点击变成冷 `esp_wifi_init`（实测 ~42.8 KB 内部 RAM）而第一次不是；`withNetwork()` 全程
+不 claim，从"决定要网络"到面板 `onEnter` 之间后台缓存队列可自起 join；`canAffiliate()` 只有一个
+建在 free 上的 12 KiB 门，**驱动已常驻时也照旧拒绝**（注释自己记着"曾拒掉一次射频已经连上的
+下载"）；`WifiPowerSaveGuard` 从 `jjwxcJob`/`jjwxcCache` 任务裸调 `esp_wifi_get_ps`/`set_ps`/
+`start` 绕开 `CommandLock`；`OtaUpdater` 失败路径写回 `WIFI_PS_MIN_MODEM`，重新武装
+`phy_track_pll_init` 那条 abort。
+
+**为什么只有 readpico（e4plus 结构上不会）**：`ports/metalio_plus/components/cpyos_ui/compat/`
+`WiFi.cpp:267-272` 的 `status()` 现问 `esp_wifi_sta_get_ap_info()`（永不残留失败态）、
+`:275-330` 的 `begin()` **阻塞到拿到地址**并按真实 reason 返回、`:381` 的 `setAutoReconnect()`
+是空实现（没有背地里重连）、`WiFi.h:84` 的 `setScanMethod()` 是空函数；且 Plus shell 从不调
+`booksource::start/poll`，`jjwxcCache` 任务不存在。compat 注释里甚至写着同一个症状（首连失败一次、
+第二次成功，否则"调用方会一直卡在 Wi-Fi 面板直到基于扫描的兜底，约 40 秒后"）——**只在 Plus
+侧绕开过，readpico 侧从没消掉**。
+
+**机制（一条规则一个属主，不是逐点补丁）**
+
+- 链路阶段收敛成纯函数 `wifi_attempt::phaseFrom(status, driverReportsLink, rejectionIsLive)`
+  → `Ready / Associated / Joining / Rejected / DriverDown`，`isFailureStatus()` 补上
+  `WL_CONNECTION_LOST`，`classifyFailure()` 认 reason 200/204。属主 `NetworkStartup` 提供
+  `stationAssociated()`、`stationPhase(attemptStart)`、`stationDriverResident()`。
+  ★ 探针刻意选 `esp_wifi_get_channel`（契约里明写 `ESP_ERR_WIFI_NOT_INIT`）而不是
+  `esp_wifi_get_mode`：compat 层 `#define wifi_mode_t idf_wifi_mode_t`，拼那个类型在 S31 上
+  **编不过**——与 §22 记录的 `wl_status_t` 陷阱同形，本轮由 Plus 侧逐 TU 校验当场抓到。
+- 预算改两档：`kAssociateBudgetMs = 15000` + `kAddressBudgetMs = 10000`（已关联只等地址时
+  切换档位并打一行 `associated, waiting for an address`），轮转总封顶
+  `kAutoConnectTotalBudgetMs = 45000`；晋江后台队列同一形状（`kWifiConnectTimeoutMs` 15→25 s，
+  按 `stationPhase` 判定并在超时时带 `lastFailureDetail()`）。
+- **截止不再拆链路**：`dropAssociation()` 从截止路径移除；`startWifiScan()` 只在
+  `!stationAssociated()` 时断开，并先 `suspendCoreReconnect()`（`onExit` 配对归还），扫描
+  请求改为"等静默 + 三次有界重试"；候选列表改由凭据库给出（`tryNextSavedCredential()`：
+  先扫描可见的已存网络按信号序，再卡片上其余凭据），**扫描不再是失败的兜底**。
+- 所有失败点统一走 `recordFailure(kind, cause)`；`showNetworkError()` 也记录，故
+  `hadFailure_` 为真、`WifiResult::failed` 为真、调用方说出原因；扫描 / NETWORK_ERROR /
+  CONNECTION_FAILED / legacy 非面板布局都不再固定显示「错误:通用故障」；失败页新增
+  `"<cause> / wifi=4 reason=15 events=3"`（`lastFailureDetail()` 已存在，之前没上屏）。
+- `SCANNING` 加 `kScanBudgetMs = 20000`（旧代码"驱动没回来"就是永久卡在「扫描中」）；
+  `noticeLinkIfUp()` 让面板在等待/失败帧仍会认链路（§22.9 的口径：结构上避免为主，
+  看门狗为最后防线）。
+- 所有权收口在**属主**：站点 claim 移到 `WifiSelectionActivity` 构造函数（RAII
+  `std::optional<StationClaim>`），20 个调用点一次覆盖，而不是给报出的那两条路径各加一个标志；
+  `wifiSessionActive_` 改为"面板真的连上了"才置位。
+- 门禁：新增 `scripts/tests/test_radio_command_owner.py`（src/lib 内 `esp_wifi_*` 命令只准出现在
+  `NetworkStartup.cpp`，查询额外允许 `main.cpp` 的 `CMD:WIFIPS`；带夹具 + **注入违例的实证** +
+  命中数下限，防"正则失配即绿灯"），并挂进 `cpyos-release.yml` 的发布门。`WifiPowerSaveGuard`
+  改为纯 `NetworkStartup::requestNoModemSleep()` + `hold()`，去掉写回 MIN_MODEM。
+- ★ 同轮修好**两道早已静默失效的门禁**（都是"改了实现、没改桩"，此后一直无人看管）：
+  1. `scripts/tests/test_wifi_startup_failure.py` 抽取 `void WifiSelectionActivity::showNetworkError()`，
+     而该签名自 0.8.x 起带 `cause` 参数 → `method()` 直接 `substring not found` 抛错。现改成钉住
+     当前签名，并把新不变量写成断言：把"未条件判断就 dropAssociation"改回旧写法，立刻红在
+     `NetworkStartup::disconnects == 0`（已实测）。
+  2. `scripts/tests/test_download_memory_lifecycle.py` 的桩里**根本没有 `NetworkStartup`**，而
+     `OtaUpdateActivity::onExit()` / `FontDownloadActivity::onExit()` 自 `ac1e2e64`（"one
+     radio-teardown owner"）起改调属主，于是该套件在 HEAD 上连编译都过不去（`use of undeclared
+     identifier`，报的是 error 不是 failure）。补属主桩并把断言从 `WiFi.disconnects == wifi`
+     重钉成 **`NetworkStartup::drops == wifi` 且 `WiFi.disconnects == 0`**——即"teardown 只能走属主、
+     界面不许自己断开"这条决定第一次真正被执行；删掉 `dropAssociation()` 调用即红（已实测）。
+   ★ 制度结论：抽取式宿主桩**不会**因为源文件改名/改调用而失败，只会因为签名漂移而抛异常——
+   两道门都是这么哑掉的。新增门禁时要同时回答"它能不能失败"，并给桩留路径覆写钩子
+   （`CPYOS_WIFI_SHEET` / `CPYOS_FONT_DOWNLOAD_ACTIVITY`）以便随时做变异实证。
+
+**验证（宿主先于真机）**
+
+- `bash test/wifi_attempt/run_wifi_attempt_test.sh`：**64 条断言 + 12 条变异全部被抓**，
+  `wl_status_t` 8 个值与 IDF reason 10 个值都对着已安装头文件钉死（含新增 0/5/254/255）。
+- `python3 -m unittest scripts.tests.test_radio_command_owner`：10 tests OK；注入
+  `esp_wifi_stop()` 到 `src/activities/Sneaky.cpp` 即红。
+- `python3 -m unittest test_wifi_startup_failure`（`scripts/tests` 内运行）：2 tests OK，
+  且对旧行为红（见上）。
+- `python3 -m unittest scripts.tests.test_download_memory_lifecycle`：2 tests OK（此前在 HEAD
+  上就编不过），删掉属主调用即红。
+- 同批跑过且绿：`test_internal_flash_guard`、`test_activity_push_alloc`、
+  `test_font_release_arming`、`test_radio_teardown_owner`、`test_render_path_no_flash`、
+  外层 `scripts.tests.test_doc_budget`（20 tests）、public 树的
+  `test_serial_open_discipline`（7 tests，覆盖新写的 `exp/drive_wifi_reconnect.py`）。
+- 跨目标：`scripts/check_compilation.py --db ports/metalio_plus/build_shell/compile_commands.json`
+  对 7 个改动 TU 全 OK（readpico 侧由完整构建覆盖）。
+- readpico `pio run -e readpico_pdf_jjwxc` [SUCCESS]：RAM 101,880 B（31.1%）、
+  Flash 5,996,903 / 6,291,456（95.3%）。对比 §25 记录的 99,584 B / 6,011,683 B：
+  RAM +2.3 KB（新增原子量与 optional 成员），**Flash −14.8 KB**。
+- 真机（`exp/drive_wifi_reconnect.py`，单端口一次会话）：见 `docs/status.md` 未闭合栏。
+
+**本轮让哪条旧结论失效**
+
+- §22.5/§22.8 记的"每个失败点都会说自己为什么失败"**不成立**：`showNetworkError()` 三个调用点
+  （`station init` / `scan start` / `scan never completed`）从不记录原因，而它们恰好是书架点击
+  落进去的那条路。现已闭死并有门禁。
+- 外层 `docs/lessons-system.md` 那条"门控分档 **冷 48 KB / 暖 12 KB**、`gDriverInitialised`
+  在两个 deinit 点清零"在 dev 代码里已被简化成**单一 12 KiB free 门**——即"暖档免检"丢了，
+  本轮以驱动自答的方式恢复暖档（**只放宽不收紧**，冷档数字不动，因为历史上所有建在
+  `largest` 上的阈值都既误拒又漏拒）。
+- "`releaseRadio()` 在面板 `onExit` 里负责收尾释放"**从来就没生效**：`releaseStation()` 曾排在
+  `releaseRadio()` 之后，`releaseRadio()` 见 `stationClaimed()` 为真即早退。改为 RAII claim 后
+  这个次序依旧，但语义说清楚了：面板**不该**断开用户已有的链路。
+
+**边界**：C3/X4 走同一面板代码但非高 DPI 的 legacy 布局，本轮把 legacy 失败屏也改成显示已分类
+文案；C3 未在本会话构建（切 env 会删别的构建目录）。i18n **未新增任何键**（新增键会让 34 种
+语言整包被拒、两台都必须随包重刷 `i18n_pack.dat`）——复用 `STR_WIFI_CONN_FAILED` /
+`STR_DICT_LOW_MEMORY` / `STR_ERROR_NETWORK_NOT_FOUND` / `STR_ERROR_CONNECTION_TIMEOUT` /
+`STR_WIFI_AUTH_FAILED`，技术性原因行用不上翻译的 `lastFailureDetail()`。
+`src/jjwxc/` 五个文件属私有组件仓（dev 树里未跟踪），须与 `repos/cpyos-jjwxc` 同批提交并更新
+`release-lock.json` 的 SHA，否则发版树编不到本轮改动。

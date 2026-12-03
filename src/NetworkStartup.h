@@ -148,6 +148,12 @@ bool scanStationAsync();
 // sync transaction. A raw WiFi.setSleep() from those places is a driver command
 // like any other, which is why they ask here instead.
 void requestNoModemSleep();
+// Stop the station, leaving the driver allocated: for the screen that wants the
+// radio quiet while the user reads a result, and expects the next bring-up to be
+// cheap. This is the gated form of the raw esp_wifi_stop() the KOReader sync used
+// to call. Heavier levels are deliberately not this one's job -- mode-off and
+// deinit are the calls that panic inside tcpip_thread on a live session.
+void stopStation();
 // Drop the association without turning the radio off.
 void dropAssociation();
 // Full station shutdown, under one gate: disconnect, WiFi.mode(WIFI_OFF), then
@@ -197,6 +203,30 @@ bool tracksRadioEvents();
 // The two values an attempt is bracketed by: the status the core currently
 // stores, and how many disconnect events have been seen since boot.
 wifi_attempt::Snapshot radioSnapshot();
+// True while the driver itself reports a station link (esp_wifi_sta_get_ap_info).
+// This is the only answer to "is the access point carrying us" that does not go
+// through a field some other component last wrote.
+bool stationAssociated();
+// What the station is doing for an attempt that started at `attemptStart`:
+// Ready / Associated (linked, address pending) / Joining / Rejected / DriverDown.
+// This is the only supported way to ask the question -- reading WiFi.status()
+// directly cannot tell a join that is two seconds from an address from one the
+// access point rejected, which is what turned slow DHCP into 「连接失败」.
+wifi_attempt::Phase stationPhase(const wifi_attempt::Snapshot& attemptStart);
+// True while the Wi-Fi driver is allocated, as the driver itself answers it
+// (esp_wifi_get_channel → ESP_ERR_WIFI_NOT_INIT before esp_wifi_init). Callers use
+// this to keep "the ~43 KB bring-up" and "a re-join on a resident driver" apart.
+bool stationDriverResident();
+// The Arduino core runs its own association retry when a join ends on a
+// reconnectable reason (libraries/WiFi/src/STA.cpp:159-170), and it keeps the
+// driver busy doing so -- which is how a scan issued right after a failed join
+// gets refused. suspendCoreReconnect() turns that loop off for the caller's
+// sequence and resumeCoreReconnect() puts it back, so a screen can be quiet
+// without leaving the station permanently passive. Both are no-ops that report
+// success on the Plus port, where the compat layer has no retry loop to race
+// (its setAutoReconnect() is a no-op) and on the simulator.
+bool suspendCoreReconnect();
+void resumeCoreReconnect();
 // Last 802.11 reason code the clock saw (0 when untracked). Logged, never
 // shown: 「错误:通用故障」 cannot tell a wrong password from an auth timeout.
 uint8_t lastDisconnectReason();
@@ -220,6 +250,12 @@ bool setMode(wifi_mode_t mode);
 // True when the internal heap can plausibly carry the Wi-Fi driver.  setMode()
 // applies this itself, after prepare() has reclaimed render memory -- a threshold
 // checked before that reclaim has refused associations that then succeeded.
+// A driver that is already allocated passes unconditionally: the ask it is
+// measuring (esp_wifi_init's ~43 KB) has been paid, and refusing a re-join on
+// the room the resident driver itself took is the wrong-gate class this module
+// has shipped three times -- including once "that refused a download whose radio
+// was already connected". The cold figure stays a single number: every tiering
+// built on largest-free-block has been wrong, so it is not raised here.
 // Callers that want to name the reason use this; pass verbose=false to ask without
 // writing the log line again (setMode has already written it).
 bool canAffiliate(bool verbose = true);
