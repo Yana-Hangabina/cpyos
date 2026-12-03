@@ -7,11 +7,13 @@
         --require-ids 2048,sokoban,gomoku,minesweeper,sudoku,chinese-chess
 
 The device trusts the catalog only after it parses this exact shape (PEXT1,
-nine tab-separated fields, `api=1`) and re-checks each downloaded package's
-size and SHA-256. This script checks the same contract before publication:
+nine fields for an app, thirteen for a converter, `api` 1 or 2) and re-checks
+each downloaded package's size and SHA-256. This script checks the same
+contract before publication:
 
-  * every row has nine fields, a safe plugin id, `api=1`, one of the two
-    architectures this firmware runs, and a 64-hex SHA-256;
+  * every row has nine fields (`api=1`, app) or thirteen (`api=2`,
+    `kind=converter`, extensions/output/requires), a safe plugin id, one of
+    the two architectures this firmware runs, and a 64-hex SHA-256;
   * each id appears once per architecture, and every id has both `xtensa` and
     `riscv32` packages (the same six games ship for Read Pico and the Plus);
   * each local asset exists under `--assets-dir`, has the manifest's size and
@@ -56,16 +58,30 @@ def parse_manifest(text: str, errors: list[str]) -> list[dict[str, str]]:
         if not line:
             continue
         fields = line.split("\t")
-        if len(fields) != 9:
-            fail(errors, f"line {lineno}: {len(fields)} fields, expected 9")
+        if len(fields) not in (9, 13):
+            fail(errors, f"line {lineno}: {len(fields)} fields, expected 9 or 13")
             continue
-        row = dict(zip(("id", "name", "version", "api", "arch", "size", "sha256", "url", "description"), fields))
+        names = ("id", "name", "version", "api", "arch", "size", "sha256", "url", "description")
+        if len(fields) == 13:
+            names += ("kind", "extensions", "output", "requires")
+        row = dict(zip(names, fields))
         if not ID_RE.match(row["id"]):
             fail(errors, f"line {lineno}: unsafe id {row['id']!r}")
         if not row["name"] or not row["version"]:
             fail(errors, f"line {lineno}: empty name or version")
-        if row["api"] != "1":
-            fail(errors, f"line {lineno}: api {row['api']!r}, expected 1")
+        if row["api"] not in ("1", "2"):
+            fail(errors, f"line {lineno}: api {row['api']!r}, expected 1 or 2")
+        if (row["api"] == "1") != (len(fields) == 9):
+            fail(errors, f"line {lineno}: api {row['api']} does not match its field count")
+        if len(fields) == 13:
+            if row["kind"] != "converter":
+                fail(errors, f"line {lineno}: kind {row['kind']!r}, expected converter")
+            if row["output"] != "epub":
+                fail(errors, f"line {lineno}: output {row['output']!r}, expected epub")
+            if not row["extensions"] or not all(e.startswith(".") for e in row["extensions"].split(",")):
+                fail(errors, f"line {lineno}: bad extensions {row['extensions']!r}")
+            if not row["requires"]:
+                fail(errors, f"line {lineno}: empty requires")
         if row["arch"] not in ARCH_MACHINE:
             fail(errors, f"line {lineno}: unsupported arch {row['arch']!r}")
         if not row["size"].isdigit() or int(row["size"]) <= 0:

@@ -163,6 +163,11 @@ jobs:
             scripts.tests.test_plus_packs_manifest \
             scripts.tests.test_release_notes_gate -v
 
+      - name: "Gate: plugin catalog carries the converter packages"
+        run: |
+          python3 scripts/verify_plugin_catalog.py --remote \
+            --require-ids 2048,sokoban,gomoku,minesweeper,sudoku,chinese-chess,mobi,azw3,fb2
+
       - name: Build Read Pico (XIP PDF + private book source)
         run: |
           set -euo pipefail
