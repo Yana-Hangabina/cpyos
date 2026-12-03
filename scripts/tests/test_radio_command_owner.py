@@ -209,6 +209,26 @@ class RadioCommandOwnerTest(unittest.TestCase):
                       "a bring-up the driver cannot roll back is no longer called out")
         self.assertIn("hadFailure_ = true", text)
 
+    def test_cold_bring_up_is_paid_at_boot_not_from_a_reader(self):
+        # The measured root cause: esp_wifi_init costs ~40 KB of internal DMA and this
+        # target never gives it back, so it is paid exactly once per boot. At boot the
+        # heap can pay (41,995 B measured, granted); from inside a book screen it cannot
+        # (38,599 B measured, refused) -- and a refusal is sticky, because the failed init
+        # keeps 22 KB that esp_wifi_deinit() refuses to reclaim.
+        boot = code_only((ROOT / "src/main.cpp").read_text(encoding="utf-8"))
+        self.assertIn("NetworkStartup::warmUpDriverOnceAfterBoot", boot,
+                      "the cold esp_wifi_init is back to being paid by whichever screen "
+                      "needs the radio first, which on readpico is the reader")
+        startup = code_only((ROOT / "src/NetworkStartup.cpp").read_text(encoding="utf-8"))
+        body = startup.split("void warmUpDriverOnceAfterBoot", 1)
+        self.assertEqual(2, len(body), "the boot-time warm-up is gone from NetworkStartup")
+        # The warm-up must leave the driver allocated: an eager init that released the
+        # driver afterwards would move the refusal later instead of fixing it.
+        self.assertIn("dropAssociation", body[1].split("\n}", 1)[0],
+                      "the boot-time warm-up no longer releases only the association")
+        self.assertNotIn("shutdownStation", body[1].split("\n}", 1)[0],
+                         "the warm-up tears the driver down, so the next join re-pays it")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

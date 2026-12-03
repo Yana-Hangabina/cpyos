@@ -1782,6 +1782,23 @@ void setup() {
   waitForPowerRelease();
   allowSleepAt = millis() + 2000;
 
+  // Pay esp_wifi_init's ~40 KB here, while the heap is still boot-shaped. This is the
+  // last point in setup() where nothing of the reader is loaded, and the driver is never
+  // torn down afterwards (NetworkStartup.h:267), so the expensive ask happens exactly
+  // once per boot instead of the first time a book screen asks for a page -- by which
+  // point the panel's feed queues and the reader's own allocations have taken the internal
+  // pool down to ~38.6 KB, which is a few KB short of what the driver needs.
+  //
+  // It is deliberately NOT left to deliverSleepPluginEvents(): that path is the one that
+  // already documents "sleep can be the first WiFi use since boot" and does the bring-up
+  // correctly, but it returns early on pluginevents::wantsConnectAny(), so a device with
+  // no network-wanting plugin never took it and every cold init landed in the reader.
+  //
+  // Loads the credential store only to answer "does this device want Wi-Fi at all". The
+  // store is loaded from storage on other paths too, and NetworkStartup does not own it.
+  WIFI_STORE.loadFromFile();
+  NetworkStartup::warmUpDriverOnceAfterBoot(WIFI_STORE.getCredentialCount() > 0);
+
   // Serial-only: start the stuck detector that names the blocking lock.
   if (xTaskCreate(stuckDetectorTask, "stuckdet", 3072, nullptr, 0, nullptr) != pdPASS) {
     // The forensics reporter itself could not start: a later freeze would then be

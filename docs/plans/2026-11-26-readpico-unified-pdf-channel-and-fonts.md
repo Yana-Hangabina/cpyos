@@ -4533,6 +4533,24 @@ events=10`，同一网络 `saved network visible: network=… rssi=-34 auth=7`
 和真成功，原先长得一模一样。
 ⇒ 面板现在报的是"AP 拒绝认证"，而不是 reason=0 的通用故障。
 
+**回读把 WPA3 参数这条假设也关掉了**（同一台、同一轮）：读回
+`sae_pwe=3 pmf_capable=1 pmf_required=0 threshold=3` ——
+**3 就是 `WPA3_SAE_PWE_BOTH`**。枚举在
+`esp_wifi_types_generic.h:506-509`（UNSPECIFIED=0 / HUNT_AND_PECK=1 /
+HASH_TO_ELEMENT=2 / BOTH=3），★ **Espressif 自己在 `:546` 与 `:576` 写的
+"Default value :2 (WPA3_SAE_PWE_BOTH)" 数字是错的**（2 是 HASH_TO_ELEMENT），
+本节此前引用它，已按实测改正。
+⇒ §27.2 的 `restoreStationSecurityDefaults()` 确实生效，而 AP 仍然拒绝：
+**SAE 参数选择不是拦路者**。
+★ 更关键的是本轮日志里出现了
+`associated, waiting for an address: network=… at=3058 ms` ——
+**驱动层面关联已建立**，202 发生在关联之后。
+⇒ 剩下的候选是 AP 侧的接入策略（PMF/SAE-confirm 之后的拒绝、MAC 过滤、
+最大客户端、隔离），**这些不是本会话能判定的**；
+但面板已把它们分成 Auth / Timeout 报出，下一次现场报告自带答案。
+脱敏后网络在日志里是 `network=<69512-len9>` / `<16804-len22>`：
+同一网络跨行同号，可对齐、不可还原。
+
 **门禁**：`scripts/tests/test_radio_command_owner.py` 新增
 `test_cold_bring_up_is_paid_at_boot_not_from_a_reader`（删掉 `main.cpp` 的调用即红，
 已用注入验证过有牙，源文件按字节还原）；同文件把 `recordFailure(...)` 的精确串断言

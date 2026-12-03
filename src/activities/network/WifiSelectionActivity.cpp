@@ -727,7 +727,9 @@ void WifiSelectionActivity::processWifiScanResults() {
       // not here (the Plus compat layer sets the WPA3 parameters the Arduino core leaves
       // at memset() defaults -- NetworkStartup::joinStation).
       if (network.hasSavedPassword) {
-        LOG_INF("WIFI", "saved network visible: ssid=%.33s rssi=%d auth=%d", network.ssid.c_str(),
+        char net[24];
+        wifi_attempt::describeSsid(network.ssid.c_str(), net, sizeof(net));
+        LOG_INF("WIFI", "saved network visible: network=%s rssi=%d auth=%d", net,
                 static_cast<int>(rssi), static_cast<int>(WiFi.encryptionType(i)));
       }
       networks.push_back(std::move(network));
@@ -910,7 +912,9 @@ bool WifiSelectionActivity::tryAutoConnectCredential(const WifiCredential& cred)
     return false;
   }
 
-  LOG_DBG("WIFI", "Attempting saved network: %s", cred.ssid.c_str());
+  char attempting[24];
+  wifi_attempt::describeSsid(cred.ssid.c_str(), attempting, sizeof(attempting));
+  LOG_DBG("WIFI", "Attempting saved network: %s", attempting);
   autoAttemptedSsids.push_back(cred.ssid);
   selectedSSID = cred.ssid;
   enteredPassword = cred.password;
@@ -943,7 +947,9 @@ bool WifiSelectionActivity::tryNextSavedCredential() {
 }
 
 void WifiSelectionActivity::endAttemptAndAdvance(const char* cause) {
-  LOG_DBG("WIFI", "attempt ended: cause=%s ssid=%s", cause ? cause : "?", selectedSSID.c_str());
+  char net[24];
+  wifi_attempt::describeSsid(selectedSSID.c_str(), net, sizeof(net));
+  LOG_DBG("WIFI", "attempt ended: cause=%s network=%s", cause ? cause : "?", net);
   // Bounded rotation: a candidate list long enough to be honest about every saved
   // network is also long enough to hold the sheet open for minutes.
   const bool outOfBudget =
@@ -1084,7 +1090,9 @@ void WifiSelectionActivity::attemptConnection() {
     // NetworkStartup::joinStation() already restarted the station and retried once
     // when the driver refused without a radio event; reaching here means even that
     // was refused, so report instead of starting a second recovery policy.
-    LOG_ERR("WIFI", "join not issued: ssid=%s status=%d reason=%u", selectedSSID.c_str(), beginStatus,
+    char net[24];
+    wifi_attempt::describeSsid(selectedSSID.c_str(), net, sizeof(net));
+    LOG_ERR("WIFI", "join not issued: network=%s status=%d reason=%u", net, beginStatus,
             static_cast<unsigned>(lastDisconnectReason()));
   }
 }
@@ -1182,6 +1190,10 @@ void WifiSelectionActivity::checkConnectionStatus() {
   if (state != WifiSelectionState::CONNECTING && state != WifiSelectionState::AUTO_CONNECTING) {
     return;
   }
+  // Logged as a digest: an SSID is user data (this project's account handle has been used
+  // as one), and these lines exist to correlate attempts, not to name networks.
+  char net[24];
+  wifi_attempt::describeSsid(selectedSSID.c_str(), net, sizeof(net));
 
 #if defined(CROSSPOINT_PLUS_PORT)
   // 4G: the worker owns the attach, this poll only reads its verdict. "Ready"
@@ -1249,7 +1261,7 @@ void WifiSelectionActivity::checkConnectionStatus() {
     // attempt now is the whole point: waiting for an event that cannot arrive
     // turns a transient refusal into a stall and then a generic error.
     beginRefused_ = false;
-    LOG_ERR("WIFI", "join not issued; ending the attempt: ssid=%s status=%d reason=%u", selectedSSID.c_str(),
+    LOG_ERR("WIFI", "join not issued; ending the attempt: network=%s status=%d reason=%u", net,
             now.status, static_cast<unsigned>(lastDisconnectReason()));
     recordFailure(wifi_attempt::FailureKind::Refused, "join not issued");
     endAttemptAndAdvance("join not issued");
@@ -1262,7 +1274,7 @@ void WifiSelectionActivity::checkConnectionStatus() {
     // attempt reads that rejection and used to end itself here -- a healthy
     // association abandoned as 「错误:通用故障」.
     recordFailure(wifi_attempt::classifyFailure(now.status, lastDisconnectReason(), false), "join rejected");
-    LOG_ERR("WIFI", "join rejected: ssid=%s status=%d reason=%u events=%u", selectedSSID.c_str(), now.status,
+    LOG_ERR("WIFI", "join rejected: network=%s status=%d reason=%u events=%u", net, now.status,
             static_cast<unsigned>(lastDisconnectReason()), static_cast<unsigned>(now.disconnectEvents));
     endAttemptAndAdvance("join rejected");
     return;
@@ -1274,7 +1286,7 @@ void WifiSelectionActivity::checkConnectionStatus() {
   // association ends a connection in the middle of DHCP.
   if (phase == wifi_attempt::Phase::Associated && !waitingForAddress_) {
     waitingForAddress_ = true;
-    LOG_INF("WIFI", "associated, waiting for an address: ssid=%s at=%u ms", selectedSSID.c_str(),
+    LOG_INF("WIFI", "associated, waiting for an address: network=%s at=%u ms", net,
             static_cast<unsigned>(millis() - connectionStartTime));
     requestUpdate();
   }
@@ -1289,8 +1301,8 @@ void WifiSelectionActivity::checkConnectionStatus() {
     recordFailure(phase == wifi_attempt::Phase::DriverDown ? wifi_attempt::FailureKind::Refused
                                                            : wifi_attempt::FailureKind::Timeout,
                   waitingForAddress_ ? "no address after association" : "association deadline");
-    LOG_ERR("WIFI", "attempt deadline: ssid=%s phase=%d status=%d reason=%u waited=%u ms (budget %lu)",
-            selectedSSID.c_str(), static_cast<int>(phase), now.status, static_cast<unsigned>(lastDisconnectReason()),
+    LOG_ERR("WIFI", "attempt deadline: network=%s phase=%d status=%d reason=%u waited=%u ms (budget %lu)",
+            net, static_cast<int>(phase), now.status, static_cast<unsigned>(lastDisconnectReason()),
             static_cast<unsigned>(millis() - connectionStartTime), budgetMs);
     endAttemptAndAdvance(waitingForAddress_ ? "no address after association" : "association deadline");
     return;

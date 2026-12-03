@@ -254,15 +254,37 @@ bool setMode(wifi_mode_t mode);
 // instead of offering a Retry that cannot work; a successful bring-up clears it.
 bool bringUpNeedsReboot();
 
-// Measures whether the internal heap looks able to carry a Wi-Fi bring-up. ★ This is
-// NOT a gate: setMode() asks the driver regardless and handles its error, because every
-// version of this that refused work has refused work the driver could do -- the cold ask
-// (esp_wifi_init, measured 42.8 KB) is bigger than this target's internal heap ever gets
-// alongside the panel and the fonts. The answer is used to *name* a failure ("内存不足"
-// versus "连接失败"), and a resident driver is reported as affordable because the ~43 KB
-// has already been spent. Callers that want to log the measurement use this; pass
-// verbose=false to ask without writing the line again.
+// Measures whether the internal heap looks able to carry a Wi-Fi bring-up. The answer is
+// used to *name* a failure ("内存不足" versus "连接失败"), and a resident driver is
+// reported as affordable because the ~43 KB has already been spent. Pass verbose=false to
+// ask without writing the line again.
+//
+// ★ It is a reporter, not the bring-up gate. setModeInternal() has its own gate and
+// compares a different quantity: DMA-capable internal against the cold esp_wifi_init ask
+// (44 KiB). Conflating the two is what made the earlier version of this comment argue for
+// "ask the driver anyway and retry" -- and a refused init is not free: measured, it keeps
+// 22 KB it will not give back, so the retry inherits a worse heap than it started with.
 bool canAffiliate(bool verbose = true);
+
+// Brings the driver up once, early, while the internal heap is still boot-shaped.
+//
+// esp_wifi_init costs ~40 KB of internal RAM and this target never gives it back:
+// releaseRadio() keeps the driver initialised for the rest of the boot (mode-off/deinit
+// panicked inside tcpip_thread, 2026-11-20), so every later session runs on the resident
+// driver at a measured 2.1-2.3 KB of free DMA -- which works fine. That makes the *only*
+// expensive moment the first cold init, and the reader's heap (38.6 KB) is ~2-4 KB short
+// of it while the boot heap (42 KB) is not. Paying the cold ask from inside 晋江书架 is
+// what produced 「连接失败 / reason=0」, and the refusal was sticky for the whole boot.
+//
+// So: after the boot heap is built and before anything has taken internal RAM, if a
+// network is actually saved, allocate the driver and drop the association immediately.
+// Costs ~40 KB of internal for the rest of the boot on a device that has said it wants
+// Wi-Fi, and turns every later join into the resident path. Returns false (and keeps the
+// heap untouched) when the pool cannot pay, when there is nothing saved, or on ports that
+// own their radio stack elsewhere. `haveSavedNetwork` is the caller's question -- this
+// module deliberately does not read the credential store, so a device with no saved
+// network pays nothing.
+void warmUpDriverOnceAfterBoot(bool haveSavedNetwork);
 
 // "The radio is actually being used": a screen/worker holds it, a command is
 // in flight, or the station is associated. Driver *existence* is deliberately

@@ -32,6 +32,7 @@
 #include <cstring>  // strstr(), used by the bring-up heap dump
 
 #include "BackgroundWork.h"
+
 #include "BleInput.h"
 #include "CrossPointSettings.h"
 #include "SdCardFontSystem.h"
@@ -762,14 +763,23 @@ namespace {
 
 // The Arduino core writes a memset()ed `wifi_config_t`, which leaves
 // `sae_pwe_h2e` at WPA3_SAE_PWE_UNSPECIFIED (0) even though the driver documents its
-// own default as BOTH (esp_wifi_types_generic.h:576). Against an access point that
-// only accepts hash-to-element, SAE then fails and the AP answers with an
+// own default as BOTH (esp_wifi_types_generic.h:576 -- and note that comment says
+// "Default value :2", while the enum at :506-509 counts UNSPECIFIED=0, HUNT_AND_PECK=1,
+// HASH_TO_ELEMENT=2, BOTH=3, so Espressif's number is off by one; read back on device
+// this field comes back as 3). Against an access point that only accepts
+// hash-to-element, SAE then fails and the AP answers with an
 // authentication rejection -- a correct passphrase rejected as if it were wrong, which
 // is the single most confusing failure this target produces. Restoring the documented
 // default is not a security relaxation: it is the value the driver would have used had
 // the core not overwritten it. The Plus port has set these fields explicitly since it
 // was written (ports/metalio_plus/components/cpyos_ui/compat/WiFi.cpp:285-292), which
 // is one reason the same access point works there and not here.
+//
+// ★ Measured 2026-12-04: this restore does take effect (`read back: sae_pwe=3
+// pmf_capable=1 pmf_required=0 threshold=3`), and the AP still answered reason 202
+// after a successful association. So the WPA3 parameter is *not* what was rejecting
+// this network -- the field is worth having (it is the documented default and the Plus
+// sets it) but it must not be sold as the fix for a 202.
 //
 // The threshold is deliberately left as the core set it (WPA2_PSK): that is a security
 // floor, not a default the core clobbered, and lowering it is a decision this file does
@@ -785,9 +795,20 @@ void restoreStationSecurityDefaults() {
   conf.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
   conf.sta.pmf_cfg.capable = true;
   const esp_err_t setErr = esp_wifi_set_config(WIFI_IF_STA, &conf);
-  LOG_INF("NET", "station security parameters: sae_pwe=BOTH pmf_capable=%d threshold=%d set=%d",
-          static_cast<int>(conf.sta.pmf_cfg.capable), static_cast<int>(conf.sta.threshold.authmode),
-          static_cast<int>(setErr));
+  // Read the answer back rather than printing what was handed in: this line is the only
+  // evidence of what the station will actually offer, and `set=0` plus a driver that
+  // ignored the field would otherwise be indistinguishable from success.
+  wifi_config_t check{};
+  const esp_err_t readErr = esp_wifi_get_config(WIFI_IF_STA, &check);
+  if (readErr == ESP_OK) {
+    LOG_INF("NET", "station security (read back): sae_pwe=%d pmf_capable=%d pmf_required=%d threshold=%d set=%d",
+            static_cast<int>(check.sta.sae_pwe_h2e), static_cast<int>(check.sta.pmf_cfg.capable),
+            static_cast<int>(check.sta.pmf_cfg.required), static_cast<int>(check.sta.threshold.authmode),
+            static_cast<int>(setErr));
+  } else {
+    LOG_INF("NET", "station security parameters written (sae_pwe=BOTH pmf_capable=1) but unreadable: set=%d get=%d",
+            static_cast<int>(setErr), static_cast<int>(readErr));
+  }
 }
 
 // One join, issued the same way for every caller (sheet, standby candidate loop,
@@ -1370,6 +1391,30 @@ bool setModeInternal(GfxRenderer* renderer, const wifi_mode_t mode) {
 void registerRenderer(GfxRenderer* renderer) { g_registeredRenderer = renderer; }
 
 bool bringUpNeedsReboot() { return gBringUpNeedsReboot.load(std::memory_order_relaxed); }
+
+void warmUpDriverOnceAfterBoot(const bool haveSavedNetwork) {
+  static bool attempted = false;
+  if (attempted || !haveSavedNetwork) return;
+  if (g_networkHolds.load(std::memory_order_relaxed) > 0 || background_work::active()) return;
+  if (stationDriverResident()) return;
+  attempted = true;
+#if defined(SIMULATOR)
+  return;
+#else
+  const size_t dmaFree = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+  LOG_INF("NET", "boot-time driver warm-up asking for the radio (DMA free=%u B)", static_cast<unsigned>(dmaFree));
+  StationClaim claim;
+  if (!setMode(WIFI_MODE_STA)) {
+    LOG_ERR("NET", "boot-time warm-up refused; leaving the heap untouched for the next ask");
+    return;
+  }
+  // Association only, never mode-off/deinit: the point of the warm-up is that the
+  // ~40 KB stays spent. dropAssociation() is what releaseRadio() reaches for the
+  // same reason, so the driver comes back up on the 2 KB resident path from here on.
+  dropAssociation();
+  LOG_INF("NET", "boot-time driver warm-up done; later joins run on the resident driver");
+#endif
+}
 
 bool setMode(GfxRenderer& renderer, const wifi_mode_t mode) { return setModeInternal(&renderer, mode); }
 

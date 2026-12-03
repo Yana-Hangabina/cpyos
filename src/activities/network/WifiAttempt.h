@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cstdio>  // snprintf(), used by describeSsid()
 
 // Why one Wi-Fi association attempt failed is not answerable from
 // `WiFi.status()` alone, and the wrong answer costs the user a generic error:
@@ -49,6 +50,26 @@ enum class Verdict : uint8_t {
 // `WL_CONNECTION_LOST` belongs here too: the core writes it for 802.11 reasons
 // 200 (beacon timeout) and 204 (handshake timeout) (STA.cpp:151), and a status
 // set is a rejection whether or not the core bothered to call it a failure.
+// A network name safe to put in a serial log. An SSID is user data and this project's
+// account handle has been used as one, so firmware-side diagnostics carry a length plus a
+// stable prefix instead of the name: enough to tell two saved networks apart across a log
+// (which is all these lines are for), useless for disclosure. Pair with
+// exp/redact_log.py, which scrubs the names the core prints on its own.
+inline void describeSsid(const char* ssid, char* out, size_t outLen) {
+  if (out == nullptr || outLen == 0) return;
+  if (ssid == nullptr || ssid[0] == '\0') {
+    snprintf(out, outLen, "<none>");
+    return;
+  }
+  uint32_t h = 2166136261u;
+  size_t len = 0;
+  for (const char* p = ssid; *p != '\0'; ++p) {
+    ++len;
+    h = (h ^ static_cast<uint8_t>(*p)) * 16777619u;
+  }
+  snprintf(out, outLen, "<%u-len%zu>", static_cast<unsigned>(h % 100000u), len);
+}
+
 inline bool isFailureStatus(const int status) {
   return status == kStatusConnectFailed || status == kStatusNoSsidAvail || status == kStatusConnectionLost;
 }
