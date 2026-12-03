@@ -297,8 +297,19 @@ bool AirPageConnection::startWifiAssociation() {
 
 void AirPageConnection::teardownWifi() {
   if (!ownsWifi_) return;
-  NetworkStartup::shutdownStation();
+  // Hold first, then the drop: releaseRadio() refuses to touch the association while a
+  // hold is live (that guard is what stops an idle release from pulling the link out
+  // from under a transfer), so tearing the hold down afterwards would leave the station
+  // associated with nobody owning it.
   NetworkStartup::releaseHold();
+  // Association only. This used to be shutdownStation() -- disconnect, mode-off and
+  // esp_wifi_deinit -- and that deinit is what made the NEXT bring-up unaffordable:
+  // esp_wifi_init wants ~42.8 KB of internal RAM and the measured state on readpico after
+  // any app has run is 6-7 KB, so a cold re-init is a refusal the user sees as
+  // 「station init」. Keeping the driver resident is the same trade releaseRadio() already
+  // makes everywhere else, and it is recorded there: a resident radio costs power, a
+  // refused one costs the feature.
+  NetworkStartup::releaseRadio();
   ownsWifi_ = false;
 }
 

@@ -197,7 +197,16 @@ class RadioCommandOwnerTest(unittest.TestCase):
                          "the single short deadline over the whole join is back")
         # Every failure site must name its cause: the unclassified site is what made
         # the field reports undiagnosable, and made a refusal read as a cancellation.
-        self.assertIn("recordFailure(wifi_attempt::FailureKind::Refused, cause)", text)
+        # Pinned loosely on purpose -- round 3 widened the argument from `cause` to a
+        # `namedCause` that appends "; reboot needed", and an exact-match assertion
+        # turned that improvement into a red gate without noticing anything wrong.
+        self.assertRegex(
+            text,
+            r"recordFailure\(wifi_attempt::FailureKind::Refused,\s*\w+\)",
+            "the refusal site stopped recording a named cause",
+        )
+        self.assertIn("; reboot needed", text,
+                      "a bring-up the driver cannot roll back is no longer called out")
         self.assertIn("hadFailure_ = true", text)
 
 

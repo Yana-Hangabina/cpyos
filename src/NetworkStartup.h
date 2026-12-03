@@ -247,17 +247,21 @@ const char* lastFailureDetail();
 void registerRenderer(GfxRenderer* renderer);
 bool setMode(wifi_mode_t mode);
 
-// True when the internal heap can plausibly carry the Wi-Fi driver.  setMode()
-// applies this itself, after prepare() has reclaimed render memory -- a threshold
-// checked before that reclaim has refused associations that then succeeded.
-// A driver that is already allocated passes unconditionally: the ask it is
-// measuring (esp_wifi_init's ~43 KB) has been paid, and refusing a re-join on
-// the room the resident driver itself took is the wrong-gate class this module
-// has shipped three times -- including once "that refused a download whose radio
-// was already connected". The cold figure stays a single number: every tiering
-// built on largest-free-block has been wrong, so it is not raised here.
-// Callers that want to name the reason use this; pass verbose=false to ask without
-// writing the log line again (setMode has already written it).
+// True when the last failed bring-up could not be rolled back. esp_wifi_init can fail
+// partway and fail to undo itself (measured: 4 rx buffers requested, 2 allocated, then
+// `Failed to deinit Wi-Fi driver (0x3001)`, leaving the DMA-capable internal pool 26 KB
+// smaller for the rest of the boot). Callers use this to say a reboot is required
+// instead of offering a Retry that cannot work; a successful bring-up clears it.
+bool bringUpNeedsReboot();
+
+// Measures whether the internal heap looks able to carry a Wi-Fi bring-up. ★ This is
+// NOT a gate: setMode() asks the driver regardless and handles its error, because every
+// version of this that refused work has refused work the driver could do -- the cold ask
+// (esp_wifi_init, measured 42.8 KB) is bigger than this target's internal heap ever gets
+// alongside the panel and the fonts. The answer is used to *name* a failure ("内存不足"
+// versus "连接失败"), and a resident driver is reported as affordable because the ~43 KB
+// has already been spent. Callers that want to log the measurement use this; pass
+// verbose=false to ask without writing the line again.
 bool canAffiliate(bool verbose = true);
 
 // "The radio is actually being used": a screen/worker holds it, a command is

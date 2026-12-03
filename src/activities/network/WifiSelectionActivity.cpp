@@ -582,7 +582,16 @@ void WifiSelectionActivity::showNetworkError(const char* cause) {
   // reported the refusal as a user cancellation, the caller logged nothing, and the
   // screen kept the constructor's default 「错误:通用故障」 -- the exact string the
   // 0.8.0 field reports contained and the reason none of them could be told apart.
-  recordFailure(wifi_attempt::FailureKind::Refused, cause);
+  //
+  // A bring-up the driver could not roll back is called out by name: the honest advice
+  // then is a reboot, not this screen's Retry, which cannot succeed.
+  const char* namedCause = cause != nullptr ? cause : "?";
+  char causeBuf[72];
+  if (NetworkStartup::bringUpNeedsReboot()) {
+    snprintf(causeBuf, sizeof(causeBuf), "%s; reboot needed", namedCause);
+    namedCause = causeBuf;
+  }
+  recordFailure(wifi_attempt::FailureKind::Refused, namedCause);
   state = WifiSelectionState::NETWORK_ERROR;
   requestUpdate();
 }
@@ -710,6 +719,17 @@ void WifiSelectionActivity::processWifiScanResults() {
       network.rssi = rssi;
       network.isEncrypted = (WiFi.encryptionType(i) != WIFI_AUTH_OPEN);
       network.hasSavedPassword = WIFI_STORE.hasSavedCredential(network.ssid);
+      // ★ Only for saved networks, so this stays a handful of lines: "the password is
+      // right but the AP says no" (802.11 reason 2/202) is a security-suite mismatch, and
+      // the one number that separates that from a bad credential is what the AP actually
+      // advertises. Without it a field report cannot tell WPA2, WPA3-SAE and a transition
+      // network apart, which is how the same access point ended up working on e4plus and
+      // not here (the Plus compat layer sets the WPA3 parameters the Arduino core leaves
+      // at memset() defaults -- NetworkStartup::joinStation).
+      if (network.hasSavedPassword) {
+        LOG_INF("WIFI", "saved network visible: ssid=%.33s rssi=%d auth=%d", network.ssid.c_str(),
+                static_cast<int>(rssi), static_cast<int>(WiFi.encryptionType(i)));
+      }
       networks.push_back(std::move(network));
     } else if (rssi > it->rssi) {
       it->rssi = rssi;

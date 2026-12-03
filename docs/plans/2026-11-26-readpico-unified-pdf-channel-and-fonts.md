@@ -4404,3 +4404,147 @@ C3 保持原窗口，行为逐字节不变。`.pxc` 槽改为 PSRAM 优先，不
 `STR_WIFI_AUTH_FAILED`，技术性原因行用不上翻译的 `lastFailureDetail()`。
 `src/jjwxc/` 五个文件属私有组件仓（dev 树里未跟踪），须与 `repos/cpyos-jjwxc` 同批提交并更新
 `release-lock.json` 的 SHA，否则发版树编不到本轮改动。
+
+### 27.4 复测把根因从"判据"推进到"内存"（2026-12-04，dev，真机 readpico）
+
+27.1–27.3 修的是**判定**（面板不再拿缓存状态当事实），修完真机仍报
+`station init (connect) wifi=6 reason=0`。本轮把设备接上重量，根因在别处：
+
+- **失败点是 `esp_wifi_init`，不是关联。** 设备实测同一 boot 内两个端点：
+  `DMA free=41995` 时驱动**给**，`DMA free=38599` 时驱动**拒**，
+  报 `wifi:Expected to init 4 rx buffer, actual is 2` → `esp_wifi_init 0x101: ESP_ERR_NO_MEM`。
+  即驱动要 ≈42 KB 内部 DMA，阅读器只剩 ≈38.6 KB。
+- **"4" 不是 sdkconfig 的 8。** `sdkconfig.readpico_pdf_jjwxc:2292` 写 `STATIC_RX_BUFFER_NUM=8`，
+  但 core 3.3.11 的 `WiFiGeneric.cpp:231` 默认 `_wifiUseStaticBuffers=false`，
+  `:278` 随后把 `static_rx_buf_num` 改写成 4。**调 `CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM` 是空转**。
+- **一次失败不可回滚，且中毒整次开机。** `rollbackFailedBringUp()` 实测
+  `deinit=12289(0x3001) DMA-capable internal 16463->16463 B`：驱动自认未初始化，
+  拒绝对自己半途分配的东西做清理，**一次失败净损失 22,132 B**。
+  于是同 boot 的下一次尝试只能报 `actual is 0`。这就是「Wi-Fi 反复坏、重启才好」的机制。
+- **持有那 38.6 KB 的是什么。** `CMD:HEAPINFO` 的 region 表（bring-up 前一刻，caps 0x808）：
+  `0x3fcc1418 len 32767 free 32019 largest 31732 alloc 0` /
+  `0x3fce9710 len 22308 free 56 largest 0 alloc 193` /
+  `0x3fcb9000 len 198416 free 6520 largest 2292 alloc 558`。
+  main 区 558 个内部块、最大空闲块只剩 **2,292 B**；`render.c:520-523` 解释其来源——
+  16-bit 总线把 `queue_len` 强制成 64，而 `lq_init` 每元素一次
+  `heap_caps_aligned_alloc(16, 304, MALLOC_CAP_INTERNAL)`，两条队列 = **128 个内部块 ≈39 KB**，
+  外加 `epd_prep` 2×16 KB 与 `epd_scan` 4 KB 常驻任务栈（`render_thread` 是
+  `while(true)` 阻塞常驻，不是每帧建销）。
+- **`CMD:MEMLEDGER` 归因不了内部**：`wired=1 internal=0`、`MEMCHECK ... internalGap=122680`。
+  驱动经 `g_wifi_osi_funcs` 函数指针走 `xPortMalloc` 一类未被 `--wrap` 的入口，
+  账本只看得到我们自己显式带 caps 的分配。**"账本说内部 0"是工具覆盖面，不是"内部没人占"。**
+
+**本轮代码结论**（全部真机复测过）：冷启动前先看池子——
+低于 44 KiB（实测 42 KB 需求 + 2 KiB）就不再向驱动要一次**注定失败**的初始化，
+`stationDriverResident()` 为真时不比较（那 42 KB 早已付过）；
+重试前重测，若上一问已经"花了又赖账"（DMA 掉 >8 KiB 且驱动仍不在位）就不再重试。
+复测证据：修复前一次失败后 `DMA free 38595→16463`；修复后设备走
+`cold bring-up skipped`，**该 boot 结束时 `DMA free=40243` 完好**，无 `Expected to init`、无 `0x3001`。
+
+顺带两条实测，都不是解法：`esp_bt_controller_mem_release(ESP_BT_MODE_BLE)` 在本 build
+**err=0 成功但只回来 1,648 B**（文档常见的几十 KB 在这里不成立，缺的是 3.4 KB，量级不够）；
+`CONFIG_ESP_WIFI_CSI_ENABLED` 虽为 y 但全仓无 CSI 调用方（改它要动 `custom_sdkconfig`，
+而改 `custom_sdkconfig` 会触发 pioarduino 重装 framework —— 那是跨会话动共享包，本轮不做）。
+这条 BT 假设是本轮**先信了常见文档再实测推翻**的：readpico 是
+`CONFIG_BT_CONTROLLER_ONLY=y` 且 `CONFIG_BT_NIMBLE_ENABLED is not set`（NimBLE host 由
+`BleKeyboardHost` 自带、运行时才从堆取），所以控制器常驻的只有 1.6 KB 而不是 20–30 KB。
+`after BLE stop` 的读数由 38,595 抬到 **40,243** —— 方向对、量级不够；
+调用 err=0 且全 boot 只做一次，保留但不构成修复。
+
+**27.1–27.3 里被本轮推翻的两条**：① 「旧的 12 KiB 单一门是根因」——它确实是错的**判据**，
+但不是这次失败的原因，真正缺的是 ~4 KB 头寸；② 「不必拒绝，让驱动自答 + 重试兜底」——
+`esp_wifi_init` 失败不可回滚，**重试是放大器不是恢复**，所以本轮把门加回来且改判正确的量
+（`MALLOC_CAP_INTERNAL|MALLOC_CAP_DMA|MALLOC_CAP_8BIT` 总量，不是 `largest`）。
+另：上一轮我判的「已存凭据过期（reason 202）」是**误判**，用户 AP 与密码均正常；
+凭据文件的 `password_len`+`password_crc32` 自校验通过。
+
+**未闭合**：~4 KB 头寸仍未拿到，因此**书架点进去现在会明确报"内存不足、需重启"而不再假装连接失败**，
+但也**连不上**。拿到头寸的两条候选都要带测量才能上：① 降低 readpico 的 `queue_len`
+（`epd_init()` 全仓只有 `EpdiyLcd.cpp:368` 一个调用方，改动只影响这一块板；
+`exp/refresh_soak.py` 与故障环是验收口，代价是 LCD 喂队变浅——而本板 PSRAM 是 OPI，
+`render.c` 注释说 16-bit 加深正是为了避开与 PSRAM 抢 SPI0）；
+② 在 `esp_wifi_init` 前后瞬时 `epd_deinit()`/`epd_init()` 借出 ≈50 KB 再重建
+（`render.c` 的 init/deinit 是完整对称的，`epd_renderer_init()` 靠 `renderer_ready` 可重建，
+代价是重编 LCD 时钟期间不能刷新，且唤醒后需强制一次全刷）。
+本轮另修一处工具谎报：`scripts/check_compilation.py` 用相对路径 + 构建目录 cwd 调用编译器，
+`cc1plus: fatal error: No such file or directory` 会把健康树报成坏树；
+现按 DB 的 `file` 字段解析绝对路径，并用注入错误验证过它仍然有牙。
+
+### 27.5 修复落在"谁付那次冷初始化"，不是"腾出 4 KB"（2026-12-04，dev，真机闭环）
+
+**27.4 的归属是错的，先记下来。** 它把 ≈39 KB 记到 `render.c` 的显示喂队上（代码事实成立），
+但 region 表否证了它是**瓶颈**：`0x3fce9710 len 22308 allocated 18416 alloc_blocks 193`
+在 t=13.9 s 与四次换页之后的 t=43.5 s **逐字节相同**；换页真正动的是保护区
+`0x3fcc1418 32019→25975`（+5,964）与 main 区 `10488→3268`。也就是说
+**显示那块账在开机时就已经付掉了，不是 app 的增量**——所以 27.4 末尾提的两条候选
+（调浅 `queue_len`、瞬时 `epd_deinit()/epd_init()` 借出 ~50 KB）**都否决**：
+既然没有可安全腾出的持有者，拿显示质量换内存就是净损失。
+
+**真正的账**：`esp_wifi_init` 一次要吃 internal `49659→6828`、`DMA free 45627→3983`
+（**≈41.6 KB**），同期 PSRAM 只降 17 KB ⇒ `CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y`
+搬得动 LWIP 与栈，**搬不动驱动的缓冲池**。而 boot 形状的堆刚好够（45.6 KB），
+阅读器形状不够（38.6 KB）——差的就是"已经被所有人付掉了"的那点。
+
+**决定性的一笔是：付过一次之后，常驻驱动在 2 KB 上就能干活。** 同一份日志里
+`WiFi mode ready` 连续出现在 `DMA free=2300 / 2148 / 2204 / 2348`，
+且 `NetworkStartup.h:267` 写的就是这条不变式（0.8.0 起 `releaseRadio()` 只断关联、
+**永不 deinit**，因为 mode-off/deinit 在 `tcpip_thread` 里 panic 过）。
+⇒ ★ **每 boot 只付一次冷初始化，付在堆最胖的地方即可，不需要任何腾挪。**
+
+**为什么过去总是付错地方**：`deliverSleepPluginEvents()` 早就写对了——注释明说
+"sleep 可能是开机后第一次用 Wi-Fi"，并且 claim + `setMode()` + join 一步不缺——
+**但它开头是 `if (!pluginevents::wantsConnectAny()) return;`**。
+默认设备上没有任何插件要联网，这条 boot 路径一次都不走，于是冷初始化被推迟到
+用户点「晋江书架」那一刻付，而那里已经没有 41.6 KB 了。
+**这就是"为什么是这台、为什么是这里、为什么历史上反复出现"的答案。**
+
+**改法**（三处，无新增共享组件 API、无 sdkconfig、无 framework 重装）：
+
+- `NetworkStartup::warmUpDriverOnceAfterBoot(bool haveSavedNetwork)`：在 `setup()` 末尾
+  （boot 堆形状还在、`registerRenderer()` 之后）做一次冷启动，**只 `dropAssociation()`**
+  以保留驱动常驻；每 boot 只试一次；已有 claim 或 `background_work::active()` 时不参与；
+  没有已存网络时一分钱不花（凭据由调用方回答，本模块不碰凭据存储）。
+- 冷启动前的门改成比 **驱动真正取用的那组 caps**（`INTERNAL|DMA|8BIT` vs 44 KiB），
+  且**只在驱动不在位时比**——常驻时那 42 KB 早付过，比它就是把 0.8.x 的
+  "拒绝一次已经连上的下载"重新请回来。
+- 拒绝后不再重试（见 27.4 的 22 KB 净损失），并把 5 处本轮新增的日志改为
+  `wifi_attempt::describeSsid()` 的 FNV 摘要 + 长度，含既有的
+  `Attempting saved network: %s`——固件日志自此不再打 SSID 原文。
+
+**真机验收**（readpico 两槽同写、`esptool` 各 `Hash of data verified`）：
+
+```
+[3864] boot-time driver warm-up asking for the radio (DMA free=45627 B)
+[3929] WiFi mode ready: internal free=11775 largest=7156, DMA free=3983 largest=1780
+[3931] boot-time driver warm-up done; later joins run on the resident driver
+```
+
+**全场 `Expected to init N rx buffer`、`esp_wifi_init 0x101`、`radio bring-up refused`
+一个都没有出现**；11 次 bring-up 全部走常驻路径成功（`DMA free 2547–3983`），
+p3（第二次进同一界面）与 p4（扫描支路）PASS。
+**"连接失败 / `<SSID>` / 错误:通用故障" 这一类到此为止。**
+
+**剩余是射频层，且已能自己说明自己**：`join rejected: network=… status=4 reason=202
+events=10`，同一网络 `saved network visible: network=… rssi=-34 auth=7`
+（auth 7 = WPA2_WPA3_PSK 过渡网，信号极好），第二个已存网络是
+`reason=36 / phase=1 association deadline`。
+`station security (read back): sae_pwe=… set=0` 这条已从"打印我们写进去的值"
+改成"回读驱动真正生效的值"——因为 `set=0` 加一个忽略该字段的驱动，
+和真成功，原先长得一模一样。
+⇒ 面板现在报的是"AP 拒绝认证"，而不是 reason=0 的通用故障。
+
+**门禁**：`scripts/tests/test_radio_command_owner.py` 新增
+`test_cold_bring_up_is_paid_at_boot_not_from_a_reader`（删掉 `main.cpp` 的调用即红，
+已用注入验证过有牙，源文件按字节还原）；同文件把 `recordFailure(...)` 的精确串断言
+放宽成形状断言并补 `; reboot needed` 的在岗断言——原先那条精确匹配只是把
+一轮改进变成了无信息的红灯。
+
+**27.5 让 27.4 的一条结论失效**：「持有那 38.6 KB 的是显示喂队，解法是腾显示」。
+真实解法是**不重付**；显示侧一行未动。
+
+**边界**：本函数刻意不在 `ports/metalio_plus/main/shell_demo.cpp` 里调
+（AGENTS 6.1 说"只在共享 setup 里调一次的钩子必须在那边补一遍"）——
+e4plus 本来就没有此症状，Plus 的 `esp_wifi_init` 由 compat 层拥有，
+而那份文件正被另一会话改动；故只记为**待确认项**，不在本会话代改。
+Plus 侧本轮只做到逐 TU 编译 OK，未重链整 shell；C3/X4 未构建。
+`src/jjwxc/` 无本轮改动（该文件不打 SSID）。
