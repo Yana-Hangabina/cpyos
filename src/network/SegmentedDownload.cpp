@@ -228,6 +228,13 @@ void runLeg(LegRun& run) {
     const uint64_t lastByte = leg.range.offset + leg.range.length - 1;
     uint64_t whole = 0;
     leg.outcome = leg.session->fetch(*run.url, leg.range.offset + held, lastByte, sink, nullptr, &whole);
+    // A resume the server answered from byte 0 delivers nothing, so the
+    // over-delivery check above never fires for it. The session saw the ignored
+    // Range in its headers, and without reading that back this leg would be
+    // retried forever on a route that cannot be segmented.
+    if (leg.session->rangeIgnored() && run.rangeRejected != nullptr) {
+      run.rangeRejected->store(true, std::memory_order_release);
+    }
   }
   leg.finished.store(true, std::memory_order_release);
 }
