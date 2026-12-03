@@ -4355,12 +4355,34 @@ C3 保持原窗口，行为逐字节不变。`.pxc` 槽改为 PSRAM 优先，不
   `test_font_release_arming`、`test_radio_teardown_owner`、`test_render_path_no_flash`、
   外层 `scripts.tests.test_doc_budget`（20 tests）、public 树的
   `test_serial_open_discipline`（7 tests，覆盖新写的 `exp/drive_wifi_reconnect.py`）。
-- 跨目标：`scripts/check_compilation.py --db ports/metalio_plus/build_shell/compile_commands.json`
-  对 7 个改动 TU 全 OK（readpico 侧由完整构建覆盖）。
 - readpico `pio run -e readpico_pdf_jjwxc` [SUCCESS]：RAM 101,880 B（31.1%）、
-  Flash 5,996,903 / 6,291,456（95.3%）。对比 §25 记录的 99,584 B / 6,011,683 B：
-  RAM +2.3 KB（新增原子量与 optional 成员），**Flash −14.8 KB**。
-- 真机（`exp/drive_wifi_reconnect.py`，单端口一次会话）：见 `docs/status.md` 未闭合栏。
+  Flash 5,996,895 / 6,291,456（95.3%，余 289,296 B；bin 6,002,160 B）。对比 §25 记录的
+  99,584 B / 6,011,683 B：RAM +2.3 KB（新增原子量与 optional 成员），**Flash −14.8 KB**。
+- 跨目标：Plus 完整 shell **实际链接通过**——
+  `CPYOS_SHELL_DEMO=1 CPYOS_ACTIVITY_PROBE=1 CPYOS_UI_PROBE=1 idf.py --preview -B build_shell
+  reconfigure build` → `Project build complete`，`cpyos_metalio_plus.bin` 6,281,872 B / 槽
+  `0x660000` → **余 402,800 B（6.0%）**，比本轮之前同一目录里的镜像（6,379,888 B）**小 98,016 B**。
+  逐 TU 校验（`scripts/check_compilation.py --db ports/metalio_plus/build_shell/compile_commands.json`）
+  对 7 个改动 TU 也全 OK。★ 注意 `build_shell/` 是共享构建目录：本轮把它从另一会话 12-03 01:21
+  的镜像重建成含本改动的版本（谁要刷那台请先重编或另用 `-B` 目录）。
+- 两个出货口径的镜像都用 `strings` 验到本轮独有串（`radio bring-up allowed on a resident
+  driver`、`attempt ended: cause=`）——不用横幅判归属：dev 树 `platformio.ini` 的
+  `version = 0.8.8`，启动横幅与发布版同为 `0.8.8-rp`，**横幅在这台机器上不可判别**。
+- 真机（readpico，两槽同写后单端口跑 `exp/drive_wifi_reconnect.py`；取证
+  `artifacts/wifi-20261204/`，`shared.log` 已脱敏、`raw.log` 含已存 SSID **不得外发**）：
+  ★ **根因被实测复现**——进入面板时 `after BLE stop: internal free=6424 largest=2804`，本轮打出
+  `radio bring-up allowed on a resident driver: free=6424 B (cold ask is 12288 B)`，全场 6 次
+  bring-up 都在 6.1–6.4 KB（末段 `Free 3820 / MaxAlloc 948`，同时 `[SCANWD] watchdog task
+  creation failed (internal RAM)`），**旧的单一 12 KiB free 门会拒绝这 6 次里的每一次**，而那
+  正是「连接失败 / `<SSID>` / 错误:通用故障」的来路。失败侧按新模型命名并轮换：
+  `join rejected: status=4 reason=202 events=4` → `attempt ended: cause=join rejected` →
+  **不经任何扫描**直接 `Attempting saved network: <第二个凭据>`；第二个网络无应答 →
+  `attempt deadline: phase=1 status=6 reason=36 waited=15003 ms (budget 15000)`，**其后没有
+  dropAssociation**（旧代码在这里拆掉自己正在等的链路）。扫描支路（`CMD:WIFI`，autoConnect=false）
+  在内部仅剩 3.8 KB 时判 **PASS**：无 `radio bring-up refused`、无 `scan start refused`、
+  无 `Station initialization failed`。
+  ★ 本跑**没有**也**无法**验证端到端连接成功：这台设备的两个已存网络在此台架都连不上（一个回
+  reason 202 认证拒绝，一个完全不响应）。凭据是用户的网络所有，本轮不猜密码、不重配、不代为登录。
 
 **本轮让哪条旧结论失效**
 
