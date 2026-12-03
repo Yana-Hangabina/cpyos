@@ -33,6 +33,19 @@ UPSTREAM = {
 }
 IMPL = {"src/network/HttpDownloader.cpp", "src/util/PluginHttp.cpp"}
 
+# Files that are a transfer implementation themselves -- they hold a
+# SecureHttpClient instead of calling HttpDownloader, so CALL_RE cannot see them.
+# Listed with the entry point that proves they still do what their name says: a
+# download engine no pattern matches is exactly how the plugin-catalog page was
+# missed the first time this test was written, and a scanner that matches nothing
+# reports the same green as one that checked everything.
+# Their power lock is the caller's (the worker or activity that starts the run),
+# which the UPSTREAM mapping already covers for every caller in the tree today.
+ENGINE_IMPL = {
+    "src/network/DownloadSession.cpp": ["Session::fetch"],
+    "src/network/SegmentedDownload.cpp": ["downloadSegmented", "fetchToFile"],
+}
+
 # Transfers that go through freeink::SecureHttpClient directly (the scanner's
 # call patterns do not see them), keyed to the functions that must hold a lock.
 SECURE_HTTP_ENTRIES = {
@@ -86,12 +99,28 @@ def main():
             body = "\n".join(lines[hit:hit + 30])
             if "HalPowerManager::Lock" not in body:
                 failures.append(f"{rel}:{func} sends without a HalPowerManager::Lock")
+    engine_sites = 0
+    for rel, funcs in ENGINE_IMPL.items():
+        path = ROOT / rel
+        if not path.is_file():
+            failures.append(f"{rel}: engine file moved or deleted -- its transfers are no longer audited")
+            continue
+        text = path.read_text(errors="replace")
+        for func in funcs:
+            # Anchor on the call/definition shape, not the name: a bare substring
+            # test passes on `Session::fetchBytes` after `Session::fetch` is gone,
+            # which is the exact way this kind of assertion goes quietly blind.
+            if not re.search(rf"\b{re.escape(func)}\s*\(", text):
+                failures.append(f"{rel}: {func}() is no longer defined or called here -- "
+                                "the engine changed shape and this gate went blind")
+                continue
+            engine_sites += 1
     if not (in_file_ok or upstream_ok or impl_ok):
         failures.append("no download call sites found -- scanner or tree moved")
     for f in failures:
         print("FAIL", f, file=sys.stderr)
     print(f"download power locks: {in_file_ok} in-file, {upstream_ok} upstream, "
-          f"{impl_ok} impl sites; {len(failures)} failures")
+          f"{impl_ok} impl, {engine_sites} engine sites; {len(failures)} failures")
     return 1 if failures else 0
 
 

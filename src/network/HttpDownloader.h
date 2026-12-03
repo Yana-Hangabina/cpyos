@@ -13,6 +13,10 @@
 // pull Arduino's Stream in transitively).
 class Stream;
 
+namespace netdl {
+class Session;
+}
+
 /**
  * HTTP client utility for fetching content and downloading files.
  */
@@ -100,9 +104,21 @@ class HttpDownloader {
    *     download, with a `<name>.part.part` left on the card).
    */
   enum class Staging : uint8_t { InPlace, CallerOwned };
+
+  // `session` makes this transfer run over a connection the caller already owns
+  // (src/network/DownloadSession.h), so a run of same-origin files pays one TLS
+  // handshake instead of one per file. Null keeps today's behaviour exactly: a
+  // fresh client per fetch through freeink::fetchResumable.
+  //
+  // With a session, the request identity -- user agent, credentials, headers,
+  // timeout, cancel flag -- is the session's, because that is what makes the
+  // connection reusable; `username`, `password` and `headers` below are then not
+  // applied and the session's own cancel flag and timeout are adopted from here so
+  // an existing call site keeps its semantics when it starts passing a session.
   static DownloadError downloadToFile(const std::string& url, const std::string& destPath,
                                       ProgressCallback progress = nullptr, const bool* cancelFlag = nullptr,
                                       const std::string& username = "", const std::string& password = "",
                                       const std::vector<Header>& headers = {}, bool downgradeRedirectsToHttp = false,
-                                      int timeoutMs = 0, Staging staging = Staging::InPlace);
+                                      int timeoutMs = 0, Staging staging = Staging::InPlace,
+                                      netdl::Session* session = nullptr);
 };

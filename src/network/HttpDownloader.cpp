@@ -10,6 +10,8 @@
 #include <functional>
 #include <string>
 
+#include "DownloadSession.h"
+#include "SegmentedDownload.h"
 #include "WifiPowerSaveGuard.h"
 
 extern "C" void wolfSSL_Arduino_Serial_Print(const char* const msg) { LOG_DBG("WOLFSSL", "%s", msg); }
@@ -97,6 +99,54 @@ HttpDownloader::DownloadError runGetSecure(const std::string& url, const std::st
   return HttpDownloader::OK;
 }
 
+// Maps a session transfer's result onto the enum every caller already switches on.
+// Transport and HTTP failures collapse the same way runGetSecure collapses them, so
+// a call site cannot tell the two paths apart.
+HttpDownloader::DownloadError fromSessionOutcome(netdl::Outcome outcome) {
+  switch (outcome) {
+    case netdl::Outcome::Ok: return HttpDownloader::OK;
+    case netdl::Outcome::Http: return HttpDownloader::HTTP_ERROR;
+    case netdl::Outcome::File: return HttpDownloader::FILE_ERROR;
+    case netdl::Outcome::Aborted: return HttpDownloader::ABORTED;
+    case netdl::Outcome::Unauthorized: return HttpDownloader::UNAUTHORIZED;
+    case netdl::Outcome::NoWifi: return HttpDownloader::NO_WIFI;
+    case netdl::Outcome::Transport: return HttpDownloader::HTTP_ERROR;
+  }
+  return HttpDownloader::HTTP_ERROR;
+}
+
+// The tail every download shares: delete a partial, refuse an empty body, and rename
+// into place only a whole one. Both the connection-per-fetch path and the
+// session-owned path run through here, because the rules that produced the 0.8.2
+// "<name>.part.part" report must not exist in two copies.
+HttpDownloader::DownloadError finishFileTransfer(const std::string& partPath, const std::string& destPath,
+                                                 bool ownsStaging, HttpDownloader::DownloadError result,
+                                                 size_t downloaded) {
+  if (result != HttpDownloader::OK) {
+    if (!Storage.remove(partPath.c_str())) {
+      // A scratch file that will not delete keeps a partial body on the card, and
+      // every later attempt to the same path then fails the same way. Say so with
+      // the path: this is the state that made the 0.8.2 pack downloads look like
+      // a dead card reader.
+      LOG_ERR("HTTP", "could not remove %s after a failed download (%zu bytes received)", partPath.c_str(),
+              downloaded);
+    }
+    return result;
+  }
+  if (downloaded == 0) {
+    LOG_ERR("HTTP", "no data received for %s", destPath.c_str());
+    Storage.remove(partPath.c_str());
+    return HttpDownloader::HTTP_ERROR;
+  }
+  if (ownsStaging && !Storage.replaceFile(partPath.c_str(), destPath.c_str())) {
+    LOG_ERR("HTTP", "Failed to move download into place: %s -> %s", partPath.c_str(), destPath.c_str());
+    Storage.remove(partPath.c_str());
+    return HttpDownloader::FILE_ERROR;
+  }
+  LOG_DBG("HTTP", "Downloaded %zu bytes", downloaded);
+  return HttpDownloader::OK;
+}
+
 }  // namespace
 
 int HttpDownloader::lastStatus() { return g_lastStatus; }
@@ -160,7 +210,7 @@ HttpDownloader::DownloadError HttpDownloader::downloadToFile(const std::string& 
                                                              const std::string& username, const std::string& password,
                                                              const std::vector<Header>& headers,
                                                              bool downgradeRedirectsToHttp, const int timeoutMs,
-                                                             const Staging staging) {
+                                                             const Staging staging, netdl::Session* session) {
   LOG_DBG("HTTP", "Downloading: %s -> %s", url.c_str(), destPath.c_str());
 
   // Staging::InPlace keeps the partial out of the real name: a failed or
@@ -169,6 +219,25 @@ HttpDownloader::DownloadError HttpDownloader::downloadToFile(const std::string& 
   // publishing -- staging it again here is what produced `<name>.part.part`.
   const bool ownsStaging = staging == Staging::InPlace;
   const std::string partPath = ownsStaging ? destPath + ".part" : destPath;
+
+  if (session != nullptr) {
+    // The caller owns the connection, so the request identity is the session's:
+    // credentials and headers set on a single call would not survive the next
+    // transfer anyway, and sending them only sometimes is worse than not at all.
+    // Say so, because a call site that grows used to passing them here will
+    // otherwise wonder why the server answered 401.
+    if (!username.empty() || !password.empty() || !headers.empty() || downgradeRedirectsToHttp) {
+      LOG_ERR("HTTP", "session transfer ignores per-call credentials/headers; set them on the session: %s",
+              url.c_str());
+    }
+    session->adoptCancel(cancelFlag, timeoutMs);
+    uint64_t written = 0;
+    const netdl::Outcome outcome = netdl::fetchToFile(*session, url, partPath, 0, std::move(progress), &written);
+    g_lastStatus = session->lastStatus();
+    g_lastRedirected = session->lastAnswerRedirected();
+    return finishFileTransfer(partPath, destPath, ownsStaging, fromSessionOutcome(outcome), written);
+  }
+
   Storage.remove(partPath.c_str());
   HalFile file;
   if (!Storage.openFileForWrite("HTTP", partPath.c_str(), file)) {
@@ -192,28 +261,5 @@ HttpDownloader::DownloadError HttpDownloader::downloadToFile(const std::string& 
   // Close before any remove() on the same path; DESTRUCTOR_CLOSES_FILE would
   // otherwise close only after the remove. A failed rewind leaves no open handle.
   if (file.isOpen()) file.close();
-
-  if (result != OK) {
-    if (!Storage.remove(partPath.c_str())) {
-      // A scratch file that will not delete keeps a partial body on the card, and
-      // every later attempt to the same path then fails the same way. Say so with
-      // the path: this is the state that made the 0.8.2 pack downloads look like
-      // a dead card reader.
-      LOG_ERR("HTTP", "could not remove %s after a failed download (%zu bytes received)", partPath.c_str(),
-              downloaded);
-    }
-    return result;
-  }
-  if (downloaded == 0) {
-    LOG_ERR("HTTP", "no data received for %s", destPath.c_str());
-    Storage.remove(partPath.c_str());
-    return HTTP_ERROR;
-  }
-  if (ownsStaging && !Storage.replaceFile(partPath.c_str(), destPath.c_str())) {
-    LOG_ERR("HTTP", "Failed to move download into place: %s -> %s", partPath.c_str(), destPath.c_str());
-    Storage.remove(partPath.c_str());
-    return FILE_ERROR;
-  }
-  LOG_DBG("HTTP", "Downloaded %zu bytes", downloaded);
-  return OK;
+  return finishFileTransfer(partPath, destPath, ownsStaging, result, downloaded);
 }
