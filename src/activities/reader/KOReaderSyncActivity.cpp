@@ -410,8 +410,10 @@ void KOReaderSyncActivity::performUpload() {
     result = KOReaderSyncClient::updateProgress(progress);
   }
 
-  // Drop the radio while user reads the result; full teardown happens at silent reboot.
-  esp_wifi_stop();
+  // Drop the radio while user reads the result; full teardown happens at silent
+  // reboot. Through the owner: a raw esp_wifi_stop() here was a driver command
+  // outside the gate, concurrent with whatever else owned the station.
+  NetworkStartup::stopStation();
 
   if (result != KOReaderSyncClient::OK) {
     {

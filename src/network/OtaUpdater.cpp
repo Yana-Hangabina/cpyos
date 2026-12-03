@@ -845,8 +845,12 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
     return true;
   });
 
-  /* Return back to default power saving for WiFi in case of failing */
-  esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
+  /* Modem sleep stays off: it is a boot-long policy, not a per-transfer setting,
+   * because the power manager chooses the moment the PHY PLL timer is created and
+   * aborts the machine there when the internal heap cannot pay for it
+   * (phy_common.c:118, ESP_ERR_NO_MEM -- measured on device). Writing MIN_MODEM
+   * back on this failure path re-armed exactly that code path, and the idle policy
+   * turned it off again within a second. */
 
   if (wrongChip || wrongBoard) {
     LOG_ERR("OTA", "Firmware install aborted: wrong device");

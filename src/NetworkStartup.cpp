@@ -551,7 +551,87 @@ namespace {
 std::atomic<int> g_lastJoinStatus{wifi_attempt::kStatusDisconnected};
 std::atomic<uint8_t> g_lastJoinReason{0};
 std::atomic<uint32_t> g_lastJoinEvents{0};
+
+// Whether the Arduino core is currently allowed to re-issue a join by itself
+// (libraries/WiFi/src/STA.cpp:159-170). True from the first join onward, because
+// setMode() turns the flag on for every session; false while a caller has asked
+// for a quiet driver. The Plus compat layer has no such loop (its
+// setAutoReconnect() is a no-op), so this stays false there and both helpers
+// compile out to nothing.
+#if !defined(SIMULATOR) && !defined(CROSSPOINT_PLUS_PORT)
+std::atomic<bool> g_coreReconnectLive{false};
+#endif
 }  // namespace
+
+bool stationDriverResident() {
+#if defined(SIMULATOR)
+  return false;
+#else
+  // Asked of the driver rather than tracked in a flag of our own: the core deinits on
+  // paths this module does not own, and a stale "resident" answer would silence the
+  // only gate that protects esp_wifi_init. `esp_wifi_get_channel()` is the probe whose
+  // contract names ESP_ERR_WIFI_NOT_INIT ("WiFi is not initialized by esp_wifi_init"),
+  // which is exactly the question -- and its arguments are plain integer types because
+  // the Plus compat layer renames IDF's wifi_mode_t (compat/WiFi.h:8), so an API that
+  // takes it would not compile on that port. That is the wl_status_t trap of 0.8.8 all
+  // over again: buildable on readpico, broken on the other target.
+  // Read-only query, so no CommandLock (this is called from the UI task to classify a
+  // failure, and the lock has a bounded wait).
+  uint8_t primary = 0;
+  wifi_second_chan_t second = WIFI_SECOND_CHAN_NONE;
+  return esp_wifi_get_channel(&primary, &second) == ESP_OK;
+#endif
+}
+
+bool stationAssociated() {
+#if defined(SIMULATOR)
+  return false;
+#else
+  // Read-only driver query, so no CommandLock (see stationDriverResident).
+  // ESP_ERR_WIFI_CONN means the station interface is not initialised and
+  // ESP_ERR_WIFI_NOT_CONNECT that it is down -- anything but ESP_OK is "no link".
+  wifi_ap_record_t ap{};
+  return esp_wifi_sta_get_ap_info(&ap) == ESP_OK;
+#endif
+}
+
+wifi_attempt::Phase stationPhase(const wifi_attempt::Snapshot& attemptStart) {
+  const wifi_attempt::Snapshot now = radioSnapshot();
+#if defined(SIMULATOR) || defined(CROSSPOINT_PLUS_PORT)
+  // On the simulator nothing is ever live; on the Plus port the compat layer
+  // counts its own events and returns a live status, so a stored failure there is
+  // this attempt's by construction.
+  constexpr bool kAnyFailureIsLive = true;
+#else
+  const bool kAnyFailureIsLive =
+      wifi_attempt::polledFailureIsLive(attemptStart, now, tracksRadioEvents());
+#endif
+  return wifi_attempt::phaseFrom(now.status, stationAssociated(), kAnyFailureIsLive);
+}
+
+bool suspendCoreReconnect() {
+#if defined(SIMULATOR) || defined(CROSSPOINT_PLUS_PORT)
+  return true;
+#else
+  if (!g_coreReconnectLive.exchange(false, std::memory_order_relaxed)) return true;  // already quiet
+  CommandLock lock;
+  WiFi.setAutoReconnect(false);
+  return true;
+#endif
+}
+
+void resumeCoreReconnect() {
+#if defined(SIMULATOR) || defined(CROSSPOINT_PLUS_PORT)
+  return;
+#else
+  if (g_coreReconnectLive.exchange(true, std::memory_order_relaxed)) return;  // nothing was suspended
+  // The driver may have gone down in the meantime; setMode() re-asserts
+  // setAutoReconnect(true) for the next session, so there is nothing to restore.
+  if (WiFi.getMode() == WIFI_MODE_NULL) return;
+  CommandLock lock;
+  WiFi.setAutoReconnect(true);
+#endif
+}
 
 const char* lastFailureDetail() {
   // Fixed buffer, no allocation, no lock. It is written on the network worker once
@@ -686,6 +766,15 @@ int joinStation(const char* ssid, const char* password, const bool connect) {
     status = WiFi.begin(ssid, (password != nullptr && password[0] != '\0') ? password : nullptr,
                         /*channel=*/0, /*bssid=*/nullptr, connect);
   }
+#if !defined(SIMULATOR) && !defined(CROSSPOINT_PLUS_PORT)
+  if (connect) {
+    // From this point the core owns a retry loop we did not ask for: a join that
+    // ends on a reconnectable reason makes it call disconnect()+connect() again
+    // from the event task. Callers that need a quiet driver (the sheet's scan)
+    // suspend it through suspendCoreReconnect() instead of discovering it busy.
+    g_coreReconnectLive.store(true, std::memory_order_relaxed);
+  }
+#endif
   if (connect && tracksRadioEvents() && status == static_cast<int>(WL_CONNECT_FAILED)) {
     // A join that failed without a single radio event was never put on the air:
     // the driver refused to start it. That refusal is sticky while the driver
@@ -737,6 +826,18 @@ void requestNoModemSleep() {
   // the driver is down, which is why this is a request and not a guarantee --
   // enforceNoModemSleep() on the idle path is the guarantee.
   WiFi.setSleep(false);
+#endif
+}
+
+void stopStation() {
+#if !defined(SIMULATOR)
+  CommandLock lock;
+  // The station stops, the driver stays allocated: this is the level a screen uses
+  // when it wants the radio quiet without paying a cold esp_wifi_init to start
+  // again. Reaching for esp_wifi_stop() here from a screen put this command outside
+  // the gate, which is the class of interleaving the gate exists for.
+  const esp_err_t err = esp_wifi_stop();
+  if (err != ESP_OK) LOG_ERR("NET", "station stop failed: %d", static_cast<int>(err));
 #endif
 }
 
@@ -936,6 +1037,17 @@ bool canAffiliate(const bool verbose) {
   constexpr size_t kMinInternalFree = 12 * 1024;
   const size_t freeInternal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   if (freeInternal >= kMinInternalFree) return true;
+  // The driver is already allocated, so nothing here is asking for esp_wifi_init's
+  // ~43 KB: a later join costs kilobytes. Refusing work whose radio was already up
+  // is the failure this comment used to describe as a past mistake and then repeat,
+  // because the number was measured against a cold bring-up.
+  if (stationDriverResident()) {
+    if (verbose) {
+      LOG_DBG("NET", "radio bring-up allowed on a resident driver: free=%u B (cold ask is %u B)",
+              static_cast<unsigned>(freeInternal), static_cast<unsigned>(kMinInternalFree));
+    }
+    return true;
+  }
   if (verbose) {
     LOG_ERR("NET", "too little internal RAM for the radio: free=%u B (want %u B), largest=%u B, "
                    "DMA largest=%u B",

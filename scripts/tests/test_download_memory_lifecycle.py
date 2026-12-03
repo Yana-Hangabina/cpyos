@@ -8,6 +8,12 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+# Path overrides so the harness's own teeth can be demonstrated against a mutated
+# copy without editing the shared tree (`CPYOS_OTA_ACTIVITY=/tmp/mutant.cpp`).
+OTA_ACTIVITY = Path(os.environ.get("CPYOS_OTA_ACTIVITY") or
+                    ROOT / "src/activities/settings/OtaUpdateActivity.cpp")
+FONT_ACTIVITY = Path(os.environ.get("CPYOS_FONT_DOWNLOAD_ACTIVITY") or
+                     ROOT / "src/activities/settings/FontDownloadActivity.cpp")
 
 
 def method(source, signature):
@@ -18,8 +24,8 @@ def method(source, signature):
 
 class DownloadMemoryLifecycleTest(unittest.TestCase):
     def test_save_failure_cancellation_and_exit_routes(self):
-        ota = (ROOT / "src/activities/settings/OtaUpdateActivity.cpp").read_text()
-        font = (ROOT / "src/activities/settings/FontDownloadActivity.cpp").read_text()
+        ota = OTA_ACTIVITY.read_text()
+        font = FONT_ACTIVITY.read_text()
         methods = "\n".join([
             method(ota, "void OtaUpdateActivity::beginWifiSelection()"),
             method(ota, "void OtaUpdateActivity::onExit()"),
@@ -70,6 +76,16 @@ struct {
   void disconnect(bool) { ++disconnects; }
 } WiFi;
 struct { void setAutoSyncEnabled(bool) {} } halClock;
+// The radio teardown moved behind its owner (ac1e2e64: "one radio-teardown owner"),
+// so `onExit()` now calls NetworkStartup::dropAssociation() instead of
+// WiFi.disconnect() -- and this harness, which declared neither, stopped compiling
+// that day. It stayed red-in-the-dark (an exception, not a failure) until 2026-12-03.
+namespace NetworkStartup {
+int prepares = 0, drops = 0;
+void prepare(int) { ++prepares; }
+void dropAssociation() { ++drops; }
+void logMemory(const char*) {}
+}
 void delay(int) {}
 void silentRestart() { restartRoute = 0; }
 void silentRestartToReader(bool suppress = false) { restartRoute = suppress ? 2 : 1; }
@@ -145,15 +161,19 @@ int main() {
       FontDownloadActivity font;
       font.readingStatsReleased_ = c3;
       font.exitRoute_ = static_cast<FontDownloadActivity::ExitRoute>(route);
-      WiFi.mode = wifi; WiFi.disconnects = 0; restartRoute = -1;
+      WiFi.mode = wifi; WiFi.disconnects = 0; NetworkStartup::drops = 0; restartRoute = -1;
       font.onExit();
-      assert(WiFi.disconnects == wifi);
+      // The teardown goes through the owner now, and never through a screen's own
+      // WiFi.disconnect(): one drop when Wi-Fi was enabled, none after an early cancel.
+      assert(NetworkStartup::drops == wifi);
+      assert(WiFi.disconnects == 0);
       assert(restartRoute == (c3 || wifi || route == 3 ? route : -1));
     }
   }
-  WiFi.mode = 1; restartRoute = -1;
+  WiFi.mode = 1; restartRoute = -1; NetworkStartup::drops = 0;
   OtaUpdateActivity networkOta;
   networkOta.onExit();
+  assert(NetworkStartup::drops == 1);
   assert(restartRoute == 0);
 }
 '''

@@ -65,7 +65,8 @@ run_suite "$BUILD_DIR/base" "$REPO_ROOT/src/activities/network"
 # this step is announced rather than quietly skipped.
 CORE_HEADER="$HOME/.platformio/packages/framework-arduinoespressif32/libraries/WiFi/src/WiFiType.h"
 if [ -f "$CORE_HEADER" ]; then
-  for pair in "WL_NO_SSID_AVAIL 1" "WL_CONNECT_FAILED 4" "WL_DISCONNECTED 6" "WL_CONNECTED 3"; do
+  for pair in "WL_NO_SSID_AVAIL 1" "WL_CONNECT_FAILED 4" "WL_DISCONNECTED 6" "WL_CONNECTED 3" \
+              "WL_IDLE_STATUS 0" "WL_CONNECTION_LOST 5" "WL_STOPPED 254" "WL_NO_SHIELD 255"; do
     name=$(printf '%s' "$pair" | cut -d' ' -f1)
     want=$(printf '%s' "$pair" | cut -d' ' -f2)
     got=$(grep -E "^[[:space:]]*$name[[:space:]]*=[[:space:]]*[0-9]+" "$CORE_HEADER" |
@@ -90,7 +91,26 @@ mutate 'begin() never reports a driver refusal' 'XM-NEVER' \
   's/return Verdict::DriverRefused;/return Verdict::Issued; \/* XM-NEVER *\//'
 
 mutate 'NO_SSID_AVAIL stops being a failure' 'XM-NOSSID' \
-  's/return status == kStatusConnectFailed \|\| status == kStatusNoSsidAvail;/return status == kStatusConnectFailed; \/* XM-NOSSID *\//'
+  's/return status == kStatusConnectFailed \|\| status == kStatusNoSsidAvail \|\| status == kStatusConnectionLost;/return status == kStatusConnectFailed; \/* XM-NOSSID *\//'
+
+mutate 'WL_CONNECTION_LOST stops being a failure' 'XM-LOST' \
+  's/ \|\| status == kStatusConnectionLost;/; \/* XM-LOST *\//'
+
+# The link phase rules are what keep a slow DHCP lease from being reported as a
+# failed join.  Dropping any one of the four answers puts the released behaviour
+# back: one short deadline over association+DHCP, a status field that means three
+# things, and a sheet that cannot see it connected.
+mutate 'phase ignores the driver answer about the link' 'XM-NOLINK' \
+  's/if \(driverReportsLink\) return Phase::Associated;/return Phase::Joining; \/* XM-NOLINK *\//'
+
+mutate 'phase stops reporting a stopped station' 'XM-DOWN' \
+  's/return Phase::DriverDown;/return Phase::Joining; \/* XM-DOWN *\//'
+
+mutate 'phase treats any parked failure as this attempt'"'"'s' 'XM-LIVE' \
+  's/return rejectionIsLive \? Phase::Rejected : Phase::Joining;/return Phase::Rejected; \/* XM-LIVE *\//'
+
+mutate 'CONNECTED is no longer the ready signal' 'XM-READY' \
+  's/if \(status == kStatusConnected\) return Phase::Ready;/if (false) return Phase::Ready; \/* XM-READY *\//'
 
 mutate 'polled failures ignore the event clock' 'XM-ALWAYS' \
   's/return !eventsTracked \|\| now\.disconnectEvents != attemptStart\.disconnectEvents;/return true; \/* XM-ALWAYS *\//'
