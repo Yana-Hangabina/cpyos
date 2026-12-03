@@ -43,7 +43,7 @@ class FontExtrasManifestTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def run_build(self, spec=None, out=None, check=False, fmt=None):
+    def run_build(self, spec=None, out=None, check=False, fmt=None, url_prefix=None):
         spec_path = self.dir / "packs.json"
         spec_path.write_text(json.dumps(spec if spec is not None else self.spec), encoding="utf-8")
         cmd = [sys.executable, str(SCRIPT), "--spec", str(spec_path), "--assets-dir", str(self.dir)]
@@ -51,6 +51,8 @@ class FontExtrasManifestTest(unittest.TestCase):
             cmd += ["--out", str(out)]
         if fmt is not None:
             cmd += ["--format", fmt]
+        if url_prefix is not None:
+            cmd += ["--url-prefix", url_prefix]
         if check:
             cmd += ["--check"]
         return subprocess.run(cmd, text=True, capture_output=True)
@@ -204,6 +206,163 @@ class FontExtrasManifestTest(unittest.TestCase):
         self.assertEqual(int(bound.group(1)), max_bytes - 1,
                          "python allows a length the device's char[] cannot hold")
 
+
+
+class UrlPrefixTest(unittest.TestCase):
+    """--url-prefix: the only speed fix that reaches firmware already in the field.
+
+    Three properties have to hold at once, so each gets its own test:
+      * with the flag, every URL column is prefixed and nothing else changed;
+      * the prefixed row is still something the FEXT1 parser accepts (9 columns, https://,
+        a non-slash at offset 8, fits char url[321]) -- a row the device rejects is a whole
+        manifest the device rejects, and that reads to the user as "no updates";
+      * without the flag the bytes are exactly what the script wrote before the flag existed.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        (self.dir / "Ext.ttf").write_bytes(b"\x00\x01\x00\x00" + b"x" * 508)
+        self.spec = {"packs": [{"id": "ext", "kind": "fallback", "family": "CPYOSExt", "name": "Ext",
+                                "file": "Ext.ttf", "url": "https://raw.githubusercontent.com/o/r/x.ttf"}]}
+        self.spec_path = self.dir / "packs.json"
+        self.spec_path.write_text(json.dumps(self.spec), encoding="utf-8")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def build(self, url_prefix=None, spec=None):
+        path = self.dir / "spec.json"
+        path.write_text(json.dumps(spec if spec is not None else self.spec), encoding="utf-8")
+        cmd = [sys.executable, str(SCRIPT), "--spec", str(path), "--assets-dir", str(self.dir)]
+        if url_prefix is not None:
+            cmd += ["--url-prefix", url_prefix]
+        return subprocess.run(cmd, text=True, capture_output=True)
+
+    def test_prefix_rewrites_only_the_url_column(self):
+        bare = self.build()
+        self.assertEqual(bare.returncode, 0, bare.stderr)
+        prefixed = self.build("https://gh-proxy.org/")
+        self.assertEqual(prefixed.returncode, 0, prefixed.stderr)
+        bare_rows = bare.stdout.splitlines()
+        new_rows = prefixed.stdout.splitlines()
+        self.assertEqual(bare_rows[0], new_rows[0], "header must not change: a new column means a new format")
+        self.assertEqual(len(bare_rows), len(new_rows))
+        for before, after in zip(bare_rows[1:], new_rows[1:]):
+            b, a = before.split("\t"), after.split("\t")
+            self.assertEqual(len(b), 9)
+            self.assertEqual(len(a), 9, "the prefix must not add a column")
+            self.assertEqual(b[:8], a[:8], "sha256/size describe the unmodified font, so they must not move")
+            self.assertEqual(a[8], "https://gh-proxy.org/" + b[8])
+
+    def test_prefixed_rows_still_pass_the_device_url_rules(self):
+        """Re-derive isValidUrl() out of the shipped C++ rather than restating it."""
+        src = (ROOT / "src" / "FontExtrasFormat.cpp").read_text()
+        body = src.split("bool isValidUrl", 1)[1].split("\n}", 1)[0]
+        self.assertIn('rfind("https://", 0) != 0', body, "the device url rule changed shape; update this probe")
+        result = self.build("https://gh-proxy.org/")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for row in result.stdout.splitlines()[1:]:
+            fields = row.split("\t")
+            self.assertEqual(len(fields), 9, "column count is a hard rejection in FontExtrasFormat.cpp")
+            url = fields[8]
+            self.assertTrue(url.startswith("https://"))
+            self.assertNotEqual(url[8], "/", "the device rejects a slash right after the scheme")
+            self.assertFalse([c for c in url if ord(c) <= 0x20 or ord(c) == 0x7F])
+            self.assertLessEqual(len(url), bfe.MAX_URL_BYTES)
+
+    def test_max_url_cap_agrees_with_the_device(self):
+        header = (ROOT / "src" / "FontExtrasFormat.h").read_text()
+        cap = int(re.search(r"kMaxUrlBytes = (\d+)", header).group(1))
+        self.assertEqual(cap, bfe.MAX_URL_BYTES,
+                         "generator cap and the device's char[] disagree: prefixed rows could be truncated")
+
+    def test_every_advertised_mirror_is_in_the_firmware_list(self):
+        """A manifest may only prefix a route the firmware knows how to strip.
+
+        download_routes::stripMirrorPrefix() and mirrorPrefixForUrl() walk
+        CPYOS_DOWNLOAD_MIRRORS, so a prefix that is not in that array makes the device
+        treat the prefixed URL as some other origin: the shortlist then contains the mirror
+        twice over and never contains GitHub direct at all. That is a silent route-planning
+        failure, and it is exactly the drift between the site's data and the firmware's.
+        """
+        endpoints = (ROOT / "src" / "network" / "CrossMuxEndpoints.h").read_text()
+        block = endpoints.split("CPYOS_DOWNLOAD_MIRRORS[] = {", 1)[1].split("};", 1)[0]
+        mirrors = set(re.findall(r'"(https://[^"]+)"', block))
+        self.assertTrue(mirrors, "no mirrors found in CrossMuxEndpoints.h -- this check is vacuous")
+        published = ROOT / "site" / "fonts" / "manifest-v1.txt"
+        if not published.is_file():
+            self.skipTest("no published manifest to check")
+        for row in published.read_text(encoding="utf-8").splitlines()[1:]:
+            url = row.split("\t")[8]
+            if url.startswith("https://raw.") or url.startswith("https://github.com/"):
+                continue  # unprefixed is always legal
+            prefix = url[:url.index("https://", 8)]
+            self.assertIn(prefix, mirrors, f"{prefix!r} is advertised but the firmware cannot strip it")
+
+    def test_without_the_flag_the_output_is_the_stored_bytes(self):
+        expected = (
+            "FEXT1\n"
+            "pack\text\tfallback\tCPYOSExt\tExt\tExt.ttf\t512\t"
+            + hashlib.sha256(b"\x00\x01\x00\x00" + b"x" * 508).hexdigest()
+            + "\thttps://raw.githubusercontent.com/o/r/x.ttf\n"
+        )
+        result = self.build()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, expected)
+        # An explicitly empty prefix is the same thing, not a fourth state.
+        empty = self.build("")
+        self.assertEqual(empty.stdout, expected)
+
+    def test_rejects_a_prefix_that_would_emit_an_unusable_url(self):
+        cases = [
+            ("https://gh-proxy.org", "trailing slash"),
+            ("http://gh-proxy.org/", "https"),
+            ("https://gh-proxy.org/proxy/", "path after the authority"),
+            ("https://a b/", "space"),
+            ("//gh-proxy.org/", "no scheme"),
+        ]
+        for prefix, _ in cases:
+            result = self.build(prefix)
+            self.assertNotEqual(result.returncode, 0, f"{prefix!r} was accepted as a prefix")
+            self.assertIn("--url-prefix", result.stderr)
+
+    def test_refuses_to_double_prefix(self):
+        spec = json.loads(json.dumps(self.spec))
+        spec["packs"][0]["url"] = "https://gh-proxy.org/https://raw.githubusercontent.com/o/r/x.ttf"
+        result = self.build("https://gh-proxy.org/", spec=spec)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("already carries the prefix", result.stderr)
+
+    def test_rejects_a_prefixed_url_the_device_cannot_hold(self):
+        spec = json.loads(json.dumps(self.spec))
+        spec["packs"][0]["url"] = "https://raw.githubusercontent.com/o/" + "r" * (bfe.MAX_URL_BYTES - 30) + ".ttf"
+        result = self.build("https://gh-proxy.org/", spec=spec)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("byte cap", result.stderr)
+
+    def test_published_site_manifest_is_the_prefixed_regeneration(self):
+        """The file devices actually fetch, gated against the spec that produces it.
+
+        Without this the checked-in manifest can drift from font-extras/packs.json and
+        nothing notices -- which is how a URL fix stays on a laptop.
+        """
+        published = ROOT / "site" / "fonts" / "manifest-v1.txt"
+        if not (ROOT / "font-extras" / "packs.json").is_file() or not published.is_file():
+            self.skipTest("site font assets not present")
+        ttf = ROOT / "site" / "fonts" / "CPYOSCJKCore.ttf"
+        if not ttf.is_file():
+            self.skipTest("font binaries not checked out")
+        out = self.dir / "regen.txt"
+        result = subprocess.run([sys.executable, str(SCRIPT), "--spec", str(ROOT / "font-extras" / "packs.json"),
+                                 "--assets-dir", str(ROOT / "site" / "fonts"), "--url-prefix", "https://gh-proxy.org/",
+                                 "--out", str(out)], text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(out.read_text(encoding="utf-8"), published.read_text(encoding="utf-8"),
+                         "site/fonts/manifest-v1.txt is stale for font-extras/packs.json")
+        for row in published.read_text(encoding="utf-8").splitlines()[1:]:
+            self.assertTrue(row.split("\t")[8].startswith("https://gh-proxy.org/https://"),
+                            "a published pack URL still points at the bare slow host")
 
 if __name__ == "__main__":
     unittest.main()

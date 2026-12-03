@@ -128,6 +128,65 @@ throttle or drop ICMP, and a low-RTT mirror that is capped at 40 KB/s loses to a
 the actual endpoint, is bounded (32 KiB, per-candidate timeout, and the caller
 already stops on cancel), and reuses the TLS path the download will use.
 
+**This paragraph is superseded by the 2026-12-04 update below, and it was wrong in
+one specific way.** It correctly rejects *ICMP*, and it correctly warns that RTT alone
+cannot rank mirrors -- but it then concluded that only a goodput sample can decide, and
+that conclusion is what made route discovery cost four to eleven seconds per candidate.
+The device's own ceiling is what breaks the argument: `CONFIG_LWIP_TCP_WND_DEFAULT=5760`
+with lwIP precompiled on readpico, so throughput is `5760 / RTT` no matter what a mirror
+could send. A TCP connect measures that directly and costs no handshake.
+
+
+Update (0.8.8+, 2026-12-04) -- route selection measured, not sampled:
+
+* Re-benched from the user's Mac on the devices' own AP with `curl --noproxy '*'`,
+  Range GETs of `CPYOSCJKCore.ttf`, in the **prefixed** form the device actually uses.
+  Connect / TLS / first-byte / rate: `raw.githubusercontent.com` 0.31-0.92 / 0.70-1.57 /
+  1.0-2.2 s / **1.3-7.7 KB/s**; Pages 0.12 / 0.24 / 1.18 / 8.8; `github.com` release
+  direct 0.31 / 4.23 / 5.79 / 6.0; `gh-proxy.org` 0.26-0.27 / 0.51-0.62 / 0.96 /
+  **160-266**; `github.tbap.top` 0.29 / 0.57 / 1.34 / 154; `ghfast.top` 0.29 / 0.85 /
+  1.83 / 99-124; `gh-proxy.com` 0.26 / 0.83 / 1.65 / 67-88; `gh.dpik.top` 0.29 / 0.71 /
+  2.18 / 49; `ghproxy.net` 0.49 / 0.72 / 18.4 / 5. `git.yylx.win` never answered;
+  `ghproxy.homeboyc.cn` answered 403.
+* ★ Both drops were re-derived. An earlier round judged mirrors by fetching a **bare**
+  URL through them, which is not a route any caller takes -- a pass-through mirror serves
+  `<prefix><origin-url>` and nothing else. That is how working mirrors got labelled 403
+  and dead ones got kept. 403 observed only on a bare URL is not evidence.
+* `CPYOS_DOWNLOAD_MIRRORS` is now six entries in measured-quality order and carries
+  `static_assert(mirrorsWellFormed())` plus a count assertion, so a missing trailing slash
+  (which silently yields `https://hosthttps://…`) stops being a field bug.
+* `buildGithubShortlist` puts GitHub **direct behind every mirror**. It used to sit at
+  index 1, ahead of all untried routes, on the assumption that the canonical host is the
+  safe default; it is the slowest host that still answers. `"-"` (route_memory's token for
+  "direct won") is interpreted in that one function, so no caller has to know it.
+* `download_probe::selectUrl()` keeps its signature -- so `OtaUpdater` and `FontExtras`
+  got this without either call site changing -- and now measures first: parallel
+  non-blocking TCP connects to at most `kMaxProbedRoutes`=4 candidates inside a
+  `kRouteProbeBudgetMs`=2500 ms window, one `select()`, zero handshakes, ranked by
+  `bestTimingIndex` (reachable, then connectMs, then firstByteMs, then bytes/s, then list
+  order). Only the winner is handshaked. The 32 KiB sampling loop is retained strictly as
+  the fallback: a shortlist longer than the socket budget (the `OTAPROBE` sweep), or a
+  round in which no socket could be opened and no route answered.
+* ★ What connect time cannot decide: among the five working mirrors the connect times span
+  0.26-0.29 s while throughput spans 49-266 KB/s. A bandwidth cap inside a mirror is
+  invisible to a handshake. The probe therefore eliminates the two classes that cost
+  seconds (direct GitHub, and a dead or stalling mirror) and does not rank the good ones;
+  that ranking comes from `src/network/RouteMemory.{h,cpp}`, which remembers the route that
+  actually delivered a whole pack, keeps it across boots under a 7-day TTL, and drops it
+  after 2 consecutive failures. Cheap probe picks the field, evidence over sessions picks
+  the winner.
+* `scripts/build_font_extras_manifest.py --url-prefix https://mirror/` now prefixes the
+  pack URLs in the published FEXT1 manifest. No column is added, so firmware already in
+  the field parses it unchanged -- which is the entire point: it is the only speed fix that
+  reaches devices that will never be updated. `site/fonts/manifest-v1.txt` is regenerated
+  with `https://gh-proxy.org/`; `size` and `sha256` still describe the unmodified file.
+  This makes the font manifest agree with the OTA manifest, which `build_cpyos_site.py`
+  has been pointing at a mirror-prefixed release asset for that reason all along.
+* Gates: `test/network_routes/run_download_routes_test.sh` (205 + 64 checks, 17 mutations),
+  `test/network_routes/run_download_probe_compile_test.sh` (per-TU compile for host x2 plus
+  xtensa/riscv32), `test/font_manifest_prefix/run_url_prefix_test.sh` (7 mutations over the
+  generator and the published file).
+
 Concrete release-side changes (in the public tree, at release time):
 
 ```python

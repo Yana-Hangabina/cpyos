@@ -26,9 +26,9 @@
 #include "NetworkStartup.h"
 #include "network/DownloadRoutes.h"
 #include "network/HttpDownloader.h"
-#if defined(CPYOS_OTA_MANIFEST_URL)
+// Unguarded now: mirrorList() reads the shared array in every configuration, and
+// CPYOS_DOWNLOAD_MIRRORS is not inside CPYOS_OTA_MANIFEST_URL in that header.
 #include "network/CrossMuxEndpoints.h"
-#endif
 #include <mbedtls/sha256.h>
 
 namespace pdf_engine {
@@ -44,19 +44,15 @@ constexpr const char* kStateDir = "/.crosspoint/pdf_engine";
 constexpr const char* kTempFile = "/.crosspoint/pdf_engine/download.bin";
 constexpr const char* kManifestCache = "/.crosspoint/pdf_engine/manifest.txt";
 
-constexpr const char* kFallbackMirrors[] = {
-    "https://gh-proxy.org/", "https://git.yylx.win/", "https://ghfast.top/",
-    "https://gh-proxy.com/", "https://github.tbap.top/", "https://gh.dpik.top/", "https://ghproxy.net/",
-};
-
 const char* const* mirrorList(size_t& count) {
-#if defined(CPYOS_OTA_MANIFEST_URL)
+  // The shared list, always. This file used to keep a seven-entry `kFallbackMirrors` copy
+  // for builds without CPYOS_OTA_MANIFEST_URL, and it went stale the way the header's own
+  // comment predicts: it still listed git.yylx.win, which never answered a prefixed request
+  // on 2026-12-03, and it had no entry for the route the manifest now advertises.
+  // CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRRORS is deliberately not inside that #ifdef, so the
+  // guard around this include was the only thing the copy was for.
   count = CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRROR_COUNT;
   return CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRRORS;
-#else
-  count = sizeof(kFallbackMirrors) / sizeof(kFallbackMirrors[0]);
-  return kFallbackMirrors;
-#endif
 }
 
 bool ensureDir() { return Storage.ensureDirectoryExists(kStateDir); }
