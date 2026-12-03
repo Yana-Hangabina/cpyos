@@ -127,7 +127,9 @@ int SecureClient::available() {
     if (select(sockfd + 1, &readable, nullptr, nullptr, &zero) <= 0) return 0;
     const ssize_t n = esp_tls_conn_read(static_cast<esp_tls_t*>(_ssl), g_rx, sizeof(g_rx));
     if (n <= 0) {
-        if (n < 0) _connected = false;
+        // 0 is esp_tls' clean peer close, not "no data yet". Leaving _connected
+        // set here hid every dropped route behind the caller's body timeout.
+        _connected = false;
         return 0;
     }
     g_rxLen = static_cast<size_t>(n);
@@ -149,8 +151,18 @@ int SecureClient::read(uint8_t* buf, size_t size) {
         return static_cast<int>(n);
     }
     const ssize_t n = esp_tls_conn_read(static_cast<esp_tls_t*>(_ssl), buf, size);
-    if (n <= 0) {
-        if (n < 0) _connected = false;
+    if (n == 0) {
+        // esp_tls uses 0 for a clean peer close. Reporting it as "no data yet"
+        // left connected() true, and SecureHttpClient::readFixed() only bails
+        // early on "!connected() && available() == 0" -- so a route the server
+        // had already finished with burned the full body deadline (30 s,
+        // refreshed on every chunk) and fetchResumable then re-attempted it up
+        // to 20 times. readpico's wolfSSL path returns -1 here; match it.
+        _connected = false;
+        return -1;
+    }
+    if (n < 0) {
+        _connected = false;
         return 0;
     }
     return static_cast<int>(n);

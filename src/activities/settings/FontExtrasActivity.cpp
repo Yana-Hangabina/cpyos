@@ -576,7 +576,6 @@ void FontExtrasActivity::pollWorker() {
       }
       return;
     }
-    afterInstall(jobPack_);
     std::vector<font_extras::InstalledPack> installed;
     font_extras::loadInstalled(installed);
     {
@@ -586,7 +585,17 @@ void FontExtrasActivity::pollWorker() {
       state_ = State::LIST;
       retryPackIndex_ = -1;
     }
-    requestUpdate(true);
+    // Activation is the slow tail of an install: for a core face it re-reads the
+    // whole TTF from SD into PSRAM and rebuilds the face at every UI point size,
+    // and it runs here on the UI task -- so nothing can repaint while it runs.
+    // Publishing the installed list first and waiting for that frame to reach the
+    // panel is what stops a finished download from looking like a card frozen at
+    // "2.4 MB / 2.4 MB" with no explanation.
+    requestUpdateAndWait();
+    const uint32_t activationStartedAt = millis();
+    afterInstall(jobPack_);
+    LOG_INF("FEXT", "activation of %s took %u ms", jobPack_.id,
+            static_cast<unsigned>(millis() - activationStartedAt));
   }
 }
 
