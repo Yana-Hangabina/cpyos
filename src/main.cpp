@@ -2886,7 +2886,13 @@ void loop() {
           NetworkStartup::joinStation(cred->ssid.c_str(), cred->password.c_str());
           const uint32_t deadline = millis() + 15000;
           while (WiFi.status() != WL_CONNECTED && static_cast<int32_t>(deadline - millis()) > 0) delay(100);
-          logSerial.printf("WIFICONNECT ssid=%.32s status=%d ip=%s\n", cred->ssid.c_str(), static_cast<int>(WiFi.status()),
+          // Digest, not the name: bench logs are the single most-shared artifact in this
+          // project's bug reports, and a saved SSID has been the account handle this
+          // repository forbids in public text. exp/wifi_credential_metadata.py maps
+          // index -> name locally when an operator needs it.
+          char benchNet[24];
+          wifi_attempt::describeSsid(cred->ssid.c_str(), benchNet, sizeof(benchNet));
+          logSerial.printf("WIFICONNECT network=%s status=%d ip=%s\n", benchNet, static_cast<int>(WiFi.status()),
                            WiFi.localIP().toString().c_str());
         }
       } else if (cmd == "WIFI") {

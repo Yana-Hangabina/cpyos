@@ -4507,9 +4507,16 @@ C3 保持原窗口，行为逐字节不变。`.pxc` 槽改为 PSRAM 优先，不
 - 冷启动前的门改成比 **驱动真正取用的那组 caps**（`INTERNAL|DMA|8BIT` vs 44 KiB），
   且**只在驱动不在位时比**——常驻时那 42 KB 早付过，比它就是把 0.8.x 的
   "拒绝一次已经连上的下载"重新请回来。
-- 拒绝后不再重试（见 27.4 的 22 KB 净损失），并把 5 处本轮新增的日志改为
-  `wifi_attempt::describeSsid()` 的 FNV 摘要 + 长度，含既有的
-  `Attempting saved network: %s`——固件日志自此不再打 SSID 原文。
+- 拒绝后不再重试（见 27.4 的 22 KB 净损失），并把日志里会出现网络名的地方全部改为
+  `wifi_attempt::describeSsid()` 的 FNV 摘要 + 长度：sheet 的
+  `Attempting saved network` / `join not issued`（两处）/ `join rejected` /
+  `associated, waiting for an address` / `attempt deadline` / `saved network visible`，
+  加 `main.cpp` 里 bench 的 `WIFICONNECT`。同一网络跨行同号（本轮实测
+  `<69512-len9>` 在多行稳定复现），可对齐不可还原；要名字时用
+  `exp/wifi_credential_metadata.py` 本地查 index→name。
+  ★ 口径说准：`CROSSPOINT_SERIAL_BENCH` 在发布树里是关掉的，bench 那行本来就进不了
+  出厂镜像；改它是为了**开发机日志**——本项目的 bug 报告绝大多数正是这类日志，
+  而本轮 `raw.log` 里已存 SSID 出现了 10 次。
 
 **真机验收**（readpico 两槽同写、`esptool` 各 `Hash of data verified`）：
 
