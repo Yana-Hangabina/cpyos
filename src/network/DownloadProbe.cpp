@@ -87,7 +87,7 @@ int connectNow(Slot& slot, const sockaddr_in& addr) {
 }  // namespace
 
 bool measureConnects(const std::vector<download_routes::Candidate>& candidates, Timing* timings, size_t count,
-                     const uint32_t budgetMs, const char* logTag) {
+                     const uint32_t budgetMs, const char* logTag, const bool* cancelFlag) {
   if (timings == nullptr || count == 0) return false;
   if (count > kMaxProbedRoutes) count = kMaxProbedRoutes;
   for (size_t i = 0; i < count; ++i) timings[i] = Timing{};
@@ -148,6 +148,7 @@ bool measureConnects(const std::vector<download_routes::Candidate>& candidates, 
       ++pending;
     }
     if (pending == 0) break;
+    if (cancelFlag != nullptr && *cancelFlag) break;
     // The budget is per route, measured from that route's own connect(), so one slow
     // DNS lookup cannot spend the window the others still need.
     uint32_t longestPending = 0;
@@ -197,14 +198,15 @@ bool measureConnects(const std::vector<download_routes::Candidate>& candidates, 
 }
 
 std::string selectUrl(const std::vector<download_routes::Candidate>& candidates, const std::string& advertised,
-                      const size_t sampleBytes, const int probeTimeoutMs, const char* logTag) {
+                      const size_t sampleBytes, const int probeTimeoutMs, const char* logTag,
+                      const bool* cancelFlag) {
   if (candidates.empty()) return advertised;
   if (candidates.size() == 1) return candidates.front().url;
 
   // ---- 1. the cheap probe: reachability and RTT for all of them at once ----
   if (candidates.size() <= kMaxProbedRoutes) {
     Timing timings[kMaxProbedRoutes];
-    if (measureConnects(candidates, timings, candidates.size(), kRouteProbeBudgetMs, logTag)) {
+    if (measureConnects(candidates, timings, candidates.size(), kRouteProbeBudgetMs, logTag, cancelFlag)) {
       const size_t best = bestTimingIndex(timings, candidates.size());
       if (best != SIZE_MAX) {
         LOG_INF(logTag, "download route: %s (%u ms to connect, %zu candidates measured)",
@@ -225,7 +227,11 @@ std::string selectUrl(const std::vector<download_routes::Candidate>& candidates,
   std::vector<Measurement> measurements;
   measurements.reserve(candidates.size());
   for (const auto& candidate : candidates) {
-    const auto probe = HttpDownloader::probeUrl(candidate.url, sampleBytes, probeTimeoutMs);
+    // One sample is a TLS handshake plus up to probeTimeoutMs, so a cancel has to end
+    // the loop here instead of after every remaining candidate has been sampled
+    // (AGENTS networking rule 5: checking only between requests is not a cancel).
+    if (cancelFlag != nullptr && *cancelFlag) break;
+    const auto probe = HttpDownloader::probeUrl(candidate.url, sampleBytes, probeTimeoutMs, cancelFlag);
     Measurement measurement;
     measurement.ok = probe.ok;
     measurement.bytesPerSecond = probe.bytesPerSecond();

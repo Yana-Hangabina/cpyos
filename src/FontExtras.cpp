@@ -607,7 +607,7 @@ bool downloadAndInstall(const Pack& pack, const ProgressCallback& progress, cons
     // pack take "a very long download" and then fail. Small packs skip this:
     // three TLS handshakes cost more than the file.
     const std::string chosen =
-        download_probe::selectUrl(candidates, pack.url, kProbeSampleBytes, kProbeTimeoutMs, "FEXT");
+        download_probe::selectUrl(candidates, pack.url, kProbeSampleBytes, kProbeTimeoutMs, "FEXT", cancelFlag);
     for (size_t i = 0; i < candidates.size(); ++i) {
       if (candidates[i].url != chosen) continue;
       const auto it = candidates.begin() + static_cast<ptrdiff_t>(i);

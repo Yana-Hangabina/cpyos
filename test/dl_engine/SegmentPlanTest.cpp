@@ -148,6 +148,20 @@ static void planRefusalsScene() {
   // guard cannot hide a budget-level hole.
   CHECK(affordableConnections(c3, limits) == 1);
 
+  // A widened TCP window removes the reason to parallelize: one connection already
+  // fills 5760/RTT-no-longer, so extra legs only buy handshakes. This is the Plus
+  // configuration after its lwIP widening, and the guard must be in the policy, not
+  // in a per-board #if at the call site.
+  Capability wide = caps;
+  wide.narrowWindow = false;
+  const Plan widePlan = planTransfer(10u * 1024 * 1024, wide, limits);
+  CHECK(!widePlan.parallel);
+  CHECK(widePlan.reason == Stop::WideWindow);
+  CHECK(widePlan.connections == 1);
+  // Narrow stays parallel with everything else equal, so the new guard cannot be a
+  // blanket "never segment" dressed up as a window check.
+  CHECK(planTransfer(10u * 1024 * 1024, caps, limits).parallel);
+
   // Failed preflight: not even one connection is allowed.
   Capability broke = caps;
   broke.memoryOk = false;
@@ -319,8 +333,8 @@ static void stringsScene() {
   note("stop names");
   // Every Stop must have a distinct name: the log line is how a field report
   // says why a download stayed single-connection.
-  const Stop all[] = {Stop::None, Stop::SizeUnknown, Stop::TooSmall, Stop::NoPsram,
-                      Stop::MemoryGate, Stop::TooFewParts, Stop::SingleRoute};
+  const Stop all[] = {Stop::None,      Stop::SizeUnknown, Stop::TooSmall,   Stop::NoPsram,
+                      Stop::MemoryGate, Stop::TooFewParts, Stop::WideWindow, Stop::SingleRoute};
   std::vector<std::string> names;
   for (const auto stop : all) names.push_back(stopName(stop));
   for (const auto& name : names) CHECK(!name.empty());

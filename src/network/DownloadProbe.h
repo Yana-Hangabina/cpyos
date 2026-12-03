@@ -222,14 +222,19 @@ inline bool probeTarget(const std::string& url, char* host, const size_t cap, ui
 //      exhausted socket pool must not turn into "no route at all".
 // The signature did not change, so OtaUpdater and FontExtras got step 1 without either
 // call site being edited (both are owned by another agent right now).
+// The fallback sampling loop costs a TLS handshake per candidate, so it takes the
+// caller's cancel flag too. Trailing default: every existing caller compiles as-is.
 std::string selectUrl(const std::vector<download_routes::Candidate>& candidates, const std::string& advertised,
-                      size_t sampleBytes, int probeTimeoutMs, const char* logTag);
+                      size_t sampleBytes, int probeTimeoutMs, const char* logTag,
+                      const bool* cancelFlag = nullptr);
 
 // Device-side measurement only: fills `timings[0..count]` (count <= kMaxProbedRoutes)
 // and returns false when not even one socket could be created, i.e. when the caller
 // should not trust the timings at all and must fall back. Exposed for logging and
 // tests; `selectUrl` is what production callers use.
+// `cancelFlag` is polled inside the wait loop: a caller that showed a cancel
+// affordance must not have to wait out the whole probe window.
 bool measureConnects(const std::vector<download_routes::Candidate>& candidates, Timing* timings, size_t count,
-                     uint32_t budgetMs, const char* logTag);
+                     uint32_t budgetMs, const char* logTag, const bool* cancelFlag = nullptr);
 
 }  // namespace download_probe

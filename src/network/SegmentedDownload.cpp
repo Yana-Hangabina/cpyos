@@ -343,6 +343,15 @@ Capability currentCapability() {
   caps.internalLargest = static_cast<uint32_t>(std::min<size_t>(internal.largestBlockBytes, UINT32_MAX));
   caps.psramFree = static_cast<uint32_t>(std::min<size_t>(psram.freeBytes, UINT32_MAX));
   caps.psram = boardCanParallelize();
+  // Read the window from the same sdkconfig.h that produced the lwIP archive this
+  // image links: readpico's prebuilt liblwip.a was compiled at 5760 B
+  // (framework-arduinoespressif32-libs/esp32s3/*/include/sdkconfig.h), so it is
+  // narrow by construction, while the Plus port rebuilds lwIP from source and its
+  // widened CONFIG_LWIP_TCP_WND_DEFAULT flips this without any per-board constant
+  // here. A build that does not expose the symbol stays narrow, which is readpico.
+#if defined(CONFIG_LWIP_TCP_WND_DEFAULT)
+  caps.narrowWindow = CONFIG_LWIP_TCP_WND_DEFAULT < 8192;
+#endif
 #if defined(CONFIG_LWIP_MAX_SOCKETS)
   caps.maxSockets = CONFIG_LWIP_MAX_SOCKETS > 255 ? 255 : static_cast<uint8_t>(CONFIG_LWIP_MAX_SOCKETS);
 #endif

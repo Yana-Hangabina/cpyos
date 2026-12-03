@@ -102,6 +102,13 @@ inline bool rangeUnsupported(Answer answer) { return answer == Answer::BadRange 
 struct Capability {
   bool psram = false;      // BOARD_HAS_PSRAM and a PSRAM heap that answers
   bool memoryOk = false;   // HttpDownloader::hasMemoryForTls() passed for session 1
+  // True when this build's TCP receive window is narrow enough that one
+  // connection cannot fill the pipe, which is the only condition parallelism
+  // pays for. readpico's precompiled lwIP ships 5760 B
+  // (framework-arduinoespressif32-libs/esp32s3/*/include/sdkconfig.h), so it is
+  // narrow by construction; the Plus port is a source build and its widened
+  // CONFIG_LWIP_TCP_WND_DEFAULT flips this on its own, with no per-board macro.
+  bool narrowWindow = true;
   uint32_t internalFree = 0;
   uint32_t internalLargest = 0;
   uint32_t psramFree = 0;
@@ -150,7 +157,9 @@ enum class Stop : uint8_t {
   NoPsram,       // C3 baseline: no room for a second session's buffers
   MemoryGate,    // the capability flags say a second session would risk internal RAM
   TooFewParts,   // the size cannot be cut into two segments of minSegmentBytes
-  SingleRoute,   // caller forced one connection (a route that failed range, or Plus)
+  WideWindow,    // this build's TCP window is already wide: one connection fills it,
+                 // so extra legs only add handshakes (the widened Plus configuration)
+  SingleRoute,   // caller forced one connection (a route that failed range)
 };
 
 inline const char* stopName(Stop stop) {
@@ -161,6 +170,7 @@ inline const char* stopName(Stop stop) {
     case Stop::NoPsram: return "no-psram";
     case Stop::MemoryGate: return "memory-gate";
     case Stop::TooFewParts: return "too-few-parts";
+    case Stop::WideWindow: return "wide-window";
     case Stop::SingleRoute: return "single-route";
   }
   return "unknown";
@@ -268,6 +278,8 @@ inline Plan planTransfer(uint64_t size, const Capability& caps, const Limits& li
     plan.reason = Stop::TooSmall;
   } else if (!caps.psram) {
     plan.reason = Stop::NoPsram;
+  } else if (!caps.narrowWindow) {
+    plan.reason = Stop::WideWindow;
   } else if (!caps.memoryOk) {
     plan.reason = Stop::MemoryGate;
   }
