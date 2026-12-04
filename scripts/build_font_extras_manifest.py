@@ -13,6 +13,19 @@ only knows FEXT1 rejects an unknown header outright, so publishing a v2 manifest
 turns "font extras available" into a silent "no updates" -- the same class of failure as
 a moved data-pack offset. The default here stays v1 for exactly that reason, and a spec
 that declares `tier` while asking for v1 is an error rather than a silently dropped field.
+
+`--url-prefix` rewrites only the URL column: it prepends a pass-through mirror to each
+pack URL. No column is added, so FEXT1 stays FEXT1 and firmware already in the field parses
+the result unchanged. That is the point -- a mirror-prefixed URL is the one speed fix that
+reaches devices that will never be updated, and the `sha256`/`size` columns still describe
+the unmodified font file because the mirror forwards it byte for byte (2026-12-03: every
+mirror in `CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRRORS` answered 206 to a Range request).
+
+Why the prefix belongs here at all: `scripts/build_cpyos_site.py` (search
+"point the device at the GitHub release asset") already aims the *OTA* manifest at a
+mirror-prefixed release asset because Pages is slow from mainland China. The font manifest
+was the odd one out -- it advertised `raw.githubusercontent.com` bare, which measured
+1.3-7.7 KB/s on the same AP the same day the mirror measured 160-266 KB/s.
 """
 
 from __future__ import annotations
@@ -25,11 +38,21 @@ import sys
 from pathlib import Path
 
 MAX_PACK_BYTES = 32 * 1024 * 1024
+# Must stay in step with font_extras::kMaxUrlBytes (src/FontExtrasFormat.h): the device
+# copies the URL column into char[kMaxUrlBytes + 1], and copyField() rejects a field that
+# does not fit -- so one over-long URL is a whole-manifest rejection, not one bad row.
+# Pinned by test_max_url_rule_agrees_with_the_device_parser.
+MAX_URL_BYTES = 320
 ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,32}$")
 FAMILY_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 FILE_RE = re.compile(r"^[A-Za-z0-9._-]{5,64}$")
 URL_RE = re.compile(r"^https://[^\s]+$")
 SHA_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+# A pass-through mirror prefix: scheme + authority, exactly one trailing slash, nothing
+# after it. `https://gh-proxy.org/` + `https://raw.../x.ttf` is the shape every mirror in
+# the firmware's list expects; a prefix with a path or a doubled slash produces a URL the
+# mirror does not serve and the device cannot repair.
+URL_PREFIX_RE = re.compile(r"^https://[A-Za-z0-9._-]+/$")
 # Must stay in step with font_extras::isValidTier (src/FontExtrasFormat.cpp):
 # same alphabet, and at most 7 characters because the device stores it in char[8].
 TIER_RE = re.compile(r"^[A-Za-z0-9._-]{1,7}$")
@@ -52,8 +75,34 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def build(spec_path: Path, assets_dir: Path, fmt: str = "v1") -> str:
+def _apply_url_prefix(url: str, prefix: str, index: int) -> str:
+    """Prepend a pass-through mirror and re-apply *the device's* URL rules to the result.
+
+    The point of doing it here rather than trusting the caller is that one rejected row
+    rejects the whole manifest (FontExtrasFormat.cpp: fields.size() != kPackFields is a
+    hard error), and the failure mode is a silent "no font updates". So the emitted form
+    is validated against the same three checks isValidUrl() makes -- https://, a non-slash
+    character at offset 8, no control or space -- plus the char[] length bound.
+    """
+    if not prefix:
+        return url
+    _require(not url.startswith(prefix),
+             f"pack {index}: url already carries the prefix {prefix!r}; publish it bare or drop --url-prefix")
+    joined = prefix + url
+    _require(URL_RE.fullmatch(joined) is not None and
+             not any(ord(c) <= 0x20 or ord(c) == 0x7F for c in joined) and len(joined) > 8 and joined[8] != "/",
+             f"pack {index}: prefixed url {joined!r} is not something the device parser accepts")
+    _require(len(joined) <= MAX_URL_BYTES,
+             f"pack {index}: prefixed url is {len(joined)} bytes, over the device's {MAX_URL_BYTES}-byte cap")
+    return joined
+
+
+def build(spec_path: Path, assets_dir: Path, fmt: str = "v1", url_prefix: str = "") -> str:
     _require(fmt in ("v1", "v2"), f"unknown format {fmt!r} (expected v1 or v2)")
+    if url_prefix:
+        _require(URL_PREFIX_RE.fullmatch(url_prefix) is not None and
+                 not any(ord(c) <= 0x20 or ord(c) == 0x7F for c in url_prefix),
+                 f"--url-prefix must be https://host/ with nothing after the slash, got {url_prefix!r}")
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
     packs = spec.get("packs")
     _require(isinstance(packs, list) and 0 < len(packs) <= 12, "packs must be a non-empty list (<=12)")
@@ -104,7 +153,9 @@ def build(spec_path: Path, assets_dir: Path, fmt: str = "v1") -> str:
             file_name,
             str(size),
             _sha256(asset),
-            url,
+            # The prefixed form is what the device downloads; size and sha256 above still
+            # describe the unmodified file, because that is what verification compares against.
+            _apply_url_prefix(url, url_prefix, index),
         ]
         tier = pack.get("tier")
         if tier is not None:
@@ -128,11 +179,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--format", choices=("v1", "v2"), default="v1",
                         help="v2 adds the tier column; only publish it once firmware that "
                              "parses FEXT2 is out (older devices refuse an unknown header)")
+    parser.add_argument("--url-prefix", default="", metavar="https://mirror/",
+                        help="prepend a pass-through mirror to every pack URL. Adds no column, so the "
+                             "manifest stays FEXT1-readable by firmware already in the field; omit it and "
+                             "the output is byte-for-byte what this script produced before the flag existed")
     parser.add_argument("--check", action="store_true", help="fail unless --out already matches the generated text")
     args = parser.parse_args(argv)
 
     try:
-        manifest = build(args.spec, args.assets_dir, args.format)
+        manifest = build(args.spec, args.assets_dir, args.format, args.url_prefix)
     except ManifestError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
