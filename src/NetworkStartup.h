@@ -266,6 +266,14 @@ bool bringUpNeedsReboot();
 // 22 KB it will not give back, so the retry inherits a worse heap than it started with.
 bool canAffiliate(bool verbose = true);
 
+// Bench-only diagnostic knob for the station's security fields; 0 (the default) is the
+// shipping configuration. Values are documented where they are applied, in
+// restoreStationSecurityDefaults(). It exists because the Plus port connects to the same
+// access point while this one is refused with reason 202, and the two differ in one field
+// (threshold) -- so the honest way to find out is to vary it against the real AP instead
+// of shipping one guess per build. Never call it outside CMD:WIFIJOIN.
+void setJoinSecurityVariant(int variant);
+
 // Brings the driver up once, early, while the internal heap is still boot-shaped.
 //
 // esp_wifi_init costs ~40 KB of internal RAM and this target never gives it back:

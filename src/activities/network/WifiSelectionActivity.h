@@ -183,6 +183,9 @@ class WifiSelectionActivity final : public Activity, private UiAppHost {
   // The sheet's own failure line: a short technical cause ("scan refused twice"),
   // shown next to the localised sentence so a photo of the screen is diagnosable.
   std::string failureCause_;
+  // One save per typed password: recordFailure() persists it so a failed attempt does
+  // not lose it, and every retry of the same attempt must not re-write the file.
+  bool manualPasswordPersisted_ = false;
 
   // What the driver had already reported when this join was issued, and whether
   // the join is actually running. The core stores the *previous* attempt's

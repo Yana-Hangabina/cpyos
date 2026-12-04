@@ -160,6 +160,14 @@ void prepare(GfxRenderer& renderer) {
 
 namespace {
 int g_timeSyncPauseDepth = 0;
+
+// Diagnostic knob, default 0 = the shipping behaviour. It exists because the same
+// access point connects from the Plus port and not from here, and the two differ in
+// exactly one station-config field (threshold: Arduino's WPA2_PSK floor vs the compat
+// layer's WIFI_AUTH_OPEN). Testing that one build per hypothesis costs a flash cycle
+// each; a variant index costs one flash in total and is then measurable against the
+// real AP with CMD:WIFIJOIN. Never set outside bench commands.
+std::atomic<int> g_joinSecurityVariant{0};
 std::atomic<int> g_networkHolds{0};
 std::atomic<uint32_t> g_lastNetworkActivityMs{0};
 std::atomic<bool> g_idleReleaseEnabled{false};
@@ -807,17 +815,47 @@ void restoreStationSecurityDefaults() {
   }
   conf.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
   conf.sta.pmf_cfg.capable = true;
+  // Bench-only variants (CMD:WIFIJOIN); 0 is the shipping configuration above. They
+  // answer one question the code cannot: which field the AP actually rejects. The Plus
+  // port runs threshold=OPEN and connects to this same access point, so variant 1 is the
+  // direct A/B rather than a guess.
+  const int variant = g_joinSecurityVariant.load(std::memory_order_relaxed);
+  switch (variant) {
+    case 1: conf.sta.threshold.authmode = WIFI_AUTH_OPEN; break;
+    case 2: conf.sta.pmf_cfg.required = true; break;
+    case 3: conf.sta.sae_pwe_h2e = WPA3_SAE_PWE_HASH_TO_ELEMENT; break;
+    case 4: conf.sta.sae_pwe_h2e = WPA3_SAE_PWE_HUNT_AND_PECK; break;
+    case 5: conf.sta.sae_pwe_h2e = WPA3_SAE_PWE_UNSPECIFIED; break;
+    case 6:
+      conf.sta.threshold.authmode = WIFI_AUTH_OPEN;
+      conf.sta.sae_pwe_h2e = WPA3_SAE_PWE_HASH_TO_ELEMENT;
+      break;
+    default: break;
+  }
   const esp_err_t setErr = esp_wifi_set_config(WIFI_IF_STA, &conf);
+  // Variant 7 is the one field that is not in the config struct: this SoC enables 802.11ax
+  // on 2.4 GHz by default (esp_wifi.h:696), and the non-HE Plus port associates with the
+  // same AP while this one is refused -- so "drop HE" is a real candidate, not a guess.
+  // The mask is written for every variant so one test cannot leak into the next.
+  {
+    uint8_t protocol = WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N;
+    if (variant != 7) protocol |= WIFI_PROTOCOL_11AX;
+    const esp_err_t protoErr = esp_wifi_set_protocol(WIFI_IF_STA, protocol);
+    if (protoErr != ESP_OK) {
+      LOG_ERR("NET", "station protocol mask 0x%x rejected: %d", static_cast<unsigned>(protocol),
+              static_cast<int>(protoErr));
+    }
+  }
   // Read the answer back rather than printing what was handed in: this line is the only
   // evidence of what the station will actually offer, and `set=0` plus a driver that
   // ignored the field would otherwise be indistinguishable from success.
   wifi_config_t check{};
   const esp_err_t readErr = esp_wifi_get_config(WIFI_IF_STA, &check);
   if (readErr == ESP_OK) {
-    LOG_INF("NET", "station security (read back): sae_pwe=%d pmf_capable=%d pmf_required=%d threshold=%d set=%d",
+    LOG_INF("NET", "station security (read back): sae_pwe=%d pmf_capable=%d pmf_required=%d threshold=%d set=%d variant=%d",
             static_cast<int>(check.sta.sae_pwe_h2e), static_cast<int>(check.sta.pmf_cfg.capable),
             static_cast<int>(check.sta.pmf_cfg.required), static_cast<int>(check.sta.threshold.authmode),
-            static_cast<int>(setErr));
+            static_cast<int>(setErr), variant);
   } else {
     LOG_INF("NET", "station security parameters written (sae_pwe=BOTH pmf_capable=1) but unreadable: set=%d get=%d",
             static_cast<int>(setErr), static_cast<int>(readErr));
@@ -1409,6 +1447,10 @@ bool setModeInternal(GfxRenderer* renderer, const wifi_mode_t mode) {
 void registerRenderer(GfxRenderer* renderer) { g_registeredRenderer = renderer; }
 
 bool bringUpNeedsReboot() { return gBringUpNeedsReboot.load(std::memory_order_relaxed); }
+
+void setJoinSecurityVariant(const int variant) {
+  g_joinSecurityVariant.store(variant, std::memory_order_relaxed);
+}
 
 void warmUpDriverOnceAfterBoot(const bool haveSavedNetwork) {
   static bool attempted = false;

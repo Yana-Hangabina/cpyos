@@ -4627,6 +4627,17 @@ AGENTS 又写着"显示 DMA 需要 45 KB 连续内部 RAM，不足会黑屏且�
 
 **浅睡→唤醒→连接的真机周期仍未点验**（台架跑 `CMD:NOSLEEP` 不进浅睡），列入 P1。
 
+**排查过程中撞到的一个真 UX 缺陷，已修**：面板只在**连上之后**的 SAVE_PROMPT 里
+保存用户手输的密码（`onPromptEvent` → `addCredential`）。于是"连不上 → 忘了重输 →
+还是连不上"这条路上，**每一次重输都没有落盘**；设备重启后列表里干脆没有那个网络了。
+本轮实测到了这个后果：两次抓取之间 `WCS Loaded 2 WiFi credentials` 变成
+`Loaded 1`，而剩下那条是另一个 SSID、`passlen=8`——即"用户说重输过"的那次，
+在文件里不存在。这也让诊断卡住：没有凭据就没法用 `CMD:WIFIJOIN` 对真实 AP 做变体测试。
+⇒ `recordFailure()` 现在会把手输的密码存进凭据库一次
+（`manualPasswordPersisted_` 去重；成功路径的 SAVE_PROMPT 不变）。
+★ 产品判断写在这里：输入密码=添加网络，AP 的拒绝不取消"用户输入过"这个事实；
+代价是打错一次会存下一条错误凭据，用户可随时 forget。
+
 **暖机之后必须把 RF 关掉，否则是拿续航换连接**：`setMode()` 里带的是
 `WiFi.setSleep(false)`（PS off 是为躲 `phy_track_pll_init()` 的 ESP_ERROR_CHECK abort），
 所以"驱动常驻 + station 仍 started"= **从开机起整晚吃射频电流**；

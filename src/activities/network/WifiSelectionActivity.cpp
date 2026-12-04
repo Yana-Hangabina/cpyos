@@ -559,6 +559,20 @@ void WifiSelectionActivity::recordFailure(const wifi_attempt::FailureKind kind, 
   hadFailure_ = true;
   connectionError = I18N.get(lastFailure_);
   failureCause_ = cause != nullptr ? cause : "?";
+  // Keep a password the user typed for this attempt. The only other save point is the
+  // post-success SAVE_PROMPT, so a failed attempt used to leave nothing behind: the user
+  // retyped it, it failed again, and the next boot no longer listed the network at all.
+  // That is exactly what this investigation hit -- the store went from two credentials to
+  // one while the same access point was being retried, so the bench could no longer test
+  // it. Typing a network's password is the user adding that network; a refusal by the AP
+  // does not make the typing not have happened.
+  if (!usedSavedPassword && !enteredPassword.empty() && !manualPasswordPersisted_) {
+    manualPasswordPersisted_ = true;
+    RenderLock lock(*this);
+    if (WIFI_STORE.addCredential(selectedSSID, enteredPassword)) {
+      LOG_INF("WIFI", "kept the typed password in the store after a failed join");
+    }
+  }
 }
 
 void WifiSelectionActivity::showNetworkError(const char* cause) {
@@ -873,6 +887,7 @@ void WifiSelectionActivity::promptPasswordEntry() {
           state = WifiSelectionState::NETWORK_LIST;
         } else {
           enteredPassword = std::get<KeyboardResult>(result.data).text;
+          manualPasswordPersisted_ = false;  // a new entry is a new password to keep
           // state will be updated in next loop iteration
         }
       },
