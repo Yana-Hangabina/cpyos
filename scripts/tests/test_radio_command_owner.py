@@ -210,15 +210,27 @@ class RadioCommandOwnerTest(unittest.TestCase):
         self.assertIn("hadFailure_ = true", text)
 
     def test_cold_bring_up_is_paid_at_boot_not_from_a_reader(self):
-        # The measured root cause: esp_wifi_init costs ~40 KB of internal DMA and this
+        # The measured root cause: esp_wifi_init costs ~42.8 KB of internal DMA and this
         # target never gives it back, so it is paid exactly once per boot. At boot the
-        # heap can pay (41,995 B measured, granted); from inside a book screen it cannot
-        # (38,599 B measured, refused) -- and a refusal is sticky, because the failed init
-        # keeps 22 KB that esp_wifi_deinit() refuses to reclaim.
+        # heap can pay (~145 KB before the panel, granted); from inside a book screen it
+        # cannot (38,599 B measured, refused) -- and a refusal is sticky, because the
+        # failed init keeps 22 KB that esp_wifi_deinit() refuses to reclaim.
         boot = code_only((ROOT / "src/main.cpp").read_text(encoding="utf-8"))
         self.assertIn("NetworkStartup::warmUpDriverOnceAfterBoot", boot,
                       "the cold esp_wifi_init is back to being paid by whichever screen "
                       "needs the radio first, which on readpico is the reader")
+        # ★ It must run BEFORE the fonts load, not merely at some point in setup(). The
+        # paired reclaim strips the render state, and that state is the radio's DMA
+        # headroom. Paying the driver after setupDisplayAndFonts() made the reclaim strip
+        # faces the dashboard was drawing with, and the reload landed in the non-DMA RTC
+        # heap: a later join then freed 7.6 KB of internal of which only 1.2 KB was
+        # DMA-capable, and every attempt died in AUTH_EXPIRE (202).
+        warm_at = boot.find("NetworkStartup::warmUpDriverOnceAfterBoot(")
+        fonts_at = boot.find("setupDisplayAndFonts(resume != BootResume::Splash")
+        self.assertGreaterEqual(warm_at, 0, "the boot-time warm-up call is gone")
+        self.assertGreater(fonts_at, warm_at,
+                           "the boot-time warm-up moved back after the font/UI load, so the "
+                           "faces it strips can no longer be reclaimed for the radio")
         startup = code_only((ROOT / "src/NetworkStartup.cpp").read_text(encoding="utf-8"))
         body = startup.split("void warmUpDriverOnceAfterBoot", 1)
         self.assertEqual(2, len(body), "the boot-time warm-up is gone from NetworkStartup")

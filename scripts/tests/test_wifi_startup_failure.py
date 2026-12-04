@@ -90,6 +90,7 @@ class WifiSelectionActivity {
  bool beginRefused_ = false, waitingForAddress_ = false, coreReconnectSuspended_ = false;
  bool scanRetryUsed_ = false, hadFailure_ = false;
  unsigned long connectionStartTime = 0, scanStartedAtMs_ = 0, autoConnectStartedAtMs_ = 0;
+ unsigned long addressWaitStartMs_ = 0, rejectionSinceMs_ = 0;
  std::string connectedIP, connectionError, selectedSSID, enteredPassword, failureCause_;
  std::vector<int> networks, networkStatuses, networkRowItems;
  wifi_attempt::Snapshot attemptStart_;

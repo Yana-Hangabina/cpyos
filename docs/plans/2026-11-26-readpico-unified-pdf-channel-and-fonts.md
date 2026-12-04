@@ -4665,6 +4665,40 @@ OPDS、PDF 跳页）**全部是 Ascii**——这是 readpico 独有的输入路�
 ⑤ **手动失败不再静默退回列表**（真缺陷）：轮转语义被套用到手动连接上，
 于是"输错/被拒"表现为"点了一下什么都没发生"。现在手动失败落到失败页并显示原因。
 
+**用户指出这是"我们改坏"的回归后，做的一轮系统排除（全部真机，命令为 `CMD:WIFIJOIN <变体>`）**：
+
+| 结论 | 证据 |
+|---|---|
+| 不是 join 管线 | 变体 14 = 原生 `WiFi.begin(ssid, pass)`（重写前的形状）→ 同样 202 |
+| 不是多处 BSSID 选点 | `CMD:WIFISCAN` 显示该 SSID 只有一个 BSSID（`auth=7 rssi=-36 ch=6`）；变体 13 = FAST_SCAN → 202 |
+| 不是口令字节 | 两次不同键盘（Text→Ascii）+ 一次 forget/重录，CRC 恒为 `0xe8979859`、长度 16 |
+| 不是驱动不接受低位门槛 | 写 `OPEN` 回读仍是 3（驱动把下限夹在 WPA2_PSK） |
+| 不是 PMF | 变体 2（required=1）/ 8（capable=0）→ 202 |
+| 不是 SAE 派生 | 变体 3/4/5（H2E/H&P/unspecified）→ 202 |
+| 不是强制 SAE 就能解决 | 变体 15/16/17（threshold=6/7、+PMF）**回读确认已写入**，仍 202 |
+| 不是读-改-写吃掉口令 | `pwlen-before=16 / after=16` |
+
+**顺带修掉的真缺陷**：① 面板在计时自己的连接时不挂起 Arduino 核心的隐藏重连循环，核心的
+自动重连会把 `<自造>` 的断开事件（`reason=2/3/36`）喂给阶段机；现在 attemptConnection 期间挂起、
+成功/失败结束再交还（Plus compat 没有这个循环，这也是两台行为不同的一个来源）。
+② `suspendCoreReconnect()` 的 `g_coreReconnectLive` 与 `setAutoReconnect` 会失步
+（applyMode 每次都 `setAutoReconnect(true)`，而 suspend 见标志已是 false 就直接返回），
+导致后续 suspend 变成空操作。③ 手动失败静默回列表（已改）。④ 密码框 `Text`→`Ascii`。
+
+**版本级 A/B 已把回归窗口夹死**：
+
+- `device/pre088_readpico_20261202/app1_pre-0.8.8_cpyos-0.8.7.bin` 用**同一份已存凭据**
+  连接同一 AP **成功**：`WIFICONNECT … status=3 ip=192.168.101.13`；dev 失败。
+- 凭据正确性另有独立证明：把 e4p 的 `/.crosspoint/wifi.json` 读出来（只取摘要/长度/CRC，
+  不打印 obf），同一条网络在 e4p 上是 `pw_len=16`、`pw_crc32=0xe8979859`，
+  与 readpico **完全相同**（CRC 对明文计算，与设备密钥无关）。⇒ 口令与 AP 都排除。
+- 两个版本的 `WIFICONNECT` 调用序列逐行相同（`StationClaim → setMode → joinStation`），
+  所以差异在 `setMode` 建立的运行时状态，而不是 join 调用本身（变体 14 也印证）。
+- 0.8.7 没有、而 dev 在 bring-up 前后新加的运行时调用只剩三项，按此顺序排除：
+  ① `esp_bt_controller_mem_release(ESP_BT_MODE_BLE)`（BT 与 Wi-Fi 共用射频）；
+  ② 开机提前 `esp_wifi_init`+start 的暖机；③ 面板/台架的 `suspendCoreReconnect()`。
+  另：`esp_wifi_stop()` 停 RF 已用"不停 RF"镜像排除（仍 202）。
+
 **暖机之后必须把 RF 关掉，否则是拿续航换连接**：`setMode()` 里带的是
 `WiFi.setSleep(false)`（PS off 是为躲 `phy_track_pll_init()` 的 ESP_ERROR_CHECK abort），
 所以"驱动常驻 + station 仍 started"= **从开机起整晚吃射频电流**；
@@ -4682,3 +4716,54 @@ OPDS、PDF 跳页）**全部是 Ascii**——这是 readpico 独有的输入路�
 ⇒ park 现在接受 `ESP_ERR_WIFI_NOT_STARTED` 为成功，
 `test_radio_command_owner` 同时钉住"暖机必须 stop"与"park 必须容忍已停"两条，
 缺任一条即红。
+
+### 27.6 暖机的位置才是回归：它在字体之后把"射频储备"挤进了不归射频管的堆（2026-12-05，dev，真机闭环）
+
+**27.5 改对了一件事（冷初始化只付一次），却把它放在了一个会摧毁另一半的时点。**
+本节把 27.5 的两条结论各推翻一条：① 暖机放在 `setup()` **末尾**是把渲染态从 UI 正在用的位置
+剥走；② "剩余是射频层、AP 拒绝认证"——202 是我们的 supplicant 没内存，不是 AP。
+
+**逐段测得的那 6.5 KB 是谁、去哪儿了**（`releaseLoadedFont` 三步各打一次 heap；字体 16 pt / 7 UI 角色）：
+
+| 时刻 | bitmap 家族 | resident TTF | supplements | DMA 合计 |
+|---|---|---|---|---|
+| 开机首次 release（字体在 DRAM） | +1,076 B | 0 | **+6,456 B** | 52,939 |
+| 配对 restore 之后再 release | +160 B | 0 | **+1,064 B（internal +6,452）** | 4,583 |
+
+→ supplements（Font Extras 的 UI 面）就是那 6.5 KB；`CONFIG_ESP_SYSTEM_ALLOW_RTC_FAST_MEM_AS_HEAP=y`
+给出的 8 KB RTC fast 堆 **是 INTERNAL|8BIT 但不带 DMA**，`internal - DMA` 差值实测恒为 **7,664 B**：
+暖机结束后 boot 形状的 DRAM 只剩 11.4 KB、largest 8.7 KB，配对 restore 的 6.4 KB 就落到了 RTC 里。
+于是**下一次** reclaim 释放 7.6 KB internal，其中只有 1.2 KB 能被射频 DMA —— 握手只剩 **4.4 KB**，
+`AUTH_FAIL(202)` 每 4.4 s 重来一次，永远连不上。
+（被否决的中间方案：init 成功后把 RTC 堆整块 hold 住。实测那样 restore 改落 PSRAM，
+release 只回 1.2 KB DMA，更差。）
+
+**决定性实验：同样的代码，只改 join 的时点。** 开机 5.6 s 时（boot release 还生效、字体尚未 reload）
+直接 `CMD:WIFIJOIN` → join 时 `DMA 7,939` → **connected=1**；同一镜像在 12.4 s（restore 已把字体放进
+RTC）join → `DMA 4,399` → 202 风暴。⇒ 变量就是"associate 时可用的 DMA"，不是遍体变异。
+
+**改法（这一轮）**
+
+- `NetworkStartup::prepare()` 的 reclaim 判据改成**射频自己的池**：`12 KB 握手余量 +
+  (驱动不在位 ? 43 KB 冷初始化 : 0)`，不再只看 PSRAM。0.8.8 那条 PSRAM-only 规则就是"从不释放"。
+- 暖机从 `setup()` 末尾**前移到 `setupDisplayAndFonts()` 之前**（实测 init 在 1,213 ms 付掉，
+  之后 DMA free=96,099）。字体随后加载到 **DRAM**：join 时 release 回 7.5 KB → `DMA 11,007` →
+  connected=1（先一个 202，4.4 s 后驱动/supplicant 自己重试成功）；同一次开机第二次 join
+  `2,579 → 10,191` 也 connected。开机首页不再缺字、不再弹 Font Extras。
+- 真机对照：`README` 的门禁只钉 call 存在不够，现在钉**顺序**——暖机必须在
+  `setupDisplayAndFonts(resume != BootResume::Splash` 之前；把 call 挪回去即红。
+
+**顺便修掉面板的两个"提前判负"**（同一 AP 实测，均为独立缺陷）：
+
+- 首个 **auth 类 202/2/203** 不再立即结束：驱动自己会在 ~4.4 s 后重跑交换并成功，
+  面板原来的 `Phase::Rejected` 立即 `endAttemptAndAdvance` 就是"已关联却停在连接失败"。
+  现改为必须持续 `wifi_attempt::kRejectionConfirmMs = 6000` 才判负（非 auth 原因仍立即退出，
+  选错候选不受 6 s 拖延）；纯函数在 `test/wifi_attempt`，含变异。
+- 地址预算**从关联时刻起算**，不再从 begin() 起算。实测：关联用了 ~3 s，驱动再跑一轮交换，
+  10 s 的租约预算到点时站已经 associated、只在等 DHCP，却被报成 "no address after association"。
+
+**仍开着的口子（已量清，未在本轮动刀）**：WiFi 选择面板自己那条路径。面板进入时就把字体
+释出去付 `setMode`（扫一次要驱动），扫描/列表再把释放出的空间吃掉；tap 时实测只剩
+`DMA 2,187–5,391`，join 仍然 202。同一命令在首页（无面板）以 ~11 KB 连上，说明是**面板自身
+4–6 KB 的 UI 占用**。下一刀要么在 join 前释放面板的列表/系统字库面（需要配对的 re-begin），
+要么缩小面板的常驻占用；不能靠"再等一会"。

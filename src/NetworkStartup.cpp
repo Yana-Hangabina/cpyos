@@ -109,6 +109,10 @@ void logMemory(const char* stage) {
 std::atomic<bool> g_renderMemoryPending{false};
 std::atomic<uint32_t> g_renderMemoryArmedAtMs{0};
 
+// Defined further down; prepare() reads it to decide how much of the radio's pool a
+// bring-up still has to pay for.
+bool stationDriverResident();
+
 void prepare(GfxRenderer& renderer) {
 #if defined(CROSSPOINT_PLUS_PORT)
   // The S31 panel feeder queues and the audio I2S DMA pool share internal RAM;
@@ -118,10 +122,27 @@ void prepare(GfxRenderer& renderer) {
 #endif
   logMemory("before font reclaim");
   const memory::reclaim::Snapshot before = readMemorySnapshot();
-  // PSRAM only -- see the header. Reading it here, after plus_audio_release_i2s()
-  // above, keeps the numbers honest: that call is the one internal-RAM action this
-  // function is allowed to take.
-  if (!memory::reclaim::shouldReleaseRenderMemory(before)) {
+  // ★ The radio's own pool, not PSRAM. Measured on the same AP, same passphrase, same
+  // join code: 0.8.7 released the UI faces before the bring-up, left 10.5 KB of
+  // DMA-capable internal free after esp_wifi_init, and connected (one 202, then the
+  // core's retry succeeded). 0.8.8 kept the faces, left 2.8 KB, and every attempt ended
+  // in AUTH_FAIL (202) with no association ever completing. Initialising the driver
+  // needs ~42.8 KB; completing SAE / the 4-way exchange needs headroom *on top*, and the
+  // fonts are the ~7.5 KB that decides it. Releasing them only when PSRAM is short (the
+  // old, PSRAM-only rule) is what changed that outcome; the paired restore already exists.
+  const auto radioPool = HalMemory::getInternalDmaHeap();
+  constexpr size_t kRadioHandshakeHeadroom = 12 * 1024;
+  // A cold bring-up still has to pay esp_wifi_init's ~42.8 KB out of this same pool, so
+  // the pool must cover that plus the handshake headroom; a resident driver has already
+  // paid it and only needs the headroom.
+  constexpr size_t kRadioInitCost = 43 * 1024;
+  const size_t radioNeed = kRadioHandshakeHeadroom + (stationDriverResident() ? 0 : kRadioInitCost);
+  const bool radioStarved = radioPool.freeBytes < radioNeed;
+  if (radioStarved) {
+    LOG_INF("NET", "releasing render memory for the radio: DMA-capable internal free=%u B (want %u B)",
+            static_cast<unsigned>(radioPool.freeBytes), static_cast<unsigned>(radioNeed));
+  }
+  if (!radioStarved && !memory::reclaim::shouldReleaseRenderMemory(before)) {
     if (memory::reclaim::internalLooksShort(before)) {
       // DEBUG, once per bring-up: the 0.8.x policy released every UI CJK face here
       // and the trace above shows it could not move this number. The internal
@@ -859,6 +880,31 @@ void restoreStationSecurityDefaults(const char* ssid, const char* password) {
       conf.sta.pmf_cfg.required = true;
       conf.sta.sae_pwe_h2e = WPA3_SAE_PWE_HASH_TO_ELEMENT;
       break;
+    case 15:
+      // Force SAE: the station's threshold is a floor, and the driver refuses anything
+      // below WPA2_PSK (measured: writing OPEN reads back as 3). Raising it is the one
+      // direction that is left -- if this AP is really WPA3 for the BSS and its WPA2
+      // compatibility side is what is rejecting, this is what makes the station ask for
+      // SAE instead of PSK.
+      conf.sta.threshold.authmode = WIFI_AUTH_WPA3_PSK;
+      break;
+    case 16:
+      // Exactly the mode the beacon advertises (auth 7 = WPA2_WPA3_PSK).
+      conf.sta.threshold.authmode = WIFI_AUTH_WPA2_WPA3_PSK;
+      break;
+    case 17:
+      // SAE requires PMF by the standard; ask for both together.
+      conf.sta.threshold.authmode = WIFI_AUTH_WPA3_PSK;
+      conf.sta.pmf_cfg.required = true;
+      break;
+    case 13:
+      // The sheet sets WiFi.setScanMethod(ALL_CHANNEL_SCAN) + sort by signal before a join.
+      // With several BSSIDs under one SSID that selection can land on a different one than
+      // the fast scan used to, so this variant restores the framework's default selection
+      // and leaves everything else alone.
+      conf.sta.scan_method = WIFI_FAST_SCAN;
+      conf.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
+      break;
     default: break;
   }
   const esp_err_t setErr = esp_wifi_set_config(WIFI_IF_STA, &conf);
@@ -900,7 +946,14 @@ int issueJoin(const char* ssid, const char* password, const bool connect) {
   const int configured = WiFi.begin(ssid, (password != nullptr && password[0] != '\0') ? password : nullptr,
                                     /*channel=*/0, /*bssid=*/nullptr, /*connect=*/false);
   if (configured == static_cast<int>(WL_CONNECT_FAILED)) return configured;
-  restoreStationSecurityDefaults(ssid, password);
+  // Bisect 10 leaves the station exactly as the Arduino core wrote it: our restore is a
+  // read-modify-write added to fix WPA3, and the report that "this AP used to work" makes
+  // it the prime suspect in a regression.
+  if (g_joinSecurityVariant.load(std::memory_order_relaxed) == 10) {
+    LOG_INF("NET", "bisect 10: leaving the core's station config untouched");
+  } else {
+    restoreStationSecurityDefaults(ssid, password);
+  }
   if (!connect) return configured;
   const esp_err_t err = esp_wifi_connect();
   if (err != ESP_OK) {
@@ -923,6 +976,15 @@ int joinStation(const char* ssid, const char* password, const bool connect) {
   return static_cast<int>(WL_DISCONNECTED);
 #else
   if (ssid == nullptr || ssid[0] == '\0') return static_cast<int>(WL_DISCONNECTED);
+  // Bisect 14: the join exactly as the Arduino core does it, with none of this module's
+  // additions -- no pre-join start, no security rewrite, no manual esp_wifi_connect. This
+  // is the shape the firmware had before the radio-owner rewrite; if it associates while
+  // the wrapped path does not, the regression is here and not in the air.
+  if (g_joinSecurityVariant.load(std::memory_order_relaxed) == 14) {
+    LOG_INF("NET", "bisect 14: joining through WiFi.begin() with no added steps");
+    CommandLock lock;
+    return WiFi.begin(ssid, password);
+  }
   ensureRadioEventClock();
   const wifi_attempt::Snapshot before = radioSnapshot();
   int status;
@@ -936,14 +998,24 @@ int joinStation(const char* ssid, const char* password, const bool connect) {
     // for 45 KB of DMA. That refusal is what the sheet prints as 「station init」, and it
     // is self-inflicted: dropping the association with wifioff=false keeps the driver
     // allocated and removes the destructive branch entirely.
-    if (WiFi.status() == WL_CONNECTED) {
+    const int bisectVariant = g_joinSecurityVariant.load(std::memory_order_relaxed);
+    if (bisectVariant == 12) {
+      LOG_INF("NET", "bisect 12: not dropping a live association before the join");
+    } else if (WiFi.status() == WL_CONNECTED) {
       LOG_INF("NET", "a link was live before the join; dropping the association, not the radio");
       WiFi.disconnect(false);
     }
     // Prevention, not repair: whatever stopped the driver earlier, a join cannot
     // be issued on a stopped station if every join starts it first. The call is
     // idempotent -- ESP_OK when already started -- so it only costs a driver call.
-    const esp_err_t startErr = esp_wifi_start();
+    // Bisect 11 skips this: it is one of ours (added with the teardown-class work) and a
+    // regression hunt has to be able to remove it without a rebuild.
+    esp_err_t startErr = ESP_OK;
+    if (bisectVariant == 11) {
+      LOG_INF("NET", "bisect 11: not starting the station before the join");
+    } else {
+      startErr = esp_wifi_start();
+    }
     if (startErr != ESP_OK) {
       LOG_ERR("NET", "station start before join failed: %d", static_cast<int>(startErr));
     }
@@ -1314,6 +1386,13 @@ void releaseUnusedBtControllerMemory() {
   static bool attempted = false;
   if (attempted) return;
   attempted = true;
+  // Bisect 18: leave the BT controller's memory alone. This call is ours (0.8.7 has no
+  // equivalent) and BT shares the radio with Wi-Fi, so it is a candidate for a bring-up
+  // that authenticates badly rather than not at all.
+  if (g_joinSecurityVariant.load(std::memory_order_relaxed) == 18) {
+    LOG_INF("NET", "bisect 18: BT controller memory left allocated");
+    return;
+  }
   if (bleinput::isRunning()) {
     LOG_INF("NET", "BT controller left allocated: a remote is running");
     return;
@@ -1342,6 +1421,11 @@ bool setModeInternal(GfxRenderer* renderer, const wifi_mode_t mode) {
   }
   // Measured before the gate decides, because it can move the number the gate reads.
   releaseUnusedBtControllerMemory();
+  // The CPU frequency at the moment the driver is initialised decides PHY
+  // calibration; log it before anything boosts it. If this reads 80 MHz, the bring-up
+  // is being calibrated in the low-power state and the fix is the power lock, not Wi-Fi.
+  LOG_INF("NET", "cpu before radio bring-up: %u MHz (mode=%d)", static_cast<unsigned>(getCpuFrequencyMhz()),
+          static_cast<int>(WiFi.getMode()));
   // A pending SNTP DNS callback is what makes lwIP assert when association
   // clears the DNS cache; hold the clock off for the whole radio session.
   const bool wasOff = WiFi.getMode() == WIFI_MODE_NULL;
@@ -1477,6 +1561,11 @@ bool bringUpNeedsReboot() { return gBringUpNeedsReboot.load(std::memory_order_re
 
 void setJoinSecurityVariant(const int variant) {
   g_joinSecurityVariant.store(variant, std::memory_order_relaxed);
+}
+
+int restoreDriverConfig() {
+  CommandLock lock;
+  return static_cast<int>(esp_wifi_restore());
 }
 
 void warmUpDriverOnceAfterBoot(const bool haveSavedNetwork) {

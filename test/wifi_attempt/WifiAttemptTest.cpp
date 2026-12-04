@@ -89,6 +89,18 @@ void testPolledFailure() {
         "without an event clock the previous behaviour stands");
 }
 
+void testRejectionNeedsToPersist() {
+  // Measured on the real AP: the first join ends in AUTH_FAIL and the driver's own
+  // retry has the link up ~4.4 s later. A sheet that reports the first event sits on
+  // 「连接失败」 for a device the access point has already associated.
+  check(!wifi_attempt::rejectionIsConclusive(0), "a rejection seen for 0 ms is not a verdict");
+  check(!wifi_attempt::rejectionIsConclusive(4400), "the measured 4.4 s retry window is still waiting");
+  check(!wifi_attempt::rejectionIsConclusive(wifi_attempt::kRejectionConfirmMs - 1),
+        "the last millisecond before the bound is still waiting");
+  check(wifi_attempt::rejectionIsConclusive(wifi_attempt::kRejectionConfirmMs),
+        "at the bound the rejection is reported");
+}
+
 void testStatusNumbersMatchTheCore() {
   // These are the values wl_status_t actually has; a silent change upstream
   // would make every rule above compare the wrong numbers.
@@ -236,6 +248,7 @@ int main() {
   testStaleFailureIsNotAFailure();
   testIssuedPaths();
   testPolledFailure();
+  testRejectionNeedsToPersist();
   testStatusNumbersMatchTheCore();
   testLinkPhase();
   testFailureClassification();

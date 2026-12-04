@@ -434,6 +434,7 @@ void WifiSelectionActivity::onEnter() {
   hadFailure_ = false;
   failureCause_.clear();
   waitingForAddress_ = false;
+  addressWaitStartMs_ = 0;
   coreReconnectSuspended_ = false;
   scanStartedAtMs_ = millis();
   const size_t savedCredentialCount = WIFI_STORE.getCredentialCount();
@@ -969,6 +970,12 @@ bool WifiSelectionActivity::tryNextSavedCredential() {
 }
 
 void WifiSelectionActivity::endAttemptAndAdvance(const char* cause) {
+  // This attempt is over; a failure caused by the core's own retry churn must not follow
+  // the next attempt into its measurement.
+  if (coreReconnectSuspended_) {
+    coreReconnectSuspended_ = false;
+    NetworkStartup::resumeCoreReconnect();
+  }
   char net[24];
   wifi_attempt::describeSsid(selectedSSID.c_str(), net, sizeof(net));
   LOG_DBG("WIFI", "attempt ended: cause=%s network=%s", cause ? cause : "?", net);
@@ -1059,12 +1066,25 @@ void WifiSelectionActivity::attemptConnection() {
 
   WiFi.persistent(false);  // Credentials are managed by WifiCredentialStore; suppress SDK NVS auto-connect
   waitingForAddress_ = false;
+  addressWaitStartMs_ = 0;
   if (!NetworkStartup::setMode(renderer, WIFI_STA)) {
     // Recovery belongs to NetworkStartup (it restarts the driver once and retries
     // there) and so does naming the cause: showNetworkError() asks the affordability
     // gate, which is the one part that can tell a user their heap is the problem.
     showNetworkError("station init (connect)");
     return;
+  }
+  // The Arduino core keeps its own reconnect loop on the event task: after any
+  // reconnectable failure it disconnects and re-issues the join by itself. While this
+  // screen is timing an attempt, those retries answer with *our own* AUTH_LEAVE
+  // (reason 3 / 36), and the phase machine can read one as the access point's verdict --
+  // ending a join that was still being attempted. Measured 2026-12-04: the reported
+  // "join rejected" carried reason=36, which only the station itself can produce. The
+  // Plus compat layer has no such loop, which is one reason the same AP behaves
+  // differently there. Suspend it for the attempt; the screen's own budgets are the
+  // retry policy. setMode() above has just re-armed it, so this must come after it.
+  if (!coreReconnectSuspended_) {
+    coreReconnectSuspended_ = NetworkStartup::suspendCoreReconnect();
   }
   // Do NOT call WiFi.disconnect(true, true) before begin(). This core's
   // signature is disconnect(wifioff, eraseap, timeout): true,true turns the
@@ -1096,6 +1116,7 @@ void WifiSelectionActivity::attemptConnection() {
   const wifi_attempt::Snapshot before = readAttemptSnapshot();
   attemptStart_ = before;
   beginRefused_ = false;
+  rejectionSinceMs_ = 0;
   if (autoConnecting && autoConnectStartedAtMs_ == 0) autoConnectStartedAtMs_ = millis();
 
   const bool useEnteredPassword = selectedRequiresPassword && !enteredPassword.empty();
@@ -1126,6 +1147,12 @@ void WifiSelectionActivity::attemptConnection() {
 // Everything this screen does when a link with an address exists, whether it was the
 // join this screen asked for or one that completed while the screen was elsewhere.
 void WifiSelectionActivity::handleLinkReady() {
+  // The link is ours now, so hand the core its reconnect loop back: from here on a drop
+  // is the core's to repair, not this screen's to time.
+  if (coreReconnectSuspended_) {
+    coreReconnectSuspended_ = false;
+    NetworkStartup::resumeCoreReconnect();
+  }
   // Successfully connected
   IPAddress ip = WiFi.localIP();
   char ipStr[16];
@@ -1137,6 +1164,7 @@ void WifiSelectionActivity::handleLinkReady() {
   ackAutoConnecting_ = autoConnecting;
   autoConnecting = false;
   waitingForAddress_ = false;
+  addressWaitStartMs_ = 0;
 
 #if defined(ENABLE_SERIAL_LOG) && LOG_LEVEL >= 2
   uint8_t connectedBssid[6] = {};
@@ -1281,6 +1309,10 @@ void WifiSelectionActivity::checkConnectionStatus() {
     handleLinkReady();
     return;
   }
+  // The rejection clock measures how long the *current* rejection has stood, not
+  // how long the attempt has run: a driver retry moves the phase off Rejected even
+  // when the next exchange is rejected again.
+  if (phase != wifi_attempt::Phase::Rejected) rejectionSinceMs_ = 0;
 
   if (beginRefused_) {
     // attemptConnection() found that the driver never took this join. Ending the
@@ -1299,9 +1331,37 @@ void WifiSelectionActivity::checkConnectionStatus() {
     // stores the last event's status, so after one rejected network every later
     // attempt reads that rejection and used to end itself here -- a healthy
     // association abandoned as 「错误:通用故障」.
-    recordFailure(wifi_attempt::classifyFailure(now.status, lastDisconnectReason(), false), "join rejected");
+    //
+    // ★ And the first *auth-class* event is not a verdict either. Measured on the
+    // real AP with the radio's heap fixed (same passphrase, and identical for
+    // security variants 1/3/5/8): the first join ends in AUTH_FAIL (reason 202),
+    // the driver/supplicant re-runs the exchange by itself, and the link is up
+    // ~4.4 s later. Ending here is what left the sheet on 「连接失败」 while the
+    // access point had already associated the device. Only a rejection that
+    // persists kRejectionConfirmMs is reported; a wrong password reports at that
+    // bound instead of instantly, which is the price of not lying about the other
+    // case. Non-auth reasons (no AP, assoc failure) keep the old immediate exit,
+    // so a stale candidate still rotates without a six-second stall.
+    const uint8_t reason = lastDisconnectReason();
+    const bool authClass = reason == 2 || reason == 202 || reason == 203;
+    if (!authClass) {
+      recordFailure(wifi_attempt::classifyFailure(now.status, reason, false), "join rejected");
+      LOG_ERR("WIFI", "join rejected: network=%s status=%d reason=%u events=%u", net, now.status,
+              static_cast<unsigned>(reason), static_cast<unsigned>(now.disconnectEvents));
+      endAttemptAndAdvance("join rejected");
+      return;
+    }
+    if (rejectionSinceMs_ == 0) {
+      rejectionSinceMs_ = millis() == 0 ? 1 : millis();  // 0 is the "not rejected" sentinel
+      LOG_INF("WIFI", "join rejected; waiting for the driver's retry: network=%s status=%d reason=%u events=%u", net,
+              now.status, static_cast<unsigned>(reason), static_cast<unsigned>(now.disconnectEvents));
+      requestUpdate();
+      return;
+    }
+    if (!wifi_attempt::rejectionIsConclusive(millis() - rejectionSinceMs_)) return;
+    recordFailure(wifi_attempt::classifyFailure(now.status, reason, false), "join rejected");
     LOG_ERR("WIFI", "join rejected: network=%s status=%d reason=%u events=%u", net, now.status,
-            static_cast<unsigned>(lastDisconnectReason()), static_cast<unsigned>(now.disconnectEvents));
+            static_cast<unsigned>(reason), static_cast<unsigned>(now.disconnectEvents));
     endAttemptAndAdvance("join rejected");
     return;
   }
@@ -1312,6 +1372,7 @@ void WifiSelectionActivity::checkConnectionStatus() {
   // association ends a connection in the middle of DHCP.
   if (phase == wifi_attempt::Phase::Associated && !waitingForAddress_) {
     waitingForAddress_ = true;
+    addressWaitStartMs_ = millis() == 0 ? 1 : millis();
     LOG_INF("WIFI", "associated, waiting for an address: network=%s at=%u ms", net,
             static_cast<unsigned>(millis() - connectionStartTime));
     requestUpdate();
@@ -1322,14 +1383,20 @@ void WifiSelectionActivity::checkConnectionStatus() {
   // cancelled the very join the screen was waiting for -- the core's own retry then
   // completed it, and the sheet stayed on 「连接失败」 for a device the access point
   // listed as connected.
+  //
+  // ★ Each phase is timed from its own origin. The address budget used to be counted
+  // from begin(), so an AP whose first exchange is rejected (202) and who needs a
+  // second one spent 7-10 s of the 10 s lease budget on association and was reported
+  // as "no address" while it was associated and waiting.
   const unsigned long budgetMs = waitingForAddress_ ? kAddressBudgetMs : kAssociateBudgetMs;
-  if (static_cast<int32_t>(millis() - connectionStartTime) > static_cast<int32_t>(budgetMs)) {
+  const unsigned long budgetStart = waitingForAddress_ ? addressWaitStartMs_ : connectionStartTime;
+  if (static_cast<int32_t>(millis() - budgetStart) > static_cast<int32_t>(budgetMs)) {
     recordFailure(phase == wifi_attempt::Phase::DriverDown ? wifi_attempt::FailureKind::Refused
                                                            : wifi_attempt::FailureKind::Timeout,
                   waitingForAddress_ ? "no address after association" : "association deadline");
     LOG_ERR("WIFI", "attempt deadline: network=%s phase=%d status=%d reason=%u waited=%u ms (budget %lu)",
             net, static_cast<int>(phase), now.status, static_cast<unsigned>(lastDisconnectReason()),
-            static_cast<unsigned>(millis() - connectionStartTime), budgetMs);
+            static_cast<unsigned>(millis() - budgetStart), budgetMs);
     endAttemptAndAdvance(waitingForAddress_ ? "no address after association" : "association deadline");
     return;
   }

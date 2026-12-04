@@ -97,6 +97,22 @@ inline bool polledFailureIsLive(const Snapshot& attemptStart, const Snapshot& no
 }
 
 // ---------------------------------------------------------------------------
+// A rejection is not conclusive the first time it is seen.
+//
+// Measured on the real access point with the radio's heap fixed (same saved
+// passphrase, identical outcome for security variants 1/3/5/8): the first join ends
+// in AUTH_FAIL (reason 202) and the link is up ~4.4 s later, because the
+// driver/supplicant re-runs the exchange by itself -- the Arduino core's reconnect
+// loop is suspended for the attempt, so that retry is not it. A sheet that ended on
+// the first event sat on 「连接失败」 while the access point had already associated
+// the device. So a rejection must persist before it is reported; a genuinely wrong
+// password reports at this bound instead of instantly, which is the price of not
+// lying in the other case.
+constexpr uint32_t kRejectionConfirmMs = 6000;
+
+inline bool rejectionIsConclusive(const uint32_t seenForMs) { return seenForMs >= kRejectionConfirmMs; }
+
+// ---------------------------------------------------------------------------
 // What the link is doing *now*, as opposed to what the core last stored.
 //
 // `WiFi.status()` is one field written by whichever event came last, so on its

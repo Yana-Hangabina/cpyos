@@ -118,6 +118,12 @@ mutate 'polled failures ignore the event clock' 'XM-ALWAYS' \
 mutate 'untracked builds start failing early' 'XM-UNTRACKED' \
   's/if \(!eventsTracked\) return Verdict::Issued;/if (false) return Verdict::Issued; \/* XM-UNTRACKED *\//'
 
+# The first live rejection is not a verdict: the driver's own SAE retry has the
+# link up ~4.4 s later on the real AP, and ending on the first event is what left
+# the sheet on 「连接失败」 for a device the access point had already associated.
+mutate 'a first rejection is reported immediately' 'XM-EAGER' \
+  's/inline bool rejectionIsConclusive\(const uint32_t seenForMs\) \{ return seenForMs >= kRejectionConfirmMs; \}/inline bool rejectionIsConclusive(const uint32_t seenForMs) { return true; \/* XM-EAGER *\/ }/'
+
 # The Plus port's mapping: it turns the latched 802.11 reason into a verdict and a
 # wl_status_t. Collapsing either one puts "wrong password", "AP not there" and a
 # handshake timeout back into one generic sentence, which is the 0.8.4 report.

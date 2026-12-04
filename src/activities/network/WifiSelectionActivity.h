@@ -176,6 +176,12 @@ class WifiSelectionActivity final : public Activity, private UiAppHost {
   // True once this attempt owns a link and only the address is missing, so the
   // longer budget applies and the frame can say what is actually happening.
   bool waitingForAddress_ = false;
+  // ★ The address budget starts when the link appears, not when begin() was issued.
+  // Measured on the real AP: association took ~3 s, the driver then re-ran the
+  // handshake (202, then AUTH_EXPIRE), and the station was associated *waiting for an
+  // address* exactly when a 10 s budget counted from begin() expired. Counting the
+  // lease against the association is what the budget was documented to mean.
+  unsigned long addressWaitStartMs_ = 0;
   // The sheet suspends the core's own association retry while it drives the driver
   // (see NetworkStartup::suspendCoreReconnect) and puts it back on exit, so a screen
   // that needed a quiet driver cannot leave the station permanently passive.
@@ -194,6 +200,10 @@ class WifiSelectionActivity final : public Activity, private UiAppHost {
   // cause -- and what keep a genuine refusal from waiting out the timeout.
   wifi_attempt::Snapshot attemptStart_;
   bool beginRefused_ = false;
+  // Millis at which the current rejection started (0 = the phase is not Rejected).
+  // A first rejection is not a verdict: the driver's own SAE retry has the link up
+  // ~4.4 s later on the real AP -- see wifi_attempt::kRejectionConfirmMs.
+  unsigned long rejectionSinceMs_ = 0;
   // One re-ask per sheet for a scan the driver refused because it was busy.
   bool scanRetryUsed_ = false;
   // Set when the sheet knows *why* it failed, so onComplete() can report a

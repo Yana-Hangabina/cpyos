@@ -31,6 +31,7 @@
 #include <TrustedTime.h>
 #include <VectorFontSupport.h>
 #include <WiFi.h>
+#include <esp_phy_init.h>
 #include <esp_wifi.h>
 #include <time.h>
 #include <XteinkDetect.h>
@@ -1604,6 +1605,27 @@ void setup() {
   bool allowFastInitialReaderRefresh = false;
   bool needsWakeRefresh = false;
 
+  // Pay esp_wifi_init's ~42.8 KB here, before the font subsystem and the UI have
+  // allocated anything. This is the last point where the ask is a rounding error
+  // against a ~145 KB internal heap, and the driver is never torn down afterwards
+  // (NetworkStartup.h:267), so the expensive ask happens exactly once per boot.
+  //
+  // ★ It must happen BEFORE setupDisplayAndFonts(), not after it. Paying it at the
+  // end of setup (where 0.8.8 paid it) put the whole render state in the way: the
+  // reclaim that paid the driver had to strip the UI faces the dashboard was
+  // already using, the dashboard then drew CJK with them missing (and offered a
+  // font download), and the paired reload landed in the non-DMA RTC heap. Measured
+  // on device: the next join released 7.6 KB of internal of which only 1.2 KB was
+  // DMA-capable, leaving the SAE / 4-way exchange 4.4 KB and failing every attempt
+  // with AUTH_FAIL (202). With the faces loaded after the driver they sit in the
+  // DMA pool; the join then reclaims them and has 10.5 KB, which connects.
+  //
+  // Loads the credential store only to answer "does this device want Wi-Fi at all".
+  // The store is loaded from storage on other paths too, and NetworkStartup does not
+  // own it.
+  WIFI_STORE.loadFromFile();
+  NetworkStartup::warmUpDriverOnceAfterBoot(WIFI_STORE.getCredentialCount() > 0);
+
   const bool fontsReady = setupDisplayAndFonts(resume != BootResume::Splash,
                                                snapshotTarget == SilentRebootTarget::ReaderPreloadChineseFont);
   boottimings::mark(boottimings::Stage::Panel);
@@ -1781,24 +1803,6 @@ void setup() {
   // Ensure we're not still holding the power button before leaving setup
   waitForPowerRelease();
   allowSleepAt = millis() + 2000;
-
-  // Pay esp_wifi_init's ~40 KB here, while the heap is still boot-shaped. This is the
-  // last point in setup() where nothing of the reader is loaded, and the driver is never
-  // torn down afterwards (NetworkStartup.h:267), so the expensive ask happens exactly
-  // once per boot instead of the first time a book screen asks for a page -- by which
-  // point the reader's own allocations have taken the internal pool to ~38.6 KB, a few KB
-  // short of what the driver needs. The helper parks the RF again when it is done, so a
-  // device that reads offline all day does not pay radio current for this.
-  //
-  // It is deliberately NOT left to deliverSleepPluginEvents(): that path is the one that
-  // already documents "sleep can be the first WiFi use since boot" and does the bring-up
-  // correctly, but it returns early on pluginevents::wantsConnectAny(), so a device with
-  // no network-wanting plugin never took it and every cold init landed in the reader.
-  //
-  // Loads the credential store only to answer "does this device want Wi-Fi at all". The
-  // store is loaded from storage on other paths too, and NetworkStartup does not own it.
-  WIFI_STORE.loadFromFile();
-  NetworkStartup::warmUpDriverOnceAfterBoot(WIFI_STORE.getCredentialCount() > 0);
 
   // Serial-only: start the stuck detector that names the blocking lock.
   if (xTaskCreate(stuckDetectorTask, "stuckdet", 3072, nullptr, 0, nullptr) != pdPASS) {
@@ -2924,7 +2928,9 @@ void loop() {
           NetworkStartup::joinStation(cred->ssid.c_str(), cred->password.c_str());
           const uint32_t deadline = millis() + 15000;
           while (WiFi.status() != WL_CONNECTED && static_cast<int32_t>(deadline - millis()) > 0) delay(100);
-          NetworkStartup::resumeCoreReconnect();
+          // Deliberately not resumed: doing so let the core re-join between variants and
+          // its own AUTH_LEAVE landed in the next variant's reason. setMode() re-enables
+          // auto-reconnect on the next real connection, so nothing is left disabled.
           logSerial.printf("WIFIJOIN variant=%d network=%s passlen=%u connected=%d %s\n", variant, benchNet,
                            static_cast<unsigned>(cred->password.size()), WiFi.status() == WL_CONNECTED ? 1 : 0,
                            NetworkStartup::lastFailureDetail());
@@ -2932,6 +2938,55 @@ void loop() {
           // join in this boot.
           NetworkStartup::setJoinSecurityVariant(0);
         }
+      } else if (cmd == "PHYRESET") {
+        // Device-side recovery for a radio that associates nowhere: the PHY calibration
+        // lives in NVS, survives every reflash, and a bad-but-valid blob is not re-derived
+        // by the driver. Erasing it makes the next boot recalibrate from scratch.
+        const esp_err_t err = esp_phy_erase_cal_data_in_nvs();
+        logSerial.printf("PHYRESET erase=%d, rebooting\n", static_cast<int>(err));
+        delay(300);
+        esp_restart();
+      } else if (cmd == "WIFINVS") {
+        // Wipes the driver's own NVS configuration (not the credential store, which is a
+        // card file). Same reason: a stale blob the firmware never wrote. Goes through the
+        // radio owner like every other driver command.
+        const int err = NetworkStartup::restoreDriverConfig();
+        logSerial.printf("WIFINVS restore=%d, rebooting\n", err);
+        delay(300);
+        esp_restart();
+      } else if (cmd.startsWith("WIFILAST")) {
+        // Mark a saved credential as "last connected" without joining it. The release
+        // builds' WIFICONNECT resolves the credential through lastConnectedSsid, which is
+        // only written on a successful join -- so an A/B against an older image cannot
+        // select a network that never connected. This writes the field, nothing else.
+        WIFI_STORE.loadFromFile();
+        const int idx = cmd.substring(8).toInt();
+        const auto cred = WIFI_STORE.getCredentialAt(static_cast<size_t>(idx));
+        if (!cred.has_value()) {
+          logSerial.printf("WIFILAST no credential at %d\n", idx);
+        } else {
+          WIFI_STORE.setLastConnectedSsid(cred->ssid);
+          logSerial.printf("WIFILAST ok idx=%d\n", idx);
+        }
+      } else if (cmd == "WIFISCAN") {
+        // Per-BSSID view of what the air actually advertises. One SSID can carry several
+        // BSSIDs with different security, and the join picks one of them; without this the
+        // logs only ever show the first match. BSSID is reduced to its last two octets --
+        // enough to tell entries apart, not enough to be a useful identifier on its own.
+        WIFI_STORE.loadFromFile();
+        const int found = WiFi.scanNetworks();
+        logSerial.printf("WIFISCAN %d networks\n", found);
+        for (int i = 0; i < found; i++) {
+          const String ssid = WiFi.SSID(i);
+          if (!WIFI_STORE.hasSavedCredential(ssid.c_str())) continue;
+          char net[24];
+          wifi_attempt::describeSsid(ssid.c_str(), net, sizeof(net));
+          const uint8_t* b = WiFi.BSSID(i);
+          logSerial.printf("WIFISCAN saved network=%s auth=%d rssi=%d ch=%d bssid=..%02x%02x\n", net,
+                           static_cast<int>(WiFi.encryptionType(i)), static_cast<int>(WiFi.RSSI(i)),
+                           static_cast<int>(WiFi.channel(i)), b ? b[4] : 0, b ? b[5] : 0);
+        }
+        WiFi.scanDelete();
       } else if (cmd == "WIFI") {
         activityManager.pushActivityWith<WifiSelectionActivity>(renderer, mappedInputManager, false, false);
 #if defined(BOARD_HAS_PSRAM)

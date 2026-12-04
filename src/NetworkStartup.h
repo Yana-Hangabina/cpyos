@@ -274,23 +274,40 @@ bool canAffiliate(bool verbose = true);
 // of shipping one guess per build. Never call it outside CMD:WIFIJOIN.
 void setJoinSecurityVariant(int variant);
 
-// Brings the driver up once, early, while the internal heap is still boot-shaped.
+// Bench-only, and destructive to the driver's own saved configuration (never the
+// credential store, which is a card file): erases what esp_wifi_init persisted so the
+// next boot starts from the firmware's defaults. Reached only from CMD:WIFINVS, which
+// reboots right after -- a stale-but-valid blob is not something the driver re-derives
+// on its own, so this is the only way to rule it out against the real AP.
+int restoreDriverConfig();
+
+// Brings the driver up once, early, before the font subsystem and the UI allocate.
 //
-// esp_wifi_init costs ~40 KB of internal RAM and this target never gives it back:
+// esp_wifi_init costs ~42.8 KB of internal DMA and this target never gives it back:
 // releaseRadio() keeps the driver initialised for the rest of the boot (mode-off/deinit
 // panicked inside tcpip_thread, 2026-11-20), so every later session runs on the resident
-// driver at a measured 2.1-2.3 KB of free DMA -- which works fine. That makes the *only*
-// expensive moment the first cold init, and the reader's heap (38.6 KB) is ~2-4 KB short
-// of it while the boot heap (42 KB) is not. Paying the cold ask from inside 晋江书架 is
-// what produced 「连接失败 / reason=0」, and the refusal was sticky for the whole boot.
+// driver. That makes the *only* expensive moment the first cold init, and the reader's
+// heap (38.6 KB measured) is ~2-4 KB short of it while the boot heap (~145 KB before the
+// panel) is not. Paying the cold ask from inside 晋江书架 is what produced
+// 「连接失败 / reason=0」, and the refusal was sticky for the whole boot.
 //
-// So: after the boot heap is built and before anything has taken internal RAM, if a
-// network is actually saved, allocate the driver and then park the RF -- `dropAssociation()`
-// plus `esp_wifi_stop()`, which keeps the driver's buffers allocated. Leaving the station
-// *started* with modem sleep forced off would draw radio current through hours of offline
-// reading, which is a worse user-facing cost than the one being fixed.
+// ★ Position matters as much as timing: the caller must run this BEFORE
+// setupDisplayAndFonts(). The render state that the paired reclaim later strips carries
+// the UI faces, and their ~6.5 KB is what the SAE / 4-way exchange needs as DMA headroom.
+// Loading the driver first puts those faces in the DMA pool; loading it after (the 0.8.8
+// order, at the end of setup) made the reclaim strip faces the dashboard was already
+// drawing with, and the paired reload then landed in the non-DMA RTC heap -- measured:
+// a later join freed 7.6 KB of internal of which only 1.2 KB was DMA-capable, leaving the
+// handshake 4.4 KB and failing every attempt with AUTH_FAIL (202). With the driver paid
+// first the same join has 10.5-11 KB and connects.
 //
-// Costs ~40 KB of internal for the rest of the boot on a device that has said it wants
+// So: before anything has taken internal RAM, if a network is actually saved, allocate the
+// driver and then park the RF -- `dropAssociation()` plus `esp_wifi_stop()`, which keeps the
+// driver's buffers allocated. Leaving the station *started* with modem sleep forced off
+// would draw radio current through hours of offline reading, which is a worse user-facing
+// cost than the one being fixed.
+//
+// Costs ~42.8 KB of internal for the rest of the boot on a device that has said it wants
 // Wi-Fi, and turns every later join into the resident path. Returns silently (heap
 // untouched) when the pool cannot pay, when there is nothing saved, or on ports that own
 // their radio stack elsewhere. `haveSavedNetwork` is the caller's question -- this module
