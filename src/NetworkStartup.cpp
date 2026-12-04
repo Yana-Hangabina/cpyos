@@ -833,19 +833,11 @@ void restoreStationSecurityDefaults() {
     default: break;
   }
   const esp_err_t setErr = esp_wifi_set_config(WIFI_IF_STA, &conf);
-  // Variant 7 is the one field that is not in the config struct: this SoC enables 802.11ax
-  // on 2.4 GHz by default (esp_wifi.h:696), and the non-HE Plus port associates with the
-  // same AP while this one is refused -- so "drop HE" is a real candidate, not a guess.
-  // The mask is written for every variant so one test cannot leak into the next.
-  {
-    uint8_t protocol = WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N;
-    if (variant != 7) protocol |= WIFI_PROTOCOL_11AX;
-    const esp_err_t protoErr = esp_wifi_set_protocol(WIFI_IF_STA, protocol);
-    if (protoErr != ESP_OK) {
-      LOG_ERR("NET", "station protocol mask 0x%x rejected: %d", static_cast<unsigned>(protocol),
-              static_cast<int>(protoErr));
-    }
-  }
+  // 802.11ax is deliberately NOT among the variants: this SoC has no HE at all
+  // (CONFIG_SOC_WIFI_HE_SUPPORT is not even defined for esp32s3, while the *working*
+  // Plus port has it =y). HE therefore cannot be what differs, and writing an
+  // unsupported bit into the protocol mask on every join would be a guess with a
+  // side effect. Checked before it was shipped, not after.
   // Read the answer back rather than printing what was handed in: this line is the only
   // evidence of what the station will actually offer, and `set=0` plus a driver that
   // ignored the field would otherwise be indistinguishable from success.

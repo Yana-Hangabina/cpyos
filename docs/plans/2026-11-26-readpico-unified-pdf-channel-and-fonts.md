@@ -4638,6 +4638,15 @@ AGENTS 又写着"显示 DMA 需要 45 KB 连续内部 RAM，不足会黑屏且�
 ★ 产品判断写在这里：输入密码=添加网络，AP 的拒绝不取消"用户输入过"这个事实；
 代价是打错一次会存下一条错误凭据，用户可随时 forget。
 
+**802.11ax 这条候选先被代码否掉了，没上机**：本仓 S3 的 `sdkconfig` 里根本没有
+`CONFIG_SOC_WIFI_HE_SUPPORT`（ESP32-S3 硬件只有 Wi-Fi 4），而**能连上的 Plus 侧是 `=y`**。
+即 HE 能力在失败的那台不存在、在成功的那台存在——方向相反，不可能是差异；
+先前加在 `restoreStationSecurityDefaults()` 里写 `WIFI_PROTOCOL_11AX` 的那段已经删掉，
+免得每次连接都往协议掩码里塞一个本 SoC 不支持的位。
+⇒ 目前剩下的唯一**枚举差异**仍是 `threshold.authmode`：readpico 继承 Arduino 的
+`WPA2_PSK`，Plus 显式写 `WIFI_AUTH_OPEN`（其注释记录过同类 AP 在 WPA2 门槛下被拒）。
+变体 1 就是把本站配置改成与"能连上的那台"逐字段一致，作为直接 A/B。
+
 **暖机之后必须把 RF 关掉，否则是拿续航换连接**：`setMode()` 里带的是
 `WiFi.setSleep(false)`（PS off 是为躲 `phy_track_pll_init()` 的 ESP_ERROR_CHECK abort），
 所以"驱动常驻 + station 仍 started"= **从开机起整晚吃射频电流**；
