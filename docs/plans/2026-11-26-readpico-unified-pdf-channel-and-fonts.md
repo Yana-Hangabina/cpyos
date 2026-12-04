@@ -4647,6 +4647,24 @@ AGENTS 又写着"显示 DMA 需要 45 KB 连续内部 RAM，不足会黑屏且�
 `WPA2_PSK`，Plus 显式写 `WIFI_AUTH_OPEN`（其注释记录过同类 AP 在 WPA2 门槛下被拒）。
 变体 1 就是把本站配置改成与"能连上的那台"逐字段一致，作为直接 A/B。
 
+**同日又量掉了三条假设，并修掉两处真缺陷**：
+
+① **"读-改-写把口令抹掉"不成立**：`esp_wifi_get_config()` 确实交回口令
+（`pwlen-before=16`），写回后 `pwlen-after=16`。护栏（写完再按调用方给的值重铺
+ssid/password）保留——代价一次 `strncpy`，防的是"驱动某天开始脱敏"。
+② **`threshold.authmode` 在 readpico 上改不动**：写 `WIFI_AUTH_OPEN` 后回读仍是 3，
+而同一次 `set_config` 里 `sae_pwe` 的修改生效——即调用成功、是驱动不接受低于
+WPA2_PSK 的门槛。⇒ "e4p 用 OPEN 所以能连"这条 A/B 在本机做不出来，
+它也就**不能**作为修复候选（这也回头解释了 e4p 注释里的那条经验在 S3 上不成立）。
+③ **早前的变体结果被 Arduino 自带重连污染**：20 s 窗口里 `station disconnected
+reason=2` 出现 5 次（reason 2 = AUTH_EXPIRE，是核心在重连），把 AP 的真实判决盖掉。
+`CMD:WIFIJOIN` 现在先 `suspendCoreReconnect()` 再测。
+④ **密码输入框 `InputType::Text` → `Ascii`**（真缺陷）：Text 会启用中文输入法与
+组合输入（`KeyboardEntryActivity.cpp:194`），而本仓其它凭据输入（KOReader 用户名/密码、
+OPDS、PDF 跳页）**全部是 Ascii**——这是 readpico 独有的输入路径差异。
+⑤ **手动失败不再静默退回列表**（真缺陷）：轮转语义被套用到手动连接上，
+于是"输错/被拒"表现为"点了一下什么都没发生"。现在手动失败落到失败页并显示原因。
+
 **暖机之后必须把 RF 关掉，否则是拿续航换连接**：`setMode()` 里带的是
 `WiFi.setSleep(false)`（PS off 是为躲 `phy_track_pll_init()` 的 ESP_ERROR_CHECK abort），
 所以"驱动常驻 + station 仍 started"= **从开机起整晚吃射频电流**；

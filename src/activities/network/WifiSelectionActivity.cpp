@@ -891,7 +891,14 @@ void WifiSelectionActivity::promptPasswordEntry() {
           // state will be updated in next loop iteration
         }
       },
-      tr(STR_ENTER_WIFI_PASSWORD), "", 64, InputType::Text);
+      // Ascii, not Text: Text turns on the Chinese IME and routes letters through
+      // composition (KeyboardEntryActivity.cpp:194), and its starting layout is the UI
+      // language's -- so a passphrase can be committed as something other than the
+      // characters shown. Every other credential prompt in this tree (KOReader user/
+      // password, OPDS, PDF page) already asks for Ascii; this one was the outlier, and
+      // it is the readpico-only difference in an "e4p connects, readpico is rejected with
+      // reason 202" report. A passphrase is bytes, not prose.
+      tr(STR_ENTER_WIFI_PASSWORD), "", 64, InputType::Ascii);
 }
 
 void WifiSelectionActivity::promptHiddenSsid() {
@@ -977,7 +984,11 @@ void WifiSelectionActivity::endAttemptAndAdvance(const char* cause) {
     return;
   }
 
-  if (!networks.empty()) {
+  // Only the auto-connect rotation falls back to the list. A network the user picked
+  // themselves must be told why it failed: returning to the list silently is
+  // indistinguishable from a tap that did nothing, and it hid a reason-202 rejection
+  // behind "no message at all" in the field.
+  if (autoConnecting && !networks.empty()) {
     // The list is already in hand, so show it rather than re-driving the radio.
     autoConnecting = false;
     state = WifiSelectionState::NETWORK_LIST;

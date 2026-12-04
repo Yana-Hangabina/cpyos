@@ -805,13 +805,29 @@ namespace {
 // The threshold is deliberately left as the core set it (WPA2_PSK): that is a security
 // floor, not a default the core clobbered, and lowering it is a decision this file does
 // not make silently.
-void restoreStationSecurityDefaults() {
+void restoreStationSecurityDefaults(const char* ssid, const char* password) {
   wifi_config_t conf{};
   const esp_err_t getErr = esp_wifi_get_config(WIFI_IF_STA, &conf);
   if (getErr != ESP_OK) {
     LOG_ERR("NET", "cannot read back the station config, leaving it as the core wrote it: %d",
             static_cast<int>(getErr));
     return;
+  }
+  // Re-assert the credentials after the read. This function is a read-modify-write of
+  // the whole wifi_config_t, so anything the read does NOT hand back is silently erased
+  // by the write. A passphrase is exactly the field a driver may refuse to disclose, and
+  // erasing it turns a correct password into `reason=202` on every join -- a failure that
+  // looks identical to a wrong passphrase and that the Plus port (which writes its
+  // config once, never read-modify-write) cannot have. Cheap insurance: copy the two
+  // fields the caller already knows.
+  const size_t pwBefore = strlen(reinterpret_cast<const char*>(conf.sta.password));
+  memset(conf.sta.ssid, 0, sizeof(conf.sta.ssid));
+  memset(conf.sta.password, 0, sizeof(conf.sta.password));
+  if (ssid != nullptr) {
+    strncpy(reinterpret_cast<char*>(conf.sta.ssid), ssid, sizeof(conf.sta.ssid) - 1);
+  }
+  if (password != nullptr) {
+    strncpy(reinterpret_cast<char*>(conf.sta.password), password, sizeof(conf.sta.password) - 1);
   }
   conf.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
   conf.sta.pmf_cfg.capable = true;
@@ -830,6 +846,19 @@ void restoreStationSecurityDefaults() {
       conf.sta.threshold.authmode = WIFI_AUTH_OPEN;
       conf.sta.sae_pwe_h2e = WPA3_SAE_PWE_HASH_TO_ELEMENT;
       break;
+    case 8:
+      // No PMF at all, the way a WPA2-only stack behaves. If an AP requires PMF this
+      // must fail with a different reason than capable-but-not-required (variant 0),
+      // which is how to tell "AP wants 802.11w" from "AP dislikes our RSN capabilities".
+      conf.sta.pmf_cfg.capable = false;
+      conf.sta.pmf_cfg.required = false;
+      break;
+    case 9:
+      // The combination a WPA3-transition AP with PMF *enforced* needs, and the one the
+      // single-field sweep could not reach: SAE hashing fixed at H2E and PMF required.
+      conf.sta.pmf_cfg.required = true;
+      conf.sta.sae_pwe_h2e = WPA3_SAE_PWE_HASH_TO_ELEMENT;
+      break;
     default: break;
   }
   const esp_err_t setErr = esp_wifi_set_config(WIFI_IF_STA, &conf);
@@ -844,10 +873,16 @@ void restoreStationSecurityDefaults() {
   wifi_config_t check{};
   const esp_err_t readErr = esp_wifi_get_config(WIFI_IF_STA, &check);
   if (readErr == ESP_OK) {
-    LOG_INF("NET", "station security (read back): sae_pwe=%d pmf_capable=%d pmf_required=%d threshold=%d set=%d variant=%d",
+    // pwlen-* is length only: it proves whether the driver disclosed the passphrase on
+    // the read (before) and how long the value we wrote back is (after). A zero `after`
+    // with a non-zero `before` would be this function eating the password.
+    const size_t pwAfter = strlen(reinterpret_cast<const char*>(check.sta.password));
+    LOG_INF("NET",
+            "station security (read back): sae_pwe=%d pmf_capable=%d pmf_required=%d threshold=%d set=%d "
+            "variant=%d pwlen-before=%zu pwlen-after=%zu",
             static_cast<int>(check.sta.sae_pwe_h2e), static_cast<int>(check.sta.pmf_cfg.capable),
             static_cast<int>(check.sta.pmf_cfg.required), static_cast<int>(check.sta.threshold.authmode),
-            static_cast<int>(setErr), variant);
+            static_cast<int>(setErr), variant, pwBefore, pwAfter);
   } else {
     LOG_INF("NET", "station security parameters written (sae_pwe=BOTH pmf_capable=1) but unreadable: set=%d get=%d",
             static_cast<int>(setErr), static_cast<int>(readErr));
@@ -865,7 +900,7 @@ int issueJoin(const char* ssid, const char* password, const bool connect) {
   const int configured = WiFi.begin(ssid, (password != nullptr && password[0] != '\0') ? password : nullptr,
                                     /*channel=*/0, /*bssid=*/nullptr, /*connect=*/false);
   if (configured == static_cast<int>(WL_CONNECT_FAILED)) return configured;
-  restoreStationSecurityDefaults();
+  restoreStationSecurityDefaults(ssid, password);
   if (!connect) return configured;
   const esp_err_t err = esp_wifi_connect();
   if (err != ESP_OK) {

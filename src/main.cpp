@@ -2895,6 +2895,43 @@ void loop() {
           logSerial.printf("WIFICONNECT network=%s status=%d ip=%s\n", benchNet, static_cast<int>(WiFi.status()),
                            WiFi.localIP().toString().c_str());
         }
+      } else if (cmd.startsWith("WIFIJOIN")) {
+        // CMD:WIFIJOIN <variant> [index] -- vary ONE station security field against the
+        // real AP, so "which field does this access point reject" is answered by the
+        // device instead of by one flash cycle per guess. `passlen` is logged because a
+        // stored passphrase of the wrong length is indistinguishable from a rejected one
+        // in every other line; the value itself is never printed.
+        const int space = cmd.indexOf(' ');
+        const int variant = space > 0 ? cmd.substring(space + 1).toInt() : 0;
+        int index = 0;
+        const int lastSpace = cmd.lastIndexOf(' ');
+        if (lastSpace > space && space > 0) index = cmd.substring(lastSpace + 1).toInt();
+        WIFI_STORE.loadFromFile();
+        const auto cred = WIFI_STORE.getCredentialAt(static_cast<size_t>(index));
+        if (!cred.has_value()) {
+          logSerial.printf("WIFIJOIN no saved network at index %d\n", index);
+        } else {
+          char benchNet[24];
+          wifi_attempt::describeSsid(cred->ssid.c_str(), benchNet, sizeof(benchNet));
+          NetworkStartup::setJoinSecurityVariant(variant);
+          NetworkStartup::StationClaim stationClaim;
+          NetworkStartup::setMode(renderer, WIFI_STA);
+          // Without this the core re-joins every ~4 s on its own, and the reason that
+          // ends up in the report is its own AUTH_LEAVE, not the access point's verdict.
+          // Measured 2026-12-04: a 20 s window showed reason=2 five times, which hid
+          // whether the AP ever said 202 for the configuration under test.
+          NetworkStartup::suspendCoreReconnect();
+          NetworkStartup::joinStation(cred->ssid.c_str(), cred->password.c_str());
+          const uint32_t deadline = millis() + 15000;
+          while (WiFi.status() != WL_CONNECTED && static_cast<int32_t>(deadline - millis()) > 0) delay(100);
+          NetworkStartup::resumeCoreReconnect();
+          logSerial.printf("WIFIJOIN variant=%d network=%s passlen=%u connected=%d %s\n", variant, benchNet,
+                           static_cast<unsigned>(cred->password.size()), WiFi.status() == WL_CONNECTED ? 1 : 0,
+                           NetworkStartup::lastFailureDetail());
+          // The knob is diagnostic only: leaving it set would silently change every later
+          // join in this boot.
+          NetworkStartup::setJoinSecurityVariant(0);
+        }
       } else if (cmd == "WIFI") {
         activityManager.pushActivityWith<WifiSelectionActivity>(renderer, mappedInputManager, false, false);
 #if defined(BOARD_HAS_PSRAM)
