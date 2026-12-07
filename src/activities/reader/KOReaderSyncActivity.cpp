@@ -449,7 +449,8 @@ void KOReaderSyncActivity::onEnter() {
   }
 
   // Past this point every path uses WiFi.
-  NetworkStartup::prepare(renderer);
+  // No reclaim here: an existing link needs no headroom, and the not-connected
+  // path joins through the sheet, whose setMode() reclaims at that moment.
   wifiActivated = true;
 
   // Check if already connected (e.g. from settings page auth)

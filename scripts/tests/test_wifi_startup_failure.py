@@ -77,6 +77,14 @@ wifi_attempt::Snapshot radioSnapshot() { return wifi_attempt::Snapshot{}; }
 }
 unsigned char lastDisconnectReason() { return 0; }
 wifi_attempt::Snapshot readAttemptSnapshot() { return wifi_attempt::Snapshot{}; }
+struct WifiNetworkInfo {
+ std::string ssid;
+ int8_t auth = -1;
+ bool isHiddenPlaceholder = false;
+};
+namespace NetworkStartup {
+void setJoinPmfRequired(bool) {}
+}
 struct {
  void persistent(bool) {}
  void setScanMethod(int) {}
@@ -92,7 +100,8 @@ class WifiSelectionActivity {
  unsigned long connectionStartTime = 0, scanStartedAtMs_ = 0, autoConnectStartedAtMs_ = 0;
  unsigned long addressWaitStartMs_ = 0, rejectionSinceMs_ = 0;
  std::string connectedIP, connectionError, selectedSSID, enteredPassword, failureCause_;
- std::vector<int> networks, networkStatuses, networkRowItems;
+ std::vector<WifiNetworkInfo> networks;
+ std::vector<int> networkStatuses, networkRowItems;
  wifi_attempt::Snapshot attemptStart_;
  struct { void reset() {} } listNav;
  struct { void clearTapFlash() {} } app;
@@ -103,7 +112,7 @@ class WifiSelectionActivity {
  void showNetworkError(const char* cause) { failureCause_ = cause; state = WifiSelectionState::NETWORK_ERROR;
                                             autoConnecting = false; ++errorSheets; }
  int errorSheets = 0;
- void recordFailure(int, const char*) {}
+ void recordFailure(wifi_attempt::FailureKind, const char*) {}
  void startWifiScan(bool autoScan = false);
  void attemptConnection();
  static void onScanEvent(const fui::ActionEvent&, void*);

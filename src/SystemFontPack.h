@@ -36,6 +36,13 @@ bool ensurePointSize(GfxRenderer& renderer, uint8_t pointSize);
 // released through the next configure()/begin().
 void releasePinnedPointSizes();
 
+// Drop every registered face but keep the pack buffer, source and ready state, so
+// typography::apply() -> configure() rebuilds the wanted sizes from the resident
+// buffer. This is the render-memory reclaim's CJK half: the faces are the UI's
+// reserve for the radio's SAE / 4-way headroom (measured: releasing the SD fonts
+// alone left the sheet's join at 5.4 KB of DMA).
+void releaseFaces(GfxRenderer& renderer);
+
 void release(GfxRenderer& renderer);
 bool ready();
 

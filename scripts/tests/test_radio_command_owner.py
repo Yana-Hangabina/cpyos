@@ -47,6 +47,34 @@ OWNER = "src/NetworkStartup.cpp"
 GETTER_ALLOW = {"src/main.cpp"}
 
 COMMAND = re.compile(r"\besp_wifi_(?!get_|sta_get_ap_info)[a-z_0-9]*\s*\(")
+
+# The render-memory reclaim is the radio's reserve: prepare() releases the UI's CJK
+# faces for the SAE / 4-way headroom. A screen that calls it from onEnter() spends
+# that reserve on its own list before the join (measured on the WiFi sheet: tap-time
+# DMA 5.4 KB, below the 7.9 KB that connected). Only the sheet may reclaim on entry,
+# because its scan is what brings the driver up; every other entry reclaims through
+# setMode() at the join.
+ON_ENTER = re.compile(r"::onEnter\s*\([^)]*\)\s*(?:override\s*)?\{")
+ON_ENTER_PREPARE_ALLOW = {"src/activities/network/WifiSelectionActivity.cpp"}
+
+
+def on_enter_prepare_hits(text: str):
+    """Offsets of ::onEnter() bodies that call NetworkStartup::prepare()."""
+    hits = []
+    for match in ON_ENTER.finditer(text):
+        i = match.end() - 1  # the '{'
+        depth = 0
+        for j in range(i, len(text)):
+            if text[j] == "{":
+                depth += 1
+            elif text[j] == "}":
+                depth -= 1
+                if depth == 0:
+                    if "NetworkStartup::prepare(" in text[i:j + 1]:
+                        hits.append(match.start())
+                    break
+    return hits
+
 QUERY = re.compile(r"\besp_wifi_(?:get_[a-z_0-9]*|sta_get_ap_info)\s*\(")
 BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.S)
 LINE_COMMENT = re.compile(r"//[^\n]*")
@@ -100,6 +128,37 @@ class RadioCommandOwnerTest(unittest.TestCase):
         # like the prose around them.
         text = code_only("struct G {\n  ~G() { esp_wifi_set_ps(previous); }\n};\n")
         self.assertEqual(len(COMMAND.findall(text)), 1)
+
+    def test_on_enter_reclaim_extractor(self):
+        body = code_only("void A::onEnter() {\n  NetworkStartup::prepare(renderer);\n}\n")
+        self.assertEqual(1, len(on_enter_prepare_hits(body)),
+                         "the onEnter extractor no longer sees a prepare() in the body")
+        nested = code_only("void A::onEnter() {\n  if (x) { y(); }\n  NetworkStartup::prepare(r);\n}\n")
+        self.assertEqual(1, len(on_enter_prepare_hits(nested)), "a nested block hides the call")
+        late = code_only("void A::onEnter() { }\nvoid A::loop() { NetworkStartup::prepare(r); }\n")
+        self.assertEqual([], on_enter_prepare_hits(late), "a prepare outside onEnter is not this rule")
+
+    def test_no_early_reclaim_in_on_enter(self):
+        bad = []
+        for sub in SHARED_ROOTS:
+            base = ROOT / sub
+            if not base.is_dir():
+                continue
+            for path in sorted(base.rglob("*")):
+                if path.suffix not in {".cpp", ".h", ".hpp", ".c"}:
+                    continue
+                rel = str(path.relative_to(ROOT))
+                if rel in ON_ENTER_PREPARE_ALLOW:
+                    continue
+                try:
+                    text = code_only(path.read_text(encoding="utf-8", errors="replace"))
+                except OSError:
+                    continue
+                if on_enter_prepare_hits(text):
+                    bad.append(rel)
+        self.assertEqual([], bad,
+                         "a screen reclaims the radio's reserve in onEnter(); it is spent "
+                         "on that screen's own list before the join (use setMode() at the join)")
 
     # ---- the rule must be able to fail over a real tree ----------------------
     def test_tree_rule_fails_on_an_injected_command(self):
@@ -208,6 +267,25 @@ class RadioCommandOwnerTest(unittest.TestCase):
         self.assertIn("; reboot needed", text,
                       "a bring-up the driver cannot roll back is no longer called out")
         self.assertIn("hadFailure_ = true", text)
+
+    def test_deep_release_selects_the_smaller_reinit_ask(self):
+        # The PDF reader deep-releases on entry. A re-init then only pays the driver's
+        # own buffers (measured 24.9 KB returned), not the boot ask that also creates
+        # the lwIP side. If the gate kept the boot number it would refuse a bring-up
+        # that fits, and the Arduino core would then initialise the driver itself --
+        # the ungated second owner this whole gate exists to prevent.
+        text = code_only((ROOT / "src/NetworkStartup.cpp").read_text(encoding="utf-8"))
+        deep = text.split("bool releaseRadioDeep()", 1)
+        self.assertEqual(2, len(deep), "releaseRadioDeep is gone")
+        self.assertIn("g_driverDeepReleased.store(true", deep[1].split("\n}", 1)[0],
+                      "the deep release no longer marks the smaller re-init ask")
+        gate = text.split("const size_t coldInitNeed", 1)
+        self.assertEqual(2, len(gate), "the cold-init gate no longer selects an ask")
+        self.assertIn("g_driverDeepReleased", gate[1].split(";", 2)[0] + gate[1].split(";", 2)[1],
+                      "the gate ignores the deep-release state")
+        started = text.split("if (started) {", 1)
+        self.assertIn("g_driverDeepReleased.store(false", started[1].split("\n  }", 1)[0],
+                      "a successful bring-up does not clear the deep-release state")
 
     def test_cold_bring_up_is_paid_at_boot_not_from_a_reader(self):
         # The measured root cause: esp_wifi_init costs ~42.8 KB of internal DMA and this

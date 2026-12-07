@@ -102,7 +102,8 @@ void WeReadProgressSyncActivity::onEnter() {
   const uint32_t pendingSeconds = weread_time_sync::pendingSeconds(bookId_);
   input_.readingSeconds = pendingSeconds > 3600 ? 3600 : pendingSeconds;
 
-  NetworkStartup::prepare(renderer);
+  // No reclaim here: the join is the sheet's, and setMode() reclaims at that
+  // moment. Releasing now spends the radio's reserve on this screen's UI.
   wifiActivated_ = true;
   if (WiFi.status() == WL_CONNECTED) {
     state_ = State::Starting;

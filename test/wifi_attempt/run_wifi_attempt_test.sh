@@ -121,6 +121,12 @@ mutate 'untracked builds start failing early' 'XM-UNTRACKED' \
 # The first live rejection is not a verdict: the driver's own SAE retry has the
 # link up ~4.4 s later on the real AP, and ending on the first event is what left
 # the sheet on 「连接失败」 for a device the access point had already associated.
+mutate 'WPA3-only no longer requires PMF' 'XM-PMF' \
+  's/    case kAuthWpa3Psk:\n      return SecurityProfile::PmfRequired;/    case kAuthWpa3Psk:\n      return SecurityProfile::Default; \/* XM-PMF *\//'
+
+mutate 'enterprise is treated as a connectable network' 'XM-ENT' \
+  's/    case kAuthWpa2Enterprise:\n    case kAuthWep:/    case kAuthWep: \/* XM-ENT *\//'
+
 mutate 'a first rejection is reported immediately' 'XM-EAGER' \
   's/inline bool rejectionIsConclusive\(const uint32_t seenForMs\) \{ return seenForMs >= kRejectionConfirmMs; \}/inline bool rejectionIsConclusive(const uint32_t seenForMs) { return true; \/* XM-EAGER *\/ }/'
 

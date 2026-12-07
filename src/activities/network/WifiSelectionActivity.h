@@ -27,6 +27,9 @@ struct WifiNetworkInfo {
   bool isEncrypted;
   bool hasSavedPassword;             // Whether we have saved credentials for this network
   bool isHiddenPlaceholder = false;  // Synthetic "Add hidden network..." list entry
+  // wifi_auth_mode_t from the scan; -1 when unknown (hidden/synthetic entries, or a
+  // saved network the scan did not see). Drives wifi_attempt::securityProfileFor().
+  int8_t auth = -1;
 };
 
 // WiFi selection states

@@ -113,6 +113,79 @@ constexpr uint32_t kRejectionConfirmMs = 6000;
 inline bool rejectionIsConclusive(const uint32_t seenForMs) { return seenForMs >= kRejectionConfirmMs; }
 
 // ---------------------------------------------------------------------------
+// What the scanned access point's security type asks of the station.
+//
+// The driver reports wifi_auth_mode_t; these are its stable values (pinned against
+// the installed IDF header by test/wifi_attempt). Two of them are not "connect
+// differently" but "cannot connect on this stack":
+//   * WPA2-Enterprise needs 802.1X (esp_wpa2 credentials + a UI for them); the Arduino
+//     core has no such path, so a refusal that names it beats a generic failure.
+//   * WEP / WPA-only are below the driver's floor -- measured: writing threshold=OPEN
+//     reads back as WPA2_PSK, so these APs are refused by policy, not by the password.
+// WPA3-only requires PMF; leaving `required` on for WPA2-only APs would break them, so
+// the profile is per attempt, taken from the scan result.
+constexpr int kAuthOpen = 0;
+constexpr int kAuthWep = 1;
+constexpr int kAuthWpaPsk = 2;
+constexpr int kAuthWpa2Psk = 3;
+constexpr int kAuthWpaWpa2Psk = 4;
+constexpr int kAuthWpa2Enterprise = 5;
+constexpr int kAuthWpa3Psk = 6;
+constexpr int kAuthWpa2Wpa3Psk = 7;
+constexpr int kAuthWapi = 8;
+// OWE (9) is supported by the driver as an encrypted open network; 10 and 13-16 are
+// the enterprise / DPP corner of the same enum, all needing 802.1X or DPP credentials.
+constexpr int kAuthWpa3Ent192 = 10;
+constexpr int kAuthDpp = 13;
+constexpr int kAuthWpa3Enterprise = 14;
+constexpr int kAuthWpa2Wpa3Enterprise = 15;
+constexpr int kAuthWpaEnterprise = 16;
+
+enum class SecurityProfile : uint8_t { Default, PmfRequired, Unsupported };
+
+inline SecurityProfile securityProfileFor(const int auth) {
+  switch (auth) {
+    case kAuthWpa3Psk:
+      return SecurityProfile::PmfRequired;
+    case kAuthWpa2Enterprise:
+    case kAuthWep:
+    case kAuthWpaPsk:
+    case kAuthWapi:
+    case kAuthWpa3Ent192:
+    case kAuthDpp:
+    case kAuthWpa3Enterprise:
+    case kAuthWpa2Wpa3Enterprise:
+    case kAuthWpaEnterprise:
+      return SecurityProfile::Unsupported;
+    default:
+      // -1 (unknown: not in the scan list) is the shipping default, not a refusal.
+      return SecurityProfile::Default;
+  }
+}
+
+inline const char* unsupportedSecurityName(const int auth) {
+  switch (auth) {
+    case kAuthWpa2Enterprise:
+    case kAuthWpa3Enterprise:
+    case kAuthWpa2Wpa3Enterprise:
+    case kAuthWpaEnterprise:
+      return "enterprise (802.1X) not supported";
+    case kAuthWep:
+      return "WEP not supported (below the driver's WPA2 floor)";
+    case kAuthWpaPsk:
+      return "WPA-only not supported (below the driver's WPA2 floor)";
+    case kAuthWapi:
+      return "WAPI not supported";
+    case kAuthDpp:
+      return "DPP not supported";
+    case kAuthWpa3Ent192:
+      return "WPA3-Enterprise 192-bit not supported";
+    default:
+      return "unsupported security";
+  }
+}
+
+// ---------------------------------------------------------------------------
 // What the link is doing *now*, as opposed to what the core last stored.
 //
 // `WiFi.status()` is one field written by whichever event came last, so on its

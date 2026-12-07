@@ -36,6 +36,9 @@
 #include "BleInput.h"
 #include "CrossPointSettings.h"
 #include "SdCardFontSystem.h"
+#if defined(CROSSPOINT_SYSTEM_FONT_PACK)
+#include "SystemFontPack.h"
+#endif
 #include "activities/RenderLock.h"
 
 #if defined(CROSSPOINT_PLUS_PORT)
@@ -108,6 +111,15 @@ void logMemory(const char* stage) {
 // drawn after a network entry.
 std::atomic<bool> g_renderMemoryPending{false};
 std::atomic<uint32_t> g_renderMemoryArmedAtMs{0};
+// Set by releaseRadioDeep(), cleared by a successful bring-up. The two cold-init asks are
+// different sizes: the boot init also creates the lwIP/netif side (~42.8 KB total), while a
+// re-init after a deep release only pays the driver's own buffers again (measured: the deep
+// release returned 24,872 B and the same image then initialised and associated at 38.6 KB
+// free, leaving 12.7 KB). The PDF reader deep-releases on entry, so a Wi-Fi entry from it
+// lands in this state -- with the boot number in the gate it would be refused although the
+// init fits. The Arduino core would then init it anyway (ungated), which is the shape the
+// single-owner rule exists to prevent.
+std::atomic<bool> g_driverDeepReleased{false};
 
 // Defined further down; prepare() reads it to decide how much of the radio's pool a
 // bring-up still has to pay for.
@@ -132,11 +144,18 @@ void prepare(GfxRenderer& renderer) {
   // old, PSRAM-only rule) is what changed that outcome; the paired restore already exists.
   const auto radioPool = HalMemory::getInternalDmaHeap();
   constexpr size_t kRadioHandshakeHeadroom = 12 * 1024;
-  // A cold bring-up still has to pay esp_wifi_init's ~42.8 KB out of this same pool, so
-  // the pool must cover that plus the handshake headroom; a resident driver has already
-  // paid it and only needs the headroom.
+  // A cold bring-up still has to pay esp_wifi_init's ask out of this same pool, so the
+  // pool must cover that plus the handshake headroom; a resident driver has already paid
+  // it and only needs the headroom. The ask is smaller after a deep release: that path
+  // kept the lwIP side and returned only the driver's own ~25 KB (see
+  // g_driverDeepReleased).
   constexpr size_t kRadioInitCost = 43 * 1024;
-  const size_t radioNeed = kRadioHandshakeHeadroom + (stationDriverResident() ? 0 : kRadioInitCost);
+  constexpr size_t kRadioInitCostDeepReleased = 26 * 1024;
+  const size_t radioNeed = kRadioHandshakeHeadroom + (stationDriverResident()
+                                                          ? 0
+                                                          : (g_driverDeepReleased.load(std::memory_order_relaxed)
+                                                                 ? kRadioInitCostDeepReleased
+                                                                 : kRadioInitCost));
   const bool radioStarved = radioPool.freeBytes < radioNeed;
   if (radioStarved) {
     LOG_INF("NET", "releasing render memory for the radio: DMA-capable internal free=%u B (want %u B)",
@@ -169,6 +188,15 @@ void prepare(GfxRenderer& renderer) {
       fontCache->clearCache();
       fontCache->releaseSdFontCaches();
     }
+#if defined(CROSSPOINT_SYSTEM_FONT_PACK)
+    // ★ The UI's CJK faces live in the system pack, not in sdFontSystem, so the
+    // release above could never return them. On readpico they are the last ~6-10 KB
+    // of the join's reserve: measured with the driver resident, the sheet's tap had
+    // 5.4 KB of DMA after releasing the SD fonts, below the 7.9 KB that connected.
+    // The pack buffer stays resident; typography::apply() rebuilds the faces when
+    // the paired restore runs.
+    if (system_font_pack::ready()) system_font_pack::releaseFaces(renderer);
+#endif
   }
   // Something the UI needs to draw CJK is now gone. Arm the restore; the main
   // loop performs it when the network no longer needs the room (see
@@ -177,6 +205,25 @@ void prepare(GfxRenderer& renderer) {
   g_renderMemoryArmedAtMs.store(static_cast<uint32_t>(millis()), std::memory_order_relaxed);
   g_renderMemoryPending.store(true, std::memory_order_relaxed);
   logMemory("after font reclaim");
+  // The reclaim can be complete and still leave the handshake short (the sheet's own
+  // scan/list is the measured case). Say so once per bring-up: a field report that
+  // carries this line can be read without a second reproduction.
+  const auto afterReclaim = HalMemory::getInternalDmaHeap();
+  if (afterReclaim.freeBytes < radioNeed) {
+    // Below the target is not the same as below the gate: the target carries the full
+    // 12 KB handshake budget, the floor is what the bring-up was measured to survive.
+    // Only the second one is an error; the first is the number the next field report
+    // needs to explain a marginal join.
+    const size_t floor = g_driverDeepReleased.load(std::memory_order_relaxed) ? 30 * 1024 : 44 * 1024;
+    if (afterReclaim.freeBytes < floor) {
+      LOG_ERR("NET", "join headroom below the bring-up floor after reclaim: avail=%u floor=%u target=%u",
+              static_cast<unsigned>(afterReclaim.freeBytes), static_cast<unsigned>(floor),
+              static_cast<unsigned>(radioNeed));
+    } else {
+      LOG_INF("NET", "join headroom below target after reclaim: avail=%u target=%u",
+              static_cast<unsigned>(afterReclaim.freeBytes), static_cast<unsigned>(radioNeed));
+    }
+  }
 }
 
 namespace {
@@ -189,6 +236,10 @@ int g_timeSyncPauseDepth = 0;
 // each; a variant index costs one flash in total and is then measurable against the
 // real AP with CMD:WIFIJOIN. Never set outside bench commands.
 std::atomic<int> g_joinSecurityVariant{0};
+// Per-attempt, from the scanned access point's security type (the sheet sets it before
+// a join). WPA3-only requires PMF; leaving it required globally would break WPA2-only
+// APs, which is why this is a profile and not a constant.
+std::atomic<bool> g_joinPmfRequired{false};
 std::atomic<int> g_networkHolds{0};
 std::atomic<uint32_t> g_lastNetworkActivityMs{0};
 std::atomic<bool> g_idleReleaseEnabled{false};
@@ -702,11 +753,17 @@ const char* lastFailureDetail() {
   // Fixed buffer, no allocation, no lock. It is written on the network worker once
   // per association and read from the UI task; a torn value would cost one
   // misleading log line, never state. Cheap enough to call on every redraw.
-  static char detail[64];
-  snprintf(detail, sizeof(detail), "wifi=%d reason=%u events=%u",
+  //
+  // `dma=` is the pool the SAE / 4-way exchange needs headroom in. Measured: the same
+  // AP connects at 7.9-11 KB and fails with AUTH_FAIL (202) at 4.4-5.4 KB, so a
+  // field report that carries this number can be told apart from an AP rejection
+  // without a reproduction.
+  static char detail[80];
+  snprintf(detail, sizeof(detail), "wifi=%d reason=%u events=%u dma=%u",
            g_lastJoinStatus.load(std::memory_order_relaxed),
            static_cast<unsigned>(g_lastJoinReason.load(std::memory_order_relaxed)),
-           static_cast<unsigned>(g_lastJoinEvents.load(std::memory_order_relaxed)));
+           static_cast<unsigned>(g_lastJoinEvents.load(std::memory_order_relaxed)),
+           static_cast<unsigned>(HalMemory::getInternalDmaHeap().freeBytes));
   return detail;
 }
 
@@ -852,6 +909,7 @@ void restoreStationSecurityDefaults(const char* ssid, const char* password) {
   }
   conf.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
   conf.sta.pmf_cfg.capable = true;
+  conf.sta.pmf_cfg.required = g_joinPmfRequired.load(std::memory_order_relaxed);
   // Bench-only variants (CMD:WIFIJOIN); 0 is the shipping configuration above. They
   // answer one question the code cannot: which field the AP actually rejects. The Plus
   // port runs threshold=OPEN and connects to this same access point, so variant 1 is the
@@ -1269,6 +1327,7 @@ bool releaseRadioDeep() {
     esp_wifi_set_storage(WIFI_STORAGE_FLASH);
     return false;
   }
+  g_driverDeepReleased.store(true, std::memory_order_relaxed);
   esp_wifi_set_storage(WIFI_STORAGE_FLASH);
   if (!memory::internalFlashAllowed(fault::Code::RadioStorageSwitchRefused)) {
     LOG_INF("NET", "deep radio release ran on a PSRAM stack; storage was RAM, no flash write");
@@ -1431,35 +1490,39 @@ bool setModeInternal(GfxRenderer* renderer, const wifi_mode_t mode) {
   const bool wasOff = WiFi.getMode() == WIFI_MODE_NULL;
   // After prepare(): the reclaim above is frequently what makes room for the driver.
   //
-  // ★ Measured 2026-12-04, readpico, both numbers from the device in one boot:
+  // ★ Measured on readpico, both numbers from the device in one boot:
   //     cold bring-up granted  at DMA-capable internal free = 41,995 B
   //     cold bring-up refused  at DMA-capable internal free = 38,599 B
   //         wifi:Expected to init 4 rx buffer, actual is 2
   //         esp_wifi_init 0x101: ESP_ERR_NO_MEM
   // The four is Arduino's own count, not the sdkconfig's eight: WiFiGeneric.cpp builds
   // the init struct from WIFI_INIT_CONFIG_DEFAULT() and then overrides it, because
-  // _wifiUseStaticBuffers is false by default in core 3.3.11. So the ask is ~42 KB and
-  // the reader leaves ~38.6 KB, and the region map says why the aggregate lies:
-  //     0x3fcc1418 len  32767 free 32019 largest 31732 alloc_blocks   0
-  //     0x3fce9710 len  22308 free     56 largest     0 alloc_blocks 193
-  //     0x3fcb9000 len 198416 free  6520 largest  2292 alloc_blocks 558
-  // The display feeder is what holds those 558 blocks: render.c forces queue_len=64 for
-  // a 16-bit bus and lq_init() then does 64 separate heap_caps_aligned_alloc(304 B) per
-  // queue, two queues -- ~39 KB of internal RAM plus epd_prep's two 16 KB and epd_scan's
-  // 4 KB task stacks, held for the life of the boot.
+  // _wifiUseStaticBuffers is false by default in core 3.3.11. The aggregate is not a
+  // predictor by itself -- 38.6 KB failed once and succeeded once in a different heap
+  // shape -- so the gate stays on the conservative side of the *boot* ask.
+  //
+  // The ask is smaller after a deep release (the PDF reader tears the radio down on
+  // entry): only the driver's own buffers come back, because the lwIP side stayed.
+  // Measured: the deep release returned 24,872 B, and the same image then initialised
+  // and associated with 38.6 KB free. Refusing that state does not protect anything --
+  // the Arduino core's own mode() then initialises the driver anyway, outside this
+  // module, which is exactly the ungated second owner the single-owner rule exists to
+  // prevent. g_driverDeepReleased selects the smaller ask.
   //
   // A refused esp_wifi_init is not free: it leaves ~22 KB committed and
   // esp_wifi_deinit() refuses to take it back (rollbackFailedBringUp() measured
   // deinit=0x3001 with DMA free 16,463 -> 16,463). So asking anyway does not buy
   // information, it spends the rest of the boot: the next attempt in the same boot
   // reported "actual is 0". Asking is only right when the driver is already resident,
-  // because then the ~42 KB has been paid and a low free number says nothing.
+  // because then the ask has been paid and a low free number says nothing.
   //
-  // 44 KiB is the measured 42 KB ask with 2 KiB of margin, not a boundary the heap
-  // has an opinion about. It refuses a bring-up that would have failed anyway, and
-  // it is deliberately compared against the same caps the driver asks with.
+  // 44 KiB is the measured boot ask with margin, not a boundary the heap has an
+  // opinion about; 30 KiB is the same for the deep-released ask. Both are compared
+  // against the same caps the driver asks with.
+  const size_t coldInitNeed =
+      g_driverDeepReleased.load(std::memory_order_relaxed) ? 30 * 1024 : 44 * 1024;
   if ((mode & WIFI_MODE_STA) != 0 && !stationDriverResident() &&
-      heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT) < 44 * 1024) {
+      heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT) < coldInitNeed) {
     LOG_ERR("NET", "cold bring-up skipped: the internal DMA pool cannot pay for the driver");
     gBringUpNeedsReboot.store(true, std::memory_order_relaxed);
     if (wasOff) resumeTimeSync();
@@ -1546,6 +1609,7 @@ bool setModeInternal(GfxRenderer* renderer, const wifi_mode_t mode) {
     // failure left behind. Without clearing this, one bad attempt would keep
     // telling the user to reboot for the rest of the session.
     gBringUpNeedsReboot.store(false, std::memory_order_relaxed);
+    g_driverDeepReleased.store(false, std::memory_order_relaxed);
   } else if ((mode & WIFI_MODE_STA) != 0) {
     gBringUpNeedsReboot.store(!rollbackFailedBringUp(), std::memory_order_relaxed);
   }
@@ -1562,6 +1626,8 @@ bool bringUpNeedsReboot() { return gBringUpNeedsReboot.load(std::memory_order_re
 void setJoinSecurityVariant(const int variant) {
   g_joinSecurityVariant.store(variant, std::memory_order_relaxed);
 }
+
+void setJoinPmfRequired(const bool required) { g_joinPmfRequired.store(required, std::memory_order_relaxed); }
 
 int restoreDriverConfig() {
   CommandLock lock;

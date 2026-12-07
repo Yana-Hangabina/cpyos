@@ -281,6 +281,11 @@ void setJoinSecurityVariant(int variant);
 // on its own, so this is the only way to rule it out against the real AP.
 int restoreDriverConfig();
 
+// Set per attempt from the scanned access point's security type (WPA3-only requires
+// PMF). Left false for every path that has no scan result and for WPA2/transition
+// networks: requiring PMF globally refuses WPA2-only APs.
+void setJoinPmfRequired(bool required);
+
 // Brings the driver up once, early, before the font subsystem and the UI allocate.
 //
 // esp_wifi_init costs ~42.8 KB of internal DMA and this target never gives it back:

@@ -484,7 +484,9 @@ void WeReadActivity::onEnter() {
   weread_time_sync::setForegroundBusy(true);
   Activity::onEnter();
   if (!WeReadBrowse::clearLegacyWorkspace()) LOG_ERR("WR", "legacy browse workspace cleanup failed");
-  NetworkStartup::prepare(renderer);
+  // ★ No reclaim on entry: the shelf does not join until the user opens a page or
+  // refreshes, and the release would be spent on the shelf's own UI before then.
+  // setMode() reclaims at the join, where the handshake actually needs the room.
   disclaimerSelected_ = 0;
   disclaimerSaveFailed_ = false;
   manageSelected_ = 0;

@@ -101,6 +101,24 @@ void testRejectionNeedsToPersist() {
         "at the bound the rejection is reported");
 }
 
+void testSecurityProfiles() {
+  using P = wifi_attempt::SecurityProfile;
+  check(wifi_attempt::securityProfileFor(wifi_attempt::kAuthWpa3Psk) == P::PmfRequired,
+        "WPA3-only requires PMF");
+  check(wifi_attempt::securityProfileFor(wifi_attempt::kAuthWpa2Psk) == P::Default,
+        "WPA2 does not require PMF (requiring it would refuse WPA2-only APs)");
+  check(wifi_attempt::securityProfileFor(wifi_attempt::kAuthWpa2Wpa3Psk) == P::Default,
+        "the transition network stays on the default profile");
+  check(wifi_attempt::securityProfileFor(wifi_attempt::kAuthWpa2Enterprise) == P::Unsupported,
+        "enterprise is named unsupported instead of failing as a generic error");
+  check(wifi_attempt::securityProfileFor(wifi_attempt::kAuthWep) == P::Unsupported,
+        "WEP is below the driver's floor");
+  check(wifi_attempt::securityProfileFor(wifi_attempt::kAuthWpaPsk) == P::Unsupported,
+        "WPA-only is below the driver's floor");
+  check(wifi_attempt::securityProfileFor(-1) == P::Default,
+        "an SSID with no scan result keeps the shipping default");
+}
+
 void testStatusNumbersMatchTheCore() {
   // These are the values wl_status_t actually has; a silent change upstream
   // would make every rule above compare the wrong numbers.
@@ -249,6 +267,7 @@ int main() {
   testIssuedPaths();
   testPolledFailure();
   testRejectionNeedsToPersist();
+  testSecurityProfiles();
   testStatusNumbersMatchTheCore();
   testLinkPhase();
   testFailureClassification();

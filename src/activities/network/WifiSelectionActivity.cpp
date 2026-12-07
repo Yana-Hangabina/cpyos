@@ -733,6 +733,7 @@ void WifiSelectionActivity::processWifiScanResults() {
       network.ssid = ssid;
       network.rssi = rssi;
       network.isEncrypted = (WiFi.encryptionType(i) != WIFI_AUTH_OPEN);
+      network.auth = static_cast<int8_t>(WiFi.encryptionType(i));
       network.hasSavedPassword = WIFI_STORE.hasSavedCredential(network.ssid);
       // ★ Only for saved networks, so this stays a handful of lines: "the password is
       // right but the AP says no" (802.11 reason 2/202) is a security-suite mismatch, and
@@ -751,6 +752,7 @@ void WifiSelectionActivity::processWifiScanResults() {
     } else if (rssi > it->rssi) {
       it->rssi = rssi;
       it->isEncrypted = (WiFi.encryptionType(i) != WIFI_AUTH_OPEN);
+      it->auth = static_cast<int8_t>(WiFi.encryptionType(i));
     }
   }
 
@@ -1063,6 +1065,34 @@ void WifiSelectionActivity::attemptConnection() {
   connectedIP.clear();
   connectionError.clear();
   requestUpdate();
+
+  // What the access point's beacon says about its security. The scan kept it on the
+  // list row; a saved network the scan did not see stays unknown (-1) and keeps the
+  // shipping profile. Two answers are not "connect differently" but "cannot connect on
+  // this stack" (enterprise/DPP, WEP/WPA below the driver's floor): refusing here names
+  // the cause instead of turning it into a generic failure after the first 202. WPA3-only
+  // turns PMF from capable to required; leaving that on for WPA2-only APs would break
+  // them, which is why it is per attempt.
+  int scannedAuth = -1;
+  for (const auto& n : networks) {
+    if (!n.isHiddenPlaceholder && n.ssid == selectedSSID) {
+      scannedAuth = n.auth;
+      break;
+    }
+  }
+  const wifi_attempt::SecurityProfile security =
+      wifi_attempt::securityProfileFor(scannedAuth < 0 ? -1 : static_cast<int>(scannedAuth));
+  if (security == wifi_attempt::SecurityProfile::Unsupported) {
+    const char* cause = wifi_attempt::unsupportedSecurityName(static_cast<int>(scannedAuth));
+    char net[24];
+    wifi_attempt::describeSsid(selectedSSID.c_str(), net, sizeof(net));
+    recordFailure(wifi_attempt::FailureKind::General, cause);
+    LOG_ERR("WIFI", "unsupported security: network=%s auth=%d (%s)", net, static_cast<int>(scannedAuth), cause);
+    state = WifiSelectionState::CONNECTION_FAILED;
+    requestUpdate();
+    return;
+  }
+  NetworkStartup::setJoinPmfRequired(security == wifi_attempt::SecurityProfile::PmfRequired);
 
   WiFi.persistent(false);  // Credentials are managed by WifiCredentialStore; suppress SDK NVS auto-connect
   waitingForAddress_ = false;

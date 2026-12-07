@@ -4767,3 +4767,59 @@ RTC）join → `DMA 4,399` → 202 风暴。⇒ 变量就是"associate 时可用
 `DMA 2,187–5,391`，join 仍然 202。同一命令在首页（无面板）以 ~11 KB 连上，说明是**面板自身
 4–6 KB 的 UI 占用**。下一刀要么在 join 前释放面板的列表/系统字库面（需要配对的 re-begin），
 要么缩小面板的常驻占用；不能靠"再等一会"。
+
+### 27.7 把"射频储备"收成一条规则：join 才回收，系统字库面也算储备（2026-12-05，dev，真机矩阵）
+
+27.6 之后设置→WiFi 已恢复，但"所有入口都能调起"还差一条规则和一次归因。本轮把两者都做了，
+并在真机上把六种上下文逐一连上（同一 AP、同一凭据，`WIFIPS status=3` 为通过）。
+
+**规则：`prepare()` 只在真正发命令的那一刻调，屏幕进入时不调。** 0.8.2 起"进入即回收"是
+为了治缺字，但它把射频储备变成了屏幕临时缓冲：浏览器/微信读书/晋江书架/待机页在 `onEnter`
+释放 7.5 KB，真正 join 在几十秒之后，中间全被自己的列表吃掉。现在这些入口的 `onEnter` 不再
+调用；`setMode()` 在 join 那一刻回收。门禁把这条写成机器规则：`::onEnter()` 体内出现
+`NetworkStartup::prepare()` 即红（唯一豁免是 WiFi 选择面板——它的扫描本身要拉起驱动），
+并用注入验证过有牙。
+
+**归因：那 6-10 KB 是系统字库面，不是 SD 字体。** `unloadSupplementFonts` 只释放 Font Extras
+与 SD 家族；UI 的 CJK 面由系统字库包（`system_font_pack`）持有，`prepare()` 从来碰不到它。
+新增 `system_font_pack::releaseFaces()`：卸掉所有已注册面、保留 pack 缓冲与 ready 状态，
+配对 restore 里的 `typography::apply() -> configure()` 从常驻缓冲重建（实测重建 ~520-780 ms）。
+实测同一 join 的回收量：首页 `3,535 → 18,507`（此前 11,007），面板 tap 时 `13.0 KB`（此前
+`2.4–5.8 KB`），面板打开时 13.4 KB，晋江书架 20.0 KB，浏览器 20.1 KB。
+
+**PDF 阅读器是另一类：它进入时深度释放射频，我们的冷启动门用 boot 的 43 KB 拒绝了它。**
+实测深度释放只退回 **24,872 B**（lwIP 那侧还在），同一时刻 38.6 KB 就能初始化并连上；
+而门拒绝之后 Arduino 核心自己的 `mode()` 又把驱动初始化了——这正是单一属主规则要防的
+"第二个不受门管的 owner"。现在 `g_driverDeepReleased` 由 `releaseRadioDeep()` 置位、
+成功 bring-up 清除；`prepare()` 的需求与门分别改用 26 KB / 30 KB 的深度释放档。PDF 里 join
+现在走本模块：`avail 38,727 / target 38,912`（只差 185 B，日志降为 INF），`WiFi mode ready`
+后 `DMA 13,563`，连上，截图确认页面中文完整（字库面已重建）。
+
+**兼容性分档（P1）。** `wifi_attempt::securityProfileFor(auth)`：WPA3-only → PMF required
+（每次 attempt 由扫描结果设置，不全局开，否则 WPA2-only 会被拒）；WPA2/WPA3 过渡与 WPA2 →
+默认；企业（802.1X）/WEP/WPA-only/WAPI/DPP/WPA3-ENT-192 → **预检拒绝并给出名字**，不再等一个
+通用 202。企业网需要 `esp_wpa2` 与一套凭据 UI，是明确的不做项；WEP/WPA 被驱动夹在 WPA2
+下限（写 OPEN 回读 3），属"硬件可、驱动不可"。宿主测试含两条变异（WPA3 不要求 PMF、
+企业网当可连）。
+
+**现场自证（P3）。** `lastFailureDetail()` 追加 `dma=<当前 DMA free>`；reclaim 后仍低于目标时
+打一行（低于 bring-up 底线是 ERR，只在目标与底线之间是 INF）。以后现场报告能直接分开
+"头寸不足"与"AP 拒绝"。
+
+**真机矩阵（readpico，同一 AP，均 `status=3`）**
+
+| 上下文 | join 时 DMA | 结果 |
+|---|---|---|
+| 首页（bench，同 boot 两次） | 17.5 / 18.5 KB | 连上 |
+| 设置→WiFi 面板（点行） | 13.0 KB | 连上 |
+| 面板打开时（bench join） | 13.4 KB | 连上 |
+| 晋江书架 | 20.0 KB | 连上；恢复后书架中文正常 |
+| 浏览器 | 20.1 KB | 连上 |
+| PDF 阅读器（深度释放后） | 13.6 KB | 连上；恢复后页面中文正常 |
+
+**P0-c 私有仓**：`repos/cpyos-jjwxc` 已同步并推送 `07c4f60`（含本轮之前未推的缓存引擎与
+packaging 容错、以及本轮的 phase 等待/`releaseRadio()`/书架 onEnter 去回收）。宿主套件
+cache queue / chapter rules / mock book / pack report 全 PASS。
+
+**仍未闭**：Plus shell 未重链；C3/X4 未构建；企业网/WEP 明确不支持；首个 202 后由驱动自愈
+（4.4 s，面板等 6 s）在退避更长的 AP 上是否够，未测；空口扫描之外的多 BSSID 选点沿用现状。

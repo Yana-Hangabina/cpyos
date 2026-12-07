@@ -2629,6 +2629,22 @@ void loop() {
           const int space = cmd.indexOf(' ');
           activity->debugOpenPanel(space > 0 ? cmd.substring(space + 1).toInt() : 1);
         }
+      } else if (cmd.startsWith("LS")) {
+        // Bench-only: what is actually on the card. The recent-books cards outlive the
+        // files, so driving a reader scenario needs the real path, not a remembered one.
+        String path = cmd.length() > 3 ? cmd.substring(3) : String("/BOOKS");
+        path.trim();
+        if (path.isEmpty()) path = "/BOOKS";
+        const auto files = Storage.listFiles(path.c_str());
+        logSerial.printf("LS %s: %u\n", path.c_str(), static_cast<unsigned>(files.size()));
+        for (const auto& f : files) logSerial.printf("  %s\n", f.c_str());
+      } else if (cmd.startsWith("GOBOOK ")) {
+        // The real reader entry: ActivityManager dispatches EPUB/PDF/TXT and owns the
+        // reader state. The READ command above constructs EpubReaderActivity directly,
+        // which is the wrong class for a PDF/TXT book (it exits immediately).
+        String path = cmd.substring(7);
+        path.trim();
+        if (!path.isEmpty()) activityManager.goToReader(std::string(path.c_str()));
       } else if (cmd.startsWith("READ")) {
         String path = "/BOOKS/embedded-font-test.epub";
         const int space = cmd.indexOf(' ');
