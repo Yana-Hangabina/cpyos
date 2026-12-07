@@ -4821,5 +4821,13 @@ RTC）join → `DMA 4,399` → 202 风暴。⇒ 变量就是"associate 时可用
 packaging 容错、以及本轮的 phase 等待/`releaseRadio()`/书架 onEnter 去回收）。宿主套件
 cache queue / chapter rules / mock book / pack report 全 PASS。
 
-**仍未闭**：Plus shell 未重链；C3/X4 未构建；企业网/WEP 明确不支持；首个 202 后由驱动自愈
-（4.4 s，面板等 6 s）在退避更长的 AP 上是否够，未测；空口扫描之外的多 BSSID 选点沿用现状。
+**Plus 侧（2026-12-07，e4p 已接）**：完整 shell 重链通过（6,309,888 B），并抓到一个真实的
+端口差异——bring-up 诊断里的 `getCpuFrequencyMhz()` 是 Arduino API，Plus 没有；改成
+`cpuFrequencyMhz()`（simulator 0 / Plus 固定 240 / Arduino 真值）。readpico 复建同绿，
+Plus 逐 TU 的 `-Wno-error` 旗标下只剩既有的枚举混用警告。**真机 STA 连接未能验**：这台 e4p
+的 SD 卡四个档位全部 `sdmmc_card_init failed (0x107, ESP_ERR_TIMEOUT)`，凭据库在卡上
+⇒ `wifisaved` 报 0 个网络，无法从控制台驱动"已存网络"的连接（`wificonnect` 需要明文口令，
+不写进串口）。⇒ 待插好卡后再跑一次 `wificonnect_saved`；AP 拉起路径同属未验。
+
+**仍未闭**：C3/X4 未构建；企业网/WEP 明确不支持；首个 202 后由驱动自愈（4.4 s，面板等 6 s）
+在退避更长的 AP 上是否够，未测；空口扫描之外的多 BSSID 选点沿用现状。

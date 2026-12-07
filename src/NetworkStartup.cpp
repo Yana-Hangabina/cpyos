@@ -121,6 +121,20 @@ std::atomic<uint32_t> g_renderMemoryArmedAtMs{0};
 // single-owner rule exists to prevent.
 std::atomic<bool> g_driverDeepReleased{false};
 
+// The bring-up log must not assume Arduino's API: the Plus port has no
+// getCpuFrequencyMhz(), and it never scales down anyway (fixed 240 MHz), so the
+// answer there is a constant. readpico's power manager does scale, which is the
+// case this line exists to catch.
+unsigned cpuFrequencyMhz() {
+#if defined(SIMULATOR)
+  return 0;
+#elif defined(CROSSPOINT_PLUS_PORT)
+  return 240;
+#else
+  return static_cast<unsigned>(getCpuFrequencyMhz());
+#endif
+}
+
 // Defined further down; prepare() reads it to decide how much of the radio's pool a
 // bring-up still has to pay for.
 bool stationDriverResident();
@@ -1483,8 +1497,7 @@ bool setModeInternal(GfxRenderer* renderer, const wifi_mode_t mode) {
   // The CPU frequency at the moment the driver is initialised decides PHY
   // calibration; log it before anything boosts it. If this reads 80 MHz, the bring-up
   // is being calibrated in the low-power state and the fix is the power lock, not Wi-Fi.
-  LOG_INF("NET", "cpu before radio bring-up: %u MHz (mode=%d)", static_cast<unsigned>(getCpuFrequencyMhz()),
-          static_cast<int>(WiFi.getMode()));
+  LOG_INF("NET", "cpu before radio bring-up: %u MHz (mode=%d)", cpuFrequencyMhz(), static_cast<int>(WiFi.getMode()));
   // A pending SNTP DNS callback is what makes lwIP assert when association
   // clears the DNS cache; hold the clock off for the whole radio session.
   const bool wasOff = WiFi.getMode() == WIFI_MODE_NULL;
