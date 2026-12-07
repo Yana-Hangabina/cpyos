@@ -160,8 +160,31 @@ bool HalStorage::recoverAfterWriteFailure() {
   // _lock_close (field: stage-12 panic on the fifth wake).
   if (cpyos_sd_is_write_protected()) {
     (void)cpyos_sd_take_io_error();
-    fprintf(stderr, "[SD] recover: write-protected/full card; nothing to remount\n");
-    return false;
+    if (!cpyos_sd_readonly_is_escapable()) {
+      fprintf(stderr, "[SD] recover: write-protected/full card; nothing to remount\n");
+      return false;
+    }
+    // ★ The read-only verdict came from the mount-time 4 KiB write test, and that
+    // verdict is not a property of the card here: with the flag set, a raw POSIX
+    // 4 KiB write (console `sdwrite`) and a later plain remount both succeed on
+    // the same card (2026-12-04, repeated 2026-12-07). Leaving the flag in place
+    // locks every firmware write for the rest of the boot -- the field's "card
+    // cannot be read or written" with a healthy card. Escape it once with the same
+    // safe park + remount the write path uses, but without the write test that
+    // produced the verdict. A true EROFS/EACCES/ENOSPC card never reaches here.
+    fprintf(stderr, "[SD] recover: read-only came from the write test; plain remount\n");
+    HalPowerManager::pauseSdWriters();
+    const bool parked = quiesceForLightSleep();
+    bool restored = false;
+    if (parked) restored = restoreAfterLightSleep(/*verifyWrites=*/false);
+    HalPowerManager::resumeSdWriters();
+    if (!parked || !cpyos_sd_is_mounted()) {
+      fprintf(stderr, "[SD] recover: plain remount failed\n");
+      return false;
+    }
+    (void)restored;
+    fprintf(stderr, "[SD] recover: write path restored after a false read-only verdict\n");
+    return true;
   }
   // This failure is being handled here; do not let the health task treat the
   // same flag as a second, independent wedge (that would demote twice).
@@ -205,6 +228,20 @@ bool HalStorage::recoverAfterWriteFailure() {
 // C entry point for the port's main task (the SD health watchdog) and the shell.
 extern "C" bool cpyos_sd_recover_now(void) {
   return HalStorage::getInstance().recoverAfterWriteFailure();
+}
+
+// Console-only plain remount: the safe writer pause and the parked-handle registry,
+// but no write test. The verified recovery re-runs the 4 KiB test that produced the
+// false read-only verdict on this card, so a bench `sdremount` must not go through
+// it. Same sequence the field's plain remount used, minus the unsafe raw call.
+extern "C" bool cpyos_sd_remount_plain_safe(void) {
+  HalPowerManager::pauseSdWriters();
+  const bool parked = HalStorage::getInstance().quiesceForLightSleep();
+  bool restored = false;
+  if (parked) restored = HalStorage::getInstance().restoreAfterLightSleep(/*verifyWrites=*/false);
+  HalPowerManager::resumeSdWriters();
+  (void)restored;
+  return parked && cpyos_sd_is_mounted();
 }
 
 // Install the writers that must stay off the card while it is unmounted. The
@@ -968,8 +1005,79 @@ bool HalStorage::rename(const char *oldPath, const char *newPath) {
   ensureParentDirectories(n);
   return ::rename(o.c_str(), n.c_str()) == 0;
 }
+// Move a fully written temp file over `path`.
+//
+// This used to be a bare rename, and on this port that is NOT a replace: POSIX
+// rename goes through esp_vfs_fat's fatfs_rename straight into FatFs f_rename,
+// which refuses an existing destination (components/fatfs/src/ff.c returns
+// FR_EXIST, surfaced as -1). The Read Pico HAL documents and implements the
+// opposite contract -- freeink-sdk SDCardManager.h:68 "FAT rename does not replace
+// an existing file, so the old one is removed first" -- and all shared code is
+// written against that: BookKey::write, HttpDownloader, TxtCache, FontExtras,
+// ConvertedBooks, PluginHost, Fb2, SystemCoreFont. Every one of them fails on the
+// SECOND write to the same path here: a re-downloaded data pack, a rebuilt annotation
+// file, or an EPUB content key that has to be re-wrapped. The orphaned
+// `/JJWXC/<book>.epub.key.tmp` found on the bench card on 2026-12-04 is the fingerprint
+// of exactly that: the temp file was written, the swap was refused, and the caller
+// reported a packaging failure. (That particular report turned out to be caused by a
+// different defect -- one undecryptable chapter aborting the whole EPUB build; see
+// src/jjwxc/app/JjwxcPackReport.h -- but the refused swap was real and is fixed here.)
+// Three call sites had already grown private workarounds for this missing HAL
+// behaviour (SystemCoreFont::writeFile, the PDF engine installer, the plugin
+// installer) instead of this being fixed here; it is fixed here now.
+//
+// Contract: rename when nothing is in the way, remove-then-rename over an existing
+// entry, and if the pair still fails, stream the temp file over the target in
+// place. Atomicity is the thing lost in that last corner, not the file: callers
+// re-validate size/CRC/tag after the swap, and a wedged directory entry that
+// cannot be unlinked must not turn a complete temp file into a reported failure.
 bool HalStorage::replaceFile(const char *tmpPath, const char *path) {
-  return rename(tmpPath, path);
+  if (tmpPath == nullptr || path == nullptr) {
+    return false;
+  }
+  if (!exists(path)) {
+    if (rename(tmpPath, path)) {
+      return true;
+    }
+  } else if (remove(path) && rename(tmpPath, path)) {
+    return true;
+  }
+  if (!exists(tmpPath)) {
+    // The temp file is gone and the target was not replaced: there is nothing to
+    // install. Say so instead of reporting a swap that never happened.
+    fprintf(stderr, "[SDR] replace %s -> %s lost its temp file\n", tmpPath, path);
+    return false;
+  }
+  fprintf(stderr, "[SDR] replace %s -> %s needs an in-place overwrite\n", tmpPath, path);
+  HalFile src;
+  HalFile dst;
+  if (!openFileForRead("SD", tmpPath, src) || !openFileForWrite("SD", path, dst)) {
+    if (src) {
+      src.close();
+    }
+    return false;
+  }
+  uint8_t buffer[1024];
+  bool copied = true;
+  int got = 0;
+  while ((got = src.read(buffer, sizeof(buffer))) > 0) {
+    if (dst.write(buffer, static_cast<size_t>(got)) != static_cast<size_t>(got)) {
+      copied = false;
+      break;
+    }
+  }
+  if (got < 0) {
+    copied = false;
+  }
+  dst.flush();
+  dst.close();
+  src.close();
+  if (!copied) {
+    return false;
+  }
+  // The copy installed the bytes; drop the temp so the next attempt starts clean.
+  remove(tmpPath);
+  return true;
 }
 static bool removeDirRecursive(const std::string &full) {
   DIR *d = opendir(full.c_str());

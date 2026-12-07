@@ -4824,10 +4824,36 @@ cache queue / chapter rules / mock book / pack report 全 PASS。
 **Plus 侧（2026-12-07，e4p 已接）**：完整 shell 重链通过（6,309,888 B），并抓到一个真实的
 端口差异——bring-up 诊断里的 `getCpuFrequencyMhz()` 是 Arduino API，Plus 没有；改成
 `cpuFrequencyMhz()`（simulator 0 / Plus 固定 240 / Arduino 真值）。readpico 复建同绿，
-Plus 逐 TU 的 `-Wno-error` 旗标下只剩既有的枚举混用警告。**真机 STA 连接未能验**：这台 e4p
-的 SD 卡四个档位全部 `sdmmc_card_init failed (0x107, ESP_ERR_TIMEOUT)`，凭据库在卡上
-⇒ `wifisaved` 报 0 个网络，无法从控制台驱动"已存网络"的连接（`wificonnect` 需要明文口令，
-不写进串口）。⇒ 待插好卡后再跑一次 `wificonnect_saved`；AP 拉起路径同属未验。
+Plus 逐 TU 的 `-Wno-error` 旗标下只剩既有枚举混用警告。**真机 STA 连接未能验**，原因不是卡
+本身（用户确认卡已插好且是好的）：刷完后的第一次启动（t=2.3 s，早于我任何串口动作）就在六个
+档位全部 `sdmmc_init_ocr ... 0x107` 超时，说明卡的 ACMD41 无应答。接着每个串口会话都会复位
+SoC 再跑一遍注定失败的挂载阶梯——这正是 lessons「不要在 open/重启的窗口里判 SD」那一条：
+SoC 复位不停卡的 3.3 V，卡被停在某个命令中途后不会随 SoC 自行恢复。软件侧已试 `sdhealth 0` /
+`sdremount`（write-wedge 的文档解法，前提是卡还能挂上；这里连 init 都过不去），控制台随后
+被 FATFS/复位卡住。⇒ **需要一次整机断电（PMU 关机后再开机）**，卡才会重新上电。断电复起后
+再验 `mounted + write-verified`，然后用 `wificonnect_saved` 跑 STA（不写明文口令）。
+
+**断电后复现出了历史里那类"误判无逃逸"，已修并真机闭环**（2026-12-07）：卡挂上、六档
+`write test: read-back mismatch` → 兜底 `mounted 1-bit SD at 1000 kHz read-only`；同一轮控制台
+`sdwrite: PASS (4096 bytes)`、`putfile` 4 KiB/16 B 也 PASS —— **卡能写，是挂载时的写自证误判**
+（lessons「拦人的是门，不是卡」第三次成立）。另发现控制台 `sdremount` 走裸 BSP 重挂，FATFS 有
+活句柄时会复位（本轮实测 remount 后直接新启动阶梯）。修法：
+
+- `sd_mount_card` 记录只读判定的来源：真 `EROFS/EACCES/ENOSPC` vs **写自证失败**，新增
+  `cpyos_sd_readonly_is_escapable()`；真只读/满卡维持原判。
+- `HalStorage::recoverAfterWriteFailure()` 对可逃逸判定做一次**安全的 plain remount**
+  （pause writers + park + `restoreAfterLightSleep(false)`）；成功即清标志。
+- `sdHealthTask` 每 boot 对可逃逸判定尝试一次（它不产生 I/O error，原分支看不到）。
+- 控制台 `sdremount` 改走 `cpyos_sd_remount_plain_safe()`（pause + park + plain remount），
+  不再用会复位的裸重挂，也不再走会重跑写自证的 verified 恢复。
+
+**真机验证（新镜像，两槽）**：boot `8.0 s` 健康任务 `read-only came from the write test;
+trying a plain remount` → `14.5 s mounted 4-bit SD at 20000 kHz (attempt 1, no write test)` →
+`write path restored after a false read-only verdict`；控制台 `sdremount` 安全返回；
+`sdwrite: PASS (4096 bytes)`；`wifisaved: 3 network(s)`；`wificonnect_saved` →
+`result=3 status=3 ip=192.168.101.18` —— **e4p 的 STA 连接首次在本轮矩阵中验过**。
+刷写：S31 的 USB-JTAG 第一次在第一 chunk 掉线（`chip stopped responding`），拔插 USB 后
+chunked 刷写两槽全过。
 
 **仍未闭**：C3/X4 未构建；企业网/WEP 明确不支持；首个 202 后由驱动自愈（4.4 s，面板等 6 s）
 在退避更长的 AP 上是否够，未测；空口扫描之外的多 BSSID 选点沿用现状。

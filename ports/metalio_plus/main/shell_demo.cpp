@@ -148,6 +148,8 @@ extern "C" void plus_epd_set_transient_wave(int value);
 extern "C" int plus_epd_transient_wave(void);
 extern "C" void plus_boot_hang_request(void);
 extern "C" void plus_sd_health_pause(void);
+extern "C" bool cpyos_sd_recover_now(void);
+extern "C" bool cpyos_sd_remount_plain_safe(void);
 extern "C" void plus_sd_health_resume(void);
 #include "I18n.h"
 #include "I18nPack.h"
@@ -734,6 +736,17 @@ extern "C" void cpyos_shell_demo(void) {
     if (nvsErr != ESP_OK) {
         printf("plus boot: nvs init failed: %s\n", esp_err_to_name(nvsErr));
     }
+#if defined(CROSSPOINT_BOOKSOURCE_JJWXC)
+    // The background cache queue lives in the private component and is driven
+    // from the loop, but `src/main.cpp` (which owns those two calls on every
+    // other target) is excluded from this build (cpyos_app/CMakeLists.txt:42).
+    // Without them the service never sets `started`, so every enqueue answers
+    // Invalid and the queue page is a permanently empty screen. Storage is
+    // mounted by main.c before this function runs, which is what start() needs
+    // to read the queue file; WiFi.status() answers DISCONNECTED before the
+    // driver exists, so starting here cannot touch the radio.
+    booksource::start();
+#endif
     // The transfer page lives in the activity component; these hooks are the
     // only link between it and the HTTP/WebSocket servers in this component.
     plus_transfer::setHooks({transferStartHook, transferStopHook, transferStatusHook, usbStartHook});
@@ -1251,9 +1264,12 @@ void consoleSdRename(const char* args) {
 }
 
 void consoleSdRemount() {
-    printf("sdremount: unmounting and remounting the card\n");
+    // Through HalStorage: it owns the descriptor registry and pauses the writers,
+    // so the unmount cannot trip _lock_close. The raw BSP remount used to be called
+    // here and reset the device when the FATFS volume had live handles.
+    printf("sdremount: safe unmount/remount\n");
     fflush(stdout);
-    const bool ok = cpyos_sd_remount();
+    const bool ok = cpyos_sd_remount_plain_safe();
     printf("sdremount: %s\n", ok ? "ok" : "FAILED");
 }
 
@@ -4135,6 +4151,21 @@ extern "C" void cpyos_shell_loop(void) {
         }
     }
     activityManager.loop();
+#if defined(CROSSPOINT_BOOKSOURCE_JJWXC)
+    // Same pair as src/main.cpp:3880-3888. poll() is what notices the radio came
+    // back, what applies a deferred enqueue, and what wakes the worker for a row
+    // that is ready to run; jobRevision() repaints the pages that show the badge
+    // so a running whole-book cache is visible without touching the screen.
+    booksource::poll();
+    {
+        static uint32_t lastCacheBadgeVersion = 0;
+        const uint32_t cacheBadgeVersion = booksource::jobRevision();
+        if (cacheBadgeVersion != lastCacheBadgeVersion) {
+            lastCacheBadgeVersion = cacheBadgeVersion;
+            if (!activityManager.isStandbyActivity()) activityManager.requestUpdate();
+        }
+    }
+#endif
     // Crash ambience (heap/psram/uptime) for the screen a panic boot shows; the
     // shared main samples this once a second, this port has its own loop.
     {

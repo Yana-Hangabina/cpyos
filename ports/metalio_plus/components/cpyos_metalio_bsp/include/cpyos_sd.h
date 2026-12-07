@@ -20,6 +20,9 @@ void cpyos_sd_demote_profile(void);
 /* True when the card mounted only after the filesystem refused the write test
  * (write-protect switch or full volume). Recovery must not remount-loop. */
 bool cpyos_sd_is_write_protected(void);
+// True when the read-only verdict came from the mount-time write test rather than
+// from a card that reported EROFS/EACCES/ENOSPC. Only that verdict is escapable.
+bool cpyos_sd_readonly_is_escapable(void);
 
 /* Consume a failed data-block transfer recorded by the SDMMC host hook. */
 bool cpyos_sd_take_io_error(void);

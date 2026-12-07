@@ -72,6 +72,11 @@ static atomic_bool s_sdIoError = false;
 // The filesystem itself refused the write (EROFS/EACCES/ENOSPC): remounting
 // will not help and must not loop.
 static bool s_sdWriteProtected = false;
+// Why the read-only verdict was taken. A failed 4 KiB write test (read-back
+// mismatch) is NOT the same fact as EROFS/EACCES/ENOSPC: the field has seen the
+// test fail while a raw POSIX 4 KiB write and a later plain remount both work
+// (2026-12-04 and again 2026-12-07). Only the test verdict is escapable.
+static bool s_sdReadOnlyByTest = false;
 
 static bool sdProfileCookieValid(const uint32_t stored) { return (stored & 0xFFFF0000u) == kProfileCookie; }
 
@@ -128,6 +133,7 @@ void cpyos_sd_demote_profile(void) {
 }
 
 bool cpyos_sd_is_write_protected(void) { return s_sdWriteProtected; }
+bool cpyos_sd_readonly_is_escapable(void) { return s_sdWriteProtected && s_sdReadOnlyByTest; }
 
 bool cpyos_sd_take_io_error(void) { return atomic_exchange(&s_sdIoError, false); }
 
@@ -372,6 +378,7 @@ static esp_err_t sd_mount_profile(sdmmc_host_t *host, const int native_flags, co
 static bool sd_mount_card(const bool writeVerify) {
     if (s_card != nullptr) return true;
     s_sdWriteProtected = false;
+    s_sdReadOnlyByTest = false;
     // Failures during the ladder are expected; they must not look like a wedge
     // to the health task after a lower profile succeeds.
     atomic_store(&s_sdIoError, false);
@@ -453,6 +460,7 @@ static bool sd_mount_card(const bool writeVerify) {
         const esp_err_t mountErr = sd_mount_profile(&host, native_flags, profile, &cfg);
         if (mountErr == ESP_OK && verify_mounted_card()) {
             s_sdWriteProtected = true;
+            s_sdReadOnlyByTest = readOnlyIndex < 0;
             atomic_store(&s_sdIoError, false);
             ESP_LOGW(TAG, "mounted %d-bit SD at %d kHz read-only; writes will report a storage error",
                      profile.width, profile.khz);

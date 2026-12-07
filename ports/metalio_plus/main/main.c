@@ -232,6 +232,7 @@ void plus_sd_health_resume(void) {
 
 static void sdHealthTask(void*) {
     int consecutiveFailures = 0;
+    bool readOnlyEscapeTried = false;
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(5000));
         if (!s_sdHealthEnabled) {
@@ -239,6 +240,22 @@ static void sdHealthTask(void*) {
             continue;
         }
         if (s_sdHealthPaused) continue;
+        // ★ A read-only mount taken by the mount-time write test is not a card
+        // property (raw writes and a plain remount succeed on the same card). It
+        // does not produce I/O errors, so the branch below would never see it:
+        // escape it once per boot, through the same safe remount the error path
+        // uses. A true EROFS/full card is not escapable and is left alone.
+        if (!readOnlyEscapeTried && cpyos_sd_is_write_protected()) {
+            readOnlyEscapeTried = true;
+            if (cpyos_sd_readonly_is_escapable()) {
+                ESP_LOGW(TAG, "SD health: read-only came from the write test; trying a plain remount");
+                if (cpyos_sd_recover_now()) {
+                    ESP_LOGW(TAG, "SD health: card back read-write after the false read-only verdict");
+                } else {
+                    ESP_LOGE(TAG, "SD health: plain remount failed; storage stays read-only");
+                }
+            }
+        }
         // The bench hook keeps the error latched until a recovery is attempted.
         if (s_sdHealthForceFail) cpyos_sd_note_io_error();
         if (!cpyos_sd_take_io_error()) {
