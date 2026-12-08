@@ -93,6 +93,14 @@ g++ -std=c++20 -O1 -Wall -Wextra -fsanitize=address,undefined \
     -I repos/crossmux/src -o /tmp/t_booksource \
     cpyos/src/BookSourceContractTest.cpp \
     repos/crossmux/src/booksource/BookSource.cpp && /tmp/t_booksource
+# Private-side host suites (each compiles the shipped header, then mutates it;
+# a mutation that merely breaks the build is reported as a failure, not as a pass)
+sh src/jjwxc/test/run_cache_queue_test.sh      # queue format, merge and checkpoints
+sh src/jjwxc/test/run_pack_report_test.sh      # packaging tolerance policy (JjwxcPackReport.h)
+sh src/jjwxc/test/run_chapter_rules_test.sh    # chapter title/ordinal rules
+sh src/jjwxc/test/run_mock_book_test.sh        # offline fixture book
+# Plus port: the shared main loop is NOT compiled here, so its hooks must be replayed
+python3 -m unittest ports.metalio_plus.test.test_port_jjwxc_wiring
 ```
 
 Expected: `37 checks, 0 failures`, and `nm firmware.elf | grep -c JjwxcActivity`
@@ -126,6 +134,19 @@ returns `0` for the public image.
    numbering, the icon enum numbering and the inert no-component behaviour.
 5. Any new reader hook goes through `booksource::ReaderHost` (or a declaration
    + stub pair) — never by including a private header.
+6. One unreadable chapter must never fail the whole EPUB build. `packageBook()` writes
+   the existing "本章尚未缓存" stub for a chapter whose file cannot be decrypted and
+   reports the id through `jjwxc_pack::Unreadable`; the caller then downgrades those
+   records to Missing (`JjwxcStore::invalidateCachedChapters`) so a later run refetches
+   them, and a report that overflowed its cap means the whole cache was written under a
+   different identity, so every cached record goes back. `JjwxcStore::ChapterState`
+   numbers are on-card bytes: convert at the reader boundary, never renumber.
+7. A port that compiles its own `loop()` must replay every one-time service hook the
+   shared `src/main.cpp` drives. The Plus excludes that file
+   (`cpyos_app/CMakeLists.txt`), so `booksource::start()/poll()/jobRevision()` are called
+   from `main/shell_demo.cpp`; skipping them leaves the tile, the queue page and the
+   badge all rendering an empty truth instead of failing loudly.
+   `ports/metalio_plus/test/test_port_jjwxc_wiring.py` diffs the two call sets.
 
 ## Concrete wiring (2026-11-04)
 
