@@ -73,6 +73,14 @@ class PageWiring(unittest.TestCase):
         self.assertIn('install-plan-readpico.json', page)
         self.assertIn('install-plan-plus.json', page)
 
+    def test_plus_first_install_warning_names_the_market_failure(self):
+        # The vendor market writes one app image at 0x10000. On the stock 5 MB
+        # slot layout that overwrites both app-slot headers; the page must tell
+        # the user to use the full install before they retry the market package.
+        self.assertIn('首次安装不要用无名/CloudZao', self.html)
+        self.assertIn('0x10000', self.html)
+        self.assertIn('AI 键就是', self.html)
+
 
 if __name__ == '__main__':
     unittest.main()
