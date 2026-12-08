@@ -80,9 +80,20 @@ export async function program({ plan, decision, state, loader, io, options = {},
     throw new Error('复核失败：分区表与预期不符');
   }
   if (decision.action === 'install') {
-    const boot = files.get(role(decision.parts, 'boot-app0').path);
-    const ota = await io.read(plan.otadataAddress, 0x2000, '复核启动记录');
-    if (!bytesEqual(ota, boot, boot.length)) throw new Error('复核失败：启动记录与预期不符');
+    // Read Pico's install plan carries boot_app0, so the OTA selection must
+    // equal the planned bytes. The Plus release does not publish boot_app0
+    // (it keeps the stock bootloader); in that case the only correct outcome
+    // is that the existing selection was not touched. The bootloader will
+    // pick app0 or app1, and both were written above.
+    const bootPart = role(decision.parts, 'boot-app0');
+    if (bootPart) {
+      const boot = files.get(bootPart.path);
+      const ota = await io.read(plan.otadataAddress, 0x2000, '复核启动记录');
+      if (!bytesEqual(ota, boot, boot.length)) throw new Error('复核失败：启动记录与预期不符');
+    } else if (state.otadataBytes) {
+      const ota = await io.read(plan.otadataAddress, 0x2000, '复核启动记录');
+      if (!bytesEqual(ota, state.otadataBytes)) throw new Error('复核失败：启动记录被意外改动');
+    }
   } else if (state.otadataBytes) {
     const ota = await io.read(plan.otadataAddress, 0x2000, '复核启动记录');
     if (!bytesEqual(ota, state.otadataBytes)) throw new Error('复核失败：启动记录被意外改动');

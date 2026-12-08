@@ -196,3 +196,50 @@ test('a table that did not change to the expected bytes fails the readback', asy
     /分区表与预期不符/,
   );
 });
+test('an install without boot_app0 leaves the stock OTA selection untouched', async () => {
+  const { entries, shas } = await dataSet();
+  const plan = await makePlan(entries, shas);
+  const ota = otaData([otaRecord(1, 0)]);
+  const device = fakeDevice([[0x8000, new Uint8Array(0x1000)], [0xe000, ota]]);
+  // The Plus release publishes the partition table and both app slots but no
+  // bootloader/boot_app0; the stock bootloader and its selection stay in place.
+  const parts = plan.parts
+    .filter((part) => part.role !== 'bootloader' && part.role !== 'boot-app0')
+    .map((part) => ({ ...part, source: entries[part.path] }));
+  const result = await program({
+    plan,
+    decision: decision(parts, 'install'),
+    state: { tableBytes: null, otadataBytes: ota },
+    loader: device.loader,
+    io: device.io,
+  });
+  assert.deepEqual(device.writes[0].map((file) => file.address), [0x8000, 0x10000, 0x610000, 0xed6000]);
+  assert.equal(result.cleared, false);
+  assert.deepEqual(device.store.get(0xe000), ota);
+});
+
+test('an install without boot_app0 refuses an unexpected OTA change', async () => {
+  const { entries, shas } = await dataSet();
+  const plan = await makePlan(entries, shas);
+  const ota = otaData([otaRecord(1, 0)]);
+  const changed = otaData([otaRecord(2, 1)]);
+  const device = fakeDevice([[0x8000, new Uint8Array(0x1000)], [0xe000, ota]]);
+  const realWrite = device.loader.writeFlash;
+  device.loader.writeFlash = async (args) => {
+    await realWrite(args);
+    device.store.set(0xe000, changed);
+  };
+  const parts = plan.parts
+    .filter((part) => part.role !== 'bootloader' && part.role !== 'boot-app0')
+    .map((part) => ({ ...part, source: entries[part.path] }));
+  await assert.rejects(
+    program({
+      plan,
+      decision: decision(parts, 'install'),
+      state: { tableBytes: null, otadataBytes: ota },
+      loader: device.loader,
+      io: device.io,
+    }),
+    /启动记录被意外改动/,
+  );
+});

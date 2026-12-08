@@ -14,14 +14,14 @@
  */
 
 import SparkMD5 from '../vendor/plus-flasher/spark-md5-3.0.2.js';
-import { ESPLoader, WebUSBSerialPort } from '../vendor/plus-flasher/esptool-js-0.7.0.js';
+import { ESPLoader, Transport } from '../vendor/plus-flasher/esptool-js-0.7.0.js';
 import { S31Transport } from '../vendor/plus-flasher/s31-transport.js';
 import * as s31 from './s31.js';
 import { sha256Hex } from './format.js';
 import { createReader } from './reader.js';
 import { detect } from './detect.js';
 import { decide, validatePlan } from './plan.js';
-import { program } from './session.js';
+import { program } from './session.js?v=20261202-session';
 
 const FILTERS = [{ usbVendorId: 0x303a }];
 const DEVICE_BY_CHIP = { 2: 'readpico', 32: 'plus' };
@@ -47,15 +47,59 @@ function securityFlags(info) {
   };
 }
 
+const CONNECT_TIMEOUT_MS = 30000;
+const KIND_LABEL = { s3: 'S3', s31: 'S31' };
+
+function withTimeout(promise, ms, message) {
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  });
+  return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * Build the esptool-js transport for a Web Serial port.
+ *
+ * The stock `Transport` owns a Web Serial port, its SLIP reader and connect().
+ * `WebUSBSerialPort` is the WebUSB/CH340 implementation: it has open/read/write
+ * but no connect() or readLoop(), so passing it to ESPLoader fails at
+ * `await this.transport.connect(...)` with "this.transport.connect is not a
+ * function". The S31 keeps its own transport for the chattier ROM/stub.
+ */
+export function createTransport(port, kind) {
+  return kind === 's31' ? new S31Transport(port) : new Transport(port, false, true);
+}
+
+/**
+ * Resolve a plan URL against the page. run() uses new URL('.', planUrl) to make
+ * the base for every part, and that constructor rejects a relative base.
+ */
+export function resolvePlanUrl(planUrl, baseHref = document.baseURI) {
+  return new URL(planUrl, baseHref).toString();
+}
+
+async function openLoader(loader, kind) {
+  const timeout = kind === 's31'
+    ? 'S31 下载握手超时。请关闭串口监视器或其它刷机页，拔掉 USB，按住 AI（BOOT）再插上，进入下载模式后重试。'
+    : 'S3 握手超时。请拔插 USB 后重试；Read Pico 没有按键下载模式。';
+  try {
+    await withTimeout(loader.main('usb_reset'), CONNECT_TIMEOUT_MS, timeout);
+  } catch (error) {
+    await disconnect(loader, null);
+    throw error;
+  }
+}
+
 async function connectWithKind(port, kind, log) {
   const terminal = {
     clean() {},
     write: (text) => log(String(text).trimEnd()),
     writeLine: (text) => log(String(text).trimEnd()),
   };
+  const transport = createTransport(port, kind);
   if (kind === 's31') {
     const stub = await s31.loadS31Stub(sha256Hex);
-    const transport = new S31Transport(port);
     const loader = new ESPLoader({
       transport,
       baudrate: 115200,
@@ -73,11 +117,10 @@ async function connectWithKind(port, kind, log) {
       await s31.runS31Stub(loader, stub, log);
       return loader.chip;
     };
-    await loader.main('usb_reset');
+    await openLoader(loader, kind);
     loader.runStub = originalRunStub;
     return { loader, kind };
   }
-  const transport = new WebUSBSerialPort(port);
   const loader = new ESPLoader({
     transport,
     baudrate: 921600,
@@ -85,7 +128,7 @@ async function connectWithKind(port, kind, log) {
     serialOptions: { bufferSize: 65536 },
     terminal,
   });
-  await loader.main('usb_reset');
+  await openLoader(loader, kind);
   return { loader, kind };
 }
 
@@ -105,15 +148,27 @@ async function disconnect(loader, port) {
 }
 
 async function connectAny(port, preferred, log) {
+  const alternate = preferred === 's31' ? 's3' : 's31';
   try {
     return await connectWithKind(port, preferred, log);
-  } catch (error) {
+  } catch (first) {
     // A failed first attempt leaves the transport unusable; close and try the
     // other flow once. The S31 ROM and the S3 USB-JTAG reset do not always
     // tolerate one another's traffic.
-    log(`按 ${preferred === 's31' ? 'S31' : 'S3'} 方式连接失败（${error.message}），换另一种方式重试`);
+    log(`按 ${KIND_LABEL[preferred]} 方式连接失败：${first.message}`);
     await disconnect(null, port);
-    return connectWithKind(port, preferred === 's31' ? 's3' : 's31', log);
+    try {
+      return await connectWithKind(port, alternate, log);
+    } catch (second) {
+      // Never let the fallback's error hide why the first flow failed. The
+      // user only sees one message, so it has to name both and the recovery.
+      log(`按 ${KIND_LABEL[alternate]} 方式连接也失败：${second.message}`);
+      throw new Error(
+        `连接设备失败。${KIND_LABEL[preferred]}：${first.message}；` +
+        `${KIND_LABEL[alternate]}：${second.message}。` +
+        '请确认设备已进入下载模式：拔掉 USB，按住 AI（BOOT）不放，再插上 USB，电脑出现串口后松手。',
+      );
+    }
   }
 }
 
@@ -137,7 +192,7 @@ async function reset(loader, kind) {
 
 /**
  * @param {object} options
- * @param {{readpico?: string, plus?: string}} options.planUrls absolute URLs
+ * @param {{readpico?: string, plus?: string}} options.planUrls plan URLs; relative values are resolved against the page
  * @param {'readpico'|'plus'} options.preferred device card the user picked
  * @param {object} options.ui callbacks (see README "installer events")
  */
@@ -184,8 +239,9 @@ export async function run({ planUrls, preferred = 'readpico', ui }) {
     chip.mac = mac;
     log(`${chip.name} · ${mac || 'MAC 未知'} · ${Math.round(flashBytes / 1024 / 1024)} MB Flash`);
 
-    const planUrl = planUrls[deviceKey];
-    if (!planUrl) throw new Error('这个版本没有该设备的网页安装清单，请下载完整包按文档手动刷写。');
+    const planHref = planUrls[deviceKey];
+    if (!planHref) throw new Error('这个版本没有该设备的网页安装清单，请下载完整包按文档手动刷写。');
+    const planUrl = resolvePlanUrl(planHref);
     stage('plan', '正在读取安装清单…', 0.1);
     const plan = await fetchPlan(planUrl);
 
