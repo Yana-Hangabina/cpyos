@@ -101,43 +101,79 @@ int main() {
   }
 
   // ------------------------------------------------------- shortlist ordering
+  // R2 is the self-owned origin but sits just before GitHub direct, not first:
+  // measured on e4p the r2.dev dev URL crawls (0-2 KB per 13-15 s) and a trickle
+  // resets the stalled counter, so leading with it pins the device to a dead route.
+  const std::string kR2 = dr::r2AssetUrl(kRaw, kMirrors, kMirrorCount, CrossMuxEndpoints::CPYOS_ASSET_R2_BASE);
+  CHECK(!kR2.empty());
+  CHECK(kR2.rfind("/fonts/NotoEmoji-Full.ttf") != std::string::npos);
+  // A firmware asset is not mirrored to R2, so it must not grow an R2 candidate.
+  CHECK(dr::r2AssetUrl("https://github.com/o/r/releases/download/v/readpico-firmware.bin", kMirrors, kMirrorCount,
+                       CrossMuxEndpoints::CPYOS_ASSET_R2_BASE).empty());
+
   {
-    // The corrected order, with a preferred route: preferred -> mirror -> github.
-    auto list = dr::buildGithubShortlist(kRaw, kMirrors[2], kMirrors, kMirrorCount, 3, 20000);
-    CHECK(list.size() == 3);
+    // preferred -> the two other mirrors -> r2 -> github.
+    auto list = dr::buildGithubShortlist(kRaw, kMirrors[2], kMirrors, kMirrorCount, 5, 20000);
+    CHECK(list.size() == 5);
     CHECK(list[0].label == "preferred");
     CHECK(list[0].url == std::string(kMirrors[2]) + kRaw);
     CHECK(list[1].label == "mirror");
     CHECK(list[1].url == std::string(kMirrors[0]) + kRaw);  // best mirror that isn't preferred
-    CHECK(list[2].label == "github");                        // direct is LAST, not second
-    CHECK(list[2].url == kRaw);
+    CHECK(list[2].label == "mirror");
+    CHECK(list[2].url == std::string(kMirrors[1]) + kRaw);
+    CHECK(list[3].label == "r2");
+    CHECK(list[3].url == kR2);
+    CHECK(list[4].label == "github");                        // direct is LAST
+    CHECK(list[4].url == kRaw);
     CHECK(list[0].timeoutMs == 20000);
   }
 
   {
-    auto list = dr::buildGithubShortlist(kRaw, "", kMirrors, kMirrorCount, 3, 8000);
-    CHECK(list.size() == 2);
+    // The 2026-12-07 failure: with nothing remembered and the slot budget at 3,
+    // the list was [mirror#1, r2, github] and the second-best mirror -- the only
+    // one that delivered bytes from the device -- was never a candidate.
+    auto list = dr::buildGithubShortlist(kRaw, "", kMirrors, kMirrorCount, 6, 8000);
+    CHECK(list.size() == 5);
     CHECK(list[0].label == "mirror");
     CHECK(list[0].url == std::string(kMirrors[0]) + kRaw);
-    CHECK(list[1].label == "github");
-    CHECK(list[1].url == kRaw);
+    CHECK(list[1].label == "mirror");
+    CHECK(list[1].url == std::string(kMirrors[1]) + kRaw);
+    CHECK(list[2].label == "mirror");
+    CHECK(list[2].url == std::string(kMirrors[2]) + kRaw);
+    CHECK(list[3].label == "r2");
+    CHECK(list[4].label == "github");
+  }
+
+  {
+    // A tight budget still prefers a mirror over r2/github, and stops at 3.
+    auto list = dr::buildGithubShortlist(kRaw, "", kMirrors, kMirrorCount, 3, 8000);
+    CHECK(list.size() == 3);
+    CHECK(list[0].label == "mirror");
+    CHECK(list[0].url == std::string(kMirrors[0]) + kRaw);
+    CHECK(list[1].label == "mirror");
+    CHECK(list[1].url == std::string(kMirrors[1]) + kRaw);
+    CHECK(list[2].label == "mirror");
+    CHECK(list[2].url == std::string(kMirrors[2]) + kRaw);
   }
 
   {
     auto list = dr::buildGithubShortlist(kRaw, "", kMirrors, kMirrorCount, 8, 6000, true);
-    CHECK(list.size() == 4);  // 3 mirrors + github; advertised duplicates github
+    CHECK(list.size() == 5);  // 3 mirrors + r2 + github; advertised duplicates github
     CHECK(list[0].url == std::string(kMirrors[0]) + kRaw);
     CHECK(list[1].url == std::string(kMirrors[1]) + kRaw);
     CHECK(list[2].url == std::string(kMirrors[2]) + kRaw);
-    CHECK(list[3].url == kRaw);
+    CHECK(list[3].label == "r2");
+    CHECK(list[4].url == kRaw);
   }
 
   {
-    // THE ordering rule, stated directly: no mirror may ever sit behind github direct.
+    // THE ordering rule: no mirror may sit behind github direct, and R2 follows the
+    // mirrors so a dead self-owned origin cannot shadow a healthy one.
     auto list = dr::buildGithubShortlist(kRaw, "", kMirrors, kMirrorCount, 0, 6000, true);
     const int github = firstWith(list, "github");
-    CHECK(github == lastWith(list, "mirror") + 1);
-    CHECK(github >= 0);
+    const int r2 = firstWith(list, "r2");
+    CHECK(github == lastWith(list, "mirror") + 2);
+    CHECK(r2 == github - 1);
     for (size_t i = 0; i < list.size(); ++i) {
       if (list[i].label != "mirror") continue;
       CHECK(static_cast<int>(i) < github);
@@ -149,14 +185,14 @@ int main() {
     auto list = dr::buildGithubShortlist(kRaw, kMirrors[0], kMirrors, kMirrorCount, 0, 6000, true);
     CHECK(list[0].label == "preferred");
     CHECK(firstWith(list, "github") == static_cast<int>(list.size()) - 1);
-    CHECK(list.size() == 4);
+    CHECK(list.size() == 5);
   }
 
   {
-    // maxCandidates=1 used to hand back GitHub direct, i.e. the slowest host, for every
-    // single-route download. Now the one allowed route is the best mirror.
+    // maxCandidates=1: the one allowed route is the best mirror (never direct).
     auto list = dr::buildGithubShortlist(kRaw, "", kMirrors, kMirrorCount, 1, 8000);
     CHECK(list.size() == 1);
+    CHECK(list[0].label == "mirror");
     CHECK(list[0].url == std::string(kMirrors[0]) + kRaw);
   }
 
@@ -165,29 +201,28 @@ int main() {
     // place that reads that token, so a caller never has to translate -- and never can
     // lose it, which is what would happen if "-" reached mirrorUrl() as a prefix.
     auto list = dr::buildGithubShortlist(kRaw, "-", kMirrors, kMirrorCount, 0, 8000, true);
-    CHECK(list.size() == 4);
+    CHECK(list.size() == 5);
     CHECK(list[0].label == "github");
     CHECK(list[0].url == kRaw);
     CHECK(list[1].url == std::string(kMirrors[0]) + kRaw);
+    CHECK(list[4].label == "r2");
     CHECK(firstWith(list, "github") == 0);
-    // ... and it is not silently turned into a URL of its own.
     for (const auto& candidate : list) {
       CHECK(candidate.url.rfind("https://", 0) == 0);
       CHECK(candidate.url.find("https://https://") == std::string::npos);
     }
-    // Same with the single-mirror form: direct first, one mirror as backup.
     auto few = dr::buildGithubShortlist(kRaw, "-", kMirrors, kMirrorCount, 2, 8000);
     CHECK(few.size() == 2);
     CHECK(few[0].label == "github");
     CHECK(few[1].label == "mirror");
-    // "" still means "nothing remembered", not "direct remembered".
     auto fresh = dr::buildGithubShortlist(kRaw, "", kMirrors, kMirrorCount, 0, 8000, true);
     CHECK(fresh[0].label == "mirror");
+    CHECK(fresh[3].label == "r2");
     CHECK(fresh[fresh.size() - 1].label == "github");
   }
 
   {
-    // A non-GitHub URL is never mirror-prefixed: there is nothing to strip.
+    // A non-GitHub URL is never mirror-prefixed or R2-mapped: there is nothing to strip.
     auto list = dr::buildGithubShortlist(kPages, "", kMirrors, kMirrorCount, 3, 8000);
     CHECK(list.size() == 1);
     CHECK(list[0].url == kPages);
@@ -205,7 +240,7 @@ int main() {
       }
     }
     CHECK(duplicates == 0);
-    CHECK(list.size() == 4);  // 3 mirrors + github, advertised == mirror[1]
+    CHECK(list.size() == 5);  // 3 mirrors + r2 + github, advertised == mirror[1]
   }
 
   // ------------------------------------------- manifest shortlist: deliberately unchanged

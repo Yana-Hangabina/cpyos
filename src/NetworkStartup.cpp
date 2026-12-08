@@ -512,7 +512,19 @@ void runTeardown(const TeardownLevel level) {
       {
         CommandLock lock;
         WiFi.setAutoReconnect(false);
+#if defined(CROSSPOINT_PLUS_PORT)
+        // The S31 driver keeps a *started* station retrying the last SSID every
+        // ~500 ms while its scan list is empty. Measured 2026-12-08: after every
+        // font install the log filled with "Haven't to connect to a suitable AP
+        // now!" for minutes, with no app-level join in between (no "connecting
+        // to" line), because the station was still started with a stored SSID.
+        // radioOff=true stops the station -- the same guarantee stopStation()
+        // gives -- and the compat layer records it, so the next begin() restarts
+        // the driver instead of connecting on a stopped one.
+        WiFi.disconnect(/*radioOff=*/true);
+#else
         WiFi.disconnect(false);
+#endif
       }
       LOG_INF("NET", "radio released (association dropped, stack intact), mode=%d",
               static_cast<int>(WiFi.getMode()));

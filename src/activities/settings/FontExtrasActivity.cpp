@@ -417,10 +417,18 @@ bool FontExtrasActivity::startWorker(const Job job) {
   workerDone_.store(false, std::memory_order_relaxed);
   constexpr uint32_t kPsramStackBytes = 16 * 1024;
   constexpr uint32_t kInternalStackBytes = 8 * 1024;
+  // tskIDLE_PRIORITY is wrong for this worker: it only runs when nothing else on
+  // core 0 wants CPU, and core 0 hosts the Wi-Fi driver task (pinned) plus lwIP.
+  // Measured on e4p 2026-12-04: an 844,596 B pack over a mirror the same Mac
+  // pulled at 396-544 KB/s took 137.9 s here (6.1 KB/s), one ~2 KB record per
+  // ~2xRTT -- the shape of a body loop that is only scheduled a few times a
+  // second. 4 sits above the app/render loop (1) and below the network stack
+  // (lwIP 18, Wi-Fi 23), so the drain wins against the UI but never against RX.
+  constexpr UBaseType_t kFontWorkerPriority = 4;
   BaseType_t ok = pdFAIL;
 #if defined(BOARD_HAS_PSRAM)
   ok = xTaskCreatePinnedToCoreWithCaps(workerTrampoline, "fontExtras", kPsramStackBytes / sizeof(StackType_t), this,
-                                       tskIDLE_PRIORITY, &worker_, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                                       kFontWorkerPriority, &worker_, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   workerStackInPsram_ = ok == pdPASS;
   if (ok != pdPASS) {
     LOG_ERR("FEXT", "PSRAM worker stack refused (%d); using internal RAM", static_cast<int>(ok));
@@ -429,7 +437,7 @@ bool FontExtrasActivity::startWorker(const Job job) {
   if (ok != pdPASS) {
     workerStackInPsram_ = false;
     ok = xTaskCreatePinnedToCore(workerTrampoline, "fontExtras", kInternalStackBytes / sizeof(StackType_t), this,
-                                 tskIDLE_PRIORITY, &worker_, 0);
+                                 kFontWorkerPriority, &worker_, 0);
   }
   if (ok != pdPASS) {
     worker_ = nullptr;
@@ -617,7 +625,12 @@ void FontExtrasActivity::loop() {
     // allocates from PSRAM (main.cpp), so the glyph-cache refill this causes
     // can no longer starve a handshake.
     const uint32_t now = millis();
-    if (now - lastPaintMs_ >= 1000) {
+    // A download repaint is a full-card HALF push (measured 735 ms of panel
+    // busy-wait on e4p). One per second spent most of the transfer's wall time
+    // pushing pixels for a byte counter; 5 s is enough to show progress and keeps
+    // the render path out of the transfer's way.
+    const uint32_t repaintMs = state_ == State::DOWNLOADING ? 5000 : 1000;
+    if (now - lastPaintMs_ >= repaintMs) {
       lastPaintMs_ = now;
       requestUpdate();
     }

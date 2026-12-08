@@ -56,8 +56,12 @@ Capability currentCapability();
 // Fetches `url` into `destPath` over one caller-owned session. `size` is the
 // whole-resource size when known (0 = unknown). Writes exactly to destPath: the
 // caller owns staging and removal, as Staging::CallerOwned does.
+// `resumeFrom` continues a file this caller already holds: the request becomes
+// `Range: bytes=<resumeFrom>-` and the bytes land after what is on the card.
+// Ignored (and the file rewritten from 0) when the file's size does not match,
+// so a stale partial can never be extended by mistake.
 Outcome fetchToFile(Session& session, const std::string& url, const std::string& destPath, uint64_t size,
-                    const ProgressFn& progress, uint64_t* bytesWritten = nullptr);
+                    const ProgressFn& progress, uint64_t* bytesWritten = nullptr, uint64_t resumeFrom = 0);
 
 // The entry point a caller uses. Chooses the plan, runs it, falls back when the
 // route or the board will not carry it, and reports which path produced the file.

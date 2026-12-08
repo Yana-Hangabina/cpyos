@@ -58,6 +58,12 @@ inline constexpr char CPYOS_OTA_URL[] = CPYOS_OTA_MANIFEST_URL;
 // hung gh-proxy connection that blocked the OTA check past its socket timeout).
 inline constexpr char CPYOS_OTA_PAGES_URL[] = "https://yana-hangabina.github.io/cpyos/ota/readpico.json";
 #endif
+// Self-owned asset origin. R2 serves real Range (206) and is byte-identical to
+// the GitHub copy (sha256 checked 2026-12-04); the device tries it first for font
+// packs and falls back to the mirror ladder when it is unreachable or empty. Only
+// /fonts/ paths are mapped: OTA and PDF assets do not live here.
+inline constexpr char CPYOS_ASSET_R2_BASE[] = "https://pub-b063af9cf64d4c27af5402f9801af851.r2.dev";
+
 inline constexpr char FONT_MANIFEST_FORMAT[] = "https://%s/api/assets/fonts/m%s-b%s/fonts.json";
 inline constexpr char DICTIONARY_MANIFEST_FORMAT[] = "https://%s/api/assets/dictionaries/manifest?version=1&lang=%s";
 inline constexpr char AIRPAGE_SUBDOMAIN[] = "airpage.";

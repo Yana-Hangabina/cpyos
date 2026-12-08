@@ -121,6 +121,13 @@ mutate "github-direct-ahead-of-mirrors" src/network/DownloadRoutes.cpp compile_r
   '  addUnique(out, "github", origin, timeoutMs, maxCandidates);  // XM-ORDER
   if (includeAllMirrors && mirrors != nullptr) {'
 
+# 1b. The 2026-12-07 field failure, restored: only one ordinary mirror fallback,
+#     so the second-best mirror (the only one that delivered bytes) is never a
+#     candidate and R2 + direct take the remaining slots.
+mutate "one-mirror-fallback" src/network/DownloadRoutes.cpp compile_routes \
+  '    constexpr size_t kOrdinaryMirrorCount = 3;' \
+  '    constexpr size_t kOrdinaryMirrorCount = 1;  // XM-ONEFALLBACK'
+
 # 2. The RTT rule: let a bytes/s measurement outvote a connect time.
 mutate "throughput-outvotes-rtt" src/network/DownloadProbe.h compile_routes \
   '    const bool tClearlyFaster = t.connectMs + kRttTieMs < b.connectMs;

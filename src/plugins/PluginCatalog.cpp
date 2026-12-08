@@ -12,6 +12,7 @@
 #include "PluginHash.h"
 #include "PluginManager.h"
 #include "cpyos_plugin_api.h"
+#include "network/AssetDownload.h"
 #include "network/HttpDownloader.h"
 #include "util/FilePublish.h"
 
@@ -280,13 +281,19 @@ bool installCatalogEntry(const CatalogEntry& entry, const CatalogProgress& progr
     }
   } else {
     // `temp` is this module's own scratch name, verified before installFile
-    // publishes it: staging it a second time inside the downloader adds a rename
-    // whose failure looks like a dead card.
-    const auto result = HttpDownloader::downloadToFile(entry.url, temp, progress, cancelFlag, "", "", {}, false, 20000,
-                                                       HttpDownloader::Staging::CallerOwned);
-    if (result != HttpDownloader::OK) {
+    // publishes it. netdl::downloadAsset is the shared policy every
+    // GitHub-hosted asset now uses: mirror ladder, measured route pick, one
+    // session, Range resume across candidates (2026-12-08 hardware round).
+    netdl::AssetRequest request;
+    request.logTag = "PLUG";
+    request.expectedSize = entry.size;
+    request.progress = progress;
+    request.cancelFlag = cancelFlag;
+    request.timeoutMs = 20000;
+    const netdl::AssetResult result = netdl::downloadAsset(entry.url, temp, request);
+    if (result.outcome != HttpDownloader::OK) {
       Storage.remove(temp.c_str());
-      error = result == HttpDownloader::ABORTED ? "download cancelled" : "download failed";
+      error = result.outcome == HttpDownloader::ABORTED ? "download cancelled" : "download failed";
       return false;
     }
   }

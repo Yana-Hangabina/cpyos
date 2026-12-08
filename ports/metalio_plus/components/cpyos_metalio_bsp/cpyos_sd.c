@@ -307,64 +307,15 @@ static bool verify_mounted_card(void) {
     return read_error == FR_OK && close_error == FR_OK;
 }
 
-// The reader's first sustained multi-block transfer is the section cache, not a
-// 512-byte read. Without this test a card that mounts and reads at one clock but
-// cannot write is accepted, and every book open fails with "索引失败：图书无效"
-// even though the same card writes under the stock 20 MHz image.
-typedef enum { SD_WRITE_OK, SD_WRITE_READ_ONLY, SD_WRITE_FAILED } sd_write_verify_t;
-
-static sd_write_verify_t verify_card_write(void) {
-    static const char *kPath = "/sdcard/.cpyos_sdwrite";
-    const size_t bytes = 4096;
-    int fd = open(kPath, O_RDWR | O_CREAT | O_TRUNC, 0666);
-    if (fd < 0) {
-        const int err = errno;
-        ESP_LOGW(TAG, "write test: open failed errno=%d", err);
-        return (err == EROFS || err == EACCES || err == ENOSPC) ? SD_WRITE_READ_ONLY : SD_WRITE_FAILED;
-    }
-    uint8_t *buf = (uint8_t *)s_sd_dma;  // 4 KiB internal, DMA/cache aligned
-    for (size_t i = 0; i < bytes; ++i) buf[i] = (uint8_t)(0xA5u ^ i);
-
-    bool ok = true;
-    size_t off = 0;
-    while (off < bytes) {
-        const ssize_t n = write(fd, buf + off, bytes - off);
-        if (n <= 0) {
-            ok = false;
-            break;
-        }
-        off += (size_t)n;
-    }
-    if (ok && fsync(fd) != 0) ok = false;
-    if (close(fd) != 0) ok = false;
-    if (!ok) {
-        const int err = errno;
-        ESP_LOGW(TAG, "write test: write failed errno=%d", err);
-        unlink(kPath);
-        return (err == EROFS || err == EACCES || err == ENOSPC) ? SD_WRITE_READ_ONLY : SD_WRITE_FAILED;
-    }
-
-    fd = open(kPath, O_RDONLY);
-    if (fd < 0) {
-        ESP_LOGW(TAG, "write test: reopen failed errno=%d", errno);
-        unlink(kPath);
-        return SD_WRITE_FAILED;
-    }
-    size_t got = 0;
-    while (ok && got < bytes) {
-        const ssize_t n = read(fd, buf + got, bytes - got);
-        if (n <= 0) ok = false;
-        else got += (size_t)n;
-    }
-    close(fd);
-    if (ok && got != bytes) ok = false;
-    for (size_t i = 0; ok && i < bytes; ++i) {
-        if (buf[i] != (uint8_t)(0xA5u ^ i)) ok = false;
-    }
-    unlink(kPath);
-    if (!ok) ESP_LOGW(TAG, "write test: read-back mismatch");
-    return ok ? SD_WRITE_OK : SD_WRITE_FAILED;
-}
+// There is deliberately no write test at mount. The two references (vendor
+// SdCardManager.cc and kiikoread read_pico_sd.c) verify a card with CMD13 plus one
+// raw sector read and never write. A FATFS write+fsync+read-back round trip
+// misjudged a healthy OEM card as read-only at every clock (measured on e4p
+// 2026-12-04: "write test: read-back mismatch" from 20 MHz 4-bit down to 1-bit
+// 1 MHz, while the console sdwrite/putfile passed on the same boot), and that
+// verdict locked every firmware write for the whole boot. Write health is judged
+// by real operation errors (EROFS/EACCES/ENOSPC) in
+// HalStorage::recoverAfterWriteFailure().
 
 static esp_err_t sd_mount_profile(sdmmc_host_t *host, const int native_flags, const SdProfile profile,
                                   const esp_vfs_fat_sdmmc_mount_config_t *cfg) {
@@ -376,6 +327,9 @@ static esp_err_t sd_mount_profile(sdmmc_host_t *host, const int native_flags, co
 }
 
 static bool sd_mount_card(const bool writeVerify) {
+    // Kept for the callers' intent (wake remounts have never written); the mount
+    // itself no longer performs any write, matching the reference drivers.
+    (void)writeVerify;
     if (s_card != nullptr) return true;
     s_sdWriteProtected = false;
     s_sdReadOnlyByTest = false;
@@ -397,7 +351,6 @@ static bool sd_mount_card(const bool writeVerify) {
     // Start at the profile that last verified (RTC), step to safer ones on
     // failure, wrapping once so a changed card is not trapped at a slow setting.
     const size_t first = sdPreferredProfile();
-    int readOnlyIndex = -1;
     int lastReadVerified = -1;
     esp_err_t lastErr = ESP_FAIL;
 
@@ -420,57 +373,13 @@ static bool sd_mount_card(const bool writeVerify) {
             continue;
         }
         lastReadVerified = (int)index;
-        if (!writeVerify) {
-            // Wake/plain remount: the card was already write-verified when it was
-            // first mounted, and a 4 KiB write on every light-sleep exit is not
-            // free.
-            sdRememberMountedProfile(index);
-            atomic_store(&s_sdIoError, false);
-            ESP_LOGI(TAG, "mounted %d-bit SD at %d kHz (attempt %u, no write test)", profile.width, profile.khz,
-                     (unsigned)attempt + 1);
-            return true;
-        }
-        const sd_write_verify_t write = verify_card_write();
-        if (write == SD_WRITE_OK) {
-            sdRememberMountedProfile(index);
-            atomic_store(&s_sdIoError, false);
-            ESP_LOGI(TAG, "mounted + write-verified %d-bit SD at %d kHz (attempt %u)", profile.width, profile.khz,
-                     (unsigned)attempt + 1);
-            sdmmc_card_print_info(stdout, s_card);
-            return true;
-        }
-        esp_vfs_fat_sdcard_unmount("/sdcard", s_card);
-        s_card = nullptr;
-        if (write == SD_WRITE_READ_ONLY) {
-            // Write-protect and a full volume are properties of the card, not
-            // the clock; do not hammer the rest of the ladder.
-            readOnlyIndex = (int)index;
-            ESP_LOGW(TAG, "SD at %d kHz is write-protected or full; read-only fallback", profile.khz);
-            break;
-        }
-        ESP_LOGW(TAG, "write verify failed at %d kHz/%d-bit; stepping down", profile.khz, profile.width);
-    }
-
-    // A card that reads but cannot write at any profile stays mounted read-only
-    // so browsing still works; every open then reports a storage error instead
-    // of the reader pretending the book is invalid.
-    const int fallback = readOnlyIndex >= 0 ? readOnlyIndex : lastReadVerified;
-    if (fallback >= 0) {
-        const SdProfile profile = kProfiles[(size_t)fallback];
-        const esp_err_t mountErr = sd_mount_profile(&host, native_flags, profile, &cfg);
-        if (mountErr == ESP_OK && verify_mounted_card()) {
-            s_sdWriteProtected = true;
-            s_sdReadOnlyByTest = readOnlyIndex < 0;
-            atomic_store(&s_sdIoError, false);
-            ESP_LOGW(TAG, "mounted %d-bit SD at %d kHz read-only; writes will report a storage error",
-                     profile.width, profile.khz);
-            return true;
-        }
-        if (s_card != nullptr) {
-            esp_vfs_fat_sdcard_unmount("/sdcard", s_card);
-            s_card = nullptr;
-        }
-        if (mountErr != ESP_OK) lastErr = mountErr;
+        // Reference verdict: CMD13 answered and one raw sector read back.
+        sdRememberMountedProfile(index);
+        atomic_store(&s_sdIoError, false);
+        ESP_LOGI(TAG, "mounted %d-bit SD at %d kHz (attempt %u, CMD13+read verified)", profile.width, profile.khz,
+                 (unsigned)attempt + 1);
+        sdmmc_card_print_info(stdout, s_card);
+        return true;
     }
 
     ESP_LOGE(TAG, "SD mount failed for every profile (%s)", esp_err_to_name(lastErr));

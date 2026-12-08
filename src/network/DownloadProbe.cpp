@@ -203,15 +203,76 @@ std::string selectUrl(const std::vector<download_routes::Candidate>& candidates,
   if (candidates.empty()) return advertised;
   if (candidates.size() == 1) return candidates.front().url;
 
-  // ---- 1. the cheap probe: reachability and RTT for all of them at once ----
+  // How many of the best-connecting candidates get a byte sample. A TCP connect
+  // is not a byte: measured 2026-12-07 on e4p, gh-proxy.org completed the
+  // handshake in 214 ms and then delivered 2-10 KB/s with 13-45 s pauses, while
+  // github.tbap.top (slower to connect, never sampled by the old ranking)
+  // sustained 20-55 KB/s on the same file. Two samples cover the usual
+  // preferred+best-other shape and bound the probe at two handshakes.
+  constexpr size_t kMaxSampledRoutes = 2;
+
+  // ---- 1. reachability for all of them at once, then bytes for the best few ----
   if (candidates.size() <= kMaxProbedRoutes) {
     Timing timings[kMaxProbedRoutes];
     if (measureConnects(candidates, timings, candidates.size(), kRouteProbeBudgetMs, logTag, cancelFlag)) {
-      const size_t best = bestTimingIndex(timings, candidates.size());
-      if (best != SIZE_MAX) {
-        LOG_INF(logTag, "download route: %s (%u ms to connect, %zu candidates measured)",
-                candidates[best].label.c_str(), static_cast<unsigned>(timings[best].connectMs), candidates.size());
-        return candidates[best].url;
+      // Reachable candidates, fastest connect first (<= kMaxProbedRoutes entries).
+      size_t order[kMaxProbedRoutes];
+      size_t reachable = 0;
+      for (size_t i = 0; i < candidates.size(); ++i) {
+        if (timings[i].reachable) order[reachable++] = i;
+      }
+      for (size_t i = 1; i < reachable; ++i) {
+        const size_t value = order[i];
+        size_t j = i;
+        while (j > 0 && timings[order[j - 1]].connectMs > timings[value].connectMs) {
+          order[j] = order[j - 1];
+          --j;
+        }
+        order[j] = value;
+      }
+      if (reachable == 1) {
+        LOG_INF(logTag, "download route: %s (%u ms to connect, the only reachable candidate)",
+                candidates[order[0]].label.c_str(), static_cast<unsigned>(timings[order[0]].connectMs));
+        return candidates[order[0]].url;
+      }
+      if (reachable > 1) {
+        const size_t sampled = reachable < kMaxSampledRoutes ? reachable : kMaxSampledRoutes;
+        size_t best = SIZE_MAX;
+        uint32_t bestBps = 0;
+        for (size_t s = 0; s < sampled; ++s) {
+          if (cancelFlag != nullptr && *cancelFlag) break;
+          const size_t index = order[s];
+          const auto probe = HttpDownloader::probeUrl(candidates[index].url, sampleBytes, probeTimeoutMs, cancelFlag);
+          // Rate after the first byte, not including it: measured 2026-12-08, a
+          // mirror whose first byte took 2.4 s still streamed at 47 KB/s, while
+          // counting the wait scored it 9 KB/s and would have handed a 10 MB
+          // file to whichever route happened to answer sooner.
+          const uint32_t spanMs = probe.elapsedMs > probe.firstByteMs ? probe.elapsedMs - probe.firstByteMs
+                                                                    : probe.elapsedMs;
+          const uint32_t bps = spanMs != 0
+                                   ? static_cast<uint32_t>(static_cast<uint64_t>(probe.bytes) * 1000 / spanMs)
+                                   : 0;
+          LOG_INF(logTag, "probe %s: %u KB in %u ms (first byte %u ms, %u KB/s after it)",
+                  candidates[index].label.c_str(), static_cast<unsigned>(probe.bytes / 1024),
+                  static_cast<unsigned>(probe.elapsedMs), static_cast<unsigned>(probe.firstByteMs),
+                  static_cast<unsigned>(bps / 1024));
+          if (probe.ok && bps > bestBps) {
+            best = index;
+            bestBps = bps;
+          }
+        }
+        if (best != SIZE_MAX) {
+          LOG_INF(logTag, "download route: %s (%u KB/s sampled, %zu reachable, %zu sampled)",
+                  candidates[best].label.c_str(), static_cast<unsigned>(bestBps / 1024), reachable, sampled);
+          return candidates[best].url;
+        }
+        // Reachable but not one delivered a measurable sample (timeouts, empty
+        // bodies). Keep the best connect rather than declaring the list dead:
+        // the transfer that follows may still work, and its failure is then
+        // reported as a transfer failure with a route name.
+        LOG_ERR(logTag, "no route delivered a sample; using %s (%u ms to connect)",
+                candidates[order[0]].label.c_str(), static_cast<unsigned>(timings[order[0]].connectMs));
+        return candidates[order[0]].url;
       }
       LOG_ERR(logTag, "no route answered a tcp connect inside %u ms; falling back to transfer sampling",
               static_cast<unsigned>(kRouteProbeBudgetMs));

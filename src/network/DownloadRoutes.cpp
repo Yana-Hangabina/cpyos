@@ -1,5 +1,7 @@
 #include "DownloadRoutes.h"
 
+#include "CrossMuxEndpoints.h"
+
 #include <algorithm>
 #include <cstring>
 
@@ -51,6 +53,21 @@ std::string mirrorPrefixForUrl(const std::string& url, const char* const* mirror
   return {};
 }
 
+std::string r2AssetUrl(const std::string& advertised, const char* const* mirrors, const size_t mirrorCount,
+                       const char* r2Base) {
+  if (r2Base == nullptr || *r2Base == '\0') return {};
+  const std::string origin = stripMirrorPrefix(advertised, mirrors, mirrorCount);
+  // Pack assets only: .../site/fonts/<name>. Anything else (firmware, pdf, plugins)
+  // is not mirrored to R2 and must keep the GitHub/mirror route.
+  const size_t fonts = origin.find("/fonts/");
+  if (fonts == std::string::npos) return {};
+  std::string name = origin.substr(fonts + 7);
+  if (name.empty() || name.find('/') != std::string::npos || name.find('?') != std::string::npos) return {};
+  std::string base(r2Base);
+  while (!base.empty() && base.back() == '/') base.pop_back();
+  return base + "/fonts/" + name;
+}
+
 std::vector<Candidate> buildGithubShortlist(const std::string& advertised, const std::string& preferredMirror,
                                             const char* const* mirrors, const size_t mirrorCount,
                                             const size_t maxCandidates, const int timeoutMs,
@@ -62,7 +79,6 @@ std::vector<Candidate> buildGithubShortlist(const std::string& advertised, const
     addUnique(out, "direct", advertised, timeoutMs, maxCandidates);
     return out;
   }
-
   // The remembered route comes first, whichever shape it took. "-" is route_memory's
   // stored spelling of "direct GitHub was the fastest of them" and has to mean that here
   // too, or the memory that says "skip the mirrors" gets read as "no memory" -- the
@@ -85,16 +101,31 @@ std::vector<Candidate> buildGithubShortlist(const std::string& advertised, const
       addUnique(out, "mirror", mirrorUrl(mirrors[i], origin), timeoutMs, maxCandidates);
     }
   } else if (mirrors != nullptr) {
-    // One ordinary fallback is enough for a normal download; the full list is
-    // reserved for the explicit OTA diagnostic. List order is measured-quality order,
-    // so this picks the best mirror that is not the one already tried as `preferred`.
-    for (size_t i = 0; i < mirrorCount; ++i) {
+    // Two ordinary fallbacks, not one. Measured 2026-12-07 on e4p: with the
+    // remembered route evicted, the shortlist was [gh-proxy.org, r2, github]
+    // and all three failed (gh-proxy.org trickled, the r2.dev URL delivered
+    // nothing, raw.githubusercontent answers no bytes in mainland China),
+    // while mirror #2 (github.tbap.top) sustained 20-55 KB/s on the same file
+    // and was never tried -- the slot budget had been spent on R2 and direct
+    // before the list got that far. The full list stays reserved for the OTA
+    // diagnostic; the ordinary ladder walks the measured-quality list.
+    constexpr size_t kOrdinaryMirrorCount = 3;
+    size_t mirrorSlots = (!preferredMirror.empty() && !preferDirect) ? 1 : 0;
+    for (size_t i = 0; i < mirrorCount && mirrorSlots < kOrdinaryMirrorCount; ++i) {
       if (mirrors[i] == nullptr) continue;
       if (preferredMirror == mirrors[i]) continue;
       addUnique(out, "mirror", mirrorUrl(mirrors[i], origin), timeoutMs, maxCandidates);
-      break;
+      ++mirrorSlots;
     }
   }
+  // The self-owned R2 origin sits just before GitHub direct, not first: measured on
+  // e4p 2026-12-04 the r2.dev dev URL delivered 0-2 KB per 13-15 s while the same
+  // object streamed at 138-474 KB/s to a Mac, and a chunk every few seconds resets
+  // the stalled counter, so "first" would pin the device to a crawling route. R2
+  // moves back to first once it is served from a custom domain (or behind a health
+  // probe that proves it).
+  addUnique(out, "r2", r2AssetUrl(origin, mirrors, mirrorCount, CrossMuxEndpoints::CPYOS_ASSET_R2_BASE),
+            timeoutMs, maxCandidates);
   if (!preferDirect) addUnique(out, "github", origin, timeoutMs, maxCandidates);
 
   addUnique(out, "advertised", advertised, timeoutMs, maxCandidates);

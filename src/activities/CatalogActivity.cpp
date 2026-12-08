@@ -15,6 +15,7 @@
 #include "activities/util/KeyboardEntryActivity.h"
 #include "components/CatalogScreens.h"
 #include "components/icons/search32.h"
+#include "network/AssetDownload.h"
 
 void CatalogActivity::onEnter() {
   UiListActivity::onEnter();
@@ -188,9 +189,17 @@ HttpDownloader::DownloadError CatalogActivity::downloadFile(const std::string& u
     LOG_ERR("CAT", "Low heap for download (%u free, %u max block)", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
     return HttpDownloader::HTTP_ERROR;
   }
-  return HttpDownloader::downloadToFile(
-      url, dest, [this](size_t downloaded, size_t total) { onDownloadProgress(downloaded, total); }, &cancelDownload,
-      user, password, headers);
+  // Shared asset policy. For an OPDS/Calibre URL the ladder is a single direct
+  // candidate -- what changes is the one-session transfer, the Range resume and
+  // the same stall/timeout rules the packs run under.
+  netdl::AssetRequest request;
+  request.logTag = "CAT";
+  request.progress = [this](size_t downloaded, size_t total) { onDownloadProgress(downloaded, total); };
+  request.cancelFlag = &cancelDownload;
+  request.username = user;
+  request.password = password;
+  request.headers = headers;
+  return netdl::downloadAsset(url, dest, request).outcome;
 }
 
 void CatalogActivity::finishDownload(const HttpDownloader::DownloadError result) {

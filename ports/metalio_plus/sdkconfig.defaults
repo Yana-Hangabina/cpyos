@@ -135,7 +135,7 @@ CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y
 # no-op. There the
 # only lever is more parallel connections: src/network/SegmentedDownload.
 CONFIG_LWIP_TCP_WND_DEFAULT=32768
-CONFIG_LWIP_TCP_RECVMBOX_SIZE=26
+CONFIG_LWIP_TCP_RECVMBOX_SIZE=32
 CONFIG_LWIP_TCP_RTO_TIME=1000
 
 # WebSocket upload server on port 81 (Calibre plugin / fast uploads).
@@ -211,3 +211,14 @@ CONFIG_ESP_COREDUMP_LOGS=n
 
 # Task table for the shared crash/STUCK dump (uxTaskGetSystemState).
 CONFIG_FREERTOS_USE_TRACE_FACILITY=y
+
+# AMPDU block-ack window. The vendor's own sdkconfig uses 12; the IDF default of 6
+# caps how many aggregated MPDUs the receiver can acknowledge at once, which
+# showed up as bulk-RX stalls (measured 2026-12-04 on e4p). This value reaches
+# esp_wifi at runtime through WIFI_INIT_CONFIG_DEFAULT(), not from its prebuilt lib.
+CONFIG_ESP_WIFI_RX_BA_WIN=12
+CONFIG_LWIP_TCP_OOSEQ_MAX_PBUFS=12
+CONFIG_LWIP_TCP_SACK_OUT=y
+CONFIG_LWIP_SO_RCVBUF=y
+CONFIG_ESP_WIFI_TX_BA_WIN=6
+CONFIG_TCP_RECVMBOX_SIZE=32

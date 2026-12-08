@@ -137,7 +137,7 @@ struct Limits {
   uint32_t sessionInternalBytes = 8UL * 1024;
   // AGENTS: the panel push needs a 45 KB contiguous internal block. Segments
   // must not be able to eat it.
-  uint32_t internalReserve = 46UL * 1024;
+  uint32_t internalReserve = 46 * 1024;
   // Segment boundaries land on a multiple of this, so every segment's writes are
   // whole sectors and the gaps the writer fills are cluster-sized in practice.
   uint32_t align = 4096;

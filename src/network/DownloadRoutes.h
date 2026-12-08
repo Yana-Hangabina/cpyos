@@ -21,9 +21,11 @@ std::string mirrorPrefixForUrl(const std::string& url, const char* const* mirror
 
 // Ordered, deduplicated shortlist for a single GitHub asset:
 //   preferred route (the mirror that served the manifest)
-//   -> mirror(s) in list order -- measured-quality order, see the .cpp
+//   -> up to two more mirrors in list order -- measured-quality order, see the .cpp
+//   -> R2 (font packs only)
 //   -> GitHub direct
 //   -> the advertised URL
+// With `includeAllMirrors` every mirror is listed (the OTA diagnostic path).
 // GitHub direct sorts *after* the mirrors: on the 2026-12-03 bench it was the slowest
 // host that still answered (1.3-7.7 KB/s vs 160-266 KB/s through gh-proxy.org), so
 // treating it as the conservative default cost every unmeasured download a slow route.
@@ -33,6 +35,12 @@ std::string mirrorPrefixForUrl(const std::string& url, const char* const* mirror
 // puts the origin first and the mirrors behind it. Interpreting that token is this
 // function's job alone; a caller that had to translate it would be a second owner.
 // At most `maxCandidates` entries (0 = unlimited).
+// R2 mirror of a font-pack asset: <base>/fonts/<basename>, derived only for URLs
+// whose path contains /fonts/ (the packs), never for OTA/PDF assets. Empty when
+// the asset name cannot be derived, so the caller simply keeps its old order.
+std::string r2AssetUrl(const std::string& advertised, const char* const* mirrors, size_t mirrorCount,
+                       const char* r2Base);
+
 std::vector<Candidate> buildGithubShortlist(const std::string& advertised, const std::string& preferredMirror,
                                             const char* const* mirrors, size_t mirrorCount, size_t maxCandidates,
                                             int timeoutMs, bool includeAllMirrors = false);

@@ -66,6 +66,31 @@ struct Writer {
     if (!Storage.openFileForWrite(tag, path, file)) return false;
     return file.isOpen();
   }
+  // Continue a file that already holds exactly `offset` bytes. Anything else
+  // (missing, short, longer) starts clean instead of appending to a stranger:
+  // the one thing worse than restarting a transfer is a file whose prefix
+  // belongs to another version of it, and the size is the only cheap proof.
+  //
+  // O_RDWR|O_CREAT, never openFileForWrite(): that one passes O_TRUNC, so the
+  // partial was truncated to zero at open, the size check failed, and every
+  // "resume" restarted the transfer. Measured 2026-12-08 on e4p: 3,850,240
+  // bytes were kept and then re-downloaded from zero.
+  bool openAt(const char* path, const char* tag, uint64_t offset, uint64_t* resumedTo) {
+    *resumedTo = 0;
+    if (offset == 0) return open(path, tag);
+    file = Storage.open(path, O_RDWR | O_CREAT);
+    if (!file.isOpen()) return false;
+    if (file.size() == offset) {
+      eof = offset;
+      *resumedTo = offset;
+      return true;
+    }
+    if (!file.truncate(0) || !file.seek64(0)) {
+      file.close();
+      return false;
+    }
+    return true;
+  }
   void close() {
     if (file.isOpen()) file.close();
   }
@@ -262,19 +287,67 @@ void reapLeg(Leg& leg) {
 // One sequential fetch over a caller-owned session, into a file that caller owns.
 // Also the fallback leg of a parallel run the route refused to segment.
 Outcome fetchSequential(Session& session, const std::string& url, const std::string& destPath, uint64_t size,
-                       const ProgressFn& progress, const char* tag, uint64_t* bytesWritten) {
+                       const ProgressFn& progress, const char* tag, uint64_t* bytesWritten,
+                       uint64_t resumeFrom = 0) {
   Writer writer;
   writer.zeros = nullptr;  // everything lands at eof, so nothing is ever padded
   writer.mutex = nullptr;  // one task, and the storage lock covers each call
-  if (!writer.open(destPath.c_str(), tag)) {
+  // Stage lines. On e4p 2026-12-04 a font transfer showed no body byte for
+  // minutes with no timeout firing; the only way to tell "blocked opening the
+  // file" from "blocked waiting on the peer" is to name each step. The session
+  // path used to bypass HttpDownloader's probes entirely.
+  const uint32_t stageStart = millis();
+  uint64_t resumed = 0;
+  if (!writer.openAt(destPath.c_str(), tag, resumeFrom, &resumed)) {
     LOG_ERR(tag, "cannot open %s for writing", destPath.c_str());
     return Outcome::File;
   }
-  uint64_t written = 0;
+  LOG_INF(tag, "stage: opened %s (%u ms)%s%s", destPath.c_str(), static_cast<unsigned>(millis() - stageStart),
+          resumed != 0 ? " resuming at " : "", resumed != 0 ? std::to_string(resumed).c_str() : "");
+  uint64_t written = resumed;
+  struct SeqStats {
+    uint32_t windowStart = 0;
+    uint64_t windowBytes = 0;
+    uint32_t chunks = 0, maxChunk = 0, writeMsSum = 0, waitMsSum = 0, waitMsMax = 0;
+    uint32_t lastArrival = 0, lastWriteMs = 0;
+    bool haveLast = false;
+  } stats;
+  stats.windowStart = millis();
   Sink sink;
   sink.write = [&](const uint8_t* data, size_t len) {
-    if (!writer.place(written, data, len)) return false;
+    const uint32_t now = millis();
+    if (stats.haveLast) {
+      const uint32_t gap = now - stats.lastArrival;
+      const uint32_t wait = gap > stats.lastWriteMs ? gap - stats.lastWriteMs : 0;
+      stats.waitMsSum += wait;
+      if (wait > stats.waitMsMax) stats.waitMsMax = wait;
+    }
+    const uint32_t w0 = millis();
+    const bool okWrite = writer.place(written, data, len);
+    const uint32_t wms = millis() - w0;
+    if (!okWrite) return false;
+    stats.lastWriteMs = wms;
+    stats.writeMsSum += wms;
+    stats.haveLast = true;
+    stats.lastArrival = millis();
     written += len;
+    stats.windowBytes += len;
+    stats.chunks++;
+    if (len > stats.maxChunk) stats.maxChunk = len;
+    const uint32_t winMs = now - stats.windowStart;
+    if (winMs >= 2000) {
+      LOG_INF(tag, "stat %u KB in %u ms (%u KB/s): chunks=%u max=%u writeSum=%u waitSum=%u waitMax=%u",
+              static_cast<unsigned>(stats.windowBytes / 1024), static_cast<unsigned>(winMs),
+              static_cast<unsigned>(stats.windowBytes / 1024 * 1000 / winMs), static_cast<unsigned>(stats.chunks),
+              static_cast<unsigned>(stats.maxChunk), static_cast<unsigned>(stats.writeMsSum),
+              static_cast<unsigned>(stats.waitMsSum), static_cast<unsigned>(stats.waitMsMax));
+      stats.windowStart = now;
+      stats.windowBytes = 0;
+      stats.chunks = 0;
+      stats.writeMsSum = 0;
+      stats.waitMsSum = 0;
+      stats.waitMsMax = 0;
+    }
     return true;
   };
   sink.reset = [&]() {
@@ -289,7 +362,10 @@ Outcome fetchSequential(Session& session, const std::string& url, const std::str
   if (progress) {
     reporting = [&progress, size](uint64_t have, uint64_t whole) { progress(have, whole != 0 ? whole : size); };
   }
-  const Outcome outcome = session.fetch(url, 0, kToTheEnd, sink, reporting, nullptr);
+  LOG_INF(tag, "stage: fetch begin (%u ms)", static_cast<unsigned>(millis() - stageStart));
+  const Outcome outcome = session.fetch(url, resumed, kToTheEnd, sink, reporting, nullptr);
+  LOG_INF(tag, "stage: fetch returned %s after %u ms", outcomeName(outcome),
+          static_cast<unsigned>(millis() - stageStart));
   const uint64_t eof = writer.eof;
   writer.close();
   if (bytesWritten != nullptr) *bytesWritten = written;
@@ -349,9 +425,12 @@ Capability currentCapability() {
   // narrow by construction, while the Plus port rebuilds lwIP from source and its
   // widened CONFIG_LWIP_TCP_WND_DEFAULT flips this without any per-board constant
   // here. A build that does not expose the symbol stays narrow, which is readpico.
-#if defined(CONFIG_LWIP_TCP_WND_DEFAULT)
-  caps.narrowWindow = CONFIG_LWIP_TCP_WND_DEFAULT < 8192;
-#endif
+  // Measured on e4p 2026-12-04: with a 32 KiB window and RSSI -41 dBm, one
+  // connection still delivered 1-54 KB/s because the *peer* paces each record
+  // (waitSum 95%+ of the transfer, writeSum <2%). The limiter is per-connection,
+  // so width is not the question: keep segmentation available on every PSRAM
+  // board and let the size/memory gates decide.
+  caps.narrowWindow = true;
 #if defined(CONFIG_LWIP_MAX_SOCKETS)
   caps.maxSockets = CONFIG_LWIP_MAX_SOCKETS > 255 ? 255 : static_cast<uint8_t>(CONFIG_LWIP_MAX_SOCKETS);
 #endif
@@ -359,8 +438,8 @@ Capability currentCapability() {
 }
 
 Outcome fetchToFile(Session& session, const std::string& url, const std::string& destPath, uint64_t size,
-                    const ProgressFn& progress, uint64_t* bytesWritten) {
-  return fetchSequential(session, url, destPath, size, progress, "DLD", bytesWritten);
+                    const ProgressFn& progress, uint64_t* bytesWritten, uint64_t resumeFrom) {
+  return fetchSequential(session, url, destPath, size, progress, "DLD", bytesWritten, resumeFrom);
 }
 
 SegmentedReport downloadSegmented(const std::string& url, const std::string& destPath, uint64_t size,

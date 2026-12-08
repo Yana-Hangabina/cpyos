@@ -524,9 +524,22 @@ bool cjkFallbackInstalled() {
 // and then handed that path to a downloader that stages at `<dest>.part` itself --
 // so a stale `<name>.part.part` on the card makes every later attempt fail at the
 // same step, and FAT does not always let it be deleted.
-void clearScratch(const std::string& temp) {
-  if (Storage.exists(temp.c_str()) && !Storage.remove(temp.c_str())) {
-    LOG_ERR("FEXT", "stale scratch file could not be removed: %s", temp.c_str());
+void clearScratch(const std::string& temp, const size_t expectedSize) {
+  // An incomplete part is kept: it is what lets the next attempt (or the next
+  // candidate, or the next run after an outage) continue with Range instead of
+  // re-downloading from zero -- measured 2026-12-08, a 50 s network drop threw
+  // away 1.2 MB of a 10 MB pack. Only a file that already claims to be the
+  // whole pack is dropped, because it can only fail verification anyway.
+  if (Storage.exists(temp.c_str())) {
+    HalFile have;
+    size_t onCard = 0;
+    if (Storage.openFileForRead("FEXT", temp, have)) {
+      onCard = have.size();
+      have.close();
+    }
+    if (onCard >= expectedSize && !Storage.remove(temp.c_str())) {
+      LOG_ERR("FEXT", "stale scratch file could not be removed: %s", temp.c_str());
+    }
   }
   const std::string legacy = temp + ".part";
   if (!Storage.exists(legacy.c_str())) return;
@@ -584,7 +597,7 @@ bool downloadAndInstall(const Pack& pack, const ProgressCallback& progress, cons
     }
   }
   const std::string temp = target + ".part";
-  clearScratch(temp);
+  clearScratch(temp, pack.size);
 
   // The mirror list is CrossMuxEndpoints' own (the array, its count and its shape are
   // static_asserted there). Reading it at each site replaces this file's private
@@ -598,7 +611,15 @@ bool downloadAndInstall(const Pack& pack, const ProgressCallback& progress, cons
   // interpreting that token is the shortlist's job alone (DownloadRoutes.h:31).
   char remembered[route_memory::kMaxRouteBytes + 1] = {};
   route_memory::route(remembered, sizeof(remembered));
-  auto candidates = download_routes::buildGithubShortlist(pack.url, remembered, mirrors, mirrorCount, 3,
+  // Only a route we actually tried may be charged with the failure. The probe can
+  // pick a different mirror than the remembered one (measured 2026-12-04: e4p chose
+  // github.tbap.top on an 82 ms connect while gh-proxy.org was remembered), and
+  // charging the remembered route for someone else's failure forgets a good route.
+  bool rememberedAttempted = false;
+  // Six slots: three mirrors + R2 + direct + the advertised URL. Three was the
+  // shape that left the second-best mirror out of the ladder entirely (2026-12-07,
+  // see buildGithubShortlist).
+  auto candidates = download_routes::buildGithubShortlist(pack.url, remembered, mirrors, mirrorCount, 6,
                                                           kPackAttemptTimeoutMs);
   if (candidates.empty()) candidates.push_back({"direct", pack.url, kPackAttemptTimeoutMs});
   if (pack.size >= kProbeMinBytes && candidates.size() > 1) {
@@ -606,14 +627,33 @@ bool downloadAndInstall(const Pack& pack, const ProgressCallback& progress, cons
     // that answers wins no matter how slow it is, which is what made a 2.5 MB
     // pack take "a very long download" and then fail. Small packs skip this:
     // three TLS handshakes cost more than the file.
-    const std::string chosen =
-        download_probe::selectUrl(candidates, pack.url, kProbeSampleBytes, kProbeTimeoutMs, "FEXT", cancelFlag);
-    for (size_t i = 0; i < candidates.size(); ++i) {
-      if (candidates[i].url != chosen) continue;
-      const auto it = candidates.begin() + static_cast<ptrdiff_t>(i);
-      std::rotate(candidates.begin(), it, it + 1);
-      break;
+    // R2 is excluded from the ranking rather than judged by it: it answers a TCP
+    // connect in ~200 ms and would win, while the same object measured 0-2 KB per
+    // 13-15 s from this device (2026-12-04). It keeps its place just before GitHub
+    // direct as a fallback, and the probe only orders the routes that actually move
+    // bytes.
+    std::vector<download_routes::Candidate> probeList;
+    std::vector<download_routes::Candidate> r2Entries;
+    for (const auto& candidate : candidates) {
+      (candidate.label == "r2" ? r2Entries : probeList).push_back(candidate);
     }
+    if (probeList.size() > 1) {
+      const std::string chosen =
+          download_probe::selectUrl(probeList, pack.url, kProbeSampleBytes, kProbeTimeoutMs, "FEXT", cancelFlag);
+      for (size_t i = 0; i < probeList.size(); ++i) {
+        if (probeList[i].url != chosen || probeList[i].label == "github") continue;
+        // GitHub direct keeps its place at the end even when it wins the RTT probe:
+        // measured 1.3-8.8 KB/s on this network, so promoting it trades a healthy
+        // mirror for the slowest host (the 2026-12-03 ordering rule).
+        std::rotate(probeList.begin(), probeList.begin() + static_cast<ptrdiff_t>(i),
+                    probeList.begin() + static_cast<ptrdiff_t>(i) + 1);
+        break;
+      }
+    }
+    // R2 is a last-resort entry: it measured 0-2 KB per 13-15 s from this device, so
+    // it must never be promoted ahead of a route that moves bytes.
+    probeList.insert(probeList.end(), r2Entries.begin(), r2Entries.end());
+    candidates = std::move(probeList);
   }
 
   // One TLS connection, owned by this run (network/DownloadSession.h). Before it, every
@@ -647,6 +687,7 @@ bool downloadAndInstall(const Pack& pack, const ProgressCallback& progress, cons
   // purpose: paying four legs and four handshakes to re-learn it on the next mirror costs
   // the whole body, while losing parallelism there costs seconds.
   bool routeRefusesRange = false;
+  bool networkGone = false;
   uint32_t attemptHandshakes = 0;
   unsigned attemptLegs = 1;
   Failure networkFailure = Failure::Download;
@@ -661,8 +702,34 @@ bool downloadAndInstall(const Pack& pack, const ProgressCallback& progress, cons
       return false;
     }
     LOG_INF("FEXT", "download %s [%s]: %s", pack.id, candidate.label.c_str(), candidate.url.c_str());
+    if (remembered[0] != '\0') {
+      const std::string candidateRoute =
+          download_routes::mirrorPrefixForUrl(candidate.url, mirrors, mirrorCount);
+      const bool sameAsRemembered =
+          candidateRoute == remembered ||
+          (candidateRoute.empty() &&
+           download_routes::isGithubHosted(download_routes::stripMirrorPrefix(candidate.url, mirrors, mirrorCount)) &&
+           std::strcmp(remembered, route_memory::kDirectRoute) == 0);
+      if (sameAsRemembered) rememberedAttempted = true;
+    }
     const uint32_t attemptStarted = millis();
     HttpDownloader::DownloadError result = HttpDownloader::OK;
+    // What this run already holds. The sequential path resumes from here, so a
+    // candidate that dies mid-body (or a run that died and is retried) costs a
+    // Range request instead of the whole file; a file that already claims the
+    // whole size is deleted because it can only be a failed verification.
+    uint64_t resumeFrom = 0;
+    {
+      HalFile have;
+      if (Storage.openFileForRead("FEXT", temp, have)) {
+        resumeFrom = have.size();
+        have.close();
+      }
+    }
+    if (resumeFrom >= pack.size) {
+      Storage.remove(temp.c_str());
+      resumeFrom = 0;
+    }
     const netdl::Plan plan = netdl::planTransfer(pack.size, caps, limits, routeRefusesRange);
     if (plan.parallel) {
       // The legs each need a socket, so the run's own connection goes down first rather
@@ -695,7 +762,8 @@ bool downloadAndInstall(const Pack& pack, const ProgressCallback& progress, cons
       // exercise: the transfer then runs over this run's connection (netdl::fetchToFile
       // inside downloadToFile) instead of a client built for the occasion.
       result = HttpDownloader::downloadToFile(candidate.url, temp, progress, cancelFlag, "", "", {}, false,
-                                              candidate.timeoutMs, HttpDownloader::Staging::CallerOwned, &session);
+                                              candidate.timeoutMs, HttpDownloader::Staging::CallerOwned, &session,
+                                              resumeFrom);
       attemptHandshakes = session.handshakes();
       attemptLegs = 1;
     }
@@ -703,7 +771,12 @@ bool downloadAndInstall(const Pack& pack, const ProgressCallback& progress, cons
     // this is the only point where it can still be attributed to the route that earned it.
     const bool sawIgnoredRange = session.rangeIgnored();
     if (result == HttpDownloader::OK) {
-      route_memory::noteSuccess(download_routes::mirrorPrefixForUrl(candidate.url, mirrors, mirrorCount).c_str());
+      // R2 has no prefix in the mirror list, so mirrorPrefixForUrl maps it to ""
+      // and noteSuccess would record it as "direct GitHub won" -- the one token
+      // that puts the origin ahead of every mirror on the next run.
+      if (candidate.label != "r2") {
+        route_memory::noteSuccess(download_routes::mirrorPrefixForUrl(candidate.url, mirrors, mirrorCount).c_str());
+      }
       LOG_INF("FEXT", "pack body complete via %s: %u legs, %u handshakes, %llu bytes", candidate.label.c_str(),
               attemptLegs, static_cast<unsigned>(attemptHandshakes), static_cast<unsigned long long>(pack.size));
       // The socket goes down before the card work. The sha256 pass reads the whole pack
@@ -715,7 +788,14 @@ bool downloadAndInstall(const Pack& pack, const ProgressCallback& progress, cons
       downloaded = true;
       break;
     }
-    if (!Storage.remove(temp.c_str())) {
+    // Keep the bytes when they are still trustworthy. A transport failure (mapped
+// to HTTP_ERROR) leaves a file whose length is exactly what was written, so the
+// next candidate can continue from it; a storage failure means a write may have
+// stopped halfway and the length no longer describes the content, so that part
+// is removed instead of trusted.
+    const bool keepPartial = result == HttpDownloader::HTTP_ERROR || result == HttpDownloader::TIMEOUT ||
+                             result == HttpDownloader::NO_WIFI || result == HttpDownloader::UNAUTHORIZED;
+    if (!keepPartial && !Storage.remove(temp.c_str())) {
       g_lastDetail = "could not remove " + temp;
     }
     // A route that just failed must not be the connection the next route inherits.
@@ -724,6 +804,17 @@ bool downloadAndInstall(const Pack& pack, const ProgressCallback& progress, cons
       error = "已取消";
       if (failure != nullptr) *failure = Failure::Network;
       return false;
+    }
+    if (result == HttpDownloader::NO_WIFI) {
+      // Every host timed out: the link itself is down, so the remaining
+      // candidates would only re-wait the same 90 s each. Report it as a
+      // network failure (not a route failure -- the route was never at fault)
+      // and keep the partial for a Range resume when the user retries.
+      LOG_ERR("FEXT", "network went away mid-download; stopping the route ladder at %s",
+              candidate.label.c_str());
+      networkGone = true;
+      session.close();
+      break;
     }
     const bool timedOut = millis() - attemptStarted >= static_cast<uint32_t>(candidate.timeoutMs) - 500;
     networkFailure = classifyHttp(result, timedOut);
@@ -745,11 +836,22 @@ bool downloadAndInstall(const Pack& pack, const ProgressCallback& progress, cons
                    (routeRefusesRange || sawIgnoredRange ? ", range ignored" : "");
   }
   if (!downloaded) {
+    if (networkGone) {
+      // Not the route's fault: leave route_memory alone, keep the .part, and say
+      // what actually happened so the card can offer "retry" instead of "failed".
+      error = "网络不可用";
+      if (failure != nullptr) *failure = Failure::NoWifi;
+      return false;
+    }
     // The remembered route is charged once per failed pack, not once per candidate: a
     // candidate that was never the remembered one has no claim on its failure count, and a
     // run that recovered on a later route already rewrote the record through
     // noteSuccess(). Two of these and route_memory stops trusting the route.
-    route_memory::noteFailure();
+    if (rememberedAttempted) {
+      route_memory::noteFailure();
+    } else if (remembered[0] != '\0') {
+      LOG_INF("FEXT", "route memory kept: the remembered route was never attempted");
+    }
     error = "下载失败";
     if (failure != nullptr) *failure = networkFailure;
     return false;

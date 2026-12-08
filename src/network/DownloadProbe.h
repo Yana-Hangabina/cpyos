@@ -214,9 +214,13 @@ inline bool probeTarget(const std::string& url, char* host, const size_t cap, ui
 // copies this replaced had already drifted (OTA probed, font packs tried routes
 // in order and gave up on the first slow one).
 //
-// Order of operations (2026-12-04):
+// Order of operations (2026-12-07):
 //   1. parallel TCP connect to every candidate, bounded by kRouteProbeBudgetMs and
-//      kMaxProbedRoutes sockets; pick by bestTimingIndex. One round, zero handshakes.
+//      kMaxProbedRoutes sockets, then a `sampleBytes` transfer sample of the two
+//      fastest-connecting *reachable* ones, and pick by bytes/s. The connect only
+//      filters dead hosts: measured on e4p, the fastest connect delivered 2-10 KB/s
+//      while the second-fastest sustained 20-55 KB/s, so connect latency decided
+//      the route and decided it wrong.
 //   2. if no route is reachable that way, or the shortlist is longer than the socket
 //      budget, fall back to the old sequential transfer probe. A dead mirror list or an
 //      exhausted socket pool must not turn into "no route at all".
