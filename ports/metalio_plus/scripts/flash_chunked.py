@@ -55,7 +55,15 @@ def write(offset: int, data: bytes, label: str, port: str, baud: int, chunk: int
         path = pathlib.Path("/tmp/cpyos_plus_chunk.bin")
         path.write_bytes(part)
         print(f"{label}: {index + 1}/{total} @0x{offset + index * chunk:06x}", flush=True)
-        if not esptool(["write-flash", "--no-compress", hex(offset + index * chunk), str(path)],
+        # `--force` is not cosmetic here: esptool v5 sniffs the bytes it is about to
+        # write, and an app image contains embedded images (plugin ELFs, asset packs).
+        # Whenever one of those starts exactly on a chunk boundary -- 0x1c0000 of the
+        # shell bin did on 2026-12-04 -- esptool refused the slice with
+        # "'cpyos_plus_chunk.bin' is not an ESP32-S31 image" and the writer died on
+        # retry 8 three times in a row. This function deliberately writes raw slices at
+        # arbitrary offsets, so the image check has nothing useful to say about them.
+        if not esptool(["write-flash", "--no-compress", "--force",
+                        hex(offset + index * chunk), str(path)],
                        port, baud):
             raise SystemExit(f"{label}: chunk at 0x{offset + index * chunk:06x} failed")
 
