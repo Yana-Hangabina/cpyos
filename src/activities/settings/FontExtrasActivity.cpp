@@ -25,6 +25,7 @@
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "network/HttpDownloader.h"
+#include "network/RouteMemory.h"
 
 namespace fui = freeink::ui;
 
@@ -416,10 +417,18 @@ bool FontExtrasActivity::startWorker(const Job job) {
   workerDone_.store(false, std::memory_order_relaxed);
   constexpr uint32_t kPsramStackBytes = 16 * 1024;
   constexpr uint32_t kInternalStackBytes = 8 * 1024;
+  // tskIDLE_PRIORITY is wrong for this worker: it only runs when nothing else on
+  // core 0 wants CPU, and core 0 hosts the Wi-Fi driver task (pinned) plus lwIP.
+  // Measured on e4p 2026-12-04: an 844,596 B pack over a mirror the same Mac
+  // pulled at 396-544 KB/s took 137.9 s here (6.1 KB/s), one ~2 KB record per
+  // ~2xRTT -- the shape of a body loop that is only scheduled a few times a
+  // second. 4 sits above the app/render loop (1) and below the network stack
+  // (lwIP 18, Wi-Fi 23), so the drain wins against the UI but never against RX.
+  constexpr UBaseType_t kFontWorkerPriority = 4;
   BaseType_t ok = pdFAIL;
 #if defined(BOARD_HAS_PSRAM)
   ok = xTaskCreatePinnedToCoreWithCaps(workerTrampoline, "fontExtras", kPsramStackBytes / sizeof(StackType_t), this,
-                                       tskIDLE_PRIORITY, &worker_, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                                       kFontWorkerPriority, &worker_, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   workerStackInPsram_ = ok == pdPASS;
   if (ok != pdPASS) {
     LOG_ERR("FEXT", "PSRAM worker stack refused (%d); using internal RAM", static_cast<int>(ok));
@@ -428,7 +437,7 @@ bool FontExtrasActivity::startWorker(const Job job) {
   if (ok != pdPASS) {
     workerStackInPsram_ = false;
     ok = xTaskCreatePinnedToCore(workerTrampoline, "fontExtras", kInternalStackBytes / sizeof(StackType_t), this,
-                                 tskIDLE_PRIORITY, &worker_, 0);
+                                 kFontWorkerPriority, &worker_, 0);
   }
   if (ok != pdPASS) {
     worker_ = nullptr;
@@ -459,6 +468,13 @@ void FontExtrasActivity::runWorker() {
   // few idle seconds (ECC then takes far longer and the handshake deadline can
   // expire even though the server answered).
   vTaskDelay(pdMS_TO_TICKS(1000));
+  // Read the remembered route here and nowhere else: route_memory::load() opens a file on
+  // the card, and this task is the one the whole download runs on -- it is already doing
+  // every SD write in the flow (manifest cache, pack body, installed ledger). Not the
+  // render/UI task, whose stack is the one that must never block on the card, and not
+  // inside the TLS path, where a card read would land mid-handshake. Idempotent, so
+  // fetchManifest()'s and downloadAndInstall()'s own calls into route_memory stay free.
+  route_memory::load();
   HalPowerManager::Lock powerLock(/*quiet=*/true);
   font_extras::Failure failure = font_extras::Failure::None;
   if (job == Job::Manifest) {
@@ -576,7 +592,6 @@ void FontExtrasActivity::pollWorker() {
       }
       return;
     }
-    afterInstall(jobPack_);
     std::vector<font_extras::InstalledPack> installed;
     font_extras::loadInstalled(installed);
     {
@@ -586,7 +601,17 @@ void FontExtrasActivity::pollWorker() {
       state_ = State::LIST;
       retryPackIndex_ = -1;
     }
-    requestUpdate(true);
+    // Activation is the slow tail of an install: for a core face it re-reads the
+    // whole TTF from SD into PSRAM and rebuilds the face at every UI point size,
+    // and it runs here on the UI task -- so nothing can repaint while it runs.
+    // Publishing the installed list first and waiting for that frame to reach the
+    // panel is what stops a finished download from looking like a card frozen at
+    // "2.4 MB / 2.4 MB" with no explanation.
+    requestUpdateAndWait();
+    const uint32_t activationStartedAt = millis();
+    afterInstall(jobPack_);
+    LOG_INF("FEXT", "activation of %s took %u ms", jobPack_.id,
+            static_cast<unsigned>(millis() - activationStartedAt));
   }
 }
 
@@ -600,7 +625,12 @@ void FontExtrasActivity::loop() {
     // allocates from PSRAM (main.cpp), so the glyph-cache refill this causes
     // can no longer starve a handshake.
     const uint32_t now = millis();
-    if (now - lastPaintMs_ >= 1000) {
+    // A download repaint is a full-card HALF push (measured 735 ms of panel
+    // busy-wait on e4p). One per second spent most of the transfer's wall time
+    // pushing pixels for a byte counter; 5 s is enough to show progress and keeps
+    // the render path out of the transfer's way.
+    const uint32_t repaintMs = state_ == State::DOWNLOADING ? 5000 : 1000;
+    if (now - lastPaintMs_ >= repaintMs) {
       lastPaintMs_ = now;
       requestUpdate();
     }

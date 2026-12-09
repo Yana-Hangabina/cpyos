@@ -13,11 +13,14 @@
 #include <esp_crt_bundle.h>
 #include <esp_log.h>
 #include <esp_tls.h>
+#include <esp_tls_errors.h>
 
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <sys/select.h>
+#include <sys/socket.h>
+#include <sys/time.h>
 
 namespace freeink {
 
@@ -38,6 +41,29 @@ constexpr size_t kRxWindow = 512;
 uint8_t g_rx[kRxWindow];
 size_t g_rxLen = 0;
 size_t g_rxPos = 0;
+
+// One recv must never block for a whole handshake budget. esp_tls keeps the
+// socket timeout it was built with (the 12 s connect budget) for the life of
+// the connection, so after connect the caller's own body deadline -- checked
+// between reads in SecureHttpClient -- could not fire until the socket call
+// returned. Three seconds keeps the poll granularity finer than any deadline
+// the download layer uses and still covers a normal TLS record on this link.
+constexpr int kReadPollMs = 3000;
+
+// A quiet socket is not a dead one.
+//
+// esp_tls reports ESP_TLS_ERR_SSL_WANT_READ/_WRITE when the socket timed out
+// with nothing to read; the shared wolfSSL client returns 0 for that
+// (isWantIo) and keeps the connection, leaving the body deadline to decide
+// when a route has stopped. This port used to treat every negative return as
+// fatal, so a live TLS session died at each pause. Measured 2026-12-07:
+// gh-proxy.org pauses 13-45 s mid-body while the same URL streams at 2.2 MB/s
+// to a Mac on the same AP; each kill cost a new handshake and a Range restart
+// of the proxy's upstream fetch, which is how a 10 MB pack turned into three
+// candidates failing after ~185 KB.
+bool wantsMore(const ssize_t n) {
+    return n == ESP_TLS_ERR_SSL_WANT_READ || n == ESP_TLS_ERR_SSL_WANT_WRITE;
+}
 }
 
 SecureClient::~SecureClient() { stop(); }
@@ -94,6 +120,15 @@ int SecureClient::connect(const char* host, uint16_t port) {
     }
     _ssl = tls;
     _connected = true;
+    int sockfd = -1;
+    if (esp_tls_get_conn_sockfd(tls, &sockfd) == ESP_OK && sockfd >= 0) {
+        timeval tv = {};
+        tv.tv_sec = kReadPollMs / 1000;
+        tv.tv_usec = (kReadPollMs % 1000) * 1000;
+        if (setsockopt(sockfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) != 0) {
+            ESP_LOGW(TAG, "could not shorten the read poll interval");
+        }
+    }
     return 1;
 }
 
@@ -127,7 +162,10 @@ int SecureClient::available() {
     if (select(sockfd + 1, &readable, nullptr, nullptr, &zero) <= 0) return 0;
     const ssize_t n = esp_tls_conn_read(static_cast<esp_tls_t*>(_ssl), g_rx, sizeof(g_rx));
     if (n <= 0) {
-        if (n < 0) _connected = false;
+        // 0 is esp_tls' clean peer close, not "no data yet". Leaving _connected
+        // set here hid every dropped route behind the caller's body timeout.
+        // A WANT_READ is only the read poll expiring: stay connected.
+        if (n == 0 || !wantsMore(n)) _connected = false;
         return 0;
     }
     g_rxLen = static_cast<size_t>(n);
@@ -149,9 +187,22 @@ int SecureClient::read(uint8_t* buf, size_t size) {
         return static_cast<int>(n);
     }
     const ssize_t n = esp_tls_conn_read(static_cast<esp_tls_t*>(_ssl), buf, size);
-    if (n <= 0) {
-        if (n < 0) _connected = false;
-        return 0;
+    if (n == 0) {
+        // esp_tls uses 0 for a clean peer close. Reporting it as "no data yet"
+        // left connected() true, and SecureHttpClient::readFixed() only bails
+        // early on "!connected() && available() == 0" -- so a route the server
+        // had already finished with burned the full body deadline (30 s,
+        // refreshed on every chunk) and fetchResumable then re-attempted it up
+        // to 20 times. readpico's wolfSSL path returns -1 here; match it.
+        _connected = false;
+        return -1;
+    }
+    if (n < 0) {
+        // The read poll expiring is "nothing yet", exactly as wolfSSL's
+        // WANT_READ: keep the connection and let the caller's deadline decide.
+        if (wantsMore(n)) return 0;
+        _connected = false;
+        return -1;
     }
     return static_cast<int>(n);
 }

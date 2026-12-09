@@ -253,7 +253,7 @@ UIIcon UITheme::getFileIcon(const std::string& filename) {
     return Folder;
   }
   if (FsHelpers::hasEpubExtension(filename) || FsHelpers::hasXtcExtension(filename) ||
-      FsHelpers::hasCbzExtension(filename) || FsHelpers::hasFb2Extension(filename)) {
+      FsHelpers::hasCbzExtension(filename)) {
     return Book;
   }
   if (FsHelpers::hasTxtExtension(filename) || FsHelpers::hasMarkdownExtension(filename)) {

@@ -7,6 +7,8 @@
 
 #include <algorithm>
 #include <cstring>
+#include <string_view>
+#include <vector>
 
 #include "HalStorage.h"
 #include "PluginHash.h"
@@ -19,6 +21,14 @@ constexpr uint8_t kElfMagic[4] = {0x7F, 'E', 'L', 'F'};
 constexpr uint16_t kMachineRiscV = 243;
 constexpr uint16_t kMachineXtensa = 94;
 
+// Extensions the firmware already renders. A converter must never claim one:
+// it would shadow the native reader or create a conversion loop.
+constexpr std::string_view kNativeExtensions[] = {
+    ".epub", ".pdf", ".txt", ".md", ".xtc", ".xtch", ".cbz", ".png",
+    ".jpg",  ".jpeg", ".bmp", ".gif", ".wav", ".mp3", ".opus", ".ogg", ".bin",
+    ".json", ".css",  ".html", ".xml", ".zip",
+};
+
 bool isSimpleFileName(const std::string& name) {
   if (name.empty() || name.size() > 64) return false;
   if (name.find('/') != std::string::npos || name.find('\\') != std::string::npos) return false;
@@ -27,6 +37,63 @@ bool isSimpleFileName(const std::string& name) {
 }
 
 }  // namespace
+
+std::string toLower(std::string_view value) {
+  std::string out;
+  out.reserve(value.size());
+  for (const char c : value) {
+    out.push_back(c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c);
+  }
+  return out;
+}
+
+bool isNativeBookExtension(std::string_view extension) {
+  const std::string lower = toLower(extension);
+  for (const std::string_view native : kNativeExtensions) {
+    if (lower == native) return true;
+  }
+  return false;
+}
+
+bool supportsExtension(const PluginInfo& info, std::string_view extension) {
+  if (info.kind != PluginInfo::Kind::Converter || !info.error.empty()) return false;
+  const std::string lower = toLower(extension);
+  for (const std::string& candidate : info.inputExtensions) {
+    if (candidate == lower) return true;
+  }
+  return false;
+}
+
+namespace {
+bool s_converterCacheValid = false;
+std::vector<PluginInfo> s_converterCache;
+}  // namespace
+
+void invalidateScanCache() { s_converterCacheValid = false; }
+
+const PluginInfo* converterForExtension(std::string_view extension) {
+  if (!s_converterCacheValid) {
+    s_converterCache = scan();
+    s_converterCacheValid = true;
+  }
+  const std::string lower = toLower(extension);
+  const PluginInfo* best = nullptr;
+  for (const PluginInfo& info : s_converterCache) {
+    if (info.kind != PluginInfo::Kind::Converter || !info.error.empty()) continue;
+    bool claimed = false;
+    for (const std::string& candidate : info.inputExtensions) {
+      if (candidate == lower) {
+        claimed = true;
+        break;
+      }
+    }
+    if (!claimed) continue;
+    // Deterministic choice when two packages claim the same extension: the
+    // lexicographically smallest id wins. A future UI can offer a picker.
+    if (best == nullptr || info.id < best->id) best = &info;
+  }
+  return best;
+}
 
 bool validateElfFile(const std::string& path, size_t& sizeOut, std::string& error) {
   HalFile file = Storage.open(path.c_str(), O_RDONLY);
@@ -135,15 +202,112 @@ bool loadPlugin(const std::string& dirName, PluginInfo& out) {
   const char* entry = doc["entry"] | "app_main";
   const char* elf = doc["elf"] | kDefaultElfName;
   const int api = doc["api"] | 0;
+  const char* kindText = doc["kind"] | "app";
 
   if (*id != '\0' && dirName != id) {
     out.error = "manifest id does not match its directory";
     return false;
   }
-  if (api != static_cast<int>(CPYOS_PLUGIN_API_VERSION)) {
+  if (api < 1 || api > kMaxManifestApi) {
     out.error = "manifest api version is not supported";
     return false;
   }
+  out.apiGeneration = static_cast<uint8_t>(api);
+
+  if (std::strcmp(kindText, "app") == 0) {
+    out.kind = PluginInfo::Kind::App;
+  } else if (std::strcmp(kindText, "converter") == 0) {
+    out.kind = PluginInfo::Kind::Converter;
+  } else {
+    out.error = "manifest kind must be app or converter";
+    return false;
+  }
+
+  if (out.kind == PluginInfo::Kind::Converter) {
+    if (api < 2) {
+      out.error = "converter packages must declare api 2";
+      return false;
+    }
+    const char* output = doc["output"] | "";
+    if (std::strcmp(output, "epub") != 0) {
+      out.error = "manifest output must be epub";
+      return false;
+    }
+    out.outputFormat = output;
+
+    JsonArray extensions = doc["input_extensions"].as<JsonArray>();
+    if (extensions.isNull() || extensions.size() == 0 || extensions.size() > 8) {
+      out.error = "manifest input_extensions must list 1..8 extensions";
+      return false;
+    }
+    for (JsonVariant value : extensions) {
+      if (!value.is<const char*>()) {
+        out.error = "manifest input_extensions must be strings";
+        return false;
+      }
+      const std::string extension = toLower(value.as<const char*>());
+      if (extension.size() < 2 || extension.size() > 9 || extension[0] != '.') {
+        out.error = "manifest input extension must look like .mobi";
+        return false;
+      }
+      bool safe = true;
+      for (size_t i = 1; i < extension.size(); ++i) {
+        const char c = extension[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) {
+          safe = false;
+          break;
+        }
+      }
+      if (!safe) {
+        out.error = "manifest input extension has unsupported characters";
+        return false;
+      }
+      if (isNativeBookExtension(extension)) {
+        out.error = "manifest cannot claim a native reader format";
+        return false;
+      }
+      for (const std::string& existing : out.inputExtensions) {
+        if (existing == extension) {
+          out.error = "manifest repeats an input extension";
+          return false;
+        }
+      }
+      out.inputExtensions.push_back(extension);
+    }
+
+    JsonArray requiresArray = doc["requires"].as<JsonArray>();
+    if (requiresArray.isNull()) {
+      out.error = "manifest requires is missing";
+      return false;
+    }
+    for (JsonVariant value : requiresArray) {
+      if (!value.is<const char*>()) {
+        out.error = "manifest requires must be strings";
+        return false;
+      }
+      const char* capability = value.as<const char*>();
+      if (std::strcmp(capability, "convert.source") != 0 && std::strcmp(capability, "convert.output") != 0) {
+        out.error = "manifest requires an unknown capability";
+        return false;
+      }
+      out.requiresCaps.emplace_back(capability);
+    }
+    if (std::find(out.requiresCaps.begin(), out.requiresCaps.end(), "convert.source") == out.requiresCaps.end() ||
+        std::find(out.requiresCaps.begin(), out.requiresCaps.end(), "convert.output") == out.requiresCaps.end()) {
+      out.error = "converter manifest must require convert.source and convert.output";
+      return false;
+    }
+  } else {
+    if (api >= 2) {
+      out.error = "api 2 packages must declare kind converter";
+      return false;
+    }
+    if (!doc["input_extensions"].isNull() || !doc["output"].isNull()) {
+      out.error = "manifest app packages cannot declare input_extensions/output";
+      return false;
+    }
+  }
+
   if (std::strcmp(arch, expectedArch()) != 0) {
     out.error = std::string("manifest arch must be ") + expectedArch();
     return false;

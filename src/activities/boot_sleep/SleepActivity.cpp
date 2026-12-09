@@ -4,7 +4,6 @@
 #include <BmpToBmpConverter.h>
 #include <Cbz.h>
 #include <Epub.h>
-#include <Fb2.h>
 #include <Epub/converters/PngToFramebufferConverter.h>
 #include <FontCacheManager.h>
 #include <FsHelpers.h>
@@ -1144,17 +1143,6 @@ void SleepActivity::renderCoverSleepScreen() const {
       return (this->*renderNoCoverSleepScreen)();
     }
     coverBmpPath = lastCbz.getCoverBmpPath();
-  } else if (FsHelpers::hasFb2Extension(APP_STATE.openEpubPath)) {
-    const Fb2 lastFb2(APP_STATE.openEpubPath, "/.crosspoint");
-    if (!Storage.exists(lastFb2.getEpubPath().c_str())) {
-      return (this->*renderNoCoverSleepScreen)();
-    }
-    Epub lastEpub(lastFb2.getEpubPath(), "/.crosspoint");
-    if (!lastEpub.load(true, true) || !lastEpub.generateCoverBmp(cropped, originalThresholds)) {
-      LOG_ERR("SLP", "Failed to generate FB2 cover bmp");
-      return (this->*renderNoCoverSleepScreen)();
-    }
-    coverBmpPath = lastEpub.getCoverBmpPath(cropped, originalThresholds);
   } else if (FsHelpers::hasReflowableBookExtension(APP_STATE.openEpubPath)) {
     // Handle EPUB, TXT, or Markdown file
     Epub lastEpub(APP_STATE.openEpubPath, "/.crosspoint");

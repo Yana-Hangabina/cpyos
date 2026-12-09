@@ -184,24 +184,31 @@ static void scan_i2c1_bus(void) {
 }
 
 
-// A confirmed SD write timeout leaves every later write failing for the rest of
-// the boot (0x107), while reads keep working; the user otherwise has to
-// power-cycle. Probe with a tiny write and remount the card when it fails
-// twice; if the remount itself cannot produce a working card, restart.
+// A write timeout wedges the SDMMC host for the rest of the boot (0x107) while
+// reads keep working. There is no periodic write probe any more: an 8-byte
+// write is a 4 KiB sector read-modify-write on this FATFS profile, so it is
+// write amplification on the very path that is marginal. The stock image and
+// kiikoread only read status. This task consumes the data-transfer error flag
+// recorded by cpyos_sd.c's host hook and performs the safe park/remount (which
+// also demotes the mount profile). It never resets the SoC: a failed recovery
+// stays visible as a storage error instead of a surprise reboot.
+//
+// Implemented in cpyos_ui/HalStorage.cpp: it owns the descriptor registry, so it
+// is the only place that can unmount without tripping _lock_close.
+extern bool cpyos_sd_recover_now(void);
+// Registers writers that must be paused while the card is unmounted. The shell
+// replaces this with a pause that also parks the log mirror; this call covers
+// the health probe in builds that have no shell.
+extern void cpyos_sd_set_health_gate(void (*pause)(void), void (*resume)(void));
+
 static volatile bool s_sdHealthForceFail = false;
 static volatile bool s_sdHealthEnabled = true;
 
 void plus_sd_health_enable(int enabled) { s_sdHealthEnabled = enabled != 0; }
 
-// A failing card wedges the write path on every boot. Reboot at most a few
-// times per power cycle, otherwise the device would reset in a loop and never
-// become usable. RTC_NOINIT survives esp_restart() but not a power cycle.
-RTC_NOINIT_ATTR static uint32_t s_sdRebootCount;
-static constexpr uint32_t kSdRebootMagic = 0x53445242U;  // "SDRB"
-static constexpr uint32_t kSdMaxReboots = 3;
-
-// Bench hook: make the next health probes use an unwritable path so the
-// watchdog's detection + remount path can be exercised on demand.
+// Bench hook: the next health pass sees a data error without touching the bus,
+// so the detection + remount path stays testable now that the write probe is
+// gone.
 void plus_sd_health_force_fail(void) { s_sdHealthForceFail = true; }
 
 // Sleep gate shared with the light-sleep park: the park unmounts/remounts the
@@ -225,48 +232,62 @@ void plus_sd_health_resume(void) {
 
 static void sdHealthTask(void*) {
     int consecutiveFailures = 0;
+    bool readOnlyEscapeTried = false;
     for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(15000));
-        if (!s_sdHealthEnabled) { consecutiveFailures = 0; continue; }
-        if (s_sdHealthPaused) continue;
-        if (s_sdHealthGate == nullptr) s_sdHealthGate = xSemaphoreCreateMutex();
-        if (s_sdHealthGate == nullptr || xSemaphoreTake(s_sdHealthGate, 0) != pdTRUE) continue;
-        const char* probePath = s_sdHealthForceFail ? "/nonexistent/.sdhealth" : "/sdcard/.sdhealth";
-        const int fd = open(probePath, O_RDWR | O_CREAT, 0644);
-        bool ok = false;
-        if (fd >= 0) {
-            const uint8_t probe[8] = {0x5A, 0xA5, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06};
-            ok = write(fd, probe, sizeof(probe)) == (ssize_t)sizeof(probe);
-            close(fd);
-        }
-        xSemaphoreGive(s_sdHealthGate);
-        if (ok) {
-            if (consecutiveFailures) ESP_LOGW(TAG, "SD health: writes recovered");
+        vTaskDelay(pdMS_TO_TICKS(5000));
+        if (!s_sdHealthEnabled) {
             consecutiveFailures = 0;
             continue;
         }
+        if (s_sdHealthPaused) continue;
+        // ★ A read-only mount taken by the mount-time write test is not a card
+        // property (raw writes and a plain remount succeed on the same card). It
+        // does not produce I/O errors, so the branch below would never see it:
+        // escape it once per boot, through the same safe remount the error path
+        // uses. A true EROFS/full card is not escapable and is left alone.
+        if (!readOnlyEscapeTried && cpyos_sd_is_write_protected()) {
+            readOnlyEscapeTried = true;
+            if (cpyos_sd_readonly_is_escapable()) {
+                ESP_LOGW(TAG, "SD health: read-only came from the write test; trying a plain remount");
+                if (cpyos_sd_recover_now()) {
+                    ESP_LOGW(TAG, "SD health: card back read-write after the false read-only verdict");
+                } else {
+                    ESP_LOGE(TAG, "SD health: plain remount failed; storage stays read-only");
+                }
+            }
+        }
+        // The bench hook keeps the error latched until a recovery is attempted.
+        if (s_sdHealthForceFail) cpyos_sd_note_io_error();
+        if (!cpyos_sd_take_io_error()) {
+            consecutiveFailures = 0;
+            continue;
+        }
+        if (cpyos_sd_is_write_protected()) {
+            // A locked/full volume reports write errors forever; remounting it
+            // would only loop. The reader cards this as a storage error.
+            ESP_LOGW(TAG, "SD health: write error on a read-only/full card; not remounting");
+            consecutiveFailures = 0;
+            continue;
+        }
+        // A failed data block is already a confirmed bus-level failure; waiting
+        // for a second one meant a writer that retries only once was never
+        // recovered. One remount is cheap and the profile is demoted, so a
+        // transient error costs at most that step.
         ++consecutiveFailures;
-        ESP_LOGW(TAG, "SD health: probe write failed (%d)", consecutiveFailures);
-        if (consecutiveFailures < 2) continue;
-        // Do NOT unmount here: other tasks hold open FATFS files, and closing
-        // them from this task trips `_lock_close` (xQueueGetMutexHolder(h) == 0).
-        // A reboot closes everything safely and the card mounts clean, which is
-        // exactly the manual power cycle this replaces.
-        if (s_sdRebootCount != kSdRebootMagic) {
-            s_sdRebootCount = kSdRebootMagic;
-            s_sdRebootCount = kSdRebootMagic + 1;
-        } else {
-            ++s_sdRebootCount;
+        ESP_LOGW(TAG, "SD health: data I/O error; recovering (%d)", consecutiveFailures);
+        s_sdHealthForceFail = false;
+        // Same safe park/remount the reader uses. It also demotes the mount
+        // profile one step, so the retry is not the same clock experiment.
+        if (cpyos_sd_recover_now()) {
+            ESP_LOGW(TAG, "SD health: card remounted (no reset)");
+            consecutiveFailures = 0;
+            continue;
         }
-        if (s_sdRebootCount - kSdRebootMagic <= kSdMaxReboots) {
-            ESP_LOGE(TAG, "SD health: write path wedged; restarting (attempt %u)",
-                     (unsigned)(s_sdRebootCount - kSdRebootMagic));
-            vTaskDelay(pdMS_TO_TICKS(200));
-            esp_restart();
-        }
-        ESP_LOGE(TAG, "SD health: card still failing after %u restarts; stopping auto-recovery",
-                 (unsigned)kSdMaxReboots);
-        vTaskDelete(nullptr);
+        // Never reset the SoC from here: the reader's storage card is the
+        // visible outcome, and a surprise reboot was the field report this
+        // task used to create. A later error retries the recovery.
+        ESP_LOGE(TAG, "SD health: remount failed; leaving the storage error visible (no reset)");
+        consecutiveFailures = 0;
     }
 }
 
@@ -349,6 +370,7 @@ void app_main(void) {
             plus_sd_format_clear();
         }
         sdHealthStart();
+        cpyos_sd_set_health_gate(plus_sd_health_pause, plus_sd_health_resume);
     } else {
         ESP_LOGE(TAG, "SD mount failed");
     }

@@ -44,6 +44,7 @@ void openWoodfish() { activityManager.goToWoodfish(); }
 void openCamera() { activityManager.goToCamera(); }
 void openVoiceMemo() { activityManager.goToVoiceMemo(); }
 void openVoiceClient() { activityManager.goToVoiceClient(); }
+void openMusic() { activityManager.goToMusic(); }
 #endif
 #if defined(CROSSPOINT_PLUGIN_RUNTIME)
 void openNativePlugins() { activityManager.goToNativePlugins(); }
@@ -117,6 +118,9 @@ constexpr app_catalog::Entry kEntries[] = {
     // AI voice client (push-to-talk over a xiaozhi WebSocket). Like the memo
     // tile it has no UIIcon glyph; MyActivity substitutes the Lucide speaker.
     {AppId::VoiceClient, StrId::STR_VOICE_CLIENT, UIIcon::Text, &openVoiceClient},
+    // Local audio player (/music WAV/MP3/OGG-Opus), using the music-note glyph
+    // through MyActivity's mask path.
+    {AppId::Music, StrId::STR_MUSIC, UIIcon::Text, &openMusic},
 #endif
 #if defined(CROSSPOINT_PLUGIN_RUNTIME)
     // Out-of-tree native ELF packages on the SD card. The tile reuses the
@@ -238,10 +242,14 @@ void refreshPlugins() {
   // The visibility page writes the file before returning; reload it so the
   // tool drawer, the visibility page and a fresh boot all use the same source.
   loadHiddenPlugins();
+  native_plugins::invalidateScanCache();
   auto scanned = native_plugins::scan();
   gPlugins.clear();
   for (auto& plugin : scanned) {
     if (!plugin.error.empty()) continue;
+    // Converter packages are file-browser actions, not app tiles: showing a
+    // "MOBI converter" tile with no input would be a dead end.
+    if (plugin.kind == native_plugins::PluginInfo::Kind::Converter) continue;
     PluginRow row;
     row.id = plugin.id;
     row.name = plugin.name.empty() ? plugin.id : plugin.name;
@@ -260,7 +268,10 @@ void refreshPlugins() {
           static_cast<unsigned>(gHiddenPlugins.size()));
 }
 
-void invalidatePlugins() { gDirty = true; }
+void invalidatePlugins() {
+  gDirty = true;
+  native_plugins::invalidateScanCache();
+}
 
 bool pluginsDirty() { return gDirty; }
 

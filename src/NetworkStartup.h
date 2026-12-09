@@ -148,6 +148,12 @@ bool scanStationAsync();
 // sync transaction. A raw WiFi.setSleep() from those places is a driver command
 // like any other, which is why they ask here instead.
 void requestNoModemSleep();
+// Stop the station, leaving the driver allocated: for the screen that wants the
+// radio quiet while the user reads a result, and expects the next bring-up to be
+// cheap. This is the gated form of the raw esp_wifi_stop() the KOReader sync used
+// to call. Heavier levels are deliberately not this one's job -- mode-off and
+// deinit are the calls that panic inside tcpip_thread on a live session.
+void stopStation();
 // Drop the association without turning the radio off.
 void dropAssociation();
 // Full station shutdown, under one gate: disconnect, WiFi.mode(WIFI_OFF), then
@@ -197,6 +203,30 @@ bool tracksRadioEvents();
 // The two values an attempt is bracketed by: the status the core currently
 // stores, and how many disconnect events have been seen since boot.
 wifi_attempt::Snapshot radioSnapshot();
+// True while the driver itself reports a station link (esp_wifi_sta_get_ap_info).
+// This is the only answer to "is the access point carrying us" that does not go
+// through a field some other component last wrote.
+bool stationAssociated();
+// What the station is doing for an attempt that started at `attemptStart`:
+// Ready / Associated (linked, address pending) / Joining / Rejected / DriverDown.
+// This is the only supported way to ask the question -- reading WiFi.status()
+// directly cannot tell a join that is two seconds from an address from one the
+// access point rejected, which is what turned slow DHCP into 「连接失败」.
+wifi_attempt::Phase stationPhase(const wifi_attempt::Snapshot& attemptStart);
+// True while the Wi-Fi driver is allocated, as the driver itself answers it
+// (esp_wifi_get_channel → ESP_ERR_WIFI_NOT_INIT before esp_wifi_init). Callers use
+// this to keep "the ~43 KB bring-up" and "a re-join on a resident driver" apart.
+bool stationDriverResident();
+// The Arduino core runs its own association retry when a join ends on a
+// reconnectable reason (libraries/WiFi/src/STA.cpp:159-170), and it keeps the
+// driver busy doing so -- which is how a scan issued right after a failed join
+// gets refused. suspendCoreReconnect() turns that loop off for the caller's
+// sequence and resumeCoreReconnect() puts it back, so a screen can be quiet
+// without leaving the station permanently passive. Both are no-ops that report
+// success on the Plus port, where the compat layer has no retry loop to race
+// (its setAutoReconnect() is a no-op) and on the simulator.
+bool suspendCoreReconnect();
+void resumeCoreReconnect();
 // Last 802.11 reason code the clock saw (0 when untracked). Logged, never
 // shown: 「错误:通用故障」 cannot tell a wrong password from an auth timeout.
 uint8_t lastDisconnectReason();
@@ -217,12 +247,78 @@ const char* lastFailureDetail();
 void registerRenderer(GfxRenderer* renderer);
 bool setMode(wifi_mode_t mode);
 
-// True when the internal heap can plausibly carry the Wi-Fi driver.  setMode()
-// applies this itself, after prepare() has reclaimed render memory -- a threshold
-// checked before that reclaim has refused associations that then succeeded.
-// Callers that want to name the reason use this; pass verbose=false to ask without
-// writing the log line again (setMode has already written it).
+// True when the last failed bring-up could not be rolled back. esp_wifi_init can fail
+// partway and fail to undo itself (measured: 4 rx buffers requested, 2 allocated, then
+// `Failed to deinit Wi-Fi driver (0x3001)`, leaving the DMA-capable internal pool 26 KB
+// smaller for the rest of the boot). Callers use this to say a reboot is required
+// instead of offering a Retry that cannot work; a successful bring-up clears it.
+bool bringUpNeedsReboot();
+
+// Measures whether the internal heap looks able to carry a Wi-Fi bring-up. The answer is
+// used to *name* a failure ("内存不足" versus "连接失败"), and a resident driver is
+// reported as affordable because the ~43 KB has already been spent. Pass verbose=false to
+// ask without writing the line again.
+//
+// ★ It is a reporter, not the bring-up gate. setModeInternal() has its own gate and
+// compares a different quantity: DMA-capable internal against the cold esp_wifi_init ask
+// (44 KiB). Conflating the two is what made the earlier version of this comment argue for
+// "ask the driver anyway and retry" -- and a refused init is not free: measured, it keeps
+// 22 KB it will not give back, so the retry inherits a worse heap than it started with.
 bool canAffiliate(bool verbose = true);
+
+// Bench-only diagnostic knob for the station's security fields; 0 (the default) is the
+// shipping configuration. Values are documented where they are applied, in
+// restoreStationSecurityDefaults(). It exists because the Plus port connects to the same
+// access point while this one is refused with reason 202, and the two differ in one field
+// (threshold) -- so the honest way to find out is to vary it against the real AP instead
+// of shipping one guess per build. Never call it outside CMD:WIFIJOIN.
+void setJoinSecurityVariant(int variant);
+
+// Bench-only, and destructive to the driver's own saved configuration (never the
+// credential store, which is a card file): erases what esp_wifi_init persisted so the
+// next boot starts from the firmware's defaults. Reached only from CMD:WIFINVS, which
+// reboots right after -- a stale-but-valid blob is not something the driver re-derives
+// on its own, so this is the only way to rule it out against the real AP.
+int restoreDriverConfig();
+
+// Set per attempt from the scanned access point's security type (WPA3-only requires
+// PMF). Left false for every path that has no scan result and for WPA2/transition
+// networks: requiring PMF globally refuses WPA2-only APs.
+void setJoinPmfRequired(bool required);
+
+// Brings the driver up once, early, before the font subsystem and the UI allocate.
+//
+// esp_wifi_init costs ~42.8 KB of internal DMA and this target never gives it back:
+// releaseRadio() keeps the driver initialised for the rest of the boot (mode-off/deinit
+// panicked inside tcpip_thread, 2026-11-20), so every later session runs on the resident
+// driver. That makes the *only* expensive moment the first cold init, and the reader's
+// heap (38.6 KB measured) is ~2-4 KB short of it while the boot heap (~145 KB before the
+// panel) is not. Paying the cold ask from inside 晋江书架 is what produced
+// 「连接失败 / reason=0」, and the refusal was sticky for the whole boot.
+//
+// ★ Position matters as much as timing: the caller must run this BEFORE
+// setupDisplayAndFonts(). The render state that the paired reclaim later strips carries
+// the UI faces, and their ~6.5 KB is what the SAE / 4-way exchange needs as DMA headroom.
+// Loading the driver first puts those faces in the DMA pool; loading it after (the 0.8.8
+// order, at the end of setup) made the reclaim strip faces the dashboard was already
+// drawing with, and the paired reload then landed in the non-DMA RTC heap -- measured:
+// a later join freed 7.6 KB of internal of which only 1.2 KB was DMA-capable, leaving the
+// handshake 4.4 KB and failing every attempt with AUTH_FAIL (202). With the driver paid
+// first the same join has 10.5-11 KB and connects.
+//
+// So: before anything has taken internal RAM, if a network is actually saved, allocate the
+// driver and then park the RF -- `dropAssociation()` plus `esp_wifi_stop()`, which keeps the
+// driver's buffers allocated. Leaving the station *started* with modem sleep forced off
+// would draw radio current through hours of offline reading, which is a worse user-facing
+// cost than the one being fixed.
+//
+// Costs ~42.8 KB of internal for the rest of the boot on a device that has said it wants
+// Wi-Fi, and turns every later join into the resident path. Returns silently (heap
+// untouched) when the pool cannot pay, when there is nothing saved, or on ports that own
+// their radio stack elsewhere. `haveSavedNetwork` is the caller's question -- this module
+// deliberately does not read the credential store, so a device with no saved network pays
+// nothing.
+void warmUpDriverOnceAfterBoot(bool haveSavedNetwork);
 
 // "The radio is actually being used": a screen/worker holds it, a command is
 // in flight, or the station is associated. Driver *existence* is deliberately

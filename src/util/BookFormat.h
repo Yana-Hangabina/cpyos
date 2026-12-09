@@ -5,10 +5,11 @@
 #include <string>
 #include <string_view>
 
-// Short, uppercase format tags for local books and documents ("EPUB", "PDF",
-// "FB2", ...). Pure display: the reader dispatch itself still lives in
-// ReaderActivity::create(). Returns nullptr for folders, images and anything
-// else the reader cannot open.
+// Short, uppercase format tags for local books, documents and audio files
+// ("EPUB", "PDF", "FB2", "MP3", ...). Pure display: the reader dispatch itself
+// still lives in ReaderActivity::create(); audio files are opened by the Plus
+// Music page instead. Returns nullptr for folders, images and anything else the
+// firmware cannot open.
 //
 // The tags are format acronyms, not translated prose, so they deliberately do
 // not go through tr(). Callers that need the store shelves excluded (JJWXC
@@ -17,15 +18,28 @@
 // rather than what the user is looking at.
 namespace book_format {
 
+// Audio containers the Plus Music page can play. The tag is also what the file
+// browser shows in its trailing format slot.
+inline const char* audioBadgeFor(std::string_view name) {
+  if (name.empty() || name.back() == '/') return nullptr;
+  if (FsHelpers::checkFileExtension(name, ".wav")) return "WAV";
+  if (FsHelpers::checkFileExtension(name, ".mp3")) return "MP3";
+  if (FsHelpers::checkFileExtension(name, ".opus")) return "OPUS";
+  if (FsHelpers::checkFileExtension(name, ".ogg")) return "OGG";
+  return nullptr;
+}
+
+inline bool isAudioFile(std::string_view name) { return audioBadgeFor(name) != nullptr; }
+
 inline const char* badgeFor(std::string_view name) {
   if (name.empty() || name.back() == '/') return nullptr;
   if (FsHelpers::hasEpubExtension(name)) return "EPUB";
   if (FsHelpers::hasPdfExtension(name)) return "PDF";
-  if (FsHelpers::hasFb2Extension(name)) return "FB2";
   if (FsHelpers::hasXtcExtension(name)) return "XTC";
   if (FsHelpers::hasCbzExtension(name)) return "CBZ";
   if (FsHelpers::hasMarkdownExtension(name)) return "MD";
   if (FsHelpers::hasTxtExtension(name)) return "TXT";
+  if (const char* audio = audioBadgeFor(name)) return audio;
   return nullptr;
 }
 

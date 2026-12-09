@@ -7,6 +7,7 @@
 #include <driver/gpio.h>
 #include <driver/i2s_std.h>
 #include <driver/uart.h>
+#include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
@@ -57,6 +58,36 @@ static SemaphoreHandle_t s_at_mutex = NULL;
 static i2s_chan_handle_t s_tx = NULL;
 static i2s_chan_handle_t s_rx = NULL;
 static bool s_i2s_ok = false;
+
+/* ------------------------------------------------------ async output ------
+ *
+ * One worker owns the I2S TX path. It drains a PSRAM media ring, overlays one
+ * short UI cue, owns the PA (with a silence hangover) and ramps volume changes.
+ * Producers only enqueue; they never touch the DMA channel directly.
+ */
+#define AUDIO_OUT_BLOCK_FRAMES 256
+#define AUDIO_MEDIA_RING_FRAMES 16384 /* 1 s at 16 kHz */
+#define AUDIO_CUE_MAX_FRAMES 4096     /* 8 KiB; the embedded cues are ~2.9 k */
+#define AUDIO_SILENCE_HANGOVER_MS 800
+
+static int16_t* s_media_ring = NULL;
+static int s_media_head = 0;
+static int s_media_tail = 0;
+static int s_media_count = 0;
+static SemaphoreHandle_t s_media_lock = NULL;
+static SemaphoreHandle_t s_media_signal = NULL;
+static SemaphoreHandle_t s_media_space = NULL;
+static TaskHandle_t s_out_worker = NULL;
+static atomic_bool s_out_stop = false;
+static atomic_bool s_media_active = false;
+static int32_t s_media_gain = 0;
+
+static int16_t* s_cue_buf = NULL;
+static int s_cue_len = 0;
+static int s_cue_pos = 0;
+static atomic_bool s_cue_active = false;
+static atomic_int s_cue_gain = 100;
+static SemaphoreHandle_t s_cue_lock = NULL;
 
 /* ---------------------------------------------------------------- UART ---- */
 
@@ -302,6 +333,7 @@ static const char* const kModeAck[3] = {"SET MODE 1", "SET MODE 2", "SET MODE 3"
 
 static void i2s_stream_stop(void);
 static bool i2s_stream_start(void);
+void plus_audio_stop_all(void);
 
 /* Waits (bounded) for an in-flight cue so the DMA never straddles the switch.
  * Sound cues are well under a second; the cap is a safety net, not a budget. */
@@ -328,7 +360,10 @@ esp_err_t plus_audio_bt_set_mode(int mode) {
     if (xSemaphoreTake(s_at_mutex, pdMS_TO_TICKS(3000)) != pdTRUE) return ESP_ERR_TIMEOUT;
 
     /* Stop the audio path before touching the mode: the module stops clocking
-     * I2S in modes 2/3, and the vendor never switches while streaming. */
+     * I2S in modes 2/3, and the vendor never switches while streaming. The
+     * worker is stopped first so stream_quiesce() cannot wait on a producer
+     * that is only refilling the ring. */
+    plus_audio_stop_all();
     stream_quiesce(1000);
     (void)plus_audio_pa(false);
     i2s_stream_stop();
@@ -350,6 +385,18 @@ esp_err_t plus_audio_bt_set_mode(int mode) {
             /* I2S clocks are back; re-enable the stream so sound feedback works
              * again. A failure here leaves the module claim intact. */
             if (!i2s_stream_start()) ESP_LOGE(TAG, "I2S restart failed after mode 1");
+            plus_audio_pa(false);
+        } else if (mode == 3) {
+            /* The vendor music button follows mode 3 with BTSCO=0 (music
+             * profile) and PP=1 (resume). The BH1098 drives the analog path
+             * itself in this mode, so the local PA must be on even though the
+             * ESP is not writing I2S; no stream_ops are involved. */
+            (void)at_locked("AT+BTSCO=0", NULL, 0, 200);
+            vTaskDelay(pdMS_TO_TICKS(200));
+            (void)at_locked("AT+PP=1", NULL, 0, 200);
+            plus_audio_pa(true);
+        } else {
+            plus_audio_pa(false);
         }
         ESP_LOGI(TAG, "BH1098 mode %d", mode);
     } else {
@@ -547,7 +594,38 @@ esp_err_t plus_audio_pa(bool on) {
 
 /* --------------------------------------------------------------- I2S ------ */
 
+/* Serialise the first channel creation: after a Wi-Fi/radio release the output
+ * worker and the microphone task can both find s_i2s_ok == false and race
+ * i2s_new_channel(). */
+static portMUX_TYPE s_i2s_init_mux = portMUX_INITIALIZER_UNLOCKED;
+static bool s_i2s_init_busy = false;
+
+static bool i2s_create(void);
+
 static bool i2s_ensure(void) {
+    if (s_i2s_ok) return true;
+    taskENTER_CRITICAL(&s_i2s_init_mux);
+    if (s_i2s_ok) {
+        taskEXIT_CRITICAL(&s_i2s_init_mux);
+        return true;
+    }
+    if (s_i2s_init_busy) {
+        taskEXIT_CRITICAL(&s_i2s_init_mux);
+        for (int i = 0; i < 200 && s_i2s_init_busy; ++i) vTaskDelay(pdMS_TO_TICKS(5));
+        return s_i2s_ok;
+    }
+    s_i2s_init_busy = true;
+    taskEXIT_CRITICAL(&s_i2s_init_mux);
+
+    const bool ok = i2s_create();
+
+    taskENTER_CRITICAL(&s_i2s_init_mux);
+    s_i2s_init_busy = false;
+    taskEXIT_CRITICAL(&s_i2s_init_mux);
+    return ok;
+}
+
+static bool i2s_create(void) {
     if (s_i2s_ok) return true;
     i2s_chan_config_t chan_cfg = {
         .id = AUDIO_I2S_PORT,
@@ -631,11 +709,327 @@ static bool i2s_stream_start(void) {
     return true;
 }
 
-static int32_t volume_factor(void) {
-    const int v = atomic_load(&s_volume);
-    const int pct = v < 0 ? 0 : (v > 100 ? 100 : v);
+static int32_t volume_factor_for(int percent) {
+    const int pct = percent < 0 ? 0 : (percent > 100 ? 100 : percent);
     /* Vendor: (volume/100)^2 * 65536, applied in the 32-bit domain. */
     return (int32_t)((int64_t)pct * pct * 65536 / 10000);
+}
+
+static int32_t volume_factor(void) { return volume_factor_for(atomic_load(&s_volume)); }
+
+/* ------------------------------------------------------ output worker ---- */
+
+static portMUX_TYPE s_out_init_mux = portMUX_INITIALIZER_UNLOCKED;
+static bool s_out_init_busy = false;
+static bool s_out_init_done = false;
+
+static bool output_resources_ensure(void) {
+    if (s_media_ring != NULL && s_cue_buf != NULL && s_media_lock != NULL && s_media_signal != NULL &&
+        s_media_space != NULL && s_cue_lock != NULL) {
+        return true;
+    }
+    if (s_media_ring == NULL) {
+        s_media_ring = (int16_t*)heap_caps_malloc(AUDIO_MEDIA_RING_FRAMES * sizeof(int16_t), MALLOC_CAP_SPIRAM);
+    }
+    if (s_cue_buf == NULL) {
+        s_cue_buf = (int16_t*)heap_caps_malloc(AUDIO_CUE_MAX_FRAMES * sizeof(int16_t), MALLOC_CAP_SPIRAM);
+    }
+    if (s_media_lock == NULL) s_media_lock = xSemaphoreCreateMutex();
+    if (s_media_signal == NULL) s_media_signal = xSemaphoreCreateBinary();
+    if (s_media_space == NULL) s_media_space = xSemaphoreCreateBinary();
+    if (s_cue_lock == NULL) s_cue_lock = xSemaphoreCreateMutex();
+    if (s_media_ring == NULL || s_cue_buf == NULL || s_media_lock == NULL || s_media_signal == NULL ||
+        s_media_space == NULL || s_cue_lock == NULL) {
+        ESP_LOGE(TAG, "output buffers unavailable (PSRAM/queue allocation failed)");
+        return false;
+    }
+    s_media_head = s_media_tail = s_media_count = 0;
+    atomic_store(&s_cue_active, false);
+    s_cue_len = s_cue_pos = 0;
+    s_media_gain = 0;
+    return true;
+}
+
+static void output_worker(void* arg) {
+    (void)arg;
+    int16_t media[AUDIO_OUT_BLOCK_FRAMES];
+    int16_t cue[AUDIO_OUT_BLOCK_FRAMES];
+    int32_t out[2 * AUDIO_OUT_BLOCK_FRAMES];
+    bool pa_on = false;
+    int64_t last_ms = esp_timer_get_time() / 1000;
+
+    for (;;) {
+        if (atomic_load(&s_out_stop)) break;
+
+        int frames = 0;
+        int cue_frames = 0;
+        xSemaphoreTake(s_media_lock, portMAX_DELAY);
+        if (s_media_count > 0) {
+            frames = s_media_count < AUDIO_OUT_BLOCK_FRAMES ? s_media_count : AUDIO_OUT_BLOCK_FRAMES;
+            const int first = AUDIO_MEDIA_RING_FRAMES - s_media_tail;
+            const int head_run = first < frames ? first : frames;
+            memcpy(media, s_media_ring + s_media_tail, (size_t)head_run * sizeof(int16_t));
+            if (head_run < frames) {
+                memcpy(media + head_run, s_media_ring, (size_t)(frames - head_run) * sizeof(int16_t));
+            }
+            s_media_tail = (s_media_tail + frames) % AUDIO_MEDIA_RING_FRAMES;
+            s_media_count -= frames;
+        }
+        xSemaphoreGive(s_media_lock);
+
+        if (s_cue_lock != NULL && xSemaphoreTake(s_cue_lock, pdMS_TO_TICKS(5)) == pdTRUE) {
+            if (atomic_load(&s_cue_active)) {
+                const int remaining = s_cue_len - s_cue_pos;
+                cue_frames = remaining < AUDIO_OUT_BLOCK_FRAMES ? remaining : AUDIO_OUT_BLOCK_FRAMES;
+                if (cue_frames > 0) memcpy(cue, s_cue_buf + s_cue_pos, (size_t)cue_frames * sizeof(int16_t));
+                s_cue_pos += cue_frames;
+                if (s_cue_pos >= s_cue_len) atomic_store(&s_cue_active, false);
+            }
+            xSemaphoreGive(s_cue_lock);
+        }
+
+        if (frames == 0 && cue_frames == 0) {
+            const int64_t now = esp_timer_get_time() / 1000;
+            if (pa_on && now - last_ms >= AUDIO_SILENCE_HANGOVER_MS) {
+                plus_audio_pa(false);
+                pa_on = false;
+            }
+            xSemaphoreTake(s_media_signal, pdMS_TO_TICKS(100));
+            continue;
+        }
+
+        if (frames < AUDIO_OUT_BLOCK_FRAMES) {
+            memset(media + frames, 0, (size_t)(AUDIO_OUT_BLOCK_FRAMES - frames) * sizeof(int16_t));
+        }
+        if (cue_frames < AUDIO_OUT_BLOCK_FRAMES) {
+            memset(cue + cue_frames, 0, (size_t)(AUDIO_OUT_BLOCK_FRAMES - cue_frames) * sizeof(int16_t));
+        }
+
+        const int32_t media_target = volume_factor();
+        if (s_media_gain == 0) s_media_gain = media_target;
+        s_media_gain += (media_target - s_media_gain) / 4;
+        const int32_t cue_gain = volume_factor_for(atomic_load(&s_cue_gain));
+
+        for (int i = 0; i < AUDIO_OUT_BLOCK_FRAMES; ++i) {
+            int64_t v = (int64_t)media[i] * s_media_gain + (int64_t)cue[i] * cue_gain;
+            if (v > INT32_MAX) v = INT32_MAX;
+            if (v < INT32_MIN) v = INT32_MIN;
+            out[2 * i] = (int32_t)v;
+            out[2 * i + 1] = (int32_t)v;
+        }
+
+        if (!i2s_ensure()) {
+            /* The DMA pool can be held by a Wi-Fi scan; retry without losing the
+             * queue. The speaker clock comes from the module, so there is no
+             * need to feed silence while it is unavailable. */
+            vTaskDelay(pdMS_TO_TICKS(50));
+            continue;
+        }
+        if (!pa_on) {
+            plus_audio_pa(true);
+            pa_on = true;
+        }
+        atomic_fetch_add(&s_stream_ops, 1);
+        size_t bytes = 0;
+        const esp_err_t err =
+            i2s_channel_write(s_tx, out, sizeof(out), &bytes, pdMS_TO_TICKS(250));
+        atomic_fetch_sub(&s_stream_ops, 1);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "I2S write: %s", esp_err_to_name(err));
+            vTaskDelay(pdMS_TO_TICKS(20));
+            continue;
+        }
+        last_ms = esp_timer_get_time() / 1000;
+        xSemaphoreGive(s_media_space);
+    }
+
+    plus_audio_pa(false);
+    s_out_worker = NULL;
+    vTaskDelete(NULL);
+}
+
+/* Serialised start: media/voice/cue callers can race on the first use. */
+static bool output_worker_start(void) {
+    if (s_out_worker != NULL) return true;
+    taskENTER_CRITICAL(&s_out_init_mux);
+    if (s_out_worker != NULL) {
+        taskEXIT_CRITICAL(&s_out_init_mux);
+        return true;
+    }
+    if (s_out_init_busy) {
+        taskEXIT_CRITICAL(&s_out_init_mux);
+        for (int i = 0; i < 100; ++i) {
+            if (s_out_worker != NULL) return true;
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
+        return false;
+    }
+    s_out_init_busy = true;
+    taskEXIT_CRITICAL(&s_out_init_mux);
+
+    bool ok = output_resources_ensure();
+    if (ok && s_out_worker == NULL) {
+        atomic_store(&s_out_stop, false);
+        s_media_gain = 0;
+        ok = xTaskCreatePinnedToCore(output_worker, "plus-aout", 8192, NULL, 6, &s_out_worker, 0) == pdPASS;
+        if (!ok) {
+            s_out_worker = NULL;
+            ESP_LOGE(TAG, "output worker creation failed");
+        }
+    }
+
+    taskENTER_CRITICAL(&s_out_init_mux);
+    s_out_init_done = ok;
+    s_out_init_busy = false;
+    taskEXIT_CRITICAL(&s_out_init_mux);
+    return ok;
+}
+
+static void output_worker_stop(void) {
+    if (s_out_worker == NULL) return;
+    atomic_store(&s_out_stop, true);
+    if (s_media_signal != NULL) xSemaphoreGive(s_media_signal);
+    for (int i = 0; i < 300 && s_out_worker != NULL; ++i) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    if (s_out_worker != NULL) ESP_LOGW(TAG, "output worker did not stop in time");
+}
+
+static bool output_ready_for_stream(void) {
+    if (!plus_audio_mode_ready()) {
+        /* A cue must never block the UI task for the ~2.5 s handshake. */
+        plus_audio_init();
+        return false;
+    }
+    if (atomic_load(&s_bt_mode) != 1) return false;
+    return output_worker_start();
+}
+
+esp_err_t plus_audio_media_open(void) {
+    if (!plus_audio_wait_ready(5000)) return ESP_ERR_TIMEOUT;
+    if (atomic_load(&s_bt_mode) != 1) return ESP_ERR_INVALID_STATE;
+    if (!output_worker_start()) return ESP_ERR_NO_MEM;
+
+    xSemaphoreTake(s_media_lock, portMAX_DELAY);
+    s_media_head = s_media_tail = s_media_count = 0;
+    xSemaphoreGive(s_media_lock);
+    atomic_store(&s_media_active, true);
+    xSemaphoreGive(s_media_signal);
+    return ESP_OK;
+}
+
+void plus_audio_media_close(void) { atomic_store(&s_media_active, false); }
+
+void plus_audio_media_flush(void) {
+    if (s_media_lock == NULL) return;
+    xSemaphoreTake(s_media_lock, portMAX_DELAY);
+    s_media_head = s_media_tail = s_media_count = 0;
+    xSemaphoreGive(s_media_lock);
+}
+
+int plus_audio_media_write(const int16_t* mono, int frames, int timeout_ms) {
+    if (mono == NULL || frames <= 0) return -1;
+    if (!atomic_load(&s_media_active) || s_media_lock == NULL) return 0;
+
+    const TickType_t deadline = xTaskGetTickCount() + pdMS_TO_TICKS(timeout_ms > 0 ? timeout_ms : 0);
+    int done = 0;
+    while (done < frames) {
+        int n = 0;
+        xSemaphoreTake(s_media_lock, portMAX_DELAY);
+        const int space = AUDIO_MEDIA_RING_FRAMES - s_media_count;
+        n = frames - done;
+        if (n > space) n = space;
+        if (n > 0) {
+            const int first = AUDIO_MEDIA_RING_FRAMES - s_media_head;
+            const int head_run = first < n ? first : n;
+            memcpy(s_media_ring + s_media_head, mono + done, (size_t)head_run * sizeof(int16_t));
+            if (head_run < n) {
+                memcpy(s_media_ring, mono + done + head_run, (size_t)(n - head_run) * sizeof(int16_t));
+            }
+            s_media_head = (s_media_head + n) % AUDIO_MEDIA_RING_FRAMES;
+            s_media_count += n;
+        }
+        xSemaphoreGive(s_media_lock);
+        if (n > 0) {
+            done += n;
+            xSemaphoreGive(s_media_signal);
+            if (done >= frames) break;
+        }
+        if ((int32_t)(deadline - xTaskGetTickCount()) <= 0) break;
+        xSemaphoreTake(s_media_space, pdMS_TO_TICKS(20));
+        if (atomic_load(&s_out_stop)) break;
+    }
+    return done;
+}
+
+int plus_audio_media_free(void) {
+    if (s_media_lock == NULL || !atomic_load(&s_media_active)) return 0;
+    xSemaphoreTake(s_media_lock, portMAX_DELAY);
+    const int free_frames = AUDIO_MEDIA_RING_FRAMES - s_media_count;
+    xSemaphoreGive(s_media_lock);
+    return free_frames;
+}
+
+bool plus_audio_media_active(void) { return atomic_load(&s_media_active); }
+
+esp_err_t plus_audio_play_cue(const int16_t* mono, int frames, int gain) {
+    if (mono == NULL || frames <= 0) return ESP_ERR_INVALID_ARG;
+    if (!output_ready_for_stream()) return ESP_ERR_INVALID_STATE;
+    if (frames > AUDIO_CUE_MAX_FRAMES) frames = AUDIO_CUE_MAX_FRAMES;
+
+    xSemaphoreTake(s_cue_lock, portMAX_DELAY);
+    memcpy(s_cue_buf, mono, (size_t)frames * sizeof(int16_t));
+    s_cue_len = frames;
+    s_cue_pos = 0;
+    atomic_store(&s_cue_gain, gain < 0 ? 0 : (gain > 100 ? 100 : gain));
+    atomic_store(&s_cue_active, true);
+    xSemaphoreGive(s_cue_lock);
+    xSemaphoreGive(s_media_signal);
+    return ESP_OK;
+}
+
+void plus_audio_set_cue_gain(int gain) {
+    atomic_store(&s_cue_gain, gain < 0 ? 0 : (gain > 100 ? 100 : gain));
+}
+
+bool plus_audio_restart_cue(int gain) {
+    if (s_cue_lock == NULL || !atomic_load(&s_cue_active)) return false;
+    xSemaphoreTake(s_cue_lock, portMAX_DELAY);
+    s_cue_pos = 0;
+    atomic_store(&s_cue_gain, gain < 0 ? 0 : (gain > 100 ? 100 : gain));
+    atomic_store(&s_cue_active, true);
+    xSemaphoreGive(s_cue_lock);
+    xSemaphoreGive(s_media_signal);
+    return true;
+}
+
+void plus_audio_stop_cue(void) {
+    atomic_store(&s_cue_active, false);
+    if (s_cue_lock != NULL) {
+        xSemaphoreTake(s_cue_lock, portMAX_DELAY);
+        s_cue_pos = 0;
+        s_cue_len = 0;
+        xSemaphoreGive(s_cue_lock);
+    }
+}
+
+bool plus_audio_cue_active(void) { return atomic_load(&s_cue_active); }
+
+void plus_audio_stop_all(void) {
+    atomic_store(&s_media_active, false);
+    atomic_store(&s_cue_active, false);
+    if (s_media_lock != NULL) {
+        xSemaphoreTake(s_media_lock, portMAX_DELAY);
+        s_media_head = s_media_tail = s_media_count = 0;
+        xSemaphoreGive(s_media_lock);
+    }
+    if (s_cue_lock != NULL) {
+        xSemaphoreTake(s_cue_lock, portMAX_DELAY);
+        s_cue_len = s_cue_pos = 0;
+        xSemaphoreGive(s_cue_lock);
+    }
+    output_worker_stop();
+    plus_audio_pa(false);
 }
 
 /* Release the I2S driver's DMA descriptors/buffers before a network session.
@@ -645,7 +1039,17 @@ static int32_t volume_factor(void) {
  * so the next PCM write re-creates the channels through i2s_ensure(). */
 void plus_audio_release_i2s(void) {
     if (atomic_load(&s_state) == PLUS_AUDIO_INITIALIZING) return;
-    if (atomic_load(&s_stream_ops) != 0) return;
+    /* Stop the worker first: it is the only writer, and deleting the channels
+     * under a live i2s_channel_write() would leave the driver mid-transaction. */
+    plus_audio_stop_all();
+    const TickType_t deadline = xTaskGetTickCount() + pdMS_TO_TICKS(1000);
+    while (atomic_load(&s_stream_ops) != 0 && (int32_t)(deadline - xTaskGetTickCount()) > 0) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    if (atomic_load(&s_stream_ops) != 0) {
+        ESP_LOGW(TAG, "mic still streaming; I2S release deferred");
+        return;
+    }
     plus_audio_pa(false);
     if (s_tx) {
         (void)i2s_channel_disable(s_tx);
@@ -665,35 +1069,10 @@ int plus_audio_write_pcm(const int16_t* mono, int samples) {
     /* Only mode 1 clocks I2S. In mode 2/3 the module is a Bluetooth endpoint
      * and the local I2S channels are disabled, so a cue must not be written. */
     if (atomic_load(&s_bt_mode) != 1) return -1;
-    if (!plus_audio_wait_ready(5000) || !i2s_ensure()) return -1;
-
-    atomic_fetch_add(&s_stream_ops, 1);
-    int16_t block[128];
-    int32_t out[2 * 128];
-    const int32_t gain = volume_factor();
-    int written = 0;
-    while (written < samples) {
-        int n = samples - written;
-        if (n > (int)(sizeof(block) / sizeof(block[0]))) n = (int)(sizeof(block) / sizeof(block[0]));
-        memcpy(block, mono + written, (size_t)n * sizeof(int16_t));
-        for (int i = 0; i < n; ++i) {
-            int64_t v = (int64_t)block[i] * gain;
-            if (v > INT32_MAX) v = INT32_MAX;
-            if (v < INT32_MIN) v = INT32_MIN;
-            out[2 * i] = (int32_t)v;
-            out[2 * i + 1] = (int32_t)v;
-        }
-        size_t bytes = 0;
-        const esp_err_t err = i2s_channel_write(s_tx, out, (size_t)n * 2 * sizeof(int32_t), &bytes,
-                                                pdMS_TO_TICKS(250));
-        if (err != ESP_OK) {
-            ESP_LOGW(TAG, "I2S write: %s", esp_err_to_name(err));
-            break;
-        }
-        written += (int)(bytes / (2 * sizeof(int32_t)));
+    if (!plus_audio_media_active()) {
+        if (plus_audio_media_open() != ESP_OK) return -1;
     }
-    atomic_fetch_sub(&s_stream_ops, 1);
-    return written;
+    return plus_audio_media_write(mono, samples, 2000);
 }
 
 int plus_audio_read_mic(int16_t* interleaved, int frames) {
@@ -733,10 +1112,22 @@ void plus_audio_set_volume(int percent) {
 }
 
 void plus_audio_shutdown(void) {
-    if (s_i2s_ok) {
-        if (s_tx) i2s_channel_disable(s_tx);
-        if (s_rx) i2s_channel_disable(s_rx);
+    plus_audio_stop_all();
+    const TickType_t deadline = xTaskGetTickCount() + pdMS_TO_TICKS(1000);
+    while (atomic_load(&s_stream_ops) != 0 && (int32_t)(deadline - xTaskGetTickCount()) > 0) {
+        vTaskDelay(pdMS_TO_TICKS(10));
     }
+    if (s_tx) {
+        (void)i2s_channel_disable(s_tx);
+        (void)i2s_del_channel(s_tx);
+        s_tx = NULL;
+    }
+    if (s_rx) {
+        (void)i2s_channel_disable(s_rx);
+        (void)i2s_del_channel(s_rx);
+        s_rx = NULL;
+    }
+    s_i2s_ok = false;
     plus_audio_pa(false);
     atomic_store(&s_state, PLUS_AUDIO_NOT_READY);
     atomic_store(&s_worker_started, false);

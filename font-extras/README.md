@@ -89,6 +89,24 @@ tag or release is needed for a font update.
      --out site/fonts/manifest-v1.txt --check
    ```
 
+   Measured 2026-12-03 from the devices' own AP: `raw.githubusercontent.com` delivered
+   1.3-7.7 KB/s, GitHub Pages 8.8 KB/s, and `https://gh-proxy.org/` + the same raw URL
+   160-266 KB/s. So the published `site/fonts/manifest-v1.txt` is generated with
+   `--url-prefix https://gh-proxy.org/` instead:
+
+   ```bash
+   python3 scripts/build_font_extras_manifest.py \
+     --spec font-extras/packs.json --assets-dir site/fonts \
+     --url-prefix https://gh-proxy.org/ --out site/fonts/manifest-v1.txt
+   ```
+
+   The flag rewrites the URL column only -- no column is added, the header stays `FEXT1`,
+   and firmware already in the field parses it unchanged, which is the point: it is the one
+   speed fix that reaches devices that will never be updated. `size` and `sha256` still
+   describe the unmodified font file, because the mirror forwards it byte for byte. The
+   prefix must be one of `CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRRORS`, or the device cannot
+   strip it back off to plan its routes (a test asserts this against the published file).
+
 `packs.json` is not consumed by the firmware. The generated manifest records
 each asset's exact size and SHA-256, so a changed font without a regenerated
 manifest is rejected by the client.

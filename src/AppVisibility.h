@@ -45,9 +45,18 @@ enum class AppId : uint8_t {
   // Native ELF plugin picker. Only builds with the plugin runtime link it;
   // every other target keeps its previous Count and bit table.
   NativePlugins = 22,
+#endif
+#if defined(CROSSPOINT_PLUS_PORT)
+  // Local audio player (Metalio E-INK4 Plus only): /music WAV/MP3/OGG-Opus.
+  // Appended after the plugin tile; never reorder persisted bits.
+  Music = 23,
+#endif
+#if defined(CROSSPOINT_PLUGIN_RUNTIME) && defined(CROSSPOINT_PLUS_PORT)
+  Count = 24,
+#elif defined(CROSSPOINT_PLUGIN_RUNTIME)
   Count = 23,
 #elif defined(CROSSPOINT_PLUS_PORT)
-  Count = 22,
+  Count = 24,
 #else
   Count = 20,
 #endif

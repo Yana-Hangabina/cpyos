@@ -159,8 +159,11 @@ spiffs. Data packs are updated separately by the existing pack manifest.
   `font_data`. The factory 16 MiB backup (`device/plus_full_backup_20261109.bin`,
   verified vendor 2.0.66 / `Metalio-E-Ink4-Plus`) is the only way back. Keep
   only that one; do not accumulate per-flash copies.
-- Stock bootloader (IDF 5.5.4) already boots this app. OTA uses app-side
-  `esp_ota_*`; no bootloader change is needed. Rollback
+- Stock bootloader (IDF 5.5.4) boots this app, and the website/serial full
+  install writes only the table, both app slots and the packs. The CloudZao
+  market factory image additionally carries **our** IDF 6.1 bootloader at
+  0x2000 (see §6); it must be verified on the bench unit before a release
+  relies on it for first install. OTA uses app-side `esp_ota_*`; rollback
   (`BOOTLOADER_APP_ROLLBACK_ENABLE`) is **not** enabled: it requires
   `esp_ota_mark_app_valid_cancel_rollback()` on first boot, otherwise every
   reboot rolls back.
@@ -168,3 +171,64 @@ spiffs. Data packs are updated separately by the existing pack manifest.
   ported. Keep USB power until P3 lands.
 - **VCOM** stays the vendor 1200 mV until this unit is measured.
 - **AI key** is not an ESP32 input (belongs to the voice module).
+
+## 6. CloudZao market file: one image, two readers
+
+The market stores **one file per version**, and that file serves two readers:
+
+1. the browser burner (`burner.cloudzao.com`), which writes a flat app at
+   `flashStartAddress` and a *merged* image from address 0;
+2. the device's `updates/check` download, which `plus_ota::install()` places in
+   the inactive OTA slot.
+
+An app-only upload (`0xE9` at byte 0, `flashStartAddress=0x10000`) can only
+update a device that already has the CPYOS layout. On a stock/vendor unit
+`0x10000` is the 400 KiB `model` partition and the apps live at `0x80000` /
+`0x580000` (`partitions_vendor.csv`), so the burn is at best a no-op and at
+worst corrupts both vendor slots. Every community image that installs from the
+market first is a factory image for this reason.
+
+The release therefore publishes `cpyos-plus-<ver>-factory.bin`:
+
+```
+0x0000 .. 0x1FFF   0xFF
+0x2000             bootloader (from the IDF build)
+0x8000             partition table
+0xE000             ota_data_initial (erased; the bootloader falls back to ota_0)
+0x10000            application
+```
+
+- `scripts/build_factory_image.py` takes the addresses from the build's own
+  `flasher_args.json`, checks the table against `partitions_plus_ota.csv`, and
+  refuses an image the burner would not classify as merged.
+- `scripts/publish_cloudzao_plus.py` refuses an app-only file (unless
+  `--allow-app-only` is explicit) and requires `--flash-start-address 0x0`.
+- `scripts/install_plan.py` / `scripts/build_cpyos_site.py` exclude
+  `-factory` from the `cpyos-plus-*.bin` glob: the website keeps building its
+  plan from the flat app + partition table.
+- On device, `ota_image_layout.h` recognises the factory layout and
+  `plus_ota::install()` copies `[0x10000:]` to
+  `/.crosspoint/ota/app-only.bin`; the shared `firmware_flash` code then
+  validates that slice and writes the inactive slot. `check()` allows the
+  0x10000 prefix in the slot-size guard.
+
+Limits that stay: the factory image ends inside app0, so it cannot carry the
+data partition (the packs straddle the 12 reserved bytes at spiffs+0x80000). A
+first install boots with built-in fonts and English fallback; the language and
+font packs are installed from the existing `plus-packs.txt` channel. The
+burner's "erase all" checkbox defaults on for this board; leaving it off keeps
+those 12 bytes, and the image does not reach them.
+
+Rollout: 0.8.8 and older reject the factory file with `BAD_MAGIC` (a safe
+failure). The first factory release must therefore follow a release whose
+firmware already strips the prefix; older units use the website/serial
+full-install path instead.
+
+After publishing, verify the market feed itself (public `updates/check`, no
+device token) and that it serves the intended file kind:
+
+```bash
+python3 ports/metalio_plus/scripts/verify_cloudzao_feed.py --current-version <previous> \
+    --expect-version <new> --expect-kind factory
+python3 ports/metalio_plus/scripts/verify_cloudzao_feed.py --current-version <new> --expect-version <new>
+```

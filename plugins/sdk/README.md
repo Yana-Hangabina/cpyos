@@ -58,3 +58,14 @@ the Plus) and a 2 MiB PSRAM allocation budget with at most 32 live allocations.
 renderer; input is a bounded queue. Back is the host's exit gesture;
 `api->request_exit()` is for a plugin's own quit action. The host reclaims
 allocations when the plugin returns.
+
+## Format converters (appended services)
+
+A converter package keeps `api_version == 1` and `manifest.api == 2`. It checks
+`CPYOS_HAS_FIELD(api, output_finish)` and `capabilities()` before using the
+appended source/output services. The host opens the user's file and creates the
+output; the plugin only calls `source_read()`, `output_write()` and
+`output_finish()`. `source_read()` accepts at most 64 KiB per call and
+`output_write()` returns a status code (0 = OK), not the number of bytes; loop
+both yourself for larger chunks. See `../native/kindle/src` for a freestanding
+reference.

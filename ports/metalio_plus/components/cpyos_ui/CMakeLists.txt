@@ -169,7 +169,7 @@ idf_component_register(
         "${REPO_ROOT}/src"
         "${REPO_ROOT}/lib/hal"
     REQUIRES
-        cpyos_metalio_bsp cpyos_cellular app_update esp_partition freeink_font ArduinoJson mbedtls nvs_flash esp_wifi esp_netif esp_event esp-tls lwip driver esp_driver_i2c esp_driver_ledc efuse esp_psram esp_timer esp_hw_support heap log esp_http_server
+        cpyos_metalio_bsp cpyos_media cpyos_cellular app_update esp_partition freeink_font ArduinoJson mbedtls nvs_flash esp_wifi esp_netif esp_event esp-tls lwip driver esp_driver_i2c esp_driver_ledc efuse esp_psram esp_timer esp_hw_support heap log esp_http_server
         freertos spi_flash vfs fatfs bt
     # UI feedback cues. Same two WAVs Read Pico embeds; local copies keep the
     # generated _binary_assets_sounds_* symbol names the shared code expects.

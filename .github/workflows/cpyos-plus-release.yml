@@ -129,9 +129,17 @@ jobs:
             ports.metalio_plus.test.test_flash_metalio_plus \
             ports.metalio_plus.test.test_flash_plus_data \
             ports.metalio_plus.test.test_stage_port_packs \
+            ports.metalio_plus.test.test_build_factory_image \
+            ports.metalio_plus.test.test_publish_cloudzao \
+            ports.metalio_plus.test.test_verify_cloudzao_feed \
             scripts.tests.test_plus_release_bundle \
             scripts.tests.test_plus_packs_manifest \
             scripts.tests.test_release_notes_gate -v
+
+      - name: "Gate: plugin catalog carries the converter packages"
+        run: |
+          python3 scripts/verify_plugin_catalog.py --remote \
+            --require-ids 2048,sokoban,gomoku,minesweeper,sudoku,chinese-chess,mobi,azw3,fb2
 
       - name: Build the Plus shell image
         run: |
@@ -167,6 +175,18 @@ jobs:
               raise SystemExit("image is %d B; app slot is only %d B" % (len(data), limit))
           print("app image ok: project=%s version=%s size=%d" % (project, version, len(data)))
           PY
+
+      - name: Build the CloudZao factory image
+        run: |
+          set -euo pipefail
+          # The market serves one file per version to two readers: the browser
+          # burner writes it from 0x0 (a blank/stock unit has no CPYOS layout),
+          # and the device OTA strips 0x10000 and writes the inactive slot.
+          # An app-only upload cannot boot a stock unit, so publish this file.
+          python3 ports/metalio_plus/scripts/build_factory_image.py \
+            --build-dir ports/metalio_plus/build_shell \
+            --version "$APP_VERSION" \
+            --out "dist/cpyos-plus/$BASE/cpyos-plus-$APP_VERSION-factory.bin"
 
       - name: Build the PDF engine and the asset bundle
         run: |
@@ -342,10 +362,10 @@ jobs:
           # than lose the market release to a slow window.
           for attempt in 1 2 3; do
             if python3 ports/metalio_plus/scripts/publish_cloudzao_plus.py \
-                 --firmware "dist/cpyos-plus/$BASE/cpyos-plus-$APP_VERSION.bin" \
+                 --firmware "dist/cpyos-plus/$BASE/cpyos-plus-$APP_VERSION-factory.bin" \
                  --version "$APP_VERSION" \
                  --status "$STATUS" \
-                 --flash-start-address 0x10000 \
+                 --flash-start-address 0x0 \
                  "${REMARK[@]}"; then
               exit 0
             fi

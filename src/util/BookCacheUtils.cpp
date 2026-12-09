@@ -5,7 +5,6 @@
 #include <BookCachePrune.h>
 #include <Cbz.h>
 #include <Epub.h>
-#include <Fb2.h>
 #include <FsHelpers.h>
 #include <Logging.h>
 #include <Txt.h>
@@ -39,14 +38,12 @@ bool isBookCacheDirectoryName(const char* name) {
   constexpr char TXT_PREFIX[] = "txt_";
   constexpr char XTC_PREFIX[] = "xtc_";
   constexpr char CBZ_PREFIX[] = "cbz_";
-  constexpr char FB2_PREFIX[] = "fb2_";
   constexpr char PDF_PREFIX[] = "pdf_";
 
   return strncmp(name, EPUB_PREFIX, std::size(EPUB_PREFIX) - 1) == 0 ||
          strncmp(name, TXT_PREFIX, std::size(TXT_PREFIX) - 1) == 0 ||
          strncmp(name, XTC_PREFIX, std::size(XTC_PREFIX) - 1) == 0 ||
          strncmp(name, CBZ_PREFIX, std::size(CBZ_PREFIX) - 1) == 0 ||
-         strncmp(name, FB2_PREFIX, std::size(FB2_PREFIX) - 1) == 0 ||
          strncmp(name, PDF_PREFIX, std::size(PDF_PREFIX) - 1) == 0;
 }
 
@@ -58,17 +55,6 @@ bool clearBookCache(const std::string& path) {
     cleared = Xtc(path, "/.crosspoint").clearCache();
   } else if (FsHelpers::hasCbzExtension(path)) {
     cleared = Cbz(path, "/.crosspoint").clearCache();
-  } else if (FsHelpers::hasFb2Extension(path)) {
-    const Fb2 fb2(path, "/.crosspoint");
-    // The EPUB cache key includes the generated file's size/mtime, so resolve
-    // it before removing the FB2 cache directory.
-    const bool hasEpub = Storage.exists(fb2.getEpubPath().c_str());
-    const std::string epubCache =
-        hasEpub ? Epub(fb2.getEpubPath(), "/.crosspoint").getCachePath() : std::string();
-    cleared = fb2.clearCache();
-    if (!epubCache.empty()) {
-      cleared = book_cache::pruneRegenerable(epubCache) && cleared;
-    }
   } else if (FsHelpers::hasPdfExtension(path)) {
     cleared = book_cache::pruneRegenerable(pdfCachePath(path));
   } else if (FsHelpers::hasTxtExtension(path) || FsHelpers::hasMarkdownExtension(path)) {
@@ -96,7 +82,6 @@ std::string bookCachePath(const std::string& path) {
   if (FsHelpers::hasReflowableBookExtension(path)) return Epub(path, "/.crosspoint").getCachePath();
   if (FsHelpers::hasXtcExtension(path)) return Xtc(path, "/.crosspoint").getCachePath();
   if (FsHelpers::hasCbzExtension(path)) return Cbz(path, "/.crosspoint").getCachePath();
-  if (FsHelpers::hasFb2Extension(path)) return Fb2(path, "/.crosspoint").getCachePath();
   if (FsHelpers::hasTxtExtension(path) || FsHelpers::hasMarkdownExtension(path)) {
     return Epub(path, "/.crosspoint").getCachePath();
   }
@@ -120,12 +105,6 @@ bool relocateBookArtifacts(const std::string& oldPath, const std::string& newPat
   if (FsHelpers::hasCbzExtension(oldPath)) {
     const std::string oldLegacy = Cbz(oldPath, "/.crosspoint").getCachePath();
     const std::string newLegacy = Cbz(newPath, "/.crosspoint").getCachePath();
-    if (!renameIfTargetMissing(oldLegacy, newLegacy)) ok = false;
-  }
-
-  if (FsHelpers::hasFb2Extension(oldPath)) {
-    const std::string oldLegacy = Fb2(oldPath, "/.crosspoint").getCachePath();
-    const std::string newLegacy = Fb2(newPath, "/.crosspoint").getCachePath();
     if (!renameIfTargetMissing(oldLegacy, newLegacy)) ok = false;
   }
 

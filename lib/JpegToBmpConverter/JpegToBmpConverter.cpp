@@ -16,6 +16,14 @@
 
 #include "BitmapHelpers.h"
 
+#if defined(CROSSPOINT_PORT_JPEG_HW)
+// The ESP32-S31 port may answer a full-resolution request with the JPEG codec
+// instead of streaming JPEGDEC. ports/metalio_plus defines the macro; every other
+// target compiles this file exactly as before.
+#include <JpegHybridPolicy.h>
+#include <plus_jpeg_hw.h>
+#endif
+
 // ============================================================================
 // IMAGE PROCESSING OPTIONS - Toggle these to test different configurations
 // ============================================================================
@@ -462,23 +470,17 @@ static void flushScaledRow(BmpConvertCtx* ctx) {
   yieldDuringDecode(ctx);
 }
 
-// JPEGDEC draw callback — receives one MCU-width × MCU-height block at a time,
-// in left-to-right, top-to-bottom order (baseline JPEG).
-// Accumulates columns into mcuBuf; once the last column arrives (completing the MCU
-// row), applies scaling + dithering and writes packed BMP rows to bmpOut.
-int bmpDrawCallback(JPEGDRAW* pDraw) {
-  auto* ctx = reinterpret_cast<BmpConvertCtx*>(pDraw->pUser);
+// Consumes one band of decoded 8-bit grayscale source pixels: copies it into the
+// MCU row buffer, and once the band reaches the last source column applies the
+// scaling + dithering and writes packed BMP rows to bmpOut.
+//
+// Both decode paths funnel through here, so a hardware frame and a streaming
+// JPEGDEC frame produce byte-identical BMPs from the same pixels.
+int consumeGrayBlock(BmpConvertCtx* ctx, const uint8_t* pixels, const int stride, const int validW,
+                     const int blockH, const int blockX, const int blockY) {
   if (!ctx || ctx->error) return 0;
-  yieldDuringDecodeBlock(ctx);
 
-  const uint8_t* pixels = reinterpret_cast<uint8_t*>(pDraw->pPixels);
-  const int stride = pDraw->iWidth;
-  const int validW = pDraw->iWidthUsed;
-  const int blockH = pDraw->iHeight;
-  const int blockX = pDraw->x;
-  const int blockY = pDraw->y;
-
-  // Guard against unexpected callback geometry so we never index past row buffers.
+  // Guard against unexpected block geometry so we never index past row buffers.
   if (blockX < 0 || blockY < 0 || blockX >= ctx->srcWidth || blockY >= ctx->srcHeight) {
     LOG_ERR("JPG", "Unexpected JPEG block origin (%d,%d) for decode grid %dx%d", blockX, blockY, ctx->srcWidth,
             ctx->srcHeight);
@@ -540,6 +542,133 @@ int bmpDrawCallback(JPEGDRAW* pDraw) {
 
   return ctx->error ? 0 : 1;
 }
+
+// JPEGDEC draw callback — receives one MCU-width × MCU-height block at a time, in
+// left-to-right, top-to-bottom order (baseline JPEG).
+int bmpDrawCallback(JPEGDRAW* pDraw) {
+  auto* ctx = reinterpret_cast<BmpConvertCtx*>(pDraw->pUser);
+  if (!ctx || ctx->error) return 0;
+  yieldDuringDecodeBlock(ctx);
+  return consumeGrayBlock(ctx, reinterpret_cast<const uint8_t*>(pDraw->pPixels), pDraw->iWidth, pDraw->iWidthUsed,
+                          pDraw->iHeight, pDraw->x, pDraw->y);
+}
+
+#if defined(CROSSPOINT_PORT_JPEG_HW)
+// One bounded frame per attempt: the codec is configured for the whole picture,
+// so the driver's own timeout is the only backstop against a stalled transaction.
+constexpr uint32_t kHardwareTimeoutMs = 1000;
+
+struct HardwareFrame {
+  uint8_t* plane{nullptr};
+  uint32_t stride{0};  // MCU-padded source width of the gray plane
+
+  void release() {
+    if (plane != nullptr) jpeg_hybrid::freePlane(plane);
+    plane = nullptr;
+  }
+};
+
+// Reads the frame header and, if the policy accepts the request, the whole
+// bitstream, then decodes it into a gray plane. Restores the file offset it took,
+// because JPEGDEC continues reading sequentially after its own header parse.
+HardwareFrame attemptHardwareFrame(HalFile& jpegFile, const uint32_t scaleDenominator, const int srcWidth,
+                                   const int srcHeight) {
+  HardwareFrame frame;
+  const uint64_t fileSize = jpegFile.size();
+  if (fileSize == 0 || fileSize > jpeg_hybrid::kMaxStreamBytes) return frame;
+
+  // JPEGDEC has parsed its header by now and reads on sequentially, so the handle
+  // is parked mid-file. Everything below goes back to where it was left.
+  const size_t resumeAt = jpegFile.position();
+  auto probe = makeUniqueNoThrow<uint8_t[]>(jpeg_hybrid::kProbeBytes);
+  if (!probe) return frame;
+  const size_t wanted = fileSize < jpeg_hybrid::kProbeBytes ? static_cast<size_t>(fileSize) : jpeg_hybrid::kProbeBytes;
+  if (!jpegFile.seek(0)) return frame;
+  size_t filled = 0;
+  while (filled < wanted) {
+    const int n = jpegFile.read(probe.get() + filled, static_cast<int>(wanted - filled));
+    if (n <= 0) break;
+    filled += static_cast<size_t>(n);
+  }
+  const bool restored = jpegFile.seek(resumeAt);
+  if (!restored) {
+    LOG_ERR("JPG", "Could not restore the JPEG handle after probing, skipping hardware decode");
+    return frame;
+  }
+
+  const jpeg_hybrid::Facts facts = jpeg_hybrid::probe(probe.get(), filled);
+  if (!facts.valid()) {
+    LOG_DBG("JPG", "Hardware JPEG not used: %s", jpeg_hybrid::reasonName(facts.reject));
+    return frame;
+  }
+  // The plane is sized from this header, but the conversion grid comes from the
+  // streaming decoder's own reading of the file. If the two ever disagree the band
+  // loop would run past the plane, so a mismatch disqualifies the hardware frame.
+  if (static_cast<int>(facts.width) != srcWidth || static_cast<int>(facts.height) != srcHeight) {
+    LOG_ERR("JPG", "Header probe %ux%u disagrees with the decoder %dx%d, staying on software", facts.width,
+            facts.height, srcWidth, srcHeight);
+    return frame;
+  }
+
+  const auto psram = HalMemory::getPsramHeap();
+  const jpeg_hybrid::Decision decision = jpeg_hybrid::decide(facts, fileSize, psram.largestBlockBytes, scaleDenominator);
+  if (!decision.useHardware) {
+    LOG_DBG("JPG", "Hardware JPEG not used: %s", jpeg_hybrid::reasonName(decision.reason));
+    return frame;
+  }
+
+  uint8_t* stream = jpeg_hybrid::allocStreamBuffer(static_cast<size_t>(fileSize));
+  if (stream == nullptr) return frame;
+  if (!jpegFile.seek(0)) {
+    jpeg_hybrid::freeStreamBuffer(stream);
+    jpegFile.seek(resumeAt);
+    return frame;
+  }
+  size_t got = 0;
+  while (got < fileSize) {
+    const int n = jpegFile.read(stream + got, static_cast<int>(fileSize - got));
+    if (n <= 0) break;
+    got += static_cast<size_t>(n);
+    if ((got & 0xFFFF) == 0) yieldToIdle();  // a multi-megabyte read is not free
+  }
+  jpegFile.seek(resumeAt);
+  if (got != fileSize) {
+    LOG_ERR("JPG", "Short read of the JPEG bitstream (%u of %u bytes)", static_cast<unsigned>(got),
+            static_cast<unsigned>(fileSize));
+    jpeg_hybrid::freeStreamBuffer(stream);
+    return frame;
+  }
+
+  uint32_t elapsedMs = 0;
+  const bool decoded =
+      jpeg_hybrid::decodeGrayPlane(stream, static_cast<uint32_t>(fileSize), decision.graySource, decision.paddedWidth,
+                                   decision.paddedHeight, kHardwareTimeoutMs, &frame.plane, &elapsedMs);
+  jpeg_hybrid::freeStreamBuffer(stream);
+  if (!decoded) {
+    frame.release();
+    return frame;
+  }
+  frame.stride = decision.paddedWidth;
+  LOG_INF("JPG", "Hardware JPEG frame %ux%u in %u ms", static_cast<unsigned>(decision.paddedWidth),
+          static_cast<unsigned>(decision.paddedHeight), static_cast<unsigned>(elapsedMs));
+  return frame;
+}
+
+// Hands the plane to the same band consumer JPEGDEC drives, in MCU-row bands.
+// Only reached when the decode runs at full resolution, so the ctx grid is the
+// source grid and the plane's padding never leaks into the output.
+int feedHardwareFrame(BmpConvertCtx* ctx, const HardwareFrame& frame) {
+  for (int blockY = 0; blockY < ctx->srcHeight; blockY += MAX_MCU_HEIGHT) {
+    const int rows = (blockY + MAX_MCU_HEIGHT <= ctx->srcHeight) ? MAX_MCU_HEIGHT : (ctx->srcHeight - blockY);
+    if (consumeGrayBlock(ctx, frame.plane + static_cast<size_t>(blockY) * frame.stride,
+                         static_cast<int>(frame.stride), ctx->srcWidth, rows, 0, blockY) != 1) {
+      return 0;
+    }
+    yieldDuringDecodeBlock(ctx);
+  }
+  return ctx->error ? 0 : 1;
+}
+#endif  // CROSSPOINT_PORT_JPEG_HW
 
 }  // namespace
 
@@ -668,6 +797,16 @@ bool JpegToBmpConverter::jpegFileToBmpStreamInternal(HalFile& jpegFile, Print& b
   const bool smoothUpscale =
       progressiveDecode && needsScaling && scaleSrcWidth <= outWidth && scaleSrcHeight <= outHeight;
 
+#if defined(CROSSPOINT_PORT_JPEG_HW)
+  // Hybrid decode, attempted only now that the scale is known: a reduced-DCT
+  // request is cheaper on the streaming path, so the policy refuses it and this
+  // costs one short header read. Placed before the BMP header exists, so a refusal
+  // leaves the streaming path byte-for-byte the one that ran yesterday.
+  HardwareFrame hardwareFrame = attemptHardwareFrame(jpegFile, static_cast<uint32_t>(scaleDenominator), srcWidth,
+                                                     srcHeight);
+  const ScopedCleanup releaseHardwareFrame{[&hardwareFrame]() { hardwareFrame.release(); }};
+#endif
+
   CheckedBmpOutput checkedOutput(bmpOut);
   // Write BMP header with output dimensions
   int bytesPerRow = 0;
@@ -767,10 +906,18 @@ bool JpegToBmpConverter::jpegFileToBmpStreamInternal(HalFile& jpegFile, Print& b
     }
   }
 
-  jpeg->setPixelType(EIGHT_BIT_GRAYSCALE);
-  jpeg->setUserPointer(&ctx);
-
-  rc = jpeg->decode(0, 0, scaleOption);
+#if defined(CROSSPOINT_PORT_JPEG_HW)
+  if (hardwareFrame.plane != nullptr) {
+    // The decoder object was never asked to touch the file: the bands come from
+    // the codec's plane and go through the same MCU-row consumer.
+    rc = feedHardwareFrame(&ctx, hardwareFrame);
+  } else
+#endif
+  {
+    jpeg->setPixelType(EIGHT_BIT_GRAYSCALE);
+    jpeg->setUserPointer(&ctx);
+    rc = jpeg->decode(0, 0, scaleOption);
+  }
 
   if (rc == 1 && ctx.smoothUpscale && !ctx.error) {
     finishSmoothUpscale(&ctx);

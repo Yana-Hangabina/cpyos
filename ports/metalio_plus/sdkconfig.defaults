@@ -17,8 +17,18 @@ CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY=y
 CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=16
 CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=65536
 CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
-# Wi-Fi/LWIP buffers come from PSRAM so the internal heap stays available for
-# panel DMA and the 45 KB-class contiguous blocks CPYOS's TLS path needs.
+# This stays off, and the claim that used to sit above it was wrong about the
+# mechanism. Wi-Fi/LWIP payload buffers *do* reach PSRAM here, but not because of
+# this option: MEM_LIBC_MALLOC=1 / MEMP_MEM_MALLOC=1 (port/include/lwipopts.h)
+# route lwIP through plain malloc(), and SPIRAM_USE_MALLOC=y with
+# SPIRAM_MALLOC_ALWAYSINTERNAL=16 already prefers PSRAM for anything over 16 B.
+# Enabling this would not move those payloads; it would only let
+# heap_caps_malloc_prefer() override explicit internal-cap requests, drop
+# LWIP_TCP_OOSEQ_MAX_PBUFS from 4 to 0 -- unbounded out-of-order pbufs are
+# exactly what pins the MAC's internal RX buffers -- and unlock LWIP_WND_SCALE,
+# which the 32 KiB window below does not need. What actually protects the panel
+# DMA and the 45 KB-class internal blocks CPYOS's TLS path needs is the
+# malloc() threshold on line 17 plus the PSRAM-backed mbedTLS below.
 # CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP is not set
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_320=y
 # The S31 target is experimental in IDF 6.1.
@@ -79,6 +89,54 @@ CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
 # CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_INTERNAL is not set
 CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=8192
 CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y
+
+# TCP receive window. lwIP fixes pcb->rcv_wnd = TCPWND_MIN16(TCP_WND) when the pcb
+# is created (tcp.c), so there is no runtime way to widen it: every download on
+# this port is capped at TCP_WND / RTT. At the old 5760 B and the 0.26-0.29 s RTT
+# measured to the GitHub mirrors on 2026-12-03 that is ~20 KB/s per connection no
+# matter how fast the mirror itself is. 32 KiB raises the same connection to
+# ~110 KB/s at that RTT. This port is a genuine IDF source build
+# (build/esp-idf/lwip/liblwip.a), so these three lines take effect here.
+#
+# Where the extra bytes come from -- and this is why the window can move without
+# touching SPIRAM_TRY_ALLOCATE_WIFI_LWIP above:
+#  - received segment payloads: MEM_LIBC_MALLOC=1 / MEMP_MEM_MALLOC=1 mean
+#    pbuf_alloc() calls mem_clib_malloc(), which with the option off is plain
+#    malloc(). SPIRAM_USE_MALLOC=y + SPIRAM_MALLOC_ALWAYSINTERNAL=16 sends every
+#    allocation over 16 B to PSRAM, so a full 32 KiB window of segments is PSRAM.
+#    Upper bound with LWIP_MAX_SOCKETS=10: 10 x 32 KiB = 320 KiB of a 16 MB PSRAM
+#    heap; in practice one download runs at a time.
+#  - the per-socket receive mailbox: sys_arch.c allocates it with an explicit
+#    MALLOC_CAP_INTERNAL, so it stays internal. It is sizeof(StaticQueue_t) +
+#    4 B per slot, so 6 -> 26 slots costs ~80 B per connection. That is the only
+#    internal cost these two symbols add directly.
+#  - the Wi-Fi driver's DMA RX buffers: internal regardless of any LWIP option and
+#    bounded by CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=32. A wider window lets more
+#    of them be in flight at once (<= 23 segments per connection instead of 4),
+#    i.e. up to ~30 KB of internal heap actually held by a saturated link rather
+#    than the ~6 KB today. This is the number a real device has to confirm with
+#    CMD:HEAPINFO during a download; it is not something a reconfigure can prove.
+#
+# RECVMBOX = WND/MSS + 2 is IDF's own recommendation (32768/1440 = 22.7 -> 25);
+# 26 leaves the slack that keeps the mailbox from being the thing that drops a
+# segment when the reader consumes in 2 KB chunks (SecureHttpClient READ_CHUNK).
+# RTO 1500 -> 1000: a 4-MSS window almost never collects the three duplicate ACKs
+# fast retransmit needs, so every loss on the old setting cost a full 1.5 s stop
+# plus a cwnd reset. 1000 ms is still >3x the measured mirror RTT, so a timeout
+# means a real loss rather than jitter.
+# CONFIG_LWIP_TCP_SND_BUF_DEFAULT stays at 5760 on purpose: the upload path that
+# matters here is LAN WebSocket push (~2 ms RTT, measured 392-437 KB/s and
+# SD-write-bound), where the send window is not the limiting term.
+#
+# ★ Do not copy these three lines to readpico. Its lwIP is linked from the
+# precompiled framework-arduinoespressif32-libs/esp32s3/lib/liblwip.a (proved in
+# firmware.map: zero esp-idf source objects, and CI builds the same env), so
+# custom_sdkconfig cannot reach it and copying these lines there is a silent
+# no-op. There the
+# only lever is more parallel connections: src/network/SegmentedDownload.
+CONFIG_LWIP_TCP_WND_DEFAULT=32768
+CONFIG_LWIP_TCP_RECVMBOX_SIZE=32
+CONFIG_LWIP_TCP_RTO_TIME=1000
 
 # WebSocket upload server on port 81 (Calibre plugin / fast uploads).
 CONFIG_HTTPD_WS_SUPPORT=y
@@ -153,3 +211,14 @@ CONFIG_ESP_COREDUMP_LOGS=n
 
 # Task table for the shared crash/STUCK dump (uxTaskGetSystemState).
 CONFIG_FREERTOS_USE_TRACE_FACILITY=y
+
+# AMPDU block-ack window. The vendor's own sdkconfig uses 12; the IDF default of 6
+# caps how many aggregated MPDUs the receiver can acknowledge at once, which
+# showed up as bulk-RX stalls (measured 2026-12-04 on e4p). This value reaches
+# esp_wifi at runtime through WIFI_INIT_CONFIG_DEFAULT(), not from its prebuilt lib.
+CONFIG_ESP_WIFI_RX_BA_WIN=12
+CONFIG_LWIP_TCP_OOSEQ_MAX_PBUFS=12
+CONFIG_LWIP_TCP_SACK_OUT=y
+CONFIG_LWIP_SO_RCVBUF=y
+CONFIG_ESP_WIFI_TX_BA_WIN=6
+CONFIG_TCP_RECVMBOX_SIZE=32

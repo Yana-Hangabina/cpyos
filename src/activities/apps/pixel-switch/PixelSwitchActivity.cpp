@@ -301,8 +301,12 @@ bool PixelSwitchActivity::startSavedWifiAssociation() {
 
 void PixelSwitchActivity::teardownOwnedWifi() {
   if (!broughtWifiUp_) return;
-  NetworkStartup::shutdownStation();
+  // Same rule as AirPage: drop the hold before the association (releaseRadio() defers
+  // while a hold is live), and never deinit the driver -- the ~42.8 KB esp_wifi_init
+  // wants is more than this target's internal heap holds after any app has run, so a
+  // deinit here turned the next connection into a refusal.
   NetworkStartup::releaseHold();
+  NetworkStartup::releaseRadio();
   broughtWifiUp_ = false;
 }
 

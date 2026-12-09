@@ -60,7 +60,7 @@ void KOReaderAuthActivity::onEnter() {
 
   // Check if already connected
   if (WiFi.status() == WL_CONNECTED) {
-    NetworkStartup::prepare(renderer);
+    // No reclaim: the sync rides the existing link; setMode() reclaims at a join.
     onWifiSelectionComplete(true);
     return;
   }

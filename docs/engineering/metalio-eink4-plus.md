@@ -95,15 +95,15 @@
 | 电源键 | `components/cpyos_ui/HalGPIO.cpp` | TCA9555 P1.7（低有效）映射为 `BTN_POWER`；shell 短按进入待机覆盖层；深度睡眠仍未实现（电源轨由 PMU 掌握） |
 | `Wire` / IMU | `components/cpyos_ui/Wire.cpp` | Arduino `Wire` 事务映射到 BSP 共享 I2C1（SDA0/SCL1）；共享 `Imu` 驱动因此可探测 SC7A20H@0x19，`HalTiltSensor` 在 shell 里启动并每轮 `update()`（倾斜/摇晃翻页）；未实机验证 |
 | `HalGPIO` | `components/cpyos_ui/HalGPIO.cpp` | FT6336U + 盖板三键；tap 28 px / swipe 60 px / 长按 500 ms；竖屏逻辑坐标 → 面板归一化坐标（`tapToLogical` 的逆变换）；**双指捏合**读取第二触点（0x07..0x0A），累计比例、每手势一次事件（数学有宿主测试，真机未验证） |
-| `HalStorage` | 既有 simulator POSIX 实现 + `/sdcard` | 4-bit SDMMC + FATFS + UTF-8 LFN；`statvfs`/rename/目录遍历均走 VFS |
+| `HalStorage` | 既有 simulator POSIX 实现 + `/sdcard` | 4-bit SDMMC + FATFS + UTF-8 LFN；`statvfs`/rename/目录遍历均走 VFS。★ `replaceFile` 现在自己完成「目标存在先 remove 再 rename，仍失败就流式原地覆盖」——FatFs 的 `f_rename` 对已存在目标返回 `FR_EXIST`，而 readpico 的 SDK 早就这么做了，共享代码（BookKey/HttpDownloader/TxtCache/FontExtras/PluginHost/Fb2）按的是后者，缺这段就等于「同一功能第二次落盘必失败只在 e4p 出现」 |
 | `HalClock` | 改造 simulator 实现 | 开机从 PCF8563 读 UTC 并 `settimeofday`；`setUtcTime` 同时写回 RTC |
 | `HalPowerManager` | 改造 simulator 实现 | BQ27220 读数（mV/mA/SOC）；电压→百分比；DVFS 尚未接 |
 | `HalSystem` | 改造 simulator 实现 | `restart`→`esp_restart`；设备名/`esp_read_mac` |
 | 电量计 / RTC / SD 辅助 | `plus_battery.c`、`plus_rtc.c`、`cpyos_sd.c` | 共用 I2C1 总线锁；SD 挂载后暴露 `cpyos_sd_is_mounted()` |
 | 书库/书籍引擎 | `components/cpyos_books/` | 共享 `lib/Epub`、`lib/Txt`、`lib/Fb2`、`lib/Xtc`、`lib/Cbz`、`lib/ZipFile`、`lib/miniz`、`lib/LibraryIndex` 等；expat/uzlib 为独立组件 |
 | 阅读 demo | `main/reader_demo.cpp` | SD 书架、真实 `Epub`/`Section`/`Page` 渲染、触摸/盖板键翻页与跨章；不含 Activity/设置/网络 UI |
-| 活动壳 | `main/shell_demo.cpp` + `components/cpyos_app/` | 完整 `ActivityManager` 与共享 activities；游戏全部编入；网页服务/Calibre 以 port guard 排除；BLE HID 为主机真实实现 |
-| 图像解码 | `components/imgcodecs/` | JPEGDEC / PNGdec / AnimatedGIF（Apache-2.0，来自 CPYOS 依赖树） |
+| 活动壳 | `main/shell_demo.cpp` + `components/cpyos_app/` | 完整 `ActivityManager` 与共享 activities；游戏全部编入；网页服务/Calibre 以 port guard 排除；BLE HID 为主机真实实现。★ `cpyos_app/CMakeLists.txt` 把 `src/main.cpp` EXCLUDE 掉，所以共享 setup/loop 里的**一次性服务钩子必须在本端口自己补**（`booksource::start/poll/jobRevision` 于 2026-12-04 接进 `cpyos_shell_demo()`/`cpyos_shell_loop()`；漏接的表现是「入口能开、功能静默」，晋江缓存队列当时永远显示空）——`ports/metalio_plus/test/test_port_jjwxc_wiring.py` 按函数名逐条比对两边调用 |
+| 图像解码 | `components/imgcodecs/` | JPEGDEC / PNGdec / AnimatedGIF（Apache-2.0，来自 CPYOS 依赖树）+ `plus_jpeg_hw.cpp`（ESP32-S31 JPEG 硬解胶水，见 §2.5b） |
 | 压缩/字体 | `components/uzlib_lib/`、`components/freeink_font/` | uzlib；FreeInkFont + FreeType（含 CFF 包装源） |
 | 兼容垫片 | `components/cpyos_ui/compat/` | Arduino/Preferences/MD5/base64/WiFi/Client、wolfCrypt→PSA 的 AES-GCM/SHA-256 |
 
@@ -225,6 +225,13 @@ PixelSwitch 全部参与编译（`CROSSPOINT_PORT_MINIMAL_APPS` 已移除）；�
   （该表没有 `ota_1`，bootloader 可能选中新 app 的中段）。spiffs 基址沿用 Read Pico，
   语言包在 raw `0xF70000`、emoji 在 `0xFD0000`。bootloader 仍是厂商的（`0x2000`），
   端口从不写 bootloader；不保留厂商 `model`/`resources`/`font_data`。
+- **迭代 app 槽用 `flash_chunked.py --app-only`（写 `0x10000` + `0x670000`，port-ota）**：这台架子的
+  USB-Serial/JTAG 在单次大批 `write-flash` 下会在约 0.5 MB 处掉线（230400/460800/921600 都实测过），
+  所以必须 64 KB 分块 + 每块重试。★ 分块写还要带 `--force`：app 镜像里嵌着别的镜像（插件 ELF、
+  资源包），一旦某个嵌入头正好落在块边界上（2026-12-04 实测在 shell bin 的文件偏移 `0x1c0000`，
+  即 flash `0x1d0000`），esptool v5 会认定这段数据"不是 ESP32-S31 镜像"而拒绝写入，三次连续死于同一
+  地址；加上 `--force` 后同一次运行 0 重试穿过。判定写入可信的唯一办法仍是回读 `esp_app_desc`
+  （`read-flash 0x10020 / 0x670020` 各 96 B），不是脚本退出码。
 
 ### 1.2 厂商固件注意事项 → 端口处理
 
@@ -312,10 +319,10 @@ PixelSwitch 全部参与编译（`CROSSPOINT_PORT_MINIMAL_APPS` 已移除）；�
 |---|---|---|
 | 波形 | `components/e0470_epaper_waveform/include/e0470_epaper_waveform.h`：GC16/GL16 **各 48 相**（0–50 °C 单温度档）、DU **20 相**、gray8 30 相；`e0470_waveform_trim.h` 可按参数裁剪相数 | 端口随 vendor BSP 编入厂商 `MY_WAVEFORM`（GC16/GL16 各 48 相、DU 20 相），**不是** epdiy 默认表；LUT 数据是否等于厂商出厂 LUT 仍需实屏对比 |
 | 分区 | `boards/metalio47/partitions.csv`：`ota_0/ota_1` 各 **5 MiB**、`storage` FAT **5.875 MiB** | 实机首测用厂商 5+5 MiB 槽（bring-up/reader）；完整 shell 用 port 全量安装的单槽 **14.375 MiB** + spiffs 1.5 MiB（改表、需整片备份，见 §1.1） |
-| SD 挂载 | `docs/BOARDS.md`「挂卡配置最多八次」：四线 40/40/20/10/5/1 MHz，然后单线 5/1 MHz；成功后 RAM 复用、RTC 提示仅在深睡后接受 | **端口已实现同样的回退阶梯**（`cpyos_sd.c`：4 线 40/20/10/5/1 MHz → 单线 5/1 MHz），但不做 RAM 复用/RTC hint（每次冷启动从高速开始） |
+| SD 挂载 | `docs/BOARDS.md`「挂卡配置最多八次」：四线 40/40/20/10/5/1 MHz，然后单线 5/1 MHz；成功后 RAM 复用、RTC 提示仅在深睡后接受 | **端口已实现同样的回退阶梯**（`cpyos_sd.c`：4 线 40/20/10/5/1 MHz → 单线 5/1 MHz），但不做 RAM 复用/RTC hint（每次冷启动从高速开始）。★ 自 `59b34772` 起每一档挂上后还要过两道自证：`verify_mounted_card()`（CMD13 + 一扇区读 + FAT 根列目录）与 `verify_card_write()`（往 `/sdcard/.cpyos_sdwrite` 写 4 KiB 再读回，缓冲就是主机的 `s_sd_dma`）；六档全写红时按 `lastReadVerified` **只读兜底**并置 `s_sdWriteProtected`。2026-12-04 实测该判定会把一次瞬时状态锁成一整轮：同一会话里裸 POSIX 的 `sdwrite` PASS、`sdremount`（`cpyos_sd_remount()`，不做写自证）当场回到 `4-bit SD at 20000 kHz`，而 `HalStorage` 因标志拒一切固件写、`recoverAfterWriteFailure()` 与 SD 健康任务又因同一标志拒重挂——**判定无逃逸**。台架判据：`plus boot: reset=` + `[hb] … alive=` 是否跳号、`sdwrite`、`sdremount`；boot.log 镜像是 ring（~100 KB 上限、不含 boot 横幅与 `CPYOS-SD` 段），别当完整取证面 |
 | 睡眠/关机 | `docs/BOARDS.md`「S31关机与锁屏省电」：浅睡保留 RAM/索引，P17/GPIO2 + EXT1、RTC hint；默认浅睡 10 分钟后断电。vendor BSP 已提供全部原语（见 §2.7） | 端口只有待机覆盖层与电源键短按，**浅睡/深睡/定时断电均未实现**：厂商应用层 `power_policy` 源码已取得并逐条对照（§2.7）；端口未移植浅睡，因为 S31 必须回填 MPLL 初始化/偏置，且无真机无法验证（`HalGPIO::startDeepSleep()` 明确拒绝并打日志） |
 | 显示加速 | `docs/BOARDS.md`：S31 PIE（Core1）、DMA 双缓冲按 64 B 边界拆描述符、Core1 刷屏协处理、内部 RAM 行队列 | 未移植（走 vendored epdiy 同步扫描）。**但刷新模式已接通**：FULL→GC16、HALF/FAST→GL16 差分；`panel` / `panel fast` 可在真机 A/B |
-| JPEG | `docs/BOARDS.md`「S31 JPEG混合解码」：SDK 硬解 + libjpeg-turbo 渐进式回退 | 未移植；端口使用 CPYOS 原有流式解码 |
+| JPEG | `docs/BOARDS.md`「S31 JPEG混合解码」：SDK 硬解 + libjpeg-turbo 渐进式回退 | **混合解码已接入（见 §2.5b）**：基线 8-bit 走 SDK 硬解，其余（渐进式、降采样请求、超预算）仍走 CPYOS 原有流式软解；未引入 libjpeg-turbo，渐进式由 JPEGDEC 的 DC-only 路径承担 |
 | 前光/马达/音量 | `boards/metalio47/kiiko_board_config.h`：前光、马达、音量、TPS/USB route、anti-fade；`components/metalio_hw/` | 马达（TCA P0.3，20/35/60 ms 脉冲、≥100 ms 间隔）、音量键（P1.0/P1.1 → Up/Down）已实现；TPS/USB route 走 vendor BSP。**前光当前未启用（capability=0）**；启用前必须加 10% duty 上限。马达与按键极性未实机验证 |
 | USB 虚拟盘 | 厂商文档：HS UTMI + **ANA_SW GPIO36** 选路、TinyUSB MSC **16 KiB** 栈、烧录前安全弹出 | 端口 `usbmsc on` 先拉低 ANA_SW，TinyUSB 用 S31 单 OTG 端口 0（该端口本身即 HS UTMI），任务栈 16 KiB；FAT 单向后不重挂，重启恢复。未实机验证 |
 | BLE 翻页器 | `components/ble_page_turner/` | 端口以 IDF NimBLE **重新实现**中央/报告解码，未复制该组件 |
@@ -331,6 +338,26 @@ vendor MIT/IDF；rc110 只作为差异与行为参考。因此 `ports/metalio_pl
 
 **结论**：rc110 与 Read Pico 的差异不止驱动替换，还包括波形表、分区、SD 回退、睡眠策略与显示加速；
 本端口的软件面覆盖已按上表逐项标注，**未移植项不得在发布文案中声称支持**。
+
+### 2.5b JPEG 混合解码（2026-12-03 落地）
+
+判定与机器侧分离；判定是纯函数并有宿主门禁，机器侧只负责喂字节与收平面。
+
+| 部分 | 位置 | 约束 |
+|---|---|---|
+| 判定 | `lib/JpegHybrid/JpegHybridPolicy.h` | 只读文件前 2 KiB 标记流：接受 **SOF0（8-bit 基线）**、分量数 1 或 3、第一分量采样 1x1/2x1/2x2；MCU 填充后的平面 >4 MiB、位流 >4 MiB、或 `最大空闲 PSRAM < 平面 + 2 MiB` 一律回退。**只有 1:1 解码才用硬解**——调用方若已选 1/2～1/8 的降采样 IDCT，软解在内存与耗时上都更省（与厂商「小封面的大图回退流式」一致） |
+| 机器侧 | `ports/metalio_plus/components/imgcodecs/plus_jpeg_hw.{h,cpp}` | 单帧 1 s 驱动超时；输出缓冲必须出自 `jpeg_alloc_decoder_mem()`（对齐/DMA 校验会拒绝普通堆内存）；灰度源走 `JPEG_DECODE_OUT_FORMAT_GRAY`，**彩色源不能直接出灰**（`jpeg_color_space_support_check` 明确拒绝），故走 RGB565 再原地压缩成亮度平面；一把 `std::mutex` 串行整帧（封面预热与阅读器解码不在同一任务） |
+| 接入 | `lib/JpegToBmpConverter/JpegToBmpConverter.cpp`、`lib/Epub/Epub/converters/JpegToFramebufferConverter.cpp` | 两个消费方都把原绘制回调体抽成 `consumeGrayBlock(...)`，硬解平面按 ≤16 行带喂进同一消费者，故裁剪/缩放/抖动/BMP 写入/像素缓存**一行语义未改**。开关宏 `CROSSPOINT_PORT_JPEG_HW` 只在 `components/cpyos_books/CMakeLists.txt` 定义；readpico / C3 / simulator 编译的仍是原路径 |
+
+```bash
+bash test/jpeg_hybrid/run_jpeg_hybrid_policy_test.sh    # 43 项判定 + 5 个必须被杀的变异（已接进 ctest: JpegHybridPolicy）
+```
+
+真机判据（**未做**）：打开一张全尺寸 JPEG 插图，串口出现
+`I (… ) JPG: Hardware JPEG frame <W>x<H> in <ms> ms` 即走硬解；出现
+`Hardware JPEG not used: <reason>` 即按计划回退。两处必须上机确认的事实：
+① RGB565→亮度的字节序（错序时画面仍像灰度图，只有与软解同图 A/B 才看得出来）；
+② 硬解实际耗时，用来收紧 1 s 超时。渐进式、>4 MiB 位流、缩略图请求继续软解，是设计而非缺陷。
 
 ### 2.6 rc110 文件级许可清单（可复跑）
 

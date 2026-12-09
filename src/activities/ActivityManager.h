@@ -221,6 +221,9 @@ class ActivityManager {
   // WebSocket). Same gating; the page and its worker live in the Plus
   // component, so no other target links the Opus/WebSocket stack.
   void goToVoiceClient();
+  // Local audio player (/music: WAV, MP3, OGG-Opus). Same port gating as the
+  // other BH1098 pages.
+  void goToMusic(const std::string& path = {});
 #endif
   void goHome(HomeMenuItem initialMenuItem = HomeMenuItem::NONE);
   MainTabFocus getMainTabFocus() const { return mainTabFocus; }

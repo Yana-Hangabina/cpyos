@@ -43,6 +43,10 @@ def make_release(root: Path, *, table: bool = True, manifest: bool = True,
         (release / 'cpyos-plus-9.9-e4p-partition-table.bin').write_bytes(TABLE)
     if firmware:
         (release / 'cpyos-plus-9.9-e4p.bin').write_bytes(b'firmware')
+        # The market's factory image matches the same glob. The site must keep
+        # using the flat app here; the factory is a browser-first-install asset,
+        # not a partition-table-driven site part.
+        (release / 'cpyos-plus-9.9-e4p-factory.bin').write_bytes(b'\xff' * 0x10000 + b'factory-app')
     wanted = {name for name, _ in PACKS} if packs is None else set(packs)
     lines = ['partition\tspiffs\t0x00cd0000\t0x00320000']
     for name, address in PACKS:

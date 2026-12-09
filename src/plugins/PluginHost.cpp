@@ -11,6 +11,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <algorithm>
+#include <string>
 
 #include "GfxRenderer.h"
 #include "HalDisplay.h"
@@ -19,6 +21,7 @@
 #include "Logging.h"
 #include "activities/RenderLock.h"
 #include "fontIds.h"
+#include "plugins/ConvertedBooks.h"
 
 extern GfxRenderer renderer;
 
@@ -30,12 +33,15 @@ namespace {
 // (the task never writes internal flash; only SD/renderer are touched).
 constexpr uint32_t kPluginTaskStackBytes = 32 * 1024;
 #else
+// ESP32-S31: keep the stack in internal RAM. A PSRAM stack here asserts inside
+// the ELF loader/services path before the plugin draws its first frame. 24 KB
+// is enough because converters keep their multi-KB working sets on the heap.
 constexpr uint32_t kPluginTaskStackBytes = 24576;
 #endif
 constexpr UBaseType_t kPluginTaskPriority = 5;
 constexpr size_t kEventQueueDepth = 16;
 constexpr uint32_t kStopTimeoutMs = 4000;
-constexpr size_t kPluginAllocBudget = 2u * 1024u * 1024u;
+constexpr size_t kPluginAllocBudget = 6u * 1024u * 1024u;
 constexpr size_t kAllocHeaderBytes = 16;
 struct AllocHeader {
   uint32_t magic;
@@ -87,6 +93,11 @@ const char* apiText(const int32_t id) {
     case CPYOS_TEXT_WIN_HINT: return I18N.get(StrId::STR_SOKOBAN_WIN_HINT);
     case CPYOS_TEXT_HINT_MOVE: return I18N.get(StrId::STR_PIXEL_SWITCH_INTRO_MOVE);
     case CPYOS_TEXT_WIN: return I18N.get(StrId::STR_SOKOBAN_WIN);
+    case CPYOS_TEXT_CONVERTING: return I18N.get(StrId::STR_INDEXING);
+    case CPYOS_TEXT_CONVERTING_HINT: return I18N.get(StrId::STR_BACK);
+    case CPYOS_TEXT_CONVERT_FAILED: return I18N.get(StrId::STR_FILE_OPERATION_FAILED);
+    case CPYOS_TEXT_UNSUPPORTED_FILE: return I18N.get(StrId::STR_UNSUPPORTED_RESOURCE);
+    case CPYOS_TEXT_CANCELLED: return I18N.get(StrId::STR_CANCEL);
     default: return "";
   }
 }
@@ -126,6 +137,62 @@ void pluginFileClose(void* ctx) {
   source->file.close();
 }
 
+// --- Conversion launch helpers ------------------------------------------------
+
+constexpr uint32_t kMaxReadChunk = 64u * 1024u;
+constexpr uint32_t kMaxWriteChunk = 64u * 1024u;
+constexpr uint64_t kMaxOutputBytes = 512ull * 1024ull * 1024ull;
+constexpr char kTempPrefix[] = ".cpyos-convert-";
+
+std::string directoryOf(const std::string& path) {
+  const size_t slash = path.find_last_of('/');
+  if (slash == std::string::npos) return "/";
+  return slash == 0 ? "/" : path.substr(0, slash);
+}
+
+std::string baseNameOf(const std::string& path) {
+  const size_t slash = path.find_last_of('/');
+  return slash == std::string::npos ? path : path.substr(slash + 1);
+}
+
+std::string stemOf(const std::string& name) {
+  const size_t dot = name.find_last_of('.');
+  if (dot == std::string::npos || dot == 0) return name;
+  return name.substr(0, dot);
+}
+
+uint32_t fnv1a(const std::string& value) {
+  uint32_t hash = 2166136261u;
+  for (const unsigned char c : value) {
+    hash ^= c;
+    hash *= 16777619u;
+  }
+  return hash;
+}
+
+std::string hex32(uint32_t value) {
+  char buffer[9] = {};
+  snprintf(buffer, sizeof(buffer), "%08x", value);
+  return buffer;
+}
+
+// Never overwrite an unrelated EPUB that happens to share the source stem.
+// The converted-book registry lets the file browser reuse a registered output
+// instead of reaching this path again.
+std::string joinFsPath(const std::string& directory, const std::string& name) {
+  return directory == "/" ? "/" + name : directory + "/" + name;
+}
+
+std::string pickOutputPath(const std::string& directory, const std::string& stem) {
+  const std::string first = joinFsPath(directory, stem + ".epub");
+  if (!Storage.exists(first.c_str())) return first;
+  for (int n = 2; n <= 99; ++n) {
+    const std::string candidate = joinFsPath(directory, stem + " (" + std::to_string(n) + ").epub");
+    if (!Storage.exists(candidate.c_str())) return candidate;
+  }
+  return joinFsPath(directory, stem + " (" + hex32(fnv1a(first)) + ").epub");
+}
+
 }  // namespace
 
 PluginHost& PluginHost::instance() {
@@ -133,7 +200,7 @@ PluginHost& PluginHost::instance() {
   return host;
 }
 
-bool PluginHost::start(const native_plugins::PluginInfo& info) {
+bool PluginHost::start(const native_plugins::PluginInfo& info, const PluginLaunchRequest& request) {
   if (state_.load(std::memory_order_acquire) == State::Running) return false;
   if (!info.error.empty()) {
     lastError_ = "package is not loadable";
@@ -142,10 +209,25 @@ bool PluginHost::start(const native_plugins::PluginInfo& info) {
   }
 
   info_ = info;
+  launch_ = request;
+  launchResult_ = PluginLaunchResult{};
+  pluginRc_.store(0, std::memory_order_release);
   exitRequested_.store(false, std::memory_order_release);
   lastError_ = "";
   allocatedBytes_ = 0;
   resetEvents();
+  closeConversionFiles(false);
+  source_.close();
+  sourceSize_ = 0;
+  sourceMtime_ = 0;
+  sourceName_.clear();
+  outputName_.clear();
+  outputTempPath_.clear();
+  outputFinalPath_.clear();
+  outputBytes_ = 0;
+  outputCommitted_ = false;
+  outputAborted_ = false;
+  capabilities_ = 0;
 
   api_ = CpyosPluginApi{};
   api_.struct_size = sizeof(CpyosPluginApi);
@@ -168,6 +250,22 @@ bool PluginHost::start(const native_plugins::PluginInfo& info) {
   api_.data_read = &apiDataRead;
   api_.data_write = &apiDataWrite;
   api_.text = &apiText;
+  api_.capabilities = &apiCapabilities;
+  api_.source_name = &apiSourceName;
+  api_.source_size = &apiSourceSize;
+  api_.source_read = &apiSourceRead;
+  api_.output_name = &apiOutputName;
+  api_.output_write = &apiOutputWrite;
+  api_.output_finish = &apiOutputFinish;
+
+  if (launch_.convert) {
+    if (!prepareConversion(launch_.sourcePath)) {
+      lastError_ = "cannot prepare conversion";
+      state_.store(State::Failed, std::memory_order_release);
+      return false;
+    }
+    capabilities_ = CPYOS_CAP_CONVERT_SOURCE | CPYOS_CAP_CONVERT_OUTPUT;
+  }
 
   state_.store(State::Running, std::memory_order_release);
   BaseType_t created = pdFAIL;
@@ -193,10 +291,76 @@ bool PluginHost::start(const native_plugins::PluginInfo& info) {
     fault::raise(fault::Code::WorkerCreateFailed, static_cast<uint32_t>(created));
     task_ = nullptr;
     lastError_ = "cannot create the plugin task";
+    closeConversionFiles(false);
+    source_.close();
     state_.store(State::Failed, std::memory_order_release);
     return false;
   }
   return true;
+}
+
+bool PluginHost::prepareConversion(const std::string& sourcePath) {
+  if (sourcePath.empty()) return false;
+  source_ = Storage.open(sourcePath.c_str(), O_RDONLY);
+  if (!source_.isOpen() || source_.isDirectory()) {
+    source_.close();
+    return false;
+  }
+  sourceSize_ = source_.fileSize();
+  if (sourceSize_ == 0 || sourceSize_ > (1ull << 31)) {
+    source_.close();
+    return false;
+  }
+  sourceMtime_ = source_.modificationTime();
+  sourceName_ = baseNameOf(sourcePath);
+
+  const std::string directory = directoryOf(sourcePath);
+  const std::string stem = stemOf(sourceName_);
+  if (stem.empty()) {
+    source_.close();
+    return false;
+  }
+  std::string reused;
+  if (converted_books::outputForSource(sourcePath, &reused) && !reused.empty()) {
+    outputFinalPath_ = reused;
+  } else {
+    outputFinalPath_ = pickOutputPath(directory, stem);
+  }
+  outputName_ = baseNameOf(outputFinalPath_);
+  outputTempPath_ = joinFsPath(directory, std::string(kTempPrefix) + hex32(fnv1a(sourcePath)) + ".part");
+  Storage.remove(outputTempPath_.c_str());
+  if (!Storage.openFileForWrite("PLUG", outputTempPath_.c_str(), output_)) {
+    source_.close();
+    outputTempPath_.clear();
+    outputFinalPath_.clear();
+    outputName_.clear();
+    return false;
+  }
+  outputBytes_ = 0;
+  outputCommitted_ = false;
+  outputAborted_ = false;
+  LOG_INF("PLUG", "convert source=%s size=%llu -> %s", sourceName_.c_str(),
+          static_cast<unsigned long long>(sourceSize_), outputName_.c_str());
+  return true;
+}
+
+void PluginHost::closeConversionFiles(bool commit) {
+  if (source_.isOpen()) source_.close();
+  if (output_.isOpen()) output_.close();
+  if (!outputTempPath_.empty() && !outputCommitted_ && !outputAborted_) {
+    // Every path that does not commit must leave no partial file behind.
+    Storage.remove(outputTempPath_.c_str());
+    outputAborted_ = true;
+  }
+  (void)commit;
+}
+
+void PluginHost::abortUncommittedOutput() {
+  if (output_.isOpen()) output_.close();
+  if (!outputCommitted_ && !outputAborted_ && !outputTempPath_.empty()) {
+    Storage.remove(outputTempPath_.c_str());
+    outputAborted_ = true;
+  }
 }
 
 void PluginHost::requestExit() { exitRequested_.store(true, std::memory_order_release); }
@@ -219,7 +383,10 @@ void PluginHost::stop() {
     }
     taskStackInPsram_ = false;
     state_.store(State::Idle, std::memory_order_release);
+    launchResult_.cancelled = true;
   }
+  abortUncommittedOutput();
+  if (source_.isOpen()) source_.close();
   task_ = nullptr;
   resetEvents();
 }
@@ -279,14 +446,23 @@ void PluginHost::taskMain() {
 
   char* argv[2] = {reinterpret_cast<char*>(&api_), const_cast<char*>(info_.id.c_str())};
   const int64_t runStart = esp_timer_get_time();
-  esp_elf_request(&elf, 0, 2, argv);
+  const int pluginRc = esp_elf_request(&elf, 0, 2, argv);
   const int64_t runEnd = esp_timer_get_time();
+  pluginRc_.store(pluginRc, std::memory_order_release);
 
   freeAllocations();
   esp_elf_deinit(&elf);
   file.file.close();
+
+  launchResult_.pluginRc = pluginRc;
+  launchResult_.converted = outputCommitted_;
+  launchResult_.cancelled = exitRequested_.load(std::memory_order_acquire) && !outputCommitted_;
+  launchResult_.outputPath = outputCommitted_ ? outputFinalPath_ : std::string();
+  abortUncommittedOutput();
+  if (source_.isOpen()) source_.close();
   Storage.remove(marker.c_str());
-  printf("plugin: %s finished exec=%lldus\n", info_.id.c_str(), static_cast<long long>(runEnd - runStart));
+  printf("plugin: %s finished rc=%d exec=%lldus\n", info_.id.c_str(), pluginRc,
+         static_cast<long long>(runEnd - runStart));
 
   state_.store(State::Finished, std::memory_order_release);
   task_ = nullptr;
@@ -439,6 +615,75 @@ int32_t PluginHost::apiDataWrite(const char* name, const uint8_t* data, int32_t 
   const size_t written = file.write(data, static_cast<size_t>(length));
   file.close();
   return written == static_cast<size_t>(length) ? 0 : -1;
+}
+
+uint32_t PluginHost::apiCapabilities() { return instance().capabilities_; }
+
+const char* PluginHost::apiSourceName() { return instance().sourceName_.c_str(); }
+
+uint64_t PluginHost::apiSourceSize() { return instance().sourceSize_; }
+
+int32_t PluginHost::apiSourceRead(uint64_t offset, void* buffer, int32_t capacity) {
+  PluginHost& host = instance();
+  if ((host.capabilities_ & CPYOS_CAP_CONVERT_SOURCE) == 0) return CPYOS_PLUGIN_ERR_NOT_AVAILABLE;
+  if (buffer == nullptr || capacity <= 0) return CPYOS_PLUGIN_ERR_ARG;
+  if (capacity > static_cast<int32_t>(kMaxReadChunk)) return CPYOS_PLUGIN_ERR_RANGE;
+  if (offset > host.sourceSize_) return CPYOS_PLUGIN_ERR_RANGE;
+  if (offset == host.sourceSize_) return 0;
+  if (!host.source_.isOpen()) return CPYOS_PLUGIN_ERR_IO;
+  const uint64_t remaining = host.sourceSize_ - offset;
+  const uint32_t count =
+      static_cast<uint32_t>(remaining < static_cast<uint64_t>(capacity) ? remaining : static_cast<uint64_t>(capacity));
+  if (!host.source_.seekSet(offset)) return CPYOS_PLUGIN_ERR_IO;
+  const int read = host.source_.read(buffer, count);
+  return read < 0 ? CPYOS_PLUGIN_ERR_IO : read;
+}
+
+const char* PluginHost::apiOutputName() { return instance().outputName_.c_str(); }
+
+int32_t PluginHost::apiOutputWrite(const void* data, int32_t length) {
+  PluginHost& host = instance();
+  if ((host.capabilities_ & CPYOS_CAP_CONVERT_OUTPUT) == 0) return CPYOS_PLUGIN_ERR_NOT_AVAILABLE;
+  if (data == nullptr || length <= 0 || length > static_cast<int32_t>(kMaxWriteChunk)) return CPYOS_PLUGIN_ERR_ARG;
+  if (host.outputCommitted_ || host.outputAborted_ || !host.output_.isOpen()) return CPYOS_PLUGIN_ERR_ARG;
+  if (host.outputBytes_ + static_cast<uint64_t>(length) > kMaxOutputBytes) return CPYOS_PLUGIN_ERR_NO_SPACE;
+  const size_t written = host.output_.write(data, static_cast<size_t>(length));
+  if (written != static_cast<size_t>(length)) return CPYOS_PLUGIN_ERR_IO;
+  host.outputBytes_ += static_cast<uint64_t>(written);
+  return CPYOS_PLUGIN_OK;
+}
+
+int32_t PluginHost::apiOutputFinish(int32_t commit) {
+  PluginHost& host = instance();
+  if ((host.capabilities_ & CPYOS_CAP_CONVERT_OUTPUT) == 0) return CPYOS_PLUGIN_ERR_NOT_AVAILABLE;
+  if (host.outputCommitted_ || host.outputAborted_) return CPYOS_PLUGIN_ERR_ARG;
+  if (host.output_.isOpen()) host.output_.close();
+
+  if (!commit) {
+    host.outputAborted_ = true;
+    if (!host.outputTempPath_.empty()) Storage.remove(host.outputTempPath_.c_str());
+    host.launchResult_.cancelled = true;
+    return CPYOS_PLUGIN_OK;
+  }
+
+  if (host.outputBytes_ == 0) {
+    host.outputAborted_ = true;
+    if (!host.outputTempPath_.empty()) Storage.remove(host.outputTempPath_.c_str());
+    return CPYOS_PLUGIN_ERR_ARG;
+  }
+  if (!Storage.replaceFile(host.outputTempPath_.c_str(), host.outputFinalPath_.c_str())) {
+    host.outputAborted_ = true;
+    Storage.remove(host.outputTempPath_.c_str());
+    return CPYOS_PLUGIN_ERR_IO;
+  }
+  host.outputCommitted_ = true;
+  host.launchResult_.converted = true;
+  host.launchResult_.outputPath = host.outputFinalPath_;
+  converted_books::record(host.launch_.sourcePath, host.outputFinalPath_, host.sourceSize_, host.sourceMtime_,
+                          host.info_.id);
+  LOG_INF("PLUG", "converted %s -> %s (%llu bytes)", host.sourceName_.c_str(), host.outputName_.c_str(),
+          static_cast<unsigned long long>(host.outputBytes_));
+  return CPYOS_PLUGIN_OK;
 }
 
 void PluginHost::freeAllocations() {

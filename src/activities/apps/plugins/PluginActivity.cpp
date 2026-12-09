@@ -13,8 +13,9 @@
 
 void PluginActivity::onEnter() {
   Activity::onEnter();
-  LOG_INF("PLUG", "open %s (%s)", info_.id.c_str(), info_.elfPath.c_str());
-  startFailed_ = !PluginHost::instance().start(info_);
+  LOG_INF("PLUG", "open %s (%s)%s", info_.id.c_str(), info_.elfPath.c_str(),
+          request_.convert ? " [convert]" : "");
+  startFailed_ = !PluginHost::instance().start(info_, request_);
   if (startFailed_) {
     LOG_ERR("PLUG", "start failed: %s", PluginHost::instance().lastError());
     requestUpdate(true);
@@ -31,7 +32,10 @@ void PluginActivity::loop() {
   if (exitPending_) {
     // Wait for the injected Back release to leave the manager's input snapshot
     // before popping: otherwise the parent list sees the same edge and closes.
-    if (!host.active() && !mappedInput.isPressed(MappedInputManager::Button::Back)) finish();
+    if (!host.active() && !mappedInput.isPressed(MappedInputManager::Button::Back)) {
+      publishConversionResult();
+      finish();
+    }
     return;
   }
   if (!host.active()) {
@@ -44,6 +48,7 @@ void PluginActivity::loop() {
       requestUpdate(true);
     }
     if (!startFailed_) {
+      publishConversionResult();
       finish();
       return;
     }
@@ -61,6 +66,21 @@ void PluginActivity::loop() {
 
   forwardButtons();
   forwardTouch();
+}
+
+void PluginActivity::publishConversionResult() {
+  if (!request_.convert || resultPublished_) return;
+  resultPublished_ = true;
+  const PluginLaunchResult& result = PluginHost::instance().launchResult();
+  ActivityResult out;
+  if (result.converted && !result.outputPath.empty()) {
+    out.data = ConvertedBookResult{request_.sourcePath, result.outputPath};
+  } else {
+    // Back during conversion, an unsupported/DRM file, or a converter failure:
+    // the file browser shows a notice and keeps the source row intact.
+    out.isCancelled = result.cancelled;
+  }
+  setResult(std::move(out));
 }
 
 void PluginActivity::beginExit() {

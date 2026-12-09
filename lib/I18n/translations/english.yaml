@@ -1906,3 +1906,6 @@ STR_RESOURCE_KEY_MISSING: "No developer resource key"
 STR_DEVICE_BOUND: "Bound"
 STR_NOT_BOUND: "Not bound"
 STR_CHECK_BINDING: "Check binding"
+
+STR_MUSIC: "Music"
+STR_BT_MUSIC_MODE: "Music mode"

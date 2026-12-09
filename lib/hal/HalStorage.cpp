@@ -54,6 +54,19 @@ bool HalStorage::begin() {
 
 bool HalStorage::ready() const { return SDCard.ready(); }
 
+bool HalStorage::recoverAfterWriteFailure() {
+  // SdFat on this board keeps live File objects that this wrapper cannot park
+  // and reopen (the Plus port has an explicit registry for that). Re-initing the
+  // card under them would turn a visible write error into silent corruption, so
+  // report "not recovered" and let the caller show the retryable card.
+  static bool logged = false;
+  if (!logged) {
+    logged = true;
+    LOG_INF("STORAGE", "write-failure recovery is not supported on this board; caller retries");
+  }
+  return false;
+}
+
 bool HalStorage::cardDetectAsserted() const {
 #if FREEINK_DEVICE_READPICO
   // P0.6, active-low; false on any I2C failure (see the header contract).

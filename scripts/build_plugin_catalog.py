@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """Build the native-plugin catalog TSV from packaged ELF files.
 
-    python3 scripts/build_plugin_catalog.py --out plugins/catalog/manifest-v1.txt \
-      --base-url https://yana-hangabina.github.io/cpyos/plugins \
-      --artifact 2048:2048:1.0.0:riscv32:plugins/native/2048/dist/plugin.elf \
-      --artifact 2048:2048:1.0.0:xtensa:plugins/native/2048/dist-xtensa/plugin.elf
+    python3 scripts/build_plugin_catalog.py --out site/plugins/manifest-v1.txt \
+      --base-url https://github.com/Yana-Hangabina/cpyos/releases/download/plugin-catalog \
+      --artifact 2048:2048:1.1.0:riscv32:site/plugins/2048-riscv32.elf \
+      --artifact 2048:2048:1.1.0:xtensa:site/plugins/2048-xtensa.elf
 
 Each artifact is `id:name:version:arch:path`; the URL is
-`<base-url>/<id>-<arch>.elf`. The device verifies size and SHA-256 before
-installing, and uses the same TSV for its checked-in local catalog fallback.
+`<base-url>/<id>-<arch>.elf`. Converter packages may append
+`:converter:<ext,ext>:epub:<cap,cap>` to emit the optional trailing columns.
+The device verifies size and SHA-256 before installing, and uses the same TSV
+for its checked-in local catalog fallback.
 """
 from __future__ import annotations
 
@@ -26,17 +28,24 @@ def main() -> int:
     args = parser.parse_args()
     lines = ["PEXT1"]
     for spec in args.artifact:
-        parts = spec.split(":", 4)
-        if len(parts) != 5:
+        parts = spec.split(":")
+        if len(parts) not in (5, 9):
             raise SystemExit(f"bad artifact spec: {spec}")
-        pid, name, version, arch, path_text = parts
+        pid, name, version, arch, path_text = parts[:5]
         if arch not in ("riscv32", "xtensa"):
             raise SystemExit(f"unsupported arch in {spec}")
         path = pathlib.Path(path_text)
         data = path.read_bytes()
         digest = hashlib.sha256(data).hexdigest()
         url = f"{args.base_url.rstrip('/')}/{pid}-{arch}.elf"
-        lines.append("\t".join([pid, name, version, "1", arch, str(len(data)), digest, url, "CPYOS native plugin"]))
+        row = [pid, name, version, "1", arch, str(len(data)), digest, url, "CPYOS native plugin"]
+        if len(parts) == 9:
+            _pid, _name, _version, _arch, _path, kind, exts, output, requires = parts
+            if kind != "converter" or output != "epub":
+                raise SystemExit(f"bad converter descriptor: {spec}")
+            row[3] = "2"
+            row += [kind, exts, output, requires]
+        lines.append("\t".join(row))
     if len(lines) == 1:
         raise SystemExit("at least one --artifact is required")
     args.out.parent.mkdir(parents=True, exist_ok=True)

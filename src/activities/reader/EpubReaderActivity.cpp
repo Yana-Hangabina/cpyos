@@ -59,7 +59,6 @@ extern void disarmScanWatchdog();
 #include "AchievementsStore.h"
 #include "BleInput.h"
 #include <ChangedRegion.h>
-#include <Fb2.h>
 #include <PanelInsets.h>
 #include "BookmarkEntry.h"
 #include "CrossPointSettings.h"
@@ -602,24 +601,11 @@ void EpubReaderActivity::releaseEmbeddedFont() {
 }
 
 bool EpubReaderActivity::loadBook() {
-  std::string contentPath = bookPath;
-  const bool isFb2 = FsHelpers::hasFb2Extension(bookPath);
-  if (isFb2) {
-    // FB2 is converted once into a store-only EPUB under /.crosspoint; the
-    // reader then uses the normal EPUB path, while progress/bookmarks/recents
-    // stay keyed to the .fb2 the user sees on the card.
-    status_card::showWait(renderer, tr(STR_INDEXING), nullptr, nullptr, -1, false, millis());
-    Fb2 converter(bookPath, "/.crosspoint");
-    if (!converter.ensureEpub()) {
-      LOG_ERR("ERS", "Failed to convert FB2: %s", bookPath.c_str());
-      loadProtectionError = "fb2 conversion failed";
-      return false;
-    }
-    contentPath = converter.getEpubPath();
-  }
-  auto loadedEpub = makeUniqueNoThrow<Epub>(contentPath, bookPath, "/.crosspoint");
+  faultKind_ = FaultKind::None;
+  auto loadedEpub = makeUniqueNoThrow<Epub>(bookPath, bookPath, "/.crosspoint");
   if (!loadedEpub) {
     LOG_ERR("ERS", "Failed to allocate EPUB object");
+    faultKind_ = FaultKind::OutOfMemory;
     return false;
   }
 
@@ -642,6 +628,7 @@ bool EpubReaderActivity::loadBook() {
     // Surfaced by handleLoadFailure() as a dialog; loadedEpub dies with this
     // scope, so carry the reason out in a member.
     loadProtectionError = loadedEpub->getProtectionError();
+    if (loadProtectionError.empty()) faultKind_ = faultKindForLoadError(loadedEpub->getLoadError());
     LOG_ERR("ERS", "Failed to load EPUB%s%s", loadProtectionError.empty() ? "" : ": ", loadProtectionError.c_str());
     return false;
   }
@@ -874,6 +861,7 @@ bool EpubReaderActivity::handleBuildFailure(const char* stage, const Section::Bu
   buildHeapPaused = false;
   buildPopupPending = false;
   failedBuildSpine_ = retry ? -1 : currentSpineIndex;
+  if (!retry) faultKind_ = faultKindForBuildError(error);
   LOG_ERR("ERS", "Build failed: spine=%d stage=%s error=%u retryWithoutCss=%d (free=%u, min=%u, maxAlloc=%u)",
           currentSpineIndex, stage, static_cast<unsigned>(error), retry, static_cast<unsigned>(ESP.getFreeHeap()),
           static_cast<unsigned>(ESP.getMinFreeHeap()), static_cast<unsigned>(ESP.getMaxAllocHeap()));
@@ -883,6 +871,116 @@ bool EpubReaderActivity::handleBuildFailure(const char* stage, const Section::Bu
     automaticPageTurnActive = false;
   }
   return retry;
+}
+
+EpubReaderActivity::FaultKind EpubReaderActivity::faultKindForBuildError(const Section::BuildError error) {
+  switch (error) {
+    case Section::BuildError::Io:
+      return FaultKind::StorageIo;
+    case Section::BuildError::OutOfMemory:
+      return FaultKind::OutOfMemory;
+    case Section::BuildError::InvalidData:
+    case Section::BuildError::None:
+    default:
+      return FaultKind::InvalidBook;
+  }
+}
+
+EpubReaderActivity::FaultKind EpubReaderActivity::faultKindForLoadError(const Epub::LoadError error) {
+  switch (error) {
+    case Epub::LoadError::StorageIo:
+      return FaultKind::StorageIo;
+    case Epub::LoadError::OutOfMemory:
+      return FaultKind::OutOfMemory;
+    case Epub::LoadError::Format:
+    case Epub::LoadError::None:
+    default:
+      // A generic open failure with no protection reason is normally a card that
+      // cannot be written; Epub reports StorageIo for those sites. Anything else
+      // reaching here could not be read as a book at all.
+      return FaultKind::InvalidBook;
+  }
+}
+
+bool EpubReaderActivity::faultActive() const {
+  return loadFault_ || (epub && faultKind_ != FaultKind::None && failedBuildSpine_ == currentSpineIndex);
+}
+
+bool EpubReaderActivity::faultRetryable() const {
+  // A storage card can recover and an allocation can succeed on the next pass; a
+  // package the parser rejected will not change by retrying it.
+  return faultKind_ == FaultKind::StorageIo || faultKind_ == FaultKind::OutOfMemory;
+}
+
+void EpubReaderActivity::clearFaultState() {
+  loadFault_ = false;
+  faultKind_ = FaultKind::None;
+  failedBuildSpine_ = -1;
+}
+
+void EpubReaderActivity::paintFaultCard() {
+  renderer.clearScreen();
+  const auto labels = mappedInput.mapLabels(tr(STR_BACK), faultRetryable() ? tr(STR_RETRY) : "", "", "");
+  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+  switch (faultKind_) {
+    case FaultKind::StorageIo:
+      // The card is what makes this diagnosable: the old path said "invalid
+      // book", which sent every report after the file instead of the card.
+      status_card::showMessage(renderer, tr(STR_SD_CARD_ERROR), tr(STR_SD_CARD_ERROR_DETAIL));
+      break;
+    case FaultKind::OutOfMemory:
+      status_card::showMessage(renderer, tr(STR_DICT_LOW_MEMORY), nullptr);
+      break;
+    case FaultKind::InvalidBook:
+    case FaultKind::None:
+    default:
+      status_card::showMessage(renderer, tr(STR_INDEX_FAILED), nullptr);
+      break;
+  }
+}
+
+bool EpubReaderActivity::handleFaultInput() {
+  if (mappedInput.wasReleased(MappedInputManager::Button::Back) || mappedInput.wasBackGesture()) {
+    finish();
+    return true;
+  }
+  if (!faultRetryable()) return true;
+  int tapX = 0;
+  int tapY = 0;
+  // The card owns the screen: a tap is the touch boards' Retry (they have no
+  // Confirm key), and Confirm is the button boards' equivalent.
+  if (mappedInput.wasScreenTapped(tapX, tapY) ||
+      mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+    faultRecoveryTried_ = false;  // an explicit retry may attempt a remount again
+    retryAfterFault(/*allowRecovery=*/true);
+  }
+  return true;
+}
+
+void EpubReaderActivity::retryAfterFault(const bool allowRecovery) {
+  if (allowRecovery) faultRecoveryTried_ = false;
+  const bool wasLoadFault = loadFault_ || !epub;
+  clearFaultState();
+  if (wasLoadFault) {
+    loadProtectionError.clear();
+    if (!loadBook()) {
+      if (!handleLoadFailure()) {
+        finish();
+        return;
+      }
+    } else {
+      faultRecoveryTried_ = false;
+    }
+    requestUpdate();
+    return;
+  }
+  // A chapter's build failed: drop the section so the next render rebuilds it
+  // with the current settings. The book object itself is still valid.
+  {
+    RenderLock lock;
+    section.reset();
+  }
+  requestUpdate();
 }
 
 bool EpubReaderActivity::buildTickHeapGate() {
@@ -2389,6 +2487,30 @@ void EpubReaderActivity::loop() {
     loadFailurePopup.handleInput(mappedInput, [this] { requestUpdate(); });
     return;
   }
+  if (faultActive()) {
+    // One automatic remount per fault episode. It runs here, on the UI task:
+    // the recover path parks every descriptor and must not run under the render
+    // lock. A second failure leaves the card up for an explicit Retry.
+    if (!faultRecoveryTried_ && faultKind_ == FaultKind::StorageIo) {
+      faultRecoveryTried_ = true;
+      LOG_INF("ERS", "storage fault: remounting the card before retrying the %s", loadFault_ ? "open" : "build");
+#if defined(SIMULATOR)
+      // The simulator's host storage has no card to remount; the card still
+      // offers Retry, which re-runs the open/build unchanged.
+      const bool storageRecovered = false;
+#else
+      const bool storageRecovered = Storage.recoverAfterWriteFailure();
+#endif
+      if (storageRecovered) {
+        LOG_INF("ERS", "storage recovered; retrying the same %s", loadFault_ ? "open" : "build");
+        retryAfterFault(/*allowRecovery=*/false);
+        return;
+      }
+      LOG_ERR("ERS", "storage recovery refused or failed; leaving the retry card up");
+    }
+    handleFaultInput();
+    return;
+  }
   if (!epub) {
     finish();
     return;
@@ -3585,15 +3707,25 @@ bool EpubReaderActivity::skipPages(int amount) {
 // instead of silently falling back to the previous screen. Exact error
 // strings are set by openProtectedBook (ContentProtection.cpp).
 bool EpubReaderActivity::handleLoadFailure() {
-  if (loadProtectionError.empty()) return false;
+  if (loadProtectionError.empty()) {
+    // Not a protection refusal: keep the reader alive with a typed card instead
+    // of finish()ing. Popping here lands on Home (goToReader replaced the whole
+    // stack), which is what made a storage failure read as "the book bounced me
+    // back to the shelf".
+    loadFault_ = true;
+    if (faultKind_ == FaultKind::None) faultKind_ = FaultKind::InvalidBook;
+    // Deliberately do not reset faultRecoveryTried_ here: the automatic
+    // remount+retry calls loadBook() again, and a second failure must leave the
+    // card up for an explicit Retry instead of remounting in a loop.
+    requestUpdate();
+    return true;
+  }
   const std::string& perr = loadProtectionError;
   StrId msg = StrId::STR_DRM_PROTECTED_FILE;
   bool offerSync = false;
   bool offerRecache = false;
   if (perr == "txt progress migration failed") {
     msg = StrId::STR_TXT_PROGRESS_MIGRATION_FAILED;
-  } else if (perr == "fb2 conversion failed") {
-    msg = StrId::STR_FILE_OPEN_FAILED;
   } else if (perr == "access expired") {
     msg = StrId::STR_LOAN_EXPIRED;
   } else if (perr == "loan date unverified") {
@@ -3696,6 +3828,12 @@ void EpubReaderActivity::render(RenderLock&& lock) {
     loadFailurePopup.processRender(renderer, mappedInput);
     return;
   }
+  if (loadFault_) {
+    // The book never opened; renderBook() has no epub to draw. Keep the reader
+    // on screen with a typed, retryable card instead of popping to Home.
+    paintFaultCard();
+    return;
+  }
   if (fontPromptState == FontPromptState::TooLarge) {
     fontpreload::drawTooLargeNotice(renderer);
     renderer.displayBuffer();
@@ -3746,15 +3884,12 @@ void EpubReaderActivity::renderBook() {
     }
   };
 
-  const auto showBuildError = [this]() {
-    renderer.clearScreen();
-    const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
-    GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
-    status_card::showMessage(renderer, tr(STR_INDEX_FAILED), nullptr);
-  };
-
-  if (failedBuildSpine_ == currentSpineIndex) {
-    showBuildError();
+  // A failed build owns the screen: paint the typed card and stop. Gate the
+  // input side in loop() -- without that, a centre tap opened the reader menu
+  // over this card and showed the previous session's cached page numbers as if
+  // the chapter had loaded.
+  if (faultActive()) {
+    paintFaultCard();
     return;
   }
   failedBuildSpine_ = -1;
@@ -3763,6 +3898,12 @@ void EpubReaderActivity::renderBook() {
   if (currentSpineIndex > epub->getSpineItemsCount()) currentSpineIndex = epub->getSpineItemsCount();
 
   if (currentSpineIndex == epub->getSpineItemsCount()) {
+    // No renderable spine item at all (a package with an empty spine reaches
+    // here with 0 == 0). Returning silently left the previous frame on the glass,
+    // which is its own "the reader did nothing" report.
+    failedBuildSpine_ = currentSpineIndex;
+    faultKind_ = FaultKind::InvalidBook;
+    paintFaultCard();
     return;
   }
 
@@ -3812,7 +3953,7 @@ void EpubReaderActivity::renderBook() {
     if (!section) {
       LOG_ERR("ERS", "OOM: Section (%u bytes)", static_cast<unsigned>(sizeof(Section)));
       if (handleBuildFailure("section allocation", Section::BuildError::OutOfMemory)) return;
-      showBuildError();
+      paintFaultCard();
       return;
     }
     // CSS font-size at block level (layout M2). Created after the reader face is
@@ -3834,7 +3975,7 @@ void EpubReaderActivity::renderBook() {
       uint32_t visibleOffset = 0;
       if (!Txt::resolveChapterPosition(epub->getSourcePath(), epub->getCachePath(), pendingAnchor, visibleOffset)) {
         LOG_ERR("ERS", "Failed to resolve TXT chapter %s", pendingAnchor.c_str());
-        showBuildError();
+        paintFaultCard();
         return;
       }
       pendingOffsetJump = visibleOffset;
@@ -3865,7 +4006,7 @@ void EpubReaderActivity::renderBook() {
         if (!section->createSectionFile(renderSpec, popupFn)) {
           loan.end();
           if (handleBuildFailure("full build", section->buildError())) return;
-          showBuildError();
+          paintFaultCard();
           return;
         }
         loan.end();
@@ -3917,7 +4058,7 @@ void EpubReaderActivity::renderBook() {
           }
           if (!started) {
             if (handleBuildFailure("start", section->buildError())) return;
-            showBuildError();
+            paintFaultCard();
             return;
           }
           while (!section->isBuildComplete() &&
@@ -3929,7 +4070,7 @@ void EpubReaderActivity::renderBook() {
             }
             if (!section->buildSomeMore(BUILD_PAGES_PER_CHUNK)) {
               if (handleBuildFailure("foreground build", section->buildError())) return;
-              showBuildError();
+              paintFaultCard();
               return;
             }
           }
@@ -3995,13 +4136,13 @@ void EpubReaderActivity::renderBook() {
     if (!section->isBuilding()) prepareChapterBuild();
     if (!section->isBuilding() && !section->startBuild(renderSpec)) {
       if (handleBuildFailure("partial start", section->buildError())) return;
-      showBuildError();
+      paintFaultCard();
       return;
     }
     while (!section->isBuildComplete() && section->currentPage >= static_cast<int>(section->pageCount)) {
       if (!section->buildSomeMore(BUILD_PAGES_PER_CHUNK)) {
         if (handleBuildFailure("extension build", section->buildError())) return;
-        showBuildError();
+        paintFaultCard();
         return;
       }
     }
@@ -4010,7 +4151,7 @@ void EpubReaderActivity::renderBook() {
     while (!section->isBuildComplete() && section->currentPage >= static_cast<int>(section->pageCount)) {
       if (!section->buildSomeMore(BUILD_PAGES_PER_CHUNK)) {
         if (handleBuildFailure("extension build", section->buildError())) return;
-        showBuildError();
+        paintFaultCard();
         return;
       }
     }
@@ -4108,6 +4249,10 @@ void EpubReaderActivity::renderBook() {
     LOG_DBG("ERS", "Rendered page in %dms", millis() - start);
     lastRenderCompleteMs = millis();
     markPageRendered();
+    // A page actually reached the glass: the reader is healthy again, so the
+    // next storage fault gets one automatic remount. Resetting this at the top
+    // of renderBook instead would make a retry that fails again remount forever.
+    faultRecoveryTried_ = false;
   }
 
   if (currentSpineIndex != lastSavedSpineIndex || section->currentPage != lastSavedPage ||

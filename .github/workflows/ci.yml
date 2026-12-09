@@ -227,6 +227,20 @@ jobs:
           python3 scripts/build_ui_font_subset.py --check-carriers
           python3 ports/metalio_plus/test/test_data_layout.py
 
+      # The download-path suites are standalone scripts under test/, so the
+      # `unittest discover -s scripts/tests` step above never executes them, and
+      # `test_download_power_locks.py` has no TestCase either. A gate CI never runs
+      # protects nothing -- that is how the plugin-catalog page shipped without its
+      # power lock while the gate that would have caught it reported green. Each of
+      # these exits non-zero on a failed check or on an undetected mutation.
+      - name: Run download-path gates
+        run: |
+          bash test/network_routes/run_download_routes_test.sh
+          bash test/network_routes/run_download_probe_compile_test.sh
+          bash test/font_manifest_prefix/run_url_prefix_test.sh
+          bash test/dl_engine/run_download_engine_test.sh
+          python3 scripts/tests/test_download_power_locks.py
+
   # This job is used as the PR required actions check, allows for changes to other steps in the future without breaking
   # PR requirements.
   test-status:

@@ -4,6 +4,7 @@
 // HttpDownloader.h pulls Arduino/SdFat, whose macros collide with lwip's
 // ip4_addr.h unless seen first. Pin this order; clang-format would otherwise sort
 // the local header last and break the build.
+#include "AssetDownload.h"
 #include "HttpDownloader.h"
 #include <Arduino.h>
 #include <HalStorage.h>
@@ -668,12 +669,17 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installDataPacks(ProgressCallback onProg
     }
     Storage.remove(spec.tempPath);
     const size_t base = downloadDone;
-    const auto res = HttpDownloader::downloadToFile(
-        url, spec.tempPath,
-        [this, base, onProgress, ctx](const size_t got, const size_t) {
-          dataProcessedSize = base + got;
-          if (onProgress) onProgress(ctx);
-        });
+    // Shared asset policy: the data packs are the same GitHub release assets as
+    // the font packs, so they get the mirror ladder, the measured route pick, one
+    // session and Range resume instead of a single bare URL per pack.
+    netdl::AssetRequest assetRequest;
+    assetRequest.logTag = "OTA";
+    assetRequest.expectedSize = spec.size;
+    assetRequest.progress = [this, base, onProgress, ctx](const size_t got, const size_t) {
+      dataProcessedSize = base + got;
+      if (onProgress) onProgress(ctx);
+    };
+    const auto res = netdl::downloadAsset(url, spec.tempPath, assetRequest).outcome;
     if (res != HttpDownloader::OK) {
       LOG_ERR("OTA", "pack %s download failed (%d)", spec.asset, static_cast<int>(res));
       Storage.remove(spec.tempPath);
@@ -845,8 +851,12 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
     return true;
   });
 
-  /* Return back to default power saving for WiFi in case of failing */
-  esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
+  /* Modem sleep stays off: it is a boot-long policy, not a per-transfer setting,
+   * because the power manager chooses the moment the PHY PLL timer is created and
+   * aborts the machine there when the internal heap cannot pay for it
+   * (phy_common.c:118, ESP_ERR_NO_MEM -- measured on device). Writing MIN_MODEM
+   * back on this failure path re-armed exactly that code path, and the idle policy
+   * turned it off again within a second. */
 
   if (wrongChip || wrongBoard) {
     LOG_ERR("OTA", "Firmware install aborted: wrong device");

@@ -1,5 +1,6 @@
 #include "HalStorage.h"
 
+#include "HalPowerManager.h"
 #include "cpyos_sd.h"
 
 #include <dirent.h>
@@ -19,7 +20,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
-#include <sstream>
 #include <vector>
 
 HalStorage HalStorage::instance;
@@ -64,12 +64,20 @@ std::string configuredStorageRoot() {
 }
 
 bool containsUnsafeSegment(const std::string &path) {
-  std::stringstream stream(path);
-  std::string segment;
-  while (std::getline(stream, segment, '/')) {
-    if (segment == "..") {
+  // Hand-rolled split: <sstream> pulls the iostream/locale facets into the
+  // image (~100 KB on this target) for one three-line path check.
+  for (size_t start = 0; start <= path.size();) {
+    size_t end = path.find('/', start);
+    if (end == std::string::npos) {
+      end = path.size();
+    }
+    if (end - start == 2 && path[start] == '.' && path[start + 1] == '.') {
       return true;
     }
+    if (end == path.size()) {
+      break;
+    }
+    start = end + 1;
   }
   return false;
 }
@@ -143,6 +151,107 @@ bool HalStorage::begin() {
 }
 bool HalStorage::ready() const { return true; }
 
+bool HalStorage::recoverAfterWriteFailure() {
+  // A confirmed 0x107 write timeout wedges the SDMMC host for the rest of the
+  // boot: reads keep working, every write fails. Merely reopening a descriptor
+  // does not clear it (the host itself is wedged), so run the whole mount
+  // ladder. The parked/reopen step is what makes unmounting safe: the reader and
+  // the log mirror keep FATFS handles, and unmounting with any of them live trips
+  // _lock_close (field: stage-12 panic on the fifth wake).
+  if (cpyos_sd_is_write_protected()) {
+    (void)cpyos_sd_take_io_error();
+    if (!cpyos_sd_readonly_is_escapable()) {
+      fprintf(stderr, "[SD] recover: write-protected/full card; nothing to remount\n");
+      return false;
+    }
+    // ★ The read-only verdict came from the mount-time 4 KiB write test, and that
+    // verdict is not a property of the card here: with the flag set, a raw POSIX
+    // 4 KiB write (console `sdwrite`) and a later plain remount both succeed on
+    // the same card (2026-12-04, repeated 2026-12-07). Leaving the flag in place
+    // locks every firmware write for the rest of the boot -- the field's "card
+    // cannot be read or written" with a healthy card. Escape it once with the same
+    // safe park + remount the write path uses, but without the write test that
+    // produced the verdict. A true EROFS/EACCES/ENOSPC card never reaches here.
+    fprintf(stderr, "[SD] recover: read-only came from the write test; plain remount\n");
+    HalPowerManager::pauseSdWriters();
+    const bool parked = quiesceForLightSleep();
+    bool restored = false;
+    if (parked) restored = restoreAfterLightSleep(/*verifyWrites=*/false);
+    HalPowerManager::resumeSdWriters();
+    if (!parked || !cpyos_sd_is_mounted()) {
+      fprintf(stderr, "[SD] recover: plain remount failed\n");
+      return false;
+    }
+    (void)restored;
+    fprintf(stderr, "[SD] recover: write path restored after a false read-only verdict\n");
+    return true;
+  }
+  // This failure is being handled here; do not let the health task treat the
+  // same flag as a second, independent wedge (that would demote twice).
+  (void)cpyos_sd_take_io_error();
+  // A write failure also means the current clock profile is suspect. Demote it
+  // now so the remount below does not come straight back at the same frequency
+  // (the default 20 MHz profile is one step below the bench-only 40 MHz one).
+  cpyos_sd_demote_profile();
+  if (!cpyos_sd_is_mounted()) {
+    if (!cpyos_sd_mount()) {
+      fprintf(stderr, "[SD] recover: card is not mounted and could not be mounted\n");
+      return false;
+    }
+  }
+
+  // Same gate the light-sleep park uses: the health probe and the log mirror
+  // must not hold the volume while it is unmounted.
+  HalPowerManager::pauseSdWriters();
+  const bool parked = quiesceForLightSleep();
+  bool restored = false;
+  if (parked) restored = restoreAfterLightSleep(/*verifyWrites=*/true);
+  HalPowerManager::resumeSdWriters();
+
+  if (!parked) {
+    fprintf(stderr, "[SD] recover: park refused; the card was not remounted\n");
+    return false;
+  }
+  if (!cpyos_sd_is_mounted()) {
+    fprintf(stderr, "[SD] recover: remount failed\n");
+    return false;
+  }
+  if (!restored) {
+    // The card is back but at least one parked handle could not be reopened; its
+    // owner's next I/O fails visibly. Retrying the failed work is still safe.
+    fprintf(stderr, "[SD] recover: card remounted, some parked handles were not restored\n");
+  }
+  fprintf(stderr, "[SD] recover: write path remounted after a failure\n");
+  return true;
+}
+
+// C entry point for the port's main task (the SD health watchdog) and the shell.
+extern "C" bool cpyos_sd_recover_now(void) {
+  return HalStorage::getInstance().recoverAfterWriteFailure();
+}
+
+// Console-only plain remount: the safe writer pause and the parked-handle registry,
+// but no write test. The verified recovery re-runs the 4 KiB test that produced the
+// false read-only verdict on this card, so a bench `sdremount` must not go through
+// it. Same sequence the field's plain remount used, minus the unsafe raw call.
+extern "C" bool cpyos_sd_remount_plain_safe(void) {
+  HalPowerManager::pauseSdWriters();
+  const bool parked = HalStorage::getInstance().quiesceForLightSleep();
+  bool restored = false;
+  if (parked) restored = HalStorage::getInstance().restoreAfterLightSleep(/*verifyWrites=*/false);
+  HalPowerManager::resumeSdWriters();
+  (void)restored;
+  return parked && cpyos_sd_is_mounted();
+}
+
+// Install the writers that must stay off the card while it is unmounted. The
+// shell later overwrites this with the richer pause that also parks the log
+// mirror; builds without the shell still get the health probe covered, which is
+// the writer that exists in every port flavour.
+extern "C" void cpyos_sd_set_health_gate(void (*pause)(void), void (*resume)(void)) {
+  HalPowerManager::setSdSleepGateHooks(pause, resume);
+}
+
 bool HalStorage::prepareForDeepSleep() {
   // The recursive storage mutex serialises this against every other multi-step
   // SD transaction (page/section writes, chapter writers, settings saves).
@@ -177,7 +286,7 @@ bool HalStorage::quiesceForLightSleep() {
   return true;
 }
 
-bool HalStorage::restoreAfterLightSleep() {
+bool HalStorage::restoreAfterLightSleep(const bool verifyWrites) {
   StorageLock lock;
   if (!parkedForLightSleep) {
     return cpyos_sd_is_mounted();
@@ -189,11 +298,13 @@ bool HalStorage::restoreAfterLightSleep() {
   // A light sleep stops the SDMMC clock and removes the card rails, so the card
   // itself has to be re-initialised (CMD0/ACMD41), not merely have its file
   // descriptors reopened: the mount flag below stays true while the card stops
-  // answering (field: sdmmc_read_sectors 0x107, then the SD health watchdog
-  // rebooted the device to Home ~30 s after every wake). The vendor policy
-  // unmounts before sleeping and remounts on the way back; this port sleeps
-  // with the card mounted, so run the full mount ladder on every wake.
-  if (!cpyos_sd_remount()) {
+  // answering (field: sdmmc_read_sectors 0x107 after every wake). The vendor
+  // policy unmounts before sleeping and remounts on the way back; this port
+  // sleeps with the card mounted, so run the full mount ladder on every wake.
+  // The write-failure recovery passes verifyWrites=true so the demoted profile
+  // is proven with a real write; a wake does not pay that write every time.
+  const bool remounted = verifyWrites ? cpyos_sd_remount_verified() : cpyos_sd_remount();
+  if (!remounted) {
     fprintf(stderr, "[SD] light-sleep remount failed; refusing to hand out dead handles\n");
     return false;
   }
@@ -894,8 +1005,79 @@ bool HalStorage::rename(const char *oldPath, const char *newPath) {
   ensureParentDirectories(n);
   return ::rename(o.c_str(), n.c_str()) == 0;
 }
+// Move a fully written temp file over `path`.
+//
+// This used to be a bare rename, and on this port that is NOT a replace: POSIX
+// rename goes through esp_vfs_fat's fatfs_rename straight into FatFs f_rename,
+// which refuses an existing destination (components/fatfs/src/ff.c returns
+// FR_EXIST, surfaced as -1). The Read Pico HAL documents and implements the
+// opposite contract -- freeink-sdk SDCardManager.h:68 "FAT rename does not replace
+// an existing file, so the old one is removed first" -- and all shared code is
+// written against that: BookKey::write, HttpDownloader, TxtCache, FontExtras,
+// ConvertedBooks, PluginHost, Fb2, SystemCoreFont. Every one of them fails on the
+// SECOND write to the same path here: a re-downloaded data pack, a rebuilt annotation
+// file, or an EPUB content key that has to be re-wrapped. The orphaned
+// `/JJWXC/<book>.epub.key.tmp` found on the bench card on 2026-12-04 is the fingerprint
+// of exactly that: the temp file was written, the swap was refused, and the caller
+// reported a packaging failure. (That particular report turned out to be caused by a
+// different defect -- one undecryptable chapter aborting the whole EPUB build; see
+// src/jjwxc/app/JjwxcPackReport.h -- but the refused swap was real and is fixed here.)
+// Three call sites had already grown private workarounds for this missing HAL
+// behaviour (SystemCoreFont::writeFile, the PDF engine installer, the plugin
+// installer) instead of this being fixed here; it is fixed here now.
+//
+// Contract: rename when nothing is in the way, remove-then-rename over an existing
+// entry, and if the pair still fails, stream the temp file over the target in
+// place. Atomicity is the thing lost in that last corner, not the file: callers
+// re-validate size/CRC/tag after the swap, and a wedged directory entry that
+// cannot be unlinked must not turn a complete temp file into a reported failure.
 bool HalStorage::replaceFile(const char *tmpPath, const char *path) {
-  return rename(tmpPath, path);
+  if (tmpPath == nullptr || path == nullptr) {
+    return false;
+  }
+  if (!exists(path)) {
+    if (rename(tmpPath, path)) {
+      return true;
+    }
+  } else if (remove(path) && rename(tmpPath, path)) {
+    return true;
+  }
+  if (!exists(tmpPath)) {
+    // The temp file is gone and the target was not replaced: there is nothing to
+    // install. Say so instead of reporting a swap that never happened.
+    fprintf(stderr, "[SDR] replace %s -> %s lost its temp file\n", tmpPath, path);
+    return false;
+  }
+  fprintf(stderr, "[SDR] replace %s -> %s needs an in-place overwrite\n", tmpPath, path);
+  HalFile src;
+  HalFile dst;
+  if (!openFileForRead("SD", tmpPath, src) || !openFileForWrite("SD", path, dst)) {
+    if (src) {
+      src.close();
+    }
+    return false;
+  }
+  uint8_t buffer[1024];
+  bool copied = true;
+  int got = 0;
+  while ((got = src.read(buffer, sizeof(buffer))) > 0) {
+    if (dst.write(buffer, static_cast<size_t>(got)) != static_cast<size_t>(got)) {
+      copied = false;
+      break;
+    }
+  }
+  if (got < 0) {
+    copied = false;
+  }
+  dst.flush();
+  dst.close();
+  src.close();
+  if (!copied) {
+    return false;
+  }
+  // The copy installed the bytes; drop the temp so the next attempt starts clean.
+  remove(tmpPath);
+  return true;
 }
 static bool removeDirRecursive(const std::string &full) {
   DIR *d = opendir(full.c_str());

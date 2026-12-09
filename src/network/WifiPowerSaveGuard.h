@@ -2,38 +2,37 @@
 
 #include <Logging.h>
 
-// NetworkStartup.h pulls WiFi.h. On the Plus port the compat WiFi.h renames
-// IDF's wifi_mode_t while it includes esp_wifi.h, so esp_wifi.h must not be
-// included first (that would leave the real typedef visible and the Arduino
-// enum would then conflict).
 #include "NetworkStartup.h"
-#include <esp_wifi.h>
 
 // Network transfers can run for minutes (OPDS crawls, plugin API calls, OTA
 // streams). Modem sleep powers the radio down between DTIM beacons, which adds
-// multi-second latency to TLS handshakes and can stall packets mid-transfer,
-// so disable WiFi power-save for the duration of the exchange. The previous
-// mode is restored on scope exit, so guards nest safely and contexts that keep
-// power-save off for their whole lifetime (the web server) are not reverted.
-// The same scope also holds NetworkStartup's idle timer, so a long fetch can
-// never have the radio torn down underneath it.
+// multi-second latency to TLS handshakes and can stall packets mid-transfer, so
+// ask for power-save off for the duration of the exchange.
+//
+// Two things changed when this became a thin wrapper.
+//
+// It used to call esp_wifi_get_ps()/esp_wifi_set_ps() directly, which is a driver
+// command on any worker task that runs a transfer -- concurrent with a screen's
+// join or scan, and outside the gate NetworkStartup exists to prevent exactly
+// that. The request now goes through NetworkStartup::requestNoModemSleep(), which
+// is gated, and the driver-down case stays a request (docs/engineering/pdf-xip.md
+// records that a set_ps before esp_wifi_start() is simply rejected).
+//
+// It also used to restore the previous mode on scope exit, which fought the
+// project's own policy: modem sleep is meant to stay off for the whole boot
+// because the power manager can pick the moment that creates the PHY PLL timer
+// and aborts the machine when the internal heap cannot pay for it. Restoring
+// MIN_MODEM put that code path back in force at the end of every fetch, so the
+// restore is gone. The idle path re-asserts the policy and can prove it
+// (NetworkStartup::enforceNoModemSleep, CMD:WIFIPS); this guard only stops a long
+// transfer from being the moment the re-assertion is skipped, which is what
+// NetworkStartup::hold() is for.
 struct WifiPowerSaveGuard {
   WifiPowerSaveGuard() {
     NetworkStartup::hold();
-    if (esp_wifi_get_ps(&previous) != ESP_OK) previous = WIFI_PS_MIN_MODEM;
-    esp_err_t err = esp_wifi_set_ps(WIFI_PS_NONE);
-    if (err != ESP_OK) LOG_ERR("WIFI", "Failed to disable WiFi power-save: %d", err);
+    NetworkStartup::requestNoModemSleep();
   }
-  ~WifiPowerSaveGuard() {
-    if (previous != WIFI_PS_NONE) {
-      esp_err_t err = esp_wifi_set_ps(previous);
-      if (err != ESP_OK) LOG_ERR("WIFI", "Failed to restore WiFi power-save: %d", err);
-    }
-    NetworkStartup::releaseHold();
-  }
+  ~WifiPowerSaveGuard() { NetworkStartup::releaseHold(); }
   WifiPowerSaveGuard(const WifiPowerSaveGuard&) = delete;
   WifiPowerSaveGuard& operator=(const WifiPowerSaveGuard&) = delete;
-
- private:
-  wifi_ps_type_t previous = WIFI_PS_MIN_MODEM;
 };

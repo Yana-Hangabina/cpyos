@@ -79,6 +79,12 @@ public:
   // (that assertion panics: _lock_close xQueueGetMutexHolder(h) == NULL).
   using SleepGateFn = void (*)();
   static void setSdSleepGateHooks(SleepGateFn pause, SleepGateFn resume);
+  // Invoke the registered sleep gate explicitly. Used by the storage recovery
+  // path, which parks/unmounts/remounts the card outside a sleep: the same
+  // writers must be paused or one of them can hold the FATFS volume lock while
+  // esp_vfs_fat_sdcard_unmount() runs (that assertion panics the device).
+  static void pauseSdWriters();
+  static void resumeSdWriters();
   static bool debugUsbSleepAllowed();
   const char* debugModeMutexHolderName() const { return "(none)"; }
   // Parks the hardware, sleeps for `seconds`, restores it, and reports why it

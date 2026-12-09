@@ -267,7 +267,10 @@ void WebBrowserActivity::onEnter() {
   // frame here too or it measures in whatever orientation the previous
   // activity left behind and the lines no longer fit the portrait screen.
   renderer.setOrientation(GfxRenderer::Orientation::Portrait);
-  NetworkStartup::prepare(renderer);
+  // ★ No reclaim here. This screen does not touch the radio until the first page
+  // load, which can be minutes away; releasing the UI faces now turns the radio's
+  // reserve into screen scratch (measured on the sheet: the scan+list spent the 6-9 KB
+  // the join needed). setMode() reclaims at the join instead.
   state_ = State::Home;
   errorText_.clear();
   pendingUrl_.clear();

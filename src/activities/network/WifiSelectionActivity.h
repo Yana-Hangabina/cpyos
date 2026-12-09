@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -10,6 +11,7 @@
 
 #include "activities/Activity.h"
 #include <I18nKeys.h>
+#include "NetworkStartup.h"
 #include "activities/network/WifiAttempt.h"
 #include "components/UiAppHost.h"
 #include "util/ButtonNavigator.h"
@@ -25,6 +27,9 @@ struct WifiNetworkInfo {
   bool isEncrypted;
   bool hasSavedPassword;             // Whether we have saved credentials for this network
   bool isHiddenPlaceholder = false;  // Synthetic "Add hidden network..." list entry
+  // wifi_auth_mode_t from the scan; -1 when unknown (hidden/synthetic entries, or a
+  // saved network the scan did not see). Drives wifi_attempt::securityProfileFor().
+  int8_t auth = -1;
 };
 
 // WiFi selection states
@@ -151,10 +156,45 @@ class WifiSelectionActivity final : public Activity, private UiAppHost {
   int savePromptSelection = 0;
   int forgetPromptSelection = 0;
 
-  // Connection timeout
-  static constexpr unsigned long CONNECTION_TIMEOUT_MS = 15000;
-  static constexpr unsigned long AUTO_CONNECTION_TIMEOUT_MS = 7000;
+  // Two budgets, because the wait has two costs that were previously timed as one.
+  // Association can run for seconds on a busy band -- the sheet asks for an
+  // all-channel scan (see attemptConnection) so the driver looks for the strongest
+  // BSSID first -- and the Arduino core only reports success once DHCP has handed
+  // out an address. A single short deadline across both ends links that were about
+  // to work, which is what a released device showed as 「连接失败」 while the router
+  // listed it. The Plus port cannot hit this shape: its compat begin() blocks until
+  // the address is in hand.
+  static constexpr unsigned long kAssociateBudgetMs = 15000;
+  static constexpr unsigned long kAddressBudgetMs = 10000;
+  // Ceiling on the whole auto-connect rotation. Two stages per candidate is
+  // honest timing, but three saved networks at 25 s each is a screen nobody waits
+  // for; the Plus port's own compat layer names that hazard ("~40 s later").
+  static constexpr unsigned long kAutoConnectTotalBudgetMs = 45000;
+  unsigned long autoConnectStartedAtMs_ = 0;
+  // A scan the driver accepted but never reported back is a wedged driver, not a
+  // slow network; without a deadline the sheet sat on "scanning" until the user left.
+  static constexpr unsigned long kScanBudgetMs = 20000;
   unsigned long connectionStartTime = 0;
+  unsigned long scanStartedAtMs_ = 0;
+  // True once this attempt owns a link and only the address is missing, so the
+  // longer budget applies and the frame can say what is actually happening.
+  bool waitingForAddress_ = false;
+  // ★ The address budget starts when the link appears, not when begin() was issued.
+  // Measured on the real AP: association took ~3 s, the driver then re-ran the
+  // handshake (202, then AUTH_EXPIRE), and the station was associated *waiting for an
+  // address* exactly when a 10 s budget counted from begin() expired. Counting the
+  // lease against the association is what the budget was documented to mean.
+  unsigned long addressWaitStartMs_ = 0;
+  // The sheet suspends the core's own association retry while it drives the driver
+  // (see NetworkStartup::suspendCoreReconnect) and puts it back on exit, so a screen
+  // that needed a quiet driver cannot leave the station permanently passive.
+  bool coreReconnectSuspended_ = false;
+  // The sheet's own failure line: a short technical cause ("scan refused twice"),
+  // shown next to the localised sentence so a photo of the screen is diagnosable.
+  std::string failureCause_;
+  // One save per typed password: recordFailure() persists it so a failed attempt does
+  // not lose it, and every retry of the same attempt must not re-write the file.
+  bool manualPasswordPersisted_ = false;
 
   // What the driver had already reported when this join was issued, and whether
   // the join is actually running. The core stores the *previous* attempt's
@@ -163,18 +203,22 @@ class WifiSelectionActivity final : public Activity, private UiAppHost {
   // cause -- and what keep a genuine refusal from waiting out the timeout.
   wifi_attempt::Snapshot attemptStart_;
   bool beginRefused_ = false;
-  bool staleFailureNoted_ = false;
+  // Millis at which the current rejection started (0 = the phase is not Rejected).
+  // A first rejection is not a verdict: the driver's own SAE retry has the link up
+  // ~4.4 s later on the real AP -- see wifi_attempt::kRejectionConfirmMs.
+  unsigned long rejectionSinceMs_ = 0;
   // One re-ask per sheet for a scan the driver refused because it was busy.
   bool scanRetryUsed_ = false;
   // Set when the sheet knows *why* it failed, so onComplete() can report a
   // failure instead of a cancellation (see WifiResult::failed).
   bool hadFailure_ = false;
   StrId lastFailure_ = StrId::STR_ERROR_GENERAL_FAILURE;
-  // The sheet holds the station for its entire lifetime, so a background queue
-  // never starts a join on top of this one (see NetworkStartup.h: radio
-  // ownership). Tracked as a flag because the claim is paired with onExit, not
-  // with a scope.
-  bool stationClaimHeld_ = false;
+  // The station is owned from construction, not from onEnter: every caller reaches
+  // this screen through a decision it makes before the screen exists, and the gap in
+  // between is where a background queue used to start its own join (the interleaving
+  // NetworkStartup's ownership rule exists to prevent). RAII because a screen that is
+  // constructed and never entered must still give the station back.
+  std::optional<NetworkStartup::StationClaim> stationClaim_;
 
   // The UiAppHost app hosts the network list and the save/forget prompts
   // (themed rows and dialogs, touch routing). Connecting/scanning share the
@@ -209,9 +253,27 @@ class WifiSelectionActivity final : public Activity, private UiAppHost {
   void promptPasswordEntry();
   void attemptConnection();
   void checkConnectionStatus();
+  // Ends the current attempt with a named cause. Every failure in this screen runs
+  // through it so `hadFailure_` and `lastFailure_` are always set: a failure the
+  // sheet cannot name reaches the caller as a cancellation, which is how a device
+  // that refused the radio ended up reported as "the user pressed Back".
+  void recordFailure(wifi_attempt::FailureKind kind, const char* cause);
+  // Moves to the failure frame for the attempt in flight, deciding between "try the
+  // next saved network" and "stop and say why" -- the two used to be the same funnel
+  // into a scan the driver had just refused.
+  void endAttemptAndAdvance(const char* cause);
   bool tryAutoConnectCredential(const WifiCredential& cred);
-  bool tryNextSavedNetworkFromScan();
-  void handleAutoConnectFailure();
+  // A saved credential needs no scan to find it, so the fallback candidate list is
+  // read from the credential store instead of from scan results that a busy driver
+  // may never deliver.
+  bool tryNextSavedCredential();
+  // Takes a link that came up while the sheet was showing a progress or failure
+  // frame. Without this the screen can only be left, never corrected, and the
+  // device ends up connected behind a page that says it is not.
+  bool noticeLinkIfUp();
+  // The whole "there is a link with an address" response, shared by the join this
+  // screen asked for and one that completed on its own.
+  void handleLinkReady();
   void showNetworkListFromAutoConnect();
   bool hasAttemptedAutoSsid(const std::string& ssid) const;
   static std::string getSignalStrengthIndicator(int32_t rssi);

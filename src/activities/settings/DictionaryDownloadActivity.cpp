@@ -24,6 +24,7 @@
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "network/CrossMuxEndpoints.h"
+#include "network/AssetDownload.h"
 #include "network/HttpDownloader.h"
 
 namespace fui = freeink::ui;
@@ -400,28 +401,34 @@ DictionaryDownloadActivity::DownloadResult DictionaryDownloadActivity::downloadI
     char destination[160];
     snprintf(destination, sizeof(destination), "%s/%s", staging, file.name.c_str());
     uint32_t lastRefresh = millis();
-    const auto download = HttpDownloader::downloadToFile(
-        baseUrl_ + file.name, destination,
-        [this, &lastRefresh](const size_t downloaded, const size_t total) {
-          fileProgress_ = downloaded;
-          fileTotal_ = total;
-          mappedInput.update();
-          if (mappedInput.isPressed(MappedInputManager::Button::Back) ||
-              mappedInput.wasPressed(MappedInputManager::Button::Back)) {
-            cancelRequested_ = true;
-          }
-          if (mappedInput.wasHomeGesture()) {
-            cancelRequested_ = true;
-            goHomeRequested_ = true;
-          }
-          routeTouch(mappedInput);
-          const uint32_t now = millis();
-          if (now - lastRefresh >= PROGRESS_REFRESH_MS) {
-            lastRefresh = now;
-            requestUpdate(true);
-          }
-        },
-        &cancelRequested_);
+    // Shared asset policy: mirror ladder, measured route pick, one session,
+    // Range resume. The dictionary packs are the same GitHub release assets as
+    // the font packs, so they get the same measured configuration.
+    netdl::AssetRequest assetRequest;
+    assetRequest.logTag = "DICTDL";
+    assetRequest.expectedSize = file.size;
+    assetRequest.cancelFlag = &cancelRequested_;
+    assetRequest.timeoutMs = 30000;
+    assetRequest.progress = [this, &lastRefresh](const size_t downloaded, const size_t total) {
+      fileProgress_ = downloaded;
+      fileTotal_ = total;
+      mappedInput.update();
+      if (mappedInput.isPressed(MappedInputManager::Button::Back) ||
+          mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+        cancelRequested_ = true;
+      }
+      if (mappedInput.wasHomeGesture()) {
+        cancelRequested_ = true;
+        goHomeRequested_ = true;
+      }
+      routeTouch(mappedInput);
+      const uint32_t now = millis();
+      if (now - lastRefresh >= PROGRESS_REFRESH_MS) {
+        lastRefresh = now;
+        requestUpdate(true);
+      }
+    };
+    const auto download = netdl::downloadAsset(baseUrl_ + file.name, destination, assetRequest).outcome;
     if (download == HttpDownloader::ABORTED) {
       Storage.removeDir(staging);
       operation_ = Operation::None;

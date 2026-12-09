@@ -2,7 +2,7 @@ Status at a glance (2026-11-11, latest first):
 
 | # | Item | State |
 |---|---|---|
-| 1 | SD card does not answer (INVALID_CRC at 1-bit/1 MHz, with and without the PSRAM bounce) | fixed: internal 4 KiB aligned DMA + no host deinit between profiles; mounts at 40 MHz attempt 1 and survives write load |
+| 1 | SD card does not answer (INVALID_CRC at 1-bit/1 MHz, with and without the PSRAM bounce) | fixed: internal 4 KiB aligned DMA + no host deinit between profiles. **2026-12-02: default mount is 20 MHz 4-bit (official parity); the profile is read- and write-verified, demoted on failure and remembered in RTC; 40 MHz is bench-only (`-DCPYOS_SD_ALLOW_40MHZ`)** |
 | 2 | Console "wedged" (0 bytes on open, esptool cannot connect) | **root causes found**: 4 KiB console task stack panicked on `stat`; serial opens chained back-to-back; boot could stop between I2C init and DRAM (now self-restarting via a 60 s boot watchdog) |
 | 3 | SD mount ladder poisoned after one failure (INVALID_STATE for every later profile) | fixed |
 | 4 | Missing card now shows the shared retryable storage-error page instead of an empty library | fixed + verified |
@@ -493,10 +493,14 @@ default, and the bottom tab labels fit the screen.
   implements the small Arduino surface the JJWXC cookie-import page uses
   (on/onNotFound/begin/send/arg) on top of `esp_http_server`, so the import page
   works without the Arduino network shell.
-- **Web pages are served gzip-compressed**: `scripts/gen_web_pages.py` emits gzip
-  blobs (`kFilesPageZh`, … plus a `…Len`) and `web_transfer.cpp` answers with
-  `Content-Encoding: gzip`. The two Files pages alone shrink from ~465 KB to
-  ~80 KB of flash.
+- **Web pages: only the small ones are embedded.** `scripts/gen_web_pages.py`
+  emits gzip blobs for the home and font pages (`kHomePageZh`, `kFontsPageZh`, …
+  plus a `…Len`); `web_transfer.cpp` answers with `Content-Encoding: gzip`. The
+  file-transfer page and JSZip (~154 KB of gzip) are served from the shared
+  `web_pack.dat` in the data partition through `src/network/WebAssets.cpp`,
+  exactly like Read Pico. The pack is part of the data manifest; a stale pack is
+  rejected whole and `/files` shows the recovery page. The shared
+  `FilesPage.html` declares the `PLUS` 1216×684 profile itself.
 - **USB MSC leaves on its own**: the storage callback sees the host release the
   volume (`MOUNT_COMPLETE` back to the app mount point) and the shell reboots,
   so a transfer no longer strands the device in U-disk mode.
@@ -869,6 +873,13 @@ default command timeout is ~100 ms, so a transaction straddling that window
 times out. `cpyos_sd.c` now sets `host.command_timeout_ms = 2000` at mount.
 Verified with the exact repro (open the reader, open 章评, Back): the page
 re-rendered after the pop with no 0x107 and no index failure.
+
+**Correction (2026-12-02):** the `host.command_timeout_ms = 2000` sentence above
+described a line that never reached `cpyos_sd.c`; the source had no such
+assignment. IDF 6.1's defaults are 1000 ms (ordinary command, including the
+CMD13 after a write) and 5000 ms (write), not ~100 ms. The port now sets
+`command_timeout_ms = 5000`, which leaves the write budget unchanged and gives
+CMD13 the same headroom.
 
 Reader menu / chapter comments verified on the Plus (2026-11-10)
 The classic reader menu scrolls (swipe up) and its second page carries the
@@ -1549,6 +1560,52 @@ Mitigation now in the firmware:
 Still open: the wedge trigger itself (Wi-Fi + cache). The watchdog converts it
 into an automatic recovery; the root cause needs the vendor SD/Wi-Fi coexistence
 path or a serialized write schedule.
+
+Superseded on 2026-12-02 by the mount policy below: the 40 MHz default, the
+8-byte write probe and the two-failure SoC reset are gone.
+
+### SD mount policy: 20 MHz default, write-verified, read-only CMD13 health (2026-12-02)
+
+A field e4p read the shelf and TOC but every book open failed with
+"索引失败：图书无效" while the same card read normally in the stock Metalio
+firmware. Comparison with the vendor app (`SdCardManager` uses
+`SDMMC_HOST_DEFAULT`, i.e. 20 MHz) and kiikoread rc110 showed the difference was
+not FATFS, DMA or pins (all identical):
+
+* the port mounted **40 MHz first** and accepted a profile after CMD13 + one
+  512-byte read + a FAT root listing. That test never exercises a sustained
+  multi-block **write**, so a card that reads at 40 but cannot write at 40 was
+  accepted; the reader's first real multi-block transfer is the section cache.
+* recovery always restarted at 40 MHz, and kiikoread's RTC profile memory was
+  absent, so a failing card was retried at the same clock forever.
+* the `host.command_timeout_ms` fix above was never in the source.
+* the 15 s health probe wrote 8 bytes, which is a 4 KiB sector read-modify-write
+  on this FATFS profile; the stock image and kiikoread never do periodic writes
+  (kiikoread's health is read-only CMD13).
+
+New policy (default cold mount):
+
+* 4-bit **20 MHz** first (official parity). 40 MHz is compiled in only with
+  `-DCPYOS_SD_ALLOW_40MHZ` for bench work.
+* Every candidate profile is verified with **CMD13 + one sector read + FAT root
+  + a 4 KiB create/write/fsync/read-back/delete**. A write that the filesystem
+  itself refuses (EROFS/EACCES/ENOSPC) is classified separately: the ladder is
+  not hammered and the card is mounted read-only for browsing.
+* The verified profile index is stored in RTC. A write failure demotes it one
+  step before the remount, so the retry is not the same experiment. A plain
+  light-sleep wake reuses the profile without the 4 KiB write test.
+* Health is now flag-based: the SDMMC host records the first failed data-block
+  transfer (`do_transaction` hook, the vendor's `DoTransaction` shape). The
+  health task consumes that flag every 5 s; one confirmed data-block failure
+  demotes the profile and park/remounts. There is **no periodic write probe and no
+  `esp_restart`**; a failed recovery leaves the storage error visible (the
+  reader's typed card and its Retry button handle the user side).
+* Bench: `sdhealthfail` latches a data-error flag for two passes so the recovery
+  path is still exercisable without touching the bus.
+
+Expected log on a healthy card:
+`mounted + write-verified 4-bit SD at 20000 kHz`. After a write fault:
+`SD profile demoted to 10000 kHz/4-bit` -> `mounted + write-verified ...`.
 
 ### Root cause of the "e4plus runs out of memory" saga (2026-11-12)
 

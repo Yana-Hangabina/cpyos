@@ -196,18 +196,25 @@ async function reset(loader, kind) {
  * @param {'readpico'|'plus'} options.preferred device card the user picked
  * @param {object} options.ui callbacks (see README "installer events")
  */
+import { acquireSerialLock } from '../serial-lock.js';
+
 export async function run({ planUrls, preferred = 'readpico', ui }) {
   if (!navigator.serial) throw new Error('当前浏览器不支持 Web Serial，请用桌面版 Chrome 或 Edge 打开本页。');
   cancelled = false;
   const log = (text) => ui.log?.(text);
   const stage = (phase, text, fraction) => ui.stage?.({ phase, text, fraction });
 
+  let releaseLock = () => {};
   let port = null;
   let loader = null;
   let kind = preferred === 'plus' ? 's31' : 's3';
   let connected = false;
   let finished = false;
   try {
+    // Same lock as site/debug: the debug console must not hold the port while an
+    // install runs, and vice versa. Acquired before the chooser so two tabs cannot
+    // both prompt and then race for the device.
+    releaseLock = await acquireSerialLock();
     stage('select', '请选择设备串口…', 0);
     port = await navigator.serial.requestPort({ filters: FILTERS });
 
@@ -315,5 +322,6 @@ export async function run({ planUrls, preferred = 'readpico', ui }) {
   } finally {
     if (connected && !finished) await reset(loader, kind);
     await disconnect(loader, port);
+    releaseLock();
   }
 }

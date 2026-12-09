@@ -484,7 +484,9 @@ void WeReadActivity::onEnter() {
   weread_time_sync::setForegroundBusy(true);
   Activity::onEnter();
   if (!WeReadBrowse::clearLegacyWorkspace()) LOG_ERR("WR", "legacy browse workspace cleanup failed");
-  NetworkStartup::prepare(renderer);
+  // ★ No reclaim on entry: the shelf does not join until the user opens a page or
+  // refreshes, and the release would be spent on the shelf's own UI before then.
+  // setMode() reclaims at the join, where the handshake actually needs the room.
   disclaimerSelected_ = 0;
   disclaimerSaveFailed_ = false;
   manageSelected_ = 0;
@@ -557,10 +559,11 @@ void WeReadActivity::onExit() {
   stageRenderPending_.store(false);
   if (shelfFile_.isOpen()) shelfFile_.close();
   std::vector<TabInfo>().swap(mainTabs_);
-  // The same three-call teardown, through the module that owns the gate: this
-  // is a disconnect, a mode change and a driver deinit, and another task
-  // catching the driver half-way through is the refusal class being removed.
-  if (wifiSessionActive_ && WiFi.getMode() != WIFI_MODE_NULL) NetworkStartup::shutdownStation();
+  // Association only, through the owner. This used to be the three-call teardown
+  // (disconnect, mode-off, esp_wifi_deinit); the deinit is what made the next bring-up
+  // a cold esp_wifi_init, and on this target's internal heap that is a refusal rather
+  // than a retry -- see NetworkStartup::releaseRadio().
+  if (wifiSessionActive_ && WiFi.getMode() != WIFI_MODE_NULL) NetworkStartup::releaseRadio();
   LOG_DBG("WR", "onExit free=%u largest=%u", static_cast<unsigned>(ESP.getFreeHeap()),
           static_cast<unsigned>(ESP.getMaxAllocHeap()));
   Activity::onExit();

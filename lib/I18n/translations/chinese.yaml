@@ -1891,3 +1891,6 @@ STR_DEVICE_BOUND: "已绑定"
 STR_NOT_BOUND: "未绑定"
 STR_CHECK_BINDING: "检查绑定"
 STR_BOOK_KEY_LOST: "整片刷写会清空设备密钥，已缓存的受保护书籍会全部失效，请重新缓存。"
+
+STR_MUSIC: "音频"
+STR_BT_MUSIC_MODE: "音箱模式"

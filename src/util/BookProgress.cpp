@@ -2,7 +2,6 @@
 
 #include <Cbz.h>
 #include <Epub.h>
-#include <Fb2.h>
 #include <FsHelpers.h>
 #include <HalStorage.h>
 #include <Logging.h>
@@ -40,17 +39,6 @@ int loadBookProgress(const std::string& path) {
     auto epub = makeUniqueNoThrow<Epub>(path, "/.crosspoint");
     if (!epub) {
       LOG_ERR("HOME", "OOM: progress metadata");
-      return -1;
-    }
-    if (!epub->load(false, true)) return -1;
-    return readReflowableProgress(*epub);
-  }
-  if (FsHelpers::hasFb2Extension(path)) {
-    const Fb2 fb2(path, "/.crosspoint");
-    if (!Storage.exists(fb2.getEpubPath().c_str())) return -1;
-    auto epub = makeUniqueNoThrow<Epub>(fb2.getEpubPath(), path, "/.crosspoint");
-    if (!epub) {
-      LOG_ERR("HOME", "OOM: FB2 progress metadata");
       return -1;
     }
     if (!epub->load(false, true)) return -1;

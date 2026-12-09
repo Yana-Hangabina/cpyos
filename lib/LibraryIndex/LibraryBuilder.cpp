@@ -3,7 +3,6 @@
 #include <Arduino.h>
 #include <BufferedFile.h>
 #include <Epub.h>
-#include <Fb2.h>
 #include <FsHelpers.h>
 #include <HalStorage.h>
 #include <Logging.h>
@@ -336,9 +335,8 @@ int findPrior(WalkState& st, const uint64_t pathHash) {
   const int priorIndex = findPrior(st, entry.pathHash);
 
   const bool isEpubName = FsHelpers::hasEpubExtension(name);
-  const bool isFb2Name = FsHelpers::hasFb2Extension(name);
   const bool isXtcName = FsHelpers::hasXtcExtension(name);
-  const bool extractionExpected = st.readMetadata && (isEpubName || isFb2Name || isXtcName);
+  const bool extractionExpected = st.readMetadata && (isEpubName || isXtcName);
   const uint8_t expectedStatus = extractionExpected ? CLIX_METADATA_EXTRACTED : CLIX_METADATA_NOT_ATTEMPTED;
   bool reuseMetadata = false;
   ClixRecord priorRecord{};
@@ -392,8 +390,6 @@ int findPrior(WalkState& st, const uint64_t pathHash) {
         bookTitle = xtc.getTitle();
         author = xtc.getAuthor();
       }
-    } else {
-      extracted = Fb2::probeMetadata(fullPath, bookTitle, author);
     }
     if (extracted) {
       entry.record.metadataStatus = CLIX_METADATA_EXTRACTED;
@@ -1109,7 +1105,7 @@ bool isLibraryBookFile(const std::string_view path) {
   }
   return FsHelpers::checkFileExtension(path, ".epub") || FsHelpers::checkFileExtension(path, ".txt") ||
          FsHelpers::checkFileExtension(path, ".md") || FsHelpers::hasXtcExtension(path) ||
-         FsHelpers::checkFileExtension(path, ".cbz") || FsHelpers::checkFileExtension(path, ".fb2")
+         FsHelpers::checkFileExtension(path, ".cbz")
 #if defined(CROSSPOINT_MUPDF)
          || FsHelpers::checkFileExtension(path, ".pdf")
 #endif

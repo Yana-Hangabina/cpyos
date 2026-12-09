@@ -61,6 +61,7 @@ extern "C" bool plus_last_push_tps_ok();
 #include "activities/settings/FontExtrasActivity.h"
 #include "epd_board_metalio_eink4_plus.h"
 #include "plus_battery.h"
+#include "plus_media_player.h"
 #include "plus_audio.h"
 #include "BackgroundWork.h"
 #include "plus_ai_key.h"
@@ -147,6 +148,8 @@ extern "C" void plus_epd_set_transient_wave(int value);
 extern "C" int plus_epd_transient_wave(void);
 extern "C" void plus_boot_hang_request(void);
 extern "C" void plus_sd_health_pause(void);
+extern "C" bool cpyos_sd_recover_now(void);
+extern "C" bool cpyos_sd_remount_plain_safe(void);
 extern "C" void plus_sd_health_resume(void);
 #include "I18n.h"
 #include "I18nPack.h"
@@ -733,6 +736,17 @@ extern "C" void cpyos_shell_demo(void) {
     if (nvsErr != ESP_OK) {
         printf("plus boot: nvs init failed: %s\n", esp_err_to_name(nvsErr));
     }
+#if defined(CROSSPOINT_BOOKSOURCE_JJWXC)
+    // The background cache queue lives in the private component and is driven
+    // from the loop, but `src/main.cpp` (which owns those two calls on every
+    // other target) is excluded from this build (cpyos_app/CMakeLists.txt:42).
+    // Without them the service never sets `started`, so every enqueue answers
+    // Invalid and the queue page is a permanently empty screen. Storage is
+    // mounted by main.c before this function runs, which is what start() needs
+    // to read the queue file; WiFi.status() answers DISCONNECTED before the
+    // driver exists, so starting here cannot touch the radio.
+    booksource::start();
+#endif
     // The transfer page lives in the activity component; these hooks are the
     // only link between it and the HTTP/WebSocket servers in this component.
     plus_transfer::setHooks({transferStartHook, transferStopHook, transferStatusHook, usbStartHook});
@@ -1059,10 +1073,10 @@ void consoleHelp() {
            "          settings [tab] | my [tab] | uiscale <100..125> | camera | transfer | voicememo | aivoice | otaui | slptest [s] | stats | stab <tab> | saction <n> | slist\n"
            "          wipe <dir> | ota [check|url <u>|channel 0|1] | resources | pageturn 0|1 | pwroff\n");
     // Bench/debug hooks (kept on one line so `help` stays scannable).
-    printf("          act aikey areatest audio badge btmap cleanrect vcom battlog boothang btaudio cat cellprobe cellular cellularforget clean "
+    printf("          act aikey areatest audio badge btmap cleanrect vcom battlog boothang btaudio cat cellprobe cellular cellularforget clean music "
            " confirm readerpanel cpu dict dns embfont fastturn fbclear fbink flpresent hash httpprobe imgtest jjwxc logtest ls mkdir open orient "
            " part pdfassets pdfengineupdate pdfengineurl <https://url> plugindemo [path] pluginloop <n> [path] plugins pluginlaunch <id> putfilefast <path> <bytes> pdfengineinstall <path> "
-           " pwrdemo pwrhold reboot resolve retrysd ring rm sdformat sdhealth sdhealthfail sdremount sdpark sdrename "
+           " mv pwrdemo pwrhold reboot resolve retrysd ring rm sdformat sdhealth sdhealthfail sdremount sdpark sdrename "
            " sdstress sleepbadge slpdiag slpusb standby sync tail textaa touchdown touchup voiceprobe volume vtext wave wifisaved\n");
 }
 
@@ -1250,9 +1264,12 @@ void consoleSdRename(const char* args) {
 }
 
 void consoleSdRemount() {
-    printf("sdremount: unmounting and remounting the card\n");
+    // Through HalStorage: it owns the descriptor registry and pauses the writers,
+    // so the unmount cannot trip _lock_close. The raw BSP remount used to be called
+    // here and reset the device when the FATFS volume had live handles.
+    printf("sdremount: safe unmount/remount\n");
     fflush(stdout);
-    const bool ok = cpyos_sd_remount();
+    const bool ok = cpyos_sd_remount_plain_safe();
     printf("sdremount: %s\n", ok ? "ok" : "FAILED");
 }
 
@@ -2554,6 +2571,42 @@ void consoleOta(const char* args) {
     printf("usage: ota | ota check | ota url <http url> | ota channel <0|1>\n");
 }
 
+/* One path token: unquoted up to whitespace, or "..." / '...' with spaces.
+ * The normal console commands split on spaces, so file names such as
+ * "Back Down To London (Radio Edit).mp3" need this for a rename. */
+bool parsePathToken(const char*& p, char* out, const size_t cap) {
+    while (*p == ' ') ++p;
+    if (*p == '\0') return false;
+    size_t n = 0;
+    if (*p == '"' || *p == '\'') {
+        const char quote = *p++;
+        while (*p != '\0' && *p != quote) {
+            if (n + 1 < cap) out[n++] = *p;
+            ++p;
+        }
+        if (*p == quote) ++p;
+    } else {
+        while (*p != '\0' && *p != ' ') {
+            if (n + 1 < cap) out[n++] = *p;
+            ++p;
+        }
+    }
+    out[n] = '\0';
+    return n > 0;
+}
+
+void consoleMove(const char* args) {
+    char from[256] = {};
+    char to[256] = {};
+    const char* p = args;
+    if (args == nullptr || !parsePathToken(p, from, sizeof(from)) || !parsePathToken(p, to, sizeof(to))) {
+        printf("usage: mv \"/path/from\" \"/path/to\"\n");
+        return;
+    }
+    const bool ok = Storage.rename(from, to);
+    printf("mv: %s -> %s %s\n", from, to, ok ? "ok" : "FAILED");
+}
+
 void consoleKey(const char* args) {
     if (args == nullptr || *args == '\0') {
         printf("usage: key back|ok|left|right|up|down|power\n");
@@ -2859,7 +2912,6 @@ void consoleExec(char* line) {
                 constexpr float kPi = 3.14159265f;
                 float phase = 0.0f;
                 plus_audio_set_volume(80);
-                plus_audio_pa(true);
                 while (done < total) {
                     int n = total - done;
                     if (n > (int)(sizeof(buf) / sizeof(buf[0]))) n = (int)(sizeof(buf) / sizeof(buf[0]));
@@ -2871,9 +2923,7 @@ void consoleExec(char* line) {
                     if (plus_audio_write_pcm(buf, n) < 0) break;
                     done += n;
                 }
-                int16_t silence[160] = {0};
-                plus_audio_write_pcm(silence, 160);
-                plus_audio_pa(false);
+                /* The engine drains the queue and mutes the amplifier. */
                 printf("audio: tone %d ms, %d frames written\n", ms, done);
             }
         } else if (strcmp(mode, "mic") == 0) {
@@ -2892,6 +2942,35 @@ void consoleExec(char* line) {
         } else {
             printf("audio: state=%d ready=%d rate=%d\n", (int)plus_audio_state(),
                    plus_audio_mode_ready() ? 1 : 0, plus_audio_sample_rate());
+        }
+    } else if (strcmp(command, "music") == 0) {
+        // Local audio player probe: `music play /music/x.mp3`, `music pause`,
+        // `music seek 30`, `music stop`, or `music` for the state line.
+        char mode[16] = "status";
+        char path[160] = {0};
+        int arg = 0;
+        if (args != nullptr) (void)sscanf(args, "%15s %159s %d", mode, path, &arg);
+        if (strcmp(mode, "play") == 0) {
+            if (path[0] == '\0') {
+                printf("music: path required\n");
+            } else {
+                const bool ok = plus_media::play(path, SETTINGS.audioVolume);
+                printf("music: play %s -> %d\n", path, ok ? 1 : 0);
+            }
+        } else if (strcmp(mode, "pause") == 0 || strcmp(mode, "resume") == 0) {
+            plus_media::togglePause();
+        } else if (strcmp(mode, "seek") == 0) {
+            printf("music: seek %d -> %d\n", arg, plus_media::seekSeconds(arg > 0 ? arg : 0) ? 1 : 0);
+        } else if (strcmp(mode, "stop") == 0) {
+            plus_media::stop();
+        } else {
+            char nowPath[160];
+            char err[96];
+            plus_media::currentPath(nowPath, sizeof(nowPath));
+            plus_media::lastError(err, sizeof(err));
+            printf("music: state=%d pos=%u/%u s path=%s err=%s\n",
+                   static_cast<int>(plus_media::state()), (unsigned)plus_media::positionSeconds(),
+                   (unsigned)plus_media::durationSeconds(), nowPath, err);
         }
     } else if (strcmp(command, "cellprobe") == 0) {
         // The probe installs its own UART2 driver; while the 4G session owns the
@@ -3152,6 +3231,8 @@ void consoleExec(char* line) {
         consoleSdRemount();
     } else if (strcmp(command, "sdpark") == 0) {
         consoleSdPark();
+    } else if (strcmp(command, "mv") == 0) {
+        consoleMove(args);
     } else if (strcmp(command, "sdrename") == 0) {
         consoleSdRename(args);
     } else if (strcmp(command, "sdhealthfail") == 0) {
@@ -3603,13 +3684,14 @@ void plus_console_start() {
 // HalGPIO's side-key mode per frame.
 // ---------------------------------------------------------------------------
 namespace {
-constexpr unsigned long kVolumeLongPressMs = 600;
+constexpr unsigned long kVolumeLongPressMs = 500;
 // Long enough to tap/drag the HUD after a volume key summoned it.
 constexpr unsigned long kVolumeOverlayMs = 3500;
 unsigned long s_volumeToastUntilMs = 0;
 bool s_volumeToastVisible = false;
 bool s_volumeDragging = false;
 int s_volumeShown = -1;
+bool s_volumeDirty = false;
 Rect s_volumeHitRect{};
 Rect s_volumeBarRect{};
 
@@ -3654,7 +3736,10 @@ void paintVolumeOverlay(int volume) {
   s_volumeBarRect = Rect{barX, barTop, kSegW, 10 * kSegH + 9 * kGap};
   s_volumeHitRect = Rect{x - 12, y, kCardW + 24, kCardH};
   s_volumeShown = volume;
-  renderer.displayBuffer(HalDisplay::FAST_REFRESH, DisplayRefreshContext::TransientUi);
+  /* Async: a blocking 0.4 s HALF push made the next key press land while the
+   * main loop was inside the panel driver, so every other click was swallowed
+   * (two presses moved one 10 % segment). Let the key loop keep sampling. */
+  renderer.displayBufferAsync(HalDisplay::FAST_REFRESH, DisplayRefreshContext::TransientUi);
   s_volumeToastUntilMs = millis() + kVolumeOverlayMs;
   s_volumeToastVisible = true;
 }
@@ -3665,7 +3750,12 @@ void setSpeakerVolume(int volume, bool persist) {
   if (SETTINGS.audioVolume != volume) {
     SETTINGS.audioVolume = static_cast<uint8_t>(volume);
     plus_audio_set_volume(volume);
-    if (persist) SETTINGS.saveToFile();
+    if (persist) {
+      SETTINGS.saveToFile();
+      s_volumeDirty = false;
+    } else {
+      s_volumeDirty = true;
+    }
     ESP_LOGI("PLUS", "speaker volume=%d", volume);
   }
   if (s_volumeToastVisible && s_volumeShown == volume) {
@@ -3701,41 +3791,145 @@ void handleVolumeOverlayTouch() {
   if (mappedInputManager.wasScreenTouchReleased()) {
     s_volumeDragging = false;
     SETTINGS.saveToFile();
+    s_volumeDirty = false;
   }
 }
 
-void handleSideVolumeKeys() {
-  static bool upHeldPrev = false;
-  static bool downHeldPrev = false;
-  static unsigned long upSince = 0;
-  static unsigned long downSince = 0;
-  static bool upLongFired = false;
-  static bool downLongFired = false;
-  const unsigned long now = millis();
+/*
+ * Side volume keys: sample the TCA expander in a small dedicated task, not in
+ * the UI loop. The old main-loop state machine used press time measured after a
+ * possibly blocking e-ink push, so a 300 ms press could look like a long press,
+ * and a press+release entirely inside a 0.4 s HUD push was missed -> the
+ * "one/two presses/long press behave randomly" report.
+ *
+ * This mirrors the vendor metalio_keys.cc + PollOneSideKey():
+ *   - debounce 30 ms;
+ *   - click is decided on release (+/-10 %);
+ *   - long fires at 500 ms (jump to 100/0) and suppresses the click;
+ *   - the task latches events in a queue while the UI is busy; the UI drains
+ *     and coalesces them into one HUD update.
+ */
+enum VolumeKeyEvent : uint8_t {
+    VOL_UP_CLICK = 0,
+    VOL_DOWN_CLICK = 1,
+    VOL_UP_LONG = 2,
+    VOL_DOWN_LONG = 3,
+};
 
-  const bool upHeld = gpio.isVolumeUpHeld();
-  const bool downHeld = gpio.isVolumeDownHeld();
-  if (upHeld && !upHeldPrev) {
-    upSince = now;
-    upLongFired = false;
-  }
-  if (downHeld && !downHeldPrev) {
-    downSince = now;
-    downLongFired = false;
-  }
-  if (upHeld && !upLongFired && now - upSince >= kVolumeLongPressMs) {
-    upLongFired = true;
-    setSpeakerVolume(100, true);
-  }
-  if (downHeld && !downLongFired && now - downSince >= kVolumeLongPressMs) {
-    downLongFired = true;
-    setSpeakerVolume(0, true);
-  }
-  // Clicks are decided on release so a long press does not also add a step.
-  if (gpio.wasVolumeUpReleased() && !upLongFired) setSpeakerVolume(SETTINGS.audioVolume + 10, true);
-  if (gpio.wasVolumeDownReleased() && !downLongFired) setSpeakerVolume(SETTINGS.audioVolume - 10, true);
-  upHeldPrev = upHeld;
-  downHeldPrev = downHeld;
+QueueHandle_t s_volume_events = nullptr;
+TaskHandle_t s_volume_task = nullptr;
+
+struct VolumeKeyState {
+    bool raw = false;
+    bool stable = false;
+    int64_t raw_since_us = 0;
+    int64_t down_us = 0;
+    bool long_fired = false;
+};
+
+void postVolumeEvent(const VolumeKeyEvent ev) {
+    if (s_volume_events != nullptr) (void)xQueueSend(s_volume_events, &ev, 0);
+}
+
+void volumeKeysTask(void* /*arg*/) {
+    VolumeKeyState keys[2];
+    const uint8_t bits[2] = {0x01, 0x02}; /* P1.0 up, P1.1 down */
+    for (;;) {
+        const int64_t now = esp_timer_get_time();
+        uint8_t p1 = 0;
+        if (pca9555_read_input_ex(I2C_NUM_1, 1, &p1) == ESP_OK) {
+            /* Reading port 0 clears the TCA INT latch, like the vendor
+             * refresh_p1(); otherwise the touch INT can stay asserted. */
+            uint8_t p0 = 0;
+            (void)pca9555_read_input_ex(I2C_NUM_1, 0, &p0);
+
+            for (int i = 0; i < 2; ++i) {
+                VolumeKeyState& k = keys[i];
+                const bool down = (p1 & bits[i]) == 0;
+                if (down != k.raw) {
+                    k.raw = down;
+                    k.raw_since_us = now;
+                }
+                if (now - k.raw_since_us >= 30000 && k.raw != k.stable) {
+                    k.stable = k.raw;
+                    if (k.stable) {
+                        k.down_us = now;
+                        k.long_fired = false;
+                        ESP_LOGI("PLUS", "VOL %s down", i == 0 ? "up" : "down");
+                    } else {
+                        if (!k.long_fired) {
+                            postVolumeEvent(i == 0 ? VOL_UP_CLICK : VOL_DOWN_CLICK);
+                        }
+                        ESP_LOGI("PLUS", "VOL %s up (click=%d)", i == 0 ? "up" : "down",
+                                 k.long_fired ? 0 : 1);
+                        k.long_fired = false;
+                    }
+                }
+                if (k.stable && !k.long_fired && now - k.down_us >=
+                        static_cast<int64_t>(kVolumeLongPressMs) * 1000LL) {
+                    k.long_fired = true;
+                    postVolumeEvent(i == 0 ? VOL_UP_LONG : VOL_DOWN_LONG);
+                    ESP_LOGI("PLUS", "VOL %s long", i == 0 ? "up" : "down");
+                }
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+}
+
+void startVolumeKeys() {
+    if (s_volume_task != nullptr) return;
+    if (s_volume_events == nullptr) s_volume_events = xQueueCreate(16, sizeof(VolumeKeyEvent));
+    if (s_volume_events == nullptr) {
+        ESP_LOGE("PLUS", "volume key queue create failed");
+        return;
+    }
+    if (xTaskCreate(volumeKeysTask, "volkeys", 3072, nullptr, 4, &s_volume_task) != pdPASS) {
+        s_volume_task = nullptr;
+        ESP_LOGE("PLUS", "volume key task create failed");
+    }
+}
+
+void handleVolumeEvents() {
+    startVolumeKeys();
+    if (s_volume_events == nullptr) return;
+
+    Activity* current = activityManager.currentActivityPtr();
+    const char* name = current != nullptr ? current->debugName() : "";
+    const bool ignore = (current != nullptr && current->isReaderActivity()) ||
+                        std::strcmp(name, "PowerOff") == 0 || std::strcmp(name, "Standby") == 0 ||
+                        std::strcmp(name, "Sleep") == 0;
+
+    int delta = 0;
+    int absolute = -1;
+    VolumeKeyEvent ev;
+    while (xQueueReceive(s_volume_events, &ev, 0) == pdTRUE) {
+        if (ignore) continue;
+        switch (ev) {
+            case VOL_UP_CLICK:
+                delta += 10;
+                break;
+            case VOL_DOWN_CLICK:
+                delta -= 10;
+                break;
+            case VOL_UP_LONG:
+                absolute = 100;
+                break;
+            case VOL_DOWN_LONG:
+                absolute = 0;
+                break;
+        }
+    }
+    if (ignore) return;
+    if (absolute >= 0) {
+        setSpeakerVolume(absolute, /*persist=*/false);
+        SETTINGS.saveToFile();
+        s_volumeDirty = false;
+    } else if (delta != 0) {
+        setSpeakerVolume(SETTINGS.audioVolume + delta, /*persist=*/false);
+        SETTINGS.saveToFile();
+        s_volumeDirty = false;
+    }
 }
 
 // Runs even while side keys are blocked, so a popup drawn just before a page
@@ -3829,7 +4023,14 @@ extern "C" void cpyos_shell_loop(void) {
     // The side keys turn pages only inside the reader; everywhere else they
     // drive the speaker volume (vendor rule). Set before update() so the frame's
     // mapping follows the activity that is about to run.
-    gpio.setSideKeysNavigate(activityManager.isReaderActivity());
+    // Side keys turn pages only when the page in front is a reader. The whole
+    // stack can still contain a reader under Files/Settings/Player; using
+    // isReaderActivity() there made the volume keys inert on every page opened
+    // from the reader (the player page showed no volume HUD).
+    {
+        Activity* sideCur = activityManager.currentActivityPtr();
+        gpio.setSideKeysNavigate(sideCur != nullptr && sideCur->isReaderActivity());
+    }
     gpio.beginFrame();
     mappedInputManager.update();
     // Physical AI key: short press opens the AI-voice page, long press opens it
@@ -3950,6 +4151,21 @@ extern "C" void cpyos_shell_loop(void) {
         }
     }
     activityManager.loop();
+#if defined(CROSSPOINT_BOOKSOURCE_JJWXC)
+    // Same pair as src/main.cpp:3880-3888. poll() is what notices the radio came
+    // back, what applies a deferred enqueue, and what wakes the worker for a row
+    // that is ready to run; jobRevision() repaints the pages that show the badge
+    // so a running whole-book cache is visible without touching the screen.
+    booksource::poll();
+    {
+        static uint32_t lastCacheBadgeVersion = 0;
+        const uint32_t cacheBadgeVersion = booksource::jobRevision();
+        if (cacheBadgeVersion != lastCacheBadgeVersion) {
+            lastCacheBadgeVersion = cacheBadgeVersion;
+            if (!activityManager.isStandbyActivity()) activityManager.requestUpdate();
+        }
+    }
+#endif
     // Crash ambience (heap/psram/uptime) for the screen a panic boot shows; the
     // shared main samples this once a second, this port has its own loop.
     {
@@ -4035,10 +4251,9 @@ extern "C" void cpyos_shell_loop(void) {
     {
         Activity* volumeCur = activityManager.currentActivityPtr();
         const char* volumeName = volumeCur != nullptr ? volumeCur->debugName() : "";
-        const bool sideKeysBlocked = std::strcmp(volumeName, "PowerOff") == 0 ||
-                                     std::strcmp(volumeName, "Standby") == 0 ||
-                                     std::strcmp(volumeName, "Sleep") == 0;
-        if (!activityManager.isReaderActivity() && !sideKeysBlocked) handleSideVolumeKeys();
+        (void)volumeCur;
+        (void)volumeName;
+        handleVolumeEvents();
     }
     // The panel is bistable but the frontlight is not: leaving the LEDs lit on
     // the standby clock page just drains the battery. Read Pico has no

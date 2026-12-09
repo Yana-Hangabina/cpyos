@@ -144,6 +144,14 @@ jobs:
       - name: "Gate: no unguarded internal-flash access"
         run: python3 -m unittest scripts.tests.test_internal_flash_guard -v
 
+      # Every esp_wifi driver command must run under the radio gate in one owner. A
+      # raw call from a worker task is what the access point answers with
+      # ESP_ERR_WIFI_STATE, and the screen reads that as a dead network -- the shape
+      # of the Wi-Fi reports this project keeps re-opening (WifiPowerSaveGuard and
+      # OtaUpdater both had one until this gate).
+      - name: "Gate: radio commands have one owner"
+        run: python3 -m unittest scripts.tests.test_radio_command_owner -v
+
       # The note validator inside the packager runs after the ~20 minute build;
       # 0.8.4's first run failed there. Fail in a second instead.
       - name: "Gate: OTA release notes are valid"
@@ -162,6 +170,11 @@ jobs:
             scripts.tests.test_plus_release_bundle \
             scripts.tests.test_plus_packs_manifest \
             scripts.tests.test_release_notes_gate -v
+
+      - name: "Gate: plugin catalog carries the converter packages"
+        run: |
+          python3 scripts/verify_plugin_catalog.py --remote \
+            --require-ids 2048,sokoban,gomoku,minesweeper,sudoku,chinese-chess,mobi,azw3,fb2
 
       - name: Build Read Pico (XIP PDF + private book source)
         run: |

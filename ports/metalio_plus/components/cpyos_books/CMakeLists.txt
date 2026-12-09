@@ -20,7 +20,6 @@ file(GLOB BOOK_SRCS
     "${REPO_ROOT}/lib/Epub/Epub/parsers/*.cpp"
     "${REPO_ROOT}/lib/Epub/Epub/hyphenation/*.cpp"
     "${REPO_ROOT}/lib/Txt/*.cpp"
-    "${REPO_ROOT}/lib/Fb2/*.cpp"
     "${REPO_ROOT}/lib/Xtc/*.cpp"
     "${REPO_ROOT}/lib/Xtc/Xtc/*.cpp"
     "${REPO_ROOT}/lib/Cbz/*.cpp"
@@ -59,7 +58,6 @@ idf_component_register(
         "${REPO_ROOT}/lib/miniz/src"
         "${REPO_ROOT}/lib/InflateReader"
         "${REPO_ROOT}/lib/Txt"
-        "${REPO_ROOT}/lib/Fb2"
         "${REPO_ROOT}/lib/Xtc"
         "${REPO_ROOT}/lib/Xtc/Xtc"
         "${REPO_ROOT}/lib/Cbz"
@@ -72,6 +70,7 @@ idf_component_register(
         "${REPO_ROOT}/lib/WeReadWebApi/src"
         "${REPO_ROOT}/freeink-sdk/libs/book/ContentProtection/include"
         "${REPO_ROOT}/lib/JpegToBmpConverter"
+        "${REPO_ROOT}/lib/JpegHybrid"
         "${REPO_ROOT}/lib/PngToBmpConverter"
         "${REPO_ROOT}/lib/GifToBmpConverter"
         "${REPO_ROOT}/lib/uzlib/src"
@@ -107,6 +106,10 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
     CONTENT_EXTERNAL_MINIZ=1
     BOARD_HAS_PSRAM=1
     CROSSPOINT_VECTOR_FONTS=1
+    # Lets the shared JPEG converters use the ESP32-S31 codec for one whole
+    # baseline frame and keep streaming JPEGDEC for everything else. The policy is
+    # lib/JpegHybrid/JpegHybridPolicy.h, the codec side is imgcodecs/plus_jpeg_hw.cpp.
+    CROSSPOINT_PORT_JPEG_HW=1
     ENABLE_CHINESE_VERSION=1
     USE_UTF8_LONG_NAMES=1
     DESTRUCTOR_CLOSES_FILE=1

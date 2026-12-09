@@ -20,14 +20,25 @@
 #include <sdkconfig.h>
 #endif
 
+// Only the Arduino target asks the Bluetooth controller for its memory back; the Plus
+// port has its own radio stack and does not link these symbols.
+#if !defined(SIMULATOR) && !defined(CROSSPOINT_PLUS_PORT)
+#include <esp_bt.h>
+#endif
+
 #include <atomic>
 #include <cassert>
 #include <cstdio>
+#include <cstring>  // strstr(), used by the bring-up heap dump
 
 #include "BackgroundWork.h"
+
 #include "BleInput.h"
 #include "CrossPointSettings.h"
 #include "SdCardFontSystem.h"
+#if defined(CROSSPOINT_SYSTEM_FONT_PACK)
+#include "SystemFontPack.h"
+#endif
 #include "activities/RenderLock.h"
 
 #if defined(CROSSPOINT_PLUS_PORT)
@@ -77,6 +88,20 @@ void logMemory(const char* stage) {
           static_cast<unsigned>(internal.freeBytes), static_cast<unsigned>(internal.largestBlockBytes),
           static_cast<unsigned>(dma.freeBytes), static_cast<unsigned>(dma.largestBlockBytes),
           static_cast<unsigned>(psram.freeBytes));
+#if !defined(SIMULATOR) && defined(ENABLE_SERIAL_LOG) && LOG_LEVEL >= 2
+  // ★ The per-region map, not the aggregate, is what decides whether esp_wifi_init can
+  // run. Measured on device: the driver's own error was
+  //     wifi:Expected to init 4 rx buffer, actual is 2
+  // at an aggregate `DMA free=38615 largest=31732` -- the aggregate said "room to
+  // spare" while the driver could place two of its four RX buffers. Any threshold built
+  // on the aggregate is therefore measuring the wrong quantity, which is what this file
+  // has kept doing. Same call CMD:HEAPINFO uses, restricted to the caps Wi-Fi asks for.
+  // Only around a bring-up decision, so the dump stays rare.
+  if (stage != nullptr && (strstr(stage, "BLE stop") != nullptr || strstr(stage, "radio") != nullptr ||
+                           strstr(stage, "mode failed") != nullptr)) {
+    heap_caps_print_heap_info(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+  }
+#endif
 }
 
 // Set when prepare() actually released render memory, cleared once the main loop
@@ -86,6 +111,33 @@ void logMemory(const char* stage) {
 // drawn after a network entry.
 std::atomic<bool> g_renderMemoryPending{false};
 std::atomic<uint32_t> g_renderMemoryArmedAtMs{0};
+// Set by releaseRadioDeep(), cleared by a successful bring-up. The two cold-init asks are
+// different sizes: the boot init also creates the lwIP/netif side (~42.8 KB total), while a
+// re-init after a deep release only pays the driver's own buffers again (measured: the deep
+// release returned 24,872 B and the same image then initialised and associated at 38.6 KB
+// free, leaving 12.7 KB). The PDF reader deep-releases on entry, so a Wi-Fi entry from it
+// lands in this state -- with the boot number in the gate it would be refused although the
+// init fits. The Arduino core would then init it anyway (ungated), which is the shape the
+// single-owner rule exists to prevent.
+std::atomic<bool> g_driverDeepReleased{false};
+
+// The bring-up log must not assume Arduino's API: the Plus port has no
+// getCpuFrequencyMhz(), and it never scales down anyway (fixed 240 MHz), so the
+// answer there is a constant. readpico's power manager does scale, which is the
+// case this line exists to catch.
+unsigned cpuFrequencyMhz() {
+#if defined(SIMULATOR)
+  return 0;
+#elif defined(CROSSPOINT_PLUS_PORT)
+  return 240;
+#else
+  return static_cast<unsigned>(getCpuFrequencyMhz());
+#endif
+}
+
+// Defined further down; prepare() reads it to decide how much of the radio's pool a
+// bring-up still has to pay for.
+bool stationDriverResident();
 
 void prepare(GfxRenderer& renderer) {
 #if defined(CROSSPOINT_PLUS_PORT)
@@ -96,15 +148,40 @@ void prepare(GfxRenderer& renderer) {
 #endif
   logMemory("before font reclaim");
   const memory::reclaim::Snapshot before = readMemorySnapshot();
-  // PSRAM only -- see the header. Reading it here, after plus_audio_release_i2s()
-  // above, keeps the numbers honest: that call is the one internal-RAM action this
-  // function is allowed to take.
-  if (!memory::reclaim::shouldReleaseRenderMemory(before)) {
+  // ★ The radio's own pool, not PSRAM. Measured on the same AP, same passphrase, same
+  // join code: 0.8.7 released the UI faces before the bring-up, left 10.5 KB of
+  // DMA-capable internal free after esp_wifi_init, and connected (one 202, then the
+  // core's retry succeeded). 0.8.8 kept the faces, left 2.8 KB, and every attempt ended
+  // in AUTH_FAIL (202) with no association ever completing. Initialising the driver
+  // needs ~42.8 KB; completing SAE / the 4-way exchange needs headroom *on top*, and the
+  // fonts are the ~7.5 KB that decides it. Releasing them only when PSRAM is short (the
+  // old, PSRAM-only rule) is what changed that outcome; the paired restore already exists.
+  const auto radioPool = HalMemory::getInternalDmaHeap();
+  constexpr size_t kRadioHandshakeHeadroom = 12 * 1024;
+  // A cold bring-up still has to pay esp_wifi_init's ask out of this same pool, so the
+  // pool must cover that plus the handshake headroom; a resident driver has already paid
+  // it and only needs the headroom. The ask is smaller after a deep release: that path
+  // kept the lwIP side and returned only the driver's own ~25 KB (see
+  // g_driverDeepReleased).
+  constexpr size_t kRadioInitCost = 43 * 1024;
+  constexpr size_t kRadioInitCostDeepReleased = 26 * 1024;
+  const size_t radioNeed = kRadioHandshakeHeadroom + (stationDriverResident()
+                                                          ? 0
+                                                          : (g_driverDeepReleased.load(std::memory_order_relaxed)
+                                                                 ? kRadioInitCostDeepReleased
+                                                                 : kRadioInitCost));
+  const bool radioStarved = radioPool.freeBytes < radioNeed;
+  if (radioStarved) {
+    LOG_INF("NET", "releasing render memory for the radio: DMA-capable internal free=%u B (want %u B)",
+            static_cast<unsigned>(radioPool.freeBytes), static_cast<unsigned>(radioNeed));
+  }
+  if (!radioStarved && !memory::reclaim::shouldReleaseRenderMemory(before)) {
     if (memory::reclaim::internalLooksShort(before)) {
       // DEBUG, once per bring-up: the 0.8.x policy released every UI CJK face here
       // and the trace above shows it could not move this number. The internal
-      // shortfall is answered by bleinput::stop() (already run), canAffiliate()
-      // (runs next) and, on the Plus port, plus_audio_release_i2s(). Naming it is
+      // shortfall is answered by bleinput::stop() (already run), the one-shot
+      // esp_bt_controller_mem_release() and the DMA-pool gate (both in setModeInternal),
+      // and, on the Plus port, plus_audio_release_i2s(). Naming it is
       // cheaper than the next reader re-adding it to the release condition.
       LOG_DBG("NET", "internal RAM short (free=%u largest=%u) but PSRAM is healthy; fonts stay loaded",
               static_cast<unsigned>(before.freeInternal),
@@ -125,6 +202,15 @@ void prepare(GfxRenderer& renderer) {
       fontCache->clearCache();
       fontCache->releaseSdFontCaches();
     }
+#if defined(CROSSPOINT_SYSTEM_FONT_PACK)
+    // ★ The UI's CJK faces live in the system pack, not in sdFontSystem, so the
+    // release above could never return them. On readpico they are the last ~6-10 KB
+    // of the join's reserve: measured with the driver resident, the sheet's tap had
+    // 5.4 KB of DMA after releasing the SD fonts, below the 7.9 KB that connected.
+    // The pack buffer stays resident; typography::apply() rebuilds the faces when
+    // the paired restore runs.
+    if (system_font_pack::ready()) system_font_pack::releaseFaces(renderer);
+#endif
   }
   // Something the UI needs to draw CJK is now gone. Arm the restore; the main
   // loop performs it when the network no longer needs the room (see
@@ -133,10 +219,41 @@ void prepare(GfxRenderer& renderer) {
   g_renderMemoryArmedAtMs.store(static_cast<uint32_t>(millis()), std::memory_order_relaxed);
   g_renderMemoryPending.store(true, std::memory_order_relaxed);
   logMemory("after font reclaim");
+  // The reclaim can be complete and still leave the handshake short (the sheet's own
+  // scan/list is the measured case). Say so once per bring-up: a field report that
+  // carries this line can be read without a second reproduction.
+  const auto afterReclaim = HalMemory::getInternalDmaHeap();
+  if (afterReclaim.freeBytes < radioNeed) {
+    // Below the target is not the same as below the gate: the target carries the full
+    // 12 KB handshake budget, the floor is what the bring-up was measured to survive.
+    // Only the second one is an error; the first is the number the next field report
+    // needs to explain a marginal join.
+    const size_t floor = g_driverDeepReleased.load(std::memory_order_relaxed) ? 30 * 1024 : 44 * 1024;
+    if (afterReclaim.freeBytes < floor) {
+      LOG_ERR("NET", "join headroom below the bring-up floor after reclaim: avail=%u floor=%u target=%u",
+              static_cast<unsigned>(afterReclaim.freeBytes), static_cast<unsigned>(floor),
+              static_cast<unsigned>(radioNeed));
+    } else {
+      LOG_INF("NET", "join headroom below target after reclaim: avail=%u target=%u",
+              static_cast<unsigned>(afterReclaim.freeBytes), static_cast<unsigned>(radioNeed));
+    }
+  }
 }
 
 namespace {
 int g_timeSyncPauseDepth = 0;
+
+// Diagnostic knob, default 0 = the shipping behaviour. It exists because the same
+// access point connects from the Plus port and not from here, and the two differ in
+// exactly one station-config field (threshold: Arduino's WPA2_PSK floor vs the compat
+// layer's WIFI_AUTH_OPEN). Testing that one build per hypothesis costs a flash cycle
+// each; a variant index costs one flash in total and is then measurable against the
+// real AP with CMD:WIFIJOIN. Never set outside bench commands.
+std::atomic<int> g_joinSecurityVariant{0};
+// Per-attempt, from the scanned access point's security type (the sheet sets it before
+// a join). WPA3-only requires PMF; leaving it required globally would break WPA2-only
+// APs, which is why this is a profile and not a constant.
+std::atomic<bool> g_joinPmfRequired{false};
 std::atomic<int> g_networkHolds{0};
 std::atomic<uint32_t> g_lastNetworkActivityMs{0};
 std::atomic<bool> g_idleReleaseEnabled{false};
@@ -395,7 +512,19 @@ void runTeardown(const TeardownLevel level) {
       {
         CommandLock lock;
         WiFi.setAutoReconnect(false);
+#if defined(CROSSPOINT_PLUS_PORT)
+        // The S31 driver keeps a *started* station retrying the last SSID every
+        // ~500 ms while its scan list is empty. Measured 2026-12-08: after every
+        // font install the log filled with "Haven't to connect to a suitable AP
+        // now!" for minutes, with no app-level join in between (no "connecting
+        // to" line), because the station was still started with a stored SSID.
+        // radioOff=true stops the station -- the same guarantee stopStation()
+        // gives -- and the compat layer records it, so the next begin() restarts
+        // the driver instead of connecting on a stopped one.
+        WiFi.disconnect(/*radioOff=*/true);
+#else
         WiFi.disconnect(false);
+#endif
       }
       LOG_INF("NET", "radio released (association dropped, stack intact), mode=%d",
               static_cast<int>(WiFi.getMode()));
@@ -551,17 +680,116 @@ namespace {
 std::atomic<int> g_lastJoinStatus{wifi_attempt::kStatusDisconnected};
 std::atomic<uint8_t> g_lastJoinReason{0};
 std::atomic<uint32_t> g_lastJoinEvents{0};
+
+// Whether the Arduino core is currently allowed to re-issue a join by itself
+// (libraries/WiFi/src/STA.cpp:159-170). True from the first join onward, because
+// setMode() turns the flag on for every session; false while a caller has asked
+// for a quiet driver. The Plus compat layer has no such loop (its
+// setAutoReconnect() is a no-op), so this stays false there and both helpers
+// compile out to nothing.
+#if !defined(SIMULATOR) && !defined(CROSSPOINT_PLUS_PORT)
+std::atomic<bool> g_coreReconnectLive{false};
+#endif
 }  // namespace
+
+bool stationDriverResident() {
+#if defined(SIMULATOR)
+  return false;
+#else
+  // Asked of the driver rather than tracked in a flag of our own: the core deinits on
+  // paths this module does not own, and a stale "resident" answer would silence the
+  // only gate that protects esp_wifi_init.
+  //
+  // ★ Two probes OR-ed, because the question is "has esp_wifi_init been paid", and
+  // started-ness is not that question. parkRadioForLightSleep() calls esp_wifi_stop()
+  // -- deliberately, since it keeps the driver initialised while dropping the RF -- so a
+  // probe that also answers NOT_STARTED would report "no driver" on a device whose
+  // ~40 KB is very much still spent. On that reading the cold bring-up gate below would
+  // refuse every join after the first light sleep, which is the 0.8.x bug this file keeps
+  // re-discovering wearing a different hat. `esp_wifi_get_channel()`'s documented
+  // contract names only ESP_ERR_WIFI_NOT_INIT, and `esp_wifi_get_config()` does the same,
+  // but only the second is unambiguous about a stopped station, so both are asked and
+  // either answer settles it.
+  //
+  // Both take plain IDF types: the Plus compat layer renames IDF's wifi_mode_t
+  // (compat/WiFi.h:8), so an API whose argument is that enum would not compile on that
+  // port -- the wl_status_t trap of 0.8.8 all over again, buildable on readpico and
+  // broken on the other target.
+  // Read-only queries, so no CommandLock (this is called from the UI task to classify a
+  // failure, and the lock has a bounded wait).
+  uint8_t primary = 0;
+  wifi_second_chan_t second = WIFI_SECOND_CHAN_NONE;
+  if (esp_wifi_get_channel(&primary, &second) == ESP_OK) return true;
+  wifi_config_t conf{};
+  return esp_wifi_get_config(WIFI_IF_STA, &conf) == ESP_OK;
+#endif
+}
+
+bool stationAssociated() {
+#if defined(SIMULATOR)
+  return false;
+#else
+  // Read-only driver query, so no CommandLock (see stationDriverResident).
+  // ESP_ERR_WIFI_CONN means the station interface is not initialised and
+  // ESP_ERR_WIFI_NOT_CONNECT that it is down -- anything but ESP_OK is "no link".
+  wifi_ap_record_t ap{};
+  return esp_wifi_sta_get_ap_info(&ap) == ESP_OK;
+#endif
+}
+
+wifi_attempt::Phase stationPhase(const wifi_attempt::Snapshot& attemptStart) {
+  const wifi_attempt::Snapshot now = radioSnapshot();
+#if defined(SIMULATOR) || defined(CROSSPOINT_PLUS_PORT)
+  // On the simulator nothing is ever live; on the Plus port the compat layer
+  // counts its own events and returns a live status, so a stored failure there is
+  // this attempt's by construction.
+  constexpr bool kAnyFailureIsLive = true;
+#else
+  const bool kAnyFailureIsLive =
+      wifi_attempt::polledFailureIsLive(attemptStart, now, tracksRadioEvents());
+#endif
+  return wifi_attempt::phaseFrom(now.status, stationAssociated(), kAnyFailureIsLive);
+}
+
+bool suspendCoreReconnect() {
+#if defined(SIMULATOR) || defined(CROSSPOINT_PLUS_PORT)
+  return true;
+#else
+  if (!g_coreReconnectLive.exchange(false, std::memory_order_relaxed)) return true;  // already quiet
+  CommandLock lock;
+  WiFi.setAutoReconnect(false);
+  return true;
+#endif
+}
+
+void resumeCoreReconnect() {
+#if defined(SIMULATOR) || defined(CROSSPOINT_PLUS_PORT)
+  return;
+#else
+  if (g_coreReconnectLive.exchange(true, std::memory_order_relaxed)) return;  // nothing was suspended
+  // The driver may have gone down in the meantime; setMode() re-asserts
+  // setAutoReconnect(true) for the next session, so there is nothing to restore.
+  if (WiFi.getMode() == WIFI_MODE_NULL) return;
+  CommandLock lock;
+  WiFi.setAutoReconnect(true);
+#endif
+}
 
 const char* lastFailureDetail() {
   // Fixed buffer, no allocation, no lock. It is written on the network worker once
   // per association and read from the UI task; a torn value would cost one
   // misleading log line, never state. Cheap enough to call on every redraw.
-  static char detail[64];
-  snprintf(detail, sizeof(detail), "wifi=%d reason=%u events=%u",
+  //
+  // `dma=` is the pool the SAE / 4-way exchange needs headroom in. Measured: the same
+  // AP connects at 7.9-11 KB and fails with AUTH_FAIL (202) at 4.4-5.4 KB, so a
+  // field report that carries this number can be told apart from an AP rejection
+  // without a reproduction.
+  static char detail[80];
+  snprintf(detail, sizeof(detail), "wifi=%d reason=%u events=%u dma=%u",
            g_lastJoinStatus.load(std::memory_order_relaxed),
            static_cast<unsigned>(g_lastJoinReason.load(std::memory_order_relaxed)),
-           static_cast<unsigned>(g_lastJoinEvents.load(std::memory_order_relaxed)));
+           static_cast<unsigned>(g_lastJoinEvents.load(std::memory_order_relaxed)),
+           static_cast<unsigned>(HalMemory::getInternalDmaHeap().freeBytes));
   return detail;
 }
 
@@ -655,6 +883,175 @@ StationClaim::StationClaim(const uint32_t quietTimeoutMs) { claimStation(quietTi
 
 StationClaim::~StationClaim() { releaseStation(); }
 
+#if !defined(SIMULATOR) && !defined(CROSSPOINT_PLUS_PORT)
+namespace {
+
+// The Arduino core writes a memset()ed `wifi_config_t`, which leaves
+// `sae_pwe_h2e` at WPA3_SAE_PWE_UNSPECIFIED (0) even though the driver documents its
+// own default as BOTH (esp_wifi_types_generic.h:576 -- and note that comment says
+// "Default value :2", while the enum at :506-509 counts UNSPECIFIED=0, HUNT_AND_PECK=1,
+// HASH_TO_ELEMENT=2, BOTH=3, so Espressif's number is off by one; read back on device
+// this field comes back as 3). Against an access point that only accepts
+// hash-to-element, SAE then fails and the AP answers with an
+// authentication rejection -- a correct passphrase rejected as if it were wrong, which
+// is the single most confusing failure this target produces. Restoring the documented
+// default is not a security relaxation: it is the value the driver would have used had
+// the core not overwritten it. The Plus port has set these fields explicitly since it
+// was written (ports/metalio_plus/components/cpyos_ui/compat/WiFi.cpp:285-292), which
+// is one reason the same access point works there and not here.
+//
+// ★ Measured 2026-12-04: this restore does take effect (`read back: sae_pwe=3
+// pmf_capable=1 pmf_required=0 threshold=3`), and the AP still answered reason 202
+// after a successful association. So the WPA3 parameter is *not* what was rejecting
+// this network -- the field is worth having (it is the documented default and the Plus
+// sets it) but it must not be sold as the fix for a 202.
+//
+// The threshold is deliberately left as the core set it (WPA2_PSK): that is a security
+// floor, not a default the core clobbered, and lowering it is a decision this file does
+// not make silently.
+void restoreStationSecurityDefaults(const char* ssid, const char* password) {
+  wifi_config_t conf{};
+  const esp_err_t getErr = esp_wifi_get_config(WIFI_IF_STA, &conf);
+  if (getErr != ESP_OK) {
+    LOG_ERR("NET", "cannot read back the station config, leaving it as the core wrote it: %d",
+            static_cast<int>(getErr));
+    return;
+  }
+  // Re-assert the credentials after the read. This function is a read-modify-write of
+  // the whole wifi_config_t, so anything the read does NOT hand back is silently erased
+  // by the write. A passphrase is exactly the field a driver may refuse to disclose, and
+  // erasing it turns a correct password into `reason=202` on every join -- a failure that
+  // looks identical to a wrong passphrase and that the Plus port (which writes its
+  // config once, never read-modify-write) cannot have. Cheap insurance: copy the two
+  // fields the caller already knows.
+  const size_t pwBefore = strlen(reinterpret_cast<const char*>(conf.sta.password));
+  memset(conf.sta.ssid, 0, sizeof(conf.sta.ssid));
+  memset(conf.sta.password, 0, sizeof(conf.sta.password));
+  if (ssid != nullptr) {
+    strncpy(reinterpret_cast<char*>(conf.sta.ssid), ssid, sizeof(conf.sta.ssid) - 1);
+  }
+  if (password != nullptr) {
+    strncpy(reinterpret_cast<char*>(conf.sta.password), password, sizeof(conf.sta.password) - 1);
+  }
+  conf.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
+  conf.sta.pmf_cfg.capable = true;
+  conf.sta.pmf_cfg.required = g_joinPmfRequired.load(std::memory_order_relaxed);
+  // Bench-only variants (CMD:WIFIJOIN); 0 is the shipping configuration above. They
+  // answer one question the code cannot: which field the AP actually rejects. The Plus
+  // port runs threshold=OPEN and connects to this same access point, so variant 1 is the
+  // direct A/B rather than a guess.
+  const int variant = g_joinSecurityVariant.load(std::memory_order_relaxed);
+  switch (variant) {
+    case 1: conf.sta.threshold.authmode = WIFI_AUTH_OPEN; break;
+    case 2: conf.sta.pmf_cfg.required = true; break;
+    case 3: conf.sta.sae_pwe_h2e = WPA3_SAE_PWE_HASH_TO_ELEMENT; break;
+    case 4: conf.sta.sae_pwe_h2e = WPA3_SAE_PWE_HUNT_AND_PECK; break;
+    case 5: conf.sta.sae_pwe_h2e = WPA3_SAE_PWE_UNSPECIFIED; break;
+    case 6:
+      conf.sta.threshold.authmode = WIFI_AUTH_OPEN;
+      conf.sta.sae_pwe_h2e = WPA3_SAE_PWE_HASH_TO_ELEMENT;
+      break;
+    case 8:
+      // No PMF at all, the way a WPA2-only stack behaves. If an AP requires PMF this
+      // must fail with a different reason than capable-but-not-required (variant 0),
+      // which is how to tell "AP wants 802.11w" from "AP dislikes our RSN capabilities".
+      conf.sta.pmf_cfg.capable = false;
+      conf.sta.pmf_cfg.required = false;
+      break;
+    case 9:
+      // The combination a WPA3-transition AP with PMF *enforced* needs, and the one the
+      // single-field sweep could not reach: SAE hashing fixed at H2E and PMF required.
+      conf.sta.pmf_cfg.required = true;
+      conf.sta.sae_pwe_h2e = WPA3_SAE_PWE_HASH_TO_ELEMENT;
+      break;
+    case 15:
+      // Force SAE: the station's threshold is a floor, and the driver refuses anything
+      // below WPA2_PSK (measured: writing OPEN reads back as 3). Raising it is the one
+      // direction that is left -- if this AP is really WPA3 for the BSS and its WPA2
+      // compatibility side is what is rejecting, this is what makes the station ask for
+      // SAE instead of PSK.
+      conf.sta.threshold.authmode = WIFI_AUTH_WPA3_PSK;
+      break;
+    case 16:
+      // Exactly the mode the beacon advertises (auth 7 = WPA2_WPA3_PSK).
+      conf.sta.threshold.authmode = WIFI_AUTH_WPA2_WPA3_PSK;
+      break;
+    case 17:
+      // SAE requires PMF by the standard; ask for both together.
+      conf.sta.threshold.authmode = WIFI_AUTH_WPA3_PSK;
+      conf.sta.pmf_cfg.required = true;
+      break;
+    case 13:
+      // The sheet sets WiFi.setScanMethod(ALL_CHANNEL_SCAN) + sort by signal before a join.
+      // With several BSSIDs under one SSID that selection can land on a different one than
+      // the fast scan used to, so this variant restores the framework's default selection
+      // and leaves everything else alone.
+      conf.sta.scan_method = WIFI_FAST_SCAN;
+      conf.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
+      break;
+    default: break;
+  }
+  const esp_err_t setErr = esp_wifi_set_config(WIFI_IF_STA, &conf);
+  // 802.11ax is deliberately NOT among the variants: this SoC has no HE at all
+  // (CONFIG_SOC_WIFI_HE_SUPPORT is not even defined for esp32s3, while the *working*
+  // Plus port has it =y). HE therefore cannot be what differs, and writing an
+  // unsupported bit into the protocol mask on every join would be a guess with a
+  // side effect. Checked before it was shipped, not after.
+  // Read the answer back rather than printing what was handed in: this line is the only
+  // evidence of what the station will actually offer, and `set=0` plus a driver that
+  // ignored the field would otherwise be indistinguishable from success.
+  wifi_config_t check{};
+  const esp_err_t readErr = esp_wifi_get_config(WIFI_IF_STA, &check);
+  if (readErr == ESP_OK) {
+    // pwlen-* is length only: it proves whether the driver disclosed the passphrase on
+    // the read (before) and how long the value we wrote back is (after). A zero `after`
+    // with a non-zero `before` would be this function eating the password.
+    const size_t pwAfter = strlen(reinterpret_cast<const char*>(check.sta.password));
+    LOG_INF("NET",
+            "station security (read back): sae_pwe=%d pmf_capable=%d pmf_required=%d threshold=%d set=%d "
+            "variant=%d pwlen-before=%zu pwlen-after=%zu",
+            static_cast<int>(check.sta.sae_pwe_h2e), static_cast<int>(check.sta.pmf_cfg.capable),
+            static_cast<int>(check.sta.pmf_cfg.required), static_cast<int>(check.sta.threshold.authmode),
+            static_cast<int>(setErr), variant, pwBefore, pwAfter);
+  } else {
+    LOG_INF("NET", "station security parameters written (sae_pwe=BOTH pmf_capable=1) but unreadable: set=%d get=%d",
+            static_cast<int>(setErr), static_cast<int>(readErr));
+  }
+}
+
+// One join, issued the same way for every caller (sheet, standby candidate loop,
+// background cache queue) and always under the caller's CommandLock.
+int issueJoin(const char* ssid, const char* password, const bool connect) {
+  // Configure first, connect second: esp_wifi_connect() reads the config when it builds
+  // the SAE exchange, so the parameters above have to be in place before it runs.
+  // int, not wl_status_t: the Plus compatibility layer's begin() returns int and an int
+  // does not convert implicitly to an unscoped enum, so naming the enum type here would
+  // break that target while compiling fine on Arduino.
+  const int configured = WiFi.begin(ssid, (password != nullptr && password[0] != '\0') ? password : nullptr,
+                                    /*channel=*/0, /*bssid=*/nullptr, /*connect=*/false);
+  if (configured == static_cast<int>(WL_CONNECT_FAILED)) return configured;
+  // Bisect 10 leaves the station exactly as the Arduino core wrote it: our restore is a
+  // read-modify-write added to fix WPA3, and the report that "this AP used to work" makes
+  // it the prime suspect in a regression.
+  if (g_joinSecurityVariant.load(std::memory_order_relaxed) == 10) {
+    LOG_INF("NET", "bisect 10: leaving the core's station config untouched");
+  } else {
+    restoreStationSecurityDefaults(ssid, password);
+  }
+  if (!connect) return configured;
+  const esp_err_t err = esp_wifi_connect();
+  if (err != ESP_OK) {
+    // A refusal here is the driver saying it is mid-something-else; the caller reads
+    // WL_CONNECT_FAILED with no new event as "never put on the air" and recovers.
+    LOG_ERR("NET", "station connect refused: %d", static_cast<int>(err));
+    return static_cast<int>(WL_CONNECT_FAILED);
+  }
+  return configured;
+}
+
+}  // namespace
+#endif  // !SIMULATOR && !CROSSPOINT_PLUS_PORT
+
 int joinStation(const char* ssid, const char* password, const bool connect) {
 #if defined(SIMULATOR)
   (void)ssid;
@@ -663,28 +1060,66 @@ int joinStation(const char* ssid, const char* password, const bool connect) {
   return static_cast<int>(WL_DISCONNECTED);
 #else
   if (ssid == nullptr || ssid[0] == '\0') return static_cast<int>(WL_DISCONNECTED);
+  // Bisect 14: the join exactly as the Arduino core does it, with none of this module's
+  // additions -- no pre-join start, no security rewrite, no manual esp_wifi_connect. This
+  // is the shape the firmware had before the radio-owner rewrite; if it associates while
+  // the wrapped path does not, the regression is here and not in the air.
+  if (g_joinSecurityVariant.load(std::memory_order_relaxed) == 14) {
+    LOG_INF("NET", "bisect 14: joining through WiFi.begin() with no added steps");
+    CommandLock lock;
+    return WiFi.begin(ssid, password);
+  }
   ensureRadioEventClock();
   const wifi_attempt::Snapshot before = radioSnapshot();
   int status;
   {
-    // The five-argument form, so an empty passphrase is an open network rather
-    // than a literal empty string, and so a screen that runs its own connect
-    // state machine can ask the driver only to configure the station.
     CommandLock lock;
-#if !defined(SIMULATOR) && !defined(CROSSPOINT_PLUS_PORT)
+#if !defined(CROSSPOINT_PLUS_PORT)
+    // `STAClass::connect()` opens with `if (connected()) disconnect(true, 1000)`, and
+    // that first argument is wifioff -- it takes the *mode* down. The next bring-up then
+    // has to re-pay esp_wifi_init's ~43 KB, which a reader's internal heap cannot: the
+    // measured state on this target was 6.4 KB free with the panel asking the same pool
+    // for 45 KB of DMA. That refusal is what the sheet prints as 「station init」, and it
+    // is self-inflicted: dropping the association with wifioff=false keeps the driver
+    // allocated and removes the destructive branch entirely.
+    const int bisectVariant = g_joinSecurityVariant.load(std::memory_order_relaxed);
+    if (bisectVariant == 12) {
+      LOG_INF("NET", "bisect 12: not dropping a live association before the join");
+    } else if (WiFi.status() == WL_CONNECTED) {
+      LOG_INF("NET", "a link was live before the join; dropping the association, not the radio");
+      WiFi.disconnect(false);
+    }
     // Prevention, not repair: whatever stopped the driver earlier, a join cannot
     // be issued on a stopped station if every join starts it first. The call is
     // idempotent -- ESP_OK when already started -- so it only costs a driver call.
-    const esp_err_t startErr = esp_wifi_start();
+    // Bisect 11 skips this: it is one of ours (added with the teardown-class work) and a
+    // regression hunt has to be able to remove it without a rebuild.
+    esp_err_t startErr = ESP_OK;
+    if (bisectVariant == 11) {
+      LOG_INF("NET", "bisect 11: not starting the station before the join");
+    } else {
+      startErr = esp_wifi_start();
+    }
     if (startErr != ESP_OK) {
       LOG_ERR("NET", "station start before join failed: %d", static_cast<int>(startErr));
     }
-#endif
-    // int, not wl_status_t: the Plus compatibility layer's begin() returns int and
-    // an int does not convert implicitly to an unscoped enum, so naming the enum
-    // type here would break that target while compiling fine on Arduino.
+    status = issueJoin(ssid, password, connect);
+#else
+    // The compat layer owns this sequence: its begin() blocks until it has an address,
+    // sets its own WPA3 parameters, and treats connect=false as "start the attach" --
+    // routing it through the helper above would change what that port does.
     status = WiFi.begin(ssid, (password != nullptr && password[0] != '\0') ? password : nullptr,
                         /*channel=*/0, /*bssid=*/nullptr, connect);
+#endif
+  }
+  if (connect) {
+    // From this point the core owns a retry loop we did not ask for: a join that
+    // ends on a reconnectable reason makes it call disconnect()+connect() again
+    // from the event task. Callers that need a quiet driver (the sheet's scan)
+    // suspend it through suspendCoreReconnect() instead of discovering it busy.
+#if !defined(SIMULATOR) && !defined(CROSSPOINT_PLUS_PORT)
+    g_coreReconnectLive.store(true, std::memory_order_relaxed);
+#endif
   }
   if (connect && tracksRadioEvents() && status == static_cast<int>(WL_CONNECT_FAILED)) {
     // A join that failed without a single radio event was never put on the air:
@@ -699,8 +1134,12 @@ int joinStation(const char* ssid, const char* password, const bool connect) {
         CommandLock lock;
         WiFi.setAutoReconnect(true);
         WiFi.setSleep(false);
+#if defined(CROSSPOINT_PLUS_PORT)
         status = WiFi.begin(ssid, (password != nullptr && password[0] != '\0') ? password : nullptr,
                             /*channel=*/0, /*bssid=*/nullptr, connect);
+#else
+        status = issueJoin(ssid, password, connect);
+#endif
       }
       LOG_INF("NET", "join retry after a station reset: status=%d", status);
     }
@@ -737,6 +1176,18 @@ void requestNoModemSleep() {
   // the driver is down, which is why this is a request and not a guarantee --
   // enforceNoModemSleep() on the idle path is the guarantee.
   WiFi.setSleep(false);
+#endif
+}
+
+void stopStation() {
+#if !defined(SIMULATOR)
+  CommandLock lock;
+  // The station stops, the driver stays allocated: this is the level a screen uses
+  // when it wants the radio quiet without paying a cold esp_wifi_init to start
+  // again. Reaching for esp_wifi_stop() here from a screen put this command outside
+  // the gate, which is the class of interleaving the gate exists for.
+  const esp_err_t err = esp_wifi_stop();
+  if (err != ESP_OK) LOG_ERR("NET", "station stop failed: %d", static_cast<int>(err));
 #endif
 }
 
@@ -826,7 +1277,12 @@ bool parkRadioForLightSleep() {
   // stop() keeps the driver initialised; mode-off/deinit are the calls that
   // panic inside tcpip_thread (see releaseRadio).
   const esp_err_t err = esp_wifi_stop();
-  if (err != ESP_OK) {
+  // ★ "Already stopped" is success here, not failure. StandbyActivity skips light sleep
+  // outright when park returns false, so treating ESP_ERR_WIFI_NOT_STARTED as a refusal
+  // would quietly disable the standby face's timed wakes -- a battery regression in the
+  // name of saving battery. The goal of park is "the MAC is off while the CPU sleeps",
+  // and a station that is already stopped has met it.
+  if (err != ESP_OK && err != ESP_ERR_WIFI_NOT_STARTED) {
     WiFi.setAutoReconnect(g_autoReconnectBeforePark);
     LOG_ERR("NET", "light-sleep park failed: stop=%d", static_cast<int>(err));
     return false;
@@ -897,6 +1353,7 @@ bool releaseRadioDeep() {
     esp_wifi_set_storage(WIFI_STORAGE_FLASH);
     return false;
   }
+  g_driverDeepReleased.store(true, std::memory_order_relaxed);
   esp_wifi_set_storage(WIFI_STORAGE_FLASH);
   if (!memory::internalFlashAllowed(fault::Code::RadioStorageSwitchRefused)) {
     LOG_INF("NET", "deep radio release ran on a PSRAM stack; storage was RAM, no flash write");
@@ -919,23 +1376,42 @@ bool canAffiliate(const bool verbose) {
   (void)verbose;
   return true;  // no esp heap caps under the native stub
 #else
-  // What this is measured against, and what it is not:
-  //   * granted, and the association then succeeded, at internal free=22,511 with
-  //     largest=7,156 and DMA largest=5,620 (2026-11-20, after four PDF open/close
-  //     cycles in one session);
-  //   * `esp_wifi_init` returned ESP_ERR_NO_MEM at largest=7,668 while the reader
-  //     still held its page caches -- a *larger* largest block than the success case.
-  // So largest-free-block does not predict this, and every threshold built on it has
-  // been wrong twice, including one that refused a download whose radio was already
-  // connected. What the driver needs is total internal room for many small
-  // internal/DMA allocations, so that is what is measured. 12 KiB sits below every
-  // observed success and above the state where the driver had nothing to work with;
-  // it is an interpolation, not a boundary, and the driver's own error stays the
-  // authority -- a refused attempt is recoverable, a wrong guess here is only a
-  // slower "can't connect".
+  // ★ A measurement for *reporting*, not the bring-up gate. setModeInternal() has its own
+  // gate now, and the two must not be confused: this one asks "is there any room at all"
+  // against total internal free (12 KiB), the gate asks "can this boot pay for a cold
+  // esp_wifi_init" against DMA-capable internal (44 KiB, measured). A caller that reads
+  // this as permission will grant a bring-up the gate then refuses.
+  //
+  // The history that produced the 12 KiB figure: setMode() used to refuse on this number,
+  // because the ask being judged (esp_wifi_init, measured at 42.8 KB of internal RAM in
+  // 94 ms) is larger than what this target's internal heap
+  // ever holds while the panel, the fonts and lwIP are resident. That argument was right
+  // about the arithmetic and wrong about the consequence: it justified *asking anyway*,
+  // and a refused cold init costs 22 KB that esp_wifi_deinit() will not give back. So the
+  // refusal moved to setModeInternal(), where the quantity compared is the one the driver
+  // actually allocates from. What this function answers is only "when a bring-up failed,
+  // is the heap a plausible cause?", which is the one thing the failure line can tell the
+  // user, and it has to be honest about which ask is being paid for:
+  //   * a resident driver has already spent the ~43 KB, so a low free number says
+  //     nothing about a re-join -- that misreading is the "refused a download whose
+  //     radio was already connected" bug, recorded twice in this file;
+  //   * largest-free-block predicts nothing at all: the same measurement granted an
+  //     association at largest=7,156 and failed esp_wifi_init at largest=7,668.
+  // So: total internal room, and 12 KiB is an interpolation, not a boundary.
   constexpr size_t kMinInternalFree = 12 * 1024;
   const size_t freeInternal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   if (freeInternal >= kMinInternalFree) return true;
+  // The driver is already allocated, so nothing here is asking for esp_wifi_init's
+  // ~43 KB: a later join costs kilobytes. Refusing work whose radio was already up
+  // is the failure this comment used to describe as a past mistake and then repeat,
+  // because the number was measured against a cold bring-up.
+  if (stationDriverResident()) {
+    if (verbose) {
+      LOG_DBG("NET", "radio bring-up allowed on a resident driver: free=%u B (cold ask is %u B)",
+              static_cast<unsigned>(freeInternal), static_cast<unsigned>(kMinInternalFree));
+    }
+    return true;
+  }
   if (verbose) {
     LOG_ERR("NET", "too little internal RAM for the radio: free=%u B (want %u B), largest=%u B, "
                    "DMA largest=%u B",
@@ -952,6 +1428,68 @@ namespace {
 // The one bring-up sequence. A null renderer means the caller is a background
 // worker that never registered one: every rule below still applies, and only the
 // render-memory reclaim is skipped, because that is the step needing the object.
+//
+// A failed esp_wifi_init is not necessarily clean. Measured on device:
+//     wifi:Expected to init 4 rx buffer, actual is 2
+//     wifi_init: Failed to deinit Wi-Fi driver (0x3001)
+//     esp_wifi_init 0x101: ESP_ERR_NO_MEM
+// and the internal heap afterwards was 26 KB smaller than before (the 32 KB region
+// went 32,019 -> 13,095 free, the main one 10,504 -> 3,280) with the mode left at
+// NULL. Every later bring-up in that boot then failed the same way and only a reboot
+// helped -- which is the shape of the "Wi-Fi 反复坏，重启才好" reports. So the rollback
+// is attempted once, measured, and its verdict remembered: the sheet can then say a
+// reboot is needed instead of offering a Retry that cannot possibly work.
+std::atomic<bool> gBringUpNeedsReboot{false};
+
+bool rollbackFailedBringUp() {
+#if defined(SIMULATOR)
+  return true;
+#else
+  const size_t before = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+  CommandLock lock;
+  const esp_err_t err = esp_wifi_deinit();
+  const size_t after = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+  LOG_INF("NET", "post-failure driver rollback: deinit=%d DMA-capable internal %u->%u B",
+          static_cast<int>(err), static_cast<unsigned>(before), static_cast<unsigned>(after));
+  // ESP_ERR_WIFI_NOT_INIT means there is nothing left to roll back, which is a clean
+  // answer; anything else that did not also return memory is the poisoned case.
+  return err == ESP_OK || err == ESP_ERR_WIFI_NOT_INIT;
+#endif
+}
+
+// One-shot experiment, measured rather than assumed: this build is
+// CONFIG_BT_CONTROLLER_ONLY=y with the controller never enabled when no remote has
+// paired, which is the case esp_bt_controller_mem_release() documents as returning the
+// controller's internal RAM to the heap. Wi-Fi asks ~42 KB of DMA-capable internal and
+// the reader leaves ~38.6 KB, so any real return here is headroom every later bring-up
+// gets for the rest of the boot. The call cannot be undone, so a running remote refuses
+// it, and it is attempted once per boot rather than on every ask.
+void releaseUnusedBtControllerMemory() {
+#if defined(SIMULATOR) || defined(CROSSPOINT_PLUS_PORT)
+  return;
+#else
+  static bool attempted = false;
+  if (attempted) return;
+  attempted = true;
+  // Bisect 18: leave the BT controller's memory alone. This call is ours (0.8.7 has no
+  // equivalent) and BT shares the radio with Wi-Fi, so it is a candidate for a bring-up
+  // that authenticates badly rather than not at all.
+  if (g_joinSecurityVariant.load(std::memory_order_relaxed) == 18) {
+    LOG_INF("NET", "bisect 18: BT controller memory left allocated");
+    return;
+  }
+  if (bleinput::isRunning()) {
+    LOG_INF("NET", "BT controller left allocated: a remote is running");
+    return;
+  }
+  const size_t before = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+  const esp_err_t err = esp_bt_controller_mem_release(ESP_BT_MODE_BLE);
+  const size_t after = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+  LOG_INF("NET", "BT controller release: err=%d DMA-capable internal %u->%u B", static_cast<int>(err),
+          static_cast<unsigned>(before), static_cast<unsigned>(after));
+#endif
+}
+
 bool setModeInternal(GfxRenderer* renderer, const wifi_mode_t mode) {
   ensureRadioEventClock();
   bleinput::stop();
@@ -966,15 +1504,56 @@ bool setModeInternal(GfxRenderer* renderer, const wifi_mode_t mode) {
     }
     logMemory("before radio bring-up");
   }
-  // After prepare(): the reclaim above is frequently what makes room for the driver,
-  // so deciding before it refuses work that would have succeeded.
-  if ((mode & WIFI_MODE_STA) != 0 && !canAffiliate()) {
-    logMemory("radio refused");
-    return false;
-  }
+  // Measured before the gate decides, because it can move the number the gate reads.
+  releaseUnusedBtControllerMemory();
+  // The CPU frequency at the moment the driver is initialised decides PHY
+  // calibration; log it before anything boosts it. If this reads 80 MHz, the bring-up
+  // is being calibrated in the low-power state and the fix is the power lock, not Wi-Fi.
+  LOG_INF("NET", "cpu before radio bring-up: %u MHz (mode=%d)", cpuFrequencyMhz(), static_cast<int>(WiFi.getMode()));
   // A pending SNTP DNS callback is what makes lwIP assert when association
   // clears the DNS cache; hold the clock off for the whole radio session.
   const bool wasOff = WiFi.getMode() == WIFI_MODE_NULL;
+  // After prepare(): the reclaim above is frequently what makes room for the driver.
+  //
+  // ★ Measured on readpico, both numbers from the device in one boot:
+  //     cold bring-up granted  at DMA-capable internal free = 41,995 B
+  //     cold bring-up refused  at DMA-capable internal free = 38,599 B
+  //         wifi:Expected to init 4 rx buffer, actual is 2
+  //         esp_wifi_init 0x101: ESP_ERR_NO_MEM
+  // The four is Arduino's own count, not the sdkconfig's eight: WiFiGeneric.cpp builds
+  // the init struct from WIFI_INIT_CONFIG_DEFAULT() and then overrides it, because
+  // _wifiUseStaticBuffers is false by default in core 3.3.11. The aggregate is not a
+  // predictor by itself -- 38.6 KB failed once and succeeded once in a different heap
+  // shape -- so the gate stays on the conservative side of the *boot* ask.
+  //
+  // The ask is smaller after a deep release (the PDF reader tears the radio down on
+  // entry): only the driver's own buffers come back, because the lwIP side stayed.
+  // Measured: the deep release returned 24,872 B, and the same image then initialised
+  // and associated with 38.6 KB free. Refusing that state does not protect anything --
+  // the Arduino core's own mode() then initialises the driver anyway, outside this
+  // module, which is exactly the ungated second owner the single-owner rule exists to
+  // prevent. g_driverDeepReleased selects the smaller ask.
+  //
+  // A refused esp_wifi_init is not free: it leaves ~22 KB committed and
+  // esp_wifi_deinit() refuses to take it back (rollbackFailedBringUp() measured
+  // deinit=0x3001 with DMA free 16,463 -> 16,463). So asking anyway does not buy
+  // information, it spends the rest of the boot: the next attempt in the same boot
+  // reported "actual is 0". Asking is only right when the driver is already resident,
+  // because then the ask has been paid and a low free number says nothing.
+  //
+  // 44 KiB is the measured boot ask with margin, not a boundary the heap has an
+  // opinion about; 30 KiB is the same for the deep-released ask. Both are compared
+  // against the same caps the driver asks with.
+  const size_t coldInitNeed =
+      g_driverDeepReleased.load(std::memory_order_relaxed) ? 30 * 1024 : 44 * 1024;
+  if ((mode & WIFI_MODE_STA) != 0 && !stationDriverResident() &&
+      heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT) < coldInitNeed) {
+    LOG_ERR("NET", "cold bring-up skipped: the internal DMA pool cannot pay for the driver");
+    gBringUpNeedsReboot.store(true, std::memory_order_relaxed);
+    if (wasOff) resumeTimeSync();
+    logMemory("radio bring-up refused for memory");
+    return false;
+  }
   if (wasOff) suspendTimeSync();
   // The mode change and its modem-sleep setting are one pair of driver calls:
   // both go inside the gate, and the retry sleeps *outside* it so a refused
@@ -1010,8 +1589,23 @@ bool setModeInternal(GfxRenderer* renderer, const wifi_mode_t mode) {
     return ok;
   };
 
+  const size_t dmaBeforeAsk = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
   bool started = applyMode();
-  if (!started && (mode & WIFI_MODE_STA) != 0) {
+  // Did the refusal spend memory it then refused to give back? Measured on device: one
+  // failed esp_wifi_init took DMA-capable internal from 38,599 B to 16,467 B and
+  // esp_wifi_deinit() answered 0x3001 (not initialized), so it reclaimed nothing --
+  // which is how a first attempt reporting "actual is 2" becomes a second attempt
+  // reporting "actual is 0". Retrying that is not recovery, it is compounding, so the
+  // retries below are for the refusal that left the heap alone (ESP_ERR_WIFI_STATE while
+  // another task's radio command is still executing).
+  const size_t dmaAfterAsk = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+  const bool refusedAfterSpending = !started && !stationDriverResident() && dmaBeforeAsk > dmaAfterAsk + 8 * 1024;
+  if (refusedAfterSpending) {
+    LOG_ERR("NET", "bring-up spent %u B of internal DMA and refused it back; not retrying",
+            static_cast<unsigned>(dmaBeforeAsk - dmaAfterAsk));
+    gBringUpNeedsReboot.store(true, std::memory_order_relaxed);
+  }
+  if (!started && (mode & WIFI_MODE_STA) != 0 && !refusedAfterSpending) {
     // A refused mode change is what the driver answers while another task's
     // radio command is still executing (ESP_ERR_WIFI_STATE), and every screen in
     // the project reaches the radio through here -- so this is the one place
@@ -1024,7 +1618,9 @@ bool setModeInternal(GfxRenderer* renderer, const wifi_mode_t mode) {
 #endif
     started = applyMode();
   }
-  if (!started && (mode & WIFI_MODE_STA) != 0) {
+  const size_t dmaAfterRetry = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+  if (!started && (mode & WIFI_MODE_STA) != 0 && !refusedAfterSpending &&
+      dmaAfterRetry + 8 * 1024 > dmaBeforeAsk) {
     // Still refused: the driver itself is in the state that makes every later
     // attempt fail. Restart it once and try again, here, so every caller gets the
     // same recovery instead of each screen inventing one.
@@ -1032,14 +1628,82 @@ bool setModeInternal(GfxRenderer* renderer, const wifi_mode_t mode) {
     if (recoverStationInternal()) started = applyMode();
   }
   if (!started && wasOff) resumeTimeSync();
-  if (started) noteActivity();
-  logMemory(started ? "WiFi mode ready" : "WiFi mode failed");
+  if (started) {
+    noteActivity();
+    // A bring-up that worked proves the pool is usable again, whatever an earlier
+    // failure left behind. Without clearing this, one bad attempt would keep
+    // telling the user to reboot for the rest of the session.
+    gBringUpNeedsReboot.store(false, std::memory_order_relaxed);
+    g_driverDeepReleased.store(false, std::memory_order_relaxed);
+  } else if ((mode & WIFI_MODE_STA) != 0) {
+    gBringUpNeedsReboot.store(!rollbackFailedBringUp(), std::memory_order_relaxed);
+  }
+  logMemory(started ? "WiFi mode ready" : "radio bring-up failed");
   return started;
 }
 
 }  // namespace
 
 void registerRenderer(GfxRenderer* renderer) { g_registeredRenderer = renderer; }
+
+bool bringUpNeedsReboot() { return gBringUpNeedsReboot.load(std::memory_order_relaxed); }
+
+void setJoinSecurityVariant(const int variant) {
+  g_joinSecurityVariant.store(variant, std::memory_order_relaxed);
+}
+
+void setJoinPmfRequired(const bool required) { g_joinPmfRequired.store(required, std::memory_order_relaxed); }
+
+int restoreDriverConfig() {
+  CommandLock lock;
+  return static_cast<int>(esp_wifi_restore());
+}
+
+void warmUpDriverOnceAfterBoot(const bool haveSavedNetwork) {
+  static bool attempted = false;
+  if (attempted || !haveSavedNetwork) return;
+  if (g_networkHolds.load(std::memory_order_relaxed) > 0 || background_work::active()) return;
+  if (stationDriverResident()) return;
+  attempted = true;
+#if defined(SIMULATOR)
+  return;
+#else
+  const size_t dmaFree = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+  LOG_INF("NET", "boot-time driver warm-up asking for the radio (DMA free=%u B)", static_cast<unsigned>(dmaFree));
+  StationClaim claim;
+  // The cast is the cross-target spelling: inside this function body `WIFI_MODE_STA`
+  // resolves to IDF's enum while the parameter type is the compat layer's alias
+  // (`compat/WiFi.h:8` renames `wifi_mode_t` to `idf_wifi_mode_t`), so the bare literal
+  // compiles on Arduino -- with a -Wenum-compare warning -- and fails to convert on the
+  // Plus. Same trap as `stationDriverResident()` above, arriving from the other direction.
+  if (!setModeInternal(g_registeredRenderer, static_cast<wifi_mode_t>(WIFI_MODE_STA))) {
+    LOG_ERR("NET", "boot-time warm-up refused; leaving the heap untouched for the next ask");
+    return;
+  }
+  // Association only, never mode-off/deinit: the point of the warm-up is that the
+  // ~40 KB stays spent. But "stays spent" must not mean "stays listening" -- leaving the
+  // station started with modem sleep forced off would draw radio current for hours of
+  // offline reading, which is a worse user-facing cost than the one being fixed. So park
+  // the MAC the same way light sleep does: esp_wifi_stop() keeps the driver's buffers
+  // allocated (that is precisely why it is the chosen primitive), and every later
+  // bring-up re-arms it with esp_wifi_start() in applyMode().
+  //
+  // Done inline, and deliberately **inside** the claim still held by this function:
+  // parkRadioForLightSleep() starts with `if (radioInUse()) return false`, so calling it
+  // from here would refuse on our own claim, and its parked/resume flag belongs to the
+  // sleep cycle rather than to boot. Holding the claim is also what stops another task
+  // from issuing a radio command between the two calls -- the same reason every other
+  // multi-call driver sequence in this file takes a claim.
+  dropAssociation();
+  {
+    CommandLock lock;
+    const esp_err_t stopErr = esp_wifi_stop();
+    LOG_INF("NET", "boot-time driver warm-up done (stop=%d): driver stays paid, RF off",
+            static_cast<int>(stopErr));
+  }
+  LOG_INF("NET", "later joins run on the resident driver");
+#endif
+}
 
 bool setMode(GfxRenderer& renderer, const wifi_mode_t mode) { return setModeInternal(&renderer, mode); }
 

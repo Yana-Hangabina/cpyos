@@ -1,0 +1,15 @@
+{
+  "version": "1.0.0",
+  "api": 2,
+  "kind": "converter",
+  "entry": "app_main",
+  "elf": "plugin.elf",
+  "output": "epub",
+  "requires": ["convert.source", "convert.output"],
+  "id": "fb2",
+  "name": "FB2 转换",
+  "arch": "riscv32",
+  "input_extensions": [".fb2"],
+  "description": "转换为 EPUB 后由阅读器打开",
+  "author": "CPYOS"
+}

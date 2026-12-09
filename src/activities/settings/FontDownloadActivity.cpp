@@ -29,6 +29,7 @@
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "network/CrossMuxEndpoints.h"
+#include "network/AssetDownload.h"
 #include "network/HttpDownloader.h"
 
 namespace fui = freeink::ui;
@@ -790,23 +791,28 @@ FontDownloadActivity::DownloadResult FontDownloadActivity::downloadFile(const Ma
 
   std::string url = baseUrl_ + fileName;
   NetworkStartup::prepare(renderer);
-  const auto result = HttpDownloader::downloadToFile(
-      url, downloadPath,
-      [this, fileStartProgress, fileSize = file.size](size_t downloaded, size_t) {
-        mappedInput.update();
-        if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-          cancelRequested_ = true;
-        }
-        // The callback owns this input snapshot while the main loop is blocked.
-        if (mappedInput.wasHomeGesture()) {
-          cancelRequested_ = true;
-          goHomeRequested_ = true;
-        }
-        UiAppHost::routeTouch(mappedInput);
-        updateDownloadProgress(fileStartProgress + std::min(downloaded, fileSize));
-      },
-      &cancelRequested_);
-
+  // The shared asset policy (mirror ladder, measured route pick, one session,
+  // Range resume). This page used to hand the URL straight to downloadToFile,
+  // which paid a handshake per file and had no fallback route at all.
+  netdl::AssetRequest assetRequest;
+  assetRequest.logTag = "FONT";
+  assetRequest.expectedSize = file.size;
+  assetRequest.cancelFlag = &cancelRequested_;
+  assetRequest.timeoutMs = 30000;
+  assetRequest.progress = [this, fileStartProgress, fileSize = file.size](size_t downloaded, size_t) {
+    mappedInput.update();
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+      cancelRequested_ = true;
+    }
+    // The callback owns this input snapshot while the main loop is blocked.
+    if (mappedInput.wasHomeGesture()) {
+      cancelRequested_ = true;
+      goHomeRequested_ = true;
+    }
+    UiAppHost::routeTouch(mappedInput);
+    updateDownloadProgress(fileStartProgress + std::min(downloaded, fileSize));
+  };
+  const auto result = netdl::downloadAsset(url, downloadPath, assetRequest).outcome;
   if (result == HttpDownloader::ABORTED) {
     Storage.remove(downloadPath);
     return DownloadResult::Cancelled;

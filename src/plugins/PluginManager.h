@@ -3,7 +3,9 @@
 #if defined(CROSSPOINT_PLUGIN_RUNTIME)
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 // Installed native plugins live under a fixed SD directory:
@@ -14,6 +16,8 @@
 namespace native_plugins {
 
 struct PluginInfo {
+  enum class Kind : uint8_t { App, Converter };
+
   std::string dirName;
   std::string id;
   std::string name;
@@ -25,7 +29,25 @@ struct PluginInfo {
   size_t elfSize = 0;
   bool crashed = false;  // a previous run left its .running marker
   std::string error;     // non-empty when the package is not loadable
+  uint8_t apiGeneration = 1;
+  Kind kind = Kind::App;
+  std::string outputFormat;              // converters: "epub"
+  std::vector<std::string> inputExtensions;  // converters: ".mobi", ...
+  std::vector<std::string> requiresCaps;     // converters: "convert.source", ...
 };
+
+// Native formats that a converter package must never claim. Letting a plugin
+// register ".epub" would shadow the reader and could create conversion loops.
+bool isNativeBookExtension(std::string_view extension);
+
+// True when this converter package handles the extension (case-insensitive).
+bool supportsExtension(const PluginInfo& info, std::string_view extension);
+
+// Converter lookup for the file browser. The scan is cached until
+// invalidateScanCache() is called by install/delete flows. Returns nullptr when
+// no installed, loadable converter claims the extension.
+const PluginInfo* converterForExtension(std::string_view extension);
+void invalidateScanCache();
 
 constexpr const char* kPluginRoot = "/.crosspoint/plugins";
 constexpr const char* kManifestName = "manifest.json";
@@ -33,6 +55,9 @@ constexpr const char* kDefaultElfName = "plugin.elf";
 constexpr const char* kCrashMarkerName = ".running";
 constexpr size_t kManifestCap = 4096;
 constexpr size_t kElfCap = 2u * 1024u * 1024u;
+// Manifest api 1 is the frozen append-only ABI used by every existing game
+// package. api 2 requires the conversion services; the C struct version stays 1.
+constexpr int kMaxManifestApi = 2;
 
 // Structural ELF validation shared by the scanner and the catalog installer.
 bool validateElfFile(const std::string& path, size_t& sizeOut, std::string& error);

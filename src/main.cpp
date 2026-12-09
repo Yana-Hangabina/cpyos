@@ -31,6 +31,7 @@
 #include <TrustedTime.h>
 #include <VectorFontSupport.h>
 #include <WiFi.h>
+#include <esp_phy_init.h>
 #include <esp_wifi.h>
 #include <time.h>
 #include <XteinkDetect.h>
@@ -94,7 +95,6 @@
 #ifdef BOARD_HAS_PSRAM
 #if defined(CROSSPOINT_BOOKSOURCE_JJWXC)
 #include "JjwxcActivity.h"
-#include "JjwxcMockBook.h"
 #include "JjwxcPurchaseConfirmActivity.h"
 #include "TlsProbe.h"
 #endif
@@ -124,6 +124,7 @@
 #include "activities/settings/FontExtrasActivity.h"
 #include "pdf/PdfPagingProbe.h"
 #include "activities/settings/AppVisibilitySettingsActivity.h"
+#include "activities/settings/DiagnosticsActivity.h"
 #include "activities/settings/SettingsActivity.h"
 #include "activities/settings/SettingsSearchActivity.h"
 #include "activities/settings/TextSettingsActivity.h"
@@ -210,60 +211,45 @@ static bool s_scanWatchdogStarted = false;
 // storage and power mutexes, once per 10 s, so device_log/live.log carries the
 // answer for the next occurrence. Costs one atomic bump per loop pass.
 static std::atomic<uint32_t> s_loopHeartbeat{0};
-// Bench serial commands run inline in this task. A 104 KB screenshot at 115200
-// baud blocks it for ~10 s by construction, which would otherwise land in the
-// fault ring as LoopStuck (TSK-08): the ring exists to describe a wedged UI, and
-// a requested console transfer is not one. The detector only skips while a
-// command handler is executing; everything else keeps its evidence value.
+// Bench serial commands run inline in this task.  A 104 KB screenshot at
+// 115200 baud blocks it for ~10 s by construction, which used to land in the
+// fault ring as LoopStuck (TSK-08): the ring exists to describe a wedged UI,
+// and a requested console transfer is not one.  The detector only skips while
+// a command handler is executing; everything else keeps its evidence value.
 static std::atomic<int> s_serialCommandDepth{0};
 static void stuckDetectorTask(void*) {
-  // What this used to do, and why it lied: it dumped as soon as the heartbeat had not
-  // moved for ONE 2 s tick (the 10 s in its message was the minimum gap between dumps,
-  // not the stall length). Every legitimate blocking wait -- the console join polls in
-  // 100 ms steps for up to 15 s -- therefore looked like a 10 s freeze, and the dump's
-  // "stopped for 10 s" was a constant. A diagnostic that cries wolf at 2 s and cannot
-  // state the real duration is worse than none (plan §28.6 was read through this).
-  //
-  // Now: measure the stall from the first tick that saw no progress, print the measured
-  // duration, and require 10 s of it before dumping.
-  constexpr uint32_t kStuckMs = 10000;
   uint32_t lastSeen = 0;
-  uint32_t stallStartMs = 0;  // 0 while the heartbeat is moving
-  unsigned long lastDump = 0;
+  unsigned long lastChange = 0;
   bool sawBeat = false;
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(2000));
+    const unsigned long now = millis();
     if (s_serialCommandDepth.load(std::memory_order_relaxed) > 0) {
       lastSeen = s_loopHeartbeat.load(std::memory_order_relaxed);
-      stallStartMs = 0;
+      lastChange = now;
       continue;
     }
     const uint32_t beat = s_loopHeartbeat.load(std::memory_order_relaxed);
     if (beat != lastSeen) {
       lastSeen = beat;
-      stallStartMs = 0;
+      lastChange = now;
       sawBeat = true;
       continue;
     }
-    // A heartbeat that has never moved means setup is still running: the first boot
-    // after a flash releases the font carrier, and the boot itself was measured well
-    // past 10 s. Those boots used to report a freeze at ~13 s of uptime although
-    // nothing was wedged -- a boot that stalls before the UI loop is the boot path's
-    // (and the task watchdog's) business. Wait for the loop to prove it is alive once,
-    // and only then hold it to the 10 s rule.
+    // A heartbeat that has never moved means setup is still running: the first
+    // boot after a flash releases the font carrier, and the boot itself was
+    // measured well past 10 s.  Those boots used to raise TSK-08 at ~13 s of
+    // uptime although nothing was wedged -- a boot that stalls before the UI
+    // loop is the boot path's (and the task watchdog's) business.  Wait for the
+    // loop to prove it is alive once, and only then hold it to the 10 s rule.
     if (!sawBeat) continue;
-    const uint32_t now = static_cast<uint32_t>(millis());
-    if (stallStartMs == 0) stallStartMs = now;
-    const uint32_t stalled = now - stallStartMs;
-    if (stalled < kStuckMs) continue;
-    if (now - static_cast<uint32_t>(lastDump) < kStuckMs) continue;
-    lastDump = now;
-    logSerial.printf("STUCK loop heartbeat stopped for %u ms; dumping task state\n",
-                     static_cast<unsigned>(stalled));
+    if (now - lastChange < 10000) continue;
+    lastChange = now;
+    logSerial.printf("STUCK loop heartbeat stopped for 10 s; dumping task state\n");
     activityManager.debugDumpTaskStates();
-    // Recorded as well as printed: a freeze that the user power-cycles out of leaves
-    // no log behind, and the ring is the only place the next photograph can learn that
-    // the UI (not the panel, not the SD) was what stopped.
+    // Recorded as well as printed: a freeze that the user power-cycles out of
+    // leaves no log behind, and the ring is the only place the next photograph
+    // can learn that the UI (not the panel, not the SD) was what stopped.
     fault::raise(fault::Code::LoopStuck);
   }
 }
@@ -452,13 +438,9 @@ void updateBluetoothLifecycle() {
       // A teardown that did not finish: end() is resumable, so nudge it — but at most
       // once a second, because it waits for the connection task and must not stall the
       // UI on every pass — and do not spend the start budget on it.
-      // A deadline, compared as a deadline: `now - nextStopNudgeAt >= 1000` compared an
-      // instant against a deadline and fired every second-and-a-bit-of-wall-clock later
-      // than it should (the first pass always fired, then every ~2 s). Signed difference
-      // so the 32-bit wrap is harmless.
       static uint32_t nextStopNudgeAt = 0;
       const uint32_t now = static_cast<uint32_t>(millis());
-      if (static_cast<int32_t>(now - nextStopNudgeAt) >= 0) {
+      if (now - nextStopNudgeAt >= 1000) {
         nextStopNudgeAt = now + 1000;
         bleinput::stop();
       }
@@ -1156,19 +1138,21 @@ void maybeOfferFontExtrasForMissingUiGlyph() {
   if (fcm == nullptr || !fcm->hasMissingCodepoint()) return;
 
   uint32_t codepoints[4] = {};
-  const uint8_t count = fcm->consumeMissingCodepoints(codepoints, 4);
+  // Not consumeMissingCodepoints(): font_health::tick() restores the UI faces that
+  // NetworkStartup::prepare() released, and both run in this same main-loop pass.
+  // A codepoint that was only missing while those faces were gone must not raise
+  // a "download fonts" prompt one line after the restore. consumeStillMissing()
+  // keeps only entries recorded under the current face set that are still
+  // uncovered now.
+  const uint8_t count = fcm->consumeStillMissing(codepoints, 4);
   if (count == 0) return;
 
-  std::vector<std::string> families;
-  font_extras::installedFallbackFamilies(families);
   const bool emojiReady = font_extras::emojiInstalled();
   // Only a CJK pack can fix a Han codepoint. "some family is installed" used to
   // count, so installing world-scripts silenced the prompt for 冥 (U+51A5, outside
-  // the 3,500 core) forever: tofu with no way to learn why.
-  bool cjkPackInstalled = false;
-  for (const auto& family : families) {
-    if (family == "CPYOSCJKCore" || family == "CPYOSCJK") cjkPackInstalled = true;
-  }
+  // the 3,500 core) forever: tofu with no way to learn why. The family list lives
+  // in FontExtras (font_extras::cjkFallbackInstalled).
+  const bool cjkPackInstalled = font_extras::cjkFallbackInstalled();
   bool fixable = false;
   for (uint8_t i = 0; i < count; ++i) {
     const uint32_t cp = codepoints[i];
@@ -1621,6 +1605,27 @@ void setup() {
   bool allowFastInitialReaderRefresh = false;
   bool needsWakeRefresh = false;
 
+  // Pay esp_wifi_init's ~42.8 KB here, before the font subsystem and the UI have
+  // allocated anything. This is the last point where the ask is a rounding error
+  // against a ~145 KB internal heap, and the driver is never torn down afterwards
+  // (NetworkStartup.h:267), so the expensive ask happens exactly once per boot.
+  //
+  // ★ It must happen BEFORE setupDisplayAndFonts(), not after it. Paying it at the
+  // end of setup (where 0.8.8 paid it) put the whole render state in the way: the
+  // reclaim that paid the driver had to strip the UI faces the dashboard was
+  // already using, the dashboard then drew CJK with them missing (and offered a
+  // font download), and the paired reload landed in the non-DMA RTC heap. Measured
+  // on device: the next join released 7.6 KB of internal of which only 1.2 KB was
+  // DMA-capable, leaving the SAE / 4-way exchange 4.4 KB and failing every attempt
+  // with AUTH_FAIL (202). With the faces loaded after the driver they sit in the
+  // DMA pool; the join then reclaims them and has 10.5 KB, which connects.
+  //
+  // Loads the credential store only to answer "does this device want Wi-Fi at all".
+  // The store is loaded from storage on other paths too, and NetworkStartup does not
+  // own it.
+  WIFI_STORE.loadFromFile();
+  NetworkStartup::warmUpDriverOnceAfterBoot(WIFI_STORE.getCredentialCount() > 0);
+
   const bool fontsReady = setupDisplayAndFonts(resume != BootResume::Splash,
                                                snapshotTarget == SilentRebootTarget::ReaderPreloadChineseFont);
   boottimings::mark(boottimings::Stage::Panel);
@@ -2013,20 +2018,6 @@ void loop() {
       } commandScope;
       String cmd = line.substring(4);
       cmd.trim();
-      // Bench-only serial hooks are compiled into development images only.
-      // Release builds keep this list closed: CMD:CAT/CMD:LS could dump
-      // ACCOUNT.txt or the JJWXC cookie jar, PUTFILE/RM/MOVE write the card, and
-      // the *DEMO commands draw fixtures that do not belong on a user's device.
-#if !CROSSPOINT_SERIAL_BENCH
-      if (cmd.startsWith("PUTFILE ") || cmd.startsWith("CAT ") || cmd.startsWith("LS") || cmd.startsWith("RM ") ||
-          cmd.startsWith("MOVE ") || cmd.startsWith("UNLOCK ") || cmd.startsWith("FONTDEMO") ||
-          cmd.startsWith("WIFIDEMO") || cmd == "STRESSCOMMENT" || cmd == "FAKECOMMENT" ||
-          cmd.startsWith("PURCHASEDEMO") || cmd.startsWith("CARDDEMO") || cmd == "WAITDEMO" ||
-          cmd == "POPUPDEMO" || cmd == "CONFIRMDEMO" || cmd == "MESSAGEDEMO" || cmd == "AUTOSLEEPDEMO" ||
-          cmd == "HINTRESET" || cmd == "MAKEPDF" || cmd == "PDFBIG" || cmd == "PDFFAILDEMO") {
-        LOG_INF("DBG", "bench-only serial command disabled in release builds");
-      } else
-#endif
       if (cmd.startsWith("UISCALE")) {
         const int value = cmd.substring(7).toInt();
         if (value >= 100 && value <= 125) {
@@ -2062,11 +2053,25 @@ void loop() {
         // of the footer rule) simply were not there yet -- a paint-order tear
         // that looks exactly like a layout/clipping bug. Take the lock so every
         // dump is one complete frame.
+        //
+        // Copy under the lock, then stream from the copy: the transfer takes
+        // ~9 s at 115200 baud, and holding the render lock for that long stalls
+        // every repaint (and used to look like a hang). The copy is a PSRAM
+        // block because the caller is the loop task, whose stack is internal.
+        auto* snapshot = static_cast<uint8_t*>(heap_caps_malloc(bufferSize, MALLOC_CAP_SPIRAM));
         logSerial.printf("SCREENSHOT_START:%d\n", bufferSize);
         {
           RenderLock lock;
-          uint8_t* buf = display.getFrameBuffer();
-          logSerial.write(buf, bufferSize);
+          const uint8_t* buf = display.getFrameBuffer();
+          if (snapshot != nullptr) {
+            memcpy(snapshot, buf, bufferSize);
+          } else {
+            logSerial.write(buf, bufferSize);  // no PSRAM block: fall back to the locked stream
+          }
+        }
+        if (snapshot != nullptr) {
+          logSerial.write(snapshot, bufferSize);
+          heap_caps_free(snapshot);
         }
         logSerial.printf("SCREENSHOT_END\n");
       } else if (cmd.startsWith("TAP ")) {
@@ -2200,6 +2205,10 @@ void loop() {
         activityManager.pushActivityWith<FindBooksActivity>(renderer, mappedInputManager);
       } else if (cmd == "MY") {
         activityManager.pushActivityWith<MyActivity>(renderer, mappedInputManager);
+      } else if (cmd == "DIAG") {
+        // Bench: open the read-only state page directly so a serial harness can
+        // screenshot it (Settings → System → Status is the user-facing route).
+        activityManager.pushActivityWith<DiagnosticsActivity>(renderer, mappedInputManager);
       } else if (cmd == "LIBDIRTY") {
         // Force the next Library entry through the reconciliation walk, for the
         // cold-entry latency measurement (the popup that used to follow it is gone).
@@ -2620,8 +2629,24 @@ void loop() {
           const int space = cmd.indexOf(' ');
           activity->debugOpenPanel(space > 0 ? cmd.substring(space + 1).toInt() : 1);
         }
+      } else if (cmd.startsWith("LS")) {
+        // Bench-only: what is actually on the card. The recent-books cards outlive the
+        // files, so driving a reader scenario needs the real path, not a remembered one.
+        String path = cmd.length() > 3 ? cmd.substring(3) : String("/BOOKS");
+        path.trim();
+        if (path.isEmpty()) path = "/BOOKS";
+        const auto files = Storage.listFiles(path.c_str());
+        logSerial.printf("LS %s: %u\n", path.c_str(), static_cast<unsigned>(files.size()));
+        for (const auto& f : files) logSerial.printf("  %s\n", f.c_str());
+      } else if (cmd.startsWith("GOBOOK ")) {
+        // The real reader entry: ActivityManager dispatches EPUB/PDF/TXT and owns the
+        // reader state. The READ command above constructs EpubReaderActivity directly,
+        // which is the wrong class for a PDF/TXT book (it exits immediately).
+        String path = cmd.substring(7);
+        path.trim();
+        if (!path.isEmpty()) activityManager.goToReader(std::string(path.c_str()));
       } else if (cmd.startsWith("READ")) {
-        String path = "/test.epub";
+        String path = "/BOOKS/embedded-font-test.epub";
         const int space = cmd.indexOf(' ');
         if (space > 0) path = cmd.substring(space + 1);
         activityManager.pushActivityWith<EpubReaderActivity>(
@@ -2724,40 +2749,6 @@ void loop() {
         logSerial.printf("HEAPINFO internal free=%u largest=%u psram=%u\n", (unsigned)ESP.getFreeHeap(),
                          (unsigned)ESP.getMaxAllocHeap(), (unsigned)ESP.getFreePsram());
         heap_caps_print_heap_info(MALLOC_CAP_INTERNAL);
-        logSerial.flush();
-      } else if (cmd == "HEAPTEST") {
-        // What the driver actually asks for, versus what the counters advertise.
-        // `SPIRAM_MALLOC_RESERVE_INTERNAL` carves internal RAM out and re-registers it
-        // with caps {0, DMA|INTERNAL, DEFAULT|8BIT|32BIT}
-        // (esp_psram_extram_reserve_dma_pool, esp_psram/system_layer/esp_psram.c:635),
-        // so a plain 8BIT|INTERNAL request -- exactly what `esp_timer_create` inside
-        // `esp_wifi_start()` makes, and the one that aborted in plan §26.7 -- may not be
-        // able to reach it. Count what the allocator really hands out per cap set.
-        // 64 x 256 B is the deliberate ceiling: enough to expose an unreachable pool,
-        // small enough that holding it briefly cannot starve the radio.
-        struct CapSet {
-          const char* name;
-          uint32_t caps;
-        };
-        const CapSet sets[] = {
-            {"internal+8bit", MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT},
-            {"internal+dma", MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA},
-            {"default", MALLOC_CAP_DEFAULT},
-        };
-        void* held[64];
-        for (const auto& set : sets) {
-          size_t got = 0;
-          while (got < 64) {
-            held[got] = heap_caps_calloc(1, 256, set.caps);
-            if (held[got] == nullptr) break;
-            ++got;
-          }
-          logSerial.printf("HEAPTEST %-14s free=%u largest=%u served=%u x256B = %u B\n", set.name,
-                           (unsigned)heap_caps_get_free_size(set.caps),
-                           (unsigned)heap_caps_get_largest_free_block(set.caps), (unsigned)got,
-                           (unsigned)(got * 256u));
-          for (size_t i = 0; i < got; ++i) heap_caps_free(held[i]);
-        }
         logSerial.flush();
 #if CROSSPOINT_SERIAL_BENCH
       } else if (cmd.startsWith("CRASHTEST")) {
@@ -2915,9 +2906,103 @@ void loop() {
           NetworkStartup::joinStation(cred->ssid.c_str(), cred->password.c_str());
           const uint32_t deadline = millis() + 15000;
           while (WiFi.status() != WL_CONNECTED && static_cast<int32_t>(deadline - millis()) > 0) delay(100);
-          logSerial.printf("WIFICONNECT ssid=%.32s status=%d ip=%s\n", cred->ssid.c_str(), static_cast<int>(WiFi.status()),
+          // Digest, not the name: bench logs are the single most-shared artifact in this
+          // project's bug reports, and a saved SSID has been the account handle this
+          // repository forbids in public text. exp/wifi_credential_metadata.py maps
+          // index -> name locally when an operator needs it.
+          char benchNet[24];
+          wifi_attempt::describeSsid(cred->ssid.c_str(), benchNet, sizeof(benchNet));
+          logSerial.printf("WIFICONNECT network=%s status=%d ip=%s\n", benchNet, static_cast<int>(WiFi.status()),
                            WiFi.localIP().toString().c_str());
         }
+      } else if (cmd.startsWith("WIFIJOIN")) {
+        // CMD:WIFIJOIN <variant> [index] -- vary ONE station security field against the
+        // real AP, so "which field does this access point reject" is answered by the
+        // device instead of by one flash cycle per guess. `passlen` is logged because a
+        // stored passphrase of the wrong length is indistinguishable from a rejected one
+        // in every other line; the value itself is never printed.
+        const int space = cmd.indexOf(' ');
+        const int variant = space > 0 ? cmd.substring(space + 1).toInt() : 0;
+        int index = 0;
+        const int lastSpace = cmd.lastIndexOf(' ');
+        if (lastSpace > space && space > 0) index = cmd.substring(lastSpace + 1).toInt();
+        WIFI_STORE.loadFromFile();
+        const auto cred = WIFI_STORE.getCredentialAt(static_cast<size_t>(index));
+        if (!cred.has_value()) {
+          logSerial.printf("WIFIJOIN no saved network at index %d\n", index);
+        } else {
+          char benchNet[24];
+          wifi_attempt::describeSsid(cred->ssid.c_str(), benchNet, sizeof(benchNet));
+          NetworkStartup::setJoinSecurityVariant(variant);
+          NetworkStartup::StationClaim stationClaim;
+          NetworkStartup::setMode(renderer, WIFI_STA);
+          // Without this the core re-joins every ~4 s on its own, and the reason that
+          // ends up in the report is its own AUTH_LEAVE, not the access point's verdict.
+          // Measured 2026-12-04: a 20 s window showed reason=2 five times, which hid
+          // whether the AP ever said 202 for the configuration under test.
+          NetworkStartup::suspendCoreReconnect();
+          NetworkStartup::joinStation(cred->ssid.c_str(), cred->password.c_str());
+          const uint32_t deadline = millis() + 15000;
+          while (WiFi.status() != WL_CONNECTED && static_cast<int32_t>(deadline - millis()) > 0) delay(100);
+          // Deliberately not resumed: doing so let the core re-join between variants and
+          // its own AUTH_LEAVE landed in the next variant's reason. setMode() re-enables
+          // auto-reconnect on the next real connection, so nothing is left disabled.
+          logSerial.printf("WIFIJOIN variant=%d network=%s passlen=%u connected=%d %s\n", variant, benchNet,
+                           static_cast<unsigned>(cred->password.size()), WiFi.status() == WL_CONNECTED ? 1 : 0,
+                           NetworkStartup::lastFailureDetail());
+          // The knob is diagnostic only: leaving it set would silently change every later
+          // join in this boot.
+          NetworkStartup::setJoinSecurityVariant(0);
+        }
+      } else if (cmd == "PHYRESET") {
+        // Device-side recovery for a radio that associates nowhere: the PHY calibration
+        // lives in NVS, survives every reflash, and a bad-but-valid blob is not re-derived
+        // by the driver. Erasing it makes the next boot recalibrate from scratch.
+        const esp_err_t err = esp_phy_erase_cal_data_in_nvs();
+        logSerial.printf("PHYRESET erase=%d, rebooting\n", static_cast<int>(err));
+        delay(300);
+        esp_restart();
+      } else if (cmd == "WIFINVS") {
+        // Wipes the driver's own NVS configuration (not the credential store, which is a
+        // card file). Same reason: a stale blob the firmware never wrote. Goes through the
+        // radio owner like every other driver command.
+        const int err = NetworkStartup::restoreDriverConfig();
+        logSerial.printf("WIFINVS restore=%d, rebooting\n", err);
+        delay(300);
+        esp_restart();
+      } else if (cmd.startsWith("WIFILAST")) {
+        // Mark a saved credential as "last connected" without joining it. The release
+        // builds' WIFICONNECT resolves the credential through lastConnectedSsid, which is
+        // only written on a successful join -- so an A/B against an older image cannot
+        // select a network that never connected. This writes the field, nothing else.
+        WIFI_STORE.loadFromFile();
+        const int idx = cmd.substring(8).toInt();
+        const auto cred = WIFI_STORE.getCredentialAt(static_cast<size_t>(idx));
+        if (!cred.has_value()) {
+          logSerial.printf("WIFILAST no credential at %d\n", idx);
+        } else {
+          WIFI_STORE.setLastConnectedSsid(cred->ssid);
+          logSerial.printf("WIFILAST ok idx=%d\n", idx);
+        }
+      } else if (cmd == "WIFISCAN") {
+        // Per-BSSID view of what the air actually advertises. One SSID can carry several
+        // BSSIDs with different security, and the join picks one of them; without this the
+        // logs only ever show the first match. BSSID is reduced to its last two octets --
+        // enough to tell entries apart, not enough to be a useful identifier on its own.
+        WIFI_STORE.loadFromFile();
+        const int found = WiFi.scanNetworks();
+        logSerial.printf("WIFISCAN %d networks\n", found);
+        for (int i = 0; i < found; i++) {
+          const String ssid = WiFi.SSID(i);
+          if (!WIFI_STORE.hasSavedCredential(ssid.c_str())) continue;
+          char net[24];
+          wifi_attempt::describeSsid(ssid.c_str(), net, sizeof(net));
+          const uint8_t* b = WiFi.BSSID(i);
+          logSerial.printf("WIFISCAN saved network=%s auth=%d rssi=%d ch=%d bssid=..%02x%02x\n", net,
+                           static_cast<int>(WiFi.encryptionType(i)), static_cast<int>(WiFi.RSSI(i)),
+                           static_cast<int>(WiFi.channel(i)), b ? b[4] : 0, b ? b[5] : 0);
+        }
+        WiFi.scanDelete();
       } else if (cmd == "WIFI") {
         activityManager.pushActivityWith<WifiSelectionActivity>(renderer, mappedInputManager, false, false);
 #if defined(BOARD_HAS_PSRAM)
@@ -3364,86 +3449,14 @@ void loop() {
         // NeedsWifi without a retry loop or reconnect attempts.
         NetworkStartup::shutdownStation();
         LOG_INF("NET", "debug: radio forced off");
-#if defined(BOARD_HAS_PSRAM) && defined(CROSSPOINT_BOOKSOURCE_JJWXC)
       } else if (cmd == "JJCACHECLEAR") {
-        // The queue is a service-owned file, not screen state: driving it through the
-        // current activity made this a silent no-op whenever the JJWXC app was not the
-        // foreground screen.
-        logSerial.printf("JJCACHECLEAR -> %d\n", jjwxc_cache_service::clearAll() ? 1 : 0);
+        if (auto* activity = activityManager.currentActivityPtr()) activity->debugClearJjwxcCacheQueue();
       } else if (cmd == "JJCACHEPAUSE") {
-        logSerial.printf("JJCACHEPAUSE -> %d\n", jjwxc_cache_service::pauseByUser() ? 1 : 0);
+        if (auto* activity = activityManager.currentActivityPtr()) activity->debugPauseJjwxcCacheQueue();
       } else if (cmd == "JJCACHERESUME") {
-        logSerial.printf("JJCACHERESUME -> %d\n", jjwxc_cache_service::resumeByUser() ? 1 : 0);
+        if (auto* activity = activityManager.currentActivityPtr()) activity->debugResumeJjwxcCacheQueue();
       } else if (cmd == "JJCACHESTATUS") {
-        JjwxcCacheQueue::Item rows[JjwxcCacheQueue::kMaxItems];
-        size_t rowCount = 0;
-        jjwxc_cache_service::Status st;
-        if (!jjwxc_cache_service::snapshot(rows, JjwxcCacheQueue::kMaxItems, rowCount, st)) {
-          logSerial.printf("JJCACHESTATUS snapshot failed\n");
-        } else {
-          logSerial.printf("JJCACHESTATUS badge=%d active=%d paused=%d rows=%u idx=%u ord=%u done=%u/%u para=%u/%u req=%u\n",
-                           static_cast<int>(st.badge), st.workerActive ? 1 : 0, st.userPaused ? 1 : 0,
-                           static_cast<unsigned>(rowCount), static_cast<unsigned>(st.itemIndex),
-                           static_cast<unsigned>(st.curOrdinal), static_cast<unsigned>(st.doneChapters),
-                           static_cast<unsigned>(st.totalChapters), static_cast<unsigned>(st.doneParagraphs),
-                           static_cast<unsigned>(st.totalParagraphs), static_cast<unsigned>(st.requests));
-          for (size_t i = 0; i < rowCount; ++i) {
-            const auto& it = rows[i];
-            logSerial.printf("  row%u novel=%.15s kind=%d state=%d ch=%u/%u para=%u/%u retry=%u err=%.40s\n",
-                             static_cast<unsigned>(i), it.novelId, static_cast<int>(it.kind),
-                             static_cast<int>(it.state), static_cast<unsigned>(it.doneChapters),
-                             static_cast<unsigned>(it.totalChapters), static_cast<unsigned>(it.doneParagraphs),
-                             static_cast<unsigned>(it.totalParagraphs), static_cast<unsigned>(it.retryAtEpoch),
-                             it.lastError);
-          }
-        }
-#if CROSSPOINT_SERIAL_BENCH
-      } else if (cmd.startsWith("JJMOCKBOOK")) {
-        // The synthetic-book fixture (src/jjwxc/app/JjwxcMockBook.*). It installs a catalogue
-        // on the card and queues it, so the background whole-book tail -- chapter files, the
-        // hardware-wrapped content key, the packager, spine.bin -- can be proven without
-        // downloading a real novel. Nothing here opens a socket, and the fixture answers only
-        // its own novel id, so a queued real book is unaffected.
-        //
-        // Bench-only on purpose: a release image must not be able to fabricate a book.
-        String rest = cmd.substring(10);
-        rest.trim();
-        // "<chapters> [fresh]"; `fresh` wipes the fixture's own book first so the whole tail
-        // can be replayed from nothing instead of reporting an incremental skip.
-        const int space = rest.indexOf(' ');
-        String countArg = space > 0 ? rest.substring(0, space) : rest;
-        String modeArg = space > 0 ? rest.substring(space + 1) : String();
-        countArg.trim();
-        modeArg.trim();
-        const bool fresh = modeArg == "fresh";
-        const uint32_t chapters =
-            countArg.length() > 0 ? static_cast<uint32_t>(countArg.toInt()) : jjwxc_mock::kDefaultChapters;
-        uint32_t made = 0;
-        const char* why = "unknown";
-        if (!jjwxc_mock::createBook(chapters, fresh, made, &why)) {
-          logSerial.printf("JJMOCKBOOK failed: %s\n", why);
-        } else {
-          const auto result = jjwxc_cache_service::enqueue(jjwxc_mock::kNovelId, nullptr, 0, made - 1,
-                                                           JjwxcCacheQueue::Kind::Chapters);
-          logSerial.printf("JJMOCKBOOK novel=%s chapters=%u fresh=%d enqueue=%d fixture=1 network=0\n",
-                           jjwxc_mock::kNovelId, static_cast<unsigned>(made), fresh ? 1 : 0,
-                           static_cast<int>(result));
-        }
-      } else if (cmd == "JJMOCKWIPE") {
-        // Remove the fixture's book from the card (chapters, index, EPUB, key). Scoped to the
-        // fixture's own novel id inside JjwxcMockBook.cpp, so this cannot delete a real book --
-        // and the bench session needs it, or a finished test leaves a fake title on the shelf.
-        logSerial.printf("JJMOCKWIPE -> %d\n", jjwxc_mock::wipe() ? 1 : 0);
-      } else if (cmd == "JJMOCKSTATUS") {
-        logSerial.printf("JJMOCKSTATUS installed=%d chapters=%u\n", jjwxc_mock::installed() ? 1 : 0,
-                         static_cast<unsigned>(jjwxc_mock::chapterCount()));
-      } else if (cmd == "JJMOCKOFF") {
-        // Removing the fixture makes every chapter request refuse, so a queue row left behind
-        // fails loudly instead of serving canned chapters to a run someone is triaging.
-        jjwxc_mock::uninstall();
-        logSerial.printf("JJMOCKOFF installed=%d\n", jjwxc_mock::installed() ? 1 : 0);
-#endif
-#endif  // BOARD_HAS_PSRAM && CROSSPOINT_BOOKSOURCE_JJWXC (the queue commands above)
+        if (auto* activity = activityManager.currentActivityPtr()) activity->debugJjwxcCacheQueueStatus();
       } else if (cmd == "EMOJI") {
         // Temporary on-device probe for the bundled emoji fallback: the message
         // page draws through drawText(), so this exercises font + per-run split.
@@ -3578,7 +3591,7 @@ void loop() {
           LOG_INF("DBG", "MAKEPDF wrote %u bytes", static_cast<unsigned>(sizeof(kPdf) - 1));
         }
       } else if (cmd == "PDF" || cmd.startsWith("PDF ")) {
-        String openPath = "/BOOKS/test.pdf";
+        String openPath = "/BOOKS/bench.pdf";
         if (cmd.length() > 4) {
           openPath = cmd.substring(4);
           openPath.trim();
@@ -3612,7 +3625,7 @@ void loop() {
         PdfReaderActivity::debugInitialPage = page;
         LOG_ERR("PDF", "serial CMD:PDFNOTE seeding a note on page %d", page + 1);
         activityManager.pushActivityWith<PdfReaderActivity>(
-            renderer, mappedInputManager, "/BOOKS/test.pdf", false);
+            renderer, mappedInputManager, "/BOOKS/bench.pdf", false);
       } else if (cmd.startsWith("PDFHL")) {
         int page = 0;
         const int space = cmd.indexOf(' ');
@@ -3622,13 +3635,13 @@ void loop() {
         PdfReaderActivity::debugInitialPage = page;
         LOG_ERR("PDF", "serial CMD:PDFHL seeding a highlight on page %d", page + 1);
         activityManager.pushActivityWith<PdfReaderActivity>(
-            renderer, mappedInputManager, "/BOOKS/test.pdf", false);
+            renderer, mappedInputManager, "/BOOKS/bench.pdf", false);
       } else if (cmd == "SELFTEST") {
         PdfReaderActivity::debugSelfTest = true;
         PdfReaderActivity::debugInitialPage = -1;
         LOG_ERR("PDF", "serial CMD:SELFTEST walking every page");
         activityManager.pushActivityWith<PdfReaderActivity>(
-            renderer, mappedInputManager, "/BOOKS/test.pdf", false);
+            renderer, mappedInputManager, "/BOOKS/bench.pdf", false);
       } else if (cmd == "REFLOW") {
         PdfReaderActivity::debugReflowEnabled = true;
         LOG_ERR("PDF", "serial CMD:REFLOW enabled for the next page render");
@@ -3640,7 +3653,7 @@ void loop() {
         PdfReaderActivity::debugInitialPage = -1;
         LOG_ERR("PDF", "serial CMD:PDFCACHE rebuilding the big-PDF cache");
         activityManager.pushActivityWith<PdfReaderActivity>(
-            renderer, mappedInputManager, "/BOOKS/test.pdf", false);
+            renderer, mappedInputManager, "/BOOKS/bench.pdf", false);
       } else if (cmd.startsWith("PRUNE")) {
         // "CMD:PRUNE <book path>": run the product's per-book cache clear and report what
         // it kept.  This is the check that matters for that action -- a cleared cache must
@@ -3682,7 +3695,7 @@ void loop() {
         if (Storage.exists(stale.c_str())) Storage.remove(stale.c_str());
         LOG_ERR("PDF", "serial CMD:PDFBIG opening big PDF at page %d", page + 1);
         activityManager.pushActivityWith<PdfReaderActivity>(
-            renderer, mappedInputManager, "/BOOKS/test.pdf", false);
+            renderer, mappedInputManager, "/BOOKS/bench.pdf", false);
       } else if (cmd.startsWith("PDFSEL ")) {
         // ★ The trailing space is load-bearing: "PDFSELACTION" also starts with
         // "PDFSEL", and with a bare prefix here every chip / key-widen code fell into

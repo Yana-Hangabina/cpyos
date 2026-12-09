@@ -410,8 +410,10 @@ void KOReaderSyncActivity::performUpload() {
     result = KOReaderSyncClient::updateProgress(progress);
   }
 
-  // Drop the radio while user reads the result; full teardown happens at silent reboot.
-  esp_wifi_stop();
+  // Drop the radio while user reads the result; full teardown happens at silent
+  // reboot. Through the owner: a raw esp_wifi_stop() here was a driver command
+  // outside the gate, concurrent with whatever else owned the station.
+  NetworkStartup::stopStation();
 
   if (result != KOReaderSyncClient::OK) {
     {
@@ -447,7 +449,8 @@ void KOReaderSyncActivity::onEnter() {
   }
 
   // Past this point every path uses WiFi.
-  NetworkStartup::prepare(renderer);
+  // No reclaim here: an existing link needs no headroom, and the not-connected
+  // path joins through the sheet, whose setMode() reclaims at that moment.
   wifiActivated = true;
 
   // Check if already connected (e.g. from settings page auth)

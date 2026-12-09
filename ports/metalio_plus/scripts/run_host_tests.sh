@@ -35,6 +35,9 @@ python3 -m unittest ports.metalio_plus.test.test_package_metalio_plus \
                    ports.metalio_plus.test.test_pdf_port \
                    ports.metalio_plus.test.test_flash_plus_data \
                    ports.metalio_plus.test.test_stage_port_packs \
+                   ports.metalio_plus.test.test_build_factory_image \
+                   ports.metalio_plus.test.test_publish_cloudzao \
+                   ports.metalio_plus.test.test_verify_cloudzao_feed \
                    ports.metalio_plus.test.test_data_layout
 
 bundle="$root/../../artifacts/cpyos-metalio-plus-0.0.0-untested.zip"
@@ -121,6 +124,9 @@ bash ports/metalio_plus/test/run_font_store_test.sh
 echo "== CloudZao installed-resource record (ASan/UBSan)"
 bash ports/metalio_plus/test/run_plus_resources_record_test.sh
 
+echo "== CloudZao factory-image layout probe (ASan/UBSan)"
+bash ports/metalio_plus/test/run_ota_image_layout_test.sh
+
 echo "== two-finger pinch classification (ASan/UBSan)"
 bash ports/metalio_plus/test/run_touch_pair_test.sh
 
@@ -130,5 +136,8 @@ if [[ -n "${KIIKOREAD_RC110_DIR:-}" ]]; then
       --tree "$KIIKOREAD_RC110_DIR" --json >/dev/null
   echo "inventory ok"
 fi
+
+echo "== audio decoders (WAV/MP3/OGG)"
+bash ports/metalio_plus/test/media_decode_host_test/run_media_decode_host_test.sh
 
 echo "all host tests passed"

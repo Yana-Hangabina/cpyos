@@ -462,7 +462,14 @@ void releasePinnedPointSizes() {
   for (uint8_t pt = 10; pt <= 34; ++pt) g_pinnedPointSizes[pt] = false;
 }
 
-void release(GfxRenderer& renderer) {
+void releaseFaces(GfxRenderer& renderer) {
+  // The radio's reserve. Keep the pack itself (buffer + source + ready): the faces
+  // are rebuilt by typography::apply() -> configure() from the resident buffer, so a
+  // reclaim/restore cycle costs a few hundred ms of face setup instead of re-reading
+  // the 300 KB pack. Measured on readpico: with the driver resident the sheet's own
+  // scan/list leaves the join 5.4 KB of DMA; these faces are the UI's CJK reserve and
+  // were never part of the reclaim, which is why releasing the SD fonts alone could
+  // not feed the handshake.
   releasePreviewFaces(renderer);
   for (const auto& entry : g_fonts) {
     for (const int id : entry.fontIds) {
@@ -472,6 +479,10 @@ void release(GfxRenderer& renderer) {
   }
   g_fonts.clear();
   releasePinnedPointSizes();
+}
+
+void release(GfxRenderer& renderer) {
+  releaseFaces(renderer);
 #if defined(CROSSPOINT_FONT_PACK_EMBEDDED)
   if (g_packBuffer != nullptr) {
     heap_caps_free(g_packBuffer);

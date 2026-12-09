@@ -141,7 +141,14 @@ def main() -> int:
             continue
         entry = matches[0]
         directory = pathlib.Path(entry.get('directory', str(root)))
-        result = subprocess.run(command_for(entry, source), cwd=directory,
+        # The compile runs with the build directory as its cwd, so a repo-relative
+        # source would be looked up there: cc1plus answers "No such file or directory"
+        # and the report reads as a broken tree, not as a wrong path. The entry's own
+        # 'file' field is what that directory is relative to.
+        absolute = pathlib.Path(entry['file'])
+        if not absolute.is_absolute():
+            absolute = directory / absolute
+        result = subprocess.run(command_for(entry, str(absolute)), cwd=directory,
                                 capture_output=True, text=True)
         label = source.split('/')[-1]
         if result.returncode == 0:

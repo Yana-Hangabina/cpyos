@@ -1,9 +1,15 @@
 # Native ELF plugins (Phase 1)
 
 Status: **e4plus (ESP32-S31) implemented, built, flashed and on-device tested
-2026-11-17.** Read Pico has the Phase 0 host (`readpico_plugins`); the shared
-Phase 1 host/activities are compiled there too but have not been run on that
-board.
+2026-11-17.** Read Pico's runtime was exercised through the `readpico_plugins`
+bench image; since 2026-12-02 the shipping target `readpico_pdf_jjwxc` also
+compiles it (shared `[readpico_plugin_runtime]` block in `platformio.ini`), so
+the release image has the same Plugins tile, catalog and ELF loader as the Plus
+shell. That release image was built but not flashed in this round.
+
+Both shipping images therefore treat the six games as plugin packages: their
+built-in sources are excluded (see "Full migration" below), and the packages are
+installed from the catalog or a card-side `catalog.txt`.
 
 ## Package
 
@@ -310,15 +316,17 @@ Read Pico in this round.
 
 ### Full migration: built-ins removed from plugin-runtime images
 
-Plugin-runtime builds (`readpico_plugins`; Plus with `CPYOS_SHELL_DEMO=1`) no
-longer compile the six built-in games:
+Plugin-runtime builds (`readpico_plugins`; the Read Pico release target
+`readpico_pdf_jjwxc`; Plus with `CPYOS_SHELL_DEMO=1`) no longer compile the six
+built-in games:
 
 - `ActivityManager` includes and `goTo*` definitions, and `AppCatalog` rows and
   open callbacks, are gated on `CROSSPOINT_PLUGIN_RUNTIME`.
 - The Plus app CMakeLists excludes
   `apps/{2048,sokoban,gomoku,minesweeper,sudoku,chinese-chess}` via
-  `list(FILTER ... EXCLUDE)`; `readpico_plugins` uses the equivalent
-  `build_src_filter` entries.
+  `list(FILTER ... EXCLUDE)`; both Read Pico plugin-runtime envs (the bench
+  target and the release target) take the exclusion from the shared
+  `[readpico_plugin_runtime]` `build_src_filter` block.
 - Read Pico's `MINES` / `SOKOBAN` / `2048` bench hooks are disabled in the same
   configuration.
 - Do **not** exclude `GameUi.cpp`: reading-stats and avatar still use
@@ -333,8 +341,34 @@ Verified after removal: e4plus image dropped from 6,126,144 B to **6,015,328 B**
 the six symbols are absent. The Xtensa packages still need installation on a
 connected Read Pico.
 
-Non-plugin builds keep the built-in games as a rollback path until the plugin
-versions reach feature parity and the plugin runtime becomes the default.
+Non-plugin builds (`readpico`, `readpico_jjwxc`, `readpico_pdf`) keep the
+built-in games as a rollback path.
+
+### Release parity (2026-12-02)
+
+`readpico_pdf_jjwxc` takes the runtime from `[readpico_plugin_runtime]`; the
+Plus release already had it. Measured on the dev tree:
+
+| image | Flash | firmware.bin | RAM |
+|---|---|---|---|
+| `readpico_pdf_jjwxc` | 6,011,683 / 6,291,456 B (95.6%) | 6,016,944 B | 99,584 / 327,680 B (30.4%) |
+| Plus release (0.8.8) | 6,594,080 B / slot 6,684,672 B | — | — |
+
+The Read Pico ELF contains `PluginHost::start`, `native_plugins::scan`,
+`PluginCatalog` and `esp_elf_*`, and none of the six built-in game activity
+symbols. The plus check used `strings` on the shipped
+`cpyos-plus-0.8.8-e4p.bin` (plugin root, `PEXT1`, `plugin.elf` present).
+
+The default remote catalog is the rolling asset-only release
+`https://github.com/Yana-Hangabina/cpyos/releases/download/plugin-catalog/manifest-v1.txt`.
+It exists because `site/plugins/**` is excluded from the release-tree sync, so
+Pages never carried the packages. The tag matches neither `cpyos-X.Y.Z` nor
+`cpyos-plus-*` and is created with `--latest=false` (then `cpyos-<ver>` is
+re-pinned as latest, so Read Pico's OTA entrypoint keeps working). Publishing and
+the local/remote checker are documented in `plugins/catalog/README.md`;
+`scripts/verify_plugin_catalog.py --remote` validates the PEXT1 rows, both
+architectures per id, local and remote size/SHA-256, and the ELF machine word.
+A card-side `/.crosspoint/plugins/catalog.txt` still overrides the URL.
 
 
 ### Tool drawer, app visibility and plugin i18n
@@ -359,3 +393,80 @@ are required. Older plugins ignore the field through `struct_size`; the
 The six game packages now use it for titles, score, wins/clears, restart and
 input hints. Board glyphs, piece characters and digits remain language-neutral.
 The plugin manager also uses the localized game titles for installed/catalog rows.
+
+## Format converter plugins (ABI v2)
+
+The converter extension is **append-only**: `CPYOS_PLUGIN_API_VERSION` stays
+`1`, so every existing game package still sees the value it was compiled with.
+New fields are appended to `CpyosPluginApi` and must be guarded with
+`CPYOS_HAS_FIELD()` / `struct_size` by the plugin. The manifest uses
+`api: 2` only as a package-level requirement so an old host rejects a converter
+at scan time instead of launching it into a missing service.
+
+The host owns both paths. `PluginLaunchRequest{sourcePath, convert}` opens the
+selected source read-only and creates one hidden `.part` output next to it;
+`PluginHost` exposes only:
+
+- `capabilities()` — `CPYOS_CAP_CONVERT_SOURCE|OUTPUT` for a conversion launch;
+- `source_name()/source_size()/source_read(offset, …)` — random access, 64 KiB
+  per call, no path. A converter must loop for anything larger: a single read of
+  a 181 KB MOBI image section fails with `CPYOS_PLUGIN_ERR_RANGE` on hardware
+  while succeeding on the host harness;
+- `output_name()/output_write(…)/output_finish(commit)` — one sequential output,
+  64 KiB per call, capped at 512 MiB; `output_write()` returns a
+  `CpyosPluginStatus` (`CPYOS_PLUGIN_OK == 0`), **not** a byte count; commit is
+  an atomic rename, abort/failure deletes the temporary.
+
+Converter manifests declare `kind: "converter"`, `input_extensions` (never a
+native reader extension), `output: "epub"` and `requires`. `AppCatalog` keeps
+converters out of the app drawer; the file browser queries the scan cache for a
+converter per extension and launches `PluginActivity` with a conversion
+request. A successful conversion returns `ConvertedBookResult`; the browser
+reloads and opens the EPUB.
+
+`/.crosspoint/plugin_convert/index.txt` records source → EPUB, source size and
+mtime. The file browser hides the generated EPUB row while its source exists,
+and a tap reuses the existing conversion until the source changes. Missing
+sources are pruned on the next folder load, which makes the generated EPUB
+visible again. Conversion never deletes or modifies the source.
+
+Reference packages live in `plugins/native/kindle/` (`mobi`, `azw3`, `fb2`;
+Xtensa and RISC-V). FB2 is now an external converter too: the core no longer
+links `lib/Fb2` or lists `.fb2` in the file browser. XTC/XTCH and CBZ remain
+native raster readers for now; externalizing them needs an image-page EPUB
+converter (the plugin can copy/decode page bitmaps), not the text pipeline. They are built with `./build.sh xtensa|riscv32` and contain no libc
+imports. Read Pico's shipping `readpico_pdf_jjwxc` image now includes the
+plugin runtime (`readpico_pdf_jjwxc_plugins` is kept as an alias); the Plus
+shell image already compiles the runtime.
+
+### Hardware validation (Metalio E-INK4 Plus, 2026-12-03)
+
+Flashed both app slots (`build_shell`, `feat-plugin-formats`) and converted, on
+the device, `test-v4.mobi` (MOBI6/PalmDOC), `test-early.azw` (early AZW),
+`test.fb2` and the 231 KB KF8 `Sway.azw3`. All four opened in the reader with
+TOC, CSS and images; the generated `Sway.epub` is byte-identical to the host
+converter output (same 217,192 B and FNV-1a `344ad7d7`). Generated EPUBs are
+hidden in `/plugin-test`, and a second tap reopens the EPUB without launching
+the converter. The existing 2048 package still launches (ABI v1 path intact).
+
+Four defects only showed up on hardware (all fixed in this tree):
+
+1. `output_write()` returns `CPYOS_PLUGIN_OK` (0), not the byte count. A plugin
+   that passes it through as "bytes written" fails every conversion at the
+   first 32 KB flush; the POSIX test harness returns `fwrite`'s count, so the
+   bug is invisible on the host.
+2. `source_read()` is capped at 64 KiB per call. Reading a whole PDB section
+   (the 181 KB cover) returns `CPYOS_PLUGIN_ERR_RANGE`; use a chunked read loop
+   (`ktl_read_exact` in the reference converter).
+3. The S31 plugin task stack is 24 KB and not PSRAM-backed. Multi-KB cursor /
+   render / INDX tables must live on the heap; an attempt to move the task stack
+   into PSRAM asserted inside the ELF loader before the first frame, so the
+   port keeps it internal.
+4. The SD VFS on this port rejects `rename()` onto an existing file. The
+   registry writer must remove the old index and retry; otherwise only the
+   first conversion ever persists.
+
+`ConvertedBooks::refresh()` had a host-visible logic bug too: it moved every
+entry into a temporary vector and, when nothing was pruned, discarded the
+vector but not the move, leaving empty entries behind. That broke both hiding
+and reuse until it only moves when an entry is actually stale.

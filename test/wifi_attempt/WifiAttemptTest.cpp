@@ -89,12 +89,93 @@ void testPolledFailure() {
         "without an event clock the previous behaviour stands");
 }
 
+void testRejectionNeedsToPersist() {
+  // Measured on the real AP: the first join ends in AUTH_FAIL and the driver's own
+  // retry has the link up ~4.4 s later. A sheet that reports the first event sits on
+  // 「连接失败」 for a device the access point has already associated.
+  check(!wifi_attempt::rejectionIsConclusive(0), "a rejection seen for 0 ms is not a verdict");
+  check(!wifi_attempt::rejectionIsConclusive(4400), "the measured 4.4 s retry window is still waiting");
+  check(!wifi_attempt::rejectionIsConclusive(wifi_attempt::kRejectionConfirmMs - 1),
+        "the last millisecond before the bound is still waiting");
+  check(wifi_attempt::rejectionIsConclusive(wifi_attempt::kRejectionConfirmMs),
+        "at the bound the rejection is reported");
+}
+
+void testSecurityProfiles() {
+  using P = wifi_attempt::SecurityProfile;
+  check(wifi_attempt::securityProfileFor(wifi_attempt::kAuthWpa3Psk) == P::PmfRequired,
+        "WPA3-only requires PMF");
+  check(wifi_attempt::securityProfileFor(wifi_attempt::kAuthWpa2Psk) == P::Default,
+        "WPA2 does not require PMF (requiring it would refuse WPA2-only APs)");
+  check(wifi_attempt::securityProfileFor(wifi_attempt::kAuthWpa2Wpa3Psk) == P::Default,
+        "the transition network stays on the default profile");
+  check(wifi_attempt::securityProfileFor(wifi_attempt::kAuthWpa2Enterprise) == P::Unsupported,
+        "enterprise is named unsupported instead of failing as a generic error");
+  check(wifi_attempt::securityProfileFor(wifi_attempt::kAuthWep) == P::Unsupported,
+        "WEP is below the driver's floor");
+  check(wifi_attempt::securityProfileFor(wifi_attempt::kAuthWpaPsk) == P::Unsupported,
+        "WPA-only is below the driver's floor");
+  check(wifi_attempt::securityProfileFor(-1) == P::Default,
+        "an SSID with no scan result keeps the shipping default");
+}
+
 void testStatusNumbersMatchTheCore() {
   // These are the values wl_status_t actually has; a silent change upstream
   // would make every rule above compare the wrong numbers.
+  check(wifi_attempt::kStatusIdle == 0, "WL_IDLE_STATUS is 0");
   check(wifi_attempt::kStatusNoSsidAvail == 1, "WL_NO_SSID_AVAIL is 1");
+  check(wifi_attempt::kStatusConnected == 3, "WL_CONNECTED is 3");
   check(wifi_attempt::kStatusConnectFailed == 4, "WL_CONNECT_FAILED is 4");
+  check(wifi_attempt::kStatusConnectionLost == 5, "WL_CONNECTION_LOST is 5");
   check(wifi_attempt::kStatusDisconnected == 6, "WL_DISCONNECTED is 6");
+  check(wifi_attempt::kStatusStopped == 254, "WL_STOPPED is 254");
+  check(wifi_attempt::kStatusNoShield == 255, "WL_NO_SHIELD is 255");
+}
+
+void testLinkPhase() {
+  using P = wifi_attempt::Phase;
+  // The shape of the field report: the core only writes WL_CONNECTED on GOT_IP and
+  // sits on WL_IDLE_STATUS between association and an address (STA.cpp:128/:183), so
+  // a caller that reads one field cannot tell "still working on it" from "rejected",
+  // and times the whole thing with one short deadline.
+  check(wifi_attempt::phaseFrom(wifi_attempt::kStatusConnected, true, false) == P::Ready,
+        "an address is Ready whatever the driver says");
+  check(wifi_attempt::phaseFrom(wifi_attempt::kStatusIdle, true, false) == P::Associated,
+        "a link without an address is progress, not a failure");
+  check(wifi_attempt::phaseFrom(wifi_attempt::kStatusDisconnected, true, false) == P::Associated,
+        "what the driver reports outranks what the core last stored");
+
+  // WiFiSTAClass::begin() returns STA.status() -- and the field can hold
+  // WL_IDLE_STATUS from the moment the join is *issued*, long before anything is
+  // associated. So the status alone must never be read as a link.
+  check(wifi_attempt::phaseFrom(wifi_attempt::kStatusIdle, false, false) == P::Joining,
+        "WL_IDLE_STATUS without a driver link is still joining");
+  check(wifi_attempt::phaseFrom(wifi_attempt::kStatusDisconnected, false, false) == P::Joining,
+        "no link and no verdict is a wait, not a failure");
+
+  // Rejections: only when the disconnect-event clock dates them to this attempt.
+  check(wifi_attempt::phaseFrom(wifi_attempt::kStatusConnectFailed, false, false) == P::Joining,
+        "a parked CONNECT_FAILED with no new event does not end this attempt");
+  check(wifi_attempt::phaseFrom(wifi_attempt::kStatusConnectFailed, false, true) == P::Rejected,
+        "a failure this attempt owns is a rejection");
+  check(wifi_attempt::phaseFrom(wifi_attempt::kStatusNoSsidAvail, false, true) == P::Rejected,
+        "NO_SSID_AVAIL this attempt owns is a rejection");
+  // The value the sheet used to be blind to: the core turns 802.11 reasons 200 and
+  // 204 into WL_CONNECTION_LOST, which is neither of the two values it checked.
+  check(wifi_attempt::phaseFrom(wifi_attempt::kStatusConnectionLost, false, true) == P::Rejected,
+        "WL_CONNECTION_LOST is a rejection, not an invisible wait");
+
+  // A stopped station is a different problem from a rejected join, and the message
+  // the user gets must not blame their network for it.
+  check(wifi_attempt::phaseFrom(wifi_attempt::kStatusStopped, false, true) == P::DriverDown,
+        "a stopped station reads as down even with a live rejection parked");
+  check(wifi_attempt::phaseFrom(wifi_attempt::kStatusNoShield, false, false) == P::DriverDown,
+        "no shield reads as down");
+
+  check(wifi_attempt::phaseMeansStillWaiting(P::Joining) && wifi_attempt::phaseMeansStillWaiting(P::Associated),
+        "both halves of the wait are waits");
+  check(!wifi_attempt::phaseMeansStillWaiting(P::Rejected) && !wifi_attempt::phaseMeansStillWaiting(P::Ready),
+        "an answer is not a wait");
 }
 
 void testFailureClassification() {
@@ -114,6 +195,12 @@ void testFailureClassification() {
         "reason 15 (4-way handshake timeout) is a timeout");
   check(wifi_attempt::classifyFailure(wifi_attempt::kStatusConnectFailed, 0, false) == K::Timeout,
         "CONNECT_FAILED with no reason is a timeout, not a generic error");
+  check(wifi_attempt::classifyFailure(wifi_attempt::kStatusConnectionLost, 0, false) == K::Timeout,
+        "CONNECTION_LOST with no reason is a timeout, not a generic error");
+  check(wifi_attempt::classifyFailure(wifi_attempt::kStatusDisconnected, 204, false) == K::Timeout,
+        "reason 204 is a timeout even while the stored status says disconnected");
+  check(wifi_attempt::classifyFailure(wifi_attempt::kStatusDisconnected, 200, false) == K::Timeout,
+        "reason 200 (beacon timeout) is a timeout");
   check(wifi_attempt::classifyFailure(wifi_attempt::kStatusDisconnected, 0, false) == K::General,
         "no failure status and no reason stays generic");
 }
@@ -179,7 +266,10 @@ int main() {
   testStaleFailureIsNotAFailure();
   testIssuedPaths();
   testPolledFailure();
+  testRejectionNeedsToPersist();
+  testSecurityProfiles();
   testStatusNumbersMatchTheCore();
+  testLinkPhase();
   testFailureClassification();
   testPortReasonMapping();
   std::printf("wifi_attempt: %d checks, %d failures\n", checks, failures);

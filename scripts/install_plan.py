@@ -333,7 +333,8 @@ def build_readpico(release_dir: pathlib.Path, version: str, manifest_name: str =
 def build_plus(release_dir: pathlib.Path, version: str) -> dict:
     table = next((path for path in release_dir.glob('cpyos-plus-*-partition-table.bin')), None)
     firmware = next((path for path in release_dir.glob('cpyos-plus-*.bin')
-                     if 'partition-table' not in path.name and 'pdf' not in path.name), None)
+                     if 'partition-table' not in path.name and 'pdf' not in path.name
+                     and 'factory' not in path.name), None)
     if table is None and firmware is None:
         raise MissingDevice('no E-INK4 Plus firmware in the release directory')
     if table is None:

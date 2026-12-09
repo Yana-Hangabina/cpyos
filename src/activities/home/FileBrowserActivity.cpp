@@ -9,7 +9,9 @@
 #include <Utf8.h>
 
 #include <algorithm>
+#include <string_view>
 
+#include "../ActivityManager.h"
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
 #include "InxItemLayout.h"
@@ -26,11 +28,27 @@
 #include "util/BookCacheUtils.h"
 #include "util/BookFormat.h"
 #include "util/FileEditUtils.h"
+#if defined(CROSSPOINT_PLUGIN_RUNTIME)
+#include "activities/apps/plugins/PluginActivity.h"
+#include "plugins/ConvertedBooks.h"
+#include "plugins/PluginHost.h"
+#include "plugins/PluginManager.h"
+#endif
 
 namespace fui = freeink::ui;
 
 namespace {
 constexpr unsigned long GO_HOME_MS = 1000;
+
+/* File-browser row icon: audio files get the Lucide music note on the Plus,
+ * everything else keeps the existing format icon. The 48 px bitmap is contained
+ * in the row's icon box by the list renderer. */
+freeink::ui::BitmapRef fileRowIcon(const std::string& entry) {
+#if defined(CROSSPOINT_PLUS_PORT) && defined(CROSSMUX_UI_PROFILE_HIGH_DPI)
+  if (book_format::isAudioFile(entry)) return freeink::ui::bitmapFromIcon(icon_music_48);
+#endif
+  return listIconFor(UITheme::getFileIcon(entry));
+}
 constexpr size_t NAME_BUFFER_SIZE = 500;
 constexpr size_t MAX_COMPONENT_BYTES = 255;
 constexpr char MOVE_HERE_ENTRY[] = "\x01";
@@ -42,6 +60,18 @@ std::string cleanEntryName(std::string entry) {
 
 std::string joinPath(const std::string& parent, const std::string& name) {
   return parent == "/" ? "/" + name : parent + "/" + name;
+}
+
+std::string lowerExtension(std::string_view name) {
+  const size_t dot = name.find_last_of('.');
+  if (dot == std::string_view::npos || dot + 1 >= name.size()) return {};
+  std::string out;
+  out.reserve(name.size() - dot);
+  for (size_t i = dot; i < name.size(); ++i) {
+    const char c = name[i];
+    out.push_back(c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c);
+  }
+  return out;
 }
 }  // namespace
 
@@ -59,6 +89,11 @@ FileBrowserActivity::FileBrowserActivity(GfxRenderer& renderer, MappedInputManag
 void FileBrowserActivity::loadFiles() {
   prewarmedStart = -1;
   files.clear();
+#if defined(CROSSPOINT_PLUGIN_RUNTIME)
+  // One small registry read per folder load: it hides generated EPUB artifacts
+  // and lets a tap reuse an existing conversion without touching the card twice.
+  if (mode == Mode::Books) converted_books::refresh();
+#endif
 
   auto root = Storage.open(basepath.c_str());
   if (!root || !root.isDirectory()) {
@@ -99,11 +134,21 @@ void FileBrowserActivity::loadFiles() {
         case Mode::Books:
           if (FsHelpers::hasEpubExtension(filename) || FsHelpers::hasXtcExtension(filename) ||
               FsHelpers::hasTxtExtension(filename) || FsHelpers::hasMarkdownExtension(filename) ||
-              FsHelpers::hasCbzExtension(filename) || FsHelpers::hasFb2Extension(filename) ||
+              FsHelpers::hasCbzExtension(filename) ||
 #if defined(CROSSPOINT_MUPDF)
               FsHelpers::hasPdfExtension(filename) ||
 #endif
-              FsHelpers::hasImageExtension(filename)) {
+              FsHelpers::hasImageExtension(filename)
+#if defined(CROSSPOINT_PLUS_PORT)
+                  || book_format::isAudioFile(filename)
+#endif
+#if defined(CROSSPOINT_PLUGIN_RUNTIME)
+                  || native_plugins::converterForExtension(lowerExtension(filename)) != nullptr
+#endif
+          ) {
+#if defined(CROSSPOINT_PLUGIN_RUNTIME)
+            if (converted_books::isGeneratedEpub(joinPath(basepath, std::string(filename)))) continue;
+#endif
             files.emplace_back(filename);
           }
           break;
@@ -160,7 +205,7 @@ void FileBrowserActivity::rebuildRowItems() {
     fui::ListItem item;
     item.label = rowNames[i].c_str();
     if (!rowExtensions[i].empty()) item.value = rowExtensions[i].c_str();
-    if (files[i] != MOVE_HERE_ENTRY) item.icon = listIconFor(UITheme::getFileIcon(files[i]));
+    if (files[i] != MOVE_HERE_ENTRY) item.icon = fileRowIcon(files[i]);
     item.actionValue = static_cast<int16_t>(i);
     rowItems.push_back(item);
   }
@@ -647,6 +692,47 @@ void FileBrowserActivity::activateSelected() {
     return;
   }
 
+#if defined(CROSSPOINT_PLUGIN_RUNTIME)
+  if (mode == Mode::Books && browserState == BrowserState::Browsing) {
+    const std::string extension = lowerExtension(entry);
+    if (!extension.empty()) {
+      const native_plugins::PluginInfo* converter = native_plugins::converterForExtension(extension);
+      if (converter != nullptr) {
+        const std::string fullPath = basepath.back() == '/' ? basepath + entry : basepath + "/" + entry;
+        std::string existing;
+        if (converted_books::freshOutputFor(fullPath, &existing)) {
+          // The source has not changed since the last conversion: open the
+          // generated EPUB directly, with no converter UI and no duplicate row.
+          onSelectBook(existing);
+          return;
+        }
+        native_plugins::PluginInfo info = *converter;
+        PluginLaunchRequest request;
+        request.sourcePath = fullPath;
+        request.convert = true;
+        const bool started = startActivityForResultWith<PluginActivity>(
+            [this](const ActivityResult& result) {
+              if (const auto* converted = std::get_if<ConvertedBookResult>(&result.data)) {
+                {
+                  // The render task reads `files`; reload under the same lock
+                  // the other folder transitions use.
+                  RenderLock lock(*this);
+                  loadFiles();
+                }
+                requestUpdate();
+                onSelectBook(converted->epubPath);
+                return;
+              }
+              if (!result.isCancelled) showNotice(StrId::STR_FILE_OPERATION_FAILED);
+            },
+            std::move(info), std::move(request));
+        if (!started) showNotice(StrId::STR_FILE_OPERATION_FAILED);
+        return;
+      }
+    }
+  }
+#endif
+
   RenderLock lock(*this);
   if (basepath.back() != '/') basepath += "/";
   if (isDirectory) {
@@ -659,6 +745,12 @@ void FileBrowserActivity::activateSelected() {
   } else {
     const std::string fullPath = basepath + entry;
     lock.unlock();
+#if defined(CROSSPOINT_PLUS_PORT)
+    if (book_format::isAudioFile(fullPath)) {
+      activityManager.goToMusic(fullPath);
+      return;
+    }
+#endif
     onSelectBook(fullPath);
   }
 }
@@ -962,7 +1054,7 @@ void FileBrowserActivity::provideRow(void* ctx, const uint16_t index, fui::ListI
   if (self->rowExtBuf[0] != '\0') {
     item.value = self->rowExtBuf;
   }
-  item.icon = listIconFor(UITheme::getFileIcon(entry));
+  item.icon = fileRowIcon(entry);
   item.actionValue = static_cast<int16_t>(index);
 }
 

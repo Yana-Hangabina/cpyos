@@ -518,6 +518,29 @@ class EpubReaderActivity final : public ReaderActivity {
   int renderedSpineIndex_ = -1;
   int failedBuildSpine_ = -1;
 
+  // Reader fault state (a failed book open or a failed section build).
+  //
+  // The render task records the fault; the UI task owns recovery and input. This
+  // split is deliberate: remounting the card parks every FATFS descriptor and
+  // must not run under the render lock. It also makes a failed build an explicit
+  // screen instead of "the reader is up, but a centre tap opens the menu over
+  // stale cached page numbers".
+  enum class FaultKind : uint8_t { None, StorageIo, InvalidBook, OutOfMemory };
+  FaultKind faultKind_ = FaultKind::None;
+  bool loadFault_ = false;  // loadBook() failed and the activity stayed alive
+  bool faultRecoveryTried_ = false;
+  static FaultKind faultKindForBuildError(Section::BuildError error);
+  static FaultKind faultKindForLoadError(Epub::LoadError error);
+  bool faultActive() const;
+  bool faultRetryable() const;
+  void paintFaultCard();
+  bool handleFaultInput();
+  // Re-runs the failed work. allowRecovery=false is the automatic retry right
+  // after a successful remount: it must not remount again if this attempt fails,
+  // or a card that stays broken would remount forever.
+  void retryAfterFault(bool allowRecovery);
+  void clearFaultState();
+
   // Bumped every time the JJWXC comment sidecar is (re)loaded. Part of the page
   // cache key: a slot holds finished pixels, bubbles included, and must not be
   // reused after the counts it was built from changed.

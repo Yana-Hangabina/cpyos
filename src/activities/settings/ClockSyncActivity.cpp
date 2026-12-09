@@ -25,7 +25,7 @@ void ClockSyncActivity::onEnter() {
   syncedTime[0] = '\0';
 
   if (WiFi.status() == WL_CONNECTED) {
-    NetworkStartup::prepare(renderer);
+    // No reclaim: SNTP rides an existing link; the join path reclaims via setMode().
     requestUpdate();
     return;
   }

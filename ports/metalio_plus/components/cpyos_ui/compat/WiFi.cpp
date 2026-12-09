@@ -64,7 +64,14 @@ wifi_init_config_t leanInitConfig() {
     // management short buffers, aggregation) stays at the vendor defaults.
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     cfg.static_rx_buf_num = 2;
-    cfg.dynamic_rx_buf_num = 8;
+    // 16, not 8: eight dynamic buffers hold ~12 KB, while the TCP window is
+    // 32 KB, so any moment the hand-off to lwIP slips lets a burst overrun the
+    // pool. Measured 2026-12-08 on e4p: every sustained font transfer at
+    // 65-83 KB/s died after 20-90 s -- the association stayed up, every new
+    // connect timed out for ~90 s, and the same AP served the Mac at 10 MB/s
+    // throughout. Eight more buffers cost ~13 KB of internal RAM; the bring-up
+    // log reports ~67 KB free before them.
+    cfg.dynamic_rx_buf_num = 16;
     cfg.nvs_enable = false;  // reference S31 profile: RAM-only driver config
     // BA aggregation makes each static RX buffer carry the reorder window
     // (16 x 1700 B); two of those do not fit, and even the second plain buffer

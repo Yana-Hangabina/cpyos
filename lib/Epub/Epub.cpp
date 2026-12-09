@@ -643,6 +643,7 @@ bool Epub::openProtection() {
 
 bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
   LOG_DBG("EBP", "Loading ePub: %s", filepath.c_str());
+  loadError = LoadError::None;
 
   if (!openProtection()) return false;
 
@@ -652,6 +653,7 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
   cssParser = makeUniqueNoThrow<CssParser>(cachePath);
   if (!bookMetadataCache || !cssParser) {
     LOG_ERR("EBP", "OOM: EPUB metadata helpers");
+    loadError = LoadError::OutOfMemory;
     return false;
   }
 
@@ -661,14 +663,21 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
       if (!Txt::validateCache(filepath, cachePath, getCumulativeSpineItemSize(0))) {
         LOG_DBG("EBP", "TXT/MD cache invalid or outdated: %s", filepath.c_str());
         if (!buildIfMissing) {
+          loadError = LoadError::Format;
           return false;
         }
         bookMetadataCache = makeUniqueNoThrow<BookMetadataCache>(cachePath);
         if (!bookMetadataCache) {
           LOG_ERR("EBP", "OOM: TXT/MD metadata cache");
+          loadError = LoadError::OutOfMemory;
           return false;
         }
-        return Txt::buildTxtCache(filepath, cachePath, bookMetadataCache);
+        // Every failure inside the TXT index is a cache write (the raw text is
+        // only read); the rare chapter-count overflow is the one exception and
+        // still deserves a retryable storage card over "invalid book".
+        const bool built = Txt::buildTxtCache(filepath, cachePath, bookMetadataCache);
+        if (!built) loadError = LoadError::StorageIo;
+        return built;
       }
       LOG_DBG("EBP", "Loaded TXT/MD from cache: %s", filepath.c_str());
       return true;
@@ -703,10 +712,12 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
         bookMetadataCache = makeUniqueNoThrow<BookMetadataCache>(cachePath);
         if (!bookMetadataCache) {
           LOG_ERR("EBP", "OOM: BookMetadataCache (%u bytes)", static_cast<unsigned>(sizeof(BookMetadataCache)));
+          loadError = LoadError::OutOfMemory;
           return false;
         }
         if (!bookMetadataCache->load()) {
           LOG_ERR("EBP", "Failed to reload cache after CSS rebuild");
+          loadError = LoadError::Format;
           return false;
         }
         const bool cssCacheChanged =
@@ -729,11 +740,14 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
 
   // If we didn't load from cache above and we aren't allowed to build, fail now
   if (!buildIfMissing) {
+    loadError = LoadError::Format;
     return false;
   }
 
   if (Txt::isTxtOrMd(filepath)) {
-    return Txt::buildTxtCache(filepath, cachePath, bookMetadataCache);
+    const bool built = Txt::buildTxtCache(filepath, cachePath, bookMetadataCache);
+    if (!built) loadError = LoadError::StorageIo;
+    return built;
   }
 
   // Cache doesn't exist or is invalid, build it
@@ -745,6 +759,7 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
   // Begin building cache - stream entries to disk immediately
   if (!bookMetadataCache->beginWrite()) {
     LOG_ERR("EBP", "Could not begin writing cache");
+    loadError = LoadError::StorageIo;
     return false;
   }
 
@@ -753,15 +768,18 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
   BookMetadataCache::BookMetadata bookMetadata;
   if (!bookMetadataCache->beginContentOpfPass()) {
     LOG_ERR("EBP", "Could not begin writing content.opf pass");
+    loadError = LoadError::StorageIo;
     return false;
   }
   if (!parseContentOpf(bookMetadata)) {
     LOG_ERR("EBP", "Could not parse content.opf");
+    loadError = LoadError::Format;
     return false;
   }
   discoverCssFilesFromZip();
   if (!bookMetadataCache->endContentOpfPass()) {
     LOG_ERR("EBP", "Could not end writing content.opf pass");
+    loadError = LoadError::StorageIo;
     return false;
   }
   LOG_DBG("EBP", "OPF pass completed in %lu ms", millis() - opfStart);
@@ -770,6 +788,7 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
   const uint32_t tocStart = millis();
   if (!bookMetadataCache->beginTocPass()) {
     LOG_ERR("EBP", "Could not begin writing toc pass");
+    loadError = LoadError::StorageIo;
     return false;
   }
 
@@ -794,6 +813,7 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
 
   if (!bookMetadataCache->endTocPass()) {
     LOG_ERR("EBP", "Could not end writing toc pass");
+    loadError = LoadError::StorageIo;
     return false;
   }
   LOG_DBG("EBP", "TOC pass completed in %lu ms", millis() - tocStart);
@@ -801,6 +821,7 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
   // Close the cache files
   if (!bookMetadataCache->endWrite()) {
     LOG_ERR("EBP", "Could not end writing cache");
+    loadError = LoadError::StorageIo;
     return false;
   }
 
@@ -808,6 +829,7 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
   const uint32_t buildStart = millis();
   if (!bookMetadataCache->buildBookBin(filepath, bookMetadata)) {
     LOG_ERR("EBP", "Could not update mappings and sizes");
+    loadError = LoadError::StorageIo;
     return false;
   }
   LOG_DBG("EBP", "buildBookBin completed in %lu ms", millis() - buildStart);
@@ -829,10 +851,12 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
   bookMetadataCache = makeUniqueNoThrow<BookMetadataCache>(cachePath);
   if (!bookMetadataCache) {
     LOG_ERR("EBP", "OOM: BookMetadataCache (%u bytes)", static_cast<unsigned>(sizeof(BookMetadataCache)));
+    loadError = LoadError::OutOfMemory;
     return false;
   }
   if (!bookMetadataCache->load()) {
     LOG_ERR("EBP", "Failed to reload cache after writing");
+    loadError = LoadError::StorageIo;
     return false;
   }
 
