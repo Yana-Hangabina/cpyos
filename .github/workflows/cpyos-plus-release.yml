@@ -335,16 +335,22 @@ jobs:
           if [ "$STATUS" = test ]; then
             PRERELEASE=(--prerelease)
           fi
+          # A Plus-only tag must not take releases/latest from the device release:
+          # readpico-ota.json and readpico-packs.txt are consumed via latest/.
+          LATEST=()
+          if [[ "$TAG" == cpyos-plus-* ]]; then
+            LATEST=(--latest=false)
+          fi
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             # A combined cpyos-X.Y.Z release already carries the Read Pico notes;
             # only a standalone plus tag owns the body.
             gh release upload "$TAG" "dist/cpyos-plus/$BASE/"* --repo "$GITHUB_REPOSITORY" --clobber
             if [[ "$TAG" == cpyos-plus-* ]]; then
-              gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" "${NOTES_ARGS[@]}" "${PRERELEASE[@]}"
+              gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" "${NOTES_ARGS[@]}" "${PRERELEASE[@]}" "${LATEST[@]}"
             fi
           else
             gh release create "$TAG" "dist/cpyos-plus/$BASE/"* --repo "$GITHUB_REPOSITORY" \
-              --draft=false "${NOTES_ARGS[@]}" "${PRERELEASE[@]}"
+              --draft=false "${NOTES_ARGS[@]}" "${PRERELEASE[@]}" "${LATEST[@]}"
           fi
       - name: Publish to the CloudZao firmware market
         env:
