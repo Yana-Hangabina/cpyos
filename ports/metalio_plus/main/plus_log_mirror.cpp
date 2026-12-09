@@ -13,6 +13,7 @@
 
 #include "HalStorage.h"
 #include "PortRadioState.h"
+#include "RedactSecrets.h"
 
 namespace {
 
@@ -26,45 +27,6 @@ constexpr size_t kMaxLogBytes = 192 * 1024;
 
 char s_ring[kRingBytes];
 
-// The mirrored file outlives the session, so anything that looks like a
-// credential must be masked before it is written. The shared HTTP debug lines
-// carry `token=`/`loginName=`/`loginPassword=` and cookie headers; a card copy
-// of those is exactly what the security notes forbid.
-void redactSecrets(char* line) {
-    static const char* const kKeys[] = {"sid", "token", "loginname", "loginpass", "password",
-                                        "checkdevicecode", "authkey", "cookie", "set-cookie",
-                                        "authorization"};
-    char* p = line;
-    while (*p) {
-        // find 'key=', case-insensitively, at a word boundary-ish position
-        for (const char* key : kKeys) {
-            const size_t kl = strlen(key);
-            bool match = true;
-            for (size_t i = 0; i < kl; ++i) {
-                const char c = static_cast<char>(tolower(static_cast<unsigned char>(p[i])));
-                if (c != key[i] || p[i] == '\0') {
-                    match = false;
-                    break;
-                }
-            }
-            if (!match) continue;
-            const char* after = p + kl;
-            while (*after == ' ' || *after == '"' || *after == '\'') ++after;
-            if (*after != '=') continue;
-            char* v = const_cast<char*>(after) + 1;
-            while (*v == ' ' || *v == '"' || *v == '\'') ++v;
-            char* end = v;
-            while (*end && *end != '&' && *end != ' ' && *end != '\t' && *end != '"' && *end != '\'' &&
-                   *end != ';' && *end != '\r' && *end != '\n') {
-                ++end;
-            }
-            for (char* q = v; q < end; ++q) *q = '*';
-            p = end;
-            break;
-        }
-        if (*p) ++p;
-    }
-}
 size_t s_head = 0;  // write position
 size_t s_used = 0;
 SemaphoreHandle_t s_lock = nullptr;
@@ -103,7 +65,7 @@ int mirrorVprintf(const char* fmt, va_list args) {
     va_copy(copy, args);
     const int n = vsnprintf(line, sizeof(line), fmt, copy);
     va_end(copy);
-    if (n > 0) redactSecrets(line);
+    if (n > 0) log_redact::maskValues(line);
     if (n > 0 && s_lock != nullptr && xSemaphoreTake(s_lock, 0) == pdTRUE) {
         ringAppend(line, static_cast<size_t>(n < static_cast<int>(sizeof(line)) ? n : sizeof(line) - 1));
         xSemaphoreGive(s_lock);
@@ -194,7 +156,7 @@ extern "C" void logMirrorAppend(const char* line, size_t len) {
     size_t n = len < sizeof(copy) - 1 ? len : sizeof(copy) - 1;
     memcpy(copy, line, n);
     copy[n] = '\0';
-    redactSecrets(copy);
+    log_redact::maskValues(copy);
     n = strlen(copy);
     if (xSemaphoreTake(s_lock, 0) == pdTRUE) {
         ringAppend(copy, n);

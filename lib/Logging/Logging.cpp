@@ -5,6 +5,8 @@
 
 #include <string>
 
+#include "RedactSecrets.h"
+
 #define MAX_ENTRY_LEN 256
 #define MAX_LOG_LINES 16
 
@@ -70,6 +72,15 @@ void logPrintf(const char* level, const char* origin, const char* format, ...) {
     }
   }
   va_end(args);
+  // Last line of defence, enforced once for every sink. The WAP login path can put
+  // a plaintext password into a debug line, and the shared HTTP debug lines carry
+  // token/loginName/loginPassword and cookie headers; see docs/site-protocol.md and
+  // the safety notes. Keep the timestamp/level/origin so the reader knows a line was
+  // dropped and where it came from, without learning what it held.
+  if (log_redact::credentialBearing(buf)) {
+    snprintf(buf, sizeof(buf), "[%lu] [%s] [%s] [REDACTED credential-bearing log line]\n",
+             millis(), level, origin);
+  }
 #if FREEINK_LOG_TRANSPORT == FREEINK_LOG_TRANSPORT_ROM_PRINTF
   // Sticky's USB serial bridge uses UART0; ROM output also works before Serial0.begin().
   esp_rom_printf("%s", buf);
