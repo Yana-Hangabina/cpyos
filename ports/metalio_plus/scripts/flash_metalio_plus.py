@@ -305,6 +305,7 @@ def build_plan(args) -> tuple[list[tuple[int, Path]], str]:
                     raise SystemExit(f"missing {label} pack {path} (use --no-data to skip packs)")
             check_ranges([(label, pack_offset(label, spiffs_base), path.stat().st_size)
                           for label, path in packs], spiffs_base, spiffs_size)
+            verify_packs_against_manifest(packs, spiffs_base)
             for label, path in packs:
                 segments.append((pack_offset(label, spiffs_base), path))
         segments.sort(key=lambda item: item[0])
@@ -573,6 +574,37 @@ def core_blob(args_core, manifest: Path | None = None) -> Path:
     table = manifest or (REPO / "build" / "data_manifest_plus.txt")
     found = data_manifest.blob(REPO, table, "core") if table.is_file() else None
     return found or (REPO / "build" / "cjk_core.dat")
+
+
+def verify_packs_against_manifest(packs, spiffs_base: int) -> None:
+    """Refuse a blob whose bytes disagree with build/data_manifest_plus.txt.
+
+    Size alone is not a check: on 2026-12-08 build/i18n_pack.dat carried the size the
+    manifest recorded and a different sha256. Writing it would leave the device with a
+    language pack no manifest ever described, and the post-write verify_flash would
+    still pass. The manifest is generated for partitions_plus_ota.csv, so this runs
+    only when that layout is the one about to be written.
+    """
+    table = REPO / "build" / "data_manifest_plus.txt"
+    if not table.is_file():
+        return
+    rows = {row["name"]: row for row in data_manifest.rows(table)}
+    for label, path in packs:
+        row = rows.get(label)
+        if row is None:
+            raise SystemExit(f"{table} has no row for {label}; regenerate it")
+        try:
+            data_manifest.verified_bytes(REPO, row)
+        except data_manifest.Stale as stale:
+            raise SystemExit(
+                f"{stale}; regenerate the manifest:\n"
+                "  python3 scripts/generate_data_manifest.py \\\n"
+                "      --partitions ports/metalio_plus/partitions_plus_ota.csv \\\n"
+                "      --out build/data_manifest_plus.txt") from None
+        if int(row["address"]) != spiffs_base + int(row["offset"]):
+            raise SystemExit(
+                f"{label}: manifest address 0x{int(row['address']):x} does not match "
+                f"partitions_plus_ota.csv spiffs base 0x{spiffs_base:x} + 0x{int(row['offset']):x}")
 
 
 def ensure_data_artifacts() -> bool:

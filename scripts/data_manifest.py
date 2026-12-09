@@ -70,3 +70,26 @@ def blob(repo: pathlib.Path, manifest: pathlib.Path, name: str) -> Optional[path
         return None
     path = pathlib.Path(repo) / str(row["path"])
     return path if path.is_file() else None
+
+
+class Stale(Exception):
+    """A blob on disk no longer matches the size/digest the manifest recorded."""
+
+
+def verified_bytes(repo: pathlib.Path, row: dict, data: Optional[bytes] = None) -> bytes:
+    """Read one blob and refuse it unless it matches the manifest row.
+
+    Size alone is not a check: on 2026-12-08 build/i18n_pack.dat had the size the
+    Plus manifest recorded and a different sha256, so a size-only writer (the old
+    flash_chunked.py) would have written the wrong language pack and said nothing.
+    """
+    import hashlib
+
+    path = pathlib.Path(repo) / str(row["path"])
+    payload = path.read_bytes() if data is None else data
+    if len(payload) != int(row["size"]):
+        raise Stale(f"{path}: {len(payload)} B but the manifest says {row['size']} B")
+    actual = hashlib.sha256(payload).hexdigest()
+    if actual != row["sha256"]:
+        raise Stale(f"{path}: sha256 {actual} but the manifest says {row['sha256']}")
+    return payload

@@ -11,6 +11,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "SystemCoreFont.h"
+
 namespace emoji_pack {
 
 inline constexpr char kMagic[4] = {'E', 'M', 'J', '1'};
@@ -19,7 +21,15 @@ inline constexpr size_t kHeaderSize = 32;
 // Partition-relative offset. The language pack is the growing artifact and stays
 // before this blob's own growth room; emoji is fixed-size and sits at the end.
 inline constexpr uint32_t kPartitionOffset = 0x13D000;
-inline constexpr uint32_t kMaxBytes = 0x20000 - kHeaderSize;  // TTF bytes; header shares the 128 KiB slot
+// The slot ends where the reading core begins (0x15C000), so it is 0x1F000, not the
+// 0x20000 that "128 KiB" suggests. The old 0x20000 budget promised 4 KiB of growth
+// that the layout does not have; generate_data_manifest.py refuses an actual overlap,
+// and this constant keeps the packer from even offering one.
+inline constexpr uint32_t kSlotBytes = 0x1F000;
+inline constexpr uint32_t kMaxBytes = kSlotBytes - kHeaderSize;  // TTF bytes; header shares the slot
+
+static_assert(kPartitionOffset + kSlotBytes == system_core_font::kPartitionOffset,
+              "the emoji slot must end exactly where the reading core begins");
 
 struct Header {
   char magic[4];

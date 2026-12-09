@@ -142,6 +142,17 @@ class ManifestDrivenAddressesTest(unittest.TestCase):
                       "flash at 0xCD0000", "flash at 0xD60000"):
             self.assertNotIn(stale, text, "%s came back; addresses come from the manifest" % stale)
 
+    def test_flash_chunked_reads_the_manifest(self) -> None:
+        # The chunked writer carried five pack addresses as literals and three went
+        # stale; it now asks build/data_manifest_plus.txt. Forbid every pack address,
+        # including the currently-correct ones, so a future "quick fix" cannot pin them.
+        text = (ROOT / "ports/metalio_plus/scripts/flash_chunked.py").read_text(encoding="utf-8")
+        self.assertIn("data_manifest_plus.txt", text)
+        for stale in ("0xCD0000", "0xD26000", "0xD60000", "0xDB6000",
+                      "0xE0D000", "0xE2C000", "0xDD0000", "0xE30000", "0xE50000"):
+            self.assertNotIn(stale, text,
+                             "%s is a data-pack address; take it from the manifest" % stale)
+
 
 if __name__ == "__main__":
     unittest.main()

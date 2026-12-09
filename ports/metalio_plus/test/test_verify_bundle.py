@@ -25,8 +25,8 @@ LEGAL = (
     "legal/Metalio-E-INK4-Plus-MIT.txt",
     "legal/Crosspoint-Simulator-MIT.txt",
 )
-NOTICE = ("CPYOS — UNTESTED ON HARDWARE\npinyin 0xCD0000 web 0xD26000 hyphen 0xD60000 "
-          "language 0xDD0000 emoji 0xE30000 core 0xE50000 bringup_serial\n"
+NOTICE = ("CPYOS — UNTESTED ON HARDWARE\nData pack addresses come from "
+          "build/data_manifest_plus.txt and are deliberately not listed here.\n"
           "bringup_serial.py\n")
 SBOM = "espressif/esp_tinyusb 2.4.0\nespressif/tinyusb 0.21.0~4\nUNTESTED ON HARDWARE\n"
 
@@ -105,6 +105,25 @@ class VerifyBundleTest(unittest.TestCase):
             result = self.run_verifier(path)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("digest mismatch", result.stderr)
+
+    def test_notice_with_pack_addresses_is_rejected(self):
+        # Addresses in the notice go stale (three of five did once). The notice must
+        # point at build/data_manifest_plus.txt instead of listing numbers.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bundle.zip"
+            members = make_bundle(path)
+            with zipfile.ZipFile(path, "w") as bundle:
+                for name, data in members.items():
+                    bundle.writestr(name, data)
+                sums = "".join(f"{hashlib.sha256(v).hexdigest()}  {k}\n" for k, v in members.items())
+                bundle.writestr("SHA256SUMS", sums)
+                bundle.writestr("SBOM.txt", SBOM)
+                bundle.writestr("UNTESTED-ON-HARDWARE.txt",
+                                "CPYOS — UNTESTED ON HARDWARE\nbuild/data_manifest_plus.txt\n"
+                                "bringup_serial\nflash at 0xDD0000\n")
+            result = self.run_verifier(path)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("belong in build/data_manifest_plus.txt", result.stderr)
 
 
 if __name__ == "__main__":

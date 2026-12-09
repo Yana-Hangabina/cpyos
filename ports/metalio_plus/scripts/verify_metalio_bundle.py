@@ -121,13 +121,13 @@ def main() -> int:
             fail(f"SHA256SUMS does not cover: {sorted(missing)}")
 
         notice = bundle.read("UNTESTED-ON-HARDWARE.txt").decode("utf-8", "replace")
-        # Port-OTA layout (partitions_plus_ota.csv): spiffs at 0xCD0000. The
-        # single-slot readpico-style table is a different layout and must not be
-        # used to validate this bundle.
-        for needle in ("UNTESTED ON HARDWARE", "0xCD0000", "0xD26000", "0xD60000", "0xDD0000",
-                       "0xE30000", "0xE50000", "bringup_serial"):
+        # Data-pack addresses are read from build/data_manifest_plus.txt, so the notice
+        # must point there instead of listing numbers that go stale (three of five did).
+        for needle in ("UNTESTED ON HARDWARE", "build/data_manifest_plus.txt", "bringup_serial"):
             if needle not in notice:
                 fail(f"UNTESTED notice lacks {needle!r}")
+        if "flash at 0x" in notice:
+            fail("UNTESTED notice writes pack addresses down; they belong in build/data_manifest_plus.txt")
         sbom = bundle.read("SBOM.txt").decode("utf-8", "replace")
         for needle in ("esp_tinyusb", "tinyusb", "UNTESTED ON HARDWARE"):
             if needle not in sbom:
