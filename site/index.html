@@ -48,6 +48,7 @@
       <a href="#features">功能</a>
       <a href="#screens">界面</a>
       <a href="#install">刷机</a>
+      <a href="#debug">调试台</a>
       <a href="#credits">致谢</a>
       <a class="gh" href="https://github.com/Yana-Hangabina/cpyos">GitHub</a>
       <button class="theme" id="theme-toggle" type="button" aria-label="切换主题" title="自动 / 浅色 / 深色">
@@ -358,10 +359,20 @@
     </div>
   </section>
 
+  <section id="debug" aria-labelledby="debug-title">
+    <div class="wrap">
+      <div class="sec-head reveal">
+        <div class="no mono">05 / CONSOLE</div>
+        <h2 id="debug-title">把设备的声音留下来。<span>DEVICE CONSOLE · READ-ONLY</span></h2>
+      </div>
+      <div class="install-grid" id="debug-console"></div>
+    </div>
+  </section>
+
   <section id="credits" aria-labelledby="credits-title">
     <div class="wrap">
       <div class="sec-head reveal">
-        <div class="no mono">05 / CREDITS</div>
+        <div class="no mono">06 / CREDITS</div>
         <h2 id="credits-title">致谢。<span>THANKS</span></h2>
       </div>
       <div class="credits reveal">
@@ -408,5 +419,9 @@
 
 <script src="./main.js"></script>
 <script type="module" src="./flash/page.js?v=20261202-session"></script>
+<script type="module">
+  import { mountDebug } from './debug/panel.js';
+  mountDebug(document.getElementById('debug-console'));
+</script>
 </body>
 </html>

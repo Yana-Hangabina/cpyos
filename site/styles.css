@@ -431,3 +431,27 @@ esp-web-install-button:not(:defined) > [slot="not-allowed"] {
   .flash-card { padding: 14px; }
   .flash-card-actions .btn { flex: 1 1 45%; }
 }
+
+/* ---------- 05 / console（单页内的网页串口调试台） ---------- */
+.debug-controls { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; margin: 16px 0 8px; }
+.debug-controls label { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); }
+.debug-controls select {
+  font: 12.5px/1.4 var(--sans); color: var(--ink); background: var(--card);
+  border: 1px solid var(--line-strong); border-radius: 10px; padding: 7px 10px;
+}
+.debug-controls select:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.debug-count { color: var(--muted); letter-spacing: .08em; text-transform: none; }
+.debug-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 10px; }
+.debug-head h3 { margin: 0; }
+.debug-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0 0; }
+.debug-actions .btn { padding: 7px 12px; font-size: 12px; }
+.debug-log {
+  height: 460px; overflow: auto; margin: 12px 0 0; padding: 14px 16px;
+  border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--paper-2); color: var(--ink-soft);
+  font: 11.5px/1.6 var(--mono); white-space: pre-wrap; word-break: break-all;
+}
+.debug-log:empty::before { content: "连接设备后，串口输出会显示在这里。"; color: var(--muted); }
+.debug-send { margin-top: 16px; }
+.debug-send summary { cursor: pointer; color: var(--ink-soft); }
+.debug-send summary:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
