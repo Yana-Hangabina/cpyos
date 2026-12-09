@@ -266,6 +266,13 @@ class PlusPlan(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = pathlib.Path(self.tmp.name)
         write_release(self.dir, 'plus')
+        # The market's factory image also matches cpyos-plus-*.bin. It sorts
+        # before the app, so a glob without the exclusion would describe the
+        # plan from the factory prefix instead of the app.
+        factory = bytearray(0x10000 + 4096)
+        struct.pack_into('<I', factory, 0x10020, 0xABCD5432)
+        factory[0x10030:0x10030 + 5] = b'9.9.9'
+        (self.dir / 'cpyos-plus-0.8.7-e4p-factory.bin').write_bytes(factory)
         install_plan.write_plans(self.dir, self.dir / 'plans', '0.8.7')
         self.plan = json.loads((self.dir / 'plans' / 'install-plan-plus.json').read_text())
 
@@ -284,6 +291,15 @@ class PlusPlan(unittest.TestCase):
     def test_plus_packs_use_the_published_prefixed_names(self):
         packs = [part for part in self.plan['parts'] if part['role'] == 'pack']
         self.assertTrue(all(part['path'].startswith('plus-') for part in packs), [p['path'] for p in packs])
+
+    def test_page_accepts_the_plus_plan_and_ignores_the_factory_asset(self):
+        accepted = run_node(
+            "planjs.validatePlan(payload.plan);\n"
+            "return { parts: payload.plan.parts.length };",
+            {'plan': self.plan}, self, with_plan=True)
+        self.assertEqual(accepted['parts'], len(self.plan['parts']))
+        apps = [part['path'] for part in self.plan['parts'] if part['role'] == 'app']
+        self.assertEqual(apps, ['cpyos-plus-0.8.7-e4p.bin'] * 2)
 
 
 class RealBlobs(unittest.TestCase):

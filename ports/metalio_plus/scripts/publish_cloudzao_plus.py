@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Publish a CPYOS Metalio E-INK4 Plus app image to the CloudZao market.
+"""Publish a CPYOS Metalio E-INK4 Plus factory image to the CloudZao market.
+
+The market serves one file per version to two readers: the browser burner
+(writes a merged file from 0x0, which is the only way to install a blank or
+stock unit) and the device's updates/check download (plus_ota strips 0x10000
+and writes the inactive slot). Build the file with build_factory_image.py; an
+app-only file is refused unless --allow-app-only is explicit.
 
 The CloudZao web client uses an authenticated multipart API for "我的固件":
 a first upload creates a product, later uploads add a version. This script
@@ -19,8 +25,8 @@ The resource key (X-Resource-Key) is NOT used here and is never read from or
 written to this script's output. The access token/password are never printed.
 
 Example (dry run):
-  python3 publish_cloudzao_plus.py --firmware build_shell/cpyos_metalio_plus.bin \
-      --version 0.4.0 --status latest --dry-run
+  python3 publish_cloudzao_plus.py --firmware dist/cpyos-plus/0.8.9/cpyos-plus-0.8.9-e4p-factory.bin \
+      --version 0.8.9-e4p --status latest --flash-start-address 0x0 --dry-run
 """
 from __future__ import annotations
 
@@ -43,6 +49,9 @@ API = "https://admin.metalio.world/xiaozhi"
 APP_PROJECT = "cpyos_metalio_plus"
 APP_SLOT_SIZE = 0x660000  # partitions_plus_ota.csv app0/app1
 ESP_APP_DESC_MAGIC = 0xABCD5432
+FACTORY_APP_OFFSET = 0x10000
+FACTORY_BOOTLOADER_OFFSET = 0x2000
+FACTORY_TABLE_OFFSET = 0x8000
 
 
 @dataclass
@@ -51,10 +60,16 @@ class Image:
     data: bytes
     version: str
     project: str
+    kind: str = "app"       # app = flat image, factory = browser first-install image
+    app_offset: int = 0     # where the app starts inside the uploaded file
 
     @property
     def sha256(self) -> str:
         return hashlib.sha256(self.data).hexdigest()
+
+    @property
+    def app_size(self) -> int:
+        return len(self.data) - self.app_offset
 
 
 def fail(message: str) -> None:
@@ -65,20 +80,52 @@ def load_image(path: pathlib.Path, expected_version: str) -> Image:
     data = path.read_bytes()
     if len(data) < 0x90:
         fail(f"{path}: too small for an ESP app image")
-    if data[0] != 0xE9:
-        fail(f"{path}: does not start with the 0xE9 app magic")
-    magic, = struct.unpack_from("<I", data, 0x20)
+    if data[0] == 0xE9:
+        kind = "app"
+        app_offset = 0
+    else:
+        # The CloudZao browser burner recognises a factory image by the 0xFF
+        # prefix, the partition table at 0x8000 and the app at 0x10000, and
+        # writes it from address 0. Without it a blank/stock device cannot be
+        # installed from the market page. See build_factory_image.py.
+        if len(data) < FACTORY_APP_OFFSET + 0x90:
+            fail(f"{path}: too small for a factory image")
+        if data[FACTORY_BOOTLOADER_OFFSET] != 0xE9:
+            fail(f"{path}: factory image has no bootloader at 0x{FACTORY_BOOTLOADER_OFFSET:X}")
+        if data[FACTORY_TABLE_OFFSET:FACTORY_TABLE_OFFSET + 2] != b"\xaa\x50":
+            fail(f"{path}: factory image has no partition table at 0x{FACTORY_TABLE_OFFSET:X}")
+        if data[FACTORY_APP_OFFSET] != 0xE9:
+            fail(f"{path}: factory image has no app header at 0x{FACTORY_APP_OFFSET:X}")
+        kind = "factory"
+        app_offset = FACTORY_APP_OFFSET
+    app = data[app_offset:]
+    magic, = struct.unpack_from("<I", app, 0x20)
     if magic != ESP_APP_DESC_MAGIC:
-        fail(f"{path}: no esp_app_desc at 0x20 (not an app-only image?)")
-    version = data[0x30:0x50].split(b"\0", 1)[0].decode("ascii", "replace")
-    project = data[0x50:0x70].split(b"\0", 1)[0].decode("ascii", "replace")
+        fail(f"{path}: no esp_app_desc at +0x{FACTORY_APP_OFFSET + 0x20:X} (not an app image?)")
+    version = app[0x30:0x50].split(b"\0", 1)[0].decode("ascii", "replace")
+    project = app[0x50:0x70].split(b"\0", 1)[0].decode("ascii", "replace")
     if project != APP_PROJECT:
         fail(f"{path}: project is {project!r}, expected {APP_PROJECT!r}")
     if version != expected_version:
         fail(f"{path}: app version is {version!r}, expected {expected_version!r}")
-    if len(data) > APP_SLOT_SIZE:
-        fail(f"{path}: {len(data)} B does not fit the 0x{APP_SLOT_SIZE:X} app slot")
-    return Image(path=path, data=data, version=version, project=project)
+    if len(app) > APP_SLOT_SIZE:
+        fail(f"{path}: app is {len(app)} B and does not fit the 0x{APP_SLOT_SIZE:X} app slot")
+    return Image(path=path, data=data, version=version, project=project, kind=kind,
+                 app_offset=app_offset)
+
+
+def validate_market_image(image: Image, start_address: int, allow_app_only: bool) -> None:
+    """The browser burner writes a flat app at `start_address` and a factory
+    image from 0. Only a factory image can install a blank/stock device, and its
+    start address must agree with where the burner puts it."""
+    if image.kind == "app" and not allow_app_only:
+        fail(
+            "refusing to publish an app-only image: the CloudZao browser burner writes it at "
+            f"0x{start_address:X}, so a blank/stock device cannot boot it. Build the factory "
+            "image with ports/metalio_plus/scripts/build_factory_image.py, or pass "
+            "--allow-app-only for a private test build.")
+    if image.kind == "factory" and start_address != 0:
+        fail("a factory image must be published with --flash-start-address 0x0")
 
 
 def envelope(payload: object) -> object:
@@ -264,7 +311,12 @@ def main() -> int:
     parser.add_argument("--product", default=os.environ.get("CLOUDZAO_PRODUCT_NAME") or "脆皮鸭CPYOS")
     parser.add_argument("--firmware-id", default=os.environ.get("CLOUDZAO_FIRMWARE_ID", ""))
     parser.add_argument("--hardware-model-id", default=os.environ.get("CLOUDZAO_HARDWARE_MODEL_ID", ""))
-    parser.add_argument("--flash-start-address", default="0x10000")
+    parser.add_argument("--flash-start-address", default="0x0")
+    parser.add_argument(
+        "--allow-app-only",
+        action="store_true",
+        help="publish a flat app image (not the factory image). The market burner writes it at "
+             "--flash-start-address, so a blank/stock device cannot boot it; private tests only")
     parser.add_argument("--github-url", default="")
     parser.add_argument("--gitee-url", default="")
     parser.add_argument("--dry-run", action="store_true")
@@ -282,8 +334,11 @@ def main() -> int:
         fail("version contains unsupported characters")
 
     image = load_image(args.firmware, args.version)
+    start_address = int(args.flash_start_address, 0)
+    validate_market_image(image, start_address, args.allow_app_only)
     print(
-        f"image: project={image.project} version={image.version} size={len(image.data)} "
+        f"image: kind={image.kind} project={image.project} version={image.version} "
+        f"size={len(image.data)} app={image.app_size} app_offset=0x{image.app_offset:X} "
         f"sha256={image.sha256} status={args.status}"
     )
     if args.dry_run:

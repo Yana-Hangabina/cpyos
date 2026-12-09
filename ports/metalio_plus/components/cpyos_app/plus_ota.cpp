@@ -25,6 +25,7 @@
 #include "network/HttpDownloader.h"
 #include "network/PackRelease.h"
 #include "network/PartitionPackPlan.h"
+#include "ota_image_layout.h"
 #include "plus_cloudzao_ids.h"
 #include "util/FilePublish.h"
 
@@ -200,7 +201,11 @@ Info check(const Channel channel) {
       info.error = "此分区表没有可用的非活动 OTA 槽";
       return info;
     }
-    if (info.size != 0 && info.size > target->size) {
+    // The market publishes the factory image (see ota_image_layout.h), so the
+    // download is kFactoryAppOffset bytes larger than the app that lands in the
+    // inactive slot. install() strips the prefix; allow it here so a future app
+    // that grows towards the slot limit is not refused before it is downloaded.
+    if (info.size != 0 && info.size > target->size + kFactoryAppOffset) {
       info.ok = false;
       info.hasUpdate = false;
       info.error = "固件包大于非活动 OTA 槽（" + std::to_string(info.size) + " > " +
@@ -262,8 +267,125 @@ bool download(const Info& info, const char* destPath, void (*progress)(size_t, s
   return true;
 }
 
+// ---------------------------------------------------------------------------
+// Factory image (browser burn + device OTA share one uploaded file)
+// ---------------------------------------------------------------------------
+namespace {
+
+constexpr const char* kFactoryAppTempPath = "/.crosspoint/ota/app-only.bin";
+constexpr size_t kFactoryCopyChunk = 4096;
+constexpr uint64_t kFactoryCopyMargin = 1u << 20;
+
+// True when `path` is the market's factory image rather than a flat app image.
+// Reads only the three header positions ota_image_layout.h needs.
+bool probeFactoryImage(const char* path, uint64_t& fileSize) {
+  HalFile file;
+  if (!Storage.openFileForRead("OTA", path, file) || !file) return false;
+  fileSize = file.fileSize64();
+  uint8_t first = 0xFF;
+  uint8_t table[2] = {0, 0};
+  uint8_t appFirst = 0;
+  uint32_t appDesc = 0;
+  const bool read = file.read(&first, 1) == 1 && file.seekSet(kFactoryPartitionTableOffset) &&
+                    file.read(table, sizeof(table)) == static_cast<int>(sizeof(table)) &&
+                    file.seekSet(kFactoryAppOffset) && file.read(&appFirst, 1) == 1 &&
+                    file.seekSet(kFactoryAppOffset + kEspAppDescOffset) &&
+                    file.read(&appDesc, sizeof(appDesc)) == static_cast<int>(sizeof(appDesc));
+  file.close();
+  return read && isFactoryImage(first, table[0], table[1], appFirst, appDesc, fileSize);
+}
+
+// Copy [kFactoryAppOffset:] to `dst`. firmware_flash validates that slice as a
+// normal app image; keeping the copy on the card (instead of touching the shared
+// SDK) means Read Pico's flasher cannot regress from a Plus-only need.
+bool extractFactoryApp(const char* src, const char* dst, std::string& error) {
+  HalFile in;
+  if (!Storage.openFileForRead("OTA", src, in) || !in) {
+    error = "cannot reopen the downloaded image";
+    return false;
+  }
+  const uint64_t fileSize = in.fileSize64();
+  if (fileSize <= kFactoryAppOffset) {
+    in.close();
+    error = "factory image is shorter than its app offset";
+    return false;
+  }
+  const uint64_t appBytes = fileSize - kFactoryAppOffset;
+  uint64_t totalBytes = 0;
+  uint64_t freeBytes = 0;
+  if (Storage.getSpace(totalBytes, freeBytes) && freeBytes < appBytes + kFactoryCopyMargin) {
+    in.close();
+    error = "not enough free space to unpack the app image";
+    return false;
+  }
+  Storage.remove(dst);
+  Storage.ensureDirectoryExists("/.crosspoint/ota");
+  HalFile out;
+  if (!Storage.openFileForWrite("OTA", dst, out) || !out) {
+    in.close();
+    error = "cannot create the app-only image";
+    return false;
+  }
+  if (!in.seekSet(kFactoryAppOffset)) {
+    in.close();
+    out.close();
+    Storage.remove(dst);
+    error = "cannot seek to the app inside the factory image";
+    return false;
+  }
+  auto buffer = makeUniqueNoThrow<uint8_t[]>(kFactoryCopyChunk);
+  if (!buffer) {
+    in.close();
+    out.close();
+    Storage.remove(dst);
+    error = "not enough memory to unpack the app image";
+    return false;
+  }
+  uint64_t remaining = appBytes;
+  while (remaining > 0) {
+    const size_t want =
+        remaining < kFactoryCopyChunk ? static_cast<size_t>(remaining) : kFactoryCopyChunk;
+    const int got = in.read(buffer.get(), want);
+    if (got <= 0 || static_cast<size_t>(got) != want) {
+      in.close();
+      out.close();
+      Storage.remove(dst);
+      error = "failed to read the factory image";
+      return false;
+    }
+    if (out.write(buffer.get(), want) != want) {
+      in.close();
+      out.close();
+      Storage.remove(dst);
+      error = "failed to write the app-only image";
+      return false;
+    }
+    remaining -= want;
+  }
+  out.flush();
+  out.close();
+  in.close();
+  return true;
+}
+
+}  // namespace
+
 bool install(const char* path, std::string& error) {
-  const auto result = firmware_flash::flashFromSdPath(path, nullptr, nullptr);
+  std::string factoryApp;
+  const char* flashPath = path;
+  uint64_t fileSize = 0;
+  if (probeFactoryImage(path, fileSize)) {
+    LOG_INF("OTA", "factory image %u B: stripping 0x%X prefix before flashing",
+            static_cast<unsigned>(fileSize), static_cast<unsigned>(kFactoryAppOffset));
+    factoryApp = kFactoryAppTempPath;
+    if (!extractFactoryApp(path, factoryApp.c_str(), error)) {
+      Storage.remove(factoryApp.c_str());
+      return false;
+    }
+    flashPath = factoryApp.c_str();
+  }
+  const auto result = firmware_flash::flashFromSdPath(flashPath, nullptr, nullptr);
+  if (!factoryApp.empty()) Storage.remove(factoryApp.c_str());
   if (result != firmware_flash::Result::OK) {
     error = "flash failed (result " + std::to_string(static_cast<int>(result)) + ")";
     LOG_ERR("OTA", "install failed: %s", error.c_str());
