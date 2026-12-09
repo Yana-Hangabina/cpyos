@@ -136,6 +136,17 @@ jobs:
             scripts.tests.test_plus_packs_manifest \
             scripts.tests.test_release_notes_gate -v
 
+      - name: Fetch the plugin catalog assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The ELF payloads are staged in the rolling plugin-catalog release,
+          # never committed to the firmware tree. The gate below verifies the
+          # same bytes it will later serve to the site, so fetch them first.
+          mkdir -p site/plugins
+          gh release download plugin-catalog --repo "$GITHUB_REPOSITORY" --dir site/plugins --clobber
+
       - name: "Gate: plugin catalog carries the converter packages"
         run: |
           python3 scripts/verify_plugin_catalog.py --remote \
