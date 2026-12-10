@@ -76,7 +76,9 @@ def post_check(integration: str, firmware: str, version: str) -> dict:
 
 
 def fetch_head(url: str, size: int) -> bytes:
-    need = FACTORY_APP_OFFSET + 0x20 + 4
+    # classify() reads the app magic at +0x20; describe() reads the version
+    # (+0x30) and project (+0x50) strings, so the head must cover +0x70.
+    need = FACTORY_APP_OFFSET + 0x70
     if size and size < need:
         fail(f"served file is {size} B, too small for either image kind")
     request = urllib.request.Request(url, headers={"Range": f"bytes=0-{need - 1}"})
