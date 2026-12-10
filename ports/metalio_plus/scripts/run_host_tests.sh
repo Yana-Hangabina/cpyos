@@ -127,6 +127,9 @@ bash ports/metalio_plus/test/run_plus_resources_record_test.sh
 echo "== CloudZao factory-image layout probe (ASan/UBSan)"
 bash ports/metalio_plus/test/run_ota_image_layout_test.sh
 
+echo "== CloudZao update-version policy (ASan/UBSan)"
+bash ports/metalio_plus/test/run_ota_version_test.sh
+
 echo "== two-finger pinch classification (ASan/UBSan)"
 bash ports/metalio_plus/test/run_touch_pair_test.sh
 

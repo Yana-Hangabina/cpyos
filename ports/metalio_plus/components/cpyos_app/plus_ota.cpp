@@ -15,7 +15,6 @@
 #include <esp_partition.h>
 #include <mbedtls/sha256.h>
 
-#include <cctype>
 #include <cstdio>
 #include <cstring>
 
@@ -26,6 +25,7 @@
 #include "network/PackRelease.h"
 #include "network/PartitionPackPlan.h"
 #include "ota_image_layout.h"
+#include "ota_version.h"
 #include "plus_cloudzao_ids.h"
 #include "util/FilePublish.h"
 
@@ -79,53 +79,6 @@ std::string describeHttp(int http, const std::string& body) {
     default:
       return (http > 0 ? ("HTTP " + std::to_string(http) + ": ") : std::string("no response: ")) + body;
   }
-}
-
-// The endpoint's has_update is "this firmware exists", not "this is newer".
-// Compare the advertised version against the running app version instead.
-bool parseVersion(std::string text, int parts[4], std::string& prerelease) {
-  while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) text.erase(text.begin());
-  while (!text.empty() && (text.back() == ' ' || text.back() == '\t' || text.back() == '\r' ||
-                           text.back() == '\n')) {
-    text.pop_back();
-  }
-  if (!text.empty() && (text.front() == 'v' || text.front() == 'V')) text.erase(text.begin());
-  const size_t cut = text.find_first_of("-+");
-  prerelease = cut == std::string::npos ? std::string() : text.substr(cut + 1);
-  if (cut != std::string::npos) text.resize(cut);
-  for (int i = 0; i < 4; ++i) parts[i] = 0;
-  int count = 0;
-  size_t pos = 0;
-  while (pos < text.size() && count < 4) {
-    if (!std::isdigit(static_cast<unsigned char>(text[pos]))) return false;
-    int value = 0;
-    while (pos < text.size() && std::isdigit(static_cast<unsigned char>(text[pos])) && value < 1000000) {
-      value = value * 10 + (text[pos] - '0');
-      ++pos;
-    }
-    parts[count++] = value;
-    if (pos < text.size() && text[pos] == '.') {
-      ++pos;
-      continue;
-    }
-    break;
-  }
-  return count > 0 && (pos == text.size() || text[pos] == '.');
-}
-
-bool versionIsNewer(const std::string& remote, const std::string& local) {
-  int rp[4], lp[4];
-  std::string rpre, lpre;
-  if (!parseVersion(remote, rp, rpre) || !parseVersion(local, lp, lpre)) {
-    return false;  // never advertise an update from an unparseable version
-  }
-  for (int i = 0; i < 4; ++i) {
-    if (rp[i] != lp[i]) return rp[i] > lp[i];
-  }
-  if (rpre == lpre) return false;
-  if (rpre.empty()) return true;   // release beats a prerelease
-  if (lpre.empty()) return false;
-  return rpre > lpre;
 }
 
 }  // namespace
