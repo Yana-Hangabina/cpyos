@@ -58,16 +58,19 @@ bool anyRoleMissing(GfxRenderer& renderer) {
   return false;
 }
 
-void restoreReclaimedFonts(GfxRenderer& renderer, ActivityManager& activityManager, Pacing& pacing) {
+font_restore::Situation currentSituation() {
   font_restore::Situation situation;
   situation.pending = NetworkStartup::renderMemoryRestorePending();
   situation.radioIdle = NetworkStartup::radioIdle();
   situation.stationClaimed = NetworkStartup::stationClaimed();
   situation.networkHeld = NetworkStartup::networkHeld() || background_work::active();
   situation.elapsedMs = static_cast<uint32_t>(millis() - NetworkStartup::renderMemoryArmedAtMs());
-  if (!font_restore::due(situation)) return;
-  if (!due(pacing, millis())) return;
+  return situation;
+}
 
+// Performs the reload once the caller has checked font_restore::due(). Re-arms
+// on failure so a later pass retries; returns whether the fonts came back.
+bool reloadReclaimedFonts(GfxRenderer& renderer) {
   NetworkStartup::clearRenderMemoryRestore();
   const unsigned long reloadStart = millis();
   {
@@ -88,22 +91,31 @@ void restoreReclaimedFonts(GfxRenderer& renderer, ActivityManager& activityManag
   // a degrade the user cannot avoid.
   const bool supplementsOk = sdFontSystem.hasSupplementFonts() || !system_core_font::faceOnSd();
   if (!rolesBack || !supplementsOk) {
-    LOG_ERR("MAIN", "font restore incomplete; retrying in %lu ms",
-            static_cast<unsigned long>(pacing.intervalMs * 2));
+    LOG_ERR("MAIN", "font restore incomplete; the loop will retry");
     NetworkStartup::rearmRenderMemoryRestore();
-    backOff(pacing);
-    return;  // no repaint for a repair that did not happen
+    return false;
   }
 #else
   (void)rolesBack;
 #endif
-  pacing.intervalMs = kMinBackoffMs;
-  pacing.nextMs = millis() + 500;
   // INFO, not DBG: this is the line that proves the reclaim was reverted, and the
   // serial default level hides debug output (the 0.8.2 report was exactly a
   // missing revert nobody could see).
   LOG_INF("MAIN", "render memory reclaimed for the network was given back: %lu ms",
           static_cast<unsigned long>(millis() - reloadStart));
+  return true;
+}
+
+void restoreReclaimedFonts(GfxRenderer& renderer, ActivityManager& activityManager, Pacing& pacing) {
+  if (!font_restore::due(currentSituation())) return;
+  if (!due(pacing, millis())) return;
+
+  if (!reloadReclaimedFonts(renderer)) {
+    backOff(pacing);
+    return;  // no repaint for a repair that did not happen
+  }
+  pacing.intervalMs = kMinBackoffMs;
+  pacing.nextMs = millis() + 500;
   activityManager.requestUpdate();
 }
 
@@ -136,6 +148,11 @@ void repairUnboundRoles(GfxRenderer& renderer, ActivityManager& activityManager,
 }
 
 }  // namespace
+
+bool restoreNow(GfxRenderer& renderer) {
+  if (!font_restore::due(currentSituation())) return false;
+  return reloadReclaimedFonts(renderer);
+}
 
 void tick(GfxRenderer& renderer, ActivityManager& activityManager) {
   static Pacing restorePacing;

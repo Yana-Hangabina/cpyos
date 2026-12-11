@@ -51,6 +51,67 @@ class FontReleaseArmingTest(unittest.TestCase):
         text = (REPO / 'src' / 'FontReclaim.cpp').read_text(encoding='utf-8')
         self.assertIn('NetworkStartup::rearmRenderMemoryRestore()', text)
 
+    def test_result_dispatch_restores_before_the_handler_paints(self):
+        # The reclaim is armed by the Wi-Fi sheet's onEnter; its result handler
+        # paints in the same loop pass, before font_health::tick() runs. The
+        # 0.8.8 field report: the update-check result page drew from the app0
+        # UI subset (8pt labels, release-note characters as boxes).
+        text = (REPO / 'src' / 'activities' / 'ActivityManager.cpp').read_text(encoding='utf-8')
+        self.assertIsNone(result_dispatch_problem(text))
+
+    def test_the_result_dispatch_check_can_fail(self):
+        text = (REPO / 'src' / 'activities' / 'ActivityManager.cpp').read_text(encoding='utf-8')
+        mutated = text.replace(RESTORE_BEFORE_HANDLER, '          handler(pendingResult);', 1)
+        self.assertNotEqual(mutated, text, 'anchor missing; update it with the dispatch code')
+        self.assertIsNotNone(result_dispatch_problem(mutated))
+
+    def test_ota_restores_after_its_mid_handler_reclaim(self):
+        # OtaUpdateActivity calls NetworkStartup::prepare() after the checking
+        # paint and then runs TLS; the result paints follow in the same pass,
+        # so it must restore right after checkForUpdate() returns.
+        text = (REPO / 'src' / 'activities' / 'settings' / 'OtaUpdateActivity.cpp').read_text(encoding='utf-8')
+        self.assertIsNone(ota_restore_problem(text))
+
+    def test_the_ota_ordering_check_can_fail(self):
+        text = (REPO / 'src' / 'activities' / 'settings' / 'OtaUpdateActivity.cpp').read_text(encoding='utf-8')
+        mutated = text.replace(OTA_RESTORE, '  if (res != OtaUpdater::OK) {', 1)
+        self.assertNotEqual(mutated, text, 'anchor missing; update it with the OTA handler code')
+        self.assertIsNotNone(ota_restore_problem(mutated))
+
+
+RESTORE_BEFORE_HANDLER = ('          font_health::restoreNow(renderer);\n'
+                          '          handler(pendingResult);')
+OTA_RESTORE = ('  font_health::restoreNow(renderer);\n'
+               '  if (res != OtaUpdater::OK) {')
+
+
+def result_dispatch_problem(text):
+    """The pop dispatch must restore reclaimed fonts before the handler runs."""
+    start = text.find('if (currentActivity->resultHandler)')
+    end = text.find('handler(pendingResult);', start)
+    if start < 0 or end < 0:
+        return 'the result-handler dispatch is gone; re-anchor this check'
+    restore = text.rfind('font_health::restoreNow(renderer);', start, end)
+    if restore < 0:
+        return 'font_health::restoreNow(renderer) is missing before handler(pendingResult)'
+    unlock = text.rfind('lock.unlock();', start, restore)
+    if unlock < 0:
+        return 'restoreNow must run after the dispatch lock is released'
+    return None
+
+
+def ota_restore_problem(text):
+    """The OTA handler must restore between checkForUpdate() and its paints."""
+    check = text.find('updater.checkForUpdate(selectedChannel)')
+    if check < 0:
+        return 'checkForUpdate call is gone; re-anchor this check'
+    first_paint = text.find('state = State::Failed;', check)
+    end = first_paint if first_paint > 0 else len(text)
+    restore = text.find('font_health::restoreNow(renderer);', check, end)
+    if restore < 0:
+        return 'font_health::restoreNow(renderer) is missing after checkForUpdate() returns'
+    return None
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

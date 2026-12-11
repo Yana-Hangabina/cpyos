@@ -24,4 +24,19 @@ namespace font_health {
 
 void tick(GfxRenderer& renderer, ActivityManager& activityManager);
 
+// Synchronously undo a pending reclaim, for the paint boundaries that run inside
+// a single loop pass: a child screen's result handler (ActivityManager dispatch)
+// and the OTA check (its pre-TLS prepare, TLS request and result paint are one
+// uninterrupted handler). tick() only runs at the top of a later pass, so those
+// pages would otherwise be drawn from the ~1,500-codepoint UI subset in app0 --
+// the 0.8.8 "check update -> new version page is all boxes" report: the labels
+// render at the 8pt emergency size and every release-note character outside the
+// subset becomes tofu, though the data partition carries it.
+//
+// Applies the same font_restore::due() gate as tick(): a reclaim is only given
+// back when the network is not using the memory it was made for. Returns true
+// only when a pending reclaim was actually undone (false when nothing was
+// pending, the gate says wait, or the reload failed and was re-armed).
+bool restoreNow(GfxRenderer& renderer);
+
 }  // namespace font_health

@@ -20,6 +20,7 @@
 #include "BleInput.h"
 #include "BootTimings.h"
 #include "CrossPointSettings.h"
+#include "FontHealth.h"
 #include "OpdsServerStore.h"
 #if !defined(CROSSPOINT_PORT_MINIMAL_APPS) && !defined(CROSSPOINT_PLUGIN_RUNTIME)
 #include "apps/2048/Game2048Activity.h"
@@ -428,6 +429,12 @@ void ActivityManager::loop() {
           auto handler = std::move(currentActivity->resultHandler);
           currentActivity->resultHandler = nullptr;
           lock.unlock();  // Handler may acquire its own lock
+          // A child that ran the Wi-Fi bring-up may have released the render
+          // fonts (NetworkStartup::prepare arms the restore), and this handler
+          // paints in the current pass -- font_health::tick() only runs at the
+          // top of a later one. Give the faces back first; the same gate as the
+          // tick decides whether the network still needs the room.
+          font_health::restoreNow(renderer);
           handler(pendingResult);
         }
 
