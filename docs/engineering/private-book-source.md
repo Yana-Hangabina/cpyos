@@ -147,6 +147,13 @@ returns `0` for the public image.
    from `main/shell_demo.cpp`; skipping them leaves the tile, the queue page and the
    badge all rendering an empty truth instead of failing loudly.
    `ports/metalio_plus/test/test_port_jjwxc_wiring.py` diffs the two call sets.
+8. Chapter pacing is a FLOOR on the interval between chapter starts, not a sleep
+   appended after each one (`jjwxc_chapter_rules::pacingDelayMs`, pinned by
+   `src/run_jjwxc_pacing_test.sh` with a mutation). Re-adding a flat
+   `vTaskDelay(kChapterDelayMs)` after every chapter silently adds the whole floor
+   to a whole-book cache (58 chapters ≈ 87 s). A range run must also not fetch
+   per-chapter comment counts — the range page's "cache comment bodies" toggle
+   enqueues a separate Comments item for that.
 
 ## Concrete wiring (2026-11-04)
 
