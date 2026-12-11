@@ -120,6 +120,11 @@ class LibraryListActivity final : public UiTabListActivity {
   // it is well under a second, and it only runs when the index is missing or the
   // user asks.
   bool rebuildIndex();
+  // The shelf's only visible signal that a rebuild could not be written back
+  // (read-only or full card, or a slow card that failed during the walk). Without
+  // it the old list stays on screen and "the cached book never arrived" reads as
+  // a cache bug instead of a storage problem.
+  void notifyIndexSaveFailure();
 
   // Input
   void openSelectedBook();

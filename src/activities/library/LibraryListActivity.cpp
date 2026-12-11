@@ -271,8 +271,13 @@ void LibraryListActivity::onEnter() {
     // already done -- and the list render replaced it immediately, paying one
     // extra full-panel scan (~400 ms measured) for nothing.
     index.close();
-    rebuildIndex();
-    if (!index.open(library::libraryIndexPath())) LOG_ERR("LIB", "cannot open library index");
+    const bool rebuilt = rebuildIndex();
+    const bool opened = index.open(library::libraryIndexPath());
+    if (!opened) LOG_ERR("LIB", "cannot open library index");
+    // Say it on screen, once: a failed rebuild used to leave the previous list
+    // rendered with no other signal, which is exactly "cached a chapter, the
+    // shelf never changed" from the user's side.
+    if (!rebuilt || !opened) notifyIndexSaveFailure();
   }
   degraded = index.isOpen() && index.ranksDegraded();
   if (index.isOpen() && index.dedupDegraded()) {
@@ -536,14 +541,28 @@ void LibraryListActivity::promptRebuildIndex() {
   // A separate 1-bit card dropped the grid's grayscale covers for the walk.
   rebuildCard_ = true;
   activityManager.requestUpdateAndWait();
+  bool rebuilt = false;
+  bool opened = false;
   {
     RenderLock lock(*this);
     index.close();
-    rebuildIndex();
-    if (!index.open(library::libraryIndexPath())) LOG_ERR("LIB", "cannot open library index");
+    rebuilt = rebuildIndex();
+    opened = index.open(library::libraryIndexPath());
+    if (!opened) LOG_ERR("LIB", "cannot open library index");
     resetAfterRebuild();
   }
   rebuildCard_ = false;
+  if (!rebuilt || !opened) notifyIndexSaveFailure();
+  requestUpdate(true);
+}
+
+void LibraryListActivity::notifyIndexSaveFailure() {
+  // Reuses the update check's message popup and an existing string: the failure
+  // is "cannot write the card", the same fact STR_FONT_EXTRAS_STORAGE states, and
+  // a per-language translation already exists for it.
+  const char* options[] = {tr(STR_OK_BUTTON)};
+  optionPopup.showMessage(tr(STR_LIBRARY), tr(STR_FONT_EXTRAS_STORAGE), options, 1, 0,
+                          [this](int) { swallowHeldReleases(); });
   requestUpdate(true);
 }
 
