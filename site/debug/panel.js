@@ -73,6 +73,9 @@ export function mountDebug(root) {
   root.dataset.mounted = '1';
   root.innerHTML = MARKUP;
   if (window.CPYOS_I18N) window.CPYOS_I18N.apply(root);
+  // This module runs after main.js has already collected .reveal nodes, so the
+  // observer never sees these; without the class they would stay invisible.
+  root.querySelectorAll('.reveal').forEach((node) => node.classList.add('on'));
 
   const $ = (name) => root.querySelector(`[data-dbg="${name}"]`);
   const logView = $('log');

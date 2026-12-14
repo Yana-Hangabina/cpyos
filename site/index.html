@@ -46,10 +46,9 @@
       脆皮鸭 <small>CPYOS</small>
     </a>
     <nav class="nav" aria-label="主导航" data-i18n-aria="ui.nav.main">
-      <a href="#install" data-i18n="ui.nav.install">刷机</a>
       <a href="#features" data-i18n="ui.nav.features">功能</a>
       <a href="#screens" data-i18n="ui.nav.screens">界面</a>
-      <a href="#device" data-i18n="ui.nav.devices">设备</a>
+      <a href="#install" data-i18n="ui.nav.install">刷机</a>
       <a href="#debug" data-i18n="ui.nav.debug">调试台</a>
       <a href="#credits" data-i18n="ui.nav.credits">致谢</a>
       <a class="gh" href="https://github.com/Yana-Hangabina/cpyos">GitHub</a>
@@ -88,10 +87,158 @@
     </div>
   </section>
 
+  <section id="features" aria-labelledby="features-title">
+    <div class="wrap">
+      <div class="sec-head reveal">
+        <div class="no mono">01 / FEATURES</div>
+        <h2 id="features-title" data-i18n-html="features.title">相对 CrossMux 上游，新增和改进了什么。<span>WHAT CPYOS ADDS</span></h2>
+      </div>
+      <div class="features">
+        <article class="feature reveal">
+          <div class="idx">01</div>
+          <div>
+            <h3 data-i18n="features.1.t">界面与交互</h3>
+            <p data-i18n="features.1.d">首页只留上次读到、最近阅读与追更；设置按分类组织；阅读器改为单行标题栏，正文多一行。</p>
+            <div class="tags"><span>HOME</span><span>LIBRARY</span><span>READER</span></div>
+          </div>
+        </article>
+        <article class="feature reveal">
+          <div class="idx">02</div>
+          <div>
+            <h3 data-i18n="features.2.t">晋江文学城</h3>
+            <p data-i18n="features.2.d">书架、榜单、搜索、收藏、购买章节、段评章评与进度同步；免费与已购 VIP 章节都能缓存，段评可离线看。</p>
+            <div class="tags"><span>JJWXC</span><span>VIP</span><span>SYNC</span></div>
+          </div>
+        </article>
+        <article class="feature reveal">
+          <div class="idx">03</div>
+          <div>
+            <h3 data-i18n="features.3.t">网页阅读</h3>
+            <p data-i18n="features.3.d">输入网址抓取正文并按阅读字号重排；支持链接、书签、历史和 GBK / UTF-16；不支持 JavaScript、表单和图片。</p>
+            <div class="tags"><span>WEB</span><span>READER MODE</span><span>GBK</span></div>
+          </div>
+        </article>
+        <article class="feature reveal">
+          <div class="idx">04</div>
+          <div>
+            <h3 data-i18n="features.4.t">中文与字体</h3>
+            <p data-i18n="features.4.d">内置覆盖 8,105 个通用规范汉字与 emoji 的可缩放字体；离线拼音输入；缺字可下载扩展字体，不占固件空间。</p>
+            <div class="tags"><span>FONTS</span><span>PINYIN</span><span>EMOJI</span></div>
+          </div>
+        </article>
+        <article class="feature reveal">
+          <div class="idx">05</div>
+          <div>
+            <h3 data-i18n="features.5.t">墨水屏显示</h3>
+            <p data-i18n="features.5.d">16 级文字抗锯齿、列带局部刷新与残影清理、水波纹翻页、异步推屏与屏幕修复。</p>
+            <div class="tags"><span>16-LEVEL AA</span><span>BAND</span><span>WAVE</span></div>
+          </div>
+        </article>
+        <article class="feature reveal">
+          <div class="idx">06</div>
+          <div>
+            <h3 data-i18n="features.6.t">阅读器与书库</h3>
+            <p data-i18n="features.6.d">书签角标与面板，目录里可直接更新、缓存或购买晋江章节；成品 EPUB 与章节缓存用设备绑定密钥加密。</p>
+            <div class="tags"><span>BOOKMARKS</span><span>SOURCES</span><span>ENCRYPTION</span></div>
+          </div>
+        </article>
+        <article class="feature reveal">
+          <div class="idx">07</div>
+          <div>
+            <h3 data-i18n="features.7.t">体感翻页</h3>
+            <p data-i18n="features.7.d">倾斜或摇晃设备翻页；点按、回弹和纵向晃动不会误触。</p>
+            <div class="tags"><span>TILT</span><span>SHAKE</span></div>
+          </div>
+        </article>
+        <article class="feature reveal">
+          <div class="idx">08</div>
+          <div>
+            <h3 data-i18n="features.8.t">系统与连接</h3>
+            <p data-i18n="features.8.d">设备内 OTA 同时更新固件与数据包（GitHub 优先、镜像兜底）；33 种界面语言；崩溃报告页记录重启原因。</p>
+            <div class="tags"><span>OTA</span><span>DATA PACKS</span><span>i18n</span></div>
+          </div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section id="screens" aria-labelledby="screens-title">
+    <div class="wrap">
+      <div class="sec-head reveal">
+        <div class="no mono">02 / INTERFACE</div>
+        <h2 id="screens-title" data-i18n-html="screens.title">主要界面。<span>LAYOUT MOCKUPS</span></h2>
+      </div>
+      <p class="muted" style="margin:-18px 0 28px;max-width:760px;font-size:13px" data-i18n="screens.note">以下为真机截图。Wi-Fi 名称与网页样例使用合成数据，不含设备上的书籍、账号或网络信息。</p>
+      <div class="gallery">
+        <figure class="shot reveal">
+          <div class="frame"><img src="./assets/shots/web.png" width="512" height="910" loading="lazy"
+               alt="网页阅读：离线样例的正文按阅读字号重新排版" data-i18n-alt="screens.alt1"></div>
+          <figcaption data-i18n-html="screens.c1"><b>网页阅读</b>正文重排，自动识别中文网页编码。</figcaption>
+        </figure>
+        <figure class="shot reveal">
+          <div class="frame"><img src="./assets/shots/tools.png" width="512" height="910" loading="lazy"
+               alt="我的工具页：三列应用与工具网格" data-i18n-alt="screens.alt2"></div>
+          <figcaption data-i18n-html="screens.c2"><b>工具</b>应用与工具集中在「我的 → 工具」。</figcaption>
+        </figure>
+        <figure class="shot reveal">
+          <div class="frame"><img src="./assets/shots/settings.png" width="512" height="910" loading="lazy"
+               alt="设置页：显示分类下的休眠、屏幕与布局选项" data-i18n-alt="screens.alt3"></div>
+          <figcaption data-i18n-html="screens.c3"><b>设置</b>按分类子页组织，修改即时生效。</figcaption>
+        </figure>
+        <figure class="shot reveal">
+          <div class="frame"><img src="./assets/shots/jjwxc.png" width="512" height="910" loading="lazy"
+               alt="晋江文学城主菜单：在线书架、发现、搜索、收藏夹、已下载与缓存队列" data-i18n-alt="screens.alt4"></div>
+          <figcaption data-i18n-html="screens.c4"><b>晋江</b>书架、发现、搜索、收藏夹与账号。</figcaption>
+        </figure>
+        <figure class="shot reveal">
+          <div class="frame"><img src="./assets/shots/browser-menu.png" width="512" height="910" loading="lazy"
+               alt="网页阅读的页面菜单：地址、刷新、书签与访问历史" data-i18n-alt="screens.alt5"></div>
+          <figcaption data-i18n-html="screens.c5"><b>网页阅读</b>页面菜单、书签与历史。</figcaption>
+        </figure>
+        <figure class="shot reveal">
+          <div class="frame"><img src="./assets/shots/wifi.png" width="512" height="910" loading="lazy"
+               alt="Wi-Fi 面板：扫描、连接与取消；名称为合成数据" data-i18n-alt="screens.alt6"></div>
+          <figcaption data-i18n-html="screens.c6"><b>Wi-Fi</b>扫描、连接与取消在同一面板；名称为合成数据。</figcaption>
+        </figure>
+        <figure class="shot reveal">
+          <div class="frame"><img src="./assets/shots/wait.png" width="512" height="910" loading="lazy"
+               alt="加载卡：鸭子波浪进度条与取消按钮" data-i18n-alt="screens.alt7"></div>
+          <figcaption data-i18n-html="screens.c7"><b>等待卡</b>加载与缓存共用同一张鸭子进度卡。</figcaption>
+        </figure>
+        <figure class="shot reveal">
+          <div class="frame"><img src="./assets/shots/sleep.png" width="512" height="910" loading="lazy"
+               alt="睡眠画面：时钟、月夜与趴在书上的鸭子" data-i18n-alt="screens.alt8"></div>
+          <figcaption data-i18n-html="screens.c8"><b>睡眠</b>待机与深睡画面，自动休眠也会显示。</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section id="device" aria-labelledby="device-title">
+    <div class="wrap">
+      <div class="sec-head reveal">
+        <div class="no mono">03 / DEVICE</div>
+        <h2 id="device-title" data-i18n-html="device.title">两款设备，同一套系统。<span>TWO DEVICES</span></h2>
+      </div>
+      <div class="reveal">
+        <table class="specs">
+          <tr><th>Devices</th><td data-i18n-html="device.spec.devices"><b>Read Pico（小纸 Pico，RDP-G01-W）</b> · <b>Metalio E-INK4 Plus（4.7″，ESP32-S31）</b></td></tr>
+          <tr><th>Panel</th><td data-i18n-html="device.spec.panel">两款均为 4.7″ · 684 × 1216 · 16 灰阶 · 约 297 PPI<br>Read Pico 无前光；Plus 带可调前光</td></tr>
+          <tr><th>SoC</th><td data-i18n-html="device.spec.soc">Read Pico: ESP32-S3 · 双核 240 MHz · 8 MB PSRAM<br>Plus: ESP32-S31 · 16 MB PSRAM · 前光 / 扬声器 / 麦克风 / 电池计</td></tr>
+          <tr><th>Flash</th><td data-i18n-html="device.spec.flash">16 MB · 2 × 6.0 MiB app 槽 · 2.0 MiB 数据分区<br>Read Pico 另有 1.875 MiB 独立 PDF 引擎分区；Plus 的 PDF 引擎走 SD</td></tr>
+          <tr><th>Input</th><td data-i18n-html="device.spec.input">Read Pico：电容触摸 + 3 个电容键，无 BOOT / RESET 键<br>Plus：电容触摸 + 3 个侧键 + 电源键</td></tr>
+          <tr><th>Fonts</th><td data-i18n="device.spec.fonts">内置 8,105 个通用规范汉字 + Emoji 子集；完整 Emoji、扩展中文与多语言文字可下载到 SD 卡</td></tr>
+          <tr><th>Release</th><td data-i18n-html="device.spec.release"><b>脆皮鸭 CPYOS <span id="spec-version">0.8.0</span></b> · Read Pico / E-INK4 Plus 双设备发布</td></tr>
+        </table>
+        <p class="muted" style="margin-top:14px;max-width:760px" data-i18n-html="device.plus.note">Plus 说明：网页完整安装会一次写入分区表、两个应用槽和数据分区；之后可以在设备上 OTA。也可以在 CloudZao 固件市场安装：首装请选名字带 <span class="mono">factory</span> 的整片条目，旧的 app-only 条目只写应用，原厂或空白设备不能用。Plus 与 Read Pico 的 SoC、面板都不同，固件不能混刷。</p>
+      </div>
+    </div>
+  </section>
+
   <section id="install" aria-labelledby="install-title">
     <div class="wrap">
       <div class="sec-head reveal">
-        <div class="no mono">01 / INSTALL</div>
+        <div class="no mono">04 / INSTALL</div>
         <h2 id="install-title" data-i18n-html="install.title">三步装好。<span>WEB INSTALLER</span></h2>
       </div>
       <ol class="steps reveal">
@@ -197,14 +344,26 @@
         </div>
       </div>
 
-      <details class="panel first-install reveal">
+      <details class="panel first-install reveal" open>
         <summary data-i18n="install.details.first">第一次安装，或从别的固件换过来？</summary>
-        <ul>
-          <li data-i18n-html="install.first.a">原厂设备、空白设备，或从 kiikoread 等其他固件换过来：用本页的「完整安装」。它一次写入分区表、两个应用槽和数据分区；设备已经卡在最后一页也能这样恢复。</li>
-          <li data-i18n="install.first.b">已经在用 CPYOS：本页只更新有变化的部分，Wi-Fi、设置和书库都保留。</li>
-          <li data-i18n-html="install.first.c">CloudZao 固件市场（Plus）：首装请选名字带 <span class="mono">factory</span> 的整片条目；旧的 app-only 条目只写应用，原厂或空白设备不能用。0.8.8 及更早设备经 OTA 收到 factory 包会安全停止，用本页或串口重装一次即可。</li>
-          <li data-i18n="install.first.d">不要用单独的应用镜像去救一台开不了机的设备：分区不对时，写入会报成功，设备仍然起不来。</li>
-        </ul>
+        <div class="cases">
+          <div class="case">
+            <strong data-i18n="install.first.1.t">原厂机、空白机，或从 kiikoread 换过来</strong>
+            <span data-i18n="install.first.1.d">用本页的「完整安装」：一次写入分区表、两个应用槽和数据分区；设备卡在最后一页也能这样恢复。</span>
+          </div>
+          <div class="case">
+            <strong data-i18n="install.first.2.t">已经刷过 CPYOS</strong>
+            <span data-i18n="install.first.2.d">不用担心：页面只更新有变化的部分，Wi-Fi、设置和书库都会保留。</span>
+          </div>
+          <div class="case">
+            <strong data-i18n="install.first.3.t">Plus：想从 CloudZao 固件市场安装</strong>
+            <span data-i18n-html="install.first.3.d">首装要选名字带 <span class="mono">factory</span> 的整片条目；旧的 app-only 条目只写应用，原厂或空白设备不能用。0.8.8 及更早的设备经 OTA 收到 factory 包会安全停止，用本页重装一次即可。</span>
+          </div>
+          <div class="case warn-case">
+            <strong data-i18n="install.first.4.t">别用单个应用镜像救一台开不了机的设备</strong>
+            <span data-i18n="install.first.4.d">分区不对时，写入会报成功，设备仍然起不来；请回到本页做完整安装。</span>
+          </div>
+        </div>
       </details>
 
       <div class="install-grid" style="margin-top:30px">
@@ -224,154 +383,6 @@
           <p class="mono" style="font-size:10.5px;line-height:1.9;word-break:break-all">python -m esptool --chip esp32s3 read_flash 0x0 0x1000000 readpico-backup.bin</p>
           <p data-i18n-html="install.backup.b">Plus（ESP32-S31）把 <span class="mono">--chip</span> 换成对应型号、文件名换掉即可。恢复时把备份写回 <span class="mono">0x0</span>。完整包里的 <span class="mono">FLASH.md</span> 与 <span class="mono">SHA256SUMS</span> 是偏移量和校验和的准绳。</p>
         </details>
-      </div>
-    </div>
-  </section>
-
-  <section id="features" aria-labelledby="features-title">
-    <div class="wrap">
-      <div class="sec-head reveal">
-        <div class="no mono">02 / FEATURES</div>
-        <h2 id="features-title" data-i18n-html="features.title">相对 CrossMux 上游，新增和改进了什么。<span>WHAT CPYOS ADDS</span></h2>
-      </div>
-      <div class="features">
-        <article class="feature reveal">
-          <div class="idx">01</div>
-          <div>
-            <h3 data-i18n="features.1.t">界面与交互</h3>
-            <p data-i18n="features.1.d">首页只留上次读到、最近阅读与追更；设置按分类组织；阅读器改为单行标题栏，正文多一行。</p>
-            <div class="tags"><span>HOME</span><span>LIBRARY</span><span>READER</span></div>
-          </div>
-        </article>
-        <article class="feature reveal">
-          <div class="idx">02</div>
-          <div>
-            <h3 data-i18n="features.2.t">晋江文学城</h3>
-            <p data-i18n="features.2.d">书架、榜单、搜索、收藏、购买章节、段评章评与进度同步；免费与已购 VIP 章节都能缓存，段评可离线看。</p>
-            <div class="tags"><span>JJWXC</span><span>VIP</span><span>SYNC</span></div>
-          </div>
-        </article>
-        <article class="feature reveal">
-          <div class="idx">03</div>
-          <div>
-            <h3 data-i18n="features.3.t">网页阅读</h3>
-            <p data-i18n="features.3.d">输入网址抓取正文并按阅读字号重排；支持链接、书签、历史和 GBK / UTF-16；不支持 JavaScript、表单和图片。</p>
-            <div class="tags"><span>WEB</span><span>READER MODE</span><span>GBK</span></div>
-          </div>
-        </article>
-        <article class="feature reveal">
-          <div class="idx">04</div>
-          <div>
-            <h3 data-i18n="features.4.t">中文与字体</h3>
-            <p data-i18n="features.4.d">内置覆盖 8,105 个通用规范汉字与 emoji 的可缩放字体；离线拼音输入；缺字可下载扩展字体，不占固件空间。</p>
-            <div class="tags"><span>FONTS</span><span>PINYIN</span><span>EMOJI</span></div>
-          </div>
-        </article>
-        <article class="feature reveal">
-          <div class="idx">05</div>
-          <div>
-            <h3 data-i18n="features.5.t">墨水屏显示</h3>
-            <p data-i18n="features.5.d">16 级文字抗锯齿、列带局部刷新与残影清理、水波纹翻页、异步推屏与屏幕修复。</p>
-            <div class="tags"><span>16-LEVEL AA</span><span>BAND</span><span>WAVE</span></div>
-          </div>
-        </article>
-        <article class="feature reveal">
-          <div class="idx">06</div>
-          <div>
-            <h3 data-i18n="features.6.t">阅读器与书库</h3>
-            <p data-i18n="features.6.d">书签角标与面板，目录里可直接更新、缓存或购买晋江章节；成品 EPUB 与章节缓存用设备绑定密钥加密。</p>
-            <div class="tags"><span>BOOKMARKS</span><span>SOURCES</span><span>ENCRYPTION</span></div>
-          </div>
-        </article>
-        <article class="feature reveal">
-          <div class="idx">07</div>
-          <div>
-            <h3 data-i18n="features.7.t">体感翻页</h3>
-            <p data-i18n="features.7.d">倾斜或摇晃设备翻页；点按、回弹和纵向晃动不会误触。</p>
-            <div class="tags"><span>TILT</span><span>SHAKE</span></div>
-          </div>
-        </article>
-        <article class="feature reveal">
-          <div class="idx">08</div>
-          <div>
-            <h3 data-i18n="features.8.t">系统与连接</h3>
-            <p data-i18n="features.8.d">设备内 OTA 同时更新固件与数据包（GitHub 优先、镜像兜底）；33 种界面语言；崩溃报告页记录重启原因。</p>
-            <div class="tags"><span>OTA</span><span>DATA PACKS</span><span>i18n</span></div>
-          </div>
-        </article>
-      </div>
-    </div>
-  </section>
-
-  <section id="screens" aria-labelledby="screens-title">
-    <div class="wrap">
-      <div class="sec-head reveal">
-        <div class="no mono">03 / INTERFACE</div>
-        <h2 id="screens-title" data-i18n-html="screens.title">主要界面。<span>LAYOUT MOCKUPS</span></h2>
-      </div>
-      <p class="muted" style="margin:-18px 0 28px;max-width:760px;font-size:13px" data-i18n="screens.note">以下为真机截图。Wi-Fi 名称与网页样例使用合成数据，不含设备上的书籍、账号或网络信息。</p>
-      <div class="gallery">
-        <figure class="shot reveal">
-          <div class="frame"><img src="./assets/shots/web.png" width="512" height="910" loading="lazy"
-               alt="网页阅读：离线样例的正文按阅读字号重新排版" data-i18n-alt="screens.alt1"></div>
-          <figcaption data-i18n-html="screens.c1"><b>网页阅读</b>正文重排，自动识别中文网页编码。</figcaption>
-        </figure>
-        <figure class="shot reveal">
-          <div class="frame"><img src="./assets/shots/tools.png" width="512" height="910" loading="lazy"
-               alt="我的工具页：三列应用与工具网格" data-i18n-alt="screens.alt2"></div>
-          <figcaption data-i18n-html="screens.c2"><b>工具</b>应用与工具集中在「我的 → 工具」。</figcaption>
-        </figure>
-        <figure class="shot reveal">
-          <div class="frame"><img src="./assets/shots/settings.png" width="512" height="910" loading="lazy"
-               alt="设置页：显示分类下的休眠、屏幕与布局选项" data-i18n-alt="screens.alt3"></div>
-          <figcaption data-i18n-html="screens.c3"><b>设置</b>按分类子页组织，修改即时生效。</figcaption>
-        </figure>
-        <figure class="shot reveal">
-          <div class="frame"><img src="./assets/shots/jjwxc.png" width="512" height="910" loading="lazy"
-               alt="晋江文学城主菜单：在线书架、发现、搜索、收藏夹、已下载与缓存队列" data-i18n-alt="screens.alt4"></div>
-          <figcaption data-i18n-html="screens.c4"><b>晋江</b>书架、发现、搜索、收藏夹与账号。</figcaption>
-        </figure>
-        <figure class="shot reveal">
-          <div class="frame"><img src="./assets/shots/browser-menu.png" width="512" height="910" loading="lazy"
-               alt="网页阅读的页面菜单：地址、刷新、书签与访问历史" data-i18n-alt="screens.alt5"></div>
-          <figcaption data-i18n-html="screens.c5"><b>网页阅读</b>页面菜单、书签与历史。</figcaption>
-        </figure>
-        <figure class="shot reveal">
-          <div class="frame"><img src="./assets/shots/wifi.png" width="512" height="910" loading="lazy"
-               alt="Wi-Fi 面板：扫描、连接与取消；名称为合成数据" data-i18n-alt="screens.alt6"></div>
-          <figcaption data-i18n-html="screens.c6"><b>Wi-Fi</b>扫描、连接与取消在同一面板；名称为合成数据。</figcaption>
-        </figure>
-        <figure class="shot reveal">
-          <div class="frame"><img src="./assets/shots/wait.png" width="512" height="910" loading="lazy"
-               alt="加载卡：鸭子波浪进度条与取消按钮" data-i18n-alt="screens.alt7"></div>
-          <figcaption data-i18n-html="screens.c7"><b>等待卡</b>加载与缓存共用同一张鸭子进度卡。</figcaption>
-        </figure>
-        <figure class="shot reveal">
-          <div class="frame"><img src="./assets/shots/sleep.png" width="512" height="910" loading="lazy"
-               alt="睡眠画面：时钟、月夜与趴在书上的鸭子" data-i18n-alt="screens.alt8"></div>
-          <figcaption data-i18n-html="screens.c8"><b>睡眠</b>待机与深睡画面，自动休眠也会显示。</figcaption>
-        </figure>
-      </div>
-    </div>
-  </section>
-
-  <section id="device" aria-labelledby="device-title">
-    <div class="wrap">
-      <div class="sec-head reveal">
-        <div class="no mono">04 / DEVICE</div>
-        <h2 id="device-title" data-i18n-html="device.title">两款设备，同一套系统。<span>TWO DEVICES</span></h2>
-      </div>
-      <div class="reveal">
-        <table class="specs">
-          <tr><th>Devices</th><td data-i18n-html="device.spec.devices"><b>Read Pico（小纸 Pico，RDP-G01-W）</b> · <b>Metalio E-INK4 Plus（4.7″，ESP32-S31）</b></td></tr>
-          <tr><th>Panel</th><td data-i18n-html="device.spec.panel">两款均为 4.7″ · 684 × 1216 · 16 灰阶 · 约 297 PPI<br>Read Pico 无前光；Plus 带可调前光</td></tr>
-          <tr><th>SoC</th><td data-i18n-html="device.spec.soc">Read Pico: ESP32-S3 · 双核 240 MHz · 8 MB PSRAM<br>Plus: ESP32-S31 · 16 MB PSRAM · 前光 / 扬声器 / 麦克风 / 电池计</td></tr>
-          <tr><th>Flash</th><td data-i18n-html="device.spec.flash">16 MB · 2 × 6.0 MiB app 槽 · 2.0 MiB 数据分区<br>Read Pico 另有 1.875 MiB 独立 PDF 引擎分区；Plus 的 PDF 引擎走 SD</td></tr>
-          <tr><th>Input</th><td data-i18n-html="device.spec.input">Read Pico：电容触摸 + 3 个电容键，无 BOOT / RESET 键<br>Plus：电容触摸 + 3 个侧键 + 电源键</td></tr>
-          <tr><th>Fonts</th><td data-i18n="device.spec.fonts">内置 8,105 个通用规范汉字 + Emoji 子集；完整 Emoji、扩展中文与多语言文字可下载到 SD 卡</td></tr>
-          <tr><th>Release</th><td data-i18n-html="device.spec.release"><b>脆皮鸭 CPYOS <span id="spec-version">0.8.0</span></b> · Read Pico / E-INK4 Plus 双设备发布</td></tr>
-        </table>
-        <p class="muted" style="margin-top:14px;max-width:760px" data-i18n-html="device.plus.note">Plus 说明：网页完整安装会一次写入分区表、两个应用槽和数据分区；之后可以在设备上 OTA。也可以在 CloudZao 固件市场安装：首装请选名字带 <span class="mono">factory</span> 的整片条目，旧的 app-only 条目只写应用，原厂或空白设备不能用。Plus 与 Read Pico 的 SoC、面板都不同，固件不能混刷。</p>
       </div>
     </div>
   </section>
@@ -437,7 +448,7 @@
 <script src="./main.js"></script>
 <script type="module" src="./flash/page.js?v=20261214-i18n"></script>
 <script type="module">
-  import { mountDebug } from './debug/panel.js';
+  import { mountDebug } from './debug/panel.js?v=20261214b';
   mountDebug(document.getElementById('debug-console'));
 </script>
 </body>
