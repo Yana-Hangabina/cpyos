@@ -61,7 +61,7 @@ class FontReleaseArmingTest(unittest.TestCase):
 
     def test_the_result_dispatch_check_can_fail(self):
         text = (REPO / 'src' / 'activities' / 'ActivityManager.cpp').read_text(encoding='utf-8')
-        mutated = text.replace(RESTORE_BEFORE_HANDLER, '          handler(pendingResult);', 1)
+        mutated = text.replace(RESTORE_BEFORE_HANDLER, DISPATCH_HEAD, 1)
         self.assertNotEqual(mutated, text, 'anchor missing; update it with the dispatch code')
         self.assertIsNotNone(result_dispatch_problem(mutated))
 
@@ -79,24 +79,28 @@ class FontReleaseArmingTest(unittest.TestCase):
         self.assertIsNotNone(ota_restore_problem(mutated))
 
 
-RESTORE_BEFORE_HANDLER = ('          font_health::restoreNow(renderer);\n'
-                          '          handler(pendingResult);')
+DISPATCH_HEAD = '        if (currentActivity->resultHandler) {'
+RESTORE_BEFORE_HANDLER = ('        lock.unlock();  // restore and the handler may acquire their own lock\n'
+                          '        font_health::restoreNow(renderer);\n'
+                          + DISPATCH_HEAD)
 OTA_RESTORE = ('  font_health::restoreNow(renderer);\n'
                '  if (res != OtaUpdater::OK) {')
 
 
 def result_dispatch_problem(text):
-    """The pop dispatch must restore reclaimed fonts before the handler runs."""
-    start = text.find('if (currentActivity->resultHandler)')
-    end = text.find('handler(pendingResult);', start)
-    if start < 0 or end < 0:
-        return 'the result-handler dispatch is gone; re-anchor this check'
-    restore = text.rfind('font_health::restoreNow(renderer);', start, end)
-    if restore < 0:
-        return 'font_health::restoreNow(renderer) is missing before handler(pendingResult)'
-    unlock = text.rfind('lock.unlock();', start, restore)
-    if unlock < 0:
-        return 'restoreNow must run after the dispatch lock is released'
+    """The pop must restore reclaimed fonts before anything paints, handler or not.
+
+    The restore deliberately sits before the resultHandler gate: the Wi-Fi
+    sheet opened from Home carries no handler, yet the parent still paints in
+    this pass. Gating the restore on the handler left that parent one repaint
+    short of its CJK (0.8.8 field report), and a handler paints too, so the
+    ordered block itself is the invariant.
+    """
+    if RESTORE_BEFORE_HANDLER not in text:
+        if DISPATCH_HEAD not in text:
+            return 'the result-handler dispatch is gone; re-anchor this check'
+        return ('lock.unlock() + font_health::restoreNow(renderer) must precede '
+                'the resultHandler gate')
     return None
 
 
