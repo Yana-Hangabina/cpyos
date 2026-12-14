@@ -37,7 +37,12 @@ constexpr const char* kCatalogHeader = "PEXT1";
 constexpr const char* kLocalCatalogPath = "/.crosspoint/plugins/catalog.txt";
 constexpr const char* kCatalogCachePath = "/.crosspoint/plugins/catalog.cache";
 constexpr size_t kCatalogCap = 16384;
-constexpr size_t kMaxCatalogEntries = 16;
+// The published catalog carries a riscv32 and an xtensa row per id. 9 ids is
+// already 18 rows; a cap below that rejects the whole catalog ("catalog has too
+// many entries") and breaks both update checks and converter auto-install.
+// scripts/verify_plugin_catalog.py reads this constant and fails the release
+// when the shipped manifest outgrows it.
+constexpr size_t kMaxCatalogEntries = 32;
 
 const char* catalogUrl();
 void setCatalogUrlOverride(const char* url);

@@ -42,10 +42,33 @@ DEFAULT_URL_PREFIX = "https://github.com/Yana-Hangabina/cpyos/releases/download/
 ARCH_MACHINE = {"riscv32": 243, "xtensa": 94}  # EM_RISCV / EM_XTENSA
 ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,32}$")
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+# The firmware parses this manifest before downloading anything and rejects the
+# whole catalog past kMaxCatalogEntries. The 18-row catalog outgrew a 16-row cap
+# unnoticed: every fetch answered "catalog has too many entries" while this gate
+# stayed green. Read the device constant here so growing the catalog past it is
+# a release-gate error, not a field failure.
+DEVICE_CATALOG_HEADER = pathlib.Path(__file__).resolve().parents[1] / "src/plugins/PluginCatalog.h"
+DEVICE_CAP_RE = re.compile(r"kMaxCatalogEntries\s*=\s*(\d+)")
 
 
 def fail(errors: list[str], message: str) -> None:
     errors.append(message)
+
+
+def check_device_budget(rows: list[dict[str, str]], errors: list[str]) -> None:
+    try:
+        header = DEVICE_CATALOG_HEADER.read_text(encoding="utf-8")
+    except OSError:
+        fail(errors, f"missing device catalog header {DEVICE_CATALOG_HEADER}")
+        return
+    match = DEVICE_CAP_RE.search(header)
+    if match is None:
+        fail(errors, f"{DEVICE_CATALOG_HEADER}: kMaxCatalogEntries not found")
+        return
+    cap = int(match.group(1))
+    if len(rows) > cap:
+        fail(errors, f"catalog has {len(rows)} rows but the device accepts at most {cap} "
+                     f"(kMaxCatalogEntries); the firmware rejects the whole catalog")
 
 
 def parse_manifest(text: str, errors: list[str]) -> list[dict[str, str]]:
@@ -181,6 +204,7 @@ def main() -> int:
         rows: list[dict[str, str]] = []
     else:
         rows = parse_manifest(args.manifest.read_text(encoding="utf-8"), errors)
+        check_device_budget(rows, errors)
 
     for row in rows:
         if args.expect_url_prefix and not row["url"].startswith(args.expect_url_prefix):
