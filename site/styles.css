@@ -271,6 +271,16 @@ details.panel ul { margin: 8px 0 0; padding-left: 20px; }
 details.panel li, details.panel p { font-size: 13px; line-height: 1.7; }
 details.panel li { margin: 6px 0; }
 .first-install { margin-top: 22px; }
+.cases { display: grid; gap: 0; margin-top: 6px; }
+.cases .case {
+  display: grid; grid-template-columns: minmax(200px, 0.9fr) minmax(0, 1.6fr); gap: 6px 26px;
+  padding: 13px 0; border-top: 1px solid var(--line);
+}
+.cases .case:first-child { border-top: 0; }
+.cases strong { font-size: 13.5px; font-weight: 600; }
+.cases span { color: var(--muted); font-size: 13px; line-height: 1.7; }
+.cases .warn-case strong { color: var(--danger); }
+@media (max-width: 720px) { .cases .case { grid-template-columns: 1fr; gap: 3px; } }
 @media (max-width: 720px) { .steps { grid-template-columns: 1fr; } }
 .install-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 30px; align-items: start; }
 .panel { border: 1px solid var(--line); border-radius: var(--radius); background: var(--card); padding: 28px; }
