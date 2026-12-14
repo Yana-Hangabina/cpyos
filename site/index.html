@@ -3,12 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>脆皮鸭 CPYOS · Read Pico 阅读系统</title>
-<meta name="description" content="脆皮鸭 CPYOS 是面向 Read Pico（小纸 Pico）墨水屏的阅读系统：晋江文学城、网页阅读、中文排版、局部刷新与设备 OTA。">
+<title>脆皮鸭 CPYOS · Read Pico 与 Metalio E-INK4 Plus 阅读系统</title>
+<meta name="description" content="脆皮鸭 CPYOS 是面向 Read Pico 与 Metalio E-INK4 Plus 墨水屏的阅读系统：晋江文学城、网页阅读、中文排版、设备 OTA 与网页刷机。">
 <meta name="theme-color" content="#f4f1e9" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0f0f0d" media="(prefers-color-scheme: dark)">
 <meta property="og:title" content="脆皮鸭 CPYOS">
-<meta property="og:description" content="面向 Read Pico 的墨水屏阅读系统：晋江、网页阅读、中文排版与设备 OTA。">
+<meta property="og:description" content="面向 Read Pico 与 Metalio E-INK4 Plus 的墨水屏阅读系统：晋江、网页阅读、中文排版与设备 OTA。">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://yana-hangabina.github.io/cpyos/">
 <meta property="og:image" content="https://yana-hangabina.github.io/cpyos/assets/og.png">
@@ -20,9 +20,10 @@
     if (saved === 'light' || saved === 'dark') document.documentElement.dataset.theme = saved;
   } catch (error) {}
 </script>
+<script src="./i18n.js"></script>
 </head>
 <body>
-<a class="skip" href="#main">跳到正文</a>
+<a class="skip" href="#main" data-i18n="ui.skip">跳到正文</a>
 
 <svg aria-hidden="true" style="display:none">
   <symbol id="duck" viewBox="0 0 64 48">
@@ -44,13 +45,15 @@
       <svg aria-hidden="true"><use href="#duck"/></svg>
       脆皮鸭 <small>CPYOS</small>
     </a>
-    <nav class="nav" aria-label="主导航">
-      <a href="#features">功能</a>
-      <a href="#screens">界面</a>
-      <a href="#install">刷机</a>
-      <a href="#debug">调试台</a>
-      <a href="#credits">致谢</a>
+    <nav class="nav" aria-label="主导航" data-i18n-aria="ui.nav.main">
+      <a href="#install" data-i18n="ui.nav.install">刷机</a>
+      <a href="#features" data-i18n="ui.nav.features">功能</a>
+      <a href="#screens" data-i18n="ui.nav.screens">界面</a>
+      <a href="#device" data-i18n="ui.nav.devices">设备</a>
+      <a href="#debug" data-i18n="ui.nav.debug">调试台</a>
+      <a href="#credits" data-i18n="ui.nav.credits">致谢</a>
       <a class="gh" href="https://github.com/Yana-Hangabina/cpyos">GitHub</a>
+      <button class="lang" id="lang-toggle" type="button" aria-label="切换语言">EN</button>
       <button class="theme" id="theme-toggle" type="button" aria-label="切换主题" title="自动 / 浅色 / 深色">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
           <circle cx="12" cy="12" r="4.2"/>
@@ -65,13 +68,12 @@
   <section class="hero" aria-labelledby="hero-title">
     <div class="wrap">
       <div>
-        <div class="kicker mono"><span class="dot"></span><span>Read Pico · Metalio E-INK4 Plus</span><span class="dot"></span><span>CPYOS <span id="hero-version">0.8.0</span></span><span class="dot"></span><span>非官方固件</span></div>
+        <div class="kicker mono"><span class="dot"></span><span>Read Pico · Metalio E-INK4 Plus</span><span class="dot"></span><span>CPYOS <span id="hero-version">0.8.0</span></span><span class="dot"></span><span data-i18n="ui.kicker.unofficial">非官方固件</span></div>
         <h1 id="hero-title">脆皮鸭<span class="en">CPYOS / E-INK READING</span></h1>
-        <p class="lede">让 Read Pico（小纸 Pico）与 Metalio E-INK4 Plus 都能读晋江、微信读书、本地书和网页。</p>
-        <p class="en-lede">A reading system for two e-ink readers — MindReset Read Pico (ESP32-S3) and Metalio E-INK4 Plus (ESP32-S31): JJWXC, WeRead, a text-mode web browser, Chinese typography, PDF, partial refresh and device OTA.</p>
+        <p class="lede" data-i18n="hero.lede">两款墨水屏阅读器的非官方系统。刷好之后，晋江、微信读书、本地书和网页阅读都在同一台设备里。</p>
         <div class="cta">
-          <a class="btn solid" href="#install">网页刷机 <small>FLASH</small></a>
-          <a class="btn" href="#features">功能 <small>FEATURES</small></a>
+          <a class="btn solid" href="#install"><span data-i18n="hero.cta.flash">网页刷机</span> <small>FLASH</small></a>
+          <a class="btn" href="#features"><span data-i18n="hero.cta.features">了解功能</span> <small>FEATURES</small></a>
         </div>
       </div>
       <div class="device-stage" aria-hidden="true">
@@ -79,9 +81,149 @@
         <svg class="ripple"><use href="#ripple"/></svg>
         <div class="device">
           <img class="device-shot" src="./assets/shots/find.png" width="512" height="910"
-               alt="Read Pico 上的找书页：网页传书、晋江、微信读书、本地与 OPDS">
+               alt="Read Pico 上的找书页：网页传书、晋江、微信读书、本地与 OPDS" data-i18n-alt="hero.shot.alt">
           <div class="cap"><span>CPYOS / FIND BOOKS</span><span>684 × 1216</span></div>
         </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="install" aria-labelledby="install-title">
+    <div class="wrap">
+      <div class="sec-head reveal">
+        <div class="no mono">01 / INSTALL</div>
+        <h2 id="install-title" data-i18n-html="install.title">三步装好。<span>WEB INSTALLER</span></h2>
+      </div>
+      <ol class="steps reveal">
+        <li>
+          <span class="step-no mono">01</span>
+          <strong data-i18n="install.step1.t">选设备</strong>
+          <p data-i18n="install.step1.d">先点你手上的机器；连上后页面还会自动核对芯片。</p>
+        </li>
+        <li>
+          <span class="step-no mono">02</span>
+          <strong data-i18n="install.step2.t">连接并检查</strong>
+          <p data-i18n="install.step2.d">点「连接设备并检查」，浏览器会让你选串口，页面读出设备现有固件。</p>
+        </li>
+        <li>
+          <span class="step-no mono">03</span>
+          <strong data-i18n="install.step3.t">确认写入</strong>
+          <p data-i18n="install.step3.d">页面说明会「只更新」还是「完整安装」；确认后别拔线，等设备自己重启。</p>
+        </li>
+      </ol>
+      <p class="install-intro reveal" data-i18n="install.intro">用桌面版 Chrome 或 Edge 打开本页，加一根能传数据的 USB-C 线，跟着页面点两次就好。</p>
+
+      <div class="device-picker reveal" id="device-picker" role="radiogroup" aria-label="选择要刷写的设备" data-i18n-aria="install.picker.label">
+        <span class="picker-label mono" data-i18n="install.picker.label">选择设备（连接后会按芯片自动校正）· SELECT DEVICE</span>
+        <label class="device-card selected">
+          <input type="radio" name="flash-device" value="pico" checked>
+          <span class="device-card-body"><strong data-i18n="install.card.pico.t">小纸 Pico</strong><small data-i18n="install.card.pico.d">Read Pico · RDP-G01-W · ESP32-S3</small><span class="device-check">✓</span></span>
+        </label>
+        <label class="device-card">
+          <input type="radio" name="flash-device" value="plus">
+          <span class="device-card-body"><strong data-i18n="install.card.plus.t">Metalio E-INK4 Plus</strong><small data-i18n="install.card.plus.d">无名 4.7″ · ESP32-S31</small><span class="device-check">✓</span></span>
+        </label>
+      </div>
+
+      <div class="install-grid">
+        <div class="panel reveal">
+          <div class="status">
+            <span class="v" id="release-version">0.8.0</span>
+            <span class="date" id="release-date">READ PICO + E-INK4 PLUS · 2026.11.25</span>
+          </div>
+          <h3 data-i18n="install.release.title">这次更新</h3>
+          <ul class="notes" id="release-notes">
+            <li>检查更新会自动选择可用镜像</li>
+            <li>语言包新增文案不再要求完整安装</li>
+            <li>旧语言包自动兼容，新键回退英文</li>
+          </ul>
+          <div class="sha">
+            SHA-256 <span id="firmware-sha">—</span>
+            <button type="button" id="copy-sha" data-i18n="install.copy">复制</button>
+          </div>
+          <div class="downloads">
+            <a id="download-zip" href="https://github.com/Yana-Hangabina/cpyos/releases" data-i18n="install.download.zip">完整安装包</a>
+            <a id="download-app" href="https://github.com/Yana-Hangabina/cpyos/releases" data-i18n="install.download.app">应用固件</a>
+            <a id="download-sums" href="https://github.com/Yana-Hangabina/cpyos/releases" data-i18n="install.download.sums">SHA256SUMS</a>
+            <a id="download-release" href="https://github.com/Yana-Hangabina/cpyos/releases" data-i18n="install.download.notes">Release notes</a>
+          </div>
+        </div>
+        <div class="panel reveal" id="installer-panel">
+          <h3 data-i18n="install.flash.title">网页刷机</h3>
+          <p data-i18n="install.flash.intro">连接后页面会读出设备当前的固件、分区和数据包：布局一致就只更新有变化的部分，Wi-Fi、设置和书库保留；布局不同（原厂固件或旧版 CPYOS）才做完整安装。读不到分区表时按完整安装处理，不会猜。</p>
+          <div class="install-actions">
+            <button id="flash-connect" class="btn solid" type="button"><span data-i18n="install.connect">连接设备并检查</span> <span class="arrow">→</span></button>
+          </div>
+          <p id="flash-browser-hint" class="warn" hidden data-i18n="install.browserHint">当前浏览器不支持 Web Serial。请用桌面版 Chrome 或 Edge 打开本页。</p>
+          <noscript><p class="warn" data-i18n="install.noscript">刷机页需要 JavaScript。请启用后重试，或下载完整安装包手动刷写。</p></noscript>
+
+          <section class="flash-card" id="flash-card" hidden aria-live="polite">
+            <div class="flash-card-head">
+              <strong id="fc-title">—</strong>
+              <span class="flash-pill" id="fc-badge">—</span>
+            </div>
+            <dl class="flash-facts">
+              <div><dt data-i18n="install.fc.current">当前固件</dt><dd id="fc-current">—</dd></div>
+              <div><dt data-i18n="install.fc.target">目标版本</dt><dd id="fc-target">—</dd></div>
+              <div><dt data-i18n="install.fc.layout">分区布局</dt><dd id="fc-layout">—</dd></div>
+              <div><dt data-i18n="install.fc.packs">数据包</dt><dd id="fc-packs">—</dd></div>
+              <div><dt data-i18n="install.fc.engine">PDF 引擎</dt><dd id="fc-engine">—</dd></div>
+            </dl>
+            <p class="flash-plan" id="fc-plan">—</p>
+            <ul class="flash-warn" id="fc-warn" hidden></ul>
+            <label class="flasher-check" id="fc-clear-row" hidden>
+              <input type="checkbox" id="fc-clear"> <span data-i18n="install.fc.clear">清除设备设置（Wi-Fi 与全部设置；SD 卡文件保留）</span>
+            </label>
+            <div class="flash-card-actions">
+              <button id="flash-go" class="btn solid" type="button" hidden data-i18n="install.fc.go">开始写入</button>
+              <button id="flash-cancel" class="btn" type="button" hidden data-i18n="install.fc.cancel">取消</button>
+            </div>
+          </section>
+
+          <progress id="flash-progress" max="100" value="0" hidden aria-label="刷机进度"></progress>
+          <p id="flash-status" class="flash-status" role="status" aria-live="polite">尚未连接设备。</p>
+          <details class="flasher-log"><summary data-i18n="flash.log.summary">连接与校验记录</summary><pre id="flash-log"></pre></details>
+          <details class="flasher-help">
+            <summary data-i18n="install.help.title">连不上？进入下载模式</summary>
+            <ul>
+              <li data-i18n-html="install.help.a">数据线要支持数据传输；设备应显示为 <span class="mono">USB JTAG/serial debug unit</span>。</li>
+              <li data-i18n="install.help.b">关掉占用串口的程序（串口助手、Arduino IDE、监听脚本）。</li>
+              <li data-i18n-html="install.help.c">Read Pico 没有按键下载模式：本页会自动把设备复位进下载模式；失败就拔插 USB 再试。</li>
+              <li data-i18n-html="install.help.d">Metalio E-INK4 Plus 的 AI 键就是 <span class="mono">BOOT</span>。设备卡住时：拔掉 USB → 按住 AI 不放 → 插上 USB → 电脑出现串口后松手。屏幕停在最后一页是正常现象。</li>
+              <li data-i18n-html="install.help.e">刷完拔掉 USB、松开 AI，长按电源断电，再短按开机。按住 AI 上电会一直停在下载模式。</li>
+              <li data-i18n="install.help.f">写入时不要拔线。中断通常重连一次即可，不会损坏设备。</li>
+            </ul>
+          </details>
+        </div>
+      </div>
+
+      <details class="panel first-install reveal">
+        <summary data-i18n="install.details.first">第一次安装，或从别的固件换过来？</summary>
+        <ul>
+          <li data-i18n-html="install.first.a">原厂设备、空白设备，或从 kiikoread 等其他固件换过来：用本页的「完整安装」。它一次写入分区表、两个应用槽和数据分区；设备已经卡在最后一页也能这样恢复。</li>
+          <li data-i18n="install.first.b">已经在用 CPYOS：本页只更新有变化的部分，Wi-Fi、设置和书库都保留。</li>
+          <li data-i18n-html="install.first.c">CloudZao 固件市场（Plus）：首装请选名字带 <span class="mono">factory</span> 的整片条目；旧的 app-only 条目只写应用，原厂或空白设备不能用。0.8.8 及更早设备经 OTA 收到 factory 包会安全停止，用本页或串口重装一次即可。</li>
+          <li data-i18n="install.first.d">不要用单独的应用镜像去救一台开不了机的设备：分区不对时，写入会报成功，设备仍然起不来。</li>
+        </ul>
+      </details>
+
+      <div class="install-grid" style="margin-top:30px">
+        <div class="panel reveal">
+          <h3 data-i18n="install.ota.title">之后在设备里更新</h3>
+          <p data-i18n="install.ota.a">完整安装过一次之后，以后的版本可以直接在设备上更新：</p>
+          <ol>
+            <li data-i18n="install.ota.1">连接 Wi-Fi。</li>
+            <li data-i18n-html="install.ota.2">打开 <b>设置 → 系统 → 检查更新</b>。</li>
+            <li data-i18n="install.ota.3">确认后不要断电；完成后设备会重启。</li>
+          </ol>
+          <p class="muted" style="margin-top:14px" data-i18n="install.ota.note">检查更新优先直连 GitHub，失败后换镜像；OTA 只写非活动的 app 槽与数据包，不动 SD 卡、书库和设置。0.7 及更早的 Read Pico 不能 OTA，请先用本页完整安装。</p>
+        </div>
+        <details class="panel reveal first-install">
+          <summary data-i18n="install.backup.title">先备份（建议）</summary>
+          <p data-i18n="install.backup.a">这是非官方固件，第一次安装前建议整片备份。Read Pico（ESP32-S3）：</p>
+          <p class="mono" style="font-size:10.5px;line-height:1.9;word-break:break-all">python -m esptool --chip esp32s3 read_flash 0x0 0x1000000 readpico-backup.bin</p>
+          <p data-i18n-html="install.backup.b">Plus（ESP32-S31）把 <span class="mono">--chip</span> 换成对应型号、文件名换掉即可。恢复时把备份写回 <span class="mono">0x0</span>。完整包里的 <span class="mono">FLASH.md</span> 与 <span class="mono">SHA256SUMS</span> 是偏移量和校验和的准绳。</p>
+        </details>
       </div>
     </div>
   </section>
@@ -89,71 +231,71 @@
   <section id="features" aria-labelledby="features-title">
     <div class="wrap">
       <div class="sec-head reveal">
-        <div class="no mono">01 / FEATURES</div>
-        <h2 id="features-title">相对 CrossMux 上游，<br>新增和改进了什么。<span>WHAT CPYOS ADDS</span></h2>
+        <div class="no mono">02 / FEATURES</div>
+        <h2 id="features-title" data-i18n-html="features.title">相对 CrossMux 上游，新增和改进了什么。<span>WHAT CPYOS ADDS</span></h2>
       </div>
       <div class="features">
         <article class="feature reveal">
           <div class="idx">01</div>
           <div>
-            <h3>界面与交互</h3>
-            <p>首页只留上次读到、最近阅读、阅读统计和追更；设置按分类组织；应用收进「我的 → 工具」。阅读器改为单行标题栏，进度移到页脚波浪条，正文多一行。</p>
-            <div class="tags"><span>HOME</span><span>LIBRARY</span><span>READER</span><span>SURFACES</span></div>
+            <h3 data-i18n="features.1.t">界面与交互</h3>
+            <p data-i18n="features.1.d">首页只留上次读到、最近阅读与追更；设置按分类组织；阅读器改为单行标题栏，正文多一行。</p>
+            <div class="tags"><span>HOME</span><span>LIBRARY</span><span>READER</span></div>
           </div>
         </article>
         <article class="feature reveal">
           <div class="idx">02</div>
           <div>
-            <h3>晋江文学城</h3>
-            <p>书架、榜单、搜索、收藏夹、章节购买、段评与章评、作者有话说、阅读进度同步。免费章节和已购买的 VIP 章节都可以缓存；段评正文可离线缓存。</p>
-            <div class="tags"><span>JJWXC</span><span>VIP</span><span>COMMENTS</span><span>SYNC</span></div>
+            <h3 data-i18n="features.2.t">晋江文学城</h3>
+            <p data-i18n="features.2.d">书架、榜单、搜索、收藏、购买章节、段评章评与进度同步；免费与已购 VIP 章节都能缓存，段评可离线看。</p>
+            <div class="tags"><span>JJWXC</span><span>VIP</span><span>SYNC</span></div>
           </div>
         </article>
         <article class="feature reveal">
           <div class="idx">03</div>
           <div>
-            <h3>网页阅读</h3>
-            <p>输入网址，抓取正文并按当前阅读字号重新排版。支持链接、翻页、书签和访问历史；自动识别 GBK / GB18030 / UTF-16；HTTPS 与明文 HTTP 都可打开。不支持 JavaScript、表单和图片。</p>
+            <h3 data-i18n="features.3.t">网页阅读</h3>
+            <p data-i18n="features.3.d">输入网址抓取正文并按阅读字号重排；支持链接、书签、历史和 GBK / UTF-16；不支持 JavaScript、表单和图片。</p>
             <div class="tags"><span>WEB</span><span>READER MODE</span><span>GBK</span></div>
           </div>
         </article>
         <article class="feature reveal">
           <div class="idx">04</div>
           <div>
-            <h3>中文与字体</h3>
-            <p>一套覆盖 8,105 个通用规范汉字 + GB2312 的可缩放字体，界面、书名、晋江和正文共用。界面与阅读字号分开（阅读 10–34pt）；离线拼音输入与书名搜索；常见 emoji 有内置字形。缺字时可下载扩展字体包（完整 Emoji、扩展中文、多语言文字），字体不占固件空间。</p>
-            <div class="tags"><span>FONTS</span><span>EXTENSIONS</span><span>PINYIN</span><span>EMOJI</span></div>
+            <h3 data-i18n="features.4.t">中文与字体</h3>
+            <p data-i18n="features.4.d">内置覆盖 8,105 个通用规范汉字与 emoji 的可缩放字体；离线拼音输入；缺字可下载扩展字体，不占固件空间。</p>
+            <div class="tags"><span>FONTS</span><span>PINYIN</span><span>EMOJI</span></div>
           </div>
         </article>
         <article class="feature reveal">
           <div class="idx">05</div>
           <div>
-            <h3>墨水屏显示</h3>
-            <p>16 级文字与界面抗锯齿；列带局部刷新与局部残影清理；水波纹翻页与 DU 快速翻页；异步推屏、扫描看门狗、状态栏时钟局部刷新和屏幕修复。</p>
-            <div class="tags"><span>16-LEVEL AA</span><span>BAND</span><span>WAVE</span><span>FAST TURN</span></div>
+            <h3 data-i18n="features.5.t">墨水屏显示</h3>
+            <p data-i18n="features.5.d">16 级文字抗锯齿、列带局部刷新与残影清理、水波纹翻页、异步推屏与屏幕修复。</p>
+            <div class="tags"><span>16-LEVEL AA</span><span>BAND</span><span>WAVE</span></div>
           </div>
         </article>
         <article class="feature reveal">
           <div class="idx">06</div>
           <div>
-            <h3>阅读器与书库</h3>
-            <p>书架显示来源徽标和追更快照；书签角标与书签面板；阅读器目录内可直接更新、缓存或购买晋江章节。成品 EPUB 与章节缓存使用设备绑定密钥加密。</p>
+            <h3 data-i18n="features.6.t">阅读器与书库</h3>
+            <p data-i18n="features.6.d">书签角标与面板，目录里可直接更新、缓存或购买晋江章节；成品 EPUB 与章节缓存用设备绑定密钥加密。</p>
             <div class="tags"><span>BOOKMARKS</span><span>SOURCES</span><span>ENCRYPTION</span></div>
           </div>
         </article>
         <article class="feature reveal">
           <div class="idx">07</div>
           <div>
-            <h3>体感翻页</h3>
-            <p>倾斜或左右摇晃设备翻页。慢倾斜、回弹、纵向晃动和普通点按都不会误触。</p>
+            <h3 data-i18n="features.7.t">体感翻页</h3>
+            <p data-i18n="features.7.d">倾斜或摇晃设备翻页；点按、回弹和纵向晃动不会误触。</p>
             <div class="tags"><span>TILT</span><span>SHAKE</span></div>
           </div>
         </article>
         <article class="feature reveal">
           <div class="idx">08</div>
           <div>
-            <h3>系统与连接</h3>
-            <p>设备内 OTA 同时更新 app 与数据包（优先 GitHub，失败后自动换镜像；双 app 槽升级），另有 SD 卡固件更新；数据包按需加载；33 种界面语言；崩溃报告页记录重启原因。扩展字体与网页资源均可在设备上按需下载。</p>
+            <h3 data-i18n="features.8.t">系统与连接</h3>
+            <p data-i18n="features.8.d">设备内 OTA 同时更新固件与数据包（GitHub 优先、镜像兜底）；33 种界面语言；崩溃报告页记录重启原因。</p>
             <div class="tags"><span>OTA</span><span>DATA PACKS</span><span>i18n</span></div>
           </div>
         </article>
@@ -164,197 +306,72 @@
   <section id="screens" aria-labelledby="screens-title">
     <div class="wrap">
       <div class="sec-head reveal">
-        <div class="no mono">02 / INTERFACE</div>
-        <h2 id="screens-title">主要界面。<span>LAYOUT MOCKUPS</span></h2>
+        <div class="no mono">03 / INTERFACE</div>
+        <h2 id="screens-title" data-i18n-html="screens.title">主要界面。<span>LAYOUT MOCKUPS</span></h2>
       </div>
-      <p class="muted" style="margin:-18px 0 28px;max-width:760px;font-size:13px">以下为真机截图。Wi-Fi 名称与网页样例使用合成数据，不含设备上的书籍、账号或网络信息。</p>
+      <p class="muted" style="margin:-18px 0 28px;max-width:760px;font-size:13px" data-i18n="screens.note">以下为真机截图。Wi-Fi 名称与网页样例使用合成数据，不含设备上的书籍、账号或网络信息。</p>
       <div class="gallery">
         <figure class="shot reveal">
           <div class="frame"><img src="./assets/shots/web.png" width="512" height="910" loading="lazy"
-               alt="网页阅读：离线样例的正文按阅读字号重新排版"></div>
-          <figcaption><b>网页阅读</b>正文重排，自动识别中文网页编码。</figcaption>
+               alt="网页阅读：离线样例的正文按阅读字号重新排版" data-i18n-alt="screens.alt1"></div>
+          <figcaption data-i18n-html="screens.c1"><b>网页阅读</b>正文重排，自动识别中文网页编码。</figcaption>
         </figure>
         <figure class="shot reveal">
           <div class="frame"><img src="./assets/shots/tools.png" width="512" height="910" loading="lazy"
-               alt="我的工具页：三列应用与工具网格"></div>
-          <figcaption><b>工具</b>应用与工具集中在「我的 → 工具」。</figcaption>
+               alt="我的工具页：三列应用与工具网格" data-i18n-alt="screens.alt2"></div>
+          <figcaption data-i18n-html="screens.c2"><b>工具</b>应用与工具集中在「我的 → 工具」。</figcaption>
         </figure>
         <figure class="shot reveal">
           <div class="frame"><img src="./assets/shots/settings.png" width="512" height="910" loading="lazy"
-               alt="设置页：显示分类下的休眠、屏幕与布局选项"></div>
-          <figcaption><b>设置</b>按分类子页组织，修改即时生效。</figcaption>
+               alt="设置页：显示分类下的休眠、屏幕与布局选项" data-i18n-alt="screens.alt3"></div>
+          <figcaption data-i18n-html="screens.c3"><b>设置</b>按分类子页组织，修改即时生效。</figcaption>
         </figure>
         <figure class="shot reveal">
           <div class="frame"><img src="./assets/shots/jjwxc.png" width="512" height="910" loading="lazy"
-               alt="晋江文学城主菜单：在线书架、发现、搜索、收藏夹、已下载与缓存队列"></div>
-          <figcaption><b>晋江</b>书架、发现、搜索、收藏夹与账号。</figcaption>
+               alt="晋江文学城主菜单：在线书架、发现、搜索、收藏夹、已下载与缓存队列" data-i18n-alt="screens.alt4"></div>
+          <figcaption data-i18n-html="screens.c4"><b>晋江</b>书架、发现、搜索、收藏夹与账号。</figcaption>
         </figure>
         <figure class="shot reveal">
           <div class="frame"><img src="./assets/shots/browser-menu.png" width="512" height="910" loading="lazy"
-               alt="网页阅读的页面菜单：地址、刷新、书签与访问历史"></div>
-          <figcaption><b>网页阅读</b>正文重排，页面菜单、书签与历史。</figcaption>
+               alt="网页阅读的页面菜单：地址、刷新、书签与访问历史" data-i18n-alt="screens.alt5"></div>
+          <figcaption data-i18n-html="screens.c5"><b>网页阅读</b>页面菜单、书签与历史。</figcaption>
         </figure>
         <figure class="shot reveal">
           <div class="frame"><img src="./assets/shots/wifi.png" width="512" height="910" loading="lazy"
-               alt="Wi-Fi 面板：扫描、连接与取消；名称为合成数据"></div>
-          <figcaption><b>Wi-Fi</b>扫描、连接与取消在同一面板；名称为合成数据。</figcaption>
+               alt="Wi-Fi 面板：扫描、连接与取消；名称为合成数据" data-i18n-alt="screens.alt6"></div>
+          <figcaption data-i18n-html="screens.c6"><b>Wi-Fi</b>扫描、连接与取消在同一面板；名称为合成数据。</figcaption>
         </figure>
         <figure class="shot reveal">
           <div class="frame"><img src="./assets/shots/wait.png" width="512" height="910" loading="lazy"
-               alt="加载卡：鸭子波浪进度条与取消按钮"></div>
-          <figcaption><b>等待卡</b>加载与缓存共用同一张鸭子进度卡。</figcaption>
+               alt="加载卡：鸭子波浪进度条与取消按钮" data-i18n-alt="screens.alt7"></div>
+          <figcaption data-i18n-html="screens.c7"><b>等待卡</b>加载与缓存共用同一张鸭子进度卡。</figcaption>
         </figure>
         <figure class="shot reveal">
           <div class="frame"><img src="./assets/shots/sleep.png" width="512" height="910" loading="lazy"
-               alt="睡眠画面：时钟、月夜与趴在书上的鸭子"></div>
-          <figcaption><b>睡眠</b>待机与深睡画面，自动休眠也会显示。</figcaption>
+               alt="睡眠画面：时钟、月夜与趴在书上的鸭子" data-i18n-alt="screens.alt8"></div>
+          <figcaption data-i18n-html="screens.c8"><b>睡眠</b>待机与深睡画面，自动休眠也会显示。</figcaption>
         </figure>
       </div>
     </div>
   </section>
 
-  <section aria-labelledby="device-title">
+  <section id="device" aria-labelledby="device-title">
     <div class="wrap">
       <div class="sec-head reveal">
-        <div class="no mono">03 / DEVICE</div>
-        <h2 id="device-title">两款设备，同一套系统。<span>TWO DEVICES</span></h2>
+        <div class="no mono">04 / DEVICE</div>
+        <h2 id="device-title" data-i18n-html="device.title">两款设备，同一套系统。<span>TWO DEVICES</span></h2>
       </div>
       <div class="reveal">
         <table class="specs">
-          <tr><th>Devices</th><td><b>Read Pico（小纸 Pico，RDP-G01-W）</b> · <b>Metalio E-INK4 Plus（4.7″，ESP32-S31）</b></td></tr>
-          <tr><th>Panel</th><td>两款均为 4.7″ · 684 × 1216 · 16 灰阶 · 约 297 PPI<br>Read Pico 无前光；Plus 带可调前光</td></tr>
-          <tr><th>SoC</th><td>Read Pico: ESP32-S3 · 双核 240 MHz · 8 MB PSRAM<br>Plus: ESP32-S31 · 16 MB PSRAM · 前光 / 扬声器 / 麦克风 / 电池计</td></tr>
-          <tr><th>Flash</th><td>16 MB · 2 × 6.0 MiB app 槽 · 2.0 MiB 数据分区<br>Read Pico 另有 1.875 MiB 独立 PDF 引擎分区；Plus 的 PDF 引擎走 SD</td></tr>
-          <tr><th>Input</th><td>Read Pico：电容触摸 + 3 个电容键，无 BOOT / RESET 键<br>Plus：电容触摸 + 3 个侧键 + 电源键</td></tr>
-          <tr><th>Fonts</th><td>内置 8,105 个通用规范汉字 + Emoji 子集；完整 Emoji、扩展中文与多语言文字可下载到 SD 卡</td></tr>
-          <tr><th>Release</th><td><b>脆皮鸭 CPYOS <span id="spec-version">0.8.0</span></b> · Read Pico / E-INK4 Plus 双设备发布</td></tr>
+          <tr><th>Devices</th><td data-i18n-html="device.spec.devices"><b>Read Pico（小纸 Pico，RDP-G01-W）</b> · <b>Metalio E-INK4 Plus（4.7″，ESP32-S31）</b></td></tr>
+          <tr><th>Panel</th><td data-i18n-html="device.spec.panel">两款均为 4.7″ · 684 × 1216 · 16 灰阶 · 约 297 PPI<br>Read Pico 无前光；Plus 带可调前光</td></tr>
+          <tr><th>SoC</th><td data-i18n-html="device.spec.soc">Read Pico: ESP32-S3 · 双核 240 MHz · 8 MB PSRAM<br>Plus: ESP32-S31 · 16 MB PSRAM · 前光 / 扬声器 / 麦克风 / 电池计</td></tr>
+          <tr><th>Flash</th><td data-i18n-html="device.spec.flash">16 MB · 2 × 6.0 MiB app 槽 · 2.0 MiB 数据分区<br>Read Pico 另有 1.875 MiB 独立 PDF 引擎分区；Plus 的 PDF 引擎走 SD</td></tr>
+          <tr><th>Input</th><td data-i18n-html="device.spec.input">Read Pico：电容触摸 + 3 个电容键，无 BOOT / RESET 键<br>Plus：电容触摸 + 3 个侧键 + 电源键</td></tr>
+          <tr><th>Fonts</th><td data-i18n="device.spec.fonts">内置 8,105 个通用规范汉字 + Emoji 子集；完整 Emoji、扩展中文与多语言文字可下载到 SD 卡</td></tr>
+          <tr><th>Release</th><td data-i18n-html="device.spec.release"><b>脆皮鸭 CPYOS <span id="spec-version">0.8.0</span></b> · Read Pico / E-INK4 Plus 双设备发布</td></tr>
         </table>
-        <p class="muted" style="margin-top:14px;max-width:760px">Metalio E-INK4 Plus（4.7″，ESP32-S31）首次正式发布：完整书架、阅读器、PDF、浏览器、微信读书、晋江（闭源组件）、字体、WebDAV/Calibre、插件与游戏；适配触摸、前光、扬声器/麦克风、电池计、RTC、待机与浅睡。4G 数据通路已接入（本机无模块）。首次安装在下方选择「Metalio E-INK4 Plus」，网页会一次写入分区表、两个应用槽与数据分区（也可用 <span class="mono">ports/metalio_plus/scripts/flash_metalio_plus.py --layout port-ota --full-install</span> 手动完成）；完成后再在 <a href="https://burner.cloudzao.com/zh/registry">CloudZao 固件市场</a> 搜索「脆皮鸭CPYOS」获取后续应用更新。固件市场的安装仅写 app 分区，不能用于首次安装，也不能补齐数据分区。设备资源与固件检查使用 partner API（绑定/资源/OTA 检查已实机验证）。它使用另一套 SoC 与面板，请勿用 Read Pico 固件刷写。</p>
-        <p class="muted" style="margin-top:6px;max-width:760px">The Metalio E-INK4 Plus (4.7″, ESP32-S31) is now officially released: full shelf, reader, PDF, browser, WeRead, JJWXC (closed-source component), fonts, WebDAV/Calibre, plugins and games, with touch, frontlight, speaker/microphone, battery gauge, RTC, standby and light sleep. The 4G data path is wired but no module is fitted. For the first install, pick “Metalio E-INK4 Plus” in the web installer below; it writes the partition table, both app slots and the data partition (or run <span class="mono">ports/metalio_plus/scripts/flash_metalio_plus.py --layout port-ota --full-install</span> manually); the <a href="https://burner.cloudzao.com/zh/registry">CloudZao firmware market</a> (search “脆皮鸭CPYOS”) then serves app-only updates and cannot perform the first install or write the data partition. It uses a different SoC and panel; never flash Read Pico firmware to it.</p>
-      </div>
-    </div>
-  </section>
-
-  <section id="install" aria-labelledby="install-title">
-    <div class="wrap">
-      <div class="sec-head reveal">
-        <div class="no mono">04 / INSTALL</div>
-        <h2 id="install-title">选择设备，网页刷机。<span>WEB INSTALLER</span></h2>
-      </div>
-      <div class="panel reveal" style="margin-bottom:26px;border-color:#b08a2e">
-        <h3>0.8.0 更换 Read Pico 的 PDF 分区：请用网页完整安装</h3>
-        <p>0.8.0 的 Read Pico 固件使用新的 6.0 MiB 应用槽和独立 PDF 引擎分区。0.7.0 及更早版本<strong>不能通过设备 OTA 升级</strong>，请使用本页的「完整安装」并保留 SD 卡；安装完成后再恢复后续 OTA。E-INK4 Plus 同样在这里做首次完整安装。</p>
-        <p class="muted">0.8.0 changes the Read Pico partition layout. Devices on 0.7.0 or older must use the web full installer, not OTA. The Plus uses the same page for its first full install.</p>
-      </div>
-      <div class="panel reveal" style="margin-bottom:26px;border-color:#b04a3a">
-        <h3>Metalio E-INK4 Plus：首次安装不要用无名/CloudZao 固件市场的“安装”</h3>
-        <p>固件市场的安装只写一份应用镜像（地址 <span class="mono">0x10000</span>），不会替换分区表，也不会写数据分区。CPYOS Plus 镜像约 <strong>6.3 MB</strong>，写到原厂布局会覆盖两个 <strong>5 MB 应用槽</strong>的头部：页面显示“刷写成功”，设备却无法启动，只能停在最后一页。首次安装、从原厂或 kiikoread 切换、以及设备已经卡在最后一页时，<strong>都必须用本页的“完整安装”</strong>，不要再用固件市场的安装/更新包反复尝试。</p>
-        <p class="muted">The CloudZao/无名 firmware-market install writes one app image at 0x10000 and cannot replace the partition table. On a stock 5 MB-slot layout it overwrites both app-slot headers: the write reports success but the device cannot boot. Use this page's full install for the first install or to recover a stuck unit.</p>
-      </div>
-      <div class="device-picker reveal" id="device-picker" role="radiogroup" aria-label="选择要刷写的设备">
-        <span class="picker-label mono">01 / 选择设备（连接后会按芯片自动校正）· SELECT DEVICE</span>
-        <label class="device-card selected">
-          <input type="radio" name="flash-device" value="pico" checked>
-          <span class="device-card-body"><strong>小纸 Pico</strong><small>Read Pico · RDP-G01-W · ESP32-S3</small><span class="device-check">✓</span></span>
-        </label>
-        <label class="device-card">
-          <input type="radio" name="flash-device" value="plus">
-          <span class="device-card-body"><strong>Metalio E-INK4 Plus</strong><small>无名 4.7″ · ESP32-S31</small><span class="device-check">✓</span></span>
-        </label>
-      </div>
-      <div class="install-grid">
-        <div class="panel reveal">
-          <div class="status">
-            <span class="v" id="release-version">0.8.0</span>
-            <span class="date" id="release-date">READ PICO + E-INK4 PLUS · 2026.11.25</span>
-          </div>
-          <h3>这次更新</h3>
-          <ul class="notes" id="release-notes">
-            <li>检查更新会自动选择可用镜像</li>
-            <li>语言包新增文案不再要求完整安装</li>
-            <li>旧语言包自动兼容，新键回退英文</li>
-            <li>数据包更新失败后首页提示重试</li>
-            <li>阅读器新增章评，可点赞、回复</li>
-          </ul>
-          <div class="sha">
-            SHA-256 <span id="firmware-sha">—</span>
-            <button type="button" id="copy-sha">复制</button>
-          </div>
-          <div class="downloads">
-            <a id="download-zip" href="https://github.com/Yana-Hangabina/cpyos/releases">完整安装包</a>
-            <a id="download-app" href="https://github.com/Yana-Hangabina/cpyos/releases">应用固件</a>
-            <a id="download-sums" href="https://github.com/Yana-Hangabina/cpyos/releases">SHA256SUMS</a>
-            <a id="download-release" href="https://github.com/Yana-Hangabina/cpyos/releases">Release notes</a>
-          </div>
-        </div>
-                <div class="panel reveal" id="installer-panel">
-          <h3>网页刷机</h3>
-          <p>连接设备后会自动读取它当前运行的固件、分区布局和数据包：布局一致就只更新固件与有变化的数据包，保留设置和书库；布局不同（旧版 CPYOS 或原厂固件）才会完整安装。读不到分区表时按完整安装处理，不会猜。</p>
-          <div class="install-actions">
-            <button id="flash-connect" class="btn solid" type="button">连接设备并检查 <span class="arrow">→</span></button>
-          </div>
-          <p id="flash-browser-hint" class="warn" hidden>当前浏览器不支持 Web Serial。请用桌面版 Chrome 或 Edge 打开本页，或下载完整安装包按文档手动刷写。</p>
-          <noscript><p class="warn">刷机页需要 JavaScript。请启用后重试，或下载完整安装包手动刷写。</p></noscript>
-
-          <section class="flash-card" id="flash-card" hidden aria-live="polite">
-            <div class="flash-card-head">
-              <strong id="fc-title">—</strong>
-              <span class="flash-pill" id="fc-badge">—</span>
-            </div>
-            <dl class="flash-facts">
-              <div><dt>当前固件</dt><dd id="fc-current">—</dd></div>
-              <div><dt>目标版本</dt><dd id="fc-target">—</dd></div>
-              <div><dt>分区布局</dt><dd id="fc-layout">—</dd></div>
-              <div><dt>数据包</dt><dd id="fc-packs">—</dd></div>
-              <div><dt>PDF 引擎</dt><dd id="fc-engine">—</dd></div>
-            </dl>
-            <p class="flash-plan" id="fc-plan">—</p>
-            <ul class="flash-warn" id="fc-warn" hidden></ul>
-            <label class="flasher-check" id="fc-clear-row" hidden>
-              <input type="checkbox" id="fc-clear"> 清除设备设置（Wi-Fi 与全部设置；SD 卡文件保留）
-            </label>
-            <div class="flash-card-actions">
-              <button id="flash-go" class="btn solid" type="button" hidden>开始写入</button>
-              <button id="flash-cancel" class="btn" type="button" hidden>取消</button>
-            </div>
-          </section>
-
-          <progress id="flash-progress" max="100" value="0" hidden aria-label="刷机进度"></progress>
-          <p id="flash-status" class="flash-status" role="status" aria-live="polite">尚未连接设备。</p>
-          <details class="flasher-log"><summary>连接与校验记录</summary><pre id="flash-log"></pre></details>
-          <details class="flasher-help">
-            <summary>连不上？如何进入下载模式</summary>
-            <ul>
-              <li>用支持数据传输的 USB-C 线直连电脑；设备应显示为 <span class="mono">USB JTAG/serial debug unit</span>。</li>
-              <li>关掉任何占用串口的程序（串口助手、Arduino IDE、监视脚本）。</li>
-              <li>小纸 Pico 没有按键下载模式：本页会自己把设备复位进下载模式，失败时拔插 USB 再试。</li>
-              <li>Metalio E-INK4 Plus 的 AI 键就是 <span class="mono">BOOT</span>（GPIO61）。设备卡住或没有菜单时：<strong>拔掉 USB → 按住 AI 不放 → 插上 USB → 电脑出现串口后松手</strong>。屏幕保持最后一页是正常的，不是死机。</li>
-              <li>刷完后退出下载模式：拔掉 USB、松开 AI，长按电源彻底断电，再短按电源开机。<strong>按住 AI 上电会一直停在下载模式</strong>；AI+电源是进入下载模式，不是重启。</li>
-              <li>写入过程中不要断开 USB。中断通常只需重新连接一次，不会损坏设备。</li>
-            </ul>
-            <p class="muted">如果刚在无名/CloudZao 固件市场装过 CPYOS，设备卡在最后一页，请不要再刷市场里的安装包；市场安装只写 app，修不了分区表。用本页的完整安装一次恢复。要换到 kiikoread 等第三方固件时，也请使用对方提供完整包，不要用单镜像更新。</p>
-          </details>
-          <p class="muted">开始前建议先备份整片 Flash。刷机不会删除 SD 卡里的书、字体与笔记；除非勾选“清除设备设置”，Wi-Fi 与全部设置也会保留。</p>
-        </div>
-      </div>
-      <div class="install-grid" style="margin-top:30px">
-        <div class="panel reveal">
-          <h3>设备内 OTA</h3>
-          <p><strong>0.8.0 不通过 OTA 升级旧分区。</strong>完整安装 0.8.0 后，0.8.1 起可在设备上更新：</p>
-          <ol>
-            <li>连接 Wi-Fi。</li>
-            <li>打开 <b>设置 → 系统 → 检查更新</b>。</li>
-            <li>确认升级后不要断电；完成后设备会重启。</li>
-          </ol>
-          <p class="warn" style="margin-top:14px">0.7.0 及更早版本请先用本页完整安装；不要点击设备内的检查更新。</p>
-          <p class="muted" style="margin-top:14px">0.7.0 起检查更新优先直连 GitHub，失败后才依次尝试镜像与 Pages；固件下载最多只探测三条线路，并复用刚成功的线路。OTA 会更新非活动的 app 槽和数据包，不动 SD 卡、书库和设置。扩展字体是可选下载，不计入固件或 OTA 数据包。</p>
-        </div>
-        <div class="panel reveal">
-          <h3>先备份，再刷机</h3>
-          <p>这是非官方固件。第一次安装前请用 esptool 做一次整片 16 MiB 备份，并把备份放在另一台机器上。</p>
-          <p class="mono" style="font-size:10.5px;line-height:1.9;word-break:break-all">python -m esptool --chip esp32s3 read_flash 0x0 0x1000000 readpico-backup.bin</p>
-          <p>恢复时把整片备份写回 <span class="mono">0x0</span>。完整包里的 <span class="mono">FLASH.md</span> 与 <span class="mono">SHA256SUMS</span> 是偏移量和校验和的准绳。</p>
-        </div>
+        <p class="muted" style="margin-top:14px;max-width:760px" data-i18n-html="device.plus.note">Plus 说明：网页完整安装会一次写入分区表、两个应用槽和数据分区；之后可以在设备上 OTA。也可以在 CloudZao 固件市场安装：首装请选名字带 <span class="mono">factory</span> 的整片条目，旧的 app-only 条目只写应用，原厂或空白设备不能用。Plus 与 Read Pico 的 SoC、面板都不同，固件不能混刷。</p>
       </div>
     </div>
   </section>
@@ -363,7 +380,7 @@
     <div class="wrap">
       <div class="sec-head reveal">
         <div class="no mono">05 / CONSOLE</div>
-        <h2 id="debug-title">把设备的声音留下来。<span>DEVICE CONSOLE · READ-ONLY</span></h2>
+        <h2 id="debug-title" data-i18n-html="debug.title">设备调试台。<span>DEVICE CONSOLE · READ-ONLY</span></h2>
       </div>
       <div class="install-grid" id="debug-console"></div>
     </div>
@@ -373,25 +390,25 @@
     <div class="wrap">
       <div class="sec-head reveal">
         <div class="no mono">06 / CREDITS</div>
-        <h2 id="credits-title">致谢。<span>THANKS</span></h2>
+        <h2 id="credits-title" data-i18n-html="credits.title">致谢。<span>THANKS</span></h2>
       </div>
       <div class="credits reveal">
         <div>
-          <h3>上游与朋友</h3>
+          <h3 data-i18n="credits.upstream">上游与朋友</h3>
           <ul>
-            <li><a href="https://github.com/0x1abin/crossmux">CrossMux</a>：本项目的上游固件、构建系统与设备抽象。</li>
-            <li><a href="https://github.com/crosspoint-reader/crosspoint-reader">CrossPoint Reader</a>：阅读器与界面原点的社区项目。</li>
-            <li><a href="https://github.com/obijuankenobiii/inx">Inx</a>、<a href="https://github.com/franssjz/cpr-vcodex">cpr-vcodex</a>、<a href="https://github.com/atomic14/diy-esp32-epub-reader">diy-esp32-epub-reader</a>：排版、界面与 EPUB 阅读的早期探索。</li>
-            <li><a href="https://github.com/wegooo-cell/read-pico-reader">kiikoread</a>：水波纹翻页、TEXTTURN 提前回浅、gamma 覆盖表、离线拼音搜索与输入、摇晃翻页判定。</li>
+            <li data-i18n-html="credits.upstream.1"><a href="https://github.com/0x1abin/crossmux">CrossMux</a>：本项目的上游固件、构建系统与设备抽象。</li>
+            <li data-i18n-html="credits.upstream.2"><a href="https://github.com/crosspoint-reader/crosspoint-reader">CrossPoint Reader</a>：阅读器与界面原点的社区项目。</li>
+            <li data-i18n-html="credits.upstream.3"><a href="https://github.com/obijuankenobiii/inx">Inx</a>、<a href="https://github.com/franssjz/cpr-vcodex">cpr-vcodex</a>、<a href="https://github.com/atomic14/diy-esp32-epub-reader">diy-esp32-epub-reader</a>：排版、界面与 EPUB 阅读的早期探索。</li>
+            <li data-i18n-html="credits.upstream.4"><a href="https://github.com/wegooo-cell/read-pico-reader">kiikoread</a>：水波纹翻页、TEXTTURN 提前回浅、gamma 覆盖表、离线拼音搜索与输入、摇晃翻页判定。</li>
           </ul>
         </div>
         <div>
-          <h3>第三方组件</h3>
+          <h3 data-i18n="credits.components">第三方组件</h3>
           <ul>
-            <li>FreeType：矢量字体与 CFF / OTF 轮廓。</li>
-            <li>Noto Sans CJK、Source Han Sans、Noto Emoji：中文与 emoji 字形。</li>
-            <li>pypinyin、hyphenation 词典、Lucide 图标。</li>
-            <li>晋江文学城与微信读书是各自权利人的商标；本项目是非官方客户端，与两家公司及 MindReset 无隶属关系。</li>
+            <li data-i18n="credits.components.1">FreeType：矢量字体与 CFF / OTF 轮廓。</li>
+            <li data-i18n="credits.components.2">Noto Sans CJK、Source Han Sans、Noto Emoji：中文与 emoji 字形。</li>
+            <li data-i18n="credits.components.3">pypinyin、hyphenation 词典、Lucide 图标。</li>
+            <li data-i18n="credits.components.4">晋江文学城与微信读书是各自权利人的商标；本项目是非官方客户端，与两家公司及 MindReset 无隶属关系。</li>
           </ul>
         </div>
       </div>
@@ -403,22 +420,22 @@
   <div class="wrap">
     <div class="duckfoot">
       <svg aria-hidden="true"><use href="#duck"/></svg>
-      <span>脆皮鸭 CPYOS · 非官方 Read Pico 固件</span>
+      <span data-i18n="footer.brand">脆皮鸭 CPYOS · 非官方墨水屏阅读系统</span>
     </div>
     <div>
-      <a href="https://github.com/Yana-Hangabina/cpyos">源代码</a> ·
-      <a href="https://github.com/Yana-Hangabina/cpyos/releases">发布</a> ·
-      <a href="https://github.com/Yana-Hangabina/cpyos/issues">问题</a> ·
-      <a href="https://github.com/0x1abin/crossmux">CrossMux 上游</a>
+      <a href="https://github.com/Yana-Hangabina/cpyos" data-i18n="footer.source">源代码</a> ·
+      <a href="https://github.com/Yana-Hangabina/cpyos/releases" data-i18n="footer.releases">发布</a> ·
+      <a href="https://github.com/Yana-Hangabina/cpyos/issues" data-i18n="footer.issues">问题</a> ·
+      <a href="https://github.com/0x1abin/crossmux" data-i18n="footer.upstream">CrossMux 上游</a>
     </div>
-    <div class="muted" style="margin-top:10px;font-size:12px;max-width:900px">
-      原创代码与官方固件采用 <a href="https://github.com/Yana-Hangabina/cpyos/blob/cpyos/LICENSE">CPYOS Project License 1.0</a>：源码可见、仅限个人非商业使用；晋江组件源码不公开。第三方组件保留各自许可。晋江支持声明见 <a href="https://github.com/Yana-Hangabina/cpyos/blob/cpyos/NOTICE-JJWXC.md">NOTICE-JJWXC</a>。
+    <div class="muted" style="margin-top:10px;font-size:12px;max-width:900px" data-i18n-html="footer.license">
+      原创代码与官方固件采用 <a href="https://github.com/Yana-Hangabina/cpyos/blob/cpyos/LICENSE">CPYOS Project License 1.0</a>：源码可见、仅限个人非商业使用；晋江组件源码不公开。第三方组件保留各自许可。晋江支持声明见 <a href="https://github.com/Yana-Hangabina/cpyos/blob/cpyos/NOTICE-JJWXC">NOTICE-JJWXC</a>。
     </div>
   </div>
 </footer>
 
 <script src="./main.js"></script>
-<script type="module" src="./flash/page.js?v=20261202-session"></script>
+<script type="module" src="./flash/page.js?v=20261214-i18n"></script>
 <script type="module">
   import { mountDebug } from './debug/panel.js';
   mountDebug(document.getElementById('debug-console'));

@@ -7,19 +7,22 @@
  * user actually has at this point.
  */
 
-import { cancel, run } from './browser.js?v=20261202-session';
+import { cancel, run } from './browser.js?v=20261214-i18n';
 import { actionLabel } from './plan.js';
+import { t } from './text.js';
 
 const $ = (id) => document.getElementById(id);
 
 let pending = null;
 let busy = false;
 
-const PACK_LABEL = {
-  match: '与发布一致',
-  write: '需要更新',
-  unknown: '无法读取',
-};
+let lastCard = null;
+
+const packLabel = (status) => ({
+  match: t('flash.pack.match', '与发布一致'),
+  write: t('flash.pack.write', '需要更新'),
+  unknown: t('flash.pack.unknown', '无法读取'),
+}[status] || '—');
 
 function setStatus(text, kind = '') {
   const node = $('flash-status');
@@ -62,27 +65,30 @@ function resetCard() {
 function packSummary(decision, plan) {
   const total = plan.parts.filter((part) => part.role === 'pack').length;
   if (!total) return '—';
-  if (decision.action === 'install') return `${total} 个数据包将写入`;
+  if (decision.action === 'install') return t('flash.pack.allWrite', '{count} 个数据包将写入', { count: total });
   const counts = { match: 0, write: 0, unknown: 0 };
   for (const status of Object.values(decision.diff?.packs || {})) counts[status] = (counts[status] || 0) + 1;
   const parts = [];
-  if (counts.match) parts.push(`${counts.match} 个${PACK_LABEL.match}`);
-  if (counts.write) parts.push(`${counts.write} 个${PACK_LABEL.write}`);
-  if (counts.unknown) parts.push(`${counts.unknown} 个${PACK_LABEL.unknown}`);
-  return `${parts.join('，')}（共 ${total} 个）`;
+  for (const status of ['match', 'write', 'unknown']) {
+    if (counts[status]) {
+      parts.push(t('flash.pack.item', '{count} 个{label}', { count: counts[status], label: packLabel(status) }));
+    }
+  }
+  return t('flash.pack.detail', '{parts}（共 {total} 个）',
+    { parts: parts.join(t('flash.pack.join', '，')), total });
 }
 
 function engineLabel(decision) {
   const status = decision.diff?.engine;
-  if (!status || status === 'n/a') return '不适用';
-  return PACK_LABEL[status] || '—';
+  if (!status || status === 'n/a') return t('flash.engine.na', '不适用');
+  return packLabel(status);
 }
 
 function describeLayout(state, decision) {
   if (decision.action === 'blocked') return decision.reason.text;
-  if (decision.reason.code === 'layout' && decision.action === 'upgrade') return '与发布一致';
-  if (decision.reason.code === 'layout') return '与本版本不同';
-  if (decision.reason.code === 'unread') return '无法读取';
+  if (decision.reason.code === 'layout' && decision.action === 'upgrade') return t('flash.layout.same', '与发布一致');
+  if (decision.reason.code === 'layout') return t('flash.layout.different', '与本版本不同');
+  if (decision.reason.code === 'unread') return t('flash.layout.unread', '无法读取');
   return decision.reason.text;
 }
 
@@ -91,18 +97,23 @@ function installedLabel(state) {
   const active = state.otadata?.activeSlot ?? null;
   const chosen = active !== null ? slots.find((slot) => slot.index === active) : null;
   const desc = chosen?.desc?.valid ? chosen.desc : slots.find((slot) => slot.desc?.valid)?.desc;
-  if (!desc?.valid) return '未识别';
-  return desc.version || '未识别';
+  const unknown = t('flash.installed.unknown', '未识别');
+  if (!desc?.valid) return unknown;
+  return desc.version || unknown;
 }
 
-function showCard({ chip, state, decision, plan }) {
+function showCard(payload) {
+  lastCard = payload;
+  const { chip, state, decision, plan } = payload;
   const card = $('flash-card');
   if (!card) return;
   card.hidden = false;
   card.dataset.action = decision.action;
 
   $('fc-title').textContent = `${chip.name}${chip.mac ? ` · ${chip.mac}` : ''} · ${Math.round((chip.flashBytes || 0) / 1024 / 1024)} MB`;
-  setBadge(decision.action === 'install' ? '完整安装' : decision.action === 'upgrade' ? '升级' : '无法继续');
+  setBadge(decision.action === 'install'
+    ? t('flash.badge.install', '完整安装')
+    : decision.action === 'upgrade' ? t('flash.badge.upgrade', '升级') : t('flash.badge.blocked', '无法继续'));
   $('fc-current').textContent = installedLabel(state);
   $('fc-target').textContent = `${plan.target?.version || plan.version}`;
   $('fc-layout').textContent = describeLayout(state, decision);
@@ -113,7 +124,7 @@ function showCard({ chip, state, decision, plan }) {
   const warnList = $('fc-warn');
   if (warnList) {
     const items = [...(decision.warnings || [])];
-    if (state.errors?.length) items.push(`部分区域读取失败：${state.errors[0]}`);
+    if (state.errors?.length) items.push(t('flash.readfail', '部分区域读取失败：{error}', { error: state.errors[0] }));
     warnList.replaceChildren(...items.map((text) => {
       const li = document.createElement('li');
       li.textContent = text;
@@ -174,28 +185,28 @@ const ui = {
     const go = $('flash-go');
     if (go) {
       go.hidden = false;
-      go.textContent = decision.action === 'install' ? '开始完整安装' : '开始写入';
+      go.textContent = decision.action === 'install' ? t('install.fc.goInstall', '开始完整安装') : t('install.fc.go', '开始写入');
       go.focus();
     }
     const cancelButton = $('flash-cancel');
     if (cancelButton) cancelButton.hidden = false;
-    setStatus(`已识别设备：${actionLabel(decision, plan)}`);
+    setStatus(t('flash.status.identified', '已识别设备：{plan}', { plan: actionLabel(decision, plan) }));
   }),
   blocked(text) {
     setStatus(text, 'error');
   },
   cancelled() {
     pending = null;
-    setStatus('已取消，没有写入任何内容。');
+    setStatus(t('flash.status.cancelled', '已取消，没有写入任何内容。'));
     setProgress(0, false);
   },
   done({ plan }) {
-    setStatus(`完成：设备已更新到 ${plan.target?.version || plan.version}，正在重启。`, 'ok');
+    setStatus(t('flash.status.done', '完成：设备已更新到 {version}，正在重启。', { version: plan.target?.version || plan.version }), 'ok');
     setProgress(100, true);
   },
   error(message) {
     pending = null;
-    setStatus(`刷机未完成：${message}`, 'error');
+    setStatus(t('flash.status.error', '刷机未完成：{message}', { message }), 'error');
   },
 };
 
@@ -206,7 +217,7 @@ function bind() {
     connect.disabled = true;
     const hint = $('flash-browser-hint');
     if (hint) hint.hidden = false;
-    setStatus('当前浏览器不支持 Web Serial。请用桌面版 Chrome 或 Edge。', 'error');
+    setStatus(t('flash.status.browser', '当前浏览器不支持 Web Serial。请用桌面版 Chrome 或 Edge。'), 'error');
     return;
   }
 
@@ -215,10 +226,10 @@ function bind() {
     busy = true;
     connect.disabled = true;
     resetCard();
-    setStatus('准备连接…');
+    setStatus(t('flash.status.prepare', '准备连接…'));
     try {
       const version = await currentVersion();
-      if (!version) throw new Error('无法确定发布版本，请刷新页面后重试');
+      if (!version) throw new Error(t('flash.status.noVersion', '无法确定发布版本，请刷新页面后重试'));
       // Build absolute URLs here: browser.js turns the plan URL into the base
       // for the part downloads with new URL('.', planUrl), and that throws
       // "Invalid base URL" for a relative plan URL.
@@ -271,4 +282,13 @@ function bind() {
 }
 
 bind();
+const idleText = () => {
+  const idle = $('flash-status');
+  if (idle && !idle.dataset.kind) idle.textContent = t('flash.status.idle', '尚未连接设备。');
+};
+idleText();
+window.addEventListener('cpyos:langchange', () => {
+  if (lastCard) showCard(lastCard);
+  else idleText();
+});
 document.documentElement.dataset.flasher = 'ready';

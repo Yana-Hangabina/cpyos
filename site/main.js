@@ -4,7 +4,12 @@
   const root = document.documentElement;
   const themeButton = document.getElementById('theme-toggle');
   const themeOrder = ['auto', 'light', 'dark'];
-  const themeLabel = { auto: '自动', light: '浅色', dark: '深色' };
+  const t = (key, fallback) => (window.CPYOS_I18N ? window.CPYOS_I18N.t(key, fallback) : fallback);
+  const themeLabel = () => ({
+    auto: t('ui.theme.auto', '自动'),
+    light: t('ui.theme.light', '浅色'),
+    dark: t('ui.theme.dark', '深色'),
+  });
 
   function currentTheme() {
     const saved = root.dataset.theme;
@@ -20,8 +25,9 @@
       try { localStorage.setItem('cpyos-theme', theme); } catch (error) {}
     }
     if (themeButton) {
-      themeButton.title = `主题：${themeLabel[theme]}（点击切换）`;
-      themeButton.setAttribute('aria-label', `主题：${themeLabel[theme]}，点击切换`);
+      const label = `${themeLabel()[theme]}`;
+      themeButton.title = t('ui.theme.aria', '主题：{label}（点击切换）').replace('{label}', label);
+      themeButton.setAttribute('aria-label', themeButton.title);
     }
   }
 
@@ -41,7 +47,7 @@
       const hint = document.getElementById('flash-browser-hint');
       if (hint) {
         hint.hidden = false;
-        hint.textContent = '刷机组件未能加载。请刷新页面，或下载完整安装包按文档手动刷写。';
+        hint.textContent = t('main.flashLoadFail', '刷机组件未能加载。请刷新页面，或下载完整安装包按文档手动刷写。');
       }
       const button = document.getElementById('flash-connect');
       if (button) button.disabled = true;
@@ -91,6 +97,21 @@
     return `READ PICO + E-INK4 PLUS · ${date.getUTCFullYear()}.${String(date.getUTCMonth() + 1).padStart(2, '0')}.${String(date.getUTCDate()).padStart(2, '0')}`;
   }
 
+  let latestRelease = null;
+
+  function renderNotes() {
+    const notesNode = el('release-notes');
+    if (!notesNode || !latestRelease) return;
+    const lang = window.CPYOS_I18N ? window.CPYOS_I18N.lang : 'zh';
+    const notes = latestRelease.notes?.[lang] || latestRelease.notes?.zh || [];
+    if (!Array.isArray(notes) || !notes.length) return;
+    notesNode.replaceChildren(...notes.map((note) => {
+      const li = document.createElement('li');
+      li.textContent = note;
+      return li;
+    }));
+  }
+
   async function loadRelease() {
     let latest;
     try {
@@ -113,15 +134,8 @@
     const dateNode = el('release-date');
     if (dateNode) dateNode.textContent = formatDate(latest.publishedAt);
 
-    const notes = latest.notes && Array.isArray(latest.notes.zh) ? latest.notes.zh : [];
-    const notesNode = el('release-notes');
-    if (notesNode && notes.length) {
-      notesNode.replaceChildren(...notes.map((note) => {
-        const li = document.createElement('li');
-        li.textContent = note;
-        return li;
-      }));
-    }
+    latestRelease = latest;
+    renderNotes();
 
     const base = `./downloads/${version}`;
     const sha = latest.firmware && latest.firmware.sha256 ? latest.firmware.sha256 : '';
@@ -133,10 +147,10 @@
       copy.addEventListener('click', async () => {
         try {
           await navigator.clipboard.writeText(sha);
-          copy.textContent = '已复制';
-          setTimeout(() => { copy.textContent = '复制'; }, 1600);
+          copy.textContent = t('install.copied', '已复制');
+          setTimeout(() => { copy.textContent = t('install.copy', '复制'); }, 1600);
         } catch (error) {
-          copy.textContent = '复制失败';
+          copy.textContent = t('install.copyFail', '复制失败');
         }
       });
     }
@@ -166,6 +180,13 @@
   } else {
     reveal.forEach((node) => node.classList.add('on'));
   }
+
+  window.addEventListener('cpyos:langchange', () => {
+    applyTheme(currentTheme());
+    renderNotes();
+    const copy = el('copy-sha');
+    if (copy && !copy.disabled) copy.textContent = t('install.copy', '复制');
+  });
 
   loadRelease();
 })();
