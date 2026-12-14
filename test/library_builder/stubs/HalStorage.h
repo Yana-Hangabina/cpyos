@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -32,6 +33,9 @@ inline std::map<std::string, unsigned> writesByPath;
 inline std::map<std::string, unsigned> directoryEntriesByPath;
 inline bool failureTriggered = false;
 inline std::map<std::string, std::vector<std::string>> extraDirectoryEntries;
+// Fired once by the next HalFile::read(), then cleared. Lets a test flip a
+// cancel flag at an exact point inside a build without a thread racing it.
+inline std::function<void()> onNextRead;
 
 inline bool fail(int& count) {
   if (count < 0) return false;
@@ -61,6 +65,7 @@ inline void reset() {
   directoryEntriesByPath.clear();
   failureTriggered = false;
   extraDirectoryEntries.clear();
+  onNextRead = nullptr;
 }
 
 inline void resetIoCounters() {
@@ -150,6 +155,13 @@ class HalFile {
   bool seek(const size_t offset) { return seekSet(offset); }
   int read(void* out, size_t size) {
     fake::reads++;
+    // One-shot and moved out first: the hook must not observe itself being
+    // reassigned while it runs.
+    if (fake::onNextRead) {
+      auto hook = fake::onNextRead;
+      fake::onNextRead = nullptr;
+      hook();
+    }
     if (size == 0) return 0;
     if (!node || fake::fail(fake::failRead)) return -1;
     size = std::min(size, node->bytes.size() - std::min(pos, node->bytes.size()));

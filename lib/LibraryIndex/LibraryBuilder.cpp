@@ -93,6 +93,12 @@ void serviceBuilder(uint32_t& workUnits) {
   if ((++workUnits & 0x1Fu) == 0) delay(1);
 }
 
+// The caller-owned cancel flag is the only thing a worker task may share with
+// an activity that can go away mid-walk; it is read, never waited on.
+bool cancelRequested(const std::atomic<bool>* flag) {
+  return flag != nullptr && flag->load(std::memory_order_relaxed);
+}
+
 bool recoverInterruptedInstall() {
   if (!Storage.exists(BACKUP_PATH)) return true;
   if (!Storage.exists(INDEX_PATH)) {
@@ -296,6 +302,11 @@ struct WalkState {
   uint16_t priorCount = 0;
   uint16_t reused = 0;
   uint32_t serviceUnits = 0;
+  // Caller-owned, never activity state: the walk runs on a worker task that
+  // outlives the screen (see LibraryBuildJob).
+  const std::atomic<bool>* cancel = nullptr;
+  std::atomic<uint32_t>* progressBooks = nullptr;
+  bool cancelled = false;
 };
 
 // Bound to shownTitle when a book told us nothing. A `std::string()` temporary
@@ -321,6 +332,12 @@ int findPrior(WalkState& st, const uint64_t pathHash) {
 [[gnu::noinline]] bool stageRecord(WalkState& st, const std::string& name, const uint32_t fileSize,
                                    const uint16_t folderId, const std::string& fullPath,
                                    const uint32_t modificationTime) {
+  // Before the expensive part (an EPUB/XTC metadata read), not after it: a
+  // cancel must land in well under a second on a slow card.
+  if (cancelRequested(st.cancel)) {
+    st.cancelled = true;
+    return false;
+  }
   StagedEntry& entry = *st.stagedEntry;
   memset(&entry, 0, sizeof(entry));
   // The filename is a fallback for the title and nothing else: no parsing, and
@@ -459,6 +476,7 @@ int findPrior(WalkState& st, const uint64_t pathHash) {
 
   st.stageOut->write(&entry, STAGE_STRIDE);
   st.books++;
+  if (st.progressBooks != nullptr) st.progressBooks->store(st.books, std::memory_order_relaxed);
   return true;
 }
 
@@ -469,7 +487,7 @@ struct DedupFrame {
 };
 
 void walk(WalkState& st, const std::string& path, const int depth) {
-  if (st.failed || depth > LIBRARY_MAX_DEPTH || st.books >= CLIX_MAX_RECORDS) return;
+  if (st.failed || st.cancelled || depth > LIBRARY_MAX_DEPTH || st.books >= CLIX_MAX_RECORDS) return;
   if (isLibrarySkipped(path)) return;
 
   const uint16_t dedupBase = st.activeDedupCount;
@@ -503,6 +521,13 @@ void walk(WalkState& st, const std::string& path, const int depth) {
 
   for (HalFile entry = dir.openNextFile(); entry; entry = dir.openNextFile()) {
     serviceBuilder(st.serviceUnits);
+    // Per directory entry: the walk's coarsest cancellable boundary, so a
+    // cancelled build stops before it opens (and parses) the next book.
+    if (cancelRequested(st.cancel)) {
+      st.cancelled = true;
+      entry.close();
+      break;
+    }
     if (st.failed || st.books >= CLIX_MAX_RECORDS) {
       entry.close();
       break;
@@ -521,7 +546,7 @@ void walk(WalkState& st, const std::string& path, const int depth) {
       const size_t resumePosition = dir.position();
       dir.close();
       walk(st, joinLibraryPath(path, name), depth + 1);
-      if (st.failed || st.books >= CLIX_MAX_RECORDS) return;
+      if (st.failed || st.cancelled || st.books >= CLIX_MAX_RECORDS) return;
 
       dir = Storage.open(path.c_str());
       if (!dir || !dir.isDirectory() || !dir.seekSet(resumePosition)) {
@@ -599,7 +624,7 @@ uint32_t blobBytesFor(const StagedEntry& entry, const StagedEntry& canonical) {
 }
 
 bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order, const uint16_t* resolvedFirstSeen,
-               const bool coreSortsAvailable, BuildStats& stats) {
+               const bool coreSortsAvailable, BuildStats& stats, const std::atomic<bool>* cancel) {
   const uint16_t n = st.books;
   uint32_t serviceUnits = 0;
 
@@ -634,6 +659,19 @@ bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order
     return false;
   }
   serialization::BufferedFileWriter outBuffer(out, LIBRARY_IO_BUFFER_SIZE);
+
+  // A cancel during emit only has to throw the new file away: it does not become
+  // live until installNewIndex() renames it, so the previous index is untouched
+  // and there is nothing to roll back.
+  const auto abortCancelled = [&]() {
+    LOG_INF("LIBIDX", "build cancelled during emit; keeping the old index");
+    stats.cancelled = true;
+    outBuffer.flush();
+    stage.close();
+    out.close();
+    Storage.remove(NEW_PATH);
+    return false;
+  };
 
   // Returns false rather than spinning. A full card makes write() return 0, and
   // the old loop never advanced past it — the device simply hung mid-rebuild with
@@ -707,6 +745,7 @@ bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order
     Storage.remove(NEW_PATH);
     return false;
   }
+  if (cancelRequested(cancel)) return abortCancelled();
 
   // Author order has to be known BEFORE the records are written because its
   // permutation section is emitted first.
@@ -1001,6 +1040,7 @@ bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order
 
   uint32_t nameCursor = 0;
   for (uint16_t i = 0; i < n; i++) {
+    if (cancelRequested(cancel)) return abortCancelled();
     serviceBuilder(serviceUnits);
     if (!fetch(order[i], entry)) break;
     entry.record.nameOff = nameCursor;
@@ -1016,11 +1056,13 @@ bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order
   padTo(header.permStart);
 
   for (uint16_t k = 0; k < n; k++) {
+    if (cancelRequested(cancel)) return abortCancelled();
     serviceBuilder(serviceUnits);
     const uint16_t ordinal = authorSort ? authorSort[k].ordinal : k;
     put(&ordinal, sizeof(ordinal));
   }
   for (uint16_t k = 0; k < n; k++) {
+    if (cancelRequested(cancel)) return abortCancelled();
     serviceBuilder(serviceUnits);
     const uint16_t ordinal = arrivalOrder[k];
     put(&ordinal, sizeof(ordinal));
@@ -1029,6 +1071,7 @@ bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order
 
   uint32_t blobWritten = 0;
   for (uint16_t i = 0; i < n; i++) {
+    if (cancelRequested(cancel)) return abortCancelled();
     serviceBuilder(serviceUnits);
     if (!fetch(order[i], entry)) break;
     put(&entry.pathHash, sizeof(entry.pathHash));
@@ -1130,16 +1173,33 @@ bool markLibraryIndexDirty() {
 
 bool isLibraryIndexDirty() { return dirtyInMemory || Storage.exists(DIRTY_PATH); }
 
-bool buildLibraryIndex(const char* rootPath, BuildStats& stats, const bool readMetadata) {
+bool buildLibraryIndex(const char* rootPath, BuildStats& stats, const bool readMetadata,
+                       const std::atomic<bool>* cancel, std::atomic<uint32_t>* progressBooks) {
   const uint32_t startMs = millis();
   uint32_t serviceUnits = 0;
   stats = BuildStats{};
+
+  // Asked before any work so a cancel that arrived while the worker was being
+  // started still leaves the live index and the staging files alone.
+  const auto cancelledNow = [cancel]() { return cancelRequested(cancel); };
+  const auto finishCancelled = [&stats, startMs]() {
+    stats.cancelled = true;
+    stats.walkMs = millis() - startMs;
+    LOG_INF("LIBIDX", "build cancelled; keeping the previous index");
+    return false;
+  };
+  if (cancelledNow()) return finishCancelled();
 
   Storage.mkdir(CACHE_DIR);
   if (!recoverInterruptedInstall()) return false;
   Storage.remove(STAGE_PATH);
   const std::string folderStagePath = std::string(STAGE_PATH) + ".f";
   Storage.remove(folderStagePath.c_str());
+  const auto abortBuild = [&]() {
+    Storage.remove(STAGE_PATH);
+    Storage.remove(folderStagePath.c_str());
+    return finishCancelled();
+  };
 
   auto nameBuf = makeUniqueNoThrow<char[]>(NAME_BUF_SIZE);
   if (!nameBuf) {
@@ -1181,6 +1241,7 @@ bool buildLibraryIndex(const char* rootPath, BuildStats& stats, const bool readM
       }
 
       for (uint16_t i = 0; i < priorCount; i++) {
+        if (cancelledNow()) return abortBuild();
         serviceBuilder(serviceUnits);
         ClixRecord r{};
         uint64_t pathHash = 0;
@@ -1211,6 +1272,8 @@ bool buildLibraryIndex(const char* rootPath, BuildStats& stats, const bool readM
   st.readMetadata = readMetadata;
   st.previous = previous.isOpen() ? &previous : nullptr;
   st.stats = &stats;
+  st.cancel = cancel;
+  st.progressBooks = progressBooks;
 
   if (!Storage.openFileForWrite("LIBIDX", STAGE_PATH, st.stage) ||
       !Storage.openFileForWrite("LIBIDX", folderStagePath, st.folders)) {
@@ -1233,6 +1296,10 @@ bool buildLibraryIndex(const char* rootPath, BuildStats& stats, const bool readM
   const bool stageClosed = st.stage.close();
   const bool foldersClosed = st.folders.close();
   LOG_DBG("LIBIDX", "phase walk/metadata/stage: %ums", static_cast<unsigned>(millis() - walkStartMs));
+
+  // A cancelled walk is not a failure: nothing has been promoted to the live
+  // path yet, so dropping the staging files restores the previous index whole.
+  if (st.cancelled) return abortBuild();
 
   if (st.failed || !stageFlushed || !stageClosed || !foldersClosed) {
     LOG_ERR("LIBIDX", "staging failed; keeping the previous index");
@@ -1298,6 +1365,10 @@ bool buildLibraryIndex(const char* rootPath, BuildStats& stats, const bool readM
       return false;
     }
     for (uint16_t i = 0; i < st.books; i++) {
+      if (cancelledNow()) {
+        read.close();
+        return abortBuild();
+      }
       serviceBuilder(serviceUnits);
       ClixRecord r{};
       if (!read.seekSet(static_cast<uint64_t>(i) * STAGE_STRIDE) ||
@@ -1371,6 +1442,7 @@ bool buildLibraryIndex(const char* rootPath, BuildStats& stats, const bool readM
     return false;
   }
   for (uint16_t i = 0; i < st.books; i++) {
+    if (cancelledNow()) return abortBuild();
     serviceBuilder(serviceUnits);
     order[i] = i;
   }
@@ -1390,6 +1462,10 @@ bool buildLibraryIndex(const char* rootPath, BuildStats& stats, const bool readM
         return false;
       }
       for (uint16_t i = 0; i < st.books; i++) {
+        if (cancelledNow()) {
+          stage.close();
+          return abortBuild();
+        }
         serviceBuilder(serviceUnits);
         ClixRecord r{};
         const uint64_t offset = static_cast<uint64_t>(i) * STAGE_STRIDE;
@@ -1427,8 +1503,8 @@ bool buildLibraryIndex(const char* rootPath, BuildStats& stats, const bool readM
   LOG_DBG("LIBIDX", "phase title order: %ums", static_cast<unsigned>(millis() - titleStartMs));
 
   [[maybe_unused]] const uint32_t emitStartMs = millis();
-  const bool ok =
-      emitIndex(folderStagePath.c_str(), st, order.get(), resolvedFirstSeen.get(), coreSortsAvailable, stats);
+  const bool ok = emitIndex(folderStagePath.c_str(), st, order.get(), resolvedFirstSeen.get(), coreSortsAvailable,
+                            stats, cancel);
   LOG_DBG("LIBIDX", "phase author/orders/emit: %ums", static_cast<unsigned>(millis() - emitStartMs));
   Storage.remove(STAGE_PATH);
   Storage.remove(folderStagePath.c_str());
@@ -1437,10 +1513,11 @@ bool buildLibraryIndex(const char* rootPath, BuildStats& stats, const bool readM
   stats.indexReplaced = ok;
   LOG_INF("LIBIDX",
           "%s: %u books, %u folders, %u parsed, %u metadata reused, replaced %u, %u dup dropped, %u unreadable, %ums",
-          ok ? "built" : "FAILED", static_cast<unsigned>(stats.books), static_cast<unsigned>(stats.folders),
-          static_cast<unsigned>(stats.parsed), static_cast<unsigned>(stats.metadataReused),
-          static_cast<unsigned>(stats.indexReplaced), static_cast<unsigned>(stats.duplicatesDropped),
-          static_cast<unsigned>(stats.unreadableSkipped), static_cast<unsigned>(stats.walkMs));
+          ok ? "built" : (stats.cancelled ? "cancelled" : "FAILED"), static_cast<unsigned>(stats.books),
+          static_cast<unsigned>(stats.folders), static_cast<unsigned>(stats.parsed),
+          static_cast<unsigned>(stats.metadataReused), static_cast<unsigned>(stats.indexReplaced),
+          static_cast<unsigned>(stats.duplicatesDropped), static_cast<unsigned>(stats.unreadableSkipped),
+          static_cast<unsigned>(stats.walkMs));
   if (ok) clearLibraryIndexDirty();
   return ok;
 }
