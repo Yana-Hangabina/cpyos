@@ -227,6 +227,7 @@ static int fb2_scan_binary(Fb2Cursor* c, Fb2Meta* meta) {
     while (1) {
       ch = fb2_get(c);
       if (ch < 0) {
+        ktl_log(c->ctx, "FB2 is truncated: unterminated tag in the binary scan");
         ok = 0;
         goto done;
       }
@@ -392,7 +393,7 @@ static int fb2_write_image(KtlCtx* ctx, KtlZip* zip, const Fb2Image* img) {
   /* Decode with arithmetic instead of a 256-entry literal. */
   while (left > 0) {
     const uint32_t take = left < sizeof(in) ? left : (uint32_t)sizeof(in);
-    if (ctx->io.read(ctx->io.opaque, pos, in, (int32_t)take) != (int32_t)take) {
+    if (!ktl_read_exact(ctx, pos, in, take)) {
       ktl_zip_abort(zip);
       return 0;
     }
@@ -451,6 +452,7 @@ typedef struct Fb2Render {
   int section_depth;
   int body_depth;
   int in_body;
+  int body_seen;
   int in_title;
   int in_binary;
   int in_cover;
@@ -505,6 +507,7 @@ static void fb2_tag(Fb2Render* r, const char* tag) {
   if (ktl_streq_ci(name, "description") || ktl_streq_ci(name, "body")) {
     if (!closing && ktl_streq_ci(name, "body")) {
       r->in_body = 1;
+      r->body_seen = 1;
       r->body_depth++;
     } else if (closing && ktl_streq_ci(name, "body")) {
       r->body_depth--;
@@ -609,7 +612,9 @@ static void fb2_tag(Fb2Render* r, const char* tag) {
 int ktl_is_fb2(KtlCtx* ctx) {
   uint8_t head[4096];
   const uint32_t n = ctx->io.size < sizeof(head) ? (uint32_t)ctx->io.size : (uint32_t)sizeof(head);
-  if (n == 0 || ctx->io.read(ctx->io.opaque, 0, head, (int32_t)n) != (int32_t)n) return 0;
+  /* source_read() may return short reads on the device; one full-length read
+   * made a valid 792-byte FB2 report "not a MOBI/AZW3 file". */
+  if (n == 0 || !ktl_read_exact(ctx, 0, head, n)) return 0;
   for (uint32_t i = 0; i + 12 < n; ++i) {
     if (head[i] == '<' && fb2_starts_with_ci((const char*)head + i, "<FictionBook")) return 1;
   }
@@ -637,6 +642,7 @@ int ktl_convert_fb2(KtlCtx* ctx, KtlConvertResult* result) {
   const int scan_ok = fb2_scan_binary(scan, meta);
   ktl_free(ctx, scan);
   if (!scan_ok) {
+    ktl_log(ctx, "FB2 scan failed: truncated or unreadable file");
     ktl_free(ctx, meta);
     return -1;
   }
@@ -677,13 +683,19 @@ int ktl_convert_fb2(KtlCtx* ctx, KtlConvertResult* result) {
     ktl_free(ctx, meta);
     return -1;
   }
-  if (!ktl_write_epub_head(ctx, zip)) goto fail;
+  if (!ktl_write_epub_head(ctx, zip)) {
+    ktl_log(ctx, "epub head failed");
+    goto fail;
+  }
   KtlHtml html;
   ktl_html_init(&html, ctx, zip, resources, meta->image_count, toc, KTL_MAX_CHAPTERS, meta->title);
   render = (Fb2Render*)ktl_alloc(ctx, sizeof(Fb2Render));
   cur = (Fb2Cursor*)ktl_alloc(ctx, sizeof(Fb2Cursor));
   tag = (char*)ktl_alloc(ctx, FB2_TAG_MAX);
-  if (render == 0 || cur == 0 || tag == 0) goto fail;
+  if (render == 0 || cur == 0 || tag == 0) {
+    ktl_log(ctx, "out of memory");
+    goto fail;
+  }
   ktl_memset(render, 0, sizeof(*render));
   render->ctx = ctx;
   render->zip = zip;
@@ -693,6 +705,7 @@ int ktl_convert_fb2(KtlCtx* ctx, KtlConvertResult* result) {
   render->resource_count = meta->image_count;
 
   fb2_cursor_init(cur, ctx);
+  int truncated = 0;
   while (1) {
     if (ktl_cancelled(ctx)) goto fail;
     const int ch = fb2_get(cur);
@@ -705,7 +718,10 @@ int ktl_convert_fb2(KtlCtx* ctx, KtlConvertResult* result) {
       int done = 0;
       while (!done) {
         int c2 = fb2_get(cur);
-        if (c2 < 0) break;
+        if (c2 < 0) {
+          truncated = 1;
+          break;
+        }
         if (c2 == '>' || n + 1 >= FB2_TAG_MAX) {
           if (c2 == '>') tag[n++] = '>';
           done = 1;
@@ -734,9 +750,27 @@ int ktl_convert_fb2(KtlCtx* ctx, KtlConvertResult* result) {
   }
   fb2_emit_text(render);
   if (render->chapter_open) ktl_html_close_chapter(&html);
-  if (!ktl_html_end(&html)) goto fail;
+  if (truncated) {
+    ktl_log(ctx, "FB2 is truncated: the file ends inside a tag");
+    goto fail;
+  }
+  /* A file with no <body> (or a body that never produced a chapter) has no
+   * readable text. ktl_html_end would otherwise open an empty chapter and the
+   * conversion would "succeed" with a blank book, which is worse than failing:
+   * the shelf would show a book that opens to nothing. */
+  if (!render->body_seen || html.chapter_count == 0) {
+    ktl_log(ctx, "FB2 has no readable sections (missing body or empty body)");
+    goto fail;
+  }
+  if (!ktl_html_end(&html)) {
+    ktl_log(ctx, "html end failed");
+    goto fail;
+  }
   for (int i = 0; i < meta->image_count; ++i) {
-    if (!fb2_write_image(ctx, zip, &meta->images[i])) goto fail;
+    if (!fb2_write_image(ctx, zip, &meta->images[i])) {
+      ktl_log(ctx, "image stream failed");
+      goto fail;
+    }
   }
   KtlPdb epubMeta;
   ktl_memset(&epubMeta, 0, sizeof(epubMeta));
@@ -744,9 +778,14 @@ int ktl_convert_fb2(KtlCtx* ctx, KtlConvertResult* result) {
   ktl_strcpy(epubMeta.author, sizeof(epubMeta.author), meta->author);
   ktl_strcpy(epubMeta.language, sizeof(epubMeta.language), meta->language);
   if (!ktl_write_epub_tail(ctx, zip, &epubMeta, toc, html.toc_count, (int)html.chapter_count, resources,
-                           meta->image_count, meta->cover_index))
+                           meta->image_count, meta->cover_index)) {
+    ktl_log(ctx, "epub tail failed");
     goto fail;
-  if (!ktl_zip_finish(zip)) goto fail;
+  }
+  if (!ktl_zip_finish(zip)) {
+    ktl_log(ctx, "zip finish failed");
+    goto fail;
+  }
   result->chapters = html.chapter_count;
   result->resources = (uint32_t)meta->image_count;
   result->raw_size = (uint32_t)(ctx->io.size > 0xFFFFFFFFull ? 0xFFFFFFFFu : ctx->io.size);

@@ -5,6 +5,7 @@
 
 #include <esp_elf.h>
 #include <esp_heap_caps.h>
+#include <esp_system.h>
 #include <esp_timer.h>
 
 #include <cerrno>
@@ -22,6 +23,7 @@
 #include "activities/RenderLock.h"
 #include "fontIds.h"
 #include "plugins/ConvertedBooks.h"
+#include "plugins/EpubValidation.h"
 
 extern GfxRenderer renderer;
 
@@ -204,6 +206,10 @@ bool PluginHost::start(const native_plugins::PluginInfo& info, const PluginLaunc
   if (state_.load(std::memory_order_acquire) == State::Running) return false;
   if (!info.error.empty()) {
     lastError_ = "package is not loadable";
+    launchResult_ = PluginLaunchResult{};
+    // The caller shows this instead of a generic notice, so an unusable package
+    // says what is wrong with it rather than "invalid book".
+    if (request.convert) launchResult_.failureReason = info.error;
     state_.store(State::Failed, std::memory_order_release);
     return false;
   }
@@ -214,6 +220,7 @@ bool PluginHost::start(const native_plugins::PluginInfo& info, const PluginLaunc
   pluginRc_.store(0, std::memory_order_release);
   exitRequested_.store(false, std::memory_order_release);
   lastError_ = "";
+  pluginLog_.clear();
   allocatedBytes_ = 0;
   resetEvents();
   closeConversionFiles(false);
@@ -260,7 +267,9 @@ bool PluginHost::start(const native_plugins::PluginInfo& info, const PluginLaunc
 
   if (launch_.convert) {
     if (!prepareConversion(launch_.sourcePath)) {
-      lastError_ = "cannot prepare conversion";
+      // prepareConversion() names the actual problem; a generic "cannot prepare
+      // conversion" would put the user back at "invalid book".
+      launchResult_.failureReason = lastError_;
       state_.store(State::Failed, std::memory_order_release);
       return false;
     }
@@ -300,15 +309,25 @@ bool PluginHost::start(const native_plugins::PluginInfo& info, const PluginLaunc
 }
 
 bool PluginHost::prepareConversion(const std::string& sourcePath) {
-  if (sourcePath.empty()) return false;
+  if (sourcePath.empty()) {
+    lastError_ = "no source file";
+    return false;
+  }
   source_ = Storage.open(sourcePath.c_str(), O_RDONLY);
   if (!source_.isOpen() || source_.isDirectory()) {
     source_.close();
+    lastError_ = "source file is missing or unreadable";
     return false;
   }
   sourceSize_ = source_.fileSize();
-  if (sourceSize_ == 0 || sourceSize_ > (1ull << 31)) {
+  if (sourceSize_ == 0) {
     source_.close();
+    lastError_ = "source file is empty";
+    return false;
+  }
+  if (sourceSize_ > (1ull << 31)) {
+    source_.close();
+    lastError_ = "source file is too large";
     return false;
   }
   sourceMtime_ = source_.modificationTime();
@@ -318,6 +337,7 @@ bool PluginHost::prepareConversion(const std::string& sourcePath) {
   const std::string stem = stemOf(sourceName_);
   if (stem.empty()) {
     source_.close();
+    lastError_ = "source file has no usable name";
     return false;
   }
   std::string reused;
@@ -334,6 +354,7 @@ bool PluginHost::prepareConversion(const std::string& sourcePath) {
     outputTempPath_.clear();
     outputFinalPath_.clear();
     outputName_.clear();
+    lastError_ = "cannot create the conversion temp file";
     return false;
   }
   outputBytes_ = 0;
@@ -373,17 +394,15 @@ void PluginHost::stop() {
     vTaskDelay(pdMS_TO_TICKS(10));
   }
   if (state_.load(std::memory_order_acquire) == State::Running && task_ != nullptr) {
-    // The plugin ignored the cooperative exit. Deleting it is the last resort;
-    // it must not hold the render lock while waiting on a panel scan here.
-    LOG_ERR("PLUG", "plugin did not stop in %u ms; deleting its task", static_cast<unsigned>(kStopTimeoutMs));
-    if (taskStackInPsram_) {
-      vTaskDeleteWithCaps(task_);
-    } else {
-      vTaskDelete(task_);
-    }
-    taskStackInPsram_ = false;
-    state_.store(State::Idle, std::memory_order_release);
-    launchResult_.cancelled = true;
+    // The plugin ignored the cooperative exit. Deleting its task is never safe:
+    // while running it may hold the non-recursive render mutex (draw/present) or
+    // the SD storage mutex, and vTaskDelete would leave that mutex taken forever
+    // -- the UI then blocks with no crash record. A reset is the only recovery
+    // that cannot wedge; the .running marker stays and reports this on boot.
+    LOG_ERR("PLUG", "plugin did not stop in %u ms; restarting instead of deleting its task",
+            static_cast<unsigned>(kStopTimeoutMs));
+    vTaskDelay(pdMS_TO_TICKS(50));
+    esp_restart();
   }
   abortUncommittedOutput();
   if (source_.isOpen()) source_.close();
@@ -420,6 +439,7 @@ void PluginHost::taskMain() {
   file.size = info_.elfSize;
   if (!file.file.isOpen()) {
     fail("cannot open plugin.elf");
+    if (launch_.convert) launchResult_.failureReason = lastError_;
     Storage.remove(marker.c_str());
     state_.store(State::Failed, std::memory_order_release);
     if (taskStackInPsram_) vTaskDeleteWithCaps(nullptr); else vTaskDelete(nullptr);
@@ -435,6 +455,7 @@ void PluginHost::taskMain() {
   }
   if (rc != 0) {
     fail("ELF relocation failed");
+    if (launch_.convert) launchResult_.failureReason = lastError_;
     printf("plugin: relocate rc=%d\n", rc);
     if (initRc == 0) esp_elf_deinit(&elf);
     file.file.close();
@@ -458,6 +479,20 @@ void PluginHost::taskMain() {
   launchResult_.converted = outputCommitted_;
   launchResult_.cancelled = exitRequested_.load(std::memory_order_acquire) && !outputCommitted_;
   launchResult_.outputPath = outputCommitted_ ? outputFinalPath_ : std::string();
+  if (launch_.convert && !outputCommitted_ && launchResult_.failureReason.empty() && !launchResult_.cancelled) {
+    // The plugin returned without a successful output_finish(1) and did not run
+    // to a validation failure we already described. Say so: the caller cannot
+    // otherwise tell this apart from a book the reader rejects. A converter's
+    // own last log line is more specific than the generic sentence, and the ABI
+    // has no other failure-text channel.
+    if (lastError_[0] != '\0') {
+      launchResult_.failureReason = lastError_;
+    } else if (!pluginLog_.empty()) {
+      launchResult_.failureReason = pluginLog_;
+    } else {
+      launchResult_.failureReason = "converter did not produce a book";
+    }
+  }
   abortUncommittedOutput();
   if (source_.isOpen()) source_.close();
   Storage.remove(marker.c_str());
@@ -471,6 +506,7 @@ void PluginHost::taskMain() {
 
 void PluginHost::apiLog(const char* message) {
   PluginHost& host = instance();
+  if (message != nullptr && message[0] != '\0') host.pluginLog_.assign(message);
   printf("plugin[%s]: %s\n", host.info_.id.c_str(), message == nullptr ? "(null)" : message);
 }
 
@@ -659,6 +695,20 @@ int32_t PluginHost::apiOutputFinish(int32_t commit) {
   if (host.outputCommitted_ || host.outputAborted_) return CPYOS_PLUGIN_ERR_ARG;
   if (host.output_.isOpen()) host.output_.close();
 
+  // Every rejection path is the same shape: discard the temporary, remember why
+  // in words the caller can show, and leave any previously committed EPUB
+  // untouched.
+  const auto reject = [&host](const std::string& reason, const int32_t code) {
+    host.outputAborted_ = true;
+    host.launchResult_.converted = false;
+    host.launchResult_.cancelled = false;
+    host.launchResult_.failureReason = reason;
+    host.launchResult_.outputPath.clear();
+    if (!host.outputTempPath_.empty()) Storage.remove(host.outputTempPath_.c_str());
+    LOG_ERR("PLUG", "%s: conversion rejected: %s", host.info_.id.c_str(), reason.c_str());
+    return code;
+  };
+
   if (!commit) {
     host.outputAborted_ = true;
     if (!host.outputTempPath_.empty()) Storage.remove(host.outputTempPath_.c_str());
@@ -666,21 +716,22 @@ int32_t PluginHost::apiOutputFinish(int32_t commit) {
     return CPYOS_PLUGIN_OK;
   }
 
-  if (host.outputBytes_ == 0) {
-    host.outputAborted_ = true;
-    if (!host.outputTempPath_.empty()) Storage.remove(host.outputTempPath_.c_str());
-    return CPYOS_PLUGIN_ERR_ARG;
+  if (host.outputBytes_ == 0) return reject("converter wrote no output", CPYOS_PLUGIN_ERR_ARG);
+
+  std::string reason;
+  if (!epub_validation::validateEpubFile(host.outputTempPath_, reason)) {
+    return reject(reason, CPYOS_PLUGIN_ERR_ARG);
   }
+
   if (!Storage.replaceFile(host.outputTempPath_.c_str(), host.outputFinalPath_.c_str())) {
-    host.outputAborted_ = true;
-    Storage.remove(host.outputTempPath_.c_str());
-    return CPYOS_PLUGIN_ERR_IO;
+    return reject("cannot commit converted book", CPYOS_PLUGIN_ERR_IO);
   }
   host.outputCommitted_ = true;
   host.launchResult_.converted = true;
   host.launchResult_.outputPath = host.outputFinalPath_;
+  host.launchResult_.failureReason.clear();
   converted_books::record(host.launch_.sourcePath, host.outputFinalPath_, host.sourceSize_, host.sourceMtime_,
-                          host.info_.id);
+                          host.info_.id, host.info_.version, host.info_.elfSha);
   LOG_INF("PLUG", "converted %s -> %s (%llu bytes)", host.sourceName_.c_str(), host.outputName_.c_str(),
           static_cast<unsigned long long>(host.outputBytes_));
   return CPYOS_PLUGIN_OK;

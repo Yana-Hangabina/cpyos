@@ -26,6 +26,7 @@ struct PluginInfo {
   std::string author;
   std::string elfName;
   std::string elfPath;
+  std::string elfSha;  // manifest-declared SHA-256, empty when not declared
   size_t elfSize = 0;
   bool crashed = false;  // a previous run left its .running marker
   std::string error;     // non-empty when the package is not loadable
@@ -40,6 +41,15 @@ struct PluginInfo {
 // register ".epub" would shadow the reader and could create conversion loops.
 bool isNativeBookExtension(std::string_view extension);
 
+// Formats the published catalog can supply through a converter. The file
+// browser lists these even when no converter is installed, so a tap can explain
+// what is missing and install it instead of hiding the book.
+bool isCatalogConverterExtension(std::string_view extension);
+
+// Short display label for a catalog-supplied format ("FB2", "MOBI", "AZW3"),
+// or nullptr when the extension is not one of them.
+const char* catalogFormatLabel(std::string_view extension);
+
 // True when this converter package handles the extension (case-insensitive).
 bool supportsExtension(const PluginInfo& info, std::string_view extension);
 
@@ -47,6 +57,11 @@ bool supportsExtension(const PluginInfo& info, std::string_view extension);
 // invalidateScanCache() is called by install/delete flows. Returns nullptr when
 // no installed, loadable converter claims the extension.
 const PluginInfo* converterForExtension(std::string_view extension);
+
+// The installed package that claims the extension but failed validation, with
+// `error` saying why. The UI must not report that package as "not installed":
+// downloading it again is a repair, not a first install.
+const PluginInfo* brokenConverterForExtension(std::string_view extension);
 void invalidateScanCache();
 
 constexpr const char* kPluginRoot = "/.crosspoint/plugins";

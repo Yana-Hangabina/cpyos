@@ -30,6 +30,7 @@
 #include "util/FileEditUtils.h"
 #if defined(CROSSPOINT_PLUGIN_RUNTIME)
 #include "activities/apps/plugins/PluginActivity.h"
+#include "activities/apps/plugins/PluginsActivity.h"
 #include "plugins/ConvertedBooks.h"
 #include "plugins/PluginHost.h"
 #include "plugins/PluginManager.h"
@@ -143,7 +144,8 @@ void FileBrowserActivity::loadFiles() {
                   || book_format::isAudioFile(filename)
 #endif
 #if defined(CROSSPOINT_PLUGIN_RUNTIME)
-                  || native_plugins::converterForExtension(lowerExtension(filename)) != nullptr
+                  || native_plugins::converterForExtension(lowerExtension(filename)) != nullptr ||
+                  native_plugins::isCatalogConverterExtension(lowerExtension(filename))
 #endif
           ) {
 #if defined(CROSSPOINT_PLUGIN_RUNTIME)
@@ -411,6 +413,64 @@ void FileBrowserActivity::showNotice(const StrId message) {
   editPopup.show(message, options, 1, 0, [](int) {});
   requestUpdate();
 }
+
+void FileBrowserActivity::showNoticeText(const std::string& body) {
+  noticeBody_ = body;
+  const char* options[] = {tr(STR_OK_BUTTON)};
+  editPopup.showMessage(tr(STR_ERROR_MSG), noticeBody_.c_str(), options, 1, 0, [](int) {});
+  requestUpdate();
+}
+
+#if defined(CROSSPOINT_PLUGIN_RUNTIME)
+void FileBrowserActivity::promptInstallConverter(const std::string& extension, const std::string& sourcePath,
+                                                 const char* problem) {
+  pendingPluginExtension_ = extension;
+  pendingPluginPath_ = sourcePath;
+  const char* label = native_plugins::catalogFormatLabel(extension);
+  // `problem` means a package is installed but failed validation. Saying
+  // "Not installed" there would send the user to install something they
+  // already have, and the real reason would never reach the screen.
+  pendingPluginSubject_ = std::string(label != nullptr ? label : extension) + " · " +
+                          (problem != nullptr && *problem != '\0' ? problem
+                                                                   : tr(STR_FONT_EXTRAS_NOT_INSTALLED));
+  confirm_.ask(tr(STR_PLUGIN_MANAGER), pendingPluginSubject_.c_str(),
+               problem != nullptr ? tr(STR_RETRY) : tr(STR_DOWNLOAD), [this] {
+    const std::string extension = pendingPluginExtension_;
+    const std::string source = pendingPluginPath_;
+    const bool started = startActivityForResultWith<PluginsActivity>(
+        [this, source](const ActivityResult& result) {
+          if (std::get_if<PluginInstallResult>(&result.data) == nullptr) {
+            // Back/cancel from the manager: leave the book row where it was.
+            requestUpdate();
+            return;
+          }
+          {
+            RenderLock lock(*this);
+            loadFiles();
+          }
+          requestUpdate();
+          activateSourcePath(source);
+        },
+        extension);
+    if (!started) showNotice(StrId::STR_FILE_OPERATION_FAILED);
+  });
+  requestUpdate();
+}
+
+void FileBrowserActivity::activateSourcePath(const std::string& sourcePath) {
+  for (size_t i = 0; i < files.size(); ++i) {
+    if (files[i].empty() || files[i].back() == '/') continue;
+    const std::string full = basepath.back() == '/' ? basepath + files[i] : basepath + "/" + files[i];
+    if (full != sourcePath) continue;
+    // follow() only fixes the viewport for the current selection; the selection
+    // itself has to move before activateSelected() reads it.
+    nav.requestSelection(static_cast<int>(i));
+    activateSelected();
+    return;
+  }
+  showNotice(StrId::STR_FILE_OPERATION_FAILED);
+}
+#endif  // CROSSPOINT_PLUGIN_RUNTIME
 
 void FileBrowserActivity::showEditMenu() {
   if (mode != Mode::Books || browserState != BrowserState::Browsing || files.empty() || nav.selected < 0 ||
@@ -693,12 +753,12 @@ void FileBrowserActivity::activateSelected() {
   }
 
 #if defined(CROSSPOINT_PLUGIN_RUNTIME)
-  if (mode == Mode::Books && browserState == BrowserState::Browsing) {
+  if (!isDirectory && mode == Mode::Books && browserState == BrowserState::Browsing) {
     const std::string extension = lowerExtension(entry);
     if (!extension.empty()) {
+      const std::string fullPath = basepath.back() == '/' ? basepath + entry : basepath + "/" + entry;
       const native_plugins::PluginInfo* converter = native_plugins::converterForExtension(extension);
       if (converter != nullptr) {
-        const std::string fullPath = basepath.back() == '/' ? basepath + entry : basepath + "/" + entry;
         std::string existing;
         if (converted_books::freshOutputFor(fullPath, &existing)) {
           // The source has not changed since the last conversion: open the
@@ -723,10 +783,19 @@ void FileBrowserActivity::activateSelected() {
                 onSelectBook(converted->epubPath);
                 return;
               }
+              if (const auto* failed = std::get_if<ConversionFailureResult>(&result.data)) {
+                showNoticeText(failed->reason);
+                return;
+              }
               if (!result.isCancelled) showNotice(StrId::STR_FILE_OPERATION_FAILED);
             },
             std::move(info), std::move(request));
         if (!started) showNotice(StrId::STR_FILE_OPERATION_FAILED);
+        return;
+      }
+      if (native_plugins::isCatalogConverterExtension(extension)) {
+        const native_plugins::PluginInfo* broken = native_plugins::brokenConverterForExtension(extension);
+        promptInstallConverter(extension, fullPath, broken != nullptr ? broken->error.c_str() : nullptr);
         return;
       }
     }

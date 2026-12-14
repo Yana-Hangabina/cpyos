@@ -55,6 +55,30 @@ bool isNativeBookExtension(std::string_view extension) {
   return false;
 }
 
+namespace {
+struct CatalogFormat {
+  std::string_view extension;
+  const char* label;
+};
+// Mirrors the published catalog's converter rows. Kept here (not fetched) so
+// the file browser can list a book before any network or card catalog exists.
+constexpr CatalogFormat kCatalogFormats[] = {
+    {".fb2", "FB2"}, {".mobi", "MOBI"}, {".azw", "MOBI"}, {".prc", "MOBI"}, {".azw3", "AZW3"},
+};
+}  // namespace
+
+bool isCatalogConverterExtension(std::string_view extension) {
+  return catalogFormatLabel(extension) != nullptr;
+}
+
+const char* catalogFormatLabel(std::string_view extension) {
+  const std::string lower = toLower(extension);
+  for (const CatalogFormat& format : kCatalogFormats) {
+    if (lower == format.extension) return format.label;
+  }
+  return nullptr;
+}
+
 bool supportsExtension(const PluginInfo& info, std::string_view extension) {
   if (info.kind != PluginInfo::Kind::Converter || !info.error.empty()) return false;
   const std::string lower = toLower(extension);
@@ -90,6 +114,28 @@ const PluginInfo* converterForExtension(std::string_view extension) {
     if (!claimed) continue;
     // Deterministic choice when two packages claim the same extension: the
     // lexicographically smallest id wins. A future UI can offer a picker.
+    if (best == nullptr || info.id < best->id) best = &info;
+  }
+  return best;
+}
+
+const PluginInfo* brokenConverterForExtension(std::string_view extension) {
+  if (!s_converterCacheValid) {
+    s_converterCache = scan();
+    s_converterCacheValid = true;
+  }
+  const std::string lower = toLower(extension);
+  const PluginInfo* best = nullptr;
+  for (const PluginInfo& info : s_converterCache) {
+    if (info.kind != PluginInfo::Kind::Converter || info.error.empty()) continue;
+    bool claimed = false;
+    for (const std::string& candidate : info.inputExtensions) {
+      if (candidate == lower) {
+        claimed = true;
+        break;
+      }
+    }
+    if (!claimed) continue;
     if (best == nullptr || info.id < best->id) best = &info;
   }
   return best;
@@ -343,6 +389,7 @@ bool loadPlugin(const std::string& dirName, PluginInfo& out) {
       out.error = "sha256 mismatch";
       return false;
     }
+    out.elfSha = expectedSha;
   }
   out.elfSize = elfSize;
   out.error.clear();

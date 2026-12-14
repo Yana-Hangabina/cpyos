@@ -30,6 +30,12 @@ class FileBrowserActivity final : public UiListActivity {
   bool relocatePathData(const std::string& oldPath, const std::string& newPath, bool isDirectory);
   void finishEdit(const std::string& returnPath, int fallbackIndex, const std::string& selectedEntry = "");
   void showNotice(StrId message);
+  void showNoticeText(const std::string& body);
+#if defined(CROSSPOINT_PLUGIN_RUNTIME)
+  void promptInstallConverter(const std::string& extension, const std::string& sourcePath,
+                              const char* problem = nullptr);
+  void activateSourcePath(const std::string& sourcePath);
+#endif
   std::string selectedPath() const;
 
   Mode mode = Mode::Books;
@@ -42,6 +48,16 @@ class FileBrowserActivity final : public UiListActivity {
   std::string moveReturnPath;
   int moveReturnIndex = 0;
   bool moveSourceIsDirectory = false;
+
+#if defined(CROSSPOINT_PLUGIN_RUNTIME)
+  // A catalog-supplied format tapped without its converter installed. The
+  // popup owns the prompt; the install activity returns here and the source is
+  // reopened by path so a list reload cannot lose the row.
+  std::string pendingPluginExtension_;
+  std::string pendingPluginPath_;
+  std::string pendingPluginSubject_;
+#endif
+  std::string noticeBody_;
 
   // Files state
   std::string basepath = "/";

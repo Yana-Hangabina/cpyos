@@ -2,6 +2,7 @@
 
 #if defined(CROSSPOINT_PLUGIN_RUNTIME)
 
+#include <cstdint>
 #include <utility>
 
 #include "activities/Activity.h"
@@ -43,6 +44,7 @@ class PluginActivity final : public Activity {
   bool startFailed_ = false;
   bool firstFrame_ = true;
   bool exitPending_ = false;
+  uint32_t exitRequestedAtMs_ = 0;
 };
 
 #endif  // CROSSPOINT_PLUGIN_RUNTIME

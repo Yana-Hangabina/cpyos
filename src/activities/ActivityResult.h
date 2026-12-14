@@ -91,6 +91,20 @@ struct ConvertedBookResult {
   std::string epubPath;
 };
 
+// The plugin manager installed the converter that claims `extension`; the
+// caller can retry the file it was trying to open.
+struct PluginInstallResult {
+  std::string id;
+  std::string extension;
+};
+
+// A converter wrote bytes that are not a usable EPUB. `reason` is a short,
+// already user-facing explanation (never file contents or a full path).
+struct ConversionFailureResult {
+  std::string sourcePath;
+  std::string reason;
+};
+
 // Word picked inside a definition by DictionaryWordSelectActivity's
 // select-only mode. The dictionary viewer looks it up itself, so the nested
 // lookup stays inside one activity and the back stack owns its history.
@@ -110,7 +124,7 @@ using ResultVariant = std::variant<std::monostate, WifiResult, KeyboardResult, M
                                    IntervalResult, ChapterRangeResult, PageResult, TxtOffsetResult,
                                    ProgressChangeResult, NetworkModeResult, FootnoteResult, FilePathResult,
                                    DictionarySelectionResult, DictionaryPickerRequest, booksource::AppResult,
-                                   ConvertedBookResult>;
+                                   ConvertedBookResult, PluginInstallResult, ConversionFailureResult>;
 
 struct ActivityResult {
   bool isCancelled = false;

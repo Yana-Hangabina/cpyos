@@ -27,6 +27,10 @@ struct PluginLaunchResult {
   bool converted = false;
   bool cancelled = false;
   std::string outputPath;
+  // Short English explanation when the run produced no book for a reason worth
+  // showing ("converter wrote no output", "package document has no spine
+  // items"). Empty when the run simply succeeded or the user cancelled.
+  std::string failureReason;
 };
 
 // Owns the single native-plugin execution slot: one ELF task at a time, a
@@ -96,6 +100,11 @@ class PluginHost {
   TaskHandle_t task_ = nullptr;
   bool taskStackInPsram_ = false;
   const char* lastError_ = "";
+  // Last api->log() line from the plugin task. The converter ABI has no
+  // failure-text field, so this is what lets a plugin that stops without
+  // committing explain itself ("FB2 is truncated: ...") instead of leaving the
+  // user with the generic "converter did not produce a book".
+  std::string pluginLog_;
 
   // Conversion I/O. Only the plugin task touches these while it runs.
   HalFile source_;
