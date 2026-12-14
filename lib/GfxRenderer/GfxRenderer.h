@@ -26,6 +26,7 @@ class TtfEpdFont;
 #include <vector>
 
 #include "Bitmap.h"
+#include "GfxFontMap.h"
 
 namespace glyphBitmap {
 struct Frame;
@@ -221,16 +222,16 @@ class GfxRenderer {
   mutable uint8_t uiFullRefreshInterval = kUiFastRefreshInterval;
   mutable uint8_t uiFastRefreshCount = 0;
   std::vector<uint8_t*> bwBufferChunks;
-  std::map<int, EpdFontFamily> fontMap;
+  GfxFontMap<int, EpdFontFamily> fontMap;
   // Mutable because ensureSdCardFontReady() is const (called from layout code
   // that holds a const GfxRenderer&) but triggers SD card reads and heap
   // allocation inside the SdCardFont objects. Same pragmatic compromise as
   // fontCacheManager_ below.
-  mutable std::map<int, SdCardFont*> sdCardFonts_;
-  mutable std::map<int, uint16_t> sdCardFontScales_;  // fontId -> 8.8 fixed point scale (256=1.0x)
+  mutable GfxFontMap<int, SdCardFont*> sdCardFonts_;
+  mutable GfxFontMap<int, uint16_t> sdCardFontScales_;  // fontId -> 8.8 fixed point scale (256=1.0x)
   // TTF (vector) fonts: rebuilt per page by ensureSdCardFontReady(). Mutable for
   // the same reason as sdCardFonts_ (const layout path triggers a rebuild).
-  mutable std::map<int, TtfEpdFont*> ttfFonts_;
+  mutable GfxFontMap<int, TtfEpdFont*> ttfFonts_;
 
   // Mutable because drawText() is const but needs to delegate scan-mode
   // recording to the (non-const) FontCacheManager. Same pragmatic compromise
@@ -255,13 +256,13 @@ class GfxRenderer {
 
   // Ordered UI fallbacks: optional SD face, then the built-in CJK subset.
   // Resolve the whole string through one face for consistent draw/measure metrics.
-  std::map<int, std::array<int, 2>> fallbackFontMap_;
+  GfxFontMap<int, std::array<int, 2>> fallbackFontMap_;
   // Additive fallback chain for downloaded font-extension packs. Unlike
   // fallbackFontMap_ (exactly two slots owned by the built-in/SD setup), this
   // list only adds candidates: the existing chain stays intact.
-  std::map<int, std::vector<int>> supplementalFontMap_;
+  GfxFontMap<int, std::vector<int>> supplementalFontMap_;
   // fontId -> the family it should actually resolve to (see setPreferredFont()).
-  std::map<int, int> preferredFontMap_;
+  GfxFontMap<int, int> preferredFontMap_;
   // The family a font id really resolves to (identity unless rebound). EVERY path that
   // looks a family up -- glyph coverage, metrics, preloading -- must go through this,
   // or a rebound id is laid out with the built-in face and drawn in the SD one.
@@ -378,7 +379,7 @@ class GfxRenderer {
                            EpdFontFamily::Style style = EpdFontFamily::REGULAR) const;
   void prewarmFallbackText(int fontId, const char* text, EpdFontFamily::Style style = EpdFontFamily::REGULAR) const;
   bool isFontCacheScanning() const;
-  const std::map<int, EpdFontFamily>& getFontMap() const { return fontMap; }
+  const GfxFontMap<int, EpdFontFamily>& getFontMap() const { return fontMap; }
   // True when this id can actually be drawn. The main loop's font watchdog asks
   // this for the handful of UI roles so a half-built font state repairs itself
   // within a second instead of depending on each release path to restore.
@@ -395,7 +396,7 @@ class GfxRenderer {
     auto it = sdCardFontScales_.find(fontId);
     return (it != sdCardFontScales_.end()) ? it->second : 256;
   }
-  const std::map<int, SdCardFont*>& getSdCardFonts() const { return sdCardFonts_; }
+  const GfxFontMap<int, SdCardFont*>& getSdCardFonts() const { return sdCardFonts_; }
   bool isSdCardFont(int fontId) const { return sdCardFonts_.count(fontId) > 0; }
   // TTF (vector) fonts rendered via TtfEpdFont/FreeInkFont. Registered like an
   // ordinary EpdFontFamily (insertFont), plus tracked here so ensureSdCardFontReady()
@@ -403,7 +404,7 @@ class GfxRenderer {
   // font prewarm. The TtfEpdFont is owned by the caller (SdCardFontSystem).
   void registerTtfFont(int fontId, TtfEpdFont* font) { ttfFonts_[fontId] = font; }
   void unregisterTtfFont(int fontId) { ttfFonts_.erase(fontId); }
-  const std::map<int, TtfEpdFont*>& getTtfFonts() const { return ttfFonts_; }
+  const GfxFontMap<int, TtfEpdFont*>& getTtfFonts() const { return ttfFonts_; }
   // Register size-matched UI fallbacks; the built-in backup survives SD unload.
   void setFallbackFont(int primaryFontId, int fallbackFontId, int backupFontId = 0) {
     fallbackFontMap_[primaryFontId] = {fallbackFontId, backupFontId};

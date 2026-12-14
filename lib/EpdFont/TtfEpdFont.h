@@ -47,6 +47,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <new>
 
 #include "EpdFont.h"
 #include "EpdFontData.h"
@@ -56,6 +57,18 @@ class TtfEpdFont {
  public:
   // Style roles for source slots.
   enum Style : uint8_t { Regular = 0, Bold = 1, Italic = 2, BoldItalic = 3 };
+
+  // Bookkeeping only (face wiring, lazy state, ~2.9 KB per instance) — never
+  // touched by DMA, so the object belongs with the glyph arenas in PSRAM. Left
+  // in internal RAM it ate exactly the room the resident Wi-Fi driver leaves on
+  // readpico (idle DMA free ~8 KB against the 12 KB a join asks for), which made
+  // every join reclaim the UI faces. fiFontMalloc routes it to the PSRAM font
+  // arena, stays internal-RAM-only on boards without PSRAM (C3), and is plain
+  // malloc on the host, so those paths are unchanged.
+  static void* operator new(std::size_t size);
+  static void* operator new(std::size_t size, const std::nothrow_t&) noexcept;
+  static void operator delete(void* ptr) noexcept;
+  static void operator delete(void* ptr, std::size_t) noexcept;
 
   // Configure a source file for a style role BEFORE calling load(). Regular is
   // required; the rest are optional and upgrade their style to a real design.

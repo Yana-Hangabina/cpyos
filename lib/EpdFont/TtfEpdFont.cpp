@@ -11,6 +11,21 @@
 
 namespace {
 
+// Class-specific allocation (declared in the header): the registry objects sit
+// in PSRAM with the glyph arenas, not in the driver's internal DMA pool.
+// fiFontMalloc degrades to internal RAM only where no PSRAM exists.
+void* psramObjectAlloc(const std::size_t size) { return ::fiFontMalloc(size); }
+void psramObjectFree(void* ptr) { ::fiFontFree(ptr); }
+
+}  // namespace
+
+void* TtfEpdFont::operator new(std::size_t size) { return psramObjectAlloc(size); }
+void* TtfEpdFont::operator new(std::size_t size, const std::nothrow_t&) noexcept { return psramObjectAlloc(size); }
+void TtfEpdFont::operator delete(void* ptr) noexcept { psramObjectFree(ptr); }
+void TtfEpdFont::operator delete(void* ptr, std::size_t) noexcept { psramObjectFree(ptr); }
+
+namespace {
+
 // Cache growth policy: PsramAlloc ABORTS when fiFontMalloc fails, and vector
 // doubling transiently needs old+new blocks, so every cache expansion must be
 // an exact, heap-checked reserve. On no-PSRAM boards the block lands in

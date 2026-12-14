@@ -5,14 +5,16 @@
 #include <cstdint>
 #include <map>
 
+#include "GfxFontMap.h"
+
 class FontDecompressor;
 class SdCardFont;
 class TtfEpdFont;
 
 class FontCacheManager {
  public:
-  FontCacheManager(const std::map<int, EpdFontFamily>& fontMap, const std::map<int, SdCardFont*>& sdCardFonts,
-                   const std::map<int, TtfEpdFont*>& ttfFonts);
+  FontCacheManager(const GfxFontMap<int, EpdFontFamily>& fontMap, const GfxFontMap<int, SdCardFont*>& sdCardFonts,
+                   const GfxFontMap<int, TtfEpdFont*>& ttfFonts);
 
   void setFontDecompressor(FontDecompressor* d);
 
@@ -91,10 +93,10 @@ class FontCacheManager {
  private:
   ReleaseCallback releaseCb_ = nullptr;
   void* releaseCtx_ = nullptr;
-  const std::map<int, EpdFontFamily>& fontMap_;
-  const std::map<int, SdCardFont*>& sdCardFonts_;
+  const GfxFontMap<int, EpdFontFamily>& fontMap_;
+  const GfxFontMap<int, SdCardFont*>& sdCardFonts_;
   // Read only when CROSSPOINT_VECTOR_FONTS is on (PSRAM boards).
-  [[maybe_unused]] const std::map<int, TtfEpdFont*>& ttfFonts_;
+  [[maybe_unused]] const GfxFontMap<int, TtfEpdFont*>& ttfFonts_;
   FontDecompressor* fontDecompressor_ = nullptr;
 
   enum class ScanMode : uint8_t { None, Scanning };

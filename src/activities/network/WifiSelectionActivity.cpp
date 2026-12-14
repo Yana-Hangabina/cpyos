@@ -336,6 +336,8 @@ void WifiSelectionActivity::returnFromFailure() {
     state = WifiSelectionState::FORGET_PROMPT;
     forgetPromptSelection = 0;
   } else {
+    // The failed join released the row caches; rebuild before the list is drawn.
+    rebuildNetworkRowItems();
     state = WifiSelectionState::NETWORK_LIST;
   }
   requestUpdate();
@@ -842,6 +844,17 @@ void WifiSelectionActivity::rebuildNetworkRowItems() {
   }
 }
 
+// Order matters: every ListItem.label/value points into a network.ssid or a
+// networkStatuses element, so the items go first. clear() alone would leave the
+// vector's capacity behind, which is the internal-heap block this exists to free
+// for the Wi-Fi driver.
+void WifiSelectionActivity::releaseNetworkRowCache() {
+  networkRowItems.clear();
+  networkRowItems.shrink_to_fit();
+  networkStatuses.clear();
+  networkStatuses.shrink_to_fit();
+}
+
 void WifiSelectionActivity::selectNetwork(const int index) {
   if (index < 0 || index >= static_cast<int>(networks.size())) {
     return;
@@ -999,6 +1012,9 @@ void WifiSelectionActivity::endAttemptAndAdvance(const char* cause) {
   // behind "no message at all" in the field.
   if (autoConnecting && !networks.empty()) {
     // The list is already in hand, so show it rather than re-driving the radio.
+    // attemptConnection() released the row caches for the join, so they are
+    // rebuilt here -- on the loop task, before the state that renders them.
+    rebuildNetworkRowItems();
     autoConnecting = false;
     state = WifiSelectionState::NETWORK_LIST;
     selectedNetworkIndex = 0;
@@ -1033,6 +1049,8 @@ void WifiSelectionActivity::showNetworkListFromAutoConnect() {
     return;
   }
 
+  // The join released the row caches; the list is about to be drawn again.
+  rebuildNetworkRowItems();
   state = WifiSelectionState::NETWORK_LIST;
   selectedNetworkIndex = 0;
   requestUpdate();
@@ -1093,6 +1111,15 @@ void WifiSelectionActivity::attemptConnection() {
     return;
   }
   NetworkStartup::setJoinPmfRequired(security == wifi_attempt::SecurityProfile::PmfRequired);
+
+  // Last point before the driver asks for its contiguous block: setMode() below is
+  // where esp_wifi_init() allocates ~42.8 KB of internal DMA, and the join adds to
+  // that. These row caches are internal heap measured alongside a join that could
+  // not start (docs/status.md: internal free=4820 largest=1012 while PSRAM had
+  // 1.84 MB). `networks` stays -- the failure path falls back to it to show the list
+  // again without rescanning -- and selectedSSID/enteredPassword were copied out
+  // above. The state is already CONNECTING, so the next frame is the progress frame.
+  releaseNetworkRowCache();
 
   WiFi.persistent(false);  // Credentials are managed by WifiCredentialStore; suppress SDK NVS auto-connect
   waitingForAddress_ = false;
@@ -1905,6 +1932,14 @@ void WifiSelectionActivity::buildListScreen(UiScreen& screen) {
   }
 
   if (networks.empty()) {
+    screen.centeredText(tr(STR_NO_NETWORKS), screen.theme().bodyText);
+    return;
+  }
+
+  // A join releases both row caches (releaseNetworkRowCache); every path back to
+  // NETWORK_LIST rebuilds them on the loop task. If a transition ever missed that,
+  // do not hand the list a null item array while `networks` still has entries.
+  if (networkRowItems.size() != networks.size()) {
     screen.centeredText(tr(STR_NO_NETWORKS), screen.theme().bodyText);
     return;
   }

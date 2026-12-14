@@ -421,20 +421,21 @@ void ActivityManager::loop() {
         noteActivitySwitch();
         resetHomeStandbyInput();
         LOG_DBG("ACT", "Popped from activity stack, new size = %zu", stackActivities.size());
-        // Handle result if necessary
+        // A child that ran the Wi-Fi bring-up may have released the render fonts
+        // (NetworkStartup::prepare arms the restore), and the parent paints in
+        // this pass -- font_health::tick() only runs at the top of a later one.
+        // Give the faces back first, with or without a result handler: the Wi-Fi
+        // sheet opened from Home carries none, and gating the restore on the
+        // handler is what left that parent one repaint short of its CJK. The same
+        // gate as the tick decides whether the network still needs the room.
+        lock.unlock();  // restore and the handler may acquire their own lock
+        font_health::restoreNow(renderer);
         if (currentActivity->resultHandler) {
           LOG_DBG("ACT", "Handling result for popped activity");
 
           // Move it here to avoid the case where handler calling another startActivityForResult()
           auto handler = std::move(currentActivity->resultHandler);
           currentActivity->resultHandler = nullptr;
-          lock.unlock();  // Handler may acquire its own lock
-          // A child that ran the Wi-Fi bring-up may have released the render
-          // fonts (NetworkStartup::prepare arms the restore), and this handler
-          // paints in the current pass -- font_health::tick() only runs at the
-          // top of a later one. Give the faces back first; the same gate as the
-          // tick decides whether the network still needs the room.
-          font_health::restoreNow(renderer);
           handler(pendingResult);
         }
 
