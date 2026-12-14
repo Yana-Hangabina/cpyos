@@ -149,11 +149,15 @@ def main() -> int:
         raise SystemExit(f"missing {args.firmware}")
 
     segments: list[Segment] = [
-        (0x008000, PORT_DIR / "build" / "partition_table" / "partition-table.bin", "table", None),
         (0x010000, args.firmware, "app0", None),
         (0x670000, args.firmware, "app1", None),
     ]
     if not args.app_only:
+        # The table belongs to the full-install/recovery path. `--app-only` used
+        # to write it anyway, which made an "iterate the app" run touch the one
+        # structure the bench rules say is off limits; keep the two paths apart.
+        segments.insert(0, (0x008000, PORT_DIR / "build" / "partition_table" / "partition-table.bin",
+                            "table", None))
         segments += load_data_segments(args.manifest)
 
     # Read and check every blob before touching the port: a half-written image is

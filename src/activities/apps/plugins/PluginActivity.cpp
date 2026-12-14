@@ -2,6 +2,9 @@
 
 #if defined(CROSSPOINT_PLUGIN_RUNTIME)
 
+#include <esp_system.h>
+#include <esp_timer.h>
+
 #include "GfxRenderer.h"
 #include "HalDisplay.h"
 #include "Logging.h"
@@ -30,6 +33,15 @@ void PluginActivity::onExit() {
 void PluginActivity::loop() {
   PluginHost& host = PluginHost::instance();
   if (exitPending_) {
+    // A plugin that ignores the cooperative exit would otherwise strand this
+    // screen forever (the device has no reset button). Give it time to unwind,
+    // then reset; the .running marker then reports the abnormal end on boot.
+    constexpr uint32_t kExitGraceMs = 15000;
+    const uint32_t elapsedMs = static_cast<uint32_t>(esp_timer_get_time() / 1000) - exitRequestedAtMs_;
+    if (host.active() && elapsedMs > kExitGraceMs) {
+      LOG_ERR("PLUG", "plugin ignored exit for %u ms; restarting", static_cast<unsigned>(elapsedMs));
+      esp_restart();
+    }
     // Wait for the injected Back release to leave the manager's input snapshot
     // before popping: otherwise the parent list sees the same edge and closes.
     if (!host.active() && !mappedInput.isPressed(MappedInputManager::Button::Back)) {
@@ -75,6 +87,16 @@ void PluginActivity::publishConversionResult() {
   ActivityResult out;
   if (result.converted && !result.outputPath.empty()) {
     out.data = ConvertedBookResult{request_.sourcePath, result.outputPath};
+  } else if (!result.failureReason.empty()) {
+    // The host knows why it produced no book (no output, not a ZIP, no spine).
+    // Passing that up keeps the file browser from reporting "invalid book" and
+    // sending the report after the wrong file.
+    out.data = ConversionFailureResult{request_.sourcePath, result.failureReason};
+  } else if (!result.cancelled && startFailed_) {
+    // start()/relocation failed before any conversion ran.
+    const char* error = PluginHost::instance().lastError();
+    out.data = ConversionFailureResult{request_.sourcePath,
+                                      error != nullptr && *error != '\0' ? error : "plugin failed to start"};
   } else {
     // Back during conversion, an unsupported/DRM file, or a converter failure:
     // the file browser shows a notice and keeps the source row intact.
@@ -85,6 +107,7 @@ void PluginActivity::publishConversionResult() {
 
 void PluginActivity::beginExit() {
   if (PluginHost::instance().active()) PluginHost::instance().requestExit();
+  exitRequestedAtMs_ = static_cast<uint32_t>(esp_timer_get_time() / 1000);
   exitPending_ = true;
 }
 

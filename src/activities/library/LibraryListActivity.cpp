@@ -25,6 +25,7 @@
 #include "RecentBooksStore.h"
 #include "activities/util/ConfirmationActivity.h"
 #include "activities/util/KeyboardEntryActivity.h"
+#include "LibraryBuildJob.h"
 #include "components/UIScale.h"
 #include "components/UITheme.h"
 #include "components/icons/headerIcons.h"
@@ -242,46 +243,65 @@ LibraryListActivity::LibraryListActivity(GfxRenderer& renderer, MappedInputManag
 }
 
 void LibraryListActivity::onEnter() {
-  // One lock across the base lifecycle AND the data phase: the base onEnter
-  // schedules a paint, and the render task must not read the index or the
-  // filter before they are in place. The rebuild also needs the lock: the
-  // render task's SD-loaded fonts read glyph data at draw time, and the walk
-  // needs the card to itself.
-  RenderLock lock(*this);
-  UiTabListActivity::onEnter();
-  app.on(ACTION_SEARCH, &LibraryListActivity::searchActionTrampoline, this);
-  app.on(ACTION_REBUILD, &LibraryListActivity::rebuildActionTrampoline, this);
-  app.on(ACTION_BACK, &LibraryListActivity::backActionTrampoline, this);
-  app.on(ACTION_CHIP, &LibraryListActivity::chipActionTrampoline, this);
-  app.on(ACTION_SORT, &LibraryListActivity::sortActionTrampoline, this);
+  // The base lifecycle still needs the lock: it schedules a paint and the
+  // render task must not read the actions or the recent store before they are
+  // in place. The index walk is NOT in this scope any more -- holding the lock
+  // across a cold card-wide walk is what blocked the render task and made the
+  // screen look frozen.
+  {
+    RenderLock lock(*this);
+    UiTabListActivity::onEnter();
+    app.on(ACTION_SEARCH, &LibraryListActivity::searchActionTrampoline, this);
+    app.on(ACTION_REBUILD, &LibraryListActivity::rebuildActionTrampoline, this);
+    app.on(ACTION_BACK, &LibraryListActivity::backActionTrampoline, this);
+    app.on(ACTION_CHIP, &LibraryListActivity::chipActionTrampoline, this);
+    app.on(ACTION_SORT, &LibraryListActivity::sortActionTrampoline, this);
 
-  // Recent is backed by the resident store. Prune before opening the index so
-  // its persistence write never overlaps the long-lived index reader.
-  if (RECENT_BOOKS.pruneMissing()) RECENT_BOOKS.saveToFile();
+    // Recent is backed by the resident store. Prune before opening the index so
+    // its persistence write never overlaps the long-lived index reader.
+    if (RECENT_BOOKS.pruneMissing()) RECENT_BOOKS.saveToFile();
+  }
+
+  // Attach to a walk a previous visit left behind instead of starting a second
+  // one: the worker outlives the screen and its index installs atomically.
+  auto& job = LibraryBuildJob::instance();
+  if (job.running()) {
+    beginWaiting();
+    return;
+  }
+  // Done/Failed/Cancelled leftovers are not consumed here: the normal path
+  // below decides from the card itself, and a successful install is simply
+  // "the index opens and is current".
+  job.reset();
 
   // Rebuild when the index is missing, invalid, or was built with the other
-  // metadata mode. Otherwise entering the screen stays instant.
+  // metadata mode. Otherwise entering the screen stays instant. The probe and
+  // the open happen under the lock, as before: the render task may already be
+  // painting this screen and must never see a half-opened index.
   const bool readMetadata = SETTINGS.libraryUseMetadata != 0;
-  const bool rebuildNeeded = library::isLibraryIndexDirty() || !index.open(library::libraryIndexPath()) ||
-                             index.header().metadataEnabled != readMetadata;
+  bool rebuildNeeded = false;
+  {
+    RenderLock lock(*this);
+    rebuildNeeded = library::isLibraryIndexDirty() || !index.open(library::libraryIndexPath()) ||
+                    index.header().metadataEnabled != readMetadata;
+  }
   if (rebuildNeeded) {
-    // Rebuild first, then paint the list. There used to be a
-    // GUI.drawPopup(STR_LIBRARY_REBUILDING) between the walk and index.open(),
-    // but the walk is synchronous, so the popup only appeared once the work was
-    // already done -- and the list render replaced it immediately, paying one
-    // extra full-panel scan (~400 ms measured) for nothing.
-    index.close();
-    rebuildIndex();
-    if (!index.open(library::libraryIndexPath())) LOG_ERR("LIB", "cannot open library index");
+    // Paint the wait card and return; the worker does the walk and loop()
+    // consumes it. There used to be a synchronous GUI.drawPopup here; the walk
+    // ran before the popup could ever be shown.
+    beginIndexRebuild();
+    return;
   }
-  degraded = index.isOpen() && index.ranksDegraded();
-  if (index.isOpen() && index.dedupDegraded()) {
-    LOG_ERR("LIB", "index was built without duplicate detection");
+
+  {
+    RenderLock lock(*this);
+    degraded = index.isOpen() && index.ranksDegraded();
+    if (index.isOpen() && index.dedupDegraded()) LOG_ERR("LIB", "index was built without duplicate detection");
+    // The source tab counts are a property of the index, not of the sort: one
+    // stamp per (re)open is what keeps them from being recomputed per frame.
+    indexStamp++;
+    resolvePinned();
   }
-  // The source tab counts are a property of the index, not of the sort: one
-  // stamp per (re)open is what keeps them from being recomputed per frame.
-  indexStamp++;
-  resolvePinned();
 
   // Entered while Confirm was still held (typical when launched from the home
   // menu): ignore its release, or we would open whatever sits at row 0.
@@ -296,37 +316,163 @@ void LibraryListActivity::onExit() {
 #if defined(CROSSPOINT_BOOKSOURCE_JJWXC)
   signInReminder_.dismiss();
 #endif
+  // Cancel a walk this screen started, but never free the worker's stack under
+  // it (see LibraryBuildJob::detach). A finish after this is picked up by the
+  // next entry.
+  LibraryBuildJob::instance().detach();
   index.close();
   Activity::onExit();
 }
 
 void LibraryListActivity::loop() {
+  if (state_ == State::Waiting) {
+    // The list is not live: its index is closed and the rows under the card are
+    // the previous frame. Only cancellation and the job itself are inputs.
+    handleWaitingInput();
+    return;
+  }
 #if defined(CROSSPOINT_BOOKSOURCE_JJWXC)
   if (signInReminder_.handleInput(mappedInput, [this] { requestUpdate(); })) return;
 #endif
   UiTabListActivity::loop();
 }
 
-bool LibraryListActivity::rebuildIndex() {
-  // Present barrier: a cold index walks the whole card; letting it start while a
-  // panel scan is still feeding is exactly the long feeder stall that underruns.
-  display.waitForScanIdle();
-  library::BuildStats stats;
-  const bool ok = library::buildLibraryIndex("/", stats, SETTINGS.libraryUseMetadata != 0);
-  if (!ok) {
-    LOG_ERR("LIB", "index build failed");
+void LibraryListActivity::beginWaiting() {
+  state_ = State::Waiting;
+  rebuildCard_ = true;
+  waitPaintMs_ = millis();
+  // Entered with Confirm still held (home menu): the release after the walk
+  // must not open the first row. Same for Back, which is the cancel gesture
+  // here -- a leftover release must not abort the walk the user just asked for.
+  lockNextConfirmRelease = mappedInput.isPressed(MappedInputManager::Button::Confirm);
+  lockNextBackRelease = mappedInput.isPressed(MappedInputManager::Button::Back);
+  // Land the card before the walk takes the card bus, so "rebuilding" is on
+  // screen for the whole walk instead of appearing after it.
+  activityManager.requestUpdateAndWait();
+}
+
+bool LibraryListActivity::beginIndexRebuild() {
+  if (LibraryBuildJob::instance().running()) {
+    // Another walk is in flight (this visit or a previous one): attaching to it
+    // is the only correct move, and the screen must say so.
+    beginWaiting();
     return false;
   }
-  LOG_INF("LIB", "reconciled: %u unchanged, %u added, %u renamed, %u removed, %u enriched (%u dup, %u unreadable)",
-          static_cast<unsigned>(stats.unchanged), static_cast<unsigned>(stats.added),
-          static_cast<unsigned>(stats.renamed), static_cast<unsigned>(stats.removed),
-          static_cast<unsigned>(stats.enriched), static_cast<unsigned>(stats.duplicatesDropped),
-          static_cast<unsigned>(stats.unreadableSkipped));
-  if (stats.dedupDegraded) LOG_ERR("LIB", "rebuild completed without duplicate detection");
-  // Files may have been added, removed or replaced; a memoised conversion
-  // failure for one of them must not survive the rebuild.
-  BookCoverLoader::clearCoverFailures();
+  {
+    RenderLock lock(*this);
+    // The render task must not read records or sort positions while the worker
+    // reconciles them; the job installs the new file by rename, so all it needs
+    // from us is "nobody holds the old one".
+    index.close();
+  }
+  // Reap a worker whose result this screen already consumed: start() refuses
+  // while an old handle is still allocated.
+  auto& job = LibraryBuildJob::instance();
+  job.reset();
+  beginWaiting();
+  if (!job.start(SETTINGS.libraryUseMetadata != 0)) {
+    // OOM creating the worker: the waiting state is already up and the next
+    // poll() reports Failed, so the failure notice still lands.
+    LOG_ERR("LIB", "cannot start the index rebuild");
+    return false;
+  }
   return true;
+}
+
+void LibraryListActivity::handleWaitingInput() {
+  auto& job = LibraryBuildJob::instance();
+  const uint32_t now = millis();
+  if (rebuildCard_ && static_cast<uint32_t>(now - waitPaintMs_) >= 1000) {
+    // The card's duck swims on wall-clock; one repaint a second proves the
+    // screen is alive and costs one partial scan. The book count rides along so
+    // "slow card" and "hung walk" are distinguishable in a field log.
+    waitPaintMs_ = now;
+    LOG_INF("LIBIDX", "walk in progress: %u books", static_cast<unsigned>(job.progressBooks()));
+    requestUpdate(true);
+  }
+  mappedInput.update();
+  int tapX = 0;
+  int tapY = 0;
+  if (mappedInput.wasScreenTapped(tapX, tapY) && waitCancelRect_.width > 0 && tapX >= waitCancelRect_.x &&
+      tapX < waitCancelRect_.x + waitCancelRect_.width && tapY >= waitCancelRect_.y &&
+      tapY < waitCancelRect_.y + waitCancelRect_.height) {
+    job.requestCancel();
+    return;
+  }
+  if (mappedInput.wasReleased(MappedInputManager::Button::Back) || mappedInput.wasHomeGesture()) {
+    if (lockNextBackRelease) {
+      lockNextBackRelease = false;
+      return;
+    }
+    // Cancel, not leave: the worker stops at its next boundary and the shelf
+    // returns to the index it already had (pollIndexRebuild decides).
+    job.requestCancel();
+    return;
+  }
+  pollIndexRebuild();
+}
+
+void LibraryListActivity::pollIndexRebuild() {
+  auto& job = LibraryBuildJob::instance();
+  const LibraryBuildJob::State finished = job.poll();
+  if (finished == LibraryBuildJob::State::Running || finished == LibraryBuildJob::State::Idle) return;
+
+  const library::BuildStats stats = job.stats();
+  bool opened = false;
+  {
+    RenderLock lock(*this);
+    index.close();
+    opened = index.open(library::libraryIndexPath());
+    if (!opened) LOG_ERR("LIB", "cannot open library index");
+    rebuildCard_ = false;
+    state_ = State::List;
+    waitCancelRect_ = Rect{};
+    if (opened) {
+      degraded = index.ranksDegraded();
+      if (index.dedupDegraded()) LOG_ERR("LIB", "index was built without duplicate detection");
+      // Sort positions, group starts and pinned rows all point into the old
+      // order.
+      resetAfterRebuild();
+    }
+  }
+  job.reset();
+  lockNextConfirmRelease = mappedInput.isPressed(MappedInputManager::Button::Confirm);
+
+  switch (finished) {
+    case LibraryBuildJob::State::Done:
+      LOG_INF("LIB", "reconciled: %u unchanged, %u added, %u renamed, %u removed, %u enriched (%u dup, %u unreadable)",
+              static_cast<unsigned>(stats.unchanged), static_cast<unsigned>(stats.added),
+              static_cast<unsigned>(stats.renamed), static_cast<unsigned>(stats.removed),
+              static_cast<unsigned>(stats.enriched), static_cast<unsigned>(stats.duplicatesDropped),
+              static_cast<unsigned>(stats.unreadableSkipped));
+      if (stats.dedupDegraded) LOG_ERR("LIB", "rebuild completed without duplicate detection");
+      // Files may have been added, removed or replaced; a memoised conversion
+      // failure for one of them must not survive the rebuild.
+      BookCoverLoader::clearCoverFailures();
+      requestUpdate(true);
+      break;
+    case LibraryBuildJob::State::Failed:
+      // The old index (when there is one) stays valid: say that the card could
+      // not be written rather than leaving a stale shelf with no signal.
+      notifyIndexSaveFailure();
+      break;
+    case LibraryBuildJob::State::Cancelled:
+      LOG_INF("LIB", "index rebuild cancelled");
+      if (!opened) {
+        // Nothing to show: leave the screen the way Back would.
+        onGoHome();
+        return;
+      }
+      requestUpdate(true);
+      break;
+    default:
+      break;
+  }
+
+  if (pendingOnlineSync_) {
+    pendingOnlineSync_ = false;
+    startOnlineShelfRefresh();
+  }
 }
 
 void LibraryListActivity::swallowHeldReleases() {
@@ -527,30 +673,37 @@ void LibraryListActivity::swipeDelete(const int entry) {
   requestUpdate();
 }
 
-// Manual index refresh, same card discipline as the onEnter rebuild: the walk
-// wants the card to itself, and the render task must not read the index (or
-// the filter) around it.
+// Manual index refresh: the same job, wait card and cancellation as an entry
+// rebuild. The walk no longer runs under the RenderLock.
 void LibraryListActivity::promptRebuildIndex() {
-  // Show the busy card inside the page's own 16-level pass, wait for it to
-  // reach the panel, then rebuild under the render lock while it stays there.
-  // A separate 1-bit card dropped the grid's grayscale covers for the walk.
-  rebuildCard_ = true;
-  activityManager.requestUpdateAndWait();
-  {
-    RenderLock lock(*this);
-    index.close();
-    rebuildIndex();
-    if (!index.open(library::libraryIndexPath())) LOG_ERR("LIB", "cannot open library index");
-    resetAfterRebuild();
+  if (!beginIndexRebuild()) {
+    // A job is already in flight (or could not start): the wait card is up and
+    // pollIndexRebuild reports the outcome.
+    requestUpdate(true);
   }
-  rebuildCard_ = false;
+}
+
+void LibraryListActivity::notifyIndexSaveFailure() {
+  // Reuses the update check's message popup and an existing string: the failure
+  // is "cannot write the card", the same fact STR_FONT_EXTRAS_STORAGE states, and
+  // a per-language translation already exists for it.
+  const char* options[] = {tr(STR_OK_BUTTON)};
+  optionPopup.showMessage(tr(STR_LIBRARY), tr(STR_FONT_EXTRAS_STORAGE), options, 1, 0,
+                          [this](int) { swallowHeldReleases(); });
   requestUpdate(true);
 }
 
 void LibraryListActivity::syncShelfAndUpdates() {
   // Local first: the card is the source of truth for what exists, and a rescan
   // is what makes a freshly copied book appear. Only then ask the online side.
-  promptRebuildIndex();
+  // Set before starting so an already-running walk is honoured too: the online
+  // half runs from pollIndexRebuild, after the walk ends. Running it here would
+  // push a child activity whose exit cancels this very walk.
+  pendingOnlineSync_ = true;
+  beginIndexRebuild();
+}
+
+void LibraryListActivity::startOnlineShelfRefresh() {
 #ifdef BOARD_HAS_PSRAM
   if (!booksource::sessionPresent()) return;
   // The app's shelf walk is the only code that may hold a TLS session: it runs
@@ -646,23 +799,17 @@ void LibraryListActivity::promptDeleteBook(const int entry) {
 void LibraryListActivity::promptDeleteBookByPath(const std::string& path, const std::string& title) {
   confirm_.ask(tr(STR_DELETE_ITEM_CONFIRM), title.c_str(), tr(STR_DELETE), [this, path] {
     swallowHeldReleases();
-    // Same busy pass as promptRebuildIndex: the card rides the grid's own
-    // grayscale frame instead of pushing a 1-bit card over it.
-    rebuildCard_ = true;
-    activityManager.requestUpdateAndWait();
     {
-      // The walk wants the card to itself, and the render task must not read
-      // the index (or the filter) around the rebuild.
+      // Only the card write is under the lock now; the walk that follows runs on
+      // the worker (beginIndexRebuild) like every other rebuild.
       RenderLock lock(*this);
       LOG_DBG("LIB", "deleting %s", path.c_str());
       clearBookCache(path);
       if (!Storage.remove(path.c_str())) LOG_ERR("LIB", "cannot delete %s", path.c_str());
       if (RECENT_BOOKS.removeByPath(path)) RECENT_BOOKS.saveToFile();
-      rebuildIndex();
-      resetAfterRebuild();
     }
-    rebuildCard_ = false;
     closeRouting();
+    beginIndexRebuild();
     requestUpdate(true);
   });
   requestUpdate();
@@ -2492,9 +2639,14 @@ void LibraryListActivity::debugRebuildLibrary() { promptRebuildIndex(); }
 
 bool LibraryListActivity::paintOverlayBeforePresent() {
   if (rebuildCard_) {
-    status_card::paintWait(renderer, tr(STR_LIBRARY_REBUILDING), nullptr, nullptr, -1, false, millis());
+    // The cancel pill sits inside the card: keep its rect for the waiting
+    // input path, which is the only hit test that exists while the list is
+    // not live (its old rows still show under the scrim).
+    const auto layout = status_card::paintWait(renderer, tr(STR_LIBRARY_REBUILDING), nullptr, nullptr, -1, true, millis());
+    waitCancelRect_ = layout.cancel;
     return true;
   }
+  waitCancelRect_ = Rect{};
   if (confirm_.active()) {
     confirm_.paint(renderer);
     return true;
@@ -2516,6 +2668,10 @@ void LibraryListActivity::render(RenderLock&& lock) {
   if (signInReminder_.processRender(renderer, mappedInput)) return;
 #endif
   if (optionPopup.isActive() || confirm_.active()) return;  // painted inside the same pass
+  // While the walk runs the index is closed, so the row count reads as zero and
+  // the empty state would paint a second page over the wait card. The card owns
+  // the frame; the chrome under it is the last shelf we drew.
+  if (rebuildCard_) return;
   // Grid covers prewarm one per frame, after the frame is already on screen.
   if (bookRowCount() > 0 && usesCoverGrid() && prepareNextGridCover()) return;
   // Empty state: the fui frame drew the chrome and left the content band

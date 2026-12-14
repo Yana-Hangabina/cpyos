@@ -12,8 +12,9 @@
 //
 // The device first looks for a card catalog at
 // /.crosspoint/plugins/catalog.txt; if it is absent it fetches the URL from
-// CPYOS_PLUGIN_CATALOG_URL (or the default GitHub Pages path). This keeps
-// offline installation/test possible and makes the network path optional.
+// CPYOS_PLUGIN_CATALOG_URL (or the default rolling `plugin-catalog` release
+// asset). This keeps offline installation/test possible and makes the network
+// path optional.
 namespace native_plugins {
 
 struct CatalogEntry {
@@ -37,11 +38,24 @@ constexpr const char* kCatalogHeader = "PEXT1";
 constexpr const char* kLocalCatalogPath = "/.crosspoint/plugins/catalog.txt";
 constexpr const char* kCatalogCachePath = "/.crosspoint/plugins/catalog.cache";
 constexpr size_t kCatalogCap = 16384;
-constexpr size_t kMaxCatalogEntries = 16;
+// The published catalog carries a riscv32 and an xtensa row per id. 9 ids is
+// already 18 rows; a cap below that rejects the whole catalog ("catalog has too
+// many entries") and breaks both update checks and converter auto-install.
+// test/plugin_catalog_parse parses site/plugins/manifest-v1.txt in CI so the
+// shipped catalog cannot silently outgrow this again.
+constexpr size_t kMaxCatalogEntries = 32;
 
 const char* catalogUrl();
+// Directory of catalogUrl(), trailing slash included.
+std::string catalogBaseUrl();
 void setCatalogUrlOverride(const char* url);
-bool parseCatalog(const char* text, size_t length, std::vector<CatalogEntry>& out, std::string& error);
+// `requiredBaseUrl`, when non-empty, publishes the contract
+// scripts/verify_plugin_catalog.py enforces before release: a row's URL is
+// exactly <base><id>-<arch>.elf. Network and cached catalogs pass
+// catalogBaseUrl(); the card-local catalog passes nullptr so a test server may
+// place packages anywhere reachable.
+bool parseCatalog(const char* text, size_t length, std::vector<CatalogEntry>& out, std::string& error,
+                  const char* requiredBaseUrl = nullptr);
 bool loadLocalCatalog(std::vector<CatalogEntry>& out, std::string& error);
 bool loadCachedCatalog(std::vector<CatalogEntry>& out, std::string& error);
 bool saveCatalogCache(const char* text, size_t length);

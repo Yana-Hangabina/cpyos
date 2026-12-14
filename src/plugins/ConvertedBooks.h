@@ -21,12 +21,18 @@ namespace converted_books {
 void refresh();
 
 // Records a committed conversion. `sourceSize`/`sourceMtime` identify the
-// version that produced `epubPath`.
+// version that produced `epubPath`; `pluginVersion`/`pluginSha` identify the
+// converter, so a plugin update re-converts instead of reusing an output the
+// old build wrote. Both default to empty for callers that do not track them,
+// which reads as "unknown" and therefore as stale.
 void record(const std::string& sourcePath, const std::string& epubPath, uint64_t sourceSize,
-            uint32_t sourceMtime, const std::string& pluginId);
+            uint32_t sourceMtime, const std::string& pluginId, const std::string& pluginVersion = std::string(),
+            const std::string& pluginSha = std::string());
 
 // Returns true and fills `epubPath` when the registry has a fresh conversion for
-// this source (the EPUB exists and the source size/mtime still match).
+// this source: the recorded converter is the one installed now, the source
+// size/mtime still match, and the output still passes structural EPUB
+// validation. A recorded output that fails validation is dropped from the index.
 bool freshOutputFor(const std::string& sourcePath, std::string* epubPath);
 // Any recorded output for this source, even if stale. Conversion reuses the
 // path so a changed source does not leave the old artifact visible.

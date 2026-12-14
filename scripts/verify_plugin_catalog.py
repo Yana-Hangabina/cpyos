@@ -22,8 +22,15 @@ contract before publication:
     stale Pages URL or a missing release asset fails here instead of on a
     device that silently keeps its old package.
 
-It deliberately does not execute the plugin or inspect undefined symbols: the
-loader and the per-architecture build scripts own those checks.
+It never executes a plugin, but it does check the static properties the
+in-firmware loader would choke on: the entry point must sit inside an executable
+PT_LOAD, every PT_LOAD must have memsz >= filesz (`.bss` grows in place), no
+dynamic symbol may be undefined-with-a-name (the loader resolves nothing, so an
+imported function would fail at load time on the device, long after release),
+and every SHT_RELA relocation must use a type the arch loader implements, patch
+a word inside a PT_LOAD, and index a real entry of a linked symbol table (the
+loader bounds neither the target nor the index, so anything else is -EINVAL or
+an out-of-bounds read as "ELF relocation failed" after install).
 """
 from __future__ import annotations
 
@@ -40,12 +47,45 @@ DEFAULT_MANIFEST = pathlib.Path("site/plugins/manifest-v1.txt")
 DEFAULT_ASSETS_DIR = pathlib.Path("site/plugins")
 DEFAULT_URL_PREFIX = "https://github.com/Yana-Hangabina/cpyos/releases/download/plugin-catalog/"
 ARCH_MACHINE = {"riscv32": 243, "xtensa": 94}  # EM_RISCV / EM_XTENSA
+# Relocation types the in-firmware arch loaders actually apply. The loader walks
+# every SHT_RELA section and any other type returns -EINVAL, surfacing as
+# "ELF relocation failed" only after install. Mirrors the switch() in
+# native_plugins/ElfLoader/src/arch/esp_elf_xtensa.c and
+# ports/metalio_plus/components/elf_loader/src/arch/esp_elf_riscv.c.
+RELOC_NAMES = {
+    "riscv32": {0: "R_RISCV_NONE", 1: "R_RISCV_32", 3: "R_RISCV_RELATIVE", 5: "R_RISCV_JUMP_SLOT"},
+    "xtensa": {2: "R_XTENSA_RTLD", 3: "R_XTENSA_GLOB_DAT", 4: "R_XTENSA_JMP_SLOT",
+               5: "R_XTENSA_RELATIVE"},
+}
 ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,32}$")
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+# The firmware parses this manifest before downloading anything and rejects the
+# whole catalog past kMaxCatalogEntries. The 18-row catalog outgrew a 16-row cap
+# unnoticed: every fetch answered "catalog has too many entries" while this gate
+# stayed green. Read the device constant here so growing the catalog past it is
+# a release-gate error, not a field failure.
+DEVICE_CATALOG_HEADER = pathlib.Path(__file__).resolve().parents[1] / "src/plugins/PluginCatalog.h"
+DEVICE_CAP_RE = re.compile(r"kMaxCatalogEntries\s*=\s*(\d+)")
 
 
 def fail(errors: list[str], message: str) -> None:
     errors.append(message)
+
+
+def check_device_budget(rows: list[dict[str, str]], errors: list[str]) -> None:
+    try:
+        header = DEVICE_CATALOG_HEADER.read_text(encoding="utf-8")
+    except OSError:
+        fail(errors, f"missing device catalog header {DEVICE_CATALOG_HEADER}")
+        return
+    match = DEVICE_CAP_RE.search(header)
+    if match is None:
+        fail(errors, f"{DEVICE_CATALOG_HEADER}: kMaxCatalogEntries not found")
+        return
+    cap = int(match.group(1))
+    if len(rows) > cap:
+        fail(errors, f"catalog has {len(rows)} rows but the device accepts at most {cap} "
+                     f"(kMaxCatalogEntries); the firmware rejects the whole catalog")
 
 
 def parse_manifest(text: str, errors: list[str]) -> list[dict[str, str]]:
@@ -80,8 +120,12 @@ def parse_manifest(text: str, errors: list[str]) -> list[dict[str, str]]:
                 fail(errors, f"line {lineno}: output {row['output']!r}, expected epub")
             if not row["extensions"] or not all(e.startswith(".") for e in row["extensions"].split(",")):
                 fail(errors, f"line {lineno}: bad extensions {row['extensions']!r}")
+            if any(e != e.lower() for e in row["extensions"].split(",")):
+                fail(errors, f"line {lineno}: extensions must be lowercase {row['extensions']!r}")
             if not row["requires"]:
                 fail(errors, f"line {lineno}: empty requires")
+            elif set(row["requires"].split(",")) != {"convert.source", "convert.output"}:
+                fail(errors, f"line {lineno}: requires {row['requires']!r}, expected convert.source,convert.output")
         if row["arch"] not in ARCH_MACHINE:
             fail(errors, f"line {lineno}: unsupported arch {row['arch']!r}")
         if not row["size"].isdigit() or int(row["size"]) <= 0:
@@ -125,6 +169,130 @@ def check_elf(path: pathlib.Path, arch: str, errors: list[str]) -> None:
         fail(errors, f"{path}: ELF type {e_type}, expected executable/shared")
     if e_machine != ARCH_MACHINE[arch]:
         fail(errors, f"{path}: e_machine {e_machine}, expected {ARCH_MACHINE[arch]} ({arch})")
+    try:
+        check_elf_layout(data, path, arch, errors)
+    except struct.error:
+        fail(errors, f"{path}: truncated header/table")
+
+
+def check_elf_layout(data: bytes, path: pathlib.Path, arch: str, errors: list[str]) -> None:
+    """Every structural property the on-device loader assumes but never checks."""
+    (e_entry,) = struct.unpack_from("<I", data, 24)
+    (e_phoff,) = struct.unpack_from("<I", data, 28)
+    (e_shoff,) = struct.unpack_from("<I", data, 32)
+    e_phentsize, e_phnum = struct.unpack_from("<HH", data, 42)
+    e_shentsize, e_shnum, e_shstrndx = struct.unpack_from("<HHH", data, 46)
+
+    exec_ranges: list[tuple[int, int]] = []
+    load_ranges: list[tuple[int, int]] = []
+    if e_phnum and e_phentsize != 32:
+        fail(errors, f"{path}: e_phentsize {e_phentsize}, expected 32")
+    if e_shnum and e_shentsize != 40:
+        fail(errors, f"{path}: e_shentsize {e_shentsize}, expected 40")
+    for index in range(e_phnum):
+        (p_type, _p_offset, p_vaddr, _p_paddr, p_filesz, p_memsz, p_flags,
+         _p_align) = struct.unpack_from("<8I", data, e_phoff + index * e_phentsize)
+        if p_type != 1:  # PT_LOAD
+            continue
+        if p_memsz < p_filesz:
+            fail(errors, f"{path}: PT_LOAD memsz {p_memsz:#x} < filesz {p_filesz:#x}")
+        if p_flags & 1:  # PF_X
+            exec_ranges.append((p_vaddr, p_vaddr + p_memsz))
+        if p_memsz:
+            load_ranges.append((p_vaddr, p_vaddr + p_memsz))
+    if not any(low <= e_entry < high for low, high in exec_ranges):
+        fail(errors, f"{path}: entry {e_entry:#x} is not inside an executable PT_LOAD")
+    # Overlapping LOADs make the runtime mapping ambiguous; the device validator refuses them.
+    ordered = sorted(load_ranges)
+    for (low, high), (next_low, _next_high) in zip(ordered, ordered[1:]):
+        if next_low < high:
+            fail(errors, f"{path}: PT_LOAD segments overlap at {next_low:#x}")
+
+    supported = RELOC_NAMES[arch]
+    shstr_off = 0
+    if 0 < e_shstrndx < e_shnum:
+        (shstr_off,) = struct.unpack_from("<I", data, e_shoff + e_shstrndx * e_shentsize + 16)
+
+    def section_name(sh: int) -> str:
+        if not shstr_off:
+            return ""
+        (name_off,) = struct.unpack_from("<I", data, sh)
+        start = shstr_off + name_off
+        end = data.find(b"\0", start)
+        return data[start:end if end >= 0 else len(data)].decode("ascii", "replace")
+
+    for index in range(e_shnum):
+        sh = e_shoff + index * e_shentsize
+        (sh_type,) = struct.unpack_from("<I", data, sh + 4)
+        if sh_type != 4:  # SHT_RELA -- the loader applies every one of these
+            continue
+        sh_offset, sh_size = struct.unpack_from("<II", data, sh + 16)
+        (sh_link,) = struct.unpack_from("<I", data, sh + 24)
+        name = section_name(sh) or f"RELA[{index}]"
+        if sh_size % 12 or sh_offset + sh_size > len(data):
+            fail(errors, f"{path}: malformed RELA section {name}")
+            continue
+        # The loader indexes the linked symbol table without a bound check, so a
+        # bad sh_link is an out-of-bounds read on the device, not an error code.
+        if sh_link >= e_shnum:
+            fail(errors, f"{path}: {name} links to missing section {sh_link}")
+            continue
+        sym_sh = e_shoff + sh_link * e_shentsize
+        (sym_type,) = struct.unpack_from("<I", data, sym_sh + 4)
+        if sym_type not in (2, 11):  # SHT_SYMTAB / SHT_DYNSYM
+            fail(errors, f"{path}: {name} links to "
+                         f"{section_name(sym_sh) or f'section {sh_link}'}, which is not a symbol table")
+            continue
+        sym_offset, sym_size = struct.unpack_from("<II", data, sym_sh + 16)
+        (sym_entsize,) = struct.unpack_from("<I", data, sym_sh + 36)
+        if sym_entsize not in (0, 16):
+            fail(errors, f"{path}: {name} links to a symbol table with entry size "
+                         f"{sym_entsize}, expected 16")
+            continue
+        sym_step = 16
+        if sym_offset + sym_size > len(data):
+            fail(errors, f"{path}: {name} links to a truncated symbol table")
+            continue
+        nsyms = sym_size // sym_step
+        for entry in range(sh_size // 12):
+            r_offset, r_info = struct.unpack_from("<II", data, sh_offset + entry * 12)
+            r_type = r_info & 0xFF
+            sym_index = r_info >> 8
+            if r_type not in supported:
+                fail(errors, f"{path}: {name} entry {entry} has "
+                             f"relocation type {r_type}, which the {arch} loader does not "
+                             f"implement")
+            if sym_index >= nsyms:
+                fail(errors, f"{path}: {name} entry {entry} references symbol {sym_index}, "
+                             f"but its table holds {nsyms}")
+            if r_offset % 4 or not any(low <= r_offset < high for low, high in load_ranges):
+                fail(errors, f"{path}: {name} entry {entry} patches {r_offset:#x}, which is "
+                             f"not a word inside any PT_LOAD")
+
+    for index in range(e_shnum):
+        sh = e_shoff + index * e_shentsize
+        (sh_type,) = struct.unpack_from("<I", data, sh + 4)
+        if sh_type != 11:  # SHT_DYNSYM
+            continue
+        sh_offset, sh_size = struct.unpack_from("<II", data, sh + 16)
+        (sh_link,) = struct.unpack_from("<I", data, sh + 24)
+        (sh_entsize,) = struct.unpack_from("<I", data, sh + 36)
+        if sh_entsize not in (0, 16):
+            fail(errors, f"{path}: {section_name(sh) or 'symbol table'} has entry size "
+                         f"{sh_entsize}, expected 16")
+            continue
+        strtab = e_shoff + sh_link * e_shentsize
+        str_offset, str_size = struct.unpack_from("<II", data, strtab + 16)
+        for symbol in range(sh_size // 16):
+            base = sh_offset + symbol * 16
+            (st_name, _st_value, _st_size) = struct.unpack_from("<III", data, base)
+            (st_shndx,) = struct.unpack_from("<H", data, base + 14)
+            if st_shndx != 0 or st_name == 0 or st_name >= str_size:
+                continue
+            start = str_offset + st_name
+            end = data.find(b"\0", start, str_offset + str_size)
+            name = data[start:end if end >= 0 else str_offset + str_size]
+            fail(errors, f"{path}: imports undefined symbol {name.decode('ascii', 'replace')!r}")
 
 
 def check_local(rows: list[dict[str, str]], assets_dir: pathlib.Path, errors: list[str]) -> None:
@@ -187,6 +355,7 @@ def main() -> int:
             fail(errors, f"{row['id']}/{row['arch']}: URL {row['url']} is not under {args.expect_url_prefix}")
 
     check_layout(rows, errors)
+    check_device_budget(rows, errors)
     if rows:
         check_local(rows, args.assets_dir, errors)
 

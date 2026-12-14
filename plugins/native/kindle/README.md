@@ -59,6 +59,25 @@ The harness is more forgiving than the firmware; keep these host-only traps in
 mind (all four were found on a Metalio Plus, see
 `docs/engineering/native-plugins.md`):
 
+```bash
+sh host_test/run_fb2_test.sh   # healthy converts; truncated/empty fail loudly
+sh host_test/run_fuzz_test.sh  # ASan+UBSan: 464 truncated/mutated inputs, no crash, no silent success
+```
+
+`run_fuzz_test.sh` poisons each 4-byte word of every fixture's header area and
+truncates at structural offsets; a run that aborts in a sanitizer, dies on a
+signal, or returns 0 without a valid EPUB fails the gate. It found the two
+32-bit wraparound reads on `title_offset+title_length` and `pos+len` in the EXTH
+loop; keep bounds checks subtraction-based (`len > rec0_size - pos`), because
+`pos + len` wraps.
+
+The gate exists because the converter ABI has no failure-text field: a plugin
+that stops without committing only reaches the user through its last `log()`
+line (the host keeps it for the failure popup). A truncated FB2 must therefore
+log a reason and return nonzero — never "succeed" with an empty book. On the
+device the ELF return value is not visible (`esp_elf_request` only reports that
+the entry ran), so that log line is the only channel the popup can use.
+
 * `source_read()` is capped at 64 KiB and may return short reads — use
   `ktl_read_exact()`, never one `io.read()` for a whole PDB section.
 * `output_write()` returns a status code (`0` = OK), not a byte count.

@@ -74,6 +74,13 @@ class WifiSelectionActivity final : public Activity, private UiAppHost {
   std::vector<std::string> networkStatuses;
   std::vector<freeink::ui::ListItem> networkRowItems;
   void rebuildNetworkRowItems();
+  // Drops the two row caches before a station join. esp_wifi_init()/the join path
+  // needs ~42.8 KB of *contiguous* internal DMA, and on Read Pico the panel has been
+  // measured at internal free=4820 / largest=1012 while PSRAM still had 1.84 MB:
+  // these vectors are internal-heap allocations that must not be held across the
+  // driver's big request. Nothing rebuilds them implicitly; every transition back
+  // to NETWORK_LIST does it on the loop task.
+  void releaseNetworkRowCache();
 
   // Selected network for connection
   std::string selectedSSID;

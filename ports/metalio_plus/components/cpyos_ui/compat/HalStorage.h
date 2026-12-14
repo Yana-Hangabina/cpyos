@@ -64,6 +64,13 @@ public:
   // so a task running between parking and sleep cannot leave a fresh handle on
   // the card. False = do not sleep (fail closed).
   bool quiesceForLightSleep();
+  // Recovery-park: same flush/close walk, but the per-handle verdict is advisory.
+  // On a card that already returned 0x107 every lseek() fails with EIO, and the
+  // fail-closed light-sleep gate then refused the remount, leaving the volume
+  // wedged for the rest of the session. Closing an errored descriptor is still
+  // the right move; the unknown offset resumes at 0 and its owner sees a short
+  // read. Only the SD-recovery paths use this, never the sleep path.
+  bool quiesceForRecovery();
   // Counterpart used after wake: remounts a card that vanished during sleep and
   // reopens every parked handle at its saved offset. False = at least one handle
   // could not be reopened (it stays invalid; later I/O fails visibly).

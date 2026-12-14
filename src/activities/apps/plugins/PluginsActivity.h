@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "components/InlineConfirm.h"
@@ -25,8 +26,11 @@
 // same saved-network path as Font Extras; the card is the shared wait surface.
 class PluginsActivity final : public UiListActivity {
  public:
-  explicit PluginsActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
-      : UiListActivity("Plugins", renderer, mappedInput, /*wantsTouchLongPress=*/true) {}
+  explicit PluginsActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
+                           std::string wantedExtension = {})
+      : UiListActivity("Plugins", renderer, mappedInput, /*wantsTouchLongPress=*/true),
+        wantedExtension_(std::move(wantedExtension)),
+        wantedFlow_(!wantedExtension_.empty()) {}
 
   void onEnter() override;
   void onExit() override;
@@ -59,6 +63,12 @@ class PluginsActivity final : public UiListActivity {
   void rebuildRows();
   void promptRemove(int row);
   int catalogIndexFor(const std::string& id) const;
+  int catalogIndexForExtension(const std::string& extension) const;
+  // A file browser opened this screen for a missing converter: install the
+  // catalog package that claims the extension, then return a result so the
+  // caller can retry the book without the user having to navigate back.
+  void beginWantedInstall();
+  void finishWithInstalled(const std::string& pluginId);
 
   void startCheck();
   void startInstall(int catalogIndex);
@@ -76,6 +86,12 @@ class PluginsActivity final : public UiListActivity {
   std::vector<native_plugins::PluginInfo> plugins_;
   std::vector<native_plugins::CatalogEntry> catalog_;
   bool catalogLoaded_ = false;
+
+  std::string wantedExtension_;
+  std::string wantedError_;
+  bool wantedFlow_ = false;
+  bool wantedAttempted_ = false;
+  bool wantedFetched_ = false;
 
   std::vector<RowKind> rowKinds_;
   std::vector<int> rowIndexes_;

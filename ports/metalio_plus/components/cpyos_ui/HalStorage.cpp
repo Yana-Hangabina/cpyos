@@ -12,7 +12,9 @@
 #include <esp_vfs_fat.h>
 #include <esp_heap_caps.h>
 #include <esp_memory_utils.h>
+#include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
+#include <freertos/task.h>
 
 #include <cerrno>
 #include <atomic>
@@ -174,7 +176,7 @@ bool HalStorage::recoverAfterWriteFailure() {
     // produced the verdict. A true EROFS/EACCES/ENOSPC card never reaches here.
     fprintf(stderr, "[SD] recover: read-only came from the write test; plain remount\n");
     HalPowerManager::pauseSdWriters();
-    const bool parked = quiesceForLightSleep();
+    const bool parked = quiesceForRecovery();
     bool restored = false;
     if (parked) restored = restoreAfterLightSleep(/*verifyWrites=*/false);
     HalPowerManager::resumeSdWriters();
@@ -203,7 +205,7 @@ bool HalStorage::recoverAfterWriteFailure() {
   // Same gate the light-sleep park uses: the health probe and the log mirror
   // must not hold the volume while it is unmounted.
   HalPowerManager::pauseSdWriters();
-  const bool parked = quiesceForLightSleep();
+  const bool parked = quiesceForRecovery();
   bool restored = false;
   if (parked) restored = restoreAfterLightSleep(/*verifyWrites=*/true);
   HalPowerManager::resumeSdWriters();
@@ -236,7 +238,7 @@ extern "C" bool cpyos_sd_recover_now(void) {
 // it. Same sequence the field's plain remount used, minus the unsafe raw call.
 extern "C" bool cpyos_sd_remount_plain_safe(void) {
   HalPowerManager::pauseSdWriters();
-  const bool parked = HalStorage::getInstance().quiesceForLightSleep();
+  const bool parked = HalStorage::getInstance().quiesceForRecovery();
   bool restored = false;
   if (parked) restored = HalStorage::getInstance().restoreAfterLightSleep(/*verifyWrites=*/false);
   HalPowerManager::resumeSdWriters();
@@ -281,6 +283,19 @@ bool HalStorage::quiesceForLightSleep() {
     unparkOpenHandles();
     return false;  // fail closed: never sleep with live descriptors
   }
+  parkedCardMounted = cpyos_sd_is_mounted();
+  parkedForLightSleep = true;
+  return true;
+}
+
+bool HalStorage::quiesceForRecovery() {
+  StorageLock lock;
+  // Same walk, but a handle whose offset cannot be read is not a reason to
+  // leave the card dead: this path only runs after the card already reported an
+  // I/O error, so every lseek() returns EIO. parkOpenHandles() has closed it and
+  // recorded offset 0; unparkOpenHandles() will reopen it and the owner's next
+  // read fails or restarts visibly.
+  (void)parkOpenHandles();
   parkedCardMounted = cpyos_sd_is_mounted();
   parkedForLightSleep = true;
   return true;
@@ -793,6 +808,23 @@ size_t HalFile::position() const {
   off_t pos = lseek(impl->fd, 0, SEEK_CUR);
   return pos < 0 ? 0 : (size_t)pos;
 }
+namespace {
+// The task watchdog monitors the idle tasks (CONFIG_ESP_TASK_WDT_TIMEOUT_S = 5),
+// so a reader that never blocks starves them and the device resets with a
+// watchdog -- which the field reads as "the reader crashed". A card that fell back
+// to 1-bit/1000 kHz makes that ordinary: the 2493 KB boot font alone took ~21 s
+// (2026-12-04, TSK-08 x35 on the loop task), and an Epub build, a section file or
+// a card-wide index walk has the same shape. One tick per 100 ms of continuous
+// reading costs ~1% of throughput at any card speed and keeps the idle task alive.
+void yieldForTaskWatchdog() {
+  static TickType_t lastYield = 0;
+  const TickType_t now = xTaskGetTickCount();
+  if (now - lastYield < pdMS_TO_TICKS(100)) return;
+  lastYield = now;
+  vTaskDelay(1);
+}
+}  // namespace
+
 int HalFile::read(void *buf, size_t count) {
   if (!impl || impl->fd < 0)
     return -1;
@@ -807,6 +839,9 @@ int HalFile::read(void *buf, size_t count) {
     const ssize_t n = ::read(impl->fd, p + done, count - done);
     if (n > 0) {
       done += static_cast<size_t>(n);
+      // Between chunks, not per call: a caller can ask for a whole file and this
+      // loop is then the only place that can give the idle task a turn.
+      yieldForTaskWatchdog();
       continue;
     }
     if (n == 0) {

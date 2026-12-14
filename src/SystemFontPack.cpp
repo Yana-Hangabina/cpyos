@@ -463,13 +463,13 @@ void releasePinnedPointSizes() {
 }
 
 void releaseFaces(GfxRenderer& renderer) {
-  // The radio's reserve. Keep the pack itself (buffer + source + ready): the faces
-  // are rebuilt by typography::apply() -> configure() from the resident buffer, so a
-  // reclaim/restore cycle costs a few hundred ms of face setup instead of re-reading
-  // the 300 KB pack. Measured on readpico: with the driver resident the sheet's own
-  // scan/list leaves the join 5.4 KB of DMA; these faces are the UI's CJK reserve and
-  // were never part of the reclaim, which is why releasing the SD fonts alone could
-  // not feed the handshake.
+  // Last tier of the radio's reserve, not the first: the face objects and their
+  // glyph caches live in PSRAM now, so tearing them down returns almost no internal
+  // DMA and only costs CJK coverage until the paired restore runs. NetworkStartup
+  // calls this only when the pool is still short after the SD-font reclaim.
+  // Keep the pack itself (buffer + source + ready): the faces are rebuilt by
+  // typography::apply() -> configure() from the resident buffer, so a reclaim/restore
+  // cycle costs a few hundred ms of face setup instead of re-reading the 300 KB pack.
   releasePreviewFaces(renderer);
   for (const auto& entry : g_fonts) {
     for (const int id : entry.fontIds) {

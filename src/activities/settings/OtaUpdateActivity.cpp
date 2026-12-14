@@ -12,6 +12,7 @@
 #include <cstdio>
 
 #include "CrossPointSettings.h"
+#include "FontHealth.h"
 #include "MappedInputManager.h"
 #include "NetworkStartup.h"
 #include "ReadingStatsStore.h"
@@ -101,6 +102,11 @@ void OtaUpdateActivity::onWifiSelectionComplete(const bool success) {
   LOG_INF("OTA", "TLS preflight (manifest): free=%u, maxAlloc=%u", static_cast<unsigned>(ESP.getFreeHeap()),
           static_cast<unsigned>(ESP.getMaxAllocHeap()));
   const auto res = updater.checkForUpdate(selectedChannel);
+  // checkForUpdate() and every paint below run in this one handler pass, so the
+  // main loop's font_health::tick() cannot give back what the pre-TLS prepare()
+  // reclaimed. Without this the result page draws from the app0 UI subset: the
+  // release notes render 8pt and their characters outside the subset are boxes.
+  font_health::restoreNow(renderer);
   if (res != OtaUpdater::OK) {
     LOG_DBG("OTA", "Update check failed: %d", res);
     {

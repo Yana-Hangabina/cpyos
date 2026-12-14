@@ -34,14 +34,18 @@ void pollIdle(uint32_t nowMs);
 // One snapshot per network lifecycle transition; no persistent buffers.
 void logMemory(const char* stage);
 
-// Preserve render memory when PSRAM headroom is healthy; otherwise release it
+// Preserve render memory when the radio's pool has room; otherwise release it
 // before the Wi-Fi driver starts allocating.
 //
-// The decision is PSRAM-only (free and largest block) -- see
-// lib/Memory/NetworkReclaim.h for the thresholds and for why internal-RAM
-// shortfall must not fire it. It was internal-RAM conditions that made every
-// bring-up take the UI's CJK faces away for no memory gain (0.8.2 tofu).
-void prepare(GfxRenderer& renderer);
+// The gate is the DMA-capable internal pool (the driver's ask plus handshake
+// headroom) -- see prepare() in NetworkStartup.cpp for the measured thresholds.
+//
+// Scope::BringUp is a driver bring-up: on the Plus port it also releases the
+// audio DMA pool, which the shell's Wi-Fi driver cannot allocate alongside.
+// Scope::Handshake is an in-app handshake on an already-resident driver: the
+// same render-memory gate, but playback is left alone.
+enum class PrepareScope { BringUp, Handshake };
+void prepare(GfxRenderer& renderer, PrepareScope scope = PrepareScope::BringUp);
 
 // ---------------------------------------------------------------------------
 // Render-memory reclaim, paired

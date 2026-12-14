@@ -43,9 +43,9 @@ static_assert(!isDownloadableChineseCodepoint(0xFB00));
 
 }  // namespace
 
-FontCacheManager::FontCacheManager(const std::map<int, EpdFontFamily>& fontMap,
-                                   const std::map<int, SdCardFont*>& sdCardFonts,
-                                   const std::map<int, TtfEpdFont*>& ttfFonts)
+FontCacheManager::FontCacheManager(const GfxFontMap<int, EpdFontFamily>& fontMap,
+                                   const GfxFontMap<int, SdCardFont*>& sdCardFonts,
+                                   const GfxFontMap<int, TtfEpdFont*>& ttfFonts)
     : fontMap_(fontMap), sdCardFonts_(sdCardFonts), ttfFonts_(ttfFonts) {}
 
 void FontCacheManager::setFontDecompressor(FontDecompressor* d) { fontDecompressor_ = d; }

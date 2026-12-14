@@ -424,15 +424,22 @@ static int parse_header(KtlPdb* pdb, uint32_t section, int allow_select) {
       pdb->fdst_index = header_u32(pdb, 0xC0);
       pdb->fdst_count = header_u32(pdb, 0xC4);
     }
-    if (exth_offset + 12 <= pdb->rec0_size && (pdb->exth_flags & 0x40) != 0 &&
+    if (exth_offset <= pdb->rec0_size && pdb->rec0_size - exth_offset >= 12 &&
+        (pdb->exth_flags & 0x40) != 0 &&
         ktl_memcmp(pdb->rec0 + exth_offset, "EXTH", 4) == 0) {
       exth_length = ktl_rd32(pdb->rec0 + exth_offset + 4);
       const uint32_t count = ktl_rd32(pdb->rec0 + exth_offset + 8);
+      /* Clamp with subtraction: `exth_offset + exth_length` wraps for a
+       * corrupted header and would let the loop read past rec0 (fuzz gate). */
+      uint32_t exth_end = pdb->rec0_size;
+      if (exth_length <= pdb->rec0_size - (exth_offset + 12)) {
+        exth_end = exth_offset + 12 + exth_length;
+      }
       uint32_t pos = exth_offset + 12;
-      for (uint32_t i = 0; i < count && pos + 8 <= pdb->rec0_size && pos + 8 <= exth_offset + exth_length; ++i) {
+      for (uint32_t i = 0; i < count && pos <= exth_end - 8; ++i) {
         const uint32_t type = ktl_rd32(pdb->rec0 + pos);
         const uint32_t len = ktl_rd32(pdb->rec0 + pos + 4);
-        if (len < 8 || pos + len > pdb->rec0_size) break;
+        if (len < 8 || len > pdb->rec0_size - pos) break;
         const uint8_t* value = pdb->rec0 + pos + 8;
         const uint32_t value_len = len - 8;
         if (type == 100) {
@@ -457,7 +464,8 @@ static int parse_header(KtlPdb* pdb, uint32_t section, int allow_select) {
     }
   }
 
-  if (pdb->title_offset + pdb->title_length <= pdb->rec0_size && pdb->title_length > 0) {
+  if (pdb->title_length > 0 && pdb->title_offset <= pdb->rec0_size &&
+      pdb->title_length <= pdb->rec0_size - pdb->title_offset) {
     decode_string(pdb, pdb->rec0 + pdb->title_offset, pdb->title_length, pdb->title, sizeof(pdb->title));
   }
   if (pdb->title[0] == '\0') {
@@ -489,7 +497,7 @@ static int parse_header(KtlPdb* pdb, uint32_t section, int allow_select) {
 uint32_t ktl_pdb_section_size(KtlPdb* pdb, uint32_t index) {
   if (index >= pdb->record_count) return 0;
   uint8_t table[8];
-  if (pdb->ctx->io.read(pdb->ctx->io.opaque, 78 + index * 8, table, 8) != 8) return 0;
+  if (!ktl_read_exact(pdb->ctx, 78 + index * 8, table, 8)) return 0;
   const uint32_t start = ktl_rd32(table);
   uint32_t end;
   if (index + 1 == pdb->record_count) {
@@ -499,7 +507,7 @@ uint32_t ktl_pdb_section_size(KtlPdb* pdb, uint32_t index) {
      * ESP32-S3 SD path faults on a 4-byte source_read from the plugin task,
      * while 8-byte and 4 KiB reads are fine. The extra four bytes are the
      * next record's attribute/ID and are ignored. */
-    if (pdb->ctx->io.read(pdb->ctx->io.opaque, 78 + (index + 1) * 8, table, 8) != 8) return 0;
+    if (!ktl_read_exact(pdb->ctx, 78 + (index + 1) * 8, table, 8)) return 0;
     end = ktl_rd32(table);
   }
   return end > start ? end - start : 0;
@@ -513,8 +521,7 @@ int ktl_pdb_load_section(KtlPdb* pdb, uint32_t index, uint8_t** out, uint32_t* o
    * re-reads a record-table entry it has just read. */
   uint8_t table[16];
   const uint32_t entries = (index + 1 < pdb->record_count) ? 16u : 8u;
-  if (pdb->ctx->io.read(pdb->ctx->io.opaque, 78 + index * 8, table, (int32_t)entries) !=
-      (int32_t)entries) {
+  if (!ktl_read_exact(pdb->ctx, 78 + index * 8, table, entries)) {
     return 0;
   }
   const uint32_t start = ktl_rd32(table);
@@ -536,7 +543,7 @@ int ktl_pdb_open(KtlCtx* ctx, KtlPdb* pdb) {
   ktl_memset(pdb, 0, sizeof(*pdb));
   pdb->ctx = ctx;
   uint8_t header[78];
-  if (ctx->io.size < 78 || ctx->io.read(ctx->io.opaque, 0, header, 78) != 78) return 0;
+  if (ctx->io.size < 78 || !ktl_read_exact(ctx, 0, header, 78)) return 0;
   const int is_mobi = ktl_memcmp(header + 60, "BOOK", 4) == 0 && ktl_memcmp(header + 64, "MOBI", 4) == 0;
   const int is_palmdoc = ktl_memcmp(header + 60, "TEXt", 4) == 0 && ktl_memcmp(header + 64, "REAd", 4) == 0;
   if (!is_mobi && !is_palmdoc) return 0;
@@ -669,9 +676,9 @@ int ktl_collect_mobi6_resources(KtlPdb* pdb, KtlResource* resources, int capacit
     if (size < 8) continue;
     const uint32_t to_read = size < sizeof(head) ? size : sizeof(head);
     uint8_t table[8];
-    if (pdb->ctx->io.read(pdb->ctx->io.opaque, 78 + i * 8, table, 8) != 8) break;
+    if (!ktl_read_exact(pdb->ctx, 78 + i * 8, table, 8)) break;
     const uint32_t offset = ktl_rd32(table);
-    if (pdb->ctx->io.read(pdb->ctx->io.opaque, offset, head, (int32_t)to_read) != (int32_t)to_read) continue;
+    if (!ktl_read_exact(pdb->ctx, offset, head, to_read)) continue;
     const char* ext = 0;
     const char* media = 0;
     if (!image_magic(head, to_read, &ext, &media)) continue;
@@ -713,9 +720,9 @@ int ktl_collect_kf8_resources(KtlPdb* pdb, KtlResource* resources, int capacity,
     uint8_t head[16];
     const uint32_t to_read = size < sizeof(head) ? size : sizeof(head);
     uint8_t table[8];
-    if (pdb->ctx->io.read(pdb->ctx->io.opaque, 78 + i * 8, table, 8) != 8) break;
+    if (!ktl_read_exact(pdb->ctx, 78 + i * 8, table, 8)) break;
     const uint32_t offset = ktl_rd32(table);
-    if (pdb->ctx->io.read(pdb->ctx->io.opaque, offset, head, (int32_t)to_read) != (int32_t)to_read) continue;
+    if (!ktl_read_exact(pdb->ctx, offset, head, to_read)) continue;
     KtlResource* r = &resources[count];
     ktl_memset(r, 0, sizeof(*r));
     r->section = i;

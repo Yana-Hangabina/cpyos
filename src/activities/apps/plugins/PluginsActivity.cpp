@@ -24,7 +24,10 @@
 #include "components/UiAppHelpers.h"
 #include "components/UITheme.h"
 #include "components/icons/listIcons.h"
+#include "network/CrossMuxEndpoints.h"
+#include "network/DownloadRoutes.h"
 #include "network/HttpDownloader.h"
+#include "network/RouteMemory.h"
 #if defined(CROSSPOINT_PDF_XIP)
 #include "activities/settings/PdfEngineUpdateActivity.h"
 #endif
@@ -41,6 +44,10 @@ void PluginsActivity::onEnter() {
   } else {
     catalog_.clear();
     catalogLoaded_ = false;
+  }
+  if (wantedFlow_) {
+    const char* label = native_plugins::catalogFormatLabel(wantedExtension_);
+    wantedError_ = std::string(label != nullptr ? label : wantedExtension_) + " · " + tr(STR_FONT_EXTRAS_NOT_INSTALLED);
   }
   rescan();
 }
@@ -67,6 +74,7 @@ void PluginsActivity::onExit() {
 }
 
 void PluginsActivity::rescan() {
+  native_plugins::invalidateScanCache();
   plugins_ = native_plugins::scan();
   // The tool drawer mirrors the installed packages. Mark it stale after any
   // rescan: this also covers the external file-transfer copy path, not only
@@ -93,6 +101,47 @@ int PluginsActivity::catalogIndexFor(const std::string& id) const {
     }
   }
   return -1;
+}
+
+int PluginsActivity::catalogIndexForExtension(const std::string& extension) const {
+  for (size_t i = 0; i < catalog_.size(); ++i) {
+    const auto& entry = catalog_[i];
+    if (entry.arch != native_plugins::expectedArch() || entry.kind != "converter") continue;
+    for (const std::string& candidate : entry.inputExtensions) {
+      if (candidate == extension) return static_cast<int>(i);
+    }
+  }
+  return -1;
+}
+
+void PluginsActivity::beginWantedInstall() {
+  if (!wantedFlow_ || wantedExtension_.empty()) return;
+  const native_plugins::PluginInfo* installed = native_plugins::converterForExtension(wantedExtension_);
+  if (installed != nullptr && installed->error.empty()) {
+    finishWithInstalled(installed->id);
+    return;
+  }
+  const int index = catalogIndexForExtension(wantedExtension_);
+  if (index >= 0) {
+    startInstall(index);
+    return;
+  }
+  if (!wantedFetched_) {
+    // The local/cached catalog predates this converter. Fetch once, then look
+    // again; without this a stale cache would make a published format look
+    // permanently unavailable.
+    wantedFetched_ = true;
+    startCheck();
+    return;
+  }
+  setError(tr(STR_PLUGIN_MANAGER), wantedError_.c_str());
+}
+
+void PluginsActivity::finishWithInstalled(const std::string& pluginId) {
+  ActivityResult out{PluginInstallResult{pluginId, wantedExtension_}};
+  setResult(std::move(out));
+  wantedFlow_ = false;
+  finish();
 }
 
 void PluginsActivity::rebuildRows() {
@@ -429,27 +478,51 @@ void PluginsActivity::runWorker() {
   vTaskDelay(pdMS_TO_TICKS(1000));
   HalPowerManager::Lock powerLock(/*quiet=*/true);
   if (job == Job::Catalog) {
+    // The document that lists installable plugins used to be fetched from
+    // github.com directly, so on a network that blocks it the missing-converter
+    // popup jumped here and found nothing. It is ~2 KB, so origin first (it is
+    // the source of truth), then the same mirror ladder every package download
+    // uses; whichever body arrives must satisfy the publisher's base-URL rule.
+    const std::string catalogUrl = native_plugins::catalogUrl();
+    auto candidates = download_routes::buildGithubShortlist(
+        catalogUrl, route_memory::kDirectRoute, CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRRORS,
+        CrossMuxEndpoints::CPYOS_DOWNLOAD_MIRROR_COUNT, 6, 8000);
+    if (candidates.empty()) candidates.push_back({"direct", catalogUrl, 15000});
     std::string text;
     text.reserve(2048);
-    const bool ok = HttpDownloader::fetchUrl(
-        native_plugins::catalogUrl(),
-        [this, &text](const uint8_t* data, const size_t len) {
-          if (cancelRequested_) return false;
-          if (text.size() + len > native_plugins::kCatalogCap) return false;
-          text.append(reinterpret_cast<const char*>(data), len);
-          progressBytes_.store(text.size(), std::memory_order_relaxed);
-          return true;
-        },
-        "", "", {}, 15000, &cancelRequested_);
-    if (!ok) {
-      jobError_ = cancelRequested_ ? "cancelled" : "catalog download failed";
-      jobOk_ = false;
-      return;
-    }
-    std::vector<native_plugins::CatalogEntry> parsed;
     std::string error;
-    if (!native_plugins::parseCatalog(text.data(), text.size(), parsed, error)) {
-      jobError_ = error;
+    std::vector<native_plugins::CatalogEntry> parsed;
+    bool delivered = false;
+    for (const auto& candidate : candidates) {
+      if (cancelRequested_) break;
+      text.clear();
+      progressBytes_.store(0, std::memory_order_relaxed);
+      const bool ok = HttpDownloader::fetchUrl(
+          candidate.url,
+          [this, &text](const uint8_t* data, const size_t len) {
+            if (cancelRequested_) return false;
+            if (text.size() + len > native_plugins::kCatalogCap) return false;
+            text.append(reinterpret_cast<const char*>(data), len);
+            progressBytes_.store(text.size(), std::memory_order_relaxed);
+            return true;
+          },
+          "", "", {}, candidate.timeoutMs, &cancelRequested_);
+      if (!ok) {
+        LOG_ERR("PLUG", "catalog fetch via %s failed", candidate.label.c_str());
+        continue;
+      }
+      if (!native_plugins::parseCatalog(text.data(), text.size(), parsed, error,
+                                        native_plugins::catalogBaseUrl().c_str())) {
+        LOG_ERR("PLUG", "catalog via %s did not parse: %s", candidate.label.c_str(), error.c_str());
+        continue;
+      }
+      delivered = true;
+      LOG_INF("PLUG", "catalog via %s (%u bytes)", candidate.label.c_str(),
+              static_cast<unsigned>(text.size()));
+      break;
+    }
+    if (!delivered) {
+      jobError_ = cancelRequested_ ? "cancelled" : (error.empty() ? "catalog download failed" : error);
       jobOk_ = false;
       return;
     }
@@ -492,6 +565,9 @@ void PluginsActivity::pollWorker() {
       requestUpdate(true);
       return;
     }
+    // The failed job may have replaced or removed package files before it
+    // stopped; the converter cache and this list must stop describing them.
+    rescan();
     setError(tr(STR_DOWNLOAD_FAILED), jobError_.c_str());
     return;
   }
@@ -501,14 +577,28 @@ void PluginsActivity::pollWorker() {
     state_ = State::List;
     rescan();
     requestUpdate(true);
+    if (wantedFlow_) beginWantedInstall();
     return;
   }
   state_ = State::List;
   rescan();
   requestUpdate(true);
+  if (wantedFlow_) {
+    const native_plugins::PluginInfo* installed = native_plugins::converterForExtension(wantedExtension_);
+    if (installed != nullptr && installed->error.empty()) {
+      finishWithInstalled(installed->id);
+      return;
+    }
+    setError(tr(STR_PLUGIN_MANAGER), wantedError_.c_str());
+  }
 }
 
 void PluginsActivity::loop() {
+  if (wantedFlow_ && !wantedAttempted_ && state_ == State::List) {
+    wantedAttempted_ = true;
+    beginWantedInstall();
+    return;
+  }
   if (state_ != State::List) {
     if (state_ == State::Fetching || state_ == State::Downloading) {
       pollWorker();

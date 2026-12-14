@@ -19,6 +19,7 @@
 //   * Install is write-then-rename, so an interrupted build leaves the previous
 //     index untouched rather than a half-written one.
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -56,6 +57,10 @@ struct BuildStats {
   bool indexReplaced = false;
   bool ranksDegraded = false;
   bool dedupDegraded = false;
+  // The walk stopped because the caller set the cancel flag. Distinct from a
+  // failure: the previous index is untouched and the caller should keep the
+  // list it already had instead of reporting a storage problem.
+  bool cancelled = false;
 };
 
 // Walk `rootPath`, write `/.crosspoint/library.idx`, and report what happened.
@@ -66,7 +71,13 @@ struct BuildStats {
 // book over its filename. It reads an existing cache when available; otherwise
 // it stops the normal EPUB parser at the end of <metadata>, before the manifest,
 // without building the reader's spine, TOC, CSS, or section caches.
-bool buildLibraryIndex(const char* rootPath, BuildStats& stats, bool readMetadata = false);
+// `cancel`, when not null, is checked between directory entries and before each
+// expensive metadata read; on cancel the build returns false with
+// `stats.cancelled` set and leaves the live index alone. `progressBooks`, when
+// not null, is updated with the number of books staged so far (progress readout
+// and host tests) -- it is never used to make a decision.
+bool buildLibraryIndex(const char* rootPath, BuildStats& stats, bool readMetadata = false,
+                       const std::atomic<bool>* cancel = nullptr, std::atomic<uint32_t>* progressBooks = nullptr);
 
 // Live index path, shared by the builder and activity.
 const char* libraryIndexPath();

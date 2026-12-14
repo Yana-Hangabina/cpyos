@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <numeric>
@@ -450,4 +451,55 @@ TEST_F(LibraryBuilderTest, SortAllocationFailureProducesValidDegradedIndex) {
   LibraryIndexFile index;
   ASSERT_TRUE(index.open(INDEX));
   EXPECT_EQ(index.bookCount(), 513);
+}
+
+// The worker task's only shared state with a screen that can go away mid-walk
+// is the caller-owned cancel flag. These pin the two contracts the activity
+// relies on: a cancelled build never touches the live index, and it never
+// leaves a half-written successor behind.
+TEST_F(LibraryBuilderTest, CancelBeforeTheWalkLeavesEverythingUntouched) {
+  initial();
+  const auto old = fake::files[INDEX]->bytes;
+
+  std::atomic<bool> cancel{true};
+  EXPECT_FALSE(buildLibraryIndex("/", stats, true, &cancel));
+  EXPECT_TRUE(stats.cancelled);
+  EXPECT_EQ(stats.books, 0u);
+  EXPECT_EQ(fake::files[INDEX]->bytes, old);
+  EXPECT_FALSE(Storage.exists("/.crosspoint/library.new"));
+  EXPECT_FALSE(Storage.exists("/.crosspoint/library.stage"));
+  EXPECT_FALSE(Storage.exists("/.crosspoint/library.stage.f"));
+}
+
+TEST_F(LibraryBuilderTest, CancelMidBuildDropsTheStagingFilesAndKeepsTheOldIndex) {
+  initial();
+  const auto old = fake::files[INDEX]->bytes;
+
+  std::atomic<bool> cancel{false};
+  ASSERT_FALSE(fake::onNextRead) << "a previous test left the read hook armed";
+  fake::onNextRead = [&cancel] { cancel.store(true); };
+  EXPECT_FALSE(buildLibraryIndex("/", stats, false, &cancel));
+  EXPECT_FALSE(fake::onNextRead) << "the hook never fired: the build finished before any read";
+  EXPECT_TRUE(stats.cancelled);
+  EXPECT_EQ(fake::files[INDEX]->bytes, old);
+  EXPECT_FALSE(Storage.exists("/.crosspoint/library.new"));
+  EXPECT_FALSE(Storage.exists("/.crosspoint/library.stage"));
+  EXPECT_FALSE(Storage.exists("/.crosspoint/library.stage.f"));
+
+  // The old index is still usable, and the cancel flag is not sticky: the next
+  // build without one replaces it normally.
+  LibraryIndexFile index;
+  ASSERT_TRUE(index.open(INDEX));
+  EXPECT_EQ(index.bookCount(), 2u);
+  index.close();
+  EXPECT_TRUE(buildLibraryIndex("/", stats, false, nullptr));
+  EXPECT_FALSE(stats.cancelled);
+  EXPECT_TRUE(stats.indexReplaced);
+}
+
+TEST_F(LibraryBuilderTest, ProgressReportsBooksWalkedWhenTheCallerAsks) {
+  std::atomic<uint32_t> progress{0};
+  ASSERT_TRUE(buildLibraryIndex("/", stats, true, nullptr, &progress));
+  EXPECT_EQ(progress.load(), stats.books);
+  EXPECT_EQ(stats.books, 2u);
 }

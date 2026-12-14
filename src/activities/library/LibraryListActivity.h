@@ -116,10 +116,27 @@ class LibraryListActivity final : public UiTabListActivity {
   SourceChip chipFilter = SourceChip::All;
   bool hasFilter() const { return !query.empty() || chipFilter != SourceChip::All; }
 
-  // Walk the card and write a fresh index. Blocking, with a popup: at ~70 books
-  // it is well under a second, and it only runs when the index is missing or the
-  // user asks.
-  bool rebuildIndex();
+  // The card-wide index walk runs on the shared LibraryBuildJob, never on this
+  // task: a cold walk under the RenderLock blocked the render task long enough
+  // to read as a freeze. While it runs the screen is in State::Waiting and the
+  // render pass paints the wait card.
+  //
+  // The shelf's only visible signal that a rebuild could not be written back
+  // (read-only or full card, or a slow card that failed during the walk). Without
+  // it the old list stays on screen and "the cached book never arrived" reads as
+  // a cache bug instead of a storage problem.
+  void notifyIndexSaveFailure();
+
+  // Closes the index, paints the wait card and starts the worker. Returns false
+  // when a job is already in flight (another rebuild, or a leftover one from a
+  // previous visit) -- the caller must then keep waiting, not start a second.
+  bool beginIndexRebuild();
+  void beginWaiting();
+  void pollIndexRebuild();
+  void handleWaitingInput();
+  // The online half of the Sync action, split out so a rebuild started by Sync
+  // hands it over only after the index is back.
+  void startOnlineShelfRefresh();
 
   // Input
   void openSelectedBook();
@@ -356,8 +373,20 @@ class LibraryListActivity final : public UiTabListActivity {
   // touch event that opened it.
   OptionPopup optionPopup;
   InlineConfirm confirm_;
-  // The manual rebuild presents a busy card inside the page's own grayscale
-  // pass (see promptRebuildIndex); a separate 1-bit card dropped the grid's
-  // covers back to 1-bit for the whole walk.
+  // Raised from beginWaiting() and cleared when the index job's result has been
+  // consumed. The card rides the page's own grayscale pass (see
+  // paintOverlayBeforePresent); a separate 1-bit card dropped the grid's covers
+  // back to 1-bit for the whole walk. The render task reads this member, so it
+  // is the only state the waiting path publishes to rendering.
   bool rebuildCard_ = false;
+  // List | Waiting for the index job. Only the UI task reads this; the render
+  // task keeps using rebuildCard_, which is the member it already reads today.
+  enum class State : uint8_t { List, Waiting };
+  State state_ = State::List;
+  // Cancel pill rect recorded by the render pass, read by loop()'s tap test.
+  Rect waitCancelRect_{};
+  uint32_t waitPaintMs_ = 0;
+  // Sync pressed while a rebuild was needed: the online shelf walk runs after
+  // the index is back, instead of being cancelled by this screen's exit.
+  bool pendingOnlineSync_ = false;
 };

@@ -139,12 +139,15 @@ unsigned cpuFrequencyMhz() {
 // bring-up still has to pay for.
 bool stationDriverResident();
 
-void prepare(GfxRenderer& renderer) {
+void prepare(GfxRenderer& renderer, const PrepareScope scope) {
 #if defined(CROSSPOINT_PLUS_PORT)
   // The S31 panel feeder queues and the audio I2S DMA pool share internal RAM;
   // with the full shell the Wi-Fi driver cannot allocate unless the audio
-  // channels are gone. A later cue re-creates them on demand.
-  plus_audio_release_i2s();
+  // channels are gone. A later cue re-creates them on demand. Only a bring-up
+  // pays this: an in-app handshake must not cut playback.
+  if (scope == PrepareScope::BringUp) plus_audio_release_i2s();
+#else
+  (void)scope;
 #endif
   logMemory("before font reclaim");
   const memory::reclaim::Snapshot before = readMemorySnapshot();
@@ -203,13 +206,22 @@ void prepare(GfxRenderer& renderer) {
       fontCache->releaseSdFontCaches();
     }
 #if defined(CROSSPOINT_SYSTEM_FONT_PACK)
-    // ★ The UI's CJK faces live in the system pack, not in sdFontSystem, so the
-    // release above could never return them. On readpico they are the last ~6-10 KB
-    // of the join's reserve: measured with the driver resident, the sheet's tap had
-    // 5.4 KB of DMA after releasing the SD fonts, below the 7.9 KB that connected.
-    // The pack buffer stays resident; typography::apply() rebuilds the faces when
-    // the paired restore runs.
-    if (system_font_pack::ready()) system_font_pack::releaseFaces(renderer);
+    // Tiered, because the pack faces no longer cost the pool this reclaim is
+    // decided on. The fonts' bookkeeping (TtfEpdFont objects) and every glyph
+    // arena live in PSRAM now, so tearing the UI faces down returns almost no
+    // internal DMA -- it only costs CJK coverage until the restore runs (the
+    // tofu windows 0.8.8 showed on every join). Release them only when the
+    // internal pool is still below the radio's own need after the SD fonts and
+    // caches are gone: a PSRAM-driven reclaim never needs them, and a radio
+    // join pays this only when the scan/list has genuinely eaten the reserve.
+    const bool tier2Needed =
+        radioStarved && HalMemory::getInternalDmaHeap().freeBytes < radioNeed;
+    if (tier2Needed && system_font_pack::ready()) {
+      LOG_INF("NET", "still short after SD-font reclaim (%u < %u B); releasing UI faces",
+              static_cast<unsigned>(HalMemory::getInternalDmaHeap().freeBytes),
+              static_cast<unsigned>(radioNeed));
+      system_font_pack::releaseFaces(renderer);
+    }
 #endif
   }
   // Something the UI needs to draw CJK is now gone. Arm the restore; the main

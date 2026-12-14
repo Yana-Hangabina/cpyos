@@ -4,9 +4,6 @@
 
 #include <ArduinoJson.h>
 
-#include <cstdlib>
-#include <cstring>
-
 #include "HalStorage.h"
 #include "Logging.h"
 #include "PluginHash.h"
@@ -20,32 +17,23 @@ namespace native_plugins {
 namespace {
 std::string g_catalogOverride;
 
-
-bool safeEntryId(const std::string& id) { return isSafePluginId(id); }
-
-bool validDigest(const std::string& digest) {
-  uint8_t bytes[32];
-  return hexToSha256(digest.c_str(), bytes);
-}
-
-bool parseUnsigned(const std::string& text, size_t& out) {
-  if (text.empty()) return false;
-  size_t value = 0;
-  for (const char c : text) {
-    if (c < '0' || c > '9') return false;
-    value = value * 10 + static_cast<size_t>(c - '0');
-    if (value > kElfCap) return false;
-  }
-  out = value;
-  return true;
-}
-
 bool installFile(const std::string& temp, const std::string& target) {
   // One owner for "put this verified file where an old one already sits": the
   // rename, the remove-then-rename and the in-place overwrite all live in
   // file_publish, and the outcome is logged by name instead of returning a bare
   // false that the caller can only report as "install failed".
   return file_publish::succeeded(file_publish::replace("PLUG", temp, target));
+}
+
+// Put a backed-up file back where the canonical one belongs. A failed restore
+// is logged and left alone; the package then fails validation visibly rather
+// than silently installing something half-written.
+void restoreFrom(const std::string& backup, const std::string& target) {
+  if (!Storage.exists(backup.c_str())) return;
+  Storage.remove(target.c_str());
+  if (!file_publish::succeeded(file_publish::replace("PLUG", backup, target))) {
+    LOG_ERR("PLUG", "cannot restore %s from %s", target.c_str(), backup.c_str());
+  }
 }
 
 bool writeTextFile(const char* path, const char* data, size_t length) {
@@ -82,18 +70,6 @@ bool writeManifest(const std::string& dir, const CatalogEntry& entry) {
   return installFile(temp, dir + "/" + kManifestName);
 }
 
-void splitComma(const std::string& text, std::vector<std::string>& out) {
-  out.clear();
-  size_t start = 0;
-  while (start <= text.size()) {
-    const size_t comma = text.find(',', start);
-    const std::string item = text.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
-    if (!item.empty()) out.push_back(item);
-    if (comma == std::string::npos) break;
-    start = comma + 1;
-  }
-}
-
 }  // namespace
 
 // Rolling asset-only release (tag `plugin-catalog`), not the Pages tree.
@@ -113,95 +89,14 @@ const char* catalogUrl() {
 #endif
 }
 
-void setCatalogUrlOverride(const char* url) {
-  g_catalogOverride = url != nullptr ? url : "";
+std::string catalogBaseUrl() {
+  const std::string url = catalogUrl();
+  const size_t slash = url.rfind('/');
+  return slash == std::string::npos ? std::string() : url.substr(0, slash + 1);
 }
 
-bool parseCatalog(const char* text, const size_t length, std::vector<CatalogEntry>& out, std::string& error) {
-  out.clear();
-  error.clear();
-  if (text == nullptr || length == 0 || length > kCatalogCap) {
-    error = "catalog is empty or too large";
-    return false;
-  }
-  std::vector<std::string> lines;
-  size_t start = 0;
-  while (start < length) {
-    size_t end = start;
-    while (end < length && text[end] != '\n') ++end;
-    std::string line(text + start, end - start);
-    if (!line.empty() && line.back() == '\r') line.pop_back();
-    lines.push_back(std::move(line));
-    start = end + 1;
-  }
-  if (lines.empty() || lines[0] != kCatalogHeader) {
-    error = "catalog header is not PEXT1";
-    return false;
-  }
-  for (size_t i = 1; i < lines.size(); ++i) {
-    if (lines[i].empty()) continue;
-    std::vector<std::string> fields;
-    size_t fieldStart = 0;
-    while (fieldStart <= lines[i].size()) {
-      const size_t tab = lines[i].find('\t', fieldStart);
-      if (tab == std::string::npos) {
-        fields.push_back(lines[i].substr(fieldStart));
-        break;
-      }
-      fields.push_back(lines[i].substr(fieldStart, tab - fieldStart));
-      fieldStart = tab + 1;
-    }
-    if (fields.size() != 9 && fields.size() != 13) {
-      error = "catalog row must have 9 or 13 fields";
-      return false;
-    }
-    CatalogEntry entry;
-    entry.id = fields[0];
-    entry.name = fields[1];
-    entry.version = fields[2];
-    entry.arch = fields[4];
-    entry.sha256 = fields[6];
-    entry.url = fields[7];
-    entry.description = fields[8];
-    if (fields.size() == 13) {
-      entry.kind = fields[9];
-      splitComma(fields[10], entry.inputExtensions);
-      entry.output = fields[11];
-      splitComma(fields[12], entry.requiresCaps);
-      if (entry.kind != "app" && entry.kind != "converter") {
-        error = "catalog kind is invalid";
-        return false;
-      }
-    }
-    if (!safeEntryId(entry.id) || entry.name.empty() || entry.version.empty() ||
-        fields[3].empty() || fields[3].find_first_not_of("0123456789") != std::string::npos ||
-        (entry.arch != "riscv32" && entry.arch != "xtensa") || !parseUnsigned(fields[5], entry.size) ||
-        entry.size == 0 || !validDigest(entry.sha256) || entry.url.empty() ||
-        (entry.url.compare(0, 8, "https://") != 0 && entry.url.compare(0, 7, "http://") != 0 &&
-         entry.url.compare(0, 7, "file://") != 0 && entry.url[0] != '/')) {
-      error = "catalog row is invalid";
-      return false;
-    }
-    entry.api = static_cast<uint32_t>(std::strtoul(fields[3].c_str(), nullptr, 10));
-    if (entry.api < 1 || entry.api > kMaxManifestApi) {
-      error = "catalog api version is not supported";
-      return false;
-    }
-    if (entry.api >= 2 && entry.kind != "converter") {
-      error = "catalog api 2 rows must be converters";
-      return false;
-    }
-    if (entry.kind == "converter" && (entry.output != "epub" || entry.inputExtensions.empty() || entry.requiresCaps.empty())) {
-      error = "catalog converter row is incomplete";
-      return false;
-    }
-    if (out.size() >= kMaxCatalogEntries) {
-      error = "catalog has too many entries";
-      return false;
-    }
-    out.push_back(std::move(entry));
-  }
-  return true;
+void setCatalogUrlOverride(const char* url) {
+  g_catalogOverride = url != nullptr ? url : "";
 }
 
 bool loadLocalCatalog(std::vector<CatalogEntry>& out, std::string& error) {
@@ -219,7 +114,7 @@ bool loadCachedCatalog(std::vector<CatalogEntry>& out, std::string& error) {
   std::string text;
   if (!Storage.exists(kCatalogCachePath)) return false;
   if (!Storage.readFileToString("PLUG", kCatalogCachePath, kCatalogCap + 1, text)) return false;
-  return parseCatalog(text.data(), text.size(), out, error);
+  return parseCatalog(text.data(), text.size(), out, error, catalogBaseUrl().c_str());
 }
 
 bool saveCatalogCache(const char* text, const size_t length) {
@@ -313,9 +208,12 @@ bool installCatalogEntry(const CatalogEntry& entry, const CatalogProgress& progr
     error = "downloaded size mismatch";
     return false;
   }
-  if (sha256FileHex(temp.c_str()) != entry.sha256) {
+  const std::string actualSha = sha256FileHex(temp.c_str());
+  if (actualSha.empty() || actualSha != entry.sha256) {
     Storage.remove(temp.c_str());
-    error = "downloaded sha256 mismatch";
+    // An unreadable temp file and a swapped payload are different failures; only
+    // the second one is worth saying "mismatch" about.
+    error = actualSha.empty() ? "cannot read downloaded package" : "downloaded sha256 mismatch";
     return false;
   }
   size_t validatedSize = 0;
@@ -323,24 +221,59 @@ bool installCatalogEntry(const CatalogEntry& entry, const CatalogProgress& progr
     Storage.remove(temp.c_str());
     return false;
   }
-  if (!installFile(temp, dir + "/" + kDefaultElfName)) {
+  // From here on the canonical files change. Anything below that fails must put
+  // the previous package back: a card-full manifest write or a rejected upgrade
+  // must not cost the user a working converter.
+  invalidateScanCache();
+  const std::string elfTarget = dir + "/" + kDefaultElfName;
+  const std::string manifestTarget = dir + "/" + kManifestName;
+  const std::string elfBackup = dir + "/plugin.elf.bak";
+  const std::string manifestBackup = dir + "/manifest.json.bak";
+  const bool hadElf = Storage.exists(elfTarget.c_str());
+  const bool hadManifest = Storage.exists(manifestTarget.c_str());
+  Storage.remove(elfBackup.c_str());
+  Storage.remove(manifestBackup.c_str());
+  const bool backedUp =
+      (!hadElf || file_publish::succeeded(file_publish::replace("PLUG", elfTarget, elfBackup))) &&
+      (!hadManifest || file_publish::succeeded(file_publish::replace("PLUG", manifestTarget, manifestBackup)));
+  if (!backedUp) {
+    restoreFrom(elfBackup, elfTarget);
+    restoreFrom(manifestBackup, manifestTarget);
+    Storage.remove(temp.c_str());
+    error = "cannot back up the installed package";
+    return false;
+  }
+  if (!installFile(temp, elfTarget)) {
+    restoreFrom(elfBackup, elfTarget);
+    restoreFrom(manifestBackup, manifestTarget);
     Storage.remove(temp.c_str());
     error = "cannot install plugin.elf";
     return false;
   }
   if (!writeManifest(dir, entry)) {
+    Storage.remove(elfTarget.c_str());
+    restoreFrom(elfBackup, elfTarget);
+    restoreFrom(manifestBackup, manifestTarget);
     error = "cannot write manifest.json";
     return false;
   }
   PluginInfo info;
   if (!loadPlugin(entry.id, info)) {
     error = info.error.empty() ? "installed package failed validation" : info.error;
-    Storage.removeDir(dir.c_str());
+    Storage.remove(elfTarget.c_str());
+    Storage.remove(manifestTarget.c_str());
+    if (hadElf || hadManifest) {
+      restoreFrom(elfBackup, elfTarget);
+      restoreFrom(manifestBackup, manifestTarget);
+    } else {
+      Storage.removeDir(dir.c_str());
+    }
     return false;
   }
+  Storage.remove(elfBackup.c_str());
+  Storage.remove(manifestBackup.c_str());
   LOG_INF("PLUG", "installed %s %s (%u bytes)", entry.id.c_str(), entry.version.c_str(),
           static_cast<unsigned>(actualSize));
-  invalidateScanCache();
   return true;
 }
 

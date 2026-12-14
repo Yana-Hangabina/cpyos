@@ -19,7 +19,9 @@ id	name	version	api	arch	size	sha256	url	description
 2048	2048	1.0.0	1	xtensa	2668	<sha256>	https://…/2048-xtensa.elf	CPYOS native plugin
 ```
 
-Generate `site/plugins/manifest-v1.txt` from the packaged ELFs:
+Generate `site/plugins/manifest-v1.txt` from the packaged ELFs. The builder
+runs the static loader checks below on every `--artifact` first, so an ELF
+the device could not load never becomes a row:
 
 ```bash
 python3 scripts/build_plugin_catalog.py --out site/plugins/manifest-v1.txt \
@@ -67,7 +69,24 @@ tag is considered good. Update the catalog first (this section), then release.
 
 It parses the PEXT1 rows, requires both architectures per id, compares the local
 and remote size/SHA-256, and checks each file is a 32-bit little-endian ELF for
-its row's architecture.
+its row's architecture that the in-firmware loader can actually load: entry
+inside an executable PT_LOAD, every PT_LOAD `memsz >= filesz`, no named
+undefined dynamic symbol, no overlapping PT_LOADs, ELF32 header entry sizes,
+and every RELA using a relocation type the arch loader implements, patching a
+word inside a PT_LOAD, and indexing an entry of a linked symbol table.
+
+Since 2026-12-12 the device also fetches this manifest through the shared mirror
+ladder (GitHub first, then the pass-through mirrors; the first body that parses
+wins). Because that body may come from a third party, the device pins every row
+URL to the manifest's own directory: it must be exactly
+`<manifest dir>/<id>-<arch>.elf` — the shape `verify_plugin_catalog.py` already
+requires — and a cached catalog is re-parsed under the same rule. So keep the
+manifest and every ELF in one release directory with `<id>-<arch>.elf` names
+(what `build_plugin_catalog.py --base-url …` produces). A catalog whose rows
+point anywhere else is rejected with `catalog row url is outside the catalog's
+release directory`, including one set with the console's `PLUGINCATALOG <url>`.
+The card-local `catalog.txt` is exempt, so `file://` and absolute paths still
+work for local install tests.
 
 ## Publishing (rolling tag)
 

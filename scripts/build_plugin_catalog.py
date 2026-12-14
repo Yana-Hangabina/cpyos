@@ -10,7 +10,9 @@ Each artifact is `id:name:version:arch:path`; the URL is
 `<base-url>/<id>-<arch>.elf`. Converter packages may append
 `:converter:<ext,ext>:epub:<cap,cap>` to emit the optional trailing columns.
 The device verifies size and SHA-256 before installing, and uses the same TSV
-for its checked-in local catalog fallback.
+for its checked-in local catalog fallback. Every artifact is also run through
+verify_plugin_catalog's static loader checks first: a package that cannot load
+must not become publishable just because its digest is honest.
 """
 from __future__ import annotations
 
@@ -19,13 +21,17 @@ import hashlib
 import pathlib
 import sys
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
-def main() -> int:
+from verify_plugin_catalog import check_elf  # noqa: E402
+
+
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", type=pathlib.Path, required=True)
     parser.add_argument("--base-url", required=True)
     parser.add_argument("--artifact", action="append", default=[], metavar="ID:NAME:VERSION:ARCH:PATH")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     lines = ["PEXT1"]
     for spec in args.artifact:
         parts = spec.split(":")
@@ -36,6 +42,10 @@ def main() -> int:
             raise SystemExit(f"unsupported arch in {spec}")
         path = pathlib.Path(path_text)
         data = path.read_bytes()
+        errors: list[str] = []
+        check_elf(path, arch, errors)
+        if errors:
+            raise SystemExit("artifact is not loadable: " + "; ".join(errors))
         digest = hashlib.sha256(data).hexdigest()
         url = f"{args.base_url.rstrip('/')}/{pid}-{arch}.elf"
         row = [pid, name, version, "1", arch, str(len(data)), digest, url, "CPYOS native plugin"]

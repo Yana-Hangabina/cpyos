@@ -10,8 +10,14 @@ typedef struct {
   uint64_t size;
 } HostIo;
 
+/* The device source_read() may return short reads (sector-sized is typical).
+ * --short caps every read at 512 bytes so the gate catches code that demands
+ * one full-length read. */
+static int short_reads = 0;
+
 static int32_t host_read(void* opaque, uint64_t offset, void* buffer, int32_t capacity) {
   HostIo* io = (HostIo*)opaque;
+  if (short_reads && capacity > 512) capacity = 512;
   if (fseek(io->in, (long)offset, SEEK_SET) != 0) return -1;
   return (int32_t)fread(buffer, 1, (size_t)capacity, io->in);
 }
@@ -34,9 +40,10 @@ static void host_log(void* opaque, const char* message) {
 
 int main(int argc, char** argv) {
   if (argc < 3) {
-    fprintf(stderr, "usage: %s <input.mobi|input.azw3> <output.epub> [title]\n", argv[0]);
+    fprintf(stderr, "usage: %s <input.mobi|input.azw3> <output.epub> [title] [--short]\n", argv[0]);
     return 2;
   }
+  if (argc >= 5 && strcmp(argv[4], "--short") == 0) short_reads = 1;
   HostIo io;
   memset(&io, 0, sizeof(io));
   io.in = fopen(argv[1], "rb");
