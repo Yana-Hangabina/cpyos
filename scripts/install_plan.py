@@ -33,7 +33,7 @@ BOOT_APP0_ADDRESS = 0xE000
 APP_DESC_MAGIC = 0xABCD5432
 
 DEVICES = {
-    'readpico': {'deviceName': '小纸 Pico', 'chipId': 2, 'chipName': 'ESP32-S3'},
+    'readpico': {'deviceName': '小纸 Pico', 'chipId': 9, 'chipName': 'ESP32-S3'},
     'plus': {'deviceName': 'Metalio E-INK4 Plus', 'chipId': 32, 'chipName': 'ESP32-S31'},
 }
 

@@ -33,7 +33,7 @@ function deviceMap({ table = partitionTable(), ota = otaData([otaRecord(1, 2)]),
 
 function io(map, hashValues = hashMap(), calls = [], hashCalls = []) {
   return {
-    chip: { id: 2, name: 'ESP32-S3', flashBytes: 0x1000000 },
+    chip: { id: 9, name: 'ESP32-S3', flashBytes: 0x1000000 },
     security: { secureBoot: false, encrypted: false },
     read: reader(map, calls),
     hash: async (address, size) => {
@@ -88,7 +88,7 @@ test('reads are retried once before a region is declared unreadable', async () =
     }
     return deviceMap()[address];
   };
-  const state = await detect(MODULE_PLAN, { chip: { id: 2 }, security: {}, read, hash: async () => '0'.repeat(32) });
+  const state = await detect(MODULE_PLAN, { chip: { id: 9 }, security: {}, read, hash: async () => '0'.repeat(32) });
   assert.equal(attempts, 1);
   assert.equal(state.layoutKey, XIP_LAYOUT_KEY);
   assert.deepEqual(state.errors, []);
@@ -97,7 +97,7 @@ test('reads are retried once before a region is declared unreadable', async () =
 test('a digest that keeps failing is recorded as unknown, not thrown', async () => {
   let hashes = 0;
   const failing = {
-    chip: { id: 2 }, security: {},
+    chip: { id: 9 }, security: {},
     read: reader(deviceMap()),
     hash: async () => {
       hashes += 1;

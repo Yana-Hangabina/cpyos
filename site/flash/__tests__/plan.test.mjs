@@ -14,7 +14,7 @@ function matchingState(overrides = {}) {
   const validated = good();
   const diffables = validated.parts.filter((part) => part.role === 'pack' || part.role === 'pdf-engine');
   return {
-    chip: { id: 2, name: 'ESP32-S3', flashBytes: 0x1000000 },
+    chip: { id: 9, name: 'ESP32-S3', flashBytes: 0x1000000 },
     security: { secureBoot: false, encrypted: false },
     errors: [],
     table: validated.partitions,
@@ -139,9 +139,9 @@ test('wrong chip, secure boot and a small flash are refused', () => {
   assert.equal(decide(good(), matchingState({ chip: { id: 32, name: 'ESP32-S31', flashBytes: 0x1000000 } })).action, 'blocked');
   assert.equal(decide(good(), matchingState({ security: { secureBoot: true } })).action, 'blocked');
   assert.equal(decide(good(), matchingState({ security: { encrypted: true } })).action, 'blocked');
-  assert.equal(decide(good(), matchingState({ chip: { id: 2, name: 'ESP32-S3', flashBytes: 0x400000 } })).action, 'blocked');
+  assert.equal(decide(good(), matchingState({ chip: { id: 9, name: 'ESP32-S3', flashBytes: 0x400000 } })).action, 'blocked');
   // An unreadable flash size (0) must not be treated as "too small".
-  assert.equal(decide(good(), matchingState({ chip: { id: 2, name: 'ESP32-S3', flashBytes: 0 } })).action, 'upgrade');
+  assert.equal(decide(good(), matchingState({ chip: { id: 9, name: 'ESP32-S3', flashBytes: 0 } })).action, 'upgrade');
 });
 
 test('version relations turn into warnings without blocking', () => {
