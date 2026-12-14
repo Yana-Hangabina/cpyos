@@ -19,6 +19,7 @@
  */
 
 import { versionRelation } from './format.js';
+import { t } from './text.js';
 
 const HEX64 = /^[0-9a-f]{64}$/;
 const HEX32 = /^[0-9a-f]{32}$/;
@@ -134,15 +135,17 @@ export function decide(plan, state) {
   if (Number(chip.id) !== Number(plan.chipId)) {
     return blocked(
       'chip',
-      `检测到 ${chip.name || '未知芯片'}，这份安装包是给 ${plan.chipName} 的`,
+      t('flash.blocked.chip', '检测到 {chip}，这份安装包是给 {planChip} 的',
+        { chip: chip.name || t('flash.unknownChip', '未知芯片'), planChip: plan.chipName }),
     );
   }
   const security = state.security || {};
   if (security.secureBoot || security.encrypted) {
-    return blocked('secure', '设备启用了安全启动或 Flash 加密，网页无法更新');
+    return blocked('secure', t('flash.blocked.secure', '设备启用了安全启动或 Flash 加密，网页无法更新'));
   }
   if (chip.flashBytes > 0 && chip.flashBytes < plan.flashBytes) {
-    return blocked('flash', `设备只有 ${Math.round(chip.flashBytes / 1024 / 1024)} MB Flash，安装包需要 16 MB`);
+    return blocked('flash', t('flash.blocked.flash', '设备只有 {mb} MB Flash，安装包需要 16 MB',
+      { mb: Math.round(chip.flashBytes / 1024 / 1024) }));
   }
 
   const warnings = [];
@@ -152,9 +155,9 @@ export function decide(plan, state) {
   const installed = activeDesc?.valid ? activeDesc.version : detected.find((slot) => slot.desc?.valid)?.desc?.version || '';
   const relation = versionRelation(installed, plan.target?.version || plan.version);
   const version = { installed, target: plan.target?.version || plan.version, relation };
-  if (relation === 'newer') warnings.push(`设备当前版本 ${installed} 比安装包新，将降级`);
-  if (relation === 'same') warnings.push('设备已是这个版本，将重新写入');
-  if (state.otadata?.pending) warnings.push('设备上次更新未完成，写入后请先让它正常开机一次');
+  if (relation === 'newer') warnings.push(t('flash.warn.downgrade', '设备当前版本 {installed} 比安装包新，将降级', { installed }));
+  if (relation === 'same') warnings.push(t('flash.warn.same', '设备已是这个版本，将重新写入'));
+  if (state.otadata?.pending) warnings.push(t('flash.warn.pending', '设备上次更新未完成，写入后请先让它正常开机一次'));
 
   const layoutMatches = Boolean(state.table) && state.layoutKey === plan.layoutKey;
   const slots = layoutMatches ? plan.upgradeSlots : plan.slots.map((slot) => slot.index);
@@ -164,11 +167,13 @@ export function decide(plan, state) {
   if (!layoutMatches) {
     action = 'install';
     reason = state.table
-      ? { code: 'layout', text: '设备分区布局与本版本不同（旧版 CPYOS 或原厂固件），需要完整安装' }
-      : { code: 'unread', text: state.errors?.length ? '无法读取设备分区表，按完整安装处理' : '设备上没有可识别的分区表，按完整安装处理' };
+      ? { code: 'layout', text: t('flash.reason.layoutDiff', '设备分区布局与本版本不同（旧版 CPYOS 或原厂固件），需要完整安装') }
+      : { code: 'unread', text: state.errors?.length
+          ? t('flash.reason.unreadError', '无法读取设备分区表，按完整安装处理')
+          : t('flash.reason.unreadEmpty', '设备上没有可识别的分区表，按完整安装处理') };
   } else {
     action = 'upgrade';
-    reason = { code: 'layout', text: '分区布局一致，只更新固件与有变化的数据包' };
+    reason = { code: 'layout', text: t('flash.reason.same', '分区布局一致，只更新固件与有变化的数据包') };
   }
 
   const appParts = plan.parts.filter((part) => part.role === 'app' && slots.includes(part.slot));
@@ -219,16 +224,22 @@ export function decide(plan, state) {
   };
 }
 
-/** Human-readable one-liner for the progress area (Chinese, site is zh-first). */
+/** Human-readable one-liner for the progress area. */
 export function actionLabel(decision, plan) {
   const target = plan.target?.version || plan.version;
   if (decision.action === 'blocked') return decision.reason.text;
   const packs = decision.parts.filter((part) => part.role === 'pack').length;
   const engine = decision.parts.some((part) => part.role === 'pdf-engine');
-  const extras = [packs ? `${packs} 个数据包` : '', engine ? 'PDF 引擎' : ''].filter(Boolean).join('与');
+  const extras = [
+    packs ? t('flash.plan.packs', '{count} 个数据包', { count: packs }) : '',
+    engine ? t('flash.plan.engine', 'PDF 引擎') : '',
+  ].filter(Boolean).join(t('flash.plan.and', '与'));
+  const sep = extras ? t('flash.plan.sep', '、') : '';
   if (decision.action === 'upgrade') {
     const slots = decision.parts.filter((part) => part.role === 'app').length;
-    return `更新到 ${target}：写入 ${slots} 个应用槽${extras ? `、${extras}` : ''}；保留设置与书库`;
+    return t('flash.plan.upgrade', '更新到 {version}：写入 {slots} 个应用槽{extras}；保留设置与书库',
+      { version: target, slots, extras: sep + extras });
   }
-  return `完整安装 ${target}：写入分区表、${decision.slots.length} 个应用槽${extras ? `、${extras}` : ''}；保留设置与书库`;
+  return t('flash.plan.install', '完整安装 {version}：写入分区表、{slots} 个应用槽{extras}；保留设置与书库',
+    { version: target, slots: decision.slots.length, extras: sep + extras });
 }

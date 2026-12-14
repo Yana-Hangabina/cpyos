@@ -22,6 +22,7 @@ import { createReader } from './reader.js';
 import { detect } from './detect.js';
 import { decide, validatePlan } from './plan.js';
 import { program } from './session.js?v=20261202-session';
+import { t } from './text.js';
 
 const FILTERS = [{ usbVendorId: 0x303a }];
 // esptool-js IMAGE_CHIP_ID: S3 is 9, S31 is 32. 2 is ESP32-S2 and must never
@@ -83,8 +84,8 @@ export function resolvePlanUrl(planUrl, baseHref = document.baseURI) {
 
 async function openLoader(loader, kind) {
   const timeout = kind === 's31'
-    ? 'S31 下载握手超时。请关闭串口监视器或其它刷机页，拔掉 USB，按住 AI（BOOT）再插上，进入下载模式后重试。'
-    : 'S3 握手超时。请拔插 USB 后重试；Read Pico 没有按键下载模式。';
+    ? t('flash.err.s31timeout', 'S31 下载握手超时。请关闭串口监视器或其它刷机页，拔掉 USB，按住 AI（BOOT）再插上，进入下载模式后重试。')
+    : t('flash.err.s3timeout', 'S3 握手超时。请拔插 USB 后重试；Read Pico 没有按键下载模式。');
   try {
     await withTimeout(loader.main('usb_reset'), CONNECT_TIMEOUT_MS, timeout);
   } catch (error) {
@@ -157,18 +158,19 @@ async function connectAny(port, preferred, log) {
     // A failed first attempt leaves the transport unusable; close and try the
     // other flow once. The S31 ROM and the S3 USB-JTAG reset do not always
     // tolerate one another's traffic.
-    log(`按 ${KIND_LABEL[preferred]} 方式连接失败：${first.message}`);
+    log(t('flash.log.failWith', '按 {kind} 方式连接失败：{message}', { kind: KIND_LABEL[preferred], message: first.message }));
     await disconnect(null, port);
     try {
       return await connectWithKind(port, alternate, log);
     } catch (second) {
       // Never let the fallback's error hide why the first flow failed. The
       // user only sees one message, so it has to name both and the recovery.
-      log(`按 ${KIND_LABEL[alternate]} 方式连接也失败：${second.message}`);
+      log(t('flash.log.failWith', '按 {kind} 方式连接失败：{message}', { kind: KIND_LABEL[alternate], message: second.message }));
       throw new Error(
-        `连接设备失败。${KIND_LABEL[preferred]}：${first.message}；` +
-        `${KIND_LABEL[alternate]}：${second.message}。` +
-        '请确认设备已进入下载模式：拔掉 USB，按住 AI（BOOT）不放，再插上 USB，电脑出现串口后松手。',
+        t('flash.log.failBoth', '连接设备失败。{kind1}：{message1}；{kind2}：{message2}。请确认设备已进入下载模式：拔掉 USB，按住 AI（BOOT）不放，再插上 USB，电脑出现串口后松手。', {
+          kind1: KIND_LABEL[preferred], message1: first.message,
+          kind2: KIND_LABEL[alternate], message2: second.message,
+        }),
       );
     }
   }
@@ -177,9 +179,9 @@ async function connectAny(port, preferred, log) {
 async function fetchPlan(url) {
   const response = await fetch(url, { cache: 'no-store' });
   if (response.status === 404) {
-    throw new Error('这个版本没有网页安装清单（可能尚未生成），请下载完整安装包按文档手动刷写');
+    throw new Error(t('flash.err.noPlan', '这个版本没有网页安装清单（可能尚未生成），请下载完整安装包按文档手动刷写'));
   }
-  if (!response.ok) throw new Error(`找不到安装清单（HTTP ${response.status}）`);
+  if (!response.ok) throw new Error(t('flash.err.planHttp', '找不到安装清单（HTTP {status}）', { status: response.status }));
   return validatePlan(await response.json());
 }
 
@@ -201,7 +203,7 @@ async function reset(loader, kind) {
 import { acquireSerialLock } from '../serial-lock.js';
 
 export async function run({ planUrls, preferred = 'readpico', ui }) {
-  if (!navigator.serial) throw new Error('当前浏览器不支持 Web Serial，请用桌面版 Chrome 或 Edge 打开本页。');
+  if (!navigator.serial) throw new Error(t('flash.err.noSerial', '当前浏览器不支持 Web Serial，请用桌面版 Chrome 或 Edge 打开本页。'));
   cancelled = false;
   const log = (text) => ui.log?.(text);
   const stage = (phase, text, fraction) => ui.stage?.({ phase, text, fraction });
@@ -217,23 +219,23 @@ export async function run({ planUrls, preferred = 'readpico', ui }) {
     // install runs, and vice versa. Acquired before the chooser so two tabs cannot
     // both prompt and then race for the device.
     releaseLock = await acquireSerialLock();
-    stage('select', '请选择设备串口…', 0);
+    stage('select', t('flash.stage.select', '请选择设备串口…'), 0);
     port = await navigator.serial.requestPort({ filters: FILTERS });
 
-    stage('connect', '正在连接并识别芯片…', 0.05);
+    stage('connect', t('flash.stage.connect', '正在连接并识别芯片…'), 0.05);
     ({ loader, kind } = await connectAny(port, kind, log));
     connected = true;
     let chip = {
       id: loader.chip?.IMAGE_CHIP_ID,
-      name: loader.chip?.CHIP_NAME || '未知芯片',
+      name: loader.chip?.CHIP_NAME || t('flash.unknownChip', '未知芯片'),
     };
     const expectedKind = KIND_BY_CHIP[chip.id];
-    if (!expectedKind) throw new Error(`不支持的芯片：${chip.name}`);
+    if (!expectedKind) throw new Error(t('flash.unsupportedChip', '不支持的芯片：{name}', { name: chip.name }));
     if (expectedKind !== kind) {
-      log(`检测到 ${chip.name}，改用对应的连接方式`);
+      log(t('flash.switchKind', '检测到 {name}，改用对应的连接方式', { name: chip.name }));
       await disconnect(loader, port);
       ({ loader, kind } = await connectAny(port, expectedKind, log));
-      chip = { id: loader.chip?.IMAGE_CHIP_ID, name: loader.chip?.CHIP_NAME || '未知芯片' };
+      chip = { id: loader.chip?.IMAGE_CHIP_ID, name: loader.chip?.CHIP_NAME || t('flash.unknownChip', '未知芯片') };
     }
 
     const deviceKey = DEVICE_BY_CHIP[chip.id];
@@ -246,12 +248,12 @@ export async function run({ planUrls, preferred = 'readpico', ui }) {
     const mac = await loader.chip.readMac(loader).catch(() => '');
     chip.flashBytes = flashBytes;
     chip.mac = mac;
-    log(`${chip.name} · ${mac || 'MAC 未知'} · ${Math.round(flashBytes / 1024 / 1024)} MB Flash`);
+    log(`${chip.name} · ${mac || t('flash.unknownMac', 'MAC 未知')} · ${Math.round(flashBytes / 1024 / 1024)} MB Flash`);
 
     const planHref = planUrls[deviceKey];
-    if (!planHref) throw new Error('这个版本没有该设备的网页安装清单，请下载完整包按文档手动刷写。');
+    if (!planHref) throw new Error(t('flash.err.noPlanDevice', '这个版本没有该设备的网页安装清单，请下载完整包按文档手动刷写。'));
     const planUrl = resolvePlanUrl(planHref);
-    stage('plan', '正在读取安装清单…', 0.1);
+    stage('plan', t('flash.stage.plan', '正在读取安装清单…'), 0.1);
     const plan = await fetchPlan(planUrl);
 
     if (kind === 's31') await s31.prepareS31Flash(loader, flashBytes);
@@ -260,7 +262,7 @@ export async function run({ planUrls, preferred = 'readpico', ui }) {
     // flashMd5sum is computed on the device and returns 16 bytes: the cheapest
     // exact way to ask "is this region already the release bytes?".
     const hash = async (address, size) => String(await loader.flashMd5sum(address, size)).toLowerCase();
-    stage('inspect', '正在识别设备上的固件、数据包与 PDF 引擎…', 0.15);
+    stage('inspect', t('flash.stage.inspect', '正在识别设备上的固件、数据包与 PDF 引擎…'), 0.15);
     const state = await detect(plan, { read, hash, chip, security: securityFlags(security) });
     const decision = decide(plan, state);
     await ui.decision?.({ chip, state, decision, plan });
@@ -285,12 +287,12 @@ export async function run({ planUrls, preferred = 'readpico', ui }) {
     const base = new URL('.', planUrl).toString();
     const fetchPart = async (part) => {
       const response = await fetch(new URL(part.path, base), { cache: 'no-store' });
-      if (!response.ok) throw new Error(`下载 ${part.path} 失败（HTTP ${response.status}）`);
+      if (!response.ok) throw new Error(t('flash.err.download', '下载 {path} 失败（HTTP {status}）', { path: part.path, status: response.status }));
       return new Uint8Array(await response.arrayBuffer());
     };
 
     const totalParts = decision.parts.length;
-    stage('download', `正在下载 ${totalParts} 个安装分段…`, 0.2);
+    stage('download', t('flash.stage.downloadTotal', '正在下载 {count} 个安装分段…', { count: totalParts }), 0.2);
     const result = await program({
       plan,
       decision,
@@ -300,26 +302,26 @@ export async function run({ planUrls, preferred = 'readpico', ui }) {
       options: { clearNvs: Boolean(answer.clearNvs) },
       onStage: (event) => {
         if (event.stage === 'download') {
-          stage('download', `正在下载安装包 ${event.done}/${event.total}`, 0.2 + (0.2 * event.done) / event.total);
+          stage('download', t('flash.stage.download', '正在下载安装包 {done}/{total}', { done: event.done, total: event.total }), 0.2 + (0.2 * event.done) / event.total);
         } else if (event.stage === 'write') {
           const share = totalParts ? (event.index + event.written / event.total) / totalParts : 0;
-          stage('write', '正在写入，请保持 USB 连接…', 0.4 + 0.4 * Math.min(1, share));
+          stage('write', t('flash.stage.write', '正在写入，请保持 USB 连接…'), 0.4 + 0.4 * Math.min(1, share));
         } else if (event.stage === 'verify') {
-          stage('verify', `正在复核写入 ${event.done}/${event.total}`, 0.8 + (0.1 * event.done) / event.total);
+          stage('verify', t('flash.stage.verify', '正在复核写入 {done}/{total}', { done: event.done, total: event.total }), 0.8 + (0.1 * event.done) / event.total);
         } else if (event.stage === 'settings') {
-          stage('settings', '正在清除设备设置…', 0.92);
+          stage('settings', t('flash.stage.settings', '正在清除设备设置…'), 0.92);
         } else if (event.stage === 'readback') {
-          stage('readback', '正在复核分区与启动记录…', 0.96);
+          stage('readback', t('flash.stage.readback', '正在复核分区与启动记录…'), 0.96);
         }
       },
     });
 
-    stage('restart', '刷写完成，正在重启设备…', 0.99);
+    stage('restart', t('flash.stage.restart', '刷写完成，正在重启设备…'), 0.99);
     await reset(loader, kind);
     finished = true;
     ui.done?.({ plan, decision, result });
   } catch (error) {
-    const message = error?.name === 'NotFoundError' ? '已取消选择，没有写入任何内容。' : error?.message || String(error);
+    const message = error?.name === 'NotFoundError' ? t('flash.status.cancelled', '已取消，没有写入任何内容。') : error?.message || String(error);
     ui.error?.(message);
   } finally {
     if (connected && !finished) await reset(loader, kind);
