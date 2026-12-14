@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { createTransport, resolvePlanUrl } from '../browser.js';
+import { DEVICE_BY_CHIP, KIND_BY_CHIP, createTransport, resolvePlanUrl } from '../browser.js';
 
 // Only the fields the transport constructors touch. Neither constructor opens
 // the port or calls into navigator.*.
@@ -30,6 +30,17 @@ test('browser.js never routes a Web Serial port into the WebUSB CH340 shim', () 
   // and masked the real S31 failure when the fallback ran.
   const source = readFileSync(new URL('../browser.js', import.meta.url), 'utf8');
   assert.doesNotMatch(source, /new\s+WebUSBSerialPort\s*\(/);
+});
+
+test('the chip table maps the S3 by its real id, not the S2 one', () => {
+  // esptool-js: ESP32-S3 is IMAGE_CHIP_ID 9, ESP32-S2 is 2. Mapping 2 to the
+  // Pico rejected every real S3 install with "不支持的芯片：ESP32-S3".
+  assert.equal(DEVICE_BY_CHIP[9], 'readpico');
+  assert.equal(KIND_BY_CHIP[9], 's3');
+  assert.equal(DEVICE_BY_CHIP[32], 'plus');
+  assert.equal(KIND_BY_CHIP[32], 's31');
+  assert.equal(DEVICE_BY_CHIP[2], undefined);
+  assert.equal(KIND_BY_CHIP[2], undefined);
 });
 
 test('a relative plan URL is made absolute before it is used as a base', () => {

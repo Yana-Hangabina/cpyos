@@ -103,7 +103,7 @@ export function plan(overrides = {}) {
     schema: 1,
     device: 'readpico',
     deviceName: '小纸 Pico',
-    chipId: 2,
+    chipId: 9,
     chipName: 'ESP32-S3',
     flashBytes: 0x1000000,
     version: '0.8.7',

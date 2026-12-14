@@ -188,6 +188,12 @@ class ReadPicoPlan(unittest.TestCase):
     def test_only_readpico_is_built(self):
         self.assertEqual(set(self.plans), {'readpico'})
 
+    def test_the_readpico_plan_names_the_s3_by_its_real_chip_id(self):
+        # esptool-js and the ROM loader both report ESP32-S3 as IMAGE_CHIP_ID 9.
+        # 2 is the ESP32-S2, and the page refuses any chip the plan disagrees with.
+        self.assertEqual(self.plan['chipId'], 9)
+        self.assertEqual(self.plan['chipName'], 'ESP32-S3')
+
     def test_layout_key_is_the_canonical_hash(self):
         self.assertEqual(self.plan['layoutKey'], XIP_LAYOUT_KEY)
         self.assertEqual([row['name'] for row in self.plan['partitions']][:3], ['nvs', 'otadata', 'app0'])

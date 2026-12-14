@@ -24,8 +24,10 @@ import { decide, validatePlan } from './plan.js';
 import { program } from './session.js?v=20261202-session';
 
 const FILTERS = [{ usbVendorId: 0x303a }];
-const DEVICE_BY_CHIP = { 2: 'readpico', 32: 'plus' };
-const KIND_BY_CHIP = { 2: 's3', 32: 's31' };
+// esptool-js IMAGE_CHIP_ID: S3 is 9, S31 is 32. 2 is ESP32-S2 and must never
+// be read as a Pico -- that mix-up rejected every real S3 install.
+export const DEVICE_BY_CHIP = { 9: 'readpico', 32: 'plus' };
+export const KIND_BY_CHIP = { 9: 's3', 32: 's31' };
 
 let cancelled = false;
 

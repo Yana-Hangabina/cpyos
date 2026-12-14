@@ -28,7 +28,7 @@ async function makePlan(entries, shas) {
   return {
     schema: 1,
     device: 'readpico',
-    chipId: 2,
+    chipId: 9,
     flashBytes: 0x1000000,
     tableAddress: 0x8000,
     otadataAddress: 0xe000,
