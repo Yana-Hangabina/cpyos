@@ -1,0 +1,20 @@
+{
+  "en": [
+    "Wi-Fi joins no longer drop the Chinese UI fonts",
+    "JJWXC ranking lists load instead of network error -1",
+    "Opening the Plugins screen no longer restarts the device",
+    "A missing converter explains itself and installs from the popup",
+    "Library indexing runs in the background and can be cancelled",
+    "Slow SD cards no longer trigger a watchdog restart",
+    "OTA check returns the fonts before its result page paints"
+  ],
+  "zh": [
+    "连接 Wi-Fi 时不再丢失界面中文字体",
+    "晋江榜单恢复加载，不再报网络错误",
+    "打开插件页不再崩溃重启",
+    "缺少转换器会说明原因并可直接安装",
+    "书库索引改为后台运行，可随时取消",
+    "慢速 SD 卡不再触发看门狗重启",
+    "检查更新返回时先恢复字体再绘制结果页"
+  ]
+}
