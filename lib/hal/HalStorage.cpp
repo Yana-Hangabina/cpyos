@@ -1,12 +1,17 @@
 #include "HalStorage.h"
 
 #include <FS.h>  // need to be included before SdFat.h for compatibility with FS.h's File class
+#include <IoWatchdog.h>
 #include <Logging.h>
 #include <Memory.h>
 #include <SDCardManager.h>
 #include <esp_heap_caps.h>
 #if FREEINK_CAP_USB_MSC
 #include <UsbMassStorage.h>
+#endif
+#if defined(ESP_PLATFORM)
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 #endif
 
 #include <cassert>
@@ -21,6 +26,19 @@ namespace {
 #if FREEINK_CAP_USB_MSC
 freeink::UsbMassStorage usbMassStorage;
 #endif
+
+hal::IoWatchdogGate ioWatchdogGate;
+
+// Never call this while holding the storage mutex: the delay is there to let
+// the idle task run, and a waiter blocked on the mutex would inherit the same
+// starvation. See IoWatchdog.h for the TSK-08 field failure this closes.
+void serviceIoWatchdog() {
+#if defined(ESP_PLATFORM)
+  const uint32_t nowMs = static_cast<uint32_t>(xTaskGetTickCount() * portTICK_PERIOD_MS);
+  if (!ioWatchdogGate.due(nowMs)) return;
+  vTaskDelay(1);
+#endif
+}
 }  // namespace
 
 HalStorage HalStorage::instance;
@@ -346,11 +364,32 @@ bool HalFile::seekSet(size_t offset) { HAL_FILE_WRAPPED_CALL(seekSet, offset); }
 bool HalFile::truncate(const uint64_t length) { HAL_FILE_WRAPPED_CALL(truncate, length); }
 int HalFile::available() const { HAL_FILE_WRAPPED_CALL(available, ); }
 size_t HalFile::position() const { HAL_FILE_WRAPPED_CALL(position, ); }
-int HalFile::read(void* buf, size_t count) { HAL_FILE_WRAPPED_CALL(read, buf, count); }
-int HalFile::read() { HAL_FILE_WRAPPED_CALL(read, ); }
-size_t HalFile::write(const uint8_t* buf, size_t count) { HAL_FILE_WRAPPED_CALL(write, buf, count); }
-size_t HalFile::write(const void* buf, size_t count) { HAL_FILE_WRAPPED_CALL(write, buf, count); }
-size_t HalFile::write(uint8_t b) { HAL_FILE_WRAPPED_CALL(write, b); }
+// A card that fell back to 1-bit/1000 kHz makes one SdFat transfer cost tens of
+// milliseconds and a whole file thousands of them; serviceIoWatchdog() hands
+// the idle task a turn between transfers so the task watchdog never sees a
+// stalled heartbeat (TSK-08, 21 s font read). The tick runs BEFORE the transfer
+// and never inspects its result, so a read still returns the actual byte count
+// and a short read/EINTR reaches the caller exactly as before.
+int HalFile::read(void* buf, size_t count) {
+  serviceIoWatchdog();
+  HAL_FILE_WRAPPED_CALL(read, buf, count);
+}
+int HalFile::read() {
+  serviceIoWatchdog();
+  HAL_FILE_WRAPPED_CALL(read, );
+}
+size_t HalFile::write(const uint8_t* buf, size_t count) {
+  serviceIoWatchdog();
+  HAL_FILE_WRAPPED_CALL(write, buf, count);
+}
+size_t HalFile::write(const void* buf, size_t count) {
+  serviceIoWatchdog();
+  HAL_FILE_WRAPPED_CALL(write, buf, count);
+}
+size_t HalFile::write(uint8_t b) {
+  serviceIoWatchdog();
+  HAL_FILE_WRAPPED_CALL(write, b);
+}
 bool HalFile::rename(const char* newPath) { HAL_FILE_WRAPPED_CALL(rename, newPath); }
 bool HalFile::isDirectory() const { HAL_FILE_FORWARD_CALL(isDirectory, ); }  // already thread-safe, no need to wrap
 void HalFile::rewindDirectory() { HAL_FILE_WRAPPED_CALL(rewindDirectory, ); }

@@ -118,11 +118,14 @@ SHELL_SYMBOLS = (
     "WeReadActivity",
     "FontExtrasActivity",
     "OpdsBookBrowserActivity",
-    "SokobanGameActivity",
-    "Game2048Activity",
     "ReadingStatsActivity",
     "BluetoothSettingsActivity",
 )
+
+# The in-tree game activities are excluded from the image on purpose
+# (cpyos_app/CMakeLists.txt, 2026-11-17): the games ship as plugin ELFs, so the
+# firmware image shrinks. Linking them again means the exclusion was lost.
+GAME_SYMBOLS_ABSENT = ("SokobanGameActivity", "Game2048Activity")
 
 NM_CANDIDATES = (
     "riscv32-esp-elf-nm",
@@ -220,19 +223,23 @@ def main() -> int:
         symbols = symbol_text(elf, nm_bin)
         missing = check_symbols(symbols, SHELL_SYMBOLS)
         leaked = forbidden_symbols(symbols, FORBIDDEN_SYMBOLS)
+        games_linked = forbidden_symbols(symbols, GAME_SYMBOLS_ABSENT)
         if nm_bin is None:
             print(f"  symbols  skipped (no riscv32-esp-elf-nm found; {elf.name})")
-        elif (missing or leaked) and not (leaked and not missing and args.allow_private):
+        elif (missing or games_linked or leaked) and not (
+                not missing and not games_linked and leaked and args.allow_private):
             ok = False
             print(f"  symbols  {elf.name} FAIL")
             for name in missing:
                 print(f"           missing symbol: {name}")
+            for name in games_linked:
+                print(f"           in-tree game linked (should be a plugin ELF): {name}")
             for name in leaked:
                 print(f"           closed-source symbol linked: {name}")
         elif leaked:
             print(f"  symbols  {elf.name} ok (private component allowed by --allow-private)")
         else:
-            print(f"  symbols  {elf.name} ok (no closed-source component)")
+            print(f"  symbols  {elf.name} ok (no closed-source component, games only as plugins)")
     else:
         print("  symbols  skipped (ELF not found)")
 

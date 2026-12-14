@@ -38,6 +38,7 @@ python3 -m unittest ports.metalio_plus.test.test_package_metalio_plus \
                    ports.metalio_plus.test.test_build_factory_image \
                    ports.metalio_plus.test.test_publish_cloudzao \
                    ports.metalio_plus.test.test_verify_cloudzao_feed \
+                   ports.metalio_plus.test.test_sd_recovery_park \
                    ports.metalio_plus.test.test_data_layout
 
 bundle="$root/../../artifacts/cpyos-metalio-plus-0.0.0-untested.zip"

@@ -176,7 +176,7 @@ bool HalStorage::recoverAfterWriteFailure() {
     // produced the verdict. A true EROFS/EACCES/ENOSPC card never reaches here.
     fprintf(stderr, "[SD] recover: read-only came from the write test; plain remount\n");
     HalPowerManager::pauseSdWriters();
-    const bool parked = quiesceForLightSleep();
+    const bool parked = quiesceForRecovery();
     bool restored = false;
     if (parked) restored = restoreAfterLightSleep(/*verifyWrites=*/false);
     HalPowerManager::resumeSdWriters();
@@ -205,7 +205,7 @@ bool HalStorage::recoverAfterWriteFailure() {
   // Same gate the light-sleep park uses: the health probe and the log mirror
   // must not hold the volume while it is unmounted.
   HalPowerManager::pauseSdWriters();
-  const bool parked = quiesceForLightSleep();
+  const bool parked = quiesceForRecovery();
   bool restored = false;
   if (parked) restored = restoreAfterLightSleep(/*verifyWrites=*/true);
   HalPowerManager::resumeSdWriters();
@@ -238,7 +238,7 @@ extern "C" bool cpyos_sd_recover_now(void) {
 // it. Same sequence the field's plain remount used, minus the unsafe raw call.
 extern "C" bool cpyos_sd_remount_plain_safe(void) {
   HalPowerManager::pauseSdWriters();
-  const bool parked = HalStorage::getInstance().quiesceForLightSleep();
+  const bool parked = HalStorage::getInstance().quiesceForRecovery();
   bool restored = false;
   if (parked) restored = HalStorage::getInstance().restoreAfterLightSleep(/*verifyWrites=*/false);
   HalPowerManager::resumeSdWriters();
@@ -283,6 +283,19 @@ bool HalStorage::quiesceForLightSleep() {
     unparkOpenHandles();
     return false;  // fail closed: never sleep with live descriptors
   }
+  parkedCardMounted = cpyos_sd_is_mounted();
+  parkedForLightSleep = true;
+  return true;
+}
+
+bool HalStorage::quiesceForRecovery() {
+  StorageLock lock;
+  // Same walk, but a handle whose offset cannot be read is not a reason to
+  // leave the card dead: this path only runs after the card already reported an
+  // I/O error, so every lseek() returns EIO. parkOpenHandles() has closed it and
+  // recorded offset 0; unparkOpenHandles() will reopen it and the owner's next
+  // read fails or restarts visibly.
+  (void)parkOpenHandles();
   parkedCardMounted = cpyos_sd_is_mounted();
   parkedForLightSleep = true;
   return true;
