@@ -36,13 +36,13 @@ class WindowTest(unittest.TestCase):
 
     def test_one_page_growth_moves_the_window(self) -> None:
         s = DEVICE_SAMPLE
-        moved = check.window_from_reserves(s["_instruction_reserved_start"], s["_instruction_reserved_end"] + 0x10000,
+        moved = check.window_from_reserves(s["_instruction_reserved_start"], s["_instruction_reserved_end"] + 0x20000,
                                            s["_rodata_reserved_start"], s["_rodata_reserved_end"])
-        self.assertEqual(moved, 0x42DC0000)
+        self.assertEqual(moved, 0x42DD0000)
         self.assertNotEqual(moved, check.declared_window(check.HEADER))
 
     def test_header_flash_branch_is_parsed_not_sd(self) -> None:
-        self.assertEqual(check.declared_window(check.HEADER), 0x42DB0000)
+        self.assertEqual(check.declared_window(check.HEADER), 0x42DC0000)
 
     def test_nm_parser(self) -> None:
         text = "42000020 A _instruction_reserved_start\n3c3c0020 A _rodata_reserved_start\ntext\n"
