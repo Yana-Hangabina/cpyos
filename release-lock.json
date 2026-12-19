@@ -1,14 +1,14 @@
 {
   "schema": 1,
-  "version": "0.8.11",
+  "version": "0.8.12",
   "dev_ref": "dev",
-  "dev_commit": "6c0bd2def887a6a120537fff48b78c428a6f5e48",
-  "public_base_commit": "9fb3b0dc56f7ccbbdd24361cc8776db72ae529f7",
+  "dev_commit": "5bf146de624c689e902c68125d88217a89819e07",
+  "public_base_commit": "52f624e773ef77f6975501b697686b56526e16a0",
   "private_component": {
     "repo": "Yana-Hangabina/cpyos-jjwxc",
-    "commit": "d1f2cc6098b2751cbbbe77a20107585953e1cf3c",
+    "commit": "d8b0b2f75ebe3b986cee871b77ed95595b24acf8",
     "pushed": true
   },
   "idf": "v6.1-dirty",
-  "created": "2026-12-14T22:55:29+08:00"
+  "created": "2026-12-20T02:06:33+08:00"
 }
