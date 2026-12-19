@@ -1,0 +1,20 @@
+{
+  "en": [
+    "New Editorial Paper and Ink v2 interface across the system",
+    "Reader footer shows chapter, page and chapter reading time",
+    "JJWXC detail pages show fuller metadata and work offline",
+    "Radio shutdown, settings writes and OTA checks are more robust",
+    "OTA downloads verify the release descriptor and SHA-256",
+    "PDF engine rebuilt for the new app window; update it once",
+    "25 new language keys; use the web installer for full packs"
+  ],
+  "zh": [
+    "全局换新 v2 界面与排版",
+    "阅读器底栏显示章节、页码与本章用时",
+    "晋江详情页资料更完整并支持离线查看",
+    "无线关闭、设置写入与 OTA 校验更稳健",
+    "OTA 下载新增发布描述与 SHA-256 校验",
+    "PDF 引擎按新窗口重建，升级后请更新一次",
+    "新增 25 个语言键，完整语言包请用网页刷机"
+  ]
+}

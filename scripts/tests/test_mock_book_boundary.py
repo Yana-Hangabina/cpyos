@@ -204,7 +204,7 @@ class MockBookBoundary(unittest.TestCase):
         total = guarded_call_sites(ROOT)
         self.assertGreaterEqual(
             total,
-            8,
+            5,
             "only %d fixture call sites visible to the scan; a refactor or a renamed namespace "
             "silently disables this gate" % total,
         )

@@ -53,6 +53,9 @@ DOMAIN_CORE_DIRS = (
 
 SOURCE_SUFFIXES = {".h", ".hpp", ".cpp", ".c"}
 SHARED_ROOTS = ("src", "lib")
+# The private JJWXC component is cloned into src/jjwxc by release CI, not carried
+# in this repository, so it has no baseline entries and is not audited here.
+EXCLUDED_PREFIXES = ("src/jjwxc/",)
 GENERATED_PATHS = {
     "lib/I18n/I18nKeys.h",
     "lib/I18n/I18nStrings.cpp",
@@ -119,7 +122,9 @@ def _source_files(root: pathlib.Path, roots):
         if not base.is_dir():
             continue
         for path in sorted(base.rglob("*")):
-            if path.suffix in SOURCE_SUFFIXES and path.relative_to(root).as_posix() not in GENERATED_PATHS:
+            rel = path.relative_to(root).as_posix()
+            if path.suffix in SOURCE_SUFFIXES and rel not in GENERATED_PATHS \
+                    and not rel.startswith(EXCLUDED_PREFIXES):
                 yield path
 
 

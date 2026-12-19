@@ -872,7 +872,7 @@ bool MyActivity::handleRecordTouch(const int x, const int y) {
       const int col = std::clamp((x - (contentX + pad)) / std::max(1, colW), 0, 6);
       const uint32_t ordinal = monday + static_cast<uint32_t>(col);
       if (ordinal <= today) {
-        activityManager.pushActivity(std::make_unique<ReadingDayDetailActivity>(renderer, mappedInput, ordinal));
+        activityManager.pushActivityWith<ReadingDayDetailActivity>(renderer, mappedInput, ordinal);
       }
     }
     return true;
@@ -902,7 +902,7 @@ bool MyActivity::handleRecordTouch(const int x, const int y) {
         selected >= layout.monthFirstOrdinal + static_cast<uint32_t>(layout.monthDays)) {
       selected = layout.monthFirstOrdinal;
     }
-    activityManager.pushActivity(std::make_unique<ReadingDayDetailActivity>(renderer, mappedInput, selected));
+    activityManager.pushActivityWith<ReadingDayDetailActivity>(renderer, mappedInput, selected);
     return true;
   }
 
