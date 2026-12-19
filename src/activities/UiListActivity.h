@@ -96,6 +96,15 @@ class UiListActivity : public Activity, protected UiAppHost {
   virtual void drawChrome();
   // Button hints, drawn after the app renders. Default: Back/Select/Up/Down.
   virtual void drawFooter();
+  // Editorial v2 list card opt-out: screens that draw their own card frame
+  // (Settings group cards, Library shelf) return false.
+  virtual bool usesCpyListCard() const { return true; }
+  // Recompute the v2 card frame from the current props (call after mutating
+  // props post-sync, e.g. a windowed TOC).
+  void measureCpyListCard(UiScreen& screen, const freeink::ui::ListProps& props);
+  void resetCpyListCard();
+  // Paint the v2 card ring; call after renderUi() in custom render overrides.
+  void paintCpyListCard();
   // Called after the UI canvas is complete and before displayBuffer(); debug
   // snapshot hooks use it to copy what is about to be shown.
   virtual void beforeDisplayHook() {}
@@ -139,4 +148,7 @@ class UiListActivity : public Activity, protected UiAppHost {
   freeink::ui::ListRevealAction swipeReveal{};
 
   const bool wantsTouchLongPress;
+  uint8_t cpyCardFlags_ = 0;
+  int16_t cpyCardHeight_ = 0;
+  freeink::ui::Rect cpyCardBand_{};
 };

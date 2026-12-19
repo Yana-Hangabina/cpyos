@@ -63,6 +63,10 @@ class Epub {
   std::string protectionError;
   // Cause of the last failed load(); see the public enum.
   LoadError loadError = LoadError::None;
+  // Why the most recent protected item read failed. Reset at the start of each
+  // read so a caller inspecting it after a false result sees this read only.
+  mutable freeink::content::ContentDecryptor::Failure lastDecryptFailure =
+      freeink::content::ContentDecryptor::Failure::None;
 
   bool findContentOpfFile(std::string* contentOpfFile, ZipFile* sharedZip = nullptr) const;
   bool parseContentOpf(BookMetadataCache::BookMetadata& bookMetadata, bool writeSpineEntries = true,
@@ -90,6 +94,8 @@ class Epub {
   const std::string& getSourcePath() const { return sourcePath; }
   // Empty unless the encrypted-entry accessor failed to open.
   const std::string& getProtectionError() const { return protectionError; }
+  // Why the last protected read failed; None for plain content or success.
+  freeink::content::ContentDecryptor::Failure getLastDecryptFailure() const { return lastDecryptFailure; }
   // True when this package carries encrypted entries and the per-book key was
   // opened (openProtection()). Used to decide whether the reader's plaintext
   // section/html caches may be left on the card after a session.

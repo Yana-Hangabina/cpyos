@@ -154,11 +154,11 @@ void AppVisibilitySettingsActivity::buildScreen(UiScreen& screen) {
     props.partialTrailingMinHeight = 24;
     props.separator = fui::SeparatorStyle::None;
     props.toggleCheckbox = false;
-    props.toggleWidth = 56;
-    props.toggleHeight = 32;
-    props.toggleRadius = 16;
-    props.toggleKnobRadius = 12;
-    props.toggleKnobInset = 3;
+    props.toggleWidth = 68;
+    props.toggleHeight = 38;
+    props.toggleRadius = 19;
+    props.toggleKnobRadius = 15;
+    props.toggleKnobInset = 4;
     props.toggleBorderWidth = 2;
   }
   const fui::Rect listBody = screen.body();

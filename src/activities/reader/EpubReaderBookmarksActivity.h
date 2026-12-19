@@ -43,6 +43,7 @@ class EpubReaderBookmarksActivity final : public UiListActivity {
   bool handleButtons() override;
 
   // Open the selected bookmark: finishes with a ProgressChangeResult for the reader.
+  void drawChrome() override;
   void openSelectedBookmark();
 
   void startRename();

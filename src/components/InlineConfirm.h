@@ -27,17 +27,20 @@ class InlineConfirm {
     const char* options[2] = {I18N.get(StrId::STR_CANCEL), confirmLabel != nullptr ? confirmLabel : tr(STR_CONFIRM)};
     // showMessage() puts the subject in the dialog's wrapped body band; the
     // heading stays the caption. Default index 0 = Cancel.
-    dialog_.showMessage(title, subject != nullptr ? subject : "", options, 2, 0, [this](const int index) {
-      auto confirmed = std::move(onConfirm_);
-      auto cancelled = std::move(onCancel_);
-      onConfirm_ = nullptr;
-      onCancel_ = nullptr;
-      if (index == 1) {
-        if (confirmed) confirmed();
-      } else if (cancelled) {
-        cancelled();
-      }
-    });
+    dialog_.showMessage(
+        title, subject != nullptr ? subject : "", options, 2, 0,
+        [this](const int index) {
+          auto confirmed = std::move(onConfirm_);
+          auto cancelled = std::move(onCancel_);
+          onConfirm_ = nullptr;
+          onCancel_ = nullptr;
+          if (index == 1) {
+            if (confirmed) confirmed();
+          } else if (cancelled) {
+            cancelled();
+          }
+        },
+        true);
   }
 
   bool active() const { return dialog_.isActive(); }

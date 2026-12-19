@@ -430,8 +430,13 @@ void configure(GfxRenderer& renderer, const uint8_t* pointSizes, const size_t co
     }
     return true;
   });
-  for (const uint8_t pt : kPointSizes) {
-    if (pt < 8 || !wanted[pt]) continue;
+  // Walk the requested set, not the ladder: a 125% UI scale asks for 13/15pt,
+  // which the ladder skips. Without those faces the preferred binding for role
+  // ids at that size has no target, and every raw id that relied on a ladder
+  // alias (NOTOSERIF_12 on the standby faces, NOTOSANS_12/14/16 elsewhere)
+  // loses its route and its text is skipped (2026-12-15 capture).
+  for (uint8_t pt = 8; pt <= READER_MAX_POINT_SIZE; ++pt) {
+    if (!wanted[pt]) continue;
     auto it = std::find_if(g_fonts.begin(), g_fonts.end(),
                            [pt](const RegisteredFont& entry) { return entry.pointSize == pt; });
     if (it == g_fonts.end()) {

@@ -41,6 +41,9 @@ class CrossPointWebServerActivity final : public Activity {
   // Set when re-entered after the heap-defrag reboot: skip mode selection, go
   // straight to Join Network, and don't reboot again.
   bool startInJoinNetwork = false;
+  // Find's 设备热点传输 button: enter straight into AP mode, skipping the
+  // mode picker.
+  bool startInHotspot = false;
 
   // Web server - owned by this activity
   std::unique_ptr<CrossPointWebServer> webServer;
@@ -92,8 +95,10 @@ class CrossPointWebServerActivity final : public Activity {
 
  public:
   explicit CrossPointWebServerActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
-                                       bool startInJoinNetwork = false)
-      : Activity("CrossPointWebServer", renderer, mappedInput), startInJoinNetwork(startInJoinNetwork) {}
+                                       bool startInJoinNetwork = false, bool startInHotspot = false)
+      : Activity("CrossPointWebServer", renderer, mappedInput),
+        startInJoinNetwork(startInJoinNetwork),
+        startInHotspot(startInHotspot) {}
   void onEnter() override;
   void onExit() override;
   void loop() override;

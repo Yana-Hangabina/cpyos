@@ -26,6 +26,7 @@ code = r'''
 #include "FreeInkUICore.h"
 #include "InxItemLayout.h"
 namespace fui=freeink::ui;
+namespace callbacks { template <typename Fn> void call(const char*, const Fn& fn) { if (fn) fn(); } }
 struct UITheme {static UITheme& getInstance(){static UITheme t;return t;} bool hasMainTabs()const{return true;}};
 struct MappedInputManager {
  enum class Button {NavPrevious,NavNext,Confirm,Back};
@@ -76,9 +77,9 @@ int main(){
   // A swipe clears the pressed interaction and moves by the actual drawn row count.
   auto layout=InxOptionGeometry::layout(safe,12,p.selectedIndex);
   auto row=layout.optionRect(1);input.snap.touchPressed=true;input.snap.touchX=row.x+5;input.snap.touchY=row.y+5;
-  p.handleInput(input,update);assert(p.selectedIndex==0);
+  p.handleInput(input,update);assert(p.selectedIndex==layout.first+1);
   input.snap={};input.snap.touchReleased=true;input.snap.touchX=input.snap.touchY=-1;input.swipe=MappedInputManager::SwipeDir::Up;
-  p.handleInput(input,update);assert(p.selectedIndex==layout.rows&&p.active&&calls==0);
+  p.handleInput(input,update);assert(p.selectedIndex==std::min(11,layout.first+1+layout.rows)&&p.active&&calls==0);
   assert(p.interactions.activeIndex()<0);p.publish(safe);
   input={};input.snap.touchReleased=true;input.snap.touchX=input.snap.touchY=-1;p.handleInput(input,update);
   assert(p.active&&calls==0);
@@ -88,7 +89,7 @@ int main(){
   assert(p.selectedIndex==0&&p.active&&calls==0);
   layout=InxOptionGeometry::layout(safe,12,0);row=layout.optionRect(1);
   input={};input.snap.touchPressed=true;input.snap.touchX=row.x+row.width/2;input.snap.touchY=row.y+row.height/2;
-  p.handleInput(input,update);assert(p.selectedIndex==0);
+  p.handleInput(input,update);assert(p.selectedIndex==layout.first+1);
   input.snap.touchPressed=false;input.snap.touchReleased=true;p.handleInput(input,update);
   assert(!p.active&&calls==1&&chosen==layout.first+1);assert(!p.handleInput(input,update));
   // A confirm held across entry must not activate on its inherited release;
@@ -201,7 +202,8 @@ with tempfile.TemporaryDirectory(prefix='touch-network-') as directory:
 
 wifi=(ROOT/'src/activities/network/WifiSelectionActivity.cpp').read_text()
 gfxl=ROOT/'lib/GfxRenderer/GfxRenderer.cpp'
-truncated=method(gfxl.read_text(),'std::string GfxRenderer::truncatedText').replace('GfxRenderer::truncatedText','truncatedText')
+truncated=method(gfxl.read_text(),'std::string GfxRenderer::truncatedText').replace('GfxRenderer::truncatedText','truncatedText',1).replace(
+    'const EpdFontFamily::Style style)','const EpdFontFamily::Style style = EpdFontFamily::REGULAR)',1)
 handlers='\n'.join(method(wifi,'WifiSelectionActivity::'+name) for name in ('onScanEvent','onCancelEvent','onReturnEvent','returnFromFailure'))
 trace=(ROOT/'test/inx_navigation/InxStyleParity.cpp').read_text().split('#ifdef UPSTREAM_THEME_PARITY')[0]
 code=trace+r'''
@@ -214,6 +216,7 @@ namespace UiHighDpiProfile {inline bool enabled=false;constexpr int buttonHeight
 enum class StrId {STR_CANCEL, STR_BACK};const char* translate(StrId id){return id==StrId::STR_BACK?"Back":"Cancel";}
 #define tr(id) translate(StrId::id)
 struct {int deletes=0,disconnects=0;void scanDelete(){++deletes;}void disconnect(){++disconnects;}} WiFi;
+namespace NetworkStartup { inline void dropAssociation() { ++WiFi.disconnects; } }
 struct WifiSelectionActivity {
  enum class WifiSelectionState {NETWORK_ERROR,SCANNING,NETWORK_LIST,AUTO_CONNECTING,CONNECTING,CONNECTION_FAILED,FORGET_PROMPT};
  WifiSelectionState state=WifiSelectionState::NETWORK_LIST;
@@ -222,6 +225,7 @@ struct WifiSelectionActivity {
  struct {void clearTapFlash(){}} app;
  struct {bool hasTouch()const{return true;}} mappedInput;
  void closeRouting(){}void startWifiScan(){++scans;state=WifiSelectionState::SCANNING;}
+ void rebuildNetworkRowItems(){}
  void requestUpdate(){++updates;}void onComplete(bool ok){assert(!ok);completed=true;}
  void showNetworkListFromAutoConnect(){autoConnecting=false;state=WifiSelectionState::NETWORK_LIST;}
  static void onScanEvent(const fui::ActionEvent&,void*);static void onCancelEvent(const fui::ActionEvent&,void*);

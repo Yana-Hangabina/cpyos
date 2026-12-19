@@ -25,10 +25,11 @@ constexpr ThemeMetrics makeValues() {
 
   // Sized so the three-digit worst case ("100") lives inside the cavity at
   // this profile's digit font: measured 46px for UI_10, cavity = width - 6.
-  metrics.batteryWidth = UiHighDpiProfile::enabled ? 64 : 46;
-  metrics.batteryHeight = 26;
+  // The high-DPI capsule includes the mock's 4 px terminal nub on its right.
+  metrics.batteryWidth = UiHighDpiProfile::enabled ? 68 : 46;
+  metrics.batteryHeight = UiHighDpiProfile::enabled ? 28 : 26;
 
-  metrics.headerHeight = UiHighDpiProfile::enabled ? 112 : 84;
+  metrics.headerHeight = UiHighDpiProfile::enabled ? 104 : 84;
   metrics.batteryBarHeight = UiHighDpiProfile::enabled ? 48 : 36;
   metrics.headerSidePadding = 32;
   metrics.headerUnderlineSize = 0;  // the 1px hairline is drawn explicitly
@@ -39,33 +40,37 @@ constexpr ThemeMetrics makeValues() {
 
   metrics.contentSidePadding = 32;
 
-  metrics.listRowHeight = UiHighDpiProfile::enabled ? 96 : 64;
-  metrics.listWithSubtitleRowHeight = UiHighDpiProfile::enabled ? 128 : 80;
+  metrics.listRowHeight = UiHighDpiProfile::enabled ? 92 : 64;
+  metrics.listWithSubtitleRowHeight = UiHighDpiProfile::enabled ? 124 : 80;
   metrics.listRowGap = 0;
   metrics.listRowRadius = 0;      // full-width hairline rows
   metrics.listInset = 0;
   metrics.listSidePadding = 32;
-  metrics.listSelectionStyle = 0;  // InvertFill
-  metrics.listScrollWidth = 6;
+  // Editorial v2: selected rows are a dither wash plus a hairline outline and
+  // a 4px ink bar, never a full inversion (a solid black slab swallows the
+  // icon and makes every list look like a button).
+  metrics.listSelectionStyle = 1;  // LightPill
+  metrics.listScrollWidth = 11;
   metrics.listScrollSide = 0;
   metrics.listTitleBold = false;
   metrics.listSeparatorStyle = 1;  // Solid hairline
   metrics.listValueMaxWidth = 240;
   metrics.listSelectionCoversScrollReservation = true;
 
-  metrics.menuRowHeight = UiHighDpiProfile::enabled ? 96 : 64;
+  metrics.menuRowHeight = UiHighDpiProfile::enabled ? 92 : 64;
   metrics.menuSpacing = 0;
 
   // Sub-tab strips (settings sort rows etc.), not the main bottom bar — the
   // main bar's height comes from mainTabBarHeight() above.
   metrics.tabBarHeight = UiHighDpiProfile::enabled ? 96 : 60;
   metrics.tabSpacing = 8;
-  // Pond v5 mast: page label left, date/clock/battery right. 80 px replaces the
-  // old 88 title + 48 status pair, giving the content the design's top edge.
-  metrics.mainTabTitleHeight = UiHighDpiProfile::enabled ? 72 : 64;
+  // Masthead: page title left, date/clock/battery right. 82 px gives the
+  // serif page title its full line box (the 72 px band clipped the bold face's
+  // ascenders at 125 %), and still leaves the content the design's top edge.
+  metrics.mainTabTitleHeight = UiHighDpiProfile::enabled ? 82 : 64;
 
-  metrics.scrollBarWidth = 6;
-  metrics.scrollBarRightOffset = 4;
+  metrics.scrollBarWidth = 11;
+  metrics.scrollBarRightOffset = 9;
 
   metrics.homeTopPadding = 56;
   metrics.homeCoverHeight = 226;
@@ -111,8 +116,8 @@ constexpr ThemeMetrics makeValues() {
   metrics.textFieldCursorThickness = 3;
   metrics.textFieldLineEndOffset = 0;
 
-  metrics.controlRadius = 16;
-  metrics.sheetRadius = 24;
+  metrics.controlRadius = 22;
+  metrics.sheetRadius = 26;
   metrics.capsuleRadius = 255;
 
   metrics.progressBarHeight = 16;
@@ -127,13 +132,13 @@ inline constexpr ThemeMetrics values = makeValues();
 class CpyTheme final : public UpstreamStyleTheme {
  public:
   // The CPY artwork and metrics were authored against Read Pico's 684x1216
-  // logical frame, so name it explicitly there. Any other panel lays out from
-  // its own logical size; reusing this spec on a panel with a different logical
-  // shape would letterbox the UI (the Metalio Plus happens to report the same
-  // 684x1216 today, but its theme must not depend on that). An empty spec means
-  // "design size == native size", which still honours the user scale.
+  // logical frame. Both shipping high-DPI targets (Read Pico and the Metalio
+  // Plus port) present that same logical frame, so name it for the whole
+  // high-DPI profile: the serif masthead, the 33 px scroll gutter and the
+  // 92 px rows are all authored in that space. A future panel with a different
+  // logical shape must add its own spec here rather than inherit this one.
   ui_viewport::DesignSpec uiDesignSpec() const override {
-#if defined(CROSSMUX_UI_PROFILE_HIGH_DPI) && FREEINK_DEVICE_READPICO
+#if defined(CROSSMUX_UI_PROFILE_HIGH_DPI)
     return {684, 1216};
 #else
     return {};
@@ -161,8 +166,11 @@ class CpyTheme final : public UpstreamStyleTheme {
                       const std::function<UIIcon(int index)>& rowIcon, int rowSpacing = -1) const override;
   MenuRowGeometry getMenuRowGeometry(const GfxRenderer& renderer, const Rect& rect, int selectedIndex,
                                      int rowCount) const override;
+  void drawActionButton(const GfxRenderer& renderer, Rect rect, const char* label, bool active = false) const override;
   void drawOptionPopup(const GfxRenderer& renderer, const char* title, const char* headline, int headlineHeight,
-                       const std::vector<std::string>& options, int selectedIndex) const override;
+                       const std::vector<std::string>& options, int selectedIndex,
+                       bool confirmStyle = false, uint32_t checkMask = 0,
+                       uint32_t checkedMask = 0) const override;
   void drawMainTabBar(const GfxRenderer& renderer, Rect rect, MainTab selected) const override;
   void drawMainTabStatusBar(const GfxRenderer& renderer, Rect rect) const override;
   void drawMainTabTitle(const GfxRenderer& renderer, Rect rect, const char* title, bool masthead = false) const override;
@@ -217,6 +225,9 @@ class CpyTheme final : public UpstreamStyleTheme {
   // band. Percentage sits INSIDE the pill, split-colour at the fill edge; when
   // the fill is too narrow to hold the text it moves to the pill's right.
   static void drawBatteryPill(const GfxRenderer& renderer, int right, int top, bool showPercent);
+  // Editorial v2 row selection: dither wash + 2 px ink ring + left ink bar.
+  // Shared by the theme lists and the Jinjiang screens so they stay identical.
+  static void drawSelectionRow(const GfxRenderer& renderer, Rect row);
 
   // Reader status bar: use the same capsule as the header chrome, so the number
   // sits inside it there too. The rect's width/height are the pill metrics.

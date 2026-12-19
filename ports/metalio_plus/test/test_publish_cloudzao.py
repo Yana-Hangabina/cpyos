@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import io
+import json
 import pathlib
 import sys
 import struct
@@ -119,6 +120,24 @@ class MarketImageTest(unittest.TestCase):
         self.assertEqual(captured["fields"]["version"], "0.8.9-e4p")
         self.assertEqual(captured["fields"]["versionStatus"], "latest")
         self.assertEqual(captured["path"], factory)
+
+    def test_market_descriptor_must_describe_a_factory_image(self) -> None:
+        factory = self.write("factory.bin", make_factory(make_app()))
+        image = publish.load_image(factory, "0.8.9-e4p")
+        descriptor = {
+            "schemaVersion": 1, "product": "cpyos", "boardId": "plus", "chipId": 32,
+            "layoutKey": "a" * 64, "appVersion": "0.8.9-e4p", "artifactKind": "ota-app",
+            "capabilities": [], "dependencies": [], "sha256": image.sha256,
+            "size": len(image.data), "primaryArtifact": factory.name,
+        }
+        wrong_kind = self.write("descriptor.json", json.dumps(descriptor).encode())
+        with self.assertRaises(SystemExit):
+            publish.validate_descriptor_for_image(image, wrong_kind)
+        descriptor["artifactKind"] = "factory"
+        descriptor["boardId"] = "readpico"
+        wrong_board = self.write("descriptor-board.json", json.dumps(descriptor).encode())
+        with self.assertRaises(SystemExit):
+            publish.validate_descriptor_for_image(image, wrong_board)
 
     def test_main_refuses_an_app_only_upload(self) -> None:
         app = self.write("app.bin", make_app())

@@ -70,6 +70,10 @@ class StandbyFace {
   // navigation responsive.
   virtual bool wantsGrayscale() const { return false; }
 
+  // True when the face already paints its own bottom-left footer pill, so
+  // StandbyActivity skips the 浅睡/深睡 state capsule there.
+  virtual bool hasBottomLeftFooterPill() const { return false; }
+
   // Note on per-orientation availability: StandbyActivity decides whether to
   // include a face in the active rotation via the `FaceEntry::isAvailable
   // (sw, sh)` predicate declared in StandbyActivity.cpp's face table. Faces

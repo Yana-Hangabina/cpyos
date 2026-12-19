@@ -21,7 +21,7 @@ EpubReaderChapterSelectionActivity::EpubReaderChapterSelectionActivity(GfxRender
                                                                        const int currentSpineIndex,
                                                                        const int currentTocIndex,
                                                                        const bool showOrdinals)
-    : UiListActivity("EpubReaderChapterSelection", renderer, mappedInput, false, true),
+    : UiListActivity("EpubReaderChapterSelection", renderer, mappedInput),
       epub(epub),
       currentSpineIndex(currentSpineIndex),
       currentTocIndex(currentTocIndex),
@@ -88,7 +88,13 @@ void EpubReaderChapterSelectionActivity::refreshTocWindow(const int start) {
     fui::ListItem item;
     item.label = windowLabels[i].c_str();
     item.actionValue = static_cast<int16_t>(clamped + i);
-    if (cpy && clamped + i == currentToc) item.value = tr(STR_CURRENT_CHAPTER);
+    if (cpy && clamped + i == currentToc) {
+      // Design 06: the chapter being read keeps the whole-row fill and the
+      // bold label even when the cursor moves off it; the tail reads 「当前」.
+      item.value = tr(STR_CURRENT);
+      item.bold = true;
+      item.state = fui::StateSelected;
+    }
     windowItems[i] = item;
   }
   windowStart = clamped;
@@ -98,7 +104,7 @@ void EpubReaderChapterSelectionActivity::refreshTocWindow(const int start) {
     int count;
   } prewarmCtx{windowLabels, windowCount};
   renderer.prewarmFallbackText(
-      uiScaleSpec(true).bodyFontId,
+      uiScaleSpec(false).bodyFontId,
       [](const void* ctx, uint32_t i) -> const char* {
         const auto* c = static_cast<const PrewarmCtx*>(ctx);
         return i < static_cast<uint32_t>(c->count) ? c->labels[i].c_str() : nullptr;
@@ -148,7 +154,7 @@ bool EpubReaderChapterSelectionActivity::handleButtons() {
 }
 
 void EpubReaderChapterSelectionActivity::buildScreen(UiScreen& screen) {
-  const auto& metrics = uiThemeMetrics(true);
+  const auto& metrics = uiThemeMetrics(false);
   const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
   // Content: the safe area minus the header band drawChrome paints the title in.
   screen.setContentMarginFromScreen(fui::Insets{
@@ -176,12 +182,13 @@ void EpubReaderChapterSelectionActivity::buildScreen(UiScreen& screen) {
   refreshTocWindow(nav.top);
   props.items = windowItems;
   props.itemsWindowFirst = static_cast<uint16_t>(windowStart);
+  measureCpyListCard(screen, props);
   screen.list(props);
 }
 
 void EpubReaderChapterSelectionActivity::drawChrome() {
-  const auto& metrics = uiThemeMetrics(true);
+  const auto& metrics = uiThemeMetrics(false);
   const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
-  GUI.drawHeaderWithStyle(renderer, Rect{safe.x, safe.y + metrics.topPadding, safe.width, metrics.headerHeight},
-                          tr(STR_SELECT_CHAPTER), nullptr, true, true);
+  GUI.drawHeader(renderer, Rect{safe.x, safe.y + metrics.topPadding, safe.width, metrics.headerHeight},
+                 tr(STR_SELECT_CHAPTER));
 }

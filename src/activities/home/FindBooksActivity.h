@@ -7,12 +7,13 @@
 #include "JjwxcSignInReminderPopup.h"
 #endif
 
-// Third main tab: a source directory, not a merged ranking (Pond v5 frame 08).
-// A top row opens the way books arrive on the card (the web upload page), then
-// one card per source with its own status lamp and its real entry points
-// (JJWXC shows shelf / discover / search / login inline).
+// Third main tab: a source directory, not a merged ranking (Pond v5 frame 08 /
+// Editorial Paper & Ink 03). One outlined arrival card holds the LAN web
+// transfer (status dot, Wi-Fi line, 开启, then hotspot / USB-drive buttons);
+// below it a single outlined card lists every source as a divided row with a
+// status dot, the source name, an honest status line and one action pill.
 //
-// Nothing here invents a count: this screen never reads the shelf, so the cards
+// Nothing here invents a count: this screen never reads the shelf, so the rows
 // say "会话有效" / "未登录" (or the local/OPDS description) and the lamp only
 // reports what the firmware can verify locally — a stored session file, never
 // "the server still accepts it".
@@ -37,27 +38,21 @@ class FindBooksActivity final : public Activity {
   // compile-time source gating can shorten.
   enum class Action : uint8_t {
     None,
-    Transfer,       // top row: the web upload page
-    JjwxcApp,       // 晋江 app, landing on its menu (the source card's primary)
-    JjwxcShelf,     // 晋江 app, landing on its shelf
-    JjwxcDiscover,  // 晋江 app, landing on discovery
-    JjwxcSearch,    // 晋江 app, landing on search
-    JjwxcAccount,   // 晋江 app, landing on login/account
-    WeRead,         // 微信读书 app, shelf
-    WeReadAccount,  // 微信读书 app, manage/account tab (QR page when signed out)
-    LocalBrowser,   // file browser at the card root
-    LocalTransfer,  // same web upload page, as the local card's second pill
-    Opds,           // OPDS server list / browser
+    Transfer,      // arrival card: the web upload page
+    Hotspot,       // arrival card: start the transfer in AP mode
+    UsbDrive,      // arrival card: expose the card as a USB drive
+    JjwxcApp,      // 晋江 app, landing on its menu (the row's action)
+    WeRead,        // 微信读书 app, shelf
+    LocalBrowser,  // file browser at the card root
+    Opds,          // OPDS server list / browser
   };
 
   static constexpr int kMaxRows = 5;
-  static constexpr int kMaxPills = 4;
+  // 开启 + the two transport buttons on the arrival card; source rows use one.
+  static constexpr int kMaxPills = 3;
 
   int rowCount() const;
   static Action primaryFor(int row);
-  static Action secondaryFor(int row);
-  static Action tertiaryFor(int row);
-  static Action quaternaryFor(int row);
   StrId labelFor(Action action) const;
 
   // Reads the local session state once per entry: the cards' lamps and status
@@ -65,7 +60,6 @@ class FindBooksActivity final : public Activity {
   void refreshSourceState();
   void openAction(Action action);
   void openJjwxc(Action action);
-
   int selected_ = 0;
   bool jjwxcSession_ = false;
   bool wereadSession_ = false;

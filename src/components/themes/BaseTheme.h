@@ -344,7 +344,7 @@ class BaseTheme {
   virtual void drawButtonHints(GfxRenderer& renderer, const char* btn1, const char* btn2, const char* btn3,
                                const char* btn4) const;
   bool buttonHintsVisible() const;
-  void drawActionButton(const GfxRenderer& renderer, Rect rect, const char* label, bool active = false) const;
+  virtual void drawActionButton(const GfxRenderer& renderer, Rect rect, const char* label, bool active = false) const;
   // Shared by every theme's drawButtonHints(): centres a hint label in its box,
   // wrapping to two lines rather than overflowing when it's too wide to fit.
   static void drawHintLabel(const GfxRenderer& renderer, int fontId, const char* label, int x, int boxWidth, int boxTop,
@@ -487,7 +487,9 @@ class BaseTheme {
   // the options; headlineHeight is its pre-measured band height (0 with no headline),
   // supplied by the caller so the dialog geometry matches the option hit rects.
   virtual void drawOptionPopup(const GfxRenderer& renderer, const char* title, const char* headline, int headlineHeight,
-                               const std::vector<std::string>& options, int selectedIndex) const;
+                               const std::vector<std::string>& options, int selectedIndex,
+                               bool confirmStyle = false, uint32_t checkMask = 0,
+                               uint32_t checkedMask = 0) const;
   static void drawStatusBar(GfxRenderer& renderer, const float bookProgress, const int currentPage, const int pageCount,
                             std::string title, const int paddingBottom = 0, const int textYOffset = 0,
                             const bool fillMargin = true, const bool isPageBookmarked = false,

@@ -31,7 +31,9 @@
 #include <TrustedTime.h>
 #include <VectorFontSupport.h>
 #include <WiFi.h>
+#if !defined(SIMULATOR)
 #include <esp_phy_init.h>
+#endif
 #include <esp_wifi.h>
 #include <time.h>
 #include <XteinkDetect.h>
@@ -50,6 +52,7 @@
 #include "CrossPointSettings.h"
 #include "FontHealth.h"
 #include "NetworkStartup.h"
+#include "system/SystemExecutor.h"
 #include <MemoryLedger.h>
 #include "FontRestorePolicy.h"  // the pairing rule for NetworkStartup's render-memory reclaim
 #include "CrossPointState.h"
@@ -87,6 +90,7 @@
 #include "activities/Activity.h"
 #include "activities/ActivityManager.h"
 #include "activities/home/FindBooksActivity.h"
+#include "activities/util/FrontlightPanelActivity.h"
 #include "activities/reader/EpubReaderActivity.h"
 #include "activities/home/MyActivity.h"
 #include "activities/library/LibraryListActivity.h"
@@ -1269,6 +1273,9 @@ void setup() {
   // keeps them on the same rules -- SNTP hold, modem-sleep policy, affordability
   // and the render-memory reclaim -- instead of writing a second, weaker version.
   NetworkStartup::registerRenderer(&renderer);
+  if (!system_executor::start()) {
+    LOG_ERR("SYS", "system executor failed to start; privileged flash/radio work will be refused");
+  }
 #if defined(BOARD_HAS_PSRAM) && !defined(SIMULATOR)
   if (wolfSSL_SetAllocators(wcAllocPsram, wcFreePsram, wcReallocPsram) != 0) {
     LOG_ERR("TLS", "wolfSSL rejected the PSRAM allocators; using the default heap");
@@ -1762,19 +1769,31 @@ void setup() {
   if (const char* startAt = std::getenv("CPYOS_SIM_START_AT")) {
     const std::string target(startAt);
     if (target == "my") {
-      activityManager.goToMy();
+      // The tab must ride the constructor: onEnter() re-derives tab_ from
+      // initialTab_, so a debugSetTab() before the first loop() is overwritten.
       const char* tabText = std::getenv("CPYOS_SIM_MY_TAB");
-      const int tab = tabText ? std::atoi(tabText) : 0;
-      if (auto* current = activityManager.currentActivityPtr()) current->debugSetTab(tab);
+      const int tab = tabText ? std::atoi(tabText) : 2;
+      // replaceActivityWith() already prepends renderer/input.
+      activityManager.replaceActivityWith<MyActivity>(tab);
     } else if (target == "settings") {
       activityManager.goToSettings();
     } else if (target == "library") {
       activityManager.goToLibrary();
+    } else if (target == "find") {
+      activityManager.goToFindBooks();
+    } else if (target == "reader") {
+      // Needs a real book: CPYOS_SIM_BOOK is an SD-absolute path (the fixture
+      // card ships the demo EPUBs under /Books).
+      if (const char* book = std::getenv("CPYOS_SIM_BOOK")) {
+        activityManager.goToReader(book);
+      }
     } else if (target == "stats") {
       activityManager.goToReadingStatsMenu();
     } else if (target == "keyboard") {
       activityManager.pushActivity(
           makeUniqueNoThrow<KeyboardEntryActivity>(renderer, mappedInputManager, "Test", "", 64, InputType::Text));
+    } else if (target == "control") {
+      activityManager.replaceActivityWith<FrontlightPanelActivity>();
     }
   }
 #endif
@@ -2036,12 +2055,32 @@ void loop() {
         } else {
           LOG_ERR("UI", "usage: CMD:UISCALE <100..125>");
         }
+      } else if (cmd.startsWith("UIFONT")) {
+        // Bench: 0 Compact, 1 Standard, 2 Large, 3 ExtraLarge. Design-parity
+        // captures are taken at Standard, where the mock's type scale lands.
+        const int value = cmd.substring(6).toInt();
+        if (value >= 0 && value <= 3) {
+          SETTINGS.uiFontScale = static_cast<uint8_t>(value);
+          {
+            RenderLock lock;
+            typography::apply(renderer, SETTINGS.uiFontScale);
+          }
+          SETTINGS.saveToFile();
+          LOG_INF("UI", "ui font scale %u", static_cast<unsigned>(SETTINGS.uiFontScale));
+          activityManager.requestUpdate();
+        } else {
+          LOG_ERR("UI", "usage: CMD:UIFONT <0..3>");
+        }
       } else if (cmd == "UIVIEWPORT") {
         const auto vp = renderer.uiViewport();
         LOG_INF("UI", "activity=%s space=%s native=%dx%d design=%dx%d scale=%u/1000",
                 activityManager.currentActivityPtr() ? activityManager.currentActivityPtr()->debugName() : "(none)",
                 renderer.isUiSpace() ? "ui" : "native", renderer.getNativeWidth(), renderer.getNativeHeight(),
                 vp.width, vp.height, vp.scalePermille);
+      } else if (cmd.startsWith("SCROLL ")) {
+        // CMD:SCROLL <delta>: move a scrolling page's viewport, so the part of
+        // the document below the fold can be captured without a finger.
+        if (auto* activity = activityManager.currentActivityPtr()) activity->debugScroll(cmd.substring(7).toInt());
       } else if (cmd == "BACK") {
         if (auto* activity = activityManager.currentActivityPtr()) activity->debugBack();
       } else if (cmd == "SCREENSHOT") {
@@ -2543,6 +2582,15 @@ void loop() {
         // Bench: raise the shutdown card without a physical hold.
         LOG_ERR("PWR", "serial CMD:PWROFFDEMO");
         activityManager.pushActivityWith<PowerOffActivity>(renderer, mappedInputManager);
+      } else if (cmd == "CONTROLCENTER") {
+        // Bench: open the global control center without the top-edge swipe.
+        if (activityManager.currentActivityPtr() &&
+            strcmp(activityManager.currentActivityPtr()->debugName(), "FrontlightPanel") != 0) {
+          activityManager.pushActivityWith<FrontlightPanelActivity>(renderer, mappedInputManager);
+        }
+      } else if (cmd == "TOASTDEMO") {
+        // Bench: paint the v2 bottom capsule over the current page.
+        GUI.drawPopup(renderer, "\xE5\xB7\xB2\xE5\x90\x8C\xE6\xAD\xA5 3 \xE6\x9C\xAC\xE4\xB9\xA6\xE4\xB8\x8E\xE4\xBA\x91\xE7\xAB\xAF\xE8\xBF\x9B\xE5\xBA\xA6");
       } else if (cmd == "FEXTCANCEL") {
         if (auto* activity = activityManager.currentActivityPtr()) activity->debugCancel();
       } else if (cmd == "ROWDOWN" || cmd == "ROWUP") {
@@ -2954,6 +3002,7 @@ void loop() {
           // join in this boot.
           NetworkStartup::setJoinSecurityVariant(0);
         }
+#if !defined(SIMULATOR)
       } else if (cmd == "PHYRESET") {
         // Device-side recovery for a radio that associates nowhere: the PHY calibration
         // lives in NVS, survives every reflash, and a bad-but-valid blob is not re-derived
@@ -2962,6 +3011,7 @@ void loop() {
         logSerial.printf("PHYRESET erase=%d, rebooting\n", static_cast<int>(err));
         delay(300);
         esp_restart();
+#endif
       } else if (cmd == "WIFINVS") {
         // Wipes the driver's own NVS configuration (not the credential store, which is a
         // card file). Same reason: a stale blob the firmware never wrote. Goes through the
@@ -2984,6 +3034,7 @@ void loop() {
           WIFI_STORE.setLastConnectedSsid(cred->ssid);
           logSerial.printf("WIFILAST ok idx=%d\n", idx);
         }
+#if !defined(SIMULATOR)
       } else if (cmd == "WIFISCAN") {
         // Per-BSSID view of what the air actually advertises. One SSID can carry several
         // BSSIDs with different security, and the join picks one of them; without this the
@@ -3003,6 +3054,7 @@ void loop() {
                            static_cast<int>(WiFi.channel(i)), b ? b[4] : 0, b ? b[5] : 0);
         }
         WiFi.scanDelete();
+#endif
       } else if (cmd == "WIFI") {
         activityManager.pushActivityWith<WifiSelectionActivity>(renderer, mappedInputManager, false, false);
 #if defined(BOARD_HAS_PSRAM)
@@ -3093,7 +3145,12 @@ void loop() {
         LOG_INF("SLP", "auto-sleep demo: Quick Resume selected; expecting the night screen");
         activityManager.goToSleep(true);
         SETTINGS.deepSleepStyle = savedStyle;
-      } else if (cmd == "STANDBY") {
+      } else if (cmd.startsWith("STANDBY")) {
+        // Optional face argument for the screenshot bench: 0 duck, 1 sloppy
+        // clock, 2 calendar, 3 custom image. Not persisted — the overlay picks
+        // the face when it opens, so a reboot restores the stored style.
+        const int space = cmd.indexOf(' ');
+        if (space > 0) SETTINGS.standbyStyle = static_cast<uint8_t>(cmd.substring(space + 1).toInt());
         activityManager.goToReaderStandby();
       } else if (cmd == "WAKE") {
         activityManager.debugWakeStandby();
@@ -3457,6 +3514,19 @@ void loop() {
         if (auto* activity = activityManager.currentActivityPtr()) activity->debugResumeJjwxcCacheQueue();
       } else if (cmd == "JJCACHESTATUS") {
         if (auto* activity = activityManager.currentActivityPtr()) activity->debugJjwxcCacheQueueStatus();
+#if defined(BOARD_HAS_PSRAM) && defined(CROSSPOINT_BOOKSOURCE_JJWXC)
+      } else if (cmd.startsWith("JJCACHEBADGE")) {
+        // Bench: pin the masthead's cache capsule without a live queue.
+        int state = 0;
+        unsigned count = 0;
+        if (sscanf(cmd.c_str() + 12, "%d %u", &state, &count) >= 1 && state >= 0 && state <= 3) {
+          jjwxc_cache_service::debugSetBadge(static_cast<uint8_t>(state), count);
+          activityManager.requestUpdate();
+          logSerial.printf("JJCACHEBADGE state=%d count=%u\n", state, count);
+        } else {
+          logSerial.printf("usage: CMD:JJCACHEBADGE <0 none|1 working|2 paused|3 done> [count]\n");
+        }
+#endif
       } else if (cmd == "EMOJI") {
         // Temporary on-device probe for the bundled emoji fallback: the message
         // page draws through drawText(), so this exercises font + per-run split.

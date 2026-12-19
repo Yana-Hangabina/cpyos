@@ -139,6 +139,72 @@ bool parseSha256(const char* text, uint8_t out[32]) {
   return true;
 }
 
+OtaUpdater::OtaUpdaterError validateOtaDescriptor(const ReleaseJsonParser& parser, const std::string& tag,
+                                                  uint8_t shaOut[32]) {
+  if (parser.descriptorInvalid()) {
+    LOG_ERR("OTA", "Release descriptor is malformed");
+    return OtaUpdater::JSON_PARSE_ERROR;
+  }
+  if (!parser.foundDescriptor()) {
+    LOG_ERR("OTA", "Release manifest has no release descriptor");
+    return OtaUpdater::JSON_PARSE_ERROR;
+  }
+  if (parser.getDescriptorSchemaVersion() != 1) {
+    LOG_ERR("OTA", "Unsupported release descriptor schemaVersion %u",
+            static_cast<unsigned>(parser.getDescriptorSchemaVersion()));
+    return OtaUpdater::JSON_PARSE_ERROR;
+  }
+  if (std::strcmp(parser.getDescriptorProduct(), "cpyos") != 0) {
+    LOG_ERR("OTA", "Release descriptor product mismatch: %s", parser.getDescriptorProduct());
+    return OtaUpdater::JSON_PARSE_ERROR;
+  }
+  const char* boardName = board_tag::boardName();
+  const size_t boardLen = board_tag::boardNameLen();
+  const std::string_view board(boardName, boardLen);
+  const char* expectedBoard = nullptr;
+  uint32_t expectedChip = 0;
+  if (board == "readpico") {
+    expectedBoard = "readpico";
+    expectedChip = 9;  // ESP32-S3
+  } else if (board == "metalio_eink4") {
+    expectedBoard = "plus";
+    expectedChip = 32;  // ESP32-S31
+  }
+  if (expectedBoard == nullptr) {
+    LOG_ERR("OTA", "Release descriptor cannot identify board %.*s", static_cast<int>(boardLen), boardName);
+    return OtaUpdater::WRONG_DEVICE_ERROR;
+  }
+  if (std::strcmp(parser.getDescriptorBoardId(), expectedBoard) != 0) {
+    LOG_ERR("OTA", "Release descriptor board %s does not match %s", parser.getDescriptorBoardId(), expectedBoard);
+    return OtaUpdater::WRONG_DEVICE_ERROR;
+  }
+  if (parser.getDescriptorChipId() != expectedChip) {
+    LOG_ERR("OTA", "Release descriptor chipId %u does not match %u",
+            static_cast<unsigned>(parser.getDescriptorChipId()), static_cast<unsigned>(expectedChip));
+    return OtaUpdater::WRONG_DEVICE_ERROR;
+  }
+  if (std::strcmp(parser.getDescriptorArtifactKind(), "ota-app") != 0) {
+    LOG_ERR("OTA", "Release descriptor artifactKind %s is not installable over OTA",
+            parser.getDescriptorArtifactKind());
+    return OtaUpdater::WRONG_DEVICE_ERROR;
+  }
+  if (std::strcmp(parser.getDescriptorAppVersion(), tag.c_str()) != 0) {
+    LOG_ERR("OTA", "Release descriptor appVersion %s does not match tag %s", parser.getDescriptorAppVersion(),
+            tag.c_str());
+    return OtaUpdater::JSON_PARSE_ERROR;
+  }
+  if (parser.getDescriptorSize() == 0 || parser.getDescriptorSize() != parser.getFirmwareSize()) {
+    LOG_ERR("OTA", "Release descriptor size %u does not match firmware asset %u",
+            static_cast<unsigned>(parser.getDescriptorSize()), static_cast<unsigned>(parser.getFirmwareSize()));
+    return OtaUpdater::JSON_PARSE_ERROR;
+  }
+  if (!parseSha256(parser.getDescriptorSha256(), shaOut)) {
+    LOG_ERR("OTA", "Release descriptor sha256 is not a valid digest");
+    return OtaUpdater::JSON_PARSE_ERROR;
+  }
+  return OtaUpdater::OK;
+}
+
 bool validPackAssetName(const char* name) {
   if (name == nullptr || name[0] == '\0') return false;
   for (const char* p = name; *p != '\0'; ++p) {
@@ -299,6 +365,7 @@ OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate(const Channel requestedCh
   packUpdates = false;
   phase = Phase::Firmware;
   manifestUrl.clear();
+  otaSha256Valid = false;
 #ifndef CPYOS_OTA_MANIFEST_URL
   const char* channelQuery = channel == Channel::Nightly ? "&channel=nightly" : "";
   const char* const primaryHost = CrossMuxEndpoints::host();
@@ -420,10 +487,17 @@ OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate(const Channel requestedCh
     return NO_UPDATE;
   }
 
+  uint8_t descriptorSha[32] = {};
+  const OtaUpdaterError descriptorResult =
+      validateOtaDescriptor(*releaseParser, releaseParser->getTagName(), descriptorSha);
+  if (descriptorResult != OK) return descriptorResult;
+
   latestVersion = releaseParser->getTagName();
   otaUrl = releaseParser->getFirmwareUrl();
   otaSize = releaseParser->getFirmwareSize();
   totalSize = otaSize;
+  std::memcpy(otaSha256, descriptorSha, sizeof(otaSha256));
+  otaSha256Valid = true;
   updateAvailable = true;
   releaseNoteCount = releaseParser->getReleaseNoteCount();
 
@@ -802,6 +876,10 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
   processedSize = 0;
   int lastReportedPct = -1;
   bool flashOk = true;
+  mbedtls_sha256_context shaCtx;
+  mbedtls_sha256_init(&shaCtx);
+  mbedtls_sha256_starts(&shaCtx, 0);
+  bool hashOk = true;
   // The image streams in chunks; only the first bytes carry the header. Buffer
   // the first 14 bytes so we can read chip_id (esp_image_header_t offset 12)
   // and reject a wrong-MCU image before it overwrites the OTA partition.
@@ -833,6 +911,10 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
       wrongBoard = true;
       return false;  // abort before selecting the incomplete image as bootable
     }
+    if (hashOk && mbedtls_sha256_update(&shaCtx, data, len) != 0) {
+      hashOk = false;
+      return false;
+    }
     if (esp_ota_write(otaHandle, data, len) != ESP_OK) {
       flashOk = false;
       return false;  // abort the transfer
@@ -850,6 +932,10 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
     }
     return true;
   });
+
+  uint8_t digest[32] = {};
+  const bool digestReady = fetchOk && flashOk && hashOk && mbedtls_sha256_finish(&shaCtx, digest) == 0;
+  mbedtls_sha256_free(&shaCtx);
 
   /* Modem sleep stays off: it is a boot-long policy, not a per-transfer setting,
    * because the power manager chooses the moment the PHY PLL timer is created and
@@ -876,6 +962,12 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
   // refuse a transfer that did not deliver exactly that many bytes.
   if (otaSize > 0 && processedSize != otaSize) {
     LOG_ERR("OTA", "Firmware size mismatch: got %zu, manifest %zu", processedSize, otaSize);
+    esp_ota_abort(otaHandle);
+    return INTERNAL_UPDATE_ERROR;
+  }
+
+  if (!otaSha256Valid || !digestReady || std::memcmp(digest, otaSha256, sizeof(otaSha256)) != 0) {
+    LOG_ERR("OTA", "Firmware digest is missing or does not match the release descriptor");
     esp_ota_abort(otaHandle);
     return INTERNAL_UPDATE_ERROR;
   }

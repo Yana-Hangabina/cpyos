@@ -114,6 +114,29 @@ def load_image(path: pathlib.Path, expected_version: str) -> Image:
                  app_offset=app_offset)
 
 
+def validate_descriptor_for_image(image: Image, descriptor_path: pathlib.Path | None) -> None:
+    """Market entries consume the same ReleaseDescriptor as OTA and the web installer."""
+    if descriptor_path is None:
+        return
+    repo_scripts = pathlib.Path(__file__).resolve().parents[3] / "scripts"
+    if str(repo_scripts) not in sys.path:
+        sys.path.insert(0, str(repo_scripts))
+    from release_descriptor import DescriptorError, consume, validate_descriptor  # noqa: PLC0415
+
+    try:
+        descriptor = json.loads(descriptor_path.read_text(encoding="utf-8"))
+        expected_kind = "factory" if image.kind == "factory" else "ota-app"
+        if consume(descriptor, "market", "plus", expected_kind) != "accept":
+            fail("market descriptor did not accept the image")
+        validate_descriptor(descriptor, image.path.parent)
+    except (OSError, json.JSONDecodeError, DescriptorError) as exc:
+        fail(f"descriptor does not match the market image: {exc}")
+    if descriptor.get("sha256") != image.sha256 or int(descriptor.get("size", -1)) != len(image.data):
+        fail("descriptor digest/size does not match the factory image")
+    if descriptor.get("appVersion") != image.version:
+        fail("descriptor appVersion does not match the image version")
+
+
 def validate_market_image(image: Image, start_address: int, allow_app_only: bool) -> None:
     """The browser burner writes a flat app at `start_address` and a factory
     image from 0. Only a factory image can install a blank/stock device, and its
@@ -319,6 +342,8 @@ def main() -> int:
              "--flash-start-address, so a blank/stock device cannot boot it; private tests only")
     parser.add_argument("--github-url", default="")
     parser.add_argument("--gitee-url", default="")
+    parser.add_argument("--descriptor", type=pathlib.Path,
+                        help="release descriptor JSON; the uploaded image must exactly match it")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--skip-enable-ota", action="store_true")
     args = parser.parse_args()
@@ -336,6 +361,7 @@ def main() -> int:
     image = load_image(args.firmware, args.version)
     start_address = int(args.flash_start_address, 0)
     validate_market_image(image, start_address, args.allow_app_only)
+    validate_descriptor_for_image(image, args.descriptor)
     print(
         f"image: kind={image.kind} project={image.project} version={image.version} "
         f"size={len(image.data)} app={image.app_size} app_offset=0x{image.app_offset:X} "

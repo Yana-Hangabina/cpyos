@@ -504,12 +504,28 @@ void WeReadProgressSyncActivity::render(RenderLock&&) {
       for (int index = 0; index < 2; ++index) {
         const int optionY = optionTop + optionStep * index;
         const bool selected = selectedDirection_ == options[index];
-        if (selected) {
+        const Rect row{textBounds.x, optionY, textBounds.width, metrics.menuRowHeight};
+        if (UITheme::getInstance().usesCpyLayout()) {
+          if (selected) {
+            constexpr int kRadius = 20;
+            {
+              const GfxRenderer::RoundedClipScope clip(renderer, row.x, row.y, row.width, row.height, kRadius);
+              renderer.fillRectDither(row.x, row.y, row.width, row.height, Color::LightGray);
+              renderer.fillRect(row.x, row.y + 2, 7, std::max(0, row.height - 4), true);
+            }
+            renderer.drawRoundedRect(row.x, row.y, row.width, row.height, 2, kRadius, true);
+          } else {
+            GUI.drawCardFrame(renderer, row, false);
+          }
+        } else if (selected) {
           renderer.fillRect(textBounds.x, optionY, textBounds.width, metrics.menuRowHeight);
         }
         const char* label =
             options[index] == DirectionOption::ApplyRemote ? tr(STR_APPLY_REMOTE) : tr(STR_UPLOAD_LOCAL);
-        UITheme::drawCenteredText(renderer, textBounds, UI_10_FONT_ID, optionY + optionTextOffset, label, !selected);
+        const bool black = UITheme::getInstance().usesCpyLayout() ? true : !selected;
+        const auto style = selected ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR;
+        UITheme::drawCenteredText(renderer, Rect{row.x, row.y, row.width, row.height}, UI_10_FONT_ID,
+                                  optionY + optionTextOffset, label, black, style);
       }
       break;
     }

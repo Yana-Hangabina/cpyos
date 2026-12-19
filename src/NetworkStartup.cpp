@@ -1,4 +1,5 @@
 #include "NetworkStartup.h"
+#include "system/SystemExecutor.h"
 
 #include <FontCacheManager.h>
 #include <GfxRenderer.h>
@@ -1203,7 +1204,11 @@ void stopStation() {
 #endif
 }
 
-void shutdownStation() {
+namespace {
+
+std::atomic<int> gSystemJobOutcome{0};
+
+void shutdownStationInline() {
 #if !defined(SIMULATOR)
   // Sequence, gate and logging live in runTeardown(); the cellular decision is
   // made once, there, for every level (see the owner block above).
@@ -1214,11 +1219,51 @@ void shutdownStation() {
   resumeTimeSync();
 }
 
-void powerDownRadio() {
+void powerDownRadioInline() {
 #if !defined(SIMULATOR)
   teardownRadio(TeardownLevel::PowerDown);
 #endif
   resumeTimeSync();
+}
+
+void shutdownStationWork(void*) {
+  shutdownStationInline();
+  gSystemJobOutcome.store(1, std::memory_order_release);
+}
+
+void powerDownRadioWork(void*) {
+  powerDownRadioInline();
+  gSystemJobOutcome.store(1, std::memory_order_release);
+}
+
+void releaseRadioDeepWork(void*);
+
+}  // namespace
+
+bool releaseRadioDeepInline();
+
+void shutdownStation() {
+  if (system_executor::onExecutorTask()) {
+    shutdownStationInline();
+    return;
+  }
+  gSystemJobOutcome.store(0, std::memory_order_release);
+  const contracts::Result result = system_executor::run(shutdownStationWork, nullptr, 5000);
+  if (!result.ok()) {
+    LOG_ERR("NET", "shutdownStation submitted off the system executor: %s", result.detail ? result.detail : "");
+  }
+}
+
+void powerDownRadio() {
+  if (system_executor::onExecutorTask()) {
+    powerDownRadioInline();
+    return;
+  }
+  gSystemJobOutcome.store(0, std::memory_order_release);
+  const contracts::Result result = system_executor::run(powerDownRadioWork, nullptr, 5000);
+  if (!result.ok()) {
+    LOG_ERR("NET", "powerDownRadio submitted off the system executor: %s", result.detail ? result.detail : "");
+  }
 }
 
 void releaseRadio() {
@@ -1340,6 +1385,23 @@ bool releaseRadioDeep() {
 #if defined(SIMULATOR)
   return false;
 #else
+  if (system_executor::onExecutorTask()) {
+    return releaseRadioDeepInline();
+  }
+  gSystemJobOutcome.store(0, std::memory_order_release);
+  const contracts::Result result = system_executor::run(releaseRadioDeepWork, nullptr, 5000);
+  if (!result.ok()) {
+    LOG_ERR("NET", "releaseRadioDeep submitted off the system executor: %s", result.detail ? result.detail : "");
+    return false;
+  }
+  return gSystemJobOutcome.load(std::memory_order_acquire) == 1;
+#endif
+}
+
+bool releaseRadioDeepInline() {
+#if defined(SIMULATOR)
+  return false;
+#else
   const uint32_t beforeFree =
       heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   const uint32_t beforeLargest =
@@ -1382,6 +1444,13 @@ bool releaseRadioDeep() {
   return true;
 #endif
 }
+
+namespace {
+void releaseRadioDeepWork(void*) {
+  const bool ok = releaseRadioDeepInline();
+  gSystemJobOutcome.store(ok ? 1 : 0, std::memory_order_release);
+}
+}  // namespace
 
 bool canAffiliate(const bool verbose) {
 #if defined(SIMULATOR)
@@ -1667,8 +1736,14 @@ void setJoinSecurityVariant(const int variant) {
 void setJoinPmfRequired(const bool required) { g_joinPmfRequired.store(required, std::memory_order_relaxed); }
 
 int restoreDriverConfig() {
+#if defined(SIMULATOR)
+  // No Wi-Fi driver state to restore on the host; the firmware path below is
+  // compiled out with <esp_wifi.h>.
+  return 0;
+#else
   CommandLock lock;
   return static_cast<int>(esp_wifi_restore());
+#endif
 }
 
 void warmUpDriverOnceAfterBoot(const bool haveSavedNetwork) {

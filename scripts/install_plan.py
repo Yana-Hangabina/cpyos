@@ -360,6 +360,13 @@ def write_plans(release_dir: pathlib.Path, out_dir: pathlib.Path, version: str) 
             # A release without one device is normal (single-device releases).
             print(f'  no {device} install plan: {error}')
             continue
+        try:
+            from release_descriptor import DescriptorError, build_descriptor
+            plan['releaseDescriptor'] = build_descriptor(release_dir, device, version, 'factory')
+        except DescriptorError as error:
+            # An app-only or partial release has no full-install descriptor; the plan
+            # itself remains valid and the page keeps its existing validation.
+            print(f'  {device} release descriptor not attached: {error}')
         target = out_dir / f'install-plan-{device}.json'
         target.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
         print(f'  {device} install plan: {target.name} '

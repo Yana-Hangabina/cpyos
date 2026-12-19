@@ -174,6 +174,12 @@ void CrossPointWebServerActivity::onEnter() {
     onNetworkModeSelected(NetworkMode::JOIN_NETWORK);
     return;
   }
+
+  if (startInHotspot) {
+    // Find's 设备热点传输: bring the AP up without a trip through the picker.
+    onNetworkModeSelected(NetworkMode::CREATE_HOTSPOT);
+    return;
+  }
 }
 
 void CrossPointWebServerActivity::onExit() {

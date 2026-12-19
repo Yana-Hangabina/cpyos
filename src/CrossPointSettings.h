@@ -564,9 +564,10 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // 翻页效果（仅 Read Pico 提供入口）：0 = 直接刷新，1 = 水波纹错相揭页。
   // / Page turn effect (Read Pico only): 0 = instant refresh, 1 = water-ripple reveal.
   uint8_t pageTurnEffect = 0;
-  // Read Pico only: draw the page in B/W only and push it with the single-phase
-  // DU waveform. Turns become near-instant at the cost of text anti-aliasing and
-  // more ghosting (the scheduled GC16 clean still runs).
+  // Reader canvas policy (both grayscale panels): 1 = draw the page in B/W and
+  // push it with the single-phase DU waveform; 0 = the 16-level canvas. Fast
+  // turns cost text anti-aliasing and add ghosting (the scheduled GC16 clean
+  // still runs).
   uint8_t fastPageTurn = 0;
   uint8_t hyphenationEnabled = 0;
   // PDF reader only: rejoin hard-wrapped OCR lines and collapse blank runs

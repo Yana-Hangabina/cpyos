@@ -102,6 +102,22 @@ inline void buildSliderDialogScreen(UiAppHost::UiScreen& screen, freeink::ui::Gf
   props.styles.disabled = props.styles.normal;
   props.buttonHeight =
       fui::clampI16(screen.target().lineHeight(theme.bodyText.font) + metrics.optionPopupSelectionVPadding * 2);
+  // Editorial v2 dialog buttons: paper outline capsules (the panel's own
+  // style above must not leak into the buttons, which otherwise fell back to
+  // borderless white boxes).
+  props.buttonStyles = fui::defaultButtonStyles();
+  const uint8_t buttonRadius = static_cast<uint8_t>(std::max(0, props.buttonHeight / 2));
+  props.buttonStyles.normal.background = fui::Paint::solid(fui::Color::White);
+  props.buttonStyles.normal.foreground = fui::Paint::solid(fui::Color::Black);
+  props.buttonStyles.normal.border = fui::Paint::solid(fui::Color::Black);
+  props.buttonStyles.normal.borderWidth = 2;
+  props.buttonStyles.normal.radius = buttonRadius;
+  props.buttonStyles.focused = props.buttonStyles.normal;
+  props.buttonStyles.focused.background = fui::Paint::dither(fui::Color::LightGray);
+  props.buttonStyles.selected = props.buttonStyles.focused;
+  props.buttonStyles.active = props.buttonStyles.focused;
+  props.buttonStyles.disabled = props.buttonStyles.normal;
+  props.buttonStyles.disabled.foreground = fui::Paint::dither(fui::Color::LightGray);
   // Square -/+ buttons; Confirm flexes into the remaining row width so its
   // label never truncates on large-font themes.
   options[0].width = props.buttonHeight;
@@ -123,6 +139,15 @@ inline void buildSliderDialogScreen(UiAppHost::UiScreen& screen, freeink::ui::Gf
   // buttons and slider win inside the dialog and the guard absorbs the rest —
   // same pattern as OptionPopup.
   screen.frame().hit(dialog, spec.chromeAction, 0, fui::InputTouch);
+  // Editorial v2 modal lift: 4 CSS px (7 device px) hard shadow down-right
+  // under the paper card, matching CpyTheme::drawOptionPopup.
+  if (UITheme::getInstance().usesCpyLayout()) {
+    constexpr int kShadowOffset = 7;
+    screen.target().fill(
+        fui::Rect{static_cast<int16_t>(dialog.x + kShadowOffset), static_cast<int16_t>(dialog.y + kShadowOffset),
+                  dialog.width, dialog.height},
+        fui::Paint::solid(fui::Color::Black), props.styles.normal.radius);
+  }
   const fui::Rect band = fui::optionDialog(screen.frame(), dialog, props);
 
   if (!touch) {
@@ -150,12 +175,10 @@ inline void buildSliderDialogScreen(UiAppHost::UiScreen& screen, freeink::ui::Gf
     screen.target().text(caption, spec.maxLabel, endpoint);
   }
 
-  fui::CapsuleSliderProps capsule;
-  capsule.value = spec.value;
-  capsule.max = spec.max;
-  capsule.action = spec.sliderAction;
-  capsule.radius = theme.capsuleRadius;
-  fui::capsuleSlider(screen.frame(),
-                     fui::Rect{band.x, static_cast<int16_t>(band.y + capLh + theme.spaceMd), band.width, bandHeight},
-                     capsule);
+  // Editorial v2 slider: thin dither track + thin ink fill + paper ink-ringed
+  // knob. The full band stays the drag hit rect, so dragPermille still spans
+  // the whole control without painting a solid black slab that ghosts.
+  CpySlider::draw(screen,
+                  fui::Rect{band.x, static_cast<int16_t>(band.y + capLh + theme.spaceMd), band.width, bandHeight},
+                  spec.value, spec.max, spec.sliderAction);
 }

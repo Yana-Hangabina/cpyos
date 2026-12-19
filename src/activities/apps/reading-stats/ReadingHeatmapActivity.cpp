@@ -192,37 +192,66 @@ void drawGoalCheckBadge(const GfxRenderer& renderer, const Rect& rect, const boo
 }
 
 void drawHeatCell(const GfxRenderer& renderer, const Rect& rect, const HeatmapCell& cell) {
+  const bool cpy = UITheme::getInstance().hasMainTabs();
   const int level = cell.inViewedMonth ? getHeatLevel(cell.readingMs) : 0;
+  const int radius = cpy ? std::min(9, std::min(rect.width, rect.height) / 3) : 0;
   const Rect fillRect{rect.x + 1, rect.y + 1, std::max(0, rect.width - 2), std::max(0, rect.height - 2)};
   bool textBlack = true;
 
-  switch (level) {
-    case 1:
-      renderer.fillRectDither(fillRect.x, fillRect.y, fillRect.width, fillRect.height, Color::LightGray);
-      break;
-    case 2:
-      renderer.fillRectDither(fillRect.x, fillRect.y, fillRect.width, fillRect.height, Color::LightGray);
-      break;
-    case 3:
-      renderer.fillRectDither(fillRect.x, fillRect.y, fillRect.width, fillRect.height, Color::DarkGray);
-      break;
-    case 4:
-      renderer.fillRectDither(fillRect.x, fillRect.y, fillRect.width, fillRect.height, Color::DarkGray);
-      textBlack = false;
-      break;
-    case 5:
-      renderer.fillRect(fillRect.x, fillRect.y, fillRect.width, fillRect.height);
-      textBlack = false;
-      break;
-    default:
-      break;
+  if (cpy) {
+    renderer.fillRoundedRect(rect.x, rect.y, rect.width, rect.height, radius, Color::White);
+    if (level > 0) {
+      const GfxRenderer::RoundedClipScope clip(renderer, fillRect.x, fillRect.y, fillRect.width, fillRect.height,
+                                               std::max(1, radius - 1));
+      switch (level) {
+        case 1:
+        case 2:
+          renderer.fillRectDither(fillRect.x, fillRect.y, fillRect.width, fillRect.height, Color::LightGray);
+          break;
+        case 3:
+          renderer.fillRectDither(fillRect.x, fillRect.y, fillRect.width, fillRect.height, Color::DarkGray);
+          break;
+        case 4:
+          renderer.fillRectDither(fillRect.x, fillRect.y, fillRect.width, fillRect.height, Color::DarkGray);
+          textBlack = false;
+          break;
+        case 5:
+        default:
+          renderer.fillRect(fillRect.x, fillRect.y, fillRect.width, fillRect.height);
+          textBlack = false;
+          break;
+      }
+    }
+    renderer.drawRoundedRect(rect.x, rect.y, rect.width, rect.height, 1, radius, true);
+  } else {
+    switch (level) {
+      case 1:
+        renderer.fillRectDither(fillRect.x, fillRect.y, fillRect.width, fillRect.height, Color::LightGray);
+        break;
+      case 2:
+        renderer.fillRectDither(fillRect.x, fillRect.y, fillRect.width, fillRect.height, Color::LightGray);
+        break;
+      case 3:
+        renderer.fillRectDither(fillRect.x, fillRect.y, fillRect.width, fillRect.height, Color::DarkGray);
+        break;
+      case 4:
+        renderer.fillRectDither(fillRect.x, fillRect.y, fillRect.width, fillRect.height, Color::DarkGray);
+        textBlack = false;
+        break;
+      case 5:
+        renderer.fillRect(fillRect.x, fillRect.y, fillRect.width, fillRect.height);
+        textBlack = false;
+        break;
+      default:
+        break;
+    }
+    renderer.drawRect(rect.x, rect.y, rect.width, rect.height);
   }
-
-  renderer.drawRect(rect.x, rect.y, rect.width, rect.height);
 
   const std::string dayText = cell.day == 0 ? "" : std::to_string(cell.day);
   if (!dayText.empty()) {
-    renderer.drawText(SMALL_FONT_ID, rect.x + 6, rect.y + 5, dayText.c_str(), textBlack,
+    const int textX = rect.x + (cpy ? 5 : 6);
+    renderer.drawText(SMALL_FONT_ID, textX, rect.y + 5, dayText.c_str(), textBlack,
                       cell.inViewedMonth ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
   }
 
@@ -231,16 +260,43 @@ void drawHeatCell(const GfxRenderer& renderer, const Rect& rect, const HeatmapCe
   }
 
   if (cell.isReferenceDay) {
-    renderer.drawRect(rect.x + 2, rect.y + 2, rect.width - 4, rect.height - 4, level >= 4 ? false : true);
+    if (cpy) {
+      renderer.drawRoundedRect(rect.x + 3, rect.y + 3, std::max(0, rect.width - 6), std::max(0, rect.height - 6), 1,
+                               std::max(1, radius - 2), level >= 4 ? false : true);
+    } else {
+      renderer.drawRect(rect.x + 2, rect.y + 2, rect.width - 4, rect.height - 4, level >= 4 ? false : true);
+    }
   }
   if (cell.isSelected) {
-    renderer.drawRect(rect.x + 4, rect.y + 4, std::max(0, rect.width - 8), std::max(0, rect.height - 8),
-                      level >= 4 ? false : true);
+    if (cpy) {
+      renderer.drawRoundedRect(rect.x, rect.y, rect.width, rect.height, 2, radius, true);
+    } else {
+      renderer.drawRect(rect.x + 4, rect.y + 4, std::max(0, rect.width - 8), std::max(0, rect.height - 8),
+                        level >= 4 ? false : true);
+    }
   }
 }
 
 void drawLegendSwatch(const GfxRenderer& renderer, const Rect& rect, const int level) {
+  const bool cpy = UITheme::getInstance().hasMainTabs();
   const Rect heatRect{rect.x + 1, rect.y + 1, rect.width - 2, rect.height - 2};
+  const int radius = cpy ? std::min(5, std::min(rect.width, rect.height) / 2) : 0;
+
+  if (cpy) {
+    renderer.fillRoundedRect(rect.x, rect.y, rect.width, rect.height, radius, Color::White);
+    if (level > 0) {
+      const GfxRenderer::RoundedClipScope clip(renderer, heatRect.x, heatRect.y, heatRect.width, heatRect.height,
+                                               std::max(1, radius - 1));
+      if (level == 5) {
+        renderer.fillRect(heatRect.x, heatRect.y, heatRect.width, heatRect.height);
+      } else {
+        renderer.fillRectDither(heatRect.x, heatRect.y, heatRect.width, heatRect.height,
+                                level >= 3 ? Color::DarkGray : Color::LightGray);
+      }
+    }
+    renderer.drawRoundedRect(rect.x, rect.y, rect.width, rect.height, 1, radius, true);
+    return;
+  }
 
   switch (level) {
     case 1:
@@ -558,6 +614,12 @@ void ReadingHeatmapActivity::render(RenderLock&&) {
                       layout.summaryCardHeight},
                  tr(STR_STREAK), std::to_string(READING_STATS.getCurrentStreakDays()));
 
+  if (UITheme::getInstance().hasMainTabs()) {
+    const int gridWidth = pageWidth - layout.sidePadding * 2;
+    const int gridHeight = layout.cellHeight * 6 + HEATMAP_GRID_GAP * 5;
+    GUI.drawCardFrame(
+        renderer, Rect{layout.sidePadding - 4, layout.gridTop - 4, gridWidth + 8, gridHeight + 8}, false);
+  }
   for (int index = 0; index < 42; ++index) {
     const int row = index / 7;
     const int col = index % 7;

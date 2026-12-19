@@ -492,8 +492,9 @@ bool DictionaryWordSelectActivity::drawHighlightWithSnapshot() {
   snapshotH = static_cast<int16_t>(hh);
   snapshotIdx = saved ? selected : -1;
 
-  renderer.fillRect(hx, hy, hw, hh, true);
-  renderer.drawText(fontId, word.x, word.y, word.text, false, word.style);
+  renderer.fillRectDither(hx, hy, hw, hh, Color::LightGray);
+  renderer.drawRect(hx, hy, hw, hh);
+  renderer.drawText(fontId, word.x, word.y, word.text, true, word.style);
   return saved;
 }
 

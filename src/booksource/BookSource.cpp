@@ -83,6 +83,11 @@ JobBadge jobBadge() {
   return source != nullptr ? source->jobBadge() : JobBadge::None;
 }
 
+uint32_t pendingJobCount() {
+  ISource* source = active();
+  return source != nullptr ? source->pendingJobCount() : 0;
+}
+
 uint32_t jobRevision() {
   ISource* source = active();
   return source != nullptr ? source->jobRevision() : 0;

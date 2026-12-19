@@ -205,6 +205,9 @@ class ISource {
   virtual void start() = 0;
   virtual void poll() = 0;
   virtual JobBadge jobBadge() const = 0;
+  // Background rows still to run (finished rows excluded). The masthead shows
+  // it beside the state glyph; the glyph alone cannot say how much is waiting.
+  virtual uint32_t pendingJobCount() const { return 0; }
   virtual uint32_t jobRevision() const = 0;
   virtual void acknowledgeBook(const char* bookId) = 0;
   virtual void onStandby() = 0;
@@ -232,6 +235,7 @@ void invalidateUpdates();
 void start();
 void poll();
 JobBadge jobBadge();
+uint32_t pendingJobCount();
 uint32_t jobRevision();
 void onStandby();
 void setReaderForeground(bool foreground);

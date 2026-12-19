@@ -169,6 +169,11 @@ extern "C" void plus_sd_health_resume(void);
 #include <builtinFonts/notosans_18_bold.h>
 #include <builtinFonts/notosans_18_regular.h>
 #include <builtinFonts/notosans_8_regular.h>
+// Same Song serif the Read Pico build embeds, rendered 1-bit because the
+// Plus app0 has no room for the 190 KB 2-bit payload. 1-bit keeps every title
+// glyph and the serif shapes; only the anti-aliasing is gone, which the panel's
+// solid-ink e-ink look tolerates.
+#include <builtinFonts/notoserif_title_23_1bit.h>
 #if !defined(CROSSPOINT_FONT_PACK_EMBEDDED)
 #include <builtinFonts/notosans_cjk_8.h>
 #endif
@@ -239,6 +244,10 @@ EpdFontFamily cjk10Family(&cjk10Font);
 EpdFontFamily cjk12Family(&cjk12Font);
 EpdFontFamily cjk14Family(&cjk14Font);
 EpdFontFamily cjk16Family(&cjk16Font);
+
+// Page titles: the real Song serif, not the pack's sans alias.
+EpdFont titleSerifFont(&notoserif_title);
+EpdFontFamily titleSerifFamily(&titleSerifFont);
 
 // 4G presence: NT26K on UART2. Pins mirror the vendor board config.h
 // (NT26_TX_PIN 58 / NT26_RX_PIN 59 / NT26_MRDY_PIN 60 / NT26_SRDY_PIN 3); that
@@ -407,6 +416,11 @@ void registerFonts(GfxRenderer& renderer) {
     // i18n vocabulary. The single 14.375 MiB app slot leaves room for both.
     renderer.insertFont(CJK_UI_14_FONT_ID, cjk14Family);
     renderer.insertFont(CJK_UI_16_FONT_ID, cjk16Family);
+    // Serif page titles. Anything outside the subset (rare scripts, dynamic
+    // book titles) renders in the standard UI title face, as on Read Pico; the
+    // 8pt CJK stub used to leave the subset's .notdef boxes on screen ("我的").
+    renderer.insertFont(NOTOSERIF_TITLE_FONT_ID, titleSerifFamily);
+    renderer.setFallbackFont(NOTOSERIF_TITLE_FONT_ID, UI_12_FONT_ID);
 }
 
 }  // namespace
@@ -874,15 +888,6 @@ extern "C" void cpyos_shell_demo(void) {
         LOG_ERR("PLUS", "system font pack unavailable; Chinese UI will be incomplete");
     } else {
         typography::apply(renderer, SETTINGS.uiFontScale);
-        // Classic headers (reader menu, chapter selection) and card titles ask
-        // for the serif title id directly. Read Pico embeds a ~190 KB Song
-        // bitmap for it; this image has no slot headroom, so reuse the system
-        // pack's title face instead of leaving the id unregistered (which drew
-        // no title at all).
-        if (renderer.getFontMap().find(CJK_UI_12_FONT_ID) != renderer.getFontMap().end()) {
-            renderer.setPreferredFont(NOTOSERIF_TITLE_FONT_ID, CJK_UI_12_FONT_ID);
-            renderer.setFallbackFont(NOTOSERIF_TITLE_FONT_ID, CJK_UI_8_FONT_ID);
-        }
     }
     STEP_MEM("font pack ok; sd fonts");
     // One line at boot: proves the PSA backend protected EPUBs depend on is

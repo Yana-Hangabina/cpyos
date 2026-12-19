@@ -1,0 +1,177 @@
+{
+  "schema": 1,
+  "description": "Existing D1-D3 violations. Counts may decrease, never increase; new files must be zero.",
+  "D1_domain_core": {
+    "dirs": [
+      "lib/AsciiText",
+      "lib/AvatarGen",
+      "lib/BookCache",
+      "lib/Callbacks",
+      "lib/Cbz",
+      "lib/FsHelpers",
+      "lib/HttpHeader",
+      "lib/InflateReader",
+      "lib/JpegHybrid",
+      "lib/JsonParser",
+      "lib/KOReaderSync",
+      "lib/MiniBidi",
+      "lib/OpdsParser",
+      "lib/SloppyDigits",
+      "lib/SoundFeedback",
+      "lib/SystemContracts",
+      "lib/Utf8",
+      "lib/XmlParserUtils",
+      "lib/ZipFile",
+      "lib/expat",
+      "lib/miniz",
+      "lib/uzlib"
+    ],
+    "violations": []
+  },
+  "D2_activities_low_level": {
+    "totals": {
+      "wifi_api": 111,
+      "nvs": 0,
+      "internal_flash": 0,
+      "sleep": 0,
+      "storage_mount": 1
+    },
+    "files": {
+      "src/activities/CatalogActivity.cpp": {
+        "wifi_api": 3
+      },
+      "src/activities/apps/airpage/AirPageConnection.cpp": {
+        "wifi_api": 2
+      },
+      "src/activities/apps/airpage/AirPageConnection.h": {
+        "wifi_api": 1
+      },
+      "src/activities/apps/pixel-switch/PixelSwitchActivity.cpp": {
+        "wifi_api": 6
+      },
+      "src/activities/apps/plugins/PluginsActivity.cpp": {
+        "wifi_api": 3
+      },
+      "src/activities/apps/standby/StandbyActivity.cpp": {
+        "wifi_api": 7
+      },
+      "src/activities/apps/webbrowser/WebBrowserActivity.cpp": {
+        "wifi_api": 3
+      },
+      "src/activities/apps/weread/WeReadTimeSync.cpp": {
+        "wifi_api": 1
+      },
+      "src/activities/apps/weread/webapi/WeReadActivity.cpp": {
+        "wifi_api": 11
+      },
+      "src/activities/apps/weread/webapi/WeReadBrowseActivity.cpp": {
+        "wifi_api": 3
+      },
+      "src/activities/apps/weread/webapi/WeReadProgressSyncActivity.cpp": {
+        "wifi_api": 2
+      },
+      "src/activities/network/CalibreConnectActivity.cpp": {
+        "wifi_api": 4
+      },
+      "src/activities/network/CrossPointWebServerActivity.cpp": {
+        "wifi_api": 14
+      },
+      "src/activities/network/WifiSelectionActivity.cpp": {
+        "wifi_api": 27
+      },
+      "src/activities/reader/EpubReaderActivity.cpp": {
+        "wifi_api": 2
+      },
+      "src/activities/reader/KOReaderSyncActivity.cpp": {
+        "wifi_api": 1
+      },
+      "src/activities/reader/PdfReaderActivity.cpp": {
+        "wifi_api": 1
+      },
+      "src/activities/settings/ClockSyncActivity.cpp": {
+        "wifi_api": 3
+      },
+      "src/activities/settings/DiagnosticsActivity.cpp": {
+        "wifi_api": 2
+      },
+      "src/activities/settings/DictionaryDownloadActivity.cpp": {
+        "wifi_api": 1
+      },
+      "src/activities/settings/FontDownloadActivity.cpp": {
+        "wifi_api": 2
+      },
+      "src/activities/settings/FontExtrasActivity.cpp": {
+        "wifi_api": 4
+      },
+      "src/activities/settings/KOReaderAuthActivity.cpp": {
+        "wifi_api": 2
+      },
+      "src/activities/settings/OtaUpdateActivity.cpp": {
+        "wifi_api": 1
+      },
+      "src/activities/settings/PdfEngineUpdateActivity.cpp": {
+        "wifi_api": 5
+      },
+      "src/activities/util/FullScreenMessageActivity.cpp": {
+        "storage_mount": 1
+      }
+    }
+  },
+  "D3_board_macros": {
+    "total": 197,
+    "files": {
+      "lib/EpdFont/SdCardFont.cpp": 19,
+      "lib/EpdFont/SdCardFont.h": 6,
+      "lib/EpdFont/SdCardFontCache.cpp": 1,
+      "lib/EpdFont/VectorFontSupport.h": 1,
+      "lib/Epub/Epub/PageLink.h": 1,
+      "lib/Epub/Epub/Section.cpp": 1,
+      "lib/Epub/Epub/converters/PngToFramebufferConverter.cpp": 1,
+      "lib/Epub/Epub/hyphenation/HyphenationEmbedding.h": 1,
+      "lib/Epub/Epub/parsers/ChapterHtmlSlimParser.cpp": 1,
+      "lib/GfxRenderer/Bitmap.cpp": 5,
+      "lib/GfxRenderer/Bitmap.h": 2,
+      "lib/GfxRenderer/GfxFontMap.h": 1,
+      "lib/I18n/I18n.cpp": 3,
+      "lib/I18n/I18n.h": 1,
+      "lib/I18n/I18nPack.cpp": 1,
+      "lib/Memory/Memory.h": 3,
+      "lib/WeReadWebApi/src/WeReadClient.cpp": 1,
+      "lib/WebBrowser/src/WebTypes.h": 2,
+      "src/AppCatalog.cpp": 4,
+      "src/EmojiFont.cpp": 1,
+      "src/NetworkStartup.cpp": 1,
+      "src/PdfProbe.cpp": 1,
+      "src/ReaderBlockFonts.cpp": 1,
+      "src/ReaderFontSizes.h": 2,
+      "src/SdCardFontSystem.cpp": 4,
+      "src/SystemCoreFont.cpp": 1,
+      "src/activities/ActivityManager.cpp": 2,
+      "src/activities/ActivityManager.h": 1,
+      "src/activities/apps/plugins/PluginsActivity.cpp": 1,
+      "src/activities/apps/weread/WeReadTimeSync.cpp": 2,
+      "src/activities/home/FindBooksActivity.cpp": 5,
+      "src/activities/home/InxRecentActivity.cpp": 15,
+      "src/activities/home/InxRecentActivity.h": 5,
+      "src/activities/home/MyActivity.cpp": 2,
+      "src/activities/library/LibraryBuildJob.cpp": 1,
+      "src/activities/library/LibraryListActivity.cpp": 11,
+      "src/activities/reader/EpubReaderActivity.cpp": 38,
+      "src/activities/reader/EpubReaderActivity.h": 2,
+      "src/activities/settings/FontDownloadActivity.cpp": 1,
+      "src/activities/settings/FontExtrasActivity.cpp": 1,
+      "src/activities/settings/OtaUpdateActivity.cpp": 1,
+      "src/activities/settings/SettingsHubActivity.cpp": 2,
+      "src/activities/settings/SettingsSearchActivity.cpp": 1,
+      "src/booksource/PsramAllocator.h": 2,
+      "src/main.cpp": 26,
+      "src/network/CrossPointWebServer.cpp": 1,
+      "src/network/SegmentedDownload.cpp": 6,
+      "src/network/WebAssets.cpp": 1,
+      "src/pdf/PdfAssets.h": 1,
+      "src/pdf/PdfDocument.h": 1,
+      "src/pdf/PdfEngineUpdate.cpp": 1,
+      "src/plugins/PluginHost.cpp": 1
+    }
+  }
+}

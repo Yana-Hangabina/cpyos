@@ -5,7 +5,7 @@
 // Shared time helpers used by Standby and its faces.
 namespace standby_time {
 
-constexpr uint32_t kLightSleepIdleMs = 35000u;
+constexpr uint32_t kDeepSleepIdleMs = 45000u;
 
 bool isSynced();
 

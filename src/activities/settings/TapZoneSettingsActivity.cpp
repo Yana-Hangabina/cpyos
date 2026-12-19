@@ -349,34 +349,44 @@ void TapZoneSettingsActivity::applyAction(const int index) {
 }
 
 void TapZoneSettingsActivity::drawPill(const Rect& rect, const char* label, const bool selected) const {
-  const int radius = std::min(16, std::min(rect.width, rect.height) / 2);
+  const int radius = rect.height / 2;
   if (selected) {
     renderer.fillRoundedRect(rect.x, rect.y, rect.width, rect.height, radius, Color::Black);
   } else {
+    renderer.fillRoundedRect(rect.x, rect.y, rect.width, rect.height, radius, Color::White);
     renderer.drawRoundedRect(rect.x, rect.y, rect.width, rect.height, 2, radius, true);
   }
   const int font = UI_12_FONT_ID;
-  const std::string text = renderer.truncatedText(font, label, rect.width - 16);
-  const int textWidth = renderer.getTextWidth(font, text.c_str());
+  const auto style = selected ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR;
+  const std::string text = renderer.truncatedText(font, label, rect.width - 16, style);
+  const int textWidth = renderer.getTextWidth(font, text.c_str(), style);
   const int textHeight = renderer.getTextHeight(font);
   renderer.drawText(font, rect.x + (rect.width - textWidth) / 2, rect.y + (rect.height - textHeight) / 2,
-                    text.c_str(), !selected);
+                    text.c_str(), !selected, style);
 }
 
 void TapZoneSettingsActivity::drawZone(const Rect& rect, const uint8_t action, const bool selected,
                                        const bool mini, const bool longLabel) const {
-  const int radius = std::min(12, std::min(rect.width, rect.height) / 2);
+  const int radius = std::min(16, std::min(rect.width, rect.height) / 2);
   if (selected) {
-    renderer.fillRectDither(rect.x, rect.y, rect.width, rect.height, Color::LightGray);
+    renderer.fillRoundedRect(rect.x, rect.y, rect.width, rect.height, radius, Color::White);
+    {
+      const GfxRenderer::RoundedClipScope clip(renderer, rect.x, rect.y, rect.width, rect.height, radius);
+      renderer.fillRectDither(rect.x, rect.y, rect.width, rect.height, Color::LightGray);
+      renderer.fillRect(rect.x, rect.y + 2, 6, std::max(0, rect.height - 4), true);
+    }
+  } else {
+    renderer.fillRoundedRect(rect.x, rect.y, rect.width, rect.height, radius, Color::White);
   }
-  renderer.drawRoundedRect(rect.x, rect.y, rect.width, rect.height, selected ? 3 : 1, radius, true);
+  renderer.drawRoundedRect(rect.x, rect.y, rect.width, rect.height, selected ? 2 : 1, radius, true);
   const int font = mini ? UI_10_FONT_ID : UI_12_FONT_ID;
+  const auto style = selected ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR;
   const char* label = action == 0 ? "-" : (longLabel ? longActionLabel(action) : shortActionLabel(action));
-  const std::string text = renderer.truncatedText(font, label, std::max(8, rect.width - 8));
-  const int textWidth = renderer.getTextWidth(font, text.c_str());
+  const std::string text = renderer.truncatedText(font, label, std::max(8, rect.width - 12), style);
+  const int textWidth = renderer.getTextWidth(font, text.c_str(), style);
   const int textHeight = renderer.getTextHeight(font);
   renderer.drawText(font, rect.x + (rect.width - textWidth) / 2, rect.y + (rect.height - textHeight) / 2,
-                    text.c_str(), true);
+                    text.c_str(), true, style);
 }
 
 void TapZoneSettingsActivity::render(RenderLock&&) {
@@ -415,14 +425,18 @@ void TapZoneSettingsActivity::render(RenderLock&&) {
 
   // Reset button (outline pill, label centred).
   {
-    const int radius = std::min(16, std::min(l.resetButton.width, l.resetButton.height) / 2);
+    const int radius = l.resetButton.height / 2;
+    renderer.fillRoundedRect(l.resetButton.x, l.resetButton.y, l.resetButton.width, l.resetButton.height, radius,
+                             Color::White);
     renderer.drawRoundedRect(l.resetButton.x, l.resetButton.y, l.resetButton.width, l.resetButton.height, 2, radius,
                              true);
-    const std::string text = renderer.truncatedText(UI_12_FONT_ID, tr(STR_TAP_ZONE_RESET), l.resetButton.width - 16);
-    const int textWidth = renderer.getTextWidth(UI_12_FONT_ID, text.c_str());
+    const std::string text =
+        renderer.truncatedText(UI_12_FONT_ID, tr(STR_TAP_ZONE_RESET), l.resetButton.width - 16, EpdFontFamily::BOLD);
+    const int textWidth = renderer.getTextWidth(UI_12_FONT_ID, text.c_str(), EpdFontFamily::BOLD);
     const int textHeight = renderer.getTextHeight(UI_12_FONT_ID);
     renderer.drawText(UI_12_FONT_ID, l.resetButton.x + (l.resetButton.width - textWidth) / 2,
-                      l.resetButton.y + (l.resetButton.height - textHeight) / 2, text.c_str());
+                      l.resetButton.y + (l.resetButton.height - textHeight) / 2, text.c_str(), true,
+                      EpdFontFamily::BOLD);
   }
 
   if (popup_.isActive()) {

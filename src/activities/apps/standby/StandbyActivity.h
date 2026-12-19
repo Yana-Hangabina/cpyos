@@ -42,10 +42,11 @@ class StandbyActivity final : public Activity {
   UiLayoutMode uiLayoutMode() const override { return UiLayoutMode::Native; }
 
   // Standby manages its own timer/GPIO light-sleep cycles. Automatic deep sleep
-  // is allowed once the device has reached light sleep, but never while a
-  // background job (JJWXC comment cache, a book download) is still running: the
-  // worker would be suspended or killed mid-write. The caller is the activity
-  // below the standby overlay, so stackPreventAutoSleep() is part of the check.
+  // is allowed once the device has reached the deep-sleep stage, but never while
+  // a background job (JJWXC comment cache, a book download) is still running:
+  // the worker would be suspended or killed mid-write. The caller is the
+  // activity below the standby overlay, so stackPreventAutoSleep() is part of
+  // the check.
   bool preventAutoSleep() override;
   bool skipLoopDelay() override {
     return syncState_ == SyncState::WifiConnecting || syncState_ == SyncState::ClockSyncing;
@@ -63,13 +64,13 @@ class StandbyActivity final : public Activity {
   };
 
   enum class Phase : uint8_t {
-    Standby,   // short power press: selected style, battery visible
-    LightSleep // 35s idle: light-sleep style + state badge
+    LightSleep, // short power press: shallow face + 浅睡 state badge
+    DeepSleep   // 45s idle with no background queue: deep face + 深睡 badge
   };
 
   std::unique_ptr<StandbyFace> standbyFace_;
-  std::unique_ptr<StandbyFace> lightFace_;
-  Phase phase_ = Phase::Standby;
+  std::unique_ptr<StandbyFace> deepFace_;
+  Phase phase_ = Phase::LightSleep;
   SyncState syncState_ = SyncState::Idle;
   uint32_t syncStartMs_ = 0;
   uint32_t lastInputMs_ = 0;
@@ -90,18 +91,18 @@ class StandbyActivity final : public Activity {
 
   StandbyFace* activeFace() const;
   bool buildStandbyFace();
-  bool buildLightFace();
-  void enterLightSleep();
+  bool buildDeepFace();
+  void enterDeepSleepStage();
   void processFaceTick(bool waitForUpdate);
   bool tryLightSleep(uint32_t idleMs);
   // Single owner for "why not sleeping"; see the comment on the definition.
   uint8_t lightSleepBlockers() const;
-  void restoreStandbyPhase();
+  void restoreLightSleepPhase();
   // Power off after the user has been idle on the clock face for the configured
   // time. Never runs under a background worker or while USB keeps the host up.
   void maybeShutdownForIdle();
 
-  bool canEnterLightSleep() const;
+  bool canEnterDeepSleep() const;
 
   void startTimeSync();
   // The silent connect owns the station for as long as it is cycling candidates;

@@ -12,6 +12,7 @@
 #include "KeyboardLayoutSet.h"
 #include "MappedInputManager.h"
 #include "components/UITheme.h"
+#include "components/UIThemeTokens.h"
 #include "components/UiHighDpiProfile.h"
 #include "components/themes/upstream/UpstreamStyleTheme.h"
 #include "fontIds.h"
@@ -548,10 +549,11 @@ void KeyboardEntryActivity::drawStrip(const StripLayout& layout) {
       if (i == 0) {
         // The leading candidate is what Space and OK would commit: paint it
         // as chosen, the same inverted style the key layer uses.
-        renderer.fillRect(cell.x, cell.y, cell.width, cell.height, true);
+        renderer.fillRoundedRect(cell.x, cell.y, cell.width, cell.height, 12, Color::Black);
         renderer.drawText(UI_12_FONT_ID, textX, centeredY(cell), text, false);
       } else {
-        renderer.drawRect(cell.x, cell.y, cell.width, cell.height, true);
+        renderer.fillRoundedRect(cell.x, cell.y, cell.width, cell.height, 12, Color::White);
+        renderer.drawRoundedRect(cell.x, cell.y, cell.width, cell.height, 2, 12, true);
         renderer.drawText(UI_12_FONT_ID, textX, centeredY(cell), text, true);
       }
     }
@@ -905,8 +907,12 @@ bool KeyboardEntryActivity::cursorPositionFromPoint(const int x, const int y, si
   }
 
   if (inputType == InputType::Password) {
-    const int toggleWidth =
-        std::max(renderer.getTextWidth(UI_12_FONT_ID, "[abc]"), renderer.getTextWidth(UI_12_FONT_ID, "[***]"));
+    const bool cpyLayout = UITheme::getInstance().hasMainTabs();
+    const int toggleWidth = cpyLayout
+                                ? std::max(renderer.getTextWidth(UI_12_FONT_ID, "abc"),
+                                           renderer.getTextWidth(UI_12_FONT_ID, "***"))
+                                : std::max(renderer.getTextWidth(UI_12_FONT_ID, "[abc]"),
+                                           renderer.getTextWidth(UI_12_FONT_ID, "[***]"));
     const int toggleX = pageWidth - effectiveMargin - toggleWidth;
     if (x >= toggleX - 4 && x < pageWidth - effectiveMargin + 4 && y >= lineY - 2 && y < lineY + lineHeight + 5) {
       passwordToggle = true;
@@ -1334,13 +1340,29 @@ void KeyboardEntryActivity::render(RenderLock&&) {
   }
 
   if (isPassword) {
-    const char* toggleLabel = passwordVisible ? "[***]" : "[abc]";
+    const bool cpyLayout = UITheme::getInstance().hasMainTabs();
+    const char* toggleLabel = cpyLayout ? (passwordVisible ? "***" : "abc")
+                                        : (passwordVisible ? "[***]" : "[abc]");
     const int toggleWidth = renderer.getTextWidth(UI_12_FONT_ID, toggleLabel);
     const int toggleX = pageWidth - effectiveMargin - toggleWidth;
     const int toggleY = inputY + inputHeight;
     const bool toggleSelected = cursorMode && togglePos;
 
-    if (toggleSelected) {
+    if (cpyLayout) {
+      const int padX = 12;
+      const int pillH = lineHeight + 8;
+      const int pillW = toggleWidth + padX * 2;
+      const int pillX = pageWidth - effectiveMargin - pillW;
+      const int pillY = toggleY - 2;
+      const int radius = pillH / 2;
+      if (toggleSelected) {
+        renderer.fillRoundedRect(pillX, pillY, pillW, pillH, radius, Color::Black);
+      } else {
+        renderer.fillRoundedRect(pillX, pillY, pillW, pillH, radius, Color::White);
+        renderer.drawRoundedRect(pillX, pillY, pillW, pillH, 2, radius, true);
+      }
+      renderer.drawText(UI_12_FONT_ID, pillX + padX, pillY + 4, toggleLabel, !toggleSelected, EpdFontFamily::BOLD);
+    } else if (toggleSelected) {
       renderer.fillRect(toggleX - 2, toggleY, toggleWidth + 5, lineHeight + 3, true);
       renderer.drawText(UI_12_FONT_ID, toggleX, toggleY, toggleLabel, false);
     } else {
@@ -1529,7 +1551,9 @@ void KeyboardEntryActivity::render(RenderLock&&) {
   props.gap = props.rowGap =
       static_cast<int16_t>(enlargedUi ? 0 : keyboardGap(metrics, UiHighDpiProfile::enabled && inputLineCount() == 1));
   if (urlPanel) props.uniformKeyWidth = false;  // Shortcut rows stretch independently.
-  if (!mappedInput.hasTouch()) props.background = fui::Paint::none();
+  props.keyStyles = uiKeyStyles();
+  props.keyRadius = 0;
+  props.background = mappedInput.hasTouch() ? fui::Paint::solid(fui::Color::White) : fui::Paint::none();
   frame.target().fill(kbRect, props.background);
   const int bottomEdge =
       mappedInput.hasTouch() ? renderer.getScreenHeight() : renderer.getScreenHeight() - metrics.buttonHintsHeight;

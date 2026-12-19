@@ -446,6 +446,9 @@ bool Section::startBuild(const ReaderRenderSpec& spec, const std::function<void(
 
     if (!streamed) {
       LOG_ERR("SCT", "Failed to stream item contents to temp file after retries");
+      if (epub->getLastDecryptFailure() == freeink::content::ContentDecryptor::Failure::Content) {
+        buildError_ = BuildError::ProtectedContent;
+      }
       return false;
     }
 

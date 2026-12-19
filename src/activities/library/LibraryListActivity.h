@@ -47,6 +47,7 @@ class LibraryListActivity final : public UiTabListActivity {
   bool wantsBandUpdates() const override { return !usesCoverGrid(); }
   void debugOpenSearch() override { openSearch(); }
   void debugOpenSearchSample() override { query = "\xE6\x88\x91"; openSearch(); }
+  void debugScroll(int delta) override;
 
   // Debug-only: snapshot the exact pre-display framebuffer of this UI screen.
   void debugRequestSnapshot();
@@ -67,6 +68,7 @@ class LibraryListActivity final : public UiTabListActivity {
   // letter rows are headings, and the cover grid is a picture, not a row, so
   // both stay untouched; grid cells keep tap-to-open only.
   bool canSwipeDelete(int index) const override;
+  bool usesCpyListCard() const override { return false; }
   void swipeDelete(int index) override;
   int tabCount() const override;
   int activeTab() const override;
@@ -101,6 +103,9 @@ class LibraryListActivity final : public UiTabListActivity {
   static constexpr freeink::ui::ActionId ACTION_BACK = ACTION_REBUILD + 1;
   static constexpr freeink::ui::ActionId ACTION_CHIP = ACTION_BACK + 1;
   static constexpr freeink::ui::ActionId ACTION_SORT = ACTION_CHIP + 1;
+  // The shelf's list/grid toggle (mock search row); writes
+  // SETTINGS.inxLibraryLayout, the same persisted setting the settings page owns.
+  static constexpr freeink::ui::ActionId ACTION_LAYOUT = ACTION_SORT + 1;
   // The sort lives in a dropdown capsule on the chip row (device feedback:
   // two stacked control rows wasted height and the design language is one
   // row of capsules).
@@ -179,6 +184,7 @@ class LibraryListActivity final : public UiTabListActivity {
   static void backActionTrampoline(const freeink::ui::ActionEvent& event, void* user);
   static void chipActionTrampoline(const freeink::ui::ActionEvent& event, void* user);
   static void sortActionTrampoline(const freeink::ui::ActionEvent& event, void* user);
+  static void layoutActionTrampoline(const freeink::ui::ActionEvent& event, void* user);
   // Applies a chip selection and re-runs the filter when it changed.
   void setSourceChip(int value);
   // The sort dropdown: options over the three orders plus a direction
@@ -244,19 +250,16 @@ class LibraryListActivity final : public UiTabListActivity {
   uint8_t gridSlotSource[kGridCoverSlots] = {};  // 0 unknown, 1 local, 2 WeRead, 3 JJWXC
   uint16_t gridSlotNew[kGridCoverSlots] = {};    // new chapters (0 = unknown/none)
   uint8_t gridSlotProgress[kGridCoverSlots] = {};  // 0xFF = unknown
-  // Format tag ("EPUB"/"PDF"/...) for local books only; nullptr = no tag. Points
-  // at a static literal, so it is safe to keep across repaints.
-  const char* gridSlotFormat[kGridCoverSlots] = {};
   void drawGridBadges(int slot, const Rect& cover) const;
   // Paints the invitation pill inside `band` and records emptySourceRect_.
   void drawEmptySourceAction(const Rect& band);
 
   // --- Pond v5 frame 02 shelf chrome -----------------------------------------
-  // Headline row (serif page title, shelf count, quiet search/sync actions)
-  // and the source tab strip with real counts under it. Both are drawn and
-  // hit-tested here because the fui header no longer owns the CPY action row.
-  void drawHeadline(UiScreen& screen);
-  void drawSourceTabs(UiScreen& screen);
+  // Search capsule and view toggle, then the source chip row (filters, sort,
+  // rebuild, filtered count). Both are drawn and hit-tested here because the
+  // fui header no longer owns the CPY action row.
+  void drawShelfBar(UiScreen& screen);
+  void drawShelfChips(UiScreen& screen);
   // One pass over the index per index generation; the counts are facts about
   // the card, so an unread index draws no numbers rather than zeros.
   struct ShelfCounts {
@@ -356,6 +359,9 @@ class LibraryListActivity final : public UiTabListActivity {
   std::vector<freeink::ui::ListItem> winItems;
   std::vector<std::string> winTitles;
   std::vector<std::string> winAuthors;
+  // Reading-percent strings for the value slot, stored here so the c_str the
+  // ListItem points at outlives the build.
+  std::vector<std::string> winValues;
   std::vector<std::string> winHeaders;
 
   // Pinned overlay state: per store entry its RecentAsc row (0xFFFF when the

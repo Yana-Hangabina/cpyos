@@ -33,7 +33,9 @@ Points pointsFor(const Scale scale) {
     case Scale::Compact:
       return {8, 10, 12, 14};
     case Scale::Standard:
-      return {10, 12, 14, 16};
+      // Matches the ReadPico high-density UI spec (12/14/16 pt). The mock's
+      // sub-12 pt labels read as too small once rendered on e-ink.
+      return {12, 14, 16, 16};
     case Scale::Large:
       return {12, 14, 16, 16};
     case Scale::ExtraLarge:
@@ -71,6 +73,9 @@ std::size_t uiRolePointsFor(const Points points, UiRolePoint* out, const std::si
       // fixed bands were designed around.
       {READER_STATUS_FONT_ID, points.caption},
       {READER_ESTIMATE_FONT_ID, points.caption},
+      // Paper cover templates draw at a fixed 10pt and must still reach the
+      // reading-core supplement for glyphs outside the UI subset.
+      {CJK_UI_10_FONT_ID, 10},
   };
   const std::size_t count = std::min(capacity, std::size(roles));
   for (std::size_t i = 0; i < count; ++i) out[i] = roles[i];
@@ -175,6 +180,8 @@ void apply(GfxRenderer& renderer, const uint8_t scaleIndex) {
   // Compact density draws SMALL at 8pt. Register the vector face there too;
   // the built-in 3,500-glyph bitmap is not linked on embedded builds.
   wantSize(8);
+  // Paper cover templates draw at a fixed 10pt independent of the UI scale.
+  wantSize(10);
   wantSize(readerClampPointSizeToDevice(SETTINGS.fontPointSize));
 #else
   // C3 has no PSRAM: one reader face at a time. The system UI keeps the
@@ -210,7 +217,8 @@ void apply(GfxRenderer& renderer, const uint8_t scaleIndex) {
   const int shaping = hasFace(renderer, ui_rtl::kFontId) ? ui_rtl::kFontId : 0;
   for (const int id : {SMALL_FONT_ID, UI_10_FONT_ID, UI_12_FONT_ID, CONTROL_18_FONT_ID, NOTOSANS_18_FONT_ID,
                        BaseTheme::STATUS_NUMERIC_FONT_ID,
-                       NOTOSERIF_18_FONT_ID, CJK_UI_18_FONT_ID, READER_STATUS_FONT_ID, READER_ESTIMATE_FONT_ID,
+                       NOTOSERIF_18_FONT_ID, CJK_UI_10_FONT_ID, CJK_UI_18_FONT_ID,
+                       READER_STATUS_FONT_ID, READER_ESTIMATE_FONT_ID,
                        NOTOSANS_12_FONT_ID, NOTOSANS_14_FONT_ID, NOTOSANS_16_FONT_ID, NOTOSERIF_12_FONT_ID,
                        NOTOSERIF_14_FONT_ID, NOTOSERIF_16_FONT_ID}) {
     if (hasFace(renderer, id)) renderer.setFallbackFont(id, emergency, shaping);
@@ -219,6 +227,14 @@ void apply(GfxRenderer& renderer, const uint8_t scaleIndex) {
     const int id = CJK_READER_SIZE_FONT_ID(pt);
     if (hasFace(renderer, id)) renderer.setFallbackFont(id, emergency, shaping);
   }
+  // The page-title serif is supplement-only: it renders outside its curated
+  // subset through its own fallback, which the removal above also drops. The
+  // 8pt emergency face is not a substitute for it (it boxes the missing
+  // characters), so re-point it at the UI body face the boot registration
+  // uses (main.cpp / shell_demo). Without this every uiScale or font-scale
+  // change turned page titles into .notdef boxes (Plus 125% capture
+  // 2026-12-15).
+  if (hasFace(renderer, NOTOSERIF_TITLE_FONT_ID)) renderer.setFallbackFont(NOTOSERIF_TITLE_FONT_ID, UI_12_FONT_ID);
 #endif
 #if CROSSPOINT_VECTOR_FONTS
   // Font Extras supplements follow the same scale as the roles above. Deriving

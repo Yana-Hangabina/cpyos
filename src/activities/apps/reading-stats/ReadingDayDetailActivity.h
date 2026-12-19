@@ -26,7 +26,6 @@ class ReadingDayDetailActivity final : public UiListActivity {
   std::vector<ReadingStatsAnalytics::DayBookEntry> entries;
   std::vector<std::string> rowValues;
   std::vector<freeink::ui::ListItem> rowItems;
-  std::string dateLabel;
   std::string totalReadingText;
   std::string bookCountText;
   std::string topBookTitle;

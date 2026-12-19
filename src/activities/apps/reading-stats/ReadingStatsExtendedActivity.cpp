@@ -16,9 +16,7 @@
 #include "util/TimeUtils.h"
 
 namespace {
-constexpr int SUMMARY_CARD_HEIGHT = 76;
 constexpr int SUMMARY_GAP = 10;
-constexpr int RECENT_CARD_HEIGHT = SUMMARY_CARD_HEIGHT;
 constexpr int CHART_HEADER_HEIGHT = 42;  // taller so the subheader text clears its underline
 constexpr int CHART_HEIGHT = 180;
 constexpr int CHART_TOP_GAP = 10;
@@ -203,9 +201,10 @@ int getScrollableContentBottom(const GfxRenderer&, const ThemeMetrics&) {
 }
 
 int getMaxScrollOffset(const GfxRenderer& renderer, const ThemeMetrics& metrics) {
+  const int cardHeight = AppMetricCard::cardHeight(renderer);
   const int summaryTop = metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing;
-  const int recentTop = summaryTop + SUMMARY_CARD_HEIGHT * 3 + SUMMARY_GAP * 2 + metrics.verticalSpacing;
-  const int chartViewportTop = recentTop + RECENT_CARD_HEIGHT + metrics.verticalSpacing;
+  const int recentTop = summaryTop + cardHeight * 3 + SUMMARY_GAP * 2 + metrics.verticalSpacing;
+  const int chartViewportTop = recentTop + cardHeight + metrics.verticalSpacing;
   const int visibleHeight =
       renderer.getScreenHeight() - metrics.buttonHintsHeight - CHART_BOTTOM_GAP - chartViewportTop;
   return std::max(0, getScrollableContentBottom(renderer, metrics) - visibleHeight);
@@ -217,10 +216,15 @@ void drawReadingChart(const GfxRenderer& renderer, const Rect& rect, const std::
     return;
   }
 
-  const int innerLeft = rect.x + 14;
-  const int innerRight = rect.x + rect.width - 14;
-  const int topLabelY = rect.y + 2;
-  const int chartTop = rect.y + 30;
+  const bool cpy = UITheme::getInstance().hasMainTabs();
+  if (cpy) {
+    GUI.drawCardFrame(renderer, rect, false);
+  }
+  const int sideInset = cpy ? 22 : 14;
+  const int innerLeft = rect.x + sideInset;
+  const int innerRight = rect.x + rect.width - sideInset;
+  const int topLabelY = rect.y + (cpy ? 8 : 2);
+  const int chartTop = rect.y + (cpy ? 36 : 30);
   const int bottomGap = rotateBottomLabels ? 12 : 10;
   // Non-rotated (annual) labels get extra reserved height so they lift clear of the
   // viewport bottom / button hints instead of sitting flush against it.
@@ -241,7 +245,7 @@ void drawReadingChart(const GfxRenderer& renderer, const Rect& rect, const std::
     maxValue = std::max(maxValue, bar.readingMs);
   }
 
-  renderer.drawLine(innerLeft - 2, baselineY, innerRight + 2, baselineY, 2, true);
+  if (!cpy) renderer.drawLine(innerLeft - 2, baselineY, innerRight + 2, baselineY, 2, true);
 
   for (int index = 0; index < barCount; ++index) {
     const int barX = chartLeft + index * (barWidth + barGap);
@@ -258,9 +262,23 @@ void drawReadingChart(const GfxRenderer& renderer, const Rect& rect, const std::
 
     const int barY = baselineY - barHeight;
     if (barHeight > 0) {
-      renderer.fillRectDither(barX + 1, barY + 1, std::max(0, barWidth - 2), std::max(0, barHeight - 2),
-                              Color::LightGray);
-      renderer.drawRect(barX, barY, barWidth, barHeight);
+      if (cpy) {
+        // v2 bars: dithered body, rounded top corners, ink hairline outline.
+        const int radius = std::min(6, std::max(2, barWidth / 3));
+        const int visibleHeight = barHeight + 4;
+        renderer.fillRoundedRect(barX, barY, barWidth, visibleHeight, radius, Color::White);
+        {
+          const GfxRenderer::RoundedClipScope clip(renderer, barX + 1, barY + 1, std::max(0, barWidth - 2),
+                                                   std::max(0, barHeight - 1), std::max(1, radius - 1));
+          renderer.fillRectDither(barX + 1, barY + 1, std::max(0, barWidth - 2), std::max(0, barHeight - 1),
+                                  Color::LightGray);
+        }
+        renderer.drawRoundedRect(barX, barY, barWidth, visibleHeight, 1, radius, true);
+      } else {
+        renderer.fillRectDither(barX + 1, barY + 1, std::max(0, barWidth - 2), std::max(0, barHeight - 2),
+                                Color::LightGray);
+        renderer.drawRect(barX, barY, barWidth, barHeight);
+      }
     } else {
       renderer.drawLine(barX, baselineY - 1, barX + barWidth, baselineY - 1);
     }
@@ -282,6 +300,7 @@ void drawReadingChart(const GfxRenderer& renderer, const Rect& rect, const std::
                         bars[index].bottomLabel.c_str());
     }
   }
+  if (cpy) renderer.drawLine(innerLeft - 2, baselineY, innerRight + 2, baselineY, 2, true);
 }
 }  // namespace
 
@@ -329,9 +348,10 @@ void ReadingStatsExtendedActivity::render(RenderLock&&) {
   const int pageWidth = renderer.getScreenWidth();
   const int sidePadding = metrics.contentSidePadding;
   const int cardWidth = (pageWidth - sidePadding * 2 - SUMMARY_GAP) / 2;
+  const int cardHeight = AppMetricCard::cardHeight(renderer);
   const int summaryTop = metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing;
-  const int recentTop = summaryTop + SUMMARY_CARD_HEIGHT * 3 + SUMMARY_GAP * 2 + metrics.verticalSpacing;
-  const int chartViewportTop = recentTop + RECENT_CARD_HEIGHT + metrics.verticalSpacing;
+  const int recentTop = summaryTop + cardHeight * 3 + SUMMARY_GAP * 2 + metrics.verticalSpacing;
+  const int chartViewportTop = recentTop + cardHeight + metrics.verticalSpacing;
   const int chartViewportBottom = renderer.getScreenHeight() - metrics.buttonHintsHeight - CHART_BOTTOM_GAP;
   const int maxScrollOffset = getMaxScrollOffset(renderer, metrics);
   scrollOffset = std::clamp(scrollOffset, 0, maxScrollOffset);
@@ -373,27 +393,27 @@ void ReadingStatsExtendedActivity::render(RenderLock&&) {
 
   HeaderDateUtils::drawHeaderWithDate(renderer, tr(STR_READING_STATS), tr(STR_MORE_DETAILS));
 
-  drawMetricCard(renderer, Rect{sidePadding, summaryTop, cardWidth, SUMMARY_CARD_HEIGHT}, tr(STR_STREAK),
+  drawMetricCard(renderer, Rect{sidePadding, summaryTop, cardWidth, cardHeight}, tr(STR_STREAK),
                  std::to_string(READING_STATS.getCurrentStreakDays()));
-  drawMetricCard(renderer, Rect{sidePadding + cardWidth + SUMMARY_GAP, summaryTop, cardWidth, SUMMARY_CARD_HEIGHT},
+  drawMetricCard(renderer, Rect{sidePadding + cardWidth + SUMMARY_GAP, summaryTop, cardWidth, cardHeight},
                  tr(STR_MAX_STREAK), std::to_string(READING_STATS.getMaxStreakDays()));
   drawMetricCard(renderer,
-                 Rect{sidePadding, summaryTop + SUMMARY_CARD_HEIGHT + SUMMARY_GAP, cardWidth, SUMMARY_CARD_HEIGHT},
+                 Rect{sidePadding, summaryTop + cardHeight + SUMMARY_GAP, cardWidth, cardHeight},
                  tr(STR_DAILY_GOAL), dailyGoalValue, todayReadingMs >= getDailyReadingGoalMs());
   drawMetricCard(renderer,
-                 Rect{sidePadding + cardWidth + SUMMARY_GAP, summaryTop + SUMMARY_CARD_HEIGHT + SUMMARY_GAP, cardWidth,
-                      SUMMARY_CARD_HEIGHT},
+                 Rect{sidePadding + cardWidth + SUMMARY_GAP, summaryTop + cardHeight + SUMMARY_GAP, cardWidth,
+                      cardHeight},
                  tr(STR_READING_TIME), ReadingStatsAnalytics::formatDurationHm(READING_STATS.getTotalReadingMs()));
   drawMetricCard(
-      renderer, Rect{sidePadding, summaryTop + (SUMMARY_CARD_HEIGHT + SUMMARY_GAP) * 2, cardWidth, SUMMARY_CARD_HEIGHT},
+      renderer, Rect{sidePadding, summaryTop + (cardHeight + SUMMARY_GAP) * 2, cardWidth, cardHeight},
       tr(STR_BOOKS_FINISHED), std::to_string(READING_STATS.getBooksFinishedCount()));
   drawMetricCard(renderer,
-                 Rect{sidePadding + cardWidth + SUMMARY_GAP, summaryTop + (SUMMARY_CARD_HEIGHT + SUMMARY_GAP) * 2,
-                      cardWidth, SUMMARY_CARD_HEIGHT},
+                 Rect{sidePadding + cardWidth + SUMMARY_GAP, summaryTop + (cardHeight + SUMMARY_GAP) * 2,
+                      cardWidth, cardHeight},
                  tr(STR_BOOKS_STARTED), std::to_string(READING_STATS.getBooksStartedCount()));
 
-  drawRecentWindowCard(renderer, Rect{sidePadding, recentTop, cardWidth, RECENT_CARD_HEIGHT}, "7D", last7DaysValue);
-  drawRecentWindowCard(renderer, Rect{sidePadding + cardWidth + SUMMARY_GAP, recentTop, cardWidth, RECENT_CARD_HEIGHT},
+  drawRecentWindowCard(renderer, Rect{sidePadding, recentTop, cardWidth, cardHeight}, "7D", last7DaysValue);
+  drawRecentWindowCard(renderer, Rect{sidePadding + cardWidth + SUMMARY_GAP, recentTop, cardWidth, cardHeight},
                        "30D", last30DaysValue);
 
   const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", scrollOffset > 0 ? tr(STR_DIR_UP) : "",

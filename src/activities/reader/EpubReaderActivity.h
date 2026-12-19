@@ -525,7 +525,7 @@ class EpubReaderActivity final : public ReaderActivity {
   // must not run under the render lock. It also makes a failed build an explicit
   // screen instead of "the reader is up, but a centre tap opens the menu over
   // stale cached page numbers".
-  enum class FaultKind : uint8_t { None, StorageIo, InvalidBook, OutOfMemory };
+  enum class FaultKind : uint8_t { None, StorageIo, InvalidBook, OutOfMemory, StaleCache };
   FaultKind faultKind_ = FaultKind::None;
   bool loadFault_ = false;  // loadBook() failed and the activity stayed alive
   bool faultRecoveryTried_ = false;

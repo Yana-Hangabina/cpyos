@@ -648,17 +648,36 @@ void SokobanGameActivity::drawLevelSelect() {
                  title);
 
   const int textHeight = renderer.getTextHeight(UI_12_FONT_ID);
+  const bool cpy = UITheme::getInstance().usesCpyLayout();
+  const int rowWidth = layout.content.width;
   for (int i = 0; i < layout.visibleCount && (scrollOffset + i) < totalLevels; ++i) {
     int levelIdx = scrollOffset + i;
     int y = layout.content.y + i * layout.rowStep;
-
-    if (levelIdx == selectedLevel) {
-      renderer.fillRect(layout.content.x, y + 2, 4, std::max(1, layout.rowStep - 4), true);
-    }
+    const bool selected = levelIdx == selectedLevel;
 
     char buf[32];
     snprintf(buf, sizeof(buf), "%s %d", tr(STR_SOKOBAN_LEVEL), levelIdx + 1);
-    renderer.drawText(UI_12_FONT_ID, layout.content.x + 12, y + gameCenterY(layout.rowStep, textHeight), buf);
+    if (cpy) {
+      constexpr int kRowRadius = 20;
+      const Rect row{layout.content.x, y + 2, rowWidth, std::max(1, layout.rowStep - 6)};
+      if (selected) {
+        {
+          const GfxRenderer::RoundedClipScope clip(renderer, row.x, row.y, row.width, row.height, kRowRadius);
+          renderer.fillRectDither(row.x, row.y, row.width, row.height, Color::LightGray);
+          renderer.fillRect(row.x, row.y + 2, 7, std::max(0, row.height - 4), true);
+        }
+        renderer.drawRoundedRect(row.x, row.y, row.width, row.height, 2, kRowRadius, true);
+      } else {
+        GUI.drawCardFrame(renderer, row, false);
+      }
+      renderer.drawText(UI_12_FONT_ID, row.x + 22, y + gameCenterY(layout.rowStep, textHeight), buf, true,
+                        selected ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
+    } else {
+      if (selected) {
+        renderer.fillRect(layout.content.x, y + 2, 4, std::max(1, layout.rowStep - 4), true);
+      }
+      renderer.drawText(UI_12_FONT_ID, layout.content.x + 12, y + gameCenterY(layout.rowStep, textHeight), buf);
+    }
   }
 
   GUI.drawSideScrollBar(renderer, layout.content, totalLevels, scrollOffset, layout.visibleCount);

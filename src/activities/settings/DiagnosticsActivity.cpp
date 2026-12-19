@@ -166,7 +166,11 @@ void DiagnosticsActivity::collect() {
          status.ready ? '1' : '0', status.faceInUse ? '1' : '0');
     addf("font tier=%s prob=%s", status.tier, system_core_font::problemName(status.problem));
   }
+#if CROSSPOINT_VECTOR_FONTS
   addf("font supp=%c emoji=%d", sdFontSystem.hasSupplementFonts() ? '1' : '0', emoji_font::fontId());
+#else
+  addf("font supp=- emoji=%d", emoji_font::fontId());
+#endif
 #if defined(CROSSPOINT_SYSTEM_FONT_PACK) && CROSSPOINT_VECTOR_FONTS
   addf("font pack rd=%c 4bit=%c", system_font_pack::ready() ? '1' : '0', system_font_pack::faceIsFourBit() ? '1' : '0');
 #endif

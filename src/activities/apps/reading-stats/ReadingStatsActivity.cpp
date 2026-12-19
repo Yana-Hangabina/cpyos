@@ -58,13 +58,40 @@ void drawMetricCard(const GfxRenderer& renderer, const Rect& rect, const char* l
   AppMetricCard::draw(renderer, rect, label, value, options);
 }
 
+void drawCpySelectedSurface(const GfxRenderer& renderer, const Rect& rect, const int radius = 20) {
+  if (rect.width <= 0 || rect.height <= 0) return;
+  const int r = std::min(radius, std::min(rect.width, rect.height) / 2);
+  {
+    const GfxRenderer::RoundedClipScope clip(renderer, rect.x, rect.y, rect.width, rect.height, r);
+    renderer.fillRectDither(rect.x, rect.y, rect.width, rect.height, Color::LightGray);
+    renderer.fillRect(rect.x, rect.y + 2, 7, std::max(0, rect.height - 4), true);
+  }
+  renderer.drawRoundedRect(rect.x, rect.y, rect.width, rect.height, 2, r, true);
+}
+
 void drawMoreDetailsButton(const GfxRenderer& renderer, const Rect& rect, const bool selected) {
+  const bool cpy = UITheme::getInstance().hasMainTabs();
+  const char* label = tr(STR_MORE_DETAILS);
+  if (cpy) {
+    // v2 capsule control: primary ink pill when active, 2 px outline otherwise.
+    const int radius = rect.height / 2;
+    if (selected) {
+      renderer.fillRoundedRect(rect.x, rect.y, rect.width, rect.height, radius, Color::Black);
+    } else {
+      renderer.fillRoundedRect(rect.x, rect.y, rect.width, rect.height, radius, Color::White);
+      renderer.drawRoundedRect(rect.x, rect.y, rect.width, rect.height, 2, radius, true);
+    }
+    const int textWidth = renderer.getTextWidth(UI_12_FONT_ID, label, EpdFontFamily::BOLD);
+    const int textX = rect.x + (rect.width - textWidth) / 2;
+    const int textY = rect.y + (rect.height - renderer.getLineHeight(UI_12_FONT_ID)) / 2;
+    renderer.drawText(UI_12_FONT_ID, textX, textY, label, !selected, EpdFontFamily::BOLD);
+    return;
+  }
   if (selected) {
     renderer.fillRectDither(rect.x, rect.y, rect.width, rect.height, Color::LightGray);
   }
   renderer.drawRect(rect.x, rect.y, rect.width, rect.height);
 
-  const char* label = tr(STR_MORE_DETAILS);
   const int textWidth = renderer.getTextWidth(UI_12_FONT_ID, label, EpdFontFamily::BOLD);
   const int textX = rect.x + (rect.width - textWidth) / 2;
   const int textY = rect.y + (rect.height - renderer.getLineHeight(UI_12_FONT_ID)) / 2 + 2;
@@ -72,6 +99,10 @@ void drawMoreDetailsButton(const GfxRenderer& renderer, const Rect& rect, const 
 }
 
 void drawMiniProgressBar(const GfxRenderer& renderer, const Rect& rect, const uint8_t percent) {
+  if (UITheme::getInstance().hasMainTabs()) {
+    AppMetricCard::drawProgressBar(renderer, rect, percent);
+    return;
+  }
   renderer.drawRect(rect.x, rect.y, rect.width, rect.height);
   const int innerWidth = std::max(0, rect.width - 4);
   const int fillWidth = innerWidth * std::min<int>(percent, 100) / 100;
@@ -81,14 +112,21 @@ void drawMiniProgressBar(const GfxRenderer& renderer, const Rect& rect, const ui
 }
 
 void drawBookRow(const GfxRenderer& renderer, const Rect& rect, const ReadingBookStats& book, const bool selected) {
-  if (selected) {
+  const bool cpy = UITheme::getInstance().hasMainTabs();
+  if (cpy) {
+    if (selected) {
+      drawCpySelectedSurface(renderer, rect);
+    } else {
+      GUI.drawCardFrame(renderer, rect, false);
+    }
+  } else if (selected) {
     renderer.fillRectDither(rect.x, rect.y, rect.width, rect.height, Color::LightGray);
     renderer.drawRect(rect.x, rect.y, rect.width, rect.height);
   } else {
     renderer.drawLine(rect.x, rect.y + rect.height, rect.x + rect.width, rect.y + rect.height);
   }
 
-  const int sidePadding = 12;
+  const int sidePadding = cpy ? 20 : 12;
   const int topPadding = 9;
   const int metaWidth = 88;
   const int innerX = rect.x + sidePadding;
@@ -164,6 +202,23 @@ int statsCellHeight(const GfxRenderer& renderer) {
 void drawStatsGrid(const GfxRenderer& renderer, const Rect rect, const int rows, const char* const* values,
                    const char* const* labels) {
   if (rows <= 0 || rect.width <= 0 || rect.height <= 0) return;
+  if (UITheme::getInstance().hasMainTabs()) {
+    // Editorial v2: each statistic is its own paper card instead of a dotted grid.
+    constexpr int gap = 10;
+    const int cellWidth = (rect.width - gap) / 2;
+    const int cellHeight = (rect.height - gap * (rows - 1)) / rows;
+    for (int index = 0; index < rows * 2; ++index) {
+      const int column = index % 2;
+      const int row = index / 2;
+      const Rect card{rect.x + column * (cellWidth + gap), rect.y + row * (cellHeight + gap), cellWidth, cellHeight};
+      AppMetricCard::Options options;
+      options.paddingX = 16;
+      options.contentInset = 32;
+      options.labelMode = AppMetricCard::LabelMode::Truncate;
+      AppMetricCard::draw(renderer, card, labels[index], values[index], options);
+    }
+    return;
+  }
   const int cellWidth = rect.width / 2;
   const int cellHeight = rect.height / rows;
   const int valueHeight = renderer.getLineHeight(UI_12_FONT_ID);
@@ -244,32 +299,53 @@ bool resolveCoverPath(const std::string& source, const int height, char* output,
 }
 
 bool drawCover(const GfxRenderer& renderer, const ReadingBookStats& book, const Rect bounds) {
-  renderer.drawRect(bounds.x, bounds.y, bounds.width, bounds.height, 2, true);
-  const auto tryDraw = [&renderer, &book, &bounds](const int height) {
+  const bool cpy = UITheme::getInstance().hasMainTabs();
+  constexpr int kCoverRadius = 14;
+  const int inset = cpy ? 2 : 3;
+  const auto tryDraw = [&renderer, &book, &bounds, cpy, inset](const int height) {
     char path[256];
     if (!resolveCoverPath(book.coverBmpPath, height, path, sizeof(path))) return false;
     HalFile file;
     if (Storage.openFileForRead("INX_STATS", path, file)) {
       Bitmap bitmap(file);
       if (bitmap.parseHeaders() == BmpReaderError::Ok && bitmap.getWidth() > 0 && bitmap.getHeight() > 0) {
-        if (renderer.drawBitmapCropToFill(bitmap, bounds.x + 3, bounds.y + 3, bounds.width - 6, bounds.height - 6))
+        if (cpy) {
+          const GfxRenderer::RoundedClipScope clip(renderer, bounds.x + inset, bounds.y + inset,
+                                                   bounds.width - inset * 2, bounds.height - inset * 2,
+                                                   kCoverRadius - inset);
+          if (renderer.drawBitmapCropToFill(bitmap, bounds.x + inset, bounds.y + inset, bounds.width - inset * 2,
+                                            bounds.height - inset * 2))
+            return true;
+        } else if (renderer.drawBitmapCropToFill(bitmap, bounds.x + inset, bounds.y + inset, bounds.width - inset * 2,
+                                                 bounds.height - inset * 2)) {
           return true;
+        }
       }
     }
     return false;
   };
 
+  bool drawn = false;
   if (book.coverBmpPath.find("[HEIGHT]") == std::string::npos) {
-    if (tryDraw(bounds.height)) return true;
+    drawn = tryDraw(bounds.height);
   } else {
     const std::array candidateHeights = {bounds.height, 140, 160, 226, 240, 400};
-    if (std::any_of(candidateHeights.begin(), candidateHeights.end(), tryDraw)) return true;
+    drawn = std::any_of(candidateHeights.begin(), candidateHeights.end(), tryDraw);
   }
 
-  constexpr int iconSize = 32;
-  renderer.drawIcon(CoverIcon, bounds.x + (bounds.width - iconSize) / 2, bounds.y + (bounds.height - iconSize) / 2,
-                    iconSize);
-  return false;
+  if (!drawn) {
+    if (cpy) renderer.fillRoundedRect(bounds.x + inset, bounds.y + inset, bounds.width - inset * 2,
+                                      bounds.height - inset * 2, kCoverRadius - inset, Color::LightGray);
+    constexpr int iconSize = 32;
+    renderer.drawIcon(CoverIcon, bounds.x + (bounds.width - iconSize) / 2, bounds.y + (bounds.height - iconSize) / 2,
+                      iconSize);
+  }
+  if (cpy) {
+    renderer.drawRoundedRect(bounds.x, bounds.y, bounds.width, bounds.height, 2, kCoverRadius, true);
+  } else {
+    renderer.drawRect(bounds.x, bounds.y, bounds.width, bounds.height, 2, true);
+  }
+  return drawn;
 }
 }  // namespace
 
@@ -613,21 +689,23 @@ void ReadingStatsActivity::renderInx() {
     const Rect footer{content.x, donut.y + donut.height, content.width, footerHeight};
 
     if (books.empty()) {
+      GUI.drawCardFrame(renderer, recent, false);
       const int emptyHeight = renderer.getLineHeight(UI_12_FONT_ID);
       drawCenteredClippedText(
           renderer, UI_12_FONT_ID,
           Rect{recent.x, recent.y + std::max(0, (recent.height - emptyHeight) / 2), recent.width, emptyHeight},
           tr(STR_NO_READING_STATS));
     } else {
+      GUI.drawCardFrame(renderer, recent, false);
       const ReadingBookStats& recentBook = books.front();
-      const auto coverSize = InxCoverGeometry::fit(recent.width * 28 / 100, recent.height - 12);
-      const Rect cover{recent.x + 4, recent.y + (recent.height - coverSize.height) / 2, coverSize.width,
+      const auto coverSize = InxCoverGeometry::fit(recent.width * 26 / 100, recent.height - 32);
+      const Rect cover{recent.x + 18, recent.y + (recent.height - coverSize.height) / 2, coverSize.width,
                        coverSize.height};
       renderedCoverMissing = !drawCover(renderer, recentBook, cover);
 
       const int textX = cover.x + cover.width + 18;
-      const int textWidth = recent.x + recent.width - textX;
-      const int titleY = recent.y + 8;
+      const int textWidth = recent.x + recent.width - textX - 18;
+      const int titleY = recent.y + 16;
       drawClippedText(renderer, NOTOSERIF_12_FONT_ID, Rect{textX, titleY, textWidth, bookTitleHeight},
                       titleOf(recentBook), EpdFontFamily::BOLD);
       if (!recentBook.author.empty()) {
@@ -638,7 +716,7 @@ void ReadingStatsActivity::renderInx() {
       char progress[12];
       snprintf(progress, sizeof(progress), "%u%%", static_cast<unsigned>(recentBook.lastProgressPercent));
       const int progressTextWidth = renderer.getTextWidth(UI_10_FONT_ID, progress, EpdFontFamily::BOLD);
-      const int progressY = recent.y + recent.height - bodyHeight - 16;
+      const int progressY = recent.y + recent.height - bodyHeight - 22;
       drawClippedText(renderer, UI_10_FONT_ID,
                       Rect{textX, progressY, std::max(1, textWidth - progressTextWidth - 8), bodyHeight},
                       tr(STR_BOOK_PROGRESS));
@@ -668,8 +746,9 @@ void ReadingStatsActivity::renderInx() {
     const int started = static_cast<int>(READING_STATS.getBooksStartedCount());
     const int finished = static_cast<int>(READING_STATS.getBooksFinishedCount());
     const int completedPercent = started == 0 ? 0 : std::min(100, finished * 100 / started);
-    const int donutRadius = std::min(std::max(18, std::min(donut.width, donut.height) * 34 / 100),
-                                     std::max(18, std::min(donut.width, donut.height) / 2 - 4));
+    GUI.drawCardFrame(renderer, donut, false);
+    const int donutRadius = std::min(std::max(18, std::min(donut.width, donut.height) * 30 / 100),
+                                     std::max(18, std::min(donut.width, donut.height) / 2 - 16));
     drawDonut(renderer, donut.x + donut.width / 2, donut.y + donut.height / 2, donutRadius,
               static_cast<uint8_t>(completedPercent));
 
@@ -700,13 +779,14 @@ void ReadingStatsActivity::renderInx() {
                       EpdFontFamily::BOLD);
     }
 
-    const auto coverSize = InxCoverGeometry::fit(hero.width * 34 / 100, hero.height - 20);
+    GUI.drawCardFrame(renderer, hero, false);
+    const auto coverSize = InxCoverGeometry::fit(hero.width * 31 / 100, hero.height - 32);
     renderedCoverMissing =
         !drawCover(renderer, book,
-                   Rect{hero.x + hero.width / 4 - coverSize.width / 2, hero.y + (hero.height - coverSize.height) / 2,
-                        coverSize.width, coverSize.height});
+                   Rect{hero.x + 18 + (hero.width / 2 - 36 - coverSize.width) / 2,
+                        hero.y + (hero.height - coverSize.height) / 2, coverSize.width, coverSize.height});
     const int donutBounds = std::min(hero.width / 2, hero.height);
-    const int donutRadius = std::min(std::max(18, donutBounds * 31 / 100), std::max(18, donutBounds / 2 - 4));
+    const int donutRadius = std::min(std::max(18, donutBounds * 28 / 100), std::max(18, donutBounds / 2 - 16));
     drawDonut(renderer, hero.x + hero.width * 3 / 4, hero.y + hero.height / 2, donutRadius, book.lastProgressPercent);
 
     drawClippedText(renderer, NOTOSERIF_12_FONT_ID, Rect{metadata.x, metadata.y + 4, metadata.width, bookTitleHeight},

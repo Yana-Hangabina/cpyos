@@ -20,6 +20,7 @@
 #include "SilentRestart.h"
 #include "activities/network/WifiSelectionActivity.h"
 #include "activities/util/ConfirmationActivity.h"
+#include "components/StatusCards.h"
 #include "components/SubpageLayout.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
@@ -767,8 +768,7 @@ void DictionaryDownloadActivity::render(RenderLock&&) {
                  tr(STR_DICTIONARY_BROWSER));
 
   if (state_ == State::Loading) {
-    UITheme::drawCenteredText(renderer, textBounds, UI_12_FONT_ID, SubpageLayout::centeredTop(content, titleHeight),
-                              tr(STR_LOADING_DICTIONARY_LIST));
+    status_card::paintWait(renderer, tr(STR_LOADING_DICTIONARY_LIST), nullptr, nullptr, -1, false, millis());
   } else if (state_ == State::List) {
     if (items_.empty()) {
       UITheme::drawCenteredText(renderer, textBounds, UI_12_FONT_ID, SubpageLayout::centeredTop(content, titleHeight),

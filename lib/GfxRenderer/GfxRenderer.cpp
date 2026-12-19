@@ -482,8 +482,16 @@ int GfxRenderer::resolveTextFontId(const int fontId, const char* text, const Epd
       candidates[count++] = id;
     }
   };
-  addCandidate(fontId);
-  addCandidate(effectiveFontId);
+  // A fallback may name a logical UI role whose preferred face is the one
+  // that actually holds the glyphs (e.g. UI_12 -> CJK_UI_12). Expand each id
+  // to its preferred face, including ids discovered later in the chain.
+  const auto expandPreferred = [&](const int id) {
+    addCandidate(id);
+    const int preferred = resolveFontFamilyId(id);
+    if (preferred != id) addCandidate(preferred);
+  };
+  expandPreferred(fontId);
+  expandPreferred(effectiveFontId);
 
   size_t bestMissing = 0;
   const char* cursor = text;
@@ -502,11 +510,11 @@ int GfxRenderer::resolveTextFontId(const int fontId, const char* text, const Epd
   for (size_t i = 0; i < count; ++i) {
     const auto chain = fallbackFontMap_.find(candidates[i]);
     if (chain != fallbackFontMap_.end()) {
-      for (const int id : chain->second) addCandidate(id);
+      for (const int id : chain->second) expandPreferred(id);
     }
     const auto supplements = supplementalFontMap_.find(candidates[i]);
     if (supplements != supplementalFontMap_.end()) {
-      for (const int id : supplements->second) addCandidate(id);
+      for (const int id : supplements->second) expandPreferred(id);
     }
   }
 
@@ -1716,7 +1724,7 @@ uint8_t GfxRenderer::grayLevelForColor(const Color color) {
     case Color::White:
       return 15;
     case Color::LightGray:
-      return 10;  // 170, the same tone fillRectImpl writes
+      return 8;  // 136, slightly darker than the old 170 tone (2026-12-16 design pass)
     case Color::DarkGray:
       return 5;  // 85
     case Color::Clear:
@@ -1847,7 +1855,7 @@ void GfxRenderer::fillArcAA(const int maxRadius, const int cx, const int cy, con
   if (maxRadius <= 0) return;
   const Color color = inkLevel == 0     ? Color::Black
                       : inkLevel == 15  ? Color::White
-                      : inkLevel == 10  ? Color::LightGray
+                      : inkLevel == 8   ? Color::LightGray
                                         : Color::DarkGray;
   const float outerEdge = static_cast<float>(maxRadius) + 0.5f;
   const float outerFull = static_cast<float>(maxRadius) - 0.5f;
@@ -2350,7 +2358,7 @@ void GfxRenderer::fillRectImpl(const int x, const int y, const int width, const 
     } else if constexpr (C == Color::White) {
       gray = 255;
     } else if constexpr (C == Color::LightGray) {
-      gray = 170;
+      gray = 136;
     } else if constexpr (C == Color::DarkGray) {
       gray = 85;
     } else {
@@ -3003,7 +3011,7 @@ bool GfxRenderer::drawBitmapCropToFill(const Bitmap& bitmap, const int x, const 
   if (grayscale16Buffer != nullptr && !bitmap.is1Bit()) {
     const float cropFX = scaledWidth > 0 ? (2.0f * cropLeft / scaledWidth) : 0.0f;
     const float cropFY = scaledHeight > 0 ? (2.0f * cropTop / scaledHeight) : 0.0f;
-    return drawBitmapGrayscale16(bitmap, x, y, targetWidth, targetHeight, cropFX, cropFY);
+    return drawBitmapGrayscale16(bitmap, x, y, targetWidth, targetHeight, cropFX, cropFY, true);
   }
 
   // Same bounded two-row working set as drawBitmap(); a scaled image buffer would exceed the RAM budget.
@@ -3262,6 +3270,7 @@ void GfxRenderer::drawGrayscale16Pixel(const int x, const int y, const uint8_t g
     return;
   }
   if (!grayscale16Buffer || x < 0 || y < 0 || x >= getScreenWidth() || y >= getScreenHeight()) return;
+  if (x < clipLeft_ || y < clipTop_ || x >= clipRight_ || y >= clipBottom_) return;
   int px, py;
   rotateCoordinates(orientation, x, y, &px, &py, panelWidth, panelHeight);
   const size_t index = static_cast<size_t>(py) * (panelWidth / 2) + px / 2;
@@ -3277,12 +3286,13 @@ void GfxRenderer::drawGrayscale16Pixel(const int x, const int y, const uint8_t g
 }
 
 bool GfxRenderer::drawBitmapGrayscale16(const Bitmap& bitmap, const int x, const int y, const int maxWidth,
-                                        const int maxHeight, const float cropX, const float cropY) const {
+                                        const int maxHeight, const float cropX, const float cropY,
+                                        const bool fillBounds) const {
   if (isUiSpace()) {
     int nx = x, ny = y, nw = maxWidth, nh = maxHeight;
     mapUiRect(nx, ny, nw, nh);
     const ScopedCoordSpace pixelNative(*this);
-    return drawBitmapGrayscale16(bitmap, nx, ny, nw, nh, cropX, cropY);
+    return drawBitmapGrayscale16(bitmap, nx, ny, nw, nh, cropX, cropY, fillBounds);
   }
   // Match drawBitmap(): never drive the long per-row source read while the font cache is
   // mid-scan, so a cover draw cannot interleave with (or starve) a prewarm pass.
@@ -3293,16 +3303,23 @@ bool GfxRenderer::drawBitmapGrayscale16(const Bitmap& bitmap, const int x, const
   const int width = bitmap.getWidth(), height = bitmap.getHeight();
   const int cropPixX = std::floor(width * cropX / 2), cropPixY = std::floor(height * cropY / 2);
   float scale = 1;
-  if (maxWidth > 0) scale = std::min(scale, maxWidth / ((1 - cropX) * width));
-  if (maxHeight > 0) scale = std::min(scale, maxHeight / ((1 - cropY) * height));
+  if (fillBounds) {
+    const float sx = maxWidth > 0 ? maxWidth / ((1 - cropX) * width) : 1e9f;
+    const float sy = maxHeight > 0 ? maxHeight / ((1 - cropY) * height) : 1e9f;
+    scale = std::min(sx, sy);
+  } else {
+    if (maxWidth > 0) scale = std::min(scale, maxWidth / ((1 - cropX) * width));
+    if (maxHeight > 0) scale = std::min(scale, maxHeight / ((1 - cropY) * height));
+  }
   // At most 2048 Gray8 pixels + 8192 source bytes, bounded by Bitmap headers.
   if (!bitmap.ensureDrawScratch(static_cast<size_t>(width) + bitmap.getRowBytes())) {
     LOG_ERR("GFX", "Failed to allocate native BMP rows");
     return false;
   }
   const int sourceWidth = width - cropPixX * 2, sourceHeight = height - cropPixY * 2;
-  const int targetWidth = std::floor((sourceWidth - 1) * scale) + 1;
-  const int targetHeight = std::floor((sourceHeight - 1) * scale) + 1;
+  if (sourceWidth <= 0 || sourceHeight <= 0) return false;
+  const int targetWidth = fillBounds ? maxWidth : static_cast<int>(std::floor((sourceWidth - 1) * scale)) + 1;
+  const int targetHeight = fillBounds ? maxHeight : static_cast<int>(std::floor((sourceHeight - 1) * scale)) + 1;
   uint8_t* row = bitmap.drawScratch.get();
   uint8_t* source = row + width;
   // Area-average downscale for shrinking draws (a 132x184 cover from a larger
@@ -3364,6 +3381,28 @@ bool GfxRenderer::drawBitmapGrayscale16(const Bitmap& bitmap, const int x, const
       flushBoxRow(pendingDestY);
       return true;
     }
+  }
+  if (fillBounds && (targetWidth > sourceWidth || targetHeight > sourceHeight)) {
+    // Cover-fill upscales (a 162x270 cache thumbnail into a 193x270 cell).
+    // Replicate each cropped source row across every destination row it owns
+    // and sample each destination column directly, so no edge pixel is skipped.
+    for (int fileY = 0; fileY < height; ++fileY) {
+      if (bitmap.readNextRow(row, source, nullptr, Bitmap::RowOutput::Gray8) != BmpReaderError::Ok) return false;
+      const int sourceY = bitmap.isTopDown() ? fileY : height - 1 - fileY;
+      if (sourceY < cropPixY || sourceY >= height - cropPixY) continue;
+      const int relativeY = sourceY - cropPixY;
+      const int dy0 = (relativeY * targetHeight + sourceHeight - 1) / sourceHeight;
+      int dy1 = ((relativeY + 1) * targetHeight + sourceHeight - 1) / sourceHeight;
+      if (dy0 >= targetHeight) break;
+      if (dy1 > targetHeight) dy1 = targetHeight;
+      for (int destY = dy0; destY < dy1; ++destY) {
+        for (int destX = 0; destX < targetWidth; ++destX) {
+          const int sourceX = cropPixX + destX * sourceWidth / targetWidth;
+          drawGrayscale16Pixel(x + destX, y + destY, row[sourceX]);
+        }
+      }
+    }
+    return true;
   }
   // Nearest/replication path: one source row per destination row.
   for (int fileY = 0; fileY < height; ++fileY) {

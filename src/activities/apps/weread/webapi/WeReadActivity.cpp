@@ -2094,14 +2094,32 @@ const char* WeReadActivity::errorMessage() const {
 
 bool WeReadActivity::drawDetailIntroduction(const Rect& bounds, const bool selected) {
   const int lineHeight = renderer.getLineHeight(UI_10_FONT_ID);
-  const int textX = bounds.x;
-  const int textWidth = std::max(1, bounds.width);
-  const int titleY = bounds.y;
+  const bool cpy = UITheme::getInstance().usesCpyLayout();
+  const int padX = cpy ? 18 : 0;
+  const int padY = cpy ? 14 : 0;
+  const int textX = bounds.x + padX;
+  const int textWidth = std::max(1, bounds.width - padX * 2);
+  const int titleY = bounds.y + padY;
   const int textY = titleY + lineHeight + 4;
-  const int maxLines = std::max(0, (bounds.y + bounds.height - textY) / lineHeight);
-  const bool black = !selected;
+  const int bottomLimit = bounds.y + bounds.height - padY;
+  const int maxLines = std::max(0, (bottomLimit - textY) / lineHeight);
+  const bool black = cpy ? true : !selected;
 
-  if (selected) renderer.fillRect(bounds.x, bounds.y, bounds.width, bounds.height);
+  if (cpy) {
+    if (selected) {
+      constexpr int radius = 20;
+      {
+        const GfxRenderer::RoundedClipScope clip(renderer, bounds.x, bounds.y, bounds.width, bounds.height, radius);
+        renderer.fillRectDither(bounds.x, bounds.y, bounds.width, bounds.height, Color::LightGray);
+        renderer.fillRect(bounds.x, bounds.y + 2, 7, std::max(0, bounds.height - 4), true);
+      }
+      renderer.drawRoundedRect(bounds.x, bounds.y, bounds.width, bounds.height, 2, radius, true);
+    } else {
+      GUI.drawCardFrame(renderer, bounds, false);
+    }
+  } else if (selected) {
+    renderer.fillRect(bounds.x, bounds.y, bounds.width, bounds.height);
+  }
   renderer.drawText(UI_10_FONT_ID, textX, titleY, tr(STR_WEREAD_INTRO), black, EpdFontFamily::BOLD);
 
   if (maxLines == 0) return detail_.introLength > 0;
@@ -2223,18 +2241,20 @@ void WeReadActivity::drawDisclaimer(const Rect& content) {
 
   const int buttonGap = disclaimerActionGap(actions.width, metrics.verticalSpacing);
   const int buttonWidth = std::max(1, (actions.width - buttonGap) / kDisclaimerActionCount);
-  const int buttonRadius = std::min(metrics.popupCornerRadius, actions.height / 2);
+  const bool cpy = UITheme::getInstance().usesCpyLayout();
+  const int buttonRadius = cpy ? actions.height / 2 : std::min(metrics.popupCornerRadius, actions.height / 2);
   const int buttonLineHeight = renderer.getLineHeight(UI_10_FONT_ID);
   for (int i = 0; i < kDisclaimerActionCount; ++i) {
     const int buttonX = actions.x + i * (buttonWidth + buttonGap);
     const bool selected = disclaimerSelected_ == i;
     renderer.fillRoundedRect(buttonX, actions.y, buttonWidth, actions.height, buttonRadius,
                              selected ? Color::Black : Color::White);
-    renderer.drawRoundedRect(buttonX, actions.y, buttonWidth, actions.height, 1, buttonRadius, true);
+    renderer.drawRoundedRect(buttonX, actions.y, buttonWidth, actions.height, cpy ? 2 : 1, buttonRadius, true);
     const char* label = I18N.get(kDisclaimerActions[i]);
-    const int labelWidth = renderer.getTextWidth(UI_10_FONT_ID, label);
+    const int labelWidth = renderer.getTextWidth(UI_10_FONT_ID, label, cpy ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
     renderer.drawText(UI_10_FONT_ID, buttonX + (buttonWidth - labelWidth) / 2,
-                      actions.y + (actions.height - buttonLineHeight) / 2, label, !selected);
+                      actions.y + (actions.height - buttonLineHeight) / 2, label, !selected,
+                      cpy ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
   }
 
   if (disclaimerSaveFailed_) {
@@ -2252,13 +2272,31 @@ void WeReadActivity::drawShelfGrid(const Rect& content, const int selectedIndex,
   const int pageEnd = std::min(pageStart + layout.itemsPerPage, count);
   const bool incrementalFrame = frameSelection >= pageStart && frameSelection < pageEnd;
 
+  const bool cpy = UITheme::getInstance().usesCpyLayout();
   const auto drawItem = [&](const int index, const bool selected) {
     const auto geometry = weReadShelfItemGeometry(content, layout, pageStart, pageEnd, index);
     const Rect cover = geometry.cover;
     const Rect itemBounds = geometry.hit;
     const bool focused = selected && contentFocused;
+    const Rect tile{cpy ? cover.x - 6 : itemBounds.x, cpy ? cover.y - 6 : itemBounds.y,
+                    cpy ? cover.width + 12 : itemBounds.width,
+                    cpy ? layout.itemHeight + 12 : itemBounds.height};
     bool foregroundBlack = true;
-    if (focused) {
+    if (cpy) {
+      constexpr int kTileRadius = 16;
+      renderer.fillRoundedRect(tile.x, tile.y, tile.width, tile.height, kTileRadius, Color::White);
+      if (focused) {
+        {
+          const GfxRenderer::RoundedClipScope clip(renderer, tile.x, tile.y, tile.width, tile.height, kTileRadius);
+          renderer.fillRectDither(tile.x, tile.y, tile.width, tile.height, Color::LightGray);
+          renderer.fillRect(tile.x, tile.y + 2, 6, std::max(0, tile.height - 4), true);
+        }
+        renderer.drawRoundedRect(tile.x, tile.y, tile.width, tile.height, 2, kTileRadius, true);
+      } else {
+        renderer.drawRoundedRect(tile.x, tile.y, tile.width, tile.height, 1, kTileRadius, true);
+      }
+      foregroundBlack = true;
+    } else if (focused) {
       foregroundBlack = GUI.drawSelectionBackground(renderer, itemBounds);
       renderer.fillRect(cover.x, cover.y, cover.width, cover.height, false);
     } else if (incrementalFrame) {
@@ -2269,15 +2307,20 @@ void WeReadActivity::drawShelfGrid(const Rect& content, const int selectedIndex,
     if (!readShelf(index, book)) return;
 
     const bool coverDrawn = drawCachedCover(renderer, WeReadStore::bookDirectory(book.bookId), cover);
-    renderer.drawRect(cover.x, cover.y, cover.width, cover.height);
+    if (cpy) {
+      renderer.drawRoundedRect(cover.x, cover.y, cover.width, cover.height, 1, 10, true);
+    } else {
+      renderer.drawRect(cover.x, cover.y, cover.width, cover.height);
+    }
     if (!coverDrawn) {
       renderer.drawIcon(CoverIcon, cover.x + (cover.width - 32) / 2, cover.y + (cover.height - 32) / 2, 32);
     }
 
-    const std::string title = renderer.truncatedText(SMALL_FONT_ID, book.title, layout.coverWidth);
-    const int titleWidth = renderer.getTextAdvanceX(SMALL_FONT_ID, title.c_str(), EpdFontFamily::REGULAR);
+    const auto titleStyle = cpy && focused ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR;
+    const std::string title = renderer.truncatedText(SMALL_FONT_ID, book.title, layout.coverWidth, titleStyle);
+    const int titleWidth = renderer.getTextAdvanceX(SMALL_FONT_ID, title.c_str(), titleStyle);
     renderer.drawText(SMALL_FONT_ID, cover.x + std::max(0, (cover.width - titleWidth) / 2),
-                      cover.y + cover.height + layout.titleGap, title.c_str(), foregroundBlack);
+                      cover.y + cover.height + layout.titleGap, title.c_str(), foregroundBlack, titleStyle);
   };
 
   if (incrementalFrame) {
@@ -2294,13 +2337,30 @@ void WeReadActivity::drawBookDetail(const Rect& content, const bool coverLoading
   const auto& metrics = UITheme::getInstance().getMetrics();
   const int side = metrics.contentSidePadding;
   const Rect cover{content.x + side, content.y, kDetailCoverWidth, kDetailCoverHeight};
-  renderer.drawRect(cover.x, cover.y, cover.width, cover.height);
-  const bool coverDrawn = drawCachedCover(renderer, WeReadStore::bookDirectory(pendingBook_.bookId),
-                                          Rect{cover.x + 2, cover.y + 2, cover.width - 4, cover.height - 4});
-  if (!coverDrawn) {
-    UITheme::drawCenteredWrappedText(
-        renderer, cover, UI_10_FONT_ID,
-        I18N.get(coverLoading ? StrId::STR_WEREAD_COVER_LOADING : StrId::STR_WEREAD_NO_COVER), 2);
+  const bool cpyDetail = UITheme::getInstance().usesCpyLayout();
+  if (cpyDetail) {
+    renderer.fillRoundedRect(cover.x, cover.y, cover.width, cover.height, 14, Color::White);
+    {
+      const GfxRenderer::RoundedClipScope clip(renderer, cover.x + 2, cover.y + 2, cover.width - 4, cover.height - 4,
+                                               12);
+      const bool coverDrawn = drawCachedCover(renderer, WeReadStore::bookDirectory(pendingBook_.bookId),
+                                              Rect{cover.x + 2, cover.y + 2, cover.width - 4, cover.height - 4});
+      if (!coverDrawn) {
+        UITheme::drawCenteredWrappedText(
+            renderer, Rect{cover.x + 2, cover.y + 2, cover.width - 4, cover.height - 4}, UI_10_FONT_ID,
+            I18N.get(coverLoading ? StrId::STR_WEREAD_COVER_LOADING : StrId::STR_WEREAD_NO_COVER), 2);
+      }
+    }
+    renderer.drawRoundedRect(cover.x, cover.y, cover.width, cover.height, 2, 14, true);
+  } else {
+    renderer.drawRect(cover.x, cover.y, cover.width, cover.height);
+    const bool coverDrawn = drawCachedCover(renderer, WeReadStore::bookDirectory(pendingBook_.bookId),
+                                            Rect{cover.x + 2, cover.y + 2, cover.width - 4, cover.height - 4});
+    if (!coverDrawn) {
+      UITheme::drawCenteredWrappedText(
+          renderer, cover, UI_10_FONT_ID,
+          I18N.get(coverLoading ? StrId::STR_WEREAD_COVER_LOADING : StrId::STR_WEREAD_NO_COVER), 2);
+    }
   }
 
   const int metaX = cover.x + cover.width + 16;

@@ -15,6 +15,7 @@
 #include "MappedInputManager.h"
 #include "components/UITheme.h"
 #include "components/UIThemeTokens.h"
+#include "components/UiAppHelpers.h"
 #include "components/icons/customListIcons.h"
 #include "components/icons/listIcons.h"
 
@@ -28,17 +29,20 @@ constexpr fui::ActionId ACTION_BRIGHTNESS_STEP = 4;
 constexpr fui::ActionId ACTION_WARMTH_STEP = 5;
 constexpr fui::ActionId ACTION_TILE = 6;  // value = tile index
 
-// iOS-style geometry. The panel is a card hanging from the top of the screen:
-// a grabber, full-width slider pills, then the quick-setting list rows. The
-// chrome itself is fui::sheet / fui::sliderRow / fui::list; these constants
-// only size the bands, and computePanelBottom() mirrors them.
-constexpr int16_t kPanelSideMargin = 16;
-constexpr int16_t kGrabberHeight = 5;     // fui::SheetProps default, mirrored here
+// Editorial v2 sheet geometry, matching the reader's bottom sheets: a dithered
+// light-grey grabber, 26 px side padding, and quick-setting rows drawn as one
+// ringed card with pill switches. computePanelBottom() mirrors these bands.
+constexpr int16_t kPanelSideMargin = 26;
+constexpr int16_t kSheetRadius = 26;
+constexpr int16_t kGrabberWidth = 66;
+constexpr int16_t kGrabberHeight = 7;
+constexpr int16_t kGrabberInset = 26;
+constexpr int16_t kGrabberMargin = 22;
+constexpr int16_t kSheetBand = kGrabberInset + kGrabberHeight + kGrabberMargin;
 constexpr int16_t kSliderRowHeight = 56;  // the pill itself (finger-sized)
-// Design frame 17's .crow: 24px label + 14px padding with a hairline under
-// each row (~60px); the sheet is deliberately more compact than the settings
-// list, so these rows do NOT follow the density token.
-constexpr int16_t kTileRowHeight = 60;
+constexpr int16_t kTileRowHeight = 80;    // 24 px row padding around a 38 px switch
+constexpr int16_t kQuickCardRadius = 20;
+constexpr int16_t kQuickCardBorder = 2;
 // One percent per press, on the -/+ buttons and on the physical Left/Right keys
 // alike (both repeat while held), so a level can be set exactly.
 constexpr int BRIGHTNESS_STEP = 1;
@@ -302,15 +306,14 @@ int FrontlightPanelActivity::computePanelBottom() const {
   // The control-center rows render through the theme's list rhythm: the base
   // row height plus the touch row padding the list adds on top (the resolved
   // rows come out taller than the bare minimum, and an under-reserved sheet
-  // clipped the last row). CPY draws the design's compact .crow rows instead
-  // (frame 17), which bypasses the density token the way the mockup does.
+  // clipped the last row). CPY draws the v2 card rows instead.
   const int rowBand = UITheme::getInstance().usesCpyLayout()
                           ? kTileRowHeight
                           : static_cast<int>(tokens.listMinRowHeight + tokens.listTouchRowPaddingY + 1);
   y += static_cast<int>(tileCount) * rowBand;
-  // The sheet's grabber band: content margin + grabber + air to the edge.
-  // buildPanelScreen() feeds the same theme spacings into SheetProps.
-  y += tokens.spaceLg + kGrabberHeight + tokens.spaceLg + tokens.spaceMd;
+  // The sheet's grabber band: air + grabber + air to the free edge.
+  // buildPanelScreen() feeds the same values into SheetProps.
+  y += kSheetBand;
   return y;
 }
 
@@ -321,36 +324,98 @@ void FrontlightPanelActivity::panelScreen(UiScreen& screen, void* user) {
 void FrontlightPanelActivity::addSliderRow(UiScreen& screen, const char* label, const uint8_t value,
                                            const fui::ActionId sliderAction, const fui::ActionId stepAction,
                                            const bool showToggle) {
-  // Live percentage readout. The row draws before this call returns
-  // (immediate mode), so borrowing a stack buffer is safe.
+  const auto& theme = screen.theme();
   char pct[8];
   snprintf(pct, sizeof(pct), "%u%%", static_cast<unsigned>(value));
 
-  // rowProps is a member (fui::SliderRowProps embeds a 324-byte StyleSet, well
-  // past the 256-byte budget a local gets — AGENTS.md). Every field that
-  // varies between the two rows is reassigned here; the rest keep their
-  // constructed defaults, which already match the panel's card language.
-  rowProps.label = label;
-  rowProps.value = pct;
-  rowProps.sliderValue = value;
-  rowProps.sliderAction = sliderAction;
-  rowProps.decrement = stepAction;
-  rowProps.increment = stepAction;
-  rowProps.decrementValue = -BRIGHTNESS_STEP;
-  rowProps.incrementValue = BRIGHTNESS_STEP;
+  // Same reservation as the SDK's Screen::sliderRow: caption + captionGap +
+  // control band, then the wrapper gap. computePanelBottom() mirrors this
+  // exact sum; addSliderRow's trailing spaceMd spacer stays at the end.
+  const int16_t lineH = screen.target().lineHeight(theme.smallText.font);
+  const fui::Rect row = screen.takeTop(static_cast<int16_t>(lineH + theme.spaceMd + kSliderRowHeight), theme.spaceMd);
+  const fui::Rect caption{row.x, row.y, row.width, lineH};
+  fui::TextStyle labelStyle = theme.smallText;
+  labelStyle.bold = true;
+  fui::TextStyle valueStyle = theme.smallText;
+  valueStyle.align = fui::TextAlign::Right;
+  if (label) screen.target().text(caption, label, labelStyle);
+  screen.target().text(caption, pct, valueStyle);
+
+  const fui::Rect band{row.x, static_cast<int16_t>(row.y + lineH + theme.spaceMd), row.width, kSliderRowHeight};
+  if (band.height <= 0) return;
+
+  // v2 step buttons: circular paper outlines that wash to a light dither while
+  // pressed, never the SDK sliderRow's solid-ink active fill (these repaint on
+  // every repeat press and a 56 px black disc ghosts visibly).
+  const int16_t stepW = band.height;
+  const int16_t gap = theme.spaceMd;
+  const uint8_t radius = static_cast<uint8_t>(stepW / 2);
+  auto styles = fui::defaultButtonStyles();
+  styles.normal.background = fui::Paint::solid(fui::Color::White);
+  styles.normal.foreground = fui::Paint::solid(fui::Color::Black);
+  styles.normal.border = fui::Paint::solid(fui::Color::Black);
+  styles.normal.borderWidth = 2;
+  styles.normal.radius = radius;
+  styles.focused = styles.normal;
+  styles.focused.background = fui::Paint::dither(fui::Color::LightGray);
+  styles.selected = styles.focused;
+  styles.active = styles.focused;
+  styles.disabled = styles.normal;
+
+  stepButtonProps = fui::ButtonProps{};
+  stepButtonProps.text = theme.titleText;
+  stepButtonProps.text.bold = true;
+  stepButtonProps.styles = styles;
+  stepButtonProps.inputMask = fui::InputTouch;
+  stepButtonProps.minTouchSize = stepW;
+
+  int16_t bandRight = band.right();
   if (showToggle) {
     // Lamp on/off after the +: the sliders set the level, this kills the light
     // outright. Filled glyph = on, outline = off.
-    rowProps.toggleAction = ACTION_TOGGLE;
-    rowProps.toggleIcon = fui::bitmapFromIcon(lightOn ? icon_sun_filled_32 : icon_sun_32);
-  } else {
-    rowProps.toggleAction = fui::NO_ACTION;
-    rowProps.toggleIcon = fui::BitmapRef{};
+    stepButtonProps.label = nullptr;
+    stepButtonProps.icon = fui::bitmapFromIcon(lightOn ? icon_sun_filled_32 : icon_sun_32);
+    stepButtonProps.iconSize = 32;
+    stepButtonProps.action = ACTION_TOGGLE;
+    stepButtonProps.value = 0;
+    fui::button(screen.frame(),
+                fui::Rect{static_cast<int16_t>(bandRight - stepW), band.y, stepW, band.height}, stepButtonProps);
+    bandRight = static_cast<int16_t>(bandRight - stepW - gap);
   }
-  screen.sliderRow(rowProps, kSliderRowHeight);
+
+  const fui::Rect minusRect{band.x, band.y, stepW, band.height};
+  stepButtonProps.label = nullptr;
+  stepButtonProps.icon = fui::BitmapRef{};
+  stepButtonProps.iconSize = 0;
+  stepButtonProps.action = stepAction;
+  stepButtonProps.value = -BRIGHTNESS_STEP;
+  fui::button(screen.frame(), minusRect, stepButtonProps);
+
+  const int16_t plusX = static_cast<int16_t>(bandRight - stepW);
+  const fui::Rect plusRect{plusX, band.y, stepW, band.height};
+  stepButtonProps.action = stepAction;
+  stepButtonProps.value = BRIGHTNESS_STEP;
+  fui::button(screen.frame(), plusRect, stepButtonProps);
+
+  // Drawn as 20x2 strokes instead of the "-"/"+" glyphs: the hyphen sat on the
+  // text baseline and the two signs had different optical centres.
+  const fui::Paint stroke = fui::Paint::solid(fui::Color::Black);
+  const int16_t minusCx = static_cast<int16_t>(minusRect.x + minusRect.width / 2);
+  const int16_t plusCx = static_cast<int16_t>(plusRect.x + plusRect.width / 2);
+  const int16_t strokeY = static_cast<int16_t>(band.y + (band.height - 2) / 2);
+  const int16_t vertY = static_cast<int16_t>(band.y + (band.height - 20) / 2);
+  screen.target().fill(fui::Rect{static_cast<int16_t>(minusCx - 10), strokeY, 20, 2}, stroke);
+  screen.target().fill(fui::Rect{static_cast<int16_t>(plusCx - 10), strokeY, 20, 2}, stroke);
+  screen.target().fill(fui::Rect{static_cast<int16_t>(plusCx - 1), vertY, 2, 20}, stroke);
+
+  const int16_t trackX = static_cast<int16_t>(band.x + stepW + gap);
+  const int16_t trackW = static_cast<int16_t>(plusX - gap - trackX);
+  if (trackW > 0) {
+    CpySlider::draw(screen, fui::Rect{trackX, band.y, trackW, band.height}, value, 100, sliderAction);
+  }
   // The wrapper's own trailing gap is one spaceMd; double it so the rows
   // breathe — a control band this tall reads cramped at the list cadence.
-  screen.spacer(screen.theme().spaceMd);
+  screen.spacer(theme.spaceMd);
 }
 
 void FrontlightPanelActivity::buildPanelScreen(UiScreen& screen) {
@@ -362,10 +427,12 @@ void FrontlightPanelActivity::buildPanelScreen(UiScreen& screen) {
   // it. (No header: the panel is a floating card, and its own grabber says
   // what it is.)
   fui::SheetProps sheetProps;
-  // A roomy band above the bottom rule: the grabber gets a full spaceLg of
-  // air on both sides so the last row of content never crowds the sheet edge.
-  sheetProps.grabberMargin = theme.spaceLg;
-  sheetProps.grabberInset = static_cast<int16_t>(theme.spaceLg + theme.spaceMd);
+  sheetProps.radius = static_cast<uint8_t>(kSheetRadius);
+  sheetProps.grabber = fui::Paint::dither(fui::Color::LightGray);
+  sheetProps.grabberWidth = kGrabberWidth;
+  sheetProps.grabberHeight = kGrabberHeight;
+  sheetProps.grabberInset = kGrabberInset;
+  sheetProps.grabberMargin = kGrabberMargin;
   screen.sheet(sheetProps, static_cast<int16_t>(panelBottom));
   screen.insetContent(fui::Insets{0, kPanelSideMargin, 0, kPanelSideMargin});
 
@@ -392,11 +459,7 @@ void FrontlightPanelActivity::buildPanelScreen(UiScreen& screen) {
     screen.spacer(theme.spaceSm);
   }
 
-  // Quick-setting rows. Frame 17 draws them as list rows inside the sheet —
-  // switches for the toggles, the current mode as the row label, hairlines
-  // between — not as separate rounded tiles; the fui list brings the theme's
-  // row rhythm (and follows the density setting automatically). Touch boards
-  // only — the rows are touch targets.
+  // Quick-setting rows. Touch boards only — the rows are touch targets.
   if (mappedInput.hasTouch()) {
     static constexpr StrId kOrientNames[4] = {StrId::STR_PORTRAIT, StrId::STR_LANDSCAPE_CW,
                                               StrId::STR_ORIENTATION_INVERTED, StrId::STR_LANDSCAPE_CCW};
@@ -423,19 +486,30 @@ void FrontlightPanelActivity::buildPanelScreen(UiScreen& screen) {
     listProps.action = ACTION_TILE;
     // Pin the row height to the same band the sheet reservation uses
     // (computePanelBottom); letting the list resolve it from content made
-    // rows taller than reserved and clipped the last one. CPY pins the
-    // design's compact .crow height and gets the mockup's row hairlines;
-    // other themes keep the density token and their own separator style.
+    // rows taller than reserved and clipped the last one. CPY draws the v2
+    // ringed card: 80 px rows, pill switches, inset hairlines.
     if (UITheme::getInstance().usesCpyLayout()) {
       listProps.rowHeight = kTileRowHeight;
-      // The mockup's .crow rows stack edge to edge -- the hairline IS the
-      // separation, there is no gap band (and reserving one would clip the
-      // last row).
       listProps.rowGap = 0;
-      listProps.separator = fui::SeparatorStyle::Solid;
+      listProps.rowInset = kQuickCardBorder;
+      listProps.sidePadding = 24;
+      listProps.valueInset = 0;
+      listProps.textGap = 18;
+      listProps.separator = fui::SeparatorStyle::None;
+      listProps.separatorPaint = fui::Paint::solid(fui::Color::Black);
+      listProps.separatorInset = kQuickCardBorder;
+      listProps.scrollIndicator = false;
+      listProps.toggleCheckbox = false;
+      listProps.toggleWidth = 68;
+      listProps.toggleHeight = 38;
+      listProps.toggleRadius = 19;
+      listProps.toggleKnobRadius = 15;
+      listProps.toggleKnobInset = 4;
+      listProps.toggleBorderWidth = 2;
     } else {
       listProps.rowHeight = uiThemeTokens(uiTarget, true).listMinRowHeight;
     }
+    quickListRect = screen.contentRect();
     screen.list(listProps);
   }
 }
@@ -446,6 +520,13 @@ void FrontlightPanelActivity::render(RenderLock&&) {
   // fui::sheet draws the card body, its bottom rule, and the grabber during
   // renderUi(); the battery band at the card's top is part of the screen build.
   renderUi();
+  // The v2 card ring goes on after the list pass: row backgrounds would cover
+  // its side strokes if drawn during the screen build (same reason as
+  // SettingsActivity::drawFooter).
+  if (UITheme::getInstance().usesCpyLayout() && mappedInput.hasTouch() && quickListRect.height > 0) {
+    renderer.drawRoundedRect(quickListRect.x, quickListRect.y, quickListRect.width, quickListRect.height,
+                             kQuickCardBorder, kQuickCardRadius, true);
+  }
 
   // A tile that rewrote the whole frame (night mode) re-drives every pixel
   // once; ordinary repaints stay on the fast path. HALF: strong enough to

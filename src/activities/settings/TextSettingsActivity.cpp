@@ -434,8 +434,8 @@ void TextSettingsActivity::buildTabBar(UiScreen& screen, const bool boldLabels) 
 
     fui::TextStyle style = tokens.smallText;
     const int16_t labelW = screen.target().measureText(style.font, label, style).width;
-    constexpr int16_t kToggleW = 48;
-    constexpr int16_t kToggleH = 28;
+    constexpr int16_t kToggleW = 68;
+    constexpr int16_t kToggleH = 38;
     constexpr int16_t kGap = 8;
     const int16_t total = static_cast<int16_t>(labelW + kGap + kToggleW);
     const int16_t right = static_cast<int16_t>(band.right());
@@ -450,16 +450,19 @@ void TextSettingsActivity::buildTabBar(UiScreen& screen, const bool boldLabels) 
     screen.target().text(fui::Rect{startX, rowY, labelW, band.height}, label, style);
 
     const bool on = SETTINGS.fastPageTurn != 0;
-    const int16_t kr = 10;
-    const int16_t kInset = 3;
+    const int16_t kr = 15;
+    const int16_t kInset = 4;
     const fui::Rect capsule{static_cast<int16_t>(startX + labelW + kGap),
                             static_cast<int16_t>(rowY + (band.height - kToggleH) / 2), kToggleW, kToggleH};
-    screen.target().fill(capsule, on ? ink : fui::Paint::solid(fui::Color::White), static_cast<uint8_t>(kToggleH / 2));
+    screen.target().fill(capsule, on ? ink : fui::Paint::solid(fui::Color::White),
+                         static_cast<uint8_t>(kToggleH / 2));
     screen.target().stroke(capsule, ink, 2, static_cast<uint8_t>(kToggleH / 2));
     const fui::Rect knob{static_cast<int16_t>(capsule.x + (on ? kToggleW - kInset - kr * 2 : kInset)),
                          static_cast<int16_t>(capsule.y + kInset), static_cast<int16_t>(kr * 2),
                          static_cast<int16_t>(kr * 2)};
-    screen.target().fill(knob, fui::Paint::solid(on ? fui::Color::White : fui::Color::Black), static_cast<uint8_t>(kr));
+    // Design 07 switch: off knob is paper with an ink ring, not a black dot.
+    screen.target().fill(knob, fui::Paint::solid(fui::Color::White), static_cast<uint8_t>(kr));
+    if (!on) screen.target().stroke(knob, ink, 2, static_cast<uint8_t>(kr));
     screen.frame().hit(fui::Rect{static_cast<int16_t>(startX - 8), rowY, static_cast<int16_t>(total + 16), band.height},
                        ACTION_TAB, kTabBarExtraAction, fui::InputTouch);
   }
@@ -565,11 +568,11 @@ void TextSettingsActivity::buildScreen(UiScreen& screen) {
     props.partialTrailingMinHeight = 24;
     props.separator = fui::SeparatorStyle::None;
     props.toggleCheckbox = false;
-    props.toggleWidth = 56;
-    props.toggleHeight = 32;
-    props.toggleRadius = 16;
-    props.toggleKnobRadius = 12;
-    props.toggleKnobInset = 3;
+    props.toggleWidth = 68;
+    props.toggleHeight = 38;
+    props.toggleRadius = 19;
+    props.toggleKnobRadius = 15;
+    props.toggleKnobInset = 4;
     props.toggleBorderWidth = 2;
   }
   const fui::Rect listBody = screen.body();
@@ -1274,7 +1277,8 @@ void TextSettingsActivity::finishFinalFont(const bool accepted) {
                         [this](int index) {
                           RenderLock lock(*this);
                           if (index == 0) exitPrompt_ = ExitPrompt::Accepted;
-                        });
+                        },
+                        true);
     }
     requestUpdate();
     return;

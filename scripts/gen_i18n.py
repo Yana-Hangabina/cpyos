@@ -140,12 +140,22 @@ def build_language_tables(languages: List[str], string_keys: List[str],
                           translations: Dict[str, List[str]],
                           compiled: Optional[Set[str]] = None) -> Dict[str, LanguageTable]:
     """Build every language's blob/offsets/bitmap exactly as the C++ arrays do."""
+    # English blob strings are interned: repeated values (empty strings, shared
+    # labels) point at one copy, which is what lets the 15-bit offset budget hold
+    # every key. offsets[] still has one entry per key, in StrId order.
     en_strings = [translations[key][0] for key in string_keys]
     en_offsets: List[int] = []
+    en_unique: List[str] = []
+    en_index: Dict[str, int] = {}
     en_cursor = 0
     for text in en_strings:
-        en_offsets.append(en_cursor)
-        en_cursor += len(text.encode("utf-8")) + 1
+        offset = en_index.get(text)
+        if offset is None:
+            offset = en_cursor
+            en_index[text] = offset
+            en_unique.append(text)
+            en_cursor += len(text.encode("utf-8")) + 1
+        en_offsets.append(offset)
     if en_cursor > 0x7FFF:
         raise ValueError(
             f"Language EN: blob size ({en_cursor} bytes) exceeds 15-bit offset limit (32767)"
@@ -157,9 +167,9 @@ def build_language_tables(languages: List[str], string_keys: List[str],
             tables[code] = LanguageTable(code, b"", 0, [], [], [])
             continue
         if lang_idx == 0:
-            blob = b"".join(text.encode("utf-8") + b"\x00" for text in en_strings)
+            blob = b"".join(text.encode("utf-8") + b"\x00" for text in en_unique)
             tables[code] = LanguageTable(code, blob, len(blob), list(en_offsets), None,
-                                         list(en_strings))
+                                         list(en_unique))
             continue
 
         offsets: List[int] = []
@@ -172,6 +182,13 @@ def build_language_tables(languages: List[str], string_keys: List[str],
                 offsets.append(en_offsets[i] | 0x8000)
                 bits.append(1)
             else:
+                # Not interned: PSRAM targets rebuild these offsets at boot by
+                # walking the blob once per non-English key (i18n_offsets::
+                # buildOffsets), so the blob must be key-order concatenation.
+                # Interned duplicates shift that walk and the whole table is
+                # rejected ("bitmap and blob disagree"), which silently drops
+                # the language to English. English keeps its interning above
+                # because its table is emitted, never walked.
                 offsets.append(cursor)
                 bits.append(0)
                 encoded = text.encode("utf-8") + b"\x00"

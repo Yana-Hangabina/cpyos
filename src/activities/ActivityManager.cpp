@@ -754,6 +754,16 @@ void ActivityManager::goToJoinNetwork() {
 #endif
 }
 
+void ActivityManager::goToTransferHotspot() {
+  // Find's 设备热点传输: enter the web-server activity straight in AP mode.
+  // The Plus port's shell has no mode picker; it lands on its transfer page.
+#if defined(CROSSPOINT_PORT_NO_NETWORK_SHELL)
+  replaceActivityWith<PlusTransferActivity>();
+#else
+  replaceActivityWith<CrossPointWebServerActivity>(/*startInJoinNetwork=*/false, /*startInHotspot=*/true);
+#endif
+}
+
 void ActivityManager::goToUsbDrive() {
 #if FREEINK_CAP_USB_MSC
   auto activity = makeUniqueNoThrow<UsbDriveActivity>(renderer, mappedInput);
@@ -767,7 +777,13 @@ void ActivityManager::goToUsbDrive() {
 #endif
 }
 
-void ActivityManager::goToMy() { replaceActivityWith<MyActivity>(); }
+void ActivityManager::goToMy(const int initialTab) {
+  if (initialTab < 0) {
+    replaceActivityWith<MyActivity>();
+  } else {
+    replaceActivityWith<MyActivity>(initialTab);
+  }
+}
 
 void ActivityManager::goToSettings() { replaceActivityWith<SettingsActivity>(); }
 

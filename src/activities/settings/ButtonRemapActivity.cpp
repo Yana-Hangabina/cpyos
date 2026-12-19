@@ -6,6 +6,7 @@
 #include "CrossPointSettings.h"
 #include "MappedInputManager.h"
 #include "components/UITheme.h"
+#include "components/UiAppHelpers.h"
 
 namespace fui = freeink::ui;
 
@@ -139,7 +140,15 @@ void ButtonRemapActivity::render(RenderLock&&) {
                     tr(STR_REMAP_PROMPT));
 
   int topOffset = metrics.topPadding + metrics.headerHeight + metrics.tabBarHeight + metrics.verticalSpacing;
+  cardFlags_ = 0;
   renderUi();
+  if (UITheme::getInstance().usesCpyLayout() && cardFlags_ != 0) {
+    CpyListCard::Frame frame;
+    frame.band = cardBand_;
+    frame.height = cardHeight_;
+    frame.flags = cardFlags_;
+    CpyListCard::draw(renderer, frame);
+  }
 
   // Temporary warning banner for duplicates.
   if (!errorMessage.empty()) {
@@ -149,11 +158,10 @@ void ButtonRemapActivity::render(RenderLock&&) {
   }
 
   // Provide side button actions at the bottom of the screen (split across two lines).
-  GUI.drawHelpText(renderer,
-                   Rect{0, topOffset + 4 * metrics.listRowHeight + 4 * metrics.verticalSpacing, pageWidth, 20},
-                   tr(STR_REMAP_RESET_HINT));
-  GUI.drawHelpText(renderer,
-                   Rect{0, topOffset + 4 * metrics.listRowHeight + 5 * metrics.verticalSpacing + 20, pageWidth, 20},
+  const int listBottom = cardFlags_ != 0 ? cardBand_.y + cardHeight_
+                                         : topOffset + 4 * metrics.listRowHeight + 4 * metrics.verticalSpacing;
+  GUI.drawHelpText(renderer, Rect{0, listBottom + metrics.verticalSpacing, pageWidth, 20}, tr(STR_REMAP_RESET_HINT));
+  GUI.drawHelpText(renderer, Rect{0, listBottom + metrics.verticalSpacing + 20 + metrics.verticalSpacing, pageWidth, 20},
                    tr(STR_REMAP_CANCEL_HINT));
 
   // Live preview of logical labels under front buttons.
@@ -173,11 +181,11 @@ void ButtonRemapActivity::buildScreen(UiScreen& screen) {
   const auto& metrics = UITheme::getInstance().getMetrics();
   const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
   const int topOffset = metrics.topPadding + metrics.headerHeight + metrics.tabBarHeight + metrics.verticalSpacing;
-  screen.setContentMarginFromScreen(
-      fui::Insets{static_cast<int16_t>(safe.y + topOffset),
-                  static_cast<int16_t>(renderer.getScreenWidth() - (safe.x + safe.width) + metrics.verticalSpacing),
-                  static_cast<int16_t>(renderer.getScreenHeight() - (safe.y + safe.height) + metrics.verticalSpacing),
-                  static_cast<int16_t>(safe.x + metrics.verticalSpacing)});
+  screen.setContentMarginFromScreen(fui::Insets{static_cast<int16_t>(safe.y + topOffset),
+                                                static_cast<int16_t>(renderer.getScreenWidth() - (safe.x + safe.width)),
+                                                static_cast<int16_t>(renderer.getScreenHeight() - (safe.y + safe.height)),
+                                                static_cast<int16_t>(safe.x)});
+  cardFlags_ = 0;
 
   for (uint8_t i = 0; i < kRoleCount; ++i) {
     const uint8_t assignedButton = tempMapping[i];
@@ -194,6 +202,13 @@ void ButtonRemapActivity::buildScreen(UiScreen& screen) {
   // maxLines=2 also marks the style caller-owned (see textStyleUnset).
   props.labelText = screen.theme().smallText;
   props.labelText.maxLines = 2;
+  if (UITheme::getInstance().usesCpyLayout()) {
+    CpyListCard::applyProps(props);
+    const auto frame = CpyListCard::measure(screen, props, 0);
+    cardBand_ = frame.band;
+    cardHeight_ = frame.height;
+    cardFlags_ = frame.flags;
+  }
   screen.list(props);
 }
 

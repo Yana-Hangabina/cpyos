@@ -47,6 +47,21 @@ export function validatePlan(raw) {
   integer(raw.nvs.offset, 'nvs.offset');
   integer(raw.nvs.size, 'nvs.size', 0x1000);
   if (typeof raw.layoutKey !== 'string' || !HEX64.test(raw.layoutKey)) fail('layoutKey 不是 sha256');
+  if (raw.releaseDescriptor !== undefined) {
+    const descriptor = raw.releaseDescriptor;
+    if (!descriptor || typeof descriptor !== 'object') fail('releaseDescriptor 不是对象');
+    if (descriptor.schemaVersion !== 1) fail(`不支持的 releaseDescriptor schema ${descriptor.schemaVersion}`);
+    if (descriptor.product !== 'cpyos') fail('releaseDescriptor product 不是 cpyos');
+    if (descriptor.boardId !== raw.device) fail('releaseDescriptor boardId 与设备不一致');
+    if (descriptor.chipId !== raw.chipId) fail('releaseDescriptor chipId 与设备不一致');
+    if (descriptor.layoutKey !== raw.layoutKey) fail('releaseDescriptor layoutKey 与分区表不一致');
+    if (descriptor.artifactKind !== 'factory') {
+      fail(`releaseDescriptor artifactKind ${descriptor.artifactKind} 不能用于网页完整安装`);
+    }
+    if (typeof descriptor.sha256 !== 'string' || !HEX64.test(descriptor.sha256)) {
+      fail('releaseDescriptor 缺少 sha256');
+    }
+  }
   if (!Array.isArray(raw.partitions) || raw.partitions.length < 4) fail('partitions 不完整');
   for (const row of raw.partitions) {
     if (typeof row.name !== 'string' || !row.name) fail('partition 缺少名字');

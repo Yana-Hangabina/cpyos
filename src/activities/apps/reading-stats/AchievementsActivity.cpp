@@ -13,13 +13,13 @@
 #include "util/HeaderDateUtils.h"
 
 namespace {
-// Selection box must fully enclose the row's lowest ink (the description). With the description drawn
-// at titleTop(+8) + getLineHeight(UI_10)=30, its baseline is +58 and the SMALL-font descender reaches
-// +63 below the row top, so the box needs height >= 64; 66 leaves a 2px bottom margin.
-constexpr int ROW_GAP = 4;                          // gap between consecutive rows
-constexpr int ROW_BOX_HEIGHT = 66;                  // selection box height (encloses title + description)
-constexpr int ROW_STEP = ROW_BOX_HEIGHT + ROW_GAP;  // vertical advance per row / visible-row math
+constexpr int ROW_GAP = 4;
 constexpr int ICON_BOX_SIZE = 24;
+
+int rowBoxHeight(const GfxRenderer& renderer) {
+  return std::max(66, renderer.getLineHeight(UI_10_FONT_ID) + renderer.getLineHeight(SMALL_FONT_ID) + 16);
+}
+
 
 std::string formatDurationCompact(const uint64_t totalMs) {
   const uint64_t totalMinutes = totalMs / 60000ULL;
@@ -155,13 +155,15 @@ void AchievementsActivity::loop() {
   const int contentTop = tabTop + metrics.tabBarHeight + metrics.verticalSpacing;
   const int viewportHeight =
       renderer.getScreenHeight() - contentTop - metrics.buttonHintsHeight - metrics.verticalSpacing;
-  const int maxVisibleRows = std::max(1, viewportHeight / ROW_STEP);
+  const int boxHeight = rowBoxHeight(renderer);
+  const int step = boxHeight + ROW_GAP;
+  const int maxVisibleRows = std::max(1, viewportHeight / step);
   const int firstVisibleIndex = selectedIndex >= maxVisibleRows ? selectedIndex - maxVisibleRows + 1 : 0;
   int touchedRow = -1;
   const auto rowTouch =
-      mappedInput.rowTouch(touchedRow, contentTop, ROW_STEP,
+      mappedInput.rowTouch(touchedRow, contentTop, step,
                            std::min(maxVisibleRows, static_cast<int>(visibleIndexes.size()) - firstVisibleIndex),
-                           metrics.contentSidePadding, pageWidth - metrics.contentSidePadding, ROW_BOX_HEIGHT);
+                           metrics.contentSidePadding, pageWidth - metrics.contentSidePadding, boxHeight);
   if (rowTouch != MappedInputManager::RowTouch::None) {
     selectedIndex = firstVisibleIndex + touchedRow;
     requestUpdate();
@@ -242,20 +244,22 @@ void AchievementsActivity::render(RenderLock&&) {
                               emptyStateLabel(selectedTab == FilterTab::Completed));
   } else {
     int firstVisibleIndex = 0;
-    const int maxVisibleRows = std::max(1, viewportHeight / ROW_STEP);
+    const int boxHeight = rowBoxHeight(renderer);
+    const int step = boxHeight + ROW_GAP;
+    const int maxVisibleRows = std::max(1, viewportHeight / step);
     if (selectedIndex >= maxVisibleRows) {
       firstVisibleIndex = selectedIndex - maxVisibleRows + 1;
     }
 
     int currentY = contentTop;
     for (int visibleIndex = firstVisibleIndex; visibleIndex < static_cast<int>(visibleIndexes.size()); ++visibleIndex) {
-      if (currentY + ROW_BOX_HEIGHT > contentTop + viewportHeight) {
+      if (currentY + boxHeight > contentTop + viewportHeight) {
         break;
       }
 
       const auto& entry = achievements[visibleIndexes[visibleIndex]];
       const bool selected = visibleIndex == selectedIndex;
-      const Rect rowRect{sidePadding, currentY, rowWidth, ROW_BOX_HEIGHT};
+      const Rect rowRect{sidePadding, currentY, rowWidth, boxHeight};
       const bool foregroundBlack = AppMetricCard::drawListRow(renderer, rowRect, selected);
 
       const int iconX = rowRect.x + 10;
@@ -278,17 +282,17 @@ void AchievementsActivity::render(RenderLock&&) {
       const std::string truncatedDescription =
           renderer.truncatedText(SMALL_FONT_ID, description.c_str(), textWidth, EpdFontFamily::REGULAR);
 
-      const int titleTop = rowRect.y + 8;
+      const int titleLineHeight = renderer.getLineHeight(UI_10_FONT_ID);
+      const int descriptionLineHeight = renderer.getLineHeight(SMALL_FONT_ID);
+      const int titleTop = rowRect.y + std::max(0, (rowRect.height - titleLineHeight - descriptionLineHeight) / 2);
       renderer.drawText(UI_10_FONT_ID, textX, titleTop, truncatedTitle.c_str(), foregroundBlack, EpdFontFamily::BOLD);
-      // Description sits one title-line below the title so the two never touch, derived
-      // from the font metric instead of a hand-tuned offset.
-      const int descriptionTop = titleTop + renderer.getLineHeight(UI_10_FONT_ID);
+      const int descriptionTop = titleTop + titleLineHeight;
       renderer.drawText(SMALL_FONT_ID, textX, descriptionTop, truncatedDescription.c_str(), foregroundBlack,
                         EpdFontFamily::REGULAR);
-      renderer.drawText(UI_10_FONT_ID, rowRect.x + rowRect.width - progressWidth - 10, rowRect.y + 18, progress.c_str(),
+      renderer.drawText(UI_10_FONT_ID, rowRect.x + rowRect.width - progressWidth - 10, titleTop, progress.c_str(),
                         foregroundBlack, EpdFontFamily::REGULAR);
 
-      currentY += ROW_STEP;
+      currentY += step;
     }
     AppMetricCard::drawListScrollBar(renderer, Rect{0, contentTop, pageWidth, viewportHeight},
                                      static_cast<int>(visibleIndexes.size()), firstVisibleIndex, maxVisibleRows);

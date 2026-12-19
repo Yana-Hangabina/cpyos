@@ -210,6 +210,25 @@ int main(int argc, char** argv) {
         assert(tone(px, py) == (x < 3 && y < 2 ? 0 : 15));
       }
     }
+    // Scissor must bound gray-plane writes too: the 1-bit proxy already clips in
+    // drawPixel(), but drawGrayscale16Pixel() writes the 4bpp buffer itself.
+    renderer.setClipRect(1, 1, 2, 1);
+    renderer.drawGrayscale16Pixel(0, 1, 255);
+    renderer.drawGrayscale16Pixel(1, 1, 0);
+    renderer.drawGrayscale16Pixel(2, 1, 136);
+    renderer.drawGrayscale16Pixel(3, 1, 0);
+    renderer.drawGrayscale16Pixel(1, 2, 0);
+    renderer.clearClipRect();
+    for (int y = 0; y < renderer.getScreenHeight(); ++y) {
+      for (int x = 0; x < renderer.getScreenWidth(); ++x) {
+        const auto [px, py] = physical(orientation, x, y);
+        const int expected = (x == 1 && y == 1)   ? 0
+                             : (x == 2 && y == 1) ? 8
+                             : (x < 3 && y < 2)   ? 0
+                                                  : 15;
+        assert(tone(px, py) == expected);
+      }
+    }
     renderer.cancelGrayscale16();
     for (const bool topDown : {false, true})
       for (const bool reversed : {false, true}) {

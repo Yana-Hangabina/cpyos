@@ -46,9 +46,6 @@
 #include "ClearCacheActivity.h"
 #include "ClockSettingsActivity.h"
 #include "CrossPointSettings.h"
-#ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
-#include "components/icons/settings_icons.h"
-#endif
 #include "DictionaryDownloadActivity.h"
 #include "DiagnosticsActivity.h"
 #include "FontDownloadActivity.h"
@@ -730,6 +727,8 @@ void SettingsActivity::rebuildSettingsLists() {
 
 void SettingsActivity::onEnter() {
   UiTabListActivity::onEnter();
+  app.on(ACTION_STEP_MINUS, &SettingsActivity::stepActionTrampoline, this);
+  app.on(ACTION_STEP_PLUS, &SettingsActivity::stepActionTrampoline, this);
 
   // Reset selection to first category (ring position 0, the tab bar, comes
   // from the base's per-tab nav reset)
@@ -790,7 +789,6 @@ void SettingsActivity::rebuildRowItems() {
     return groupForSetting(settings[left]).rank < groupForSetting(settings[right]).rank;
   });
 
-  const bool cpyIcons = UITheme::getInstance().usesCpyLayout();
   StrId currentGroup = StrId::STR_NONE_OPT;
   for (const uint16_t index : order) {
     const SettingInfo& setting = settings[index];
@@ -812,16 +810,6 @@ void SettingsActivity::rebuildRowItems() {
     // index: group headers inserted above make the two diverge.
     const auto row = static_cast<int16_t>(rowItems_.size());
     item.actionValue = row;
-    // Design frame 06: every row carries a leading glyph; rows without a
-    // sensible match stay icon-less rather than wear a misleading one. Gated
-    // to the high-density profile so C3 does not pay the icon table's flash.
-    if (cpyIcons) {
-#ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
-      if (const freeink::Icon* icon = settings_icons::forSetting(setting.nameId)) {
-        item.icon = fui::bitmapFromIcon(*icon);
-      }
-#endif
-    }
     rowItems_.push_back(item);
     rowSettingIndex_.push_back(static_cast<int16_t>(index));
   }
@@ -1174,14 +1162,7 @@ void SettingsActivity::toggleCurrentSetting() {
       SETTINGS.*(setting.valuePtr) = currentValue + setting.valueRange.step;
     }
     if (setting.valuePtr == &CrossPointSettings::uiScalePercent) {
-      // Geometry and native font faces both follow the new viewport. Keep this
-      // in the UI task: the render task must never resize faces mid-frame.
-      UITheme::getInstance().applyRendererGeometry(renderer);
-      RenderLock lock;
-      typography::apply(renderer, SETTINGS.uiFontScale);
-#if CROSSPOINT_VECTOR_FONTS
-      sdFontSystem.loadSupplementFonts(renderer, SETTINGS.fontPointSize);
-#endif
+      applyValueSettingSideEffects(setting);
     }
   } else if (setting.type == SettingType::ACTION) {
     // Every child page returns here through ActivityManager's Pop; make sure the
@@ -1524,6 +1505,56 @@ void SettingsActivity::toggleCurrentSetting() {
   activeNav().selected = std::min(ringPos(), listCount());
 }
 
+void SettingsActivity::applyValueSettingSideEffects(const SettingInfo& setting) {
+  if (setting.valuePtr != &CrossPointSettings::uiScalePercent) return;
+  // Geometry and native font faces both follow the new viewport. Keep this in
+  // the UI task: the render task must never resize faces mid-frame.
+  UITheme::getInstance().applyRendererGeometry(renderer);
+  RenderLock lock;
+  typography::apply(renderer, SETTINGS.uiFontScale);
+#if CROSSPOINT_VECTOR_FONTS
+  sdFontSystem.loadSupplementFonts(renderer, SETTINGS.fontPointSize);
+#endif
+}
+
+bool SettingsActivity::isStepperRow(const SettingInfo& setting) {
+  if (setting.type != SettingType::VALUE || setting.valuePtr == nullptr) return false;
+  if (setting.valueRange.step == 0) return false;
+  // These two open a dedicated picker on activation; a stepper would become a
+  // second, differently-scaled editor for the same field.
+  if (setting.nameId == StrId::STR_TIME_TO_SLEEP) return false;
+#if CROSSPOINT_CAP_BUZZER_FEEDBACK
+  if (setting.valuePtr == &CrossPointSettings::buzzerStrength) return false;
+#endif
+  return true;
+}
+
+void SettingsActivity::stepActionTrampoline(const freeink::ui::ActionEvent& event, void* user) {
+  static_cast<SettingsActivity*>(user)->onStepAction(event);
+}
+
+void SettingsActivity::onStepAction(const freeink::ui::ActionEvent& event) {
+  const int row = event.value;
+  const int settingIndex = settingIndexAtRow(row);
+  if (settingIndex < 0 || settingIndex >= settingsCount) return;
+  const SettingInfo& setting = (*currentSettings)[static_cast<size_t>(settingIndex)];
+  if (!isStepperRow(setting)) return;
+  const int direction = event.action == ACTION_STEP_MINUS ? -1 : 1;
+  const int current = SETTINGS.*(setting.valuePtr);
+  int next = current + direction * setting.valueRange.step;
+  next = std::clamp(next, static_cast<int>(setting.valueRange.min), static_cast<int>(setting.valueRange.max));
+  if (next == current) return;
+  SETTINGS.*(setting.valuePtr) = static_cast<uint8_t>(next);
+  applyValueSettingSideEffects(setting);
+  saveSettingsChecked();
+  // A stepper tap must not move the selection; rebuild keeps the ring where it
+  // was and refreshes the row's value text.
+  const int keepRing = ringPos();
+  rebuildSettingsLists();
+  activeNav().selected = std::min(keepRing, listCount());
+  requestUpdate();
+}
+
 void SettingsActivity::confirmUsbDownloadMode() {
   confirm_.ask(tr(STR_USB_DOWNLOAD_MODE), tr(STR_USB_DOWNLOAD_HINT), tr(STR_CONFIRM), [this] {
     if (!startActivityForResultWith<UsbDownloadModeActivity>(resultHandler)) {
@@ -1801,32 +1832,39 @@ std::string SettingsActivity::settingValueText(const SettingInfo& setting) {
 }
 
 void SettingsActivity::buildTabBar(UiScreen& screen, const bool) {
-  // Same tab language as the My dashboard: plain text, 4 px underline on the
-  // active category, no black pill. The old capsule tabs made a subgroup look
-  // like a different app from the page that opened it.
+  // Design 07: the four category groups are pill chips in one row — the active
+  // chip inverts, the others keep a hairline outline. This is the same shape
+  // language as the reader sheet tabs, not a second tab idiom.
   const auto& tokens = screen.theme();
   const fui::Rect band = screen.takeTop(72, 8).inset(fui::Insets{0, 40, 0, 40});
-  fui::Paint ink = fui::Paint::solid(fui::Color::Black);
-  int x = band.x;
+  const fui::Paint ink = fui::Paint::solid(fui::Color::Black);
+  const int16_t chipH = 48;
+  const int16_t chipY = static_cast<int16_t>(band.y + (band.height - chipH) / 2);
+  int16_t x = band.x;
   const char* labels[4] = {I18N.get(StrId::STR_CAT_DISPLAY), I18N.get(StrId::STR_CAT_READER),
                            I18N.get(StrId::STR_CAT_CONTROLS), I18N.get(StrId::STR_CAT_SYSTEM)};
   for (int i = 0; i < 4; ++i) {
     fui::TextStyle style = tokens.bodyText;
     const bool active = i == selectedCategoryIndex;
     style.bold = active;
+    style.align = fui::TextAlign::Center;
+    style.color = active ? fui::Color::White : fui::Color::Black;
     const int16_t textW = screen.target().measureText(style.font, labels[i], style).width;
-    screen.target().text(fui::Rect{static_cast<int16_t>(x), band.y, textW, band.height}, labels[i], style);
+    const int16_t chipW = static_cast<int16_t>(textW + 40);
+    const fui::Rect chip{x, chipY, chipW, chipH};
     if (active) {
-      const int16_t lineH = screen.target().lineHeight(style.font);
-      const int16_t underlineY = static_cast<int16_t>(band.y + (band.height + lineH) / 2 + 4);
-      screen.target().fill(fui::Rect{static_cast<int16_t>(x), underlineY, textW, 4}, ink, 2);
+      screen.target().fill(chip, ink, static_cast<uint8_t>(chipH / 2));
+    } else {
+      screen.target().stroke(chip, ink, 2, static_cast<uint8_t>(chipH / 2));
     }
-    screen.frame().hit(fui::Rect{static_cast<int16_t>(x - 8), band.y, static_cast<int16_t>(textW + 16), band.height},
-                       ACTION_TAB, static_cast<int16_t>(i), fui::InputTouch);
-    x += textW + 36;
+    screen.target().text(chip, labels[i], style);
+    screen.frame().hit(chip, ACTION_TAB, static_cast<int16_t>(i), fui::InputTouch);
+    x = static_cast<int16_t>(x + chipW + 10);
   }
+  // The rule closes the chip strip edge-to-edge (design 07's hairlines are
+  // full-bleed), not just under the chips.
   const int16_t ruleY = static_cast<int16_t>(band.bottom() - 1);
-  screen.target().fill(fui::Rect{40, ruleY, static_cast<int16_t>(renderer.getScreenWidth() - 80), 1}, ink);
+  screen.target().fill(fui::Rect{0, ruleY, static_cast<int16_t>(renderer.getScreenWidth()), 1}, ink);
 }
 
 void SettingsActivity::buildScreen(UiScreen& screen) {
@@ -1850,9 +1888,14 @@ void SettingsActivity::buildScreen(UiScreen& screen) {
   const int16_t rightMargin = UITheme::getInstance().usesCpyLayout()
                                   ? 0
                                   : static_cast<int16_t>(renderer.getScreenWidth() - content.x - content.width);
+  // The dock duck overhangs 30 px above the tab bar (CpyTheme draws it at
+  // rect.y - 30) and the wave rides rect.y. Stop the list above both so the
+  // partial trailing row peeks onto paper instead of through the chrome.
+  const int16_t dockReserve =
+      usesMainTabBar() && UITheme::getInstance().usesCpyLayout() ? static_cast<int16_t>(30) : static_cast<int16_t>(0);
   screen.setContentMarginFromScreen(fui::Insets{
       static_cast<int16_t>(content.y), rightMargin,
-      static_cast<int16_t>(renderer.getScreenHeight() - content.y - content.height), sideMargin});
+      static_cast<int16_t>(renderer.getScreenHeight() - content.y - content.height + dockReserve), sideMargin});
 
 
   {
@@ -1873,13 +1916,19 @@ void SettingsActivity::buildScreen(UiScreen& screen) {
     rowValues_[static_cast<size_t>(settingIndex)] = settingValueText(setting);
     rowItems_[r].toggle = false;
     applyCheckbox(setting, rowItems_[r]);
+    // Design 07: numeric rows carry an inline [- value +] stepper instead of a
+    // value+chevron; the boxes do the stepping, so the chevron is dropped.
+    const bool stepperRow = cpyRows && !rowItems_[r].toggle && isStepperRow(setting);
+    rowItems_[r].stepper = stepperRow;
     // Design frame 06: picker rows end with a chevron. The SDK ListItem has
     // no chevron slot, so the value string carries it; toggle rows keep the
     // switch and no value (setCheckboxRow nulls it — the checkbox-row pin
-    // asserts exactly that). U+203A is the thin mark the mockup uses.
-    if (cpyRows && !rowItems_[r].toggle) {
+    // asserts exactly that). ASCII '>' rather than the mockup's U+203A: a CJK
+    // value selects the CJK face as the line's primary font, and the bundled
+    // subset has no U+203A, so enum rows rendered a tofu box ("舒适 □").
+    if (cpyRows && !rowItems_[r].toggle && !stepperRow) {
       std::string& value = rowValues_[static_cast<size_t>(settingIndex)];
-      value += value.empty() ? "\xE2\x80\xBA" : " \xE2\x80\xBA";
+      value += value.empty() ? ">" : " >";
     }
     const std::string& value = rowValues_[static_cast<size_t>(settingIndex)];
     rowItems_[r].value = rowItems_[r].toggle || value.empty() ? nullptr : value.c_str();
@@ -1889,6 +1938,8 @@ void SettingsActivity::buildScreen(UiScreen& screen) {
   props.items = rowItems_.data();
   props.count = static_cast<uint16_t>(rowItems_.size());
   props.action = ACTION_ROW;
+  props.stepDownAction = ACTION_STEP_MINUS;
+  props.stepUpAction = ACTION_STEP_PLUS;
   props.inputMask = fui::InputTouch;  // physical buttons stay in loop()
   props.valueInset = 8;               // air between the value and the row edge
   // Titles match the value's font size (smallText) so both sides of a row
@@ -1908,7 +1959,11 @@ void SettingsActivity::buildScreen(UiScreen& screen) {
   // its own underline, airier than a row.
   props.headerText = screen.theme().smallText;
   props.headerText.bold = true;
-  props.headerRowHeight = kCpyGroupHeaderH;
+  // The list paints the header at the top of its cell, so a fixed 44 leaves the
+  // label nearly touching the card at the largest UI font; grow the cell with
+  // the font instead (unchanged at 100%).
+  props.headerRowHeight = std::max<int16_t>(
+      kCpyGroupHeaderH, static_cast<int16_t>(renderer.getLineHeight(props.headerText.font) + 18));
   props.sectionGap = kCpyGroupSectionGap;
   if (UITheme::getInstance().usesCpyLayout()) {
     // Design frame 06 row metrics: the card sits at margin 32 with a 2px ring
@@ -1928,18 +1983,26 @@ void SettingsActivity::buildScreen(UiScreen& screen) {
     // is non-interactive; scrolling reveals the full row.
     props.partialTrailingRow = true;
     props.partialTrailingMinHeight = 24;
-    // Design frame 06: rows inside a group carry no dividers; the group card
-    // ring is drawn under them by drawChrome.
+    // Design 07: rows inside a group are divided by a hairline that runs
+    // inside the card ring. The SDK's SeparatorStyle path spreads across the
+    // whole band (through the card margin), so the inset paint path is used;
+    // 2px keeps the rule just inside the 2px ring.
     props.separator = fui::SeparatorStyle::None;
-    // Pill switch (design frame 06 .sw): 56x32 track, fully rounded, with a
-    // 24px round knob and a 2px ink outline. The SDK default is a square
-    // 38x18 track with square corners — the legacy CrossMux look.
+    props.separatorPaint = fui::Paint::solid(fui::Color::Black);
+    props.separatorInset = 2;
+    // The group label sits flush with the card's left edge and carries no
+    // rule of its own (design 07) — the card ring is the only frame.
+    props.headerUnderline = false;
+    props.headerSidePadding = 0;
+    // Pill switch (design 07): 68x38 track, fully rounded, with a 30px paper
+    // knob ringed in ink when off. The SDK default is a square 38x18 track
+    // with square corners — the legacy CrossMux look.
     props.toggleCheckbox = false;
-    props.toggleWidth = 56;
-    props.toggleHeight = 32;
-    props.toggleRadius = 16;
-    props.toggleKnobRadius = 12;
-    props.toggleKnobInset = 3;
+    props.toggleWidth = 68;
+    props.toggleHeight = 38;
+    props.toggleRadius = 19;
+    props.toggleKnobRadius = 15;
+    props.toggleKnobInset = 4;
     props.toggleBorderWidth = 2;
   }
   const fui::Rect listBody = screen.body();

@@ -1648,7 +1648,10 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
       if (self->hasFailed()) return;
     }
     self->currentCssStyle = cssStyle;
-    auto headerBlockStyle = BlockStyle::fromCssStyle(cssStyle, emSize, CssTextAlign::Center, self->viewportWidth);
+    // The design's chapter headings are left-aligned (the mock's h2 has no
+    // text-center); centered was the old default. A book that declares its
+    // own alignment still wins below.
+    auto headerBlockStyle = BlockStyle::fromCssStyle(cssStyle, emSize, CssTextAlign::Left, self->viewportWidth);
     self->applyBlockFontScale(headerBlockStyle, cssStyle, name);
     headerBlockStyle.textAlignDefined = true;
     if (self->embeddedStyle && cssStyle.hasTextAlign()) {

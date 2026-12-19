@@ -252,6 +252,7 @@ class SettingsActivity final : public UiTabListActivity {
  public:
   // The settings tabs render as shelf-style capsules (design frame 06).
   bool cpyCapsuleTabs() const override { return true; }
+  bool usesCpyListCard() const override { return false; }
 
   // Serial screenshot hook: a picker longer than its five-row window, opened at
   // the last entry so the scrollbar thumb touches the bottom of its track.
@@ -308,6 +309,19 @@ class SettingsActivity final : public UiTabListActivity {
   static constexpr int categoryCount = 4;
   static constexpr StrId categoryNames[categoryCount] = {StrId::STR_CAT_DISPLAY, StrId::STR_CAT_READER,
                                                          StrId::STR_CAT_CONTROLS, StrId::STR_CAT_SYSTEM};
+
+  // Inline stepper boxes on numeric rows (design 07): registered after the tab
+  // action so the ACTION_USER chain stays contiguous.
+  static constexpr freeink::ui::ActionId ACTION_STEP_MINUS = ACTION_TAB_USER;
+  static constexpr freeink::ui::ActionId ACTION_STEP_PLUS = ACTION_TAB_USER + 1;
+  static void stepActionTrampoline(const freeink::ui::ActionEvent& event, void* user);
+  void onStepAction(const freeink::ui::ActionEvent& event);
+  // VALUE rows whose tap currently just steps the number. Rows that open a
+  // dedicated picker (sleep timeout, buzzer strength) keep their chevron.
+  static bool isStepperRow(const SettingInfo& setting);
+  // Renderer/font re-wiring a value change needs (UI scale); shared by the
+  // Confirm step and the stepper boxes so both paths behave identically.
+  void applyValueSettingSideEffects(const SettingInfo& setting);
 
   // --- UiTabListActivity contract ---
   int listCount() const override;

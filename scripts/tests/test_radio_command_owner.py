@@ -275,9 +275,12 @@ class RadioCommandOwnerTest(unittest.TestCase):
         # that fits, and the Arduino core would then initialise the driver itself --
         # the ungated second owner this whole gate exists to prevent.
         text = code_only((ROOT / "src/NetworkStartup.cpp").read_text(encoding="utf-8"))
-        deep = text.split("bool releaseRadioDeep()", 1)
+        deep = text.split("bool releaseRadioDeepInline() {", 1)
+        if len(deep) != 2:
+            deep = text.split("bool releaseRadioDeep() {", 1)
         self.assertEqual(2, len(deep), "releaseRadioDeep is gone")
-        self.assertIn("g_driverDeepReleased.store(true", deep[1].split("\n}", 1)[0],
+        deep_body = deep[1].split("\n}", 1)[0]
+        self.assertIn("g_driverDeepReleased.store(true", deep_body,
                       "the deep release no longer marks the smaller re-init ask")
         gate = text.split("const size_t coldInitNeed", 1)
         self.assertEqual(2, len(gate), "the cold-init gate no longer selects an ask")

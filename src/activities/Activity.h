@@ -116,6 +116,9 @@ class Activity {
   virtual void debugBack() {}
   // Absolute selection for scripted device tests (ring moves are relative).
   virtual void debugSelect(int) {}
+  // Serial-only viewport hook: moves a scrolling page by `delta` px, so the
+  // part of a document below the fold can be captured without a finger.
+  virtual void debugScroll(int) {}
   // Serial-only soak hook: performs the Confirm action at the current ring position.
   virtual void debugConfirm() {}
   // Serial-only soak hook: opens the Nth action (sub-page) row of a settings

@@ -1410,12 +1410,16 @@ void BaseTheme::drawActionButton(const GfxRenderer& renderer, const Rect rect, c
 
 void BaseTheme::drawOptionPopup(const GfxRenderer& renderer, const char* title, const char* headline,
                                 int headlineHeight, const std::vector<std::string>& options,
-                                int selectedIndex) const {
+                                int selectedIndex, bool confirmStyle, uint32_t checkMask,
+                                uint32_t checkedMask) const {
   // This base fallback is not reached on Read Pico: OptionPopup's dialog path runs
   // only for the CPY theme (which overrides this and renders the headline inside the
   // card). Kept signature-compatible; the headline band is ignored here.
   (void)headline;
   (void)headlineHeight;
+  (void)confirmStyle;
+  (void)checkMask;
+  (void)checkedMask;
   const auto& metrics = UITheme::getInstance().getMetrics();
   const auto pageWidth = renderer.getScreenWidth();
   const auto pageHeight = renderer.getScreenHeight();

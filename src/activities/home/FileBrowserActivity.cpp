@@ -248,25 +248,38 @@ void FileBrowserActivity::drawIconGrid(UiScreen& screen, const fui::Rect rect) c
     cell.x += rect.x;
     cell.y += rect.y;
     const bool selected = showSelection && index == nav.selected;
-    if (selected) renderer.fillRect(cell.x, cell.y, cell.width, cell.height, true);
+    // Design 05 grid tile: selected is the eink-selected wash with a 2 px ink
+    // ring and leading ink bar; idle tiles are quiet outlined paper cards.
+    constexpr int tileRadius = 20;
+    if (selected) {
+      {
+        const GfxRenderer::RoundedClipScope tileClip(renderer, cell.x, cell.y, cell.width, cell.height, tileRadius);
+        renderer.fillRectDither(cell.x, cell.y, cell.width, cell.height, Color::LightGray);
+        renderer.fillRect(cell.x, cell.y + 2, 7, std::max(0, cell.height - 4), true);
+      }
+      renderer.drawRoundedRect(cell.x, cell.y, cell.width, cell.height, 2, tileRadius, true);
+    } else {
+      renderer.fillRoundedRect(cell.x, cell.y, cell.width, cell.height, tileRadius, Color::White);
+      renderer.drawRoundedRect(cell.x, cell.y, cell.width, cell.height, 1, tileRadius, true);
+    }
     const UIIcon type = UITheme::getFileIcon(files[index]);
     const uint8_t* icon = type == UIIcon::Folder ? FolderLarge : (type == UIIcon::Image ? ImageLarge : BookLarge);
     const int iconX = cell.x + (cell.width - iconSize) / 2;
     const int iconY = cell.y + std::max(4, (cell.height - iconSize - lineHeight - 6) / 2);
-    if (selected)
-      renderer.drawIconInverted(icon, iconX, iconY, iconSize);
-    else
-      renderer.drawIcon(icon, iconX, iconY, iconSize);
+    renderer.drawIcon(icon, iconX, iconY, iconSize);
     const char* label =
         index < static_cast<int>(gridLabels.size()) ? gridLabels[index].c_str() : rowNames[index].c_str();
-    const int labelX = cell.x + (cell.width - renderer.getTextWidth(UI_10_FONT_ID, label)) / 2;
-    renderer.drawText(UI_10_FONT_ID, labelX, iconY + iconSize + 6, label, !selected);
+    const auto labelStyle = selected ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR;
+    const std::string shownLabel =
+        renderer.truncatedText(UI_10_FONT_ID, label, std::max(1, cell.width - 16), labelStyle);
+    const int labelX = cell.x + (cell.width - renderer.getTextWidth(UI_10_FONT_ID, shownLabel.c_str(), labelStyle)) / 2;
+    renderer.drawText(UI_10_FONT_ID, labelX, iconY + iconSize + 6, shownLabel.c_str(), true, labelStyle);
     // Format tag in the cell corner, same vocabulary as the list rows.
     char badgeBuf[16];
     formatRowBadge(files[index], badgeBuf, sizeof(badgeBuf));
     if (badgeBuf[0] != '\0') {
       const int badgeW = renderer.getTextWidth(SMALL_FONT_ID, badgeBuf, EpdFontFamily::BOLD);
-      renderer.drawText(SMALL_FONT_ID, cell.x + cell.width - badgeW - 6, cell.y + 4, badgeBuf, !selected,
+      renderer.drawText(SMALL_FONT_ID, cell.x + cell.width - badgeW - 10, cell.y + 8, badgeBuf, true,
                         EpdFontFamily::BOLD);
     }
     screen.frame().hit(fui::Rect{static_cast<int16_t>(cell.x), static_cast<int16_t>(cell.y),
@@ -936,9 +949,15 @@ std::string getFileExtension(const std::string& filename) {
 void FileBrowserActivity::buildScreen(UiScreen& screen) {
   const auto& metrics = UITheme::getInstance().getMetrics();
   const Rect content = pageContentRect();
+  // Same 30 px dock-overhang reserve as Settings: CpyTheme's duck rides
+  // rect.y - 30 and the wave rect.y, so a partial trailing row that peeks
+  // through them would be sliced by the chrome.
+  const int16_t dockReserve =
+      usesMainTabBar() && UITheme::getInstance().usesCpyLayout() ? static_cast<int16_t>(30) : static_cast<int16_t>(0);
   screen.setContentMarginFromScreen(fui::Insets{
       static_cast<int16_t>(content.y), static_cast<int16_t>(renderer.getScreenWidth() - content.x - content.width),
-      static_cast<int16_t>(renderer.getScreenHeight() - content.y - content.height), static_cast<int16_t>(content.x)});
+      static_cast<int16_t>(renderer.getScreenHeight() - content.y - content.height + dockReserve),
+      static_cast<int16_t>(content.x)});
   screen.spacer(static_cast<int16_t>(metrics.verticalSpacing));
 
   // Full path band at the bottom: separator on top, left-truncated so the

@@ -36,6 +36,26 @@ def patch(path, anchor, insert, present=None):
 def run(project, env_name):
     src = os.path.join(project, ".pio", "libdeps", env_name, "simulator", "src")
 
+    # The host has one internal heap; expose it under the firmware's DMA-pool
+    # name so NetworkStartup's radio-reclaim diagnostics compile unchanged.
+    patch(
+        os.path.join(src, "HalMemory.h"),
+        "  static HeapStats getInternalHeap();",
+        "  // MARK: firmware DMA-capable pool; the host has no separate DMA heap.\n"
+        "  static HeapStats getInternalDmaHeap() { return getInternalHeap(); }",
+    )
+    patch(
+        os.path.join(src, "esp_wifi.h"),
+        "inline esp_err_t esp_wifi_deinit() { return ESP_OK; }",
+        "// MARK: station restart used by the firmware's driver-config restore.\n"
+        "inline esp_err_t esp_wifi_restore() { return ESP_OK; }",
+    )
+    patch(
+        os.path.join(src, "HalSystem.h"),
+        "void restart();",
+        "// CPYOS_SIM_OVERLAY: activity-stage breadcrumb is device diagnostics only.\n"
+        "inline void noteActivityStage(const char*, const char*) {}",
+    )
     patch(
         os.path.join(src, "BoardConfig.h"),
         "  uint8_t grayscaleLevels = 4;",
@@ -98,6 +118,14 @@ def run(project, env_name):
   BatteryTelemetry readBatteryTelemetry() const { return {}; }
   const char* debugModeMutexHolderName() const { return "(sim)"; }""",
     )
+    # The host has no PMU rail; powerOff() reports "not cut" so shutdown
+    # restarts instead of pretending the board died.
+    replace_once(
+        os.path.join(src, "HalPowerManager.h"),
+        '  const char* debugModeMutexHolderName() const { return "(sim)"; }',
+        '  const char* debugModeMutexHolderName() const { return "(sim)"; }\n'
+        '  bool powerOff() const { return false; }',
+    )
     patch(
         os.path.join(src, "BoardConfig.h"),
         "  uint8_t grayscaleLevels = 4;",
@@ -154,6 +182,49 @@ def run(project, env_name):
         "inline bool rebootToUsbDownload() { return false; }",
     )
     patch(
+        os.path.join(src, "HalSystem.h"),
+        "HeapInfo getHeapInfo();",
+        "// MARK: crash diagnostics are device-only; the host never panics.\n"
+        "inline size_t getPanicMessage(char *, size_t) { return 0; }\n"
+        "struct CrashContext {\n"
+        "  bool hasPanicRecord = false;\n"
+        "  const char *task = \"\";\n"
+        "  int core = -1;\n"
+        "  uint32_t pc = 0, lr = 0, sp = 0;\n"
+        "  const char *exceptionName = \"\";\n"
+        "  const char *activity = \"\";\n"
+        "  const char *stage = \"\";\n"
+        "  uint32_t frames[12] = {};\n"
+        "  uint8_t frameCount = 0;\n"
+        "  uint32_t heapFree = 0, heapLargest = 0, psramFree = 0, uptimeMs = 0;\n"
+        "};\n"
+        "inline CrashContext getCrashContext() { return {}; }\n"
+        "struct CrashHistory {\n"
+        "  static constexpr uint8_t kDepth = 4;\n"
+        "  uint32_t streak = 0;\n"
+        "  uint8_t count = 0;\n"
+        "  uint32_t pc[kDepth] = {};\n"
+        "  uint32_t uptimeMs[kDepth] = {};\n"
+        "  bool repeats() const { return false; }\n"
+        "};\n"
+        "inline CrashHistory getCrashHistory() { return {}; }",
+        present="getCrashContext",
+    )
+    patch(
+        os.path.join(src, "HalSystem.h"),
+        "HeapInfo getHeapInfo();",
+        "// MARK: remaining device diagnostics read by About/Diagnostics.\n"
+        "inline const char *getChipModel() { return \"sim\"; }\n"
+        "inline bool getChipTemperatureCelsius(float &out) { out = 25.0f; return true; }\n"
+        "inline uint64_t getUptimeSeconds() { return 0; }\n"
+        "inline bool getWifiStationMac(DeviceId &out) { out = {}; return false; }\n"
+        "inline void snapshotCrashAmbience() {}\n"
+        "inline void installCppFailureHandlers() {}\n"
+        "inline bool isRebootDeliberate() { return true; }\n"
+        "inline bool isRebootUnexplained() { return false; }",
+        present="getUptimeSeconds",
+    )
+    patch(
         os.path.join(src, "HalDisplay.h"),
         "#pragma once",
         "#include <DisplayRefreshContext.h>\n"
@@ -172,6 +243,11 @@ def run(project, env_name):
         "  void displayBuffer(RefreshMode, bool, ::DisplayRefreshContext) {}\n"
         "  void cleanWindow(uint16_t, uint16_t, uint16_t, uint16_t) {}",
     )
+    replace_all(
+        os.path.join(src, "SecureHttpClient.h"),
+        "  String getHeader(const char *) const { return String(); }",
+        "  std::string getHeader(const char *) const { return {}; }",
+    )
     patch(
         os.path.join(src, "SecureHttpClient.h"),
         "  int GET() { return http_.GET(); }",
@@ -179,8 +255,88 @@ def run(project, env_name):
         "  bool hasContentLength() const { return false; }\n"
         "  size_t getContentLength() const { return 0; }\n"
         "  int getStatus() const { return 200; }\n"
-        "  String getHeader(const char *) const { return String(); }",
+        "  std::string getHeader(const char *) const { return {}; }",
     )
+    # The device client speaks std::string; the shim's buffered transport keeps
+    # its body in an Arduino String, so convert on the way out.
+    replace_once(
+        os.path.join(src, "SecureHttpClient.h"),
+        "  String getString() { return http_.getString(); }",
+        "  // MARK: device API returns std::string.\n"
+        "  const std::string& getString() { storedBody_ = http_.getString().s; return storedBody_; }",
+    )
+    replace_once(
+        os.path.join(src, "SecureHttpClient.h"),
+        "  bool aborted_ = false;",
+        "  bool aborted_ = false;\n  std::string storedBody_;",
+    )
+    patch(
+        os.path.join(src, "SecureHttpClient.h"),
+        "  bool aborted() const { return aborted_; }",
+        """  // MARK: device-side connection/redirect API; the host transport opens the
+  // socket inside GET(), so connecting early only records an abort request.
+  bool connect(const AbortCallback &shouldAbort = nullptr) {
+    aborted_ = shouldAbort && shouldAbort();
+    return !aborted_;
+  }
+  void setReserveFullRecord(bool) {}
+  void setProgressCallback(const std::function<bool(size_t, size_t)> &) {}
+  void setFollowRedirects(int) {}
+  void setAllowRedirectDowngrade(bool) {}
+  void clearBasicAuth() {}
+  bool callbackAborted() const { return callbackStopped_; }
+  // MARK: redirect target resolution (absolute, scheme-relative, rooted, relative).
+  static bool resolveUrl(const std::string &baseUrl, const std::string &location, std::string &resolved) {
+    if (location.empty()) return false;
+    const auto schemePos = baseUrl.find("://");
+    if (schemePos == std::string::npos) return false;
+    const std::string scheme = baseUrl.substr(0, schemePos);
+    if (location.rfind("http://", 0) == 0 || location.rfind("https://", 0) == 0) {
+      resolved = location;
+      return true;
+    }
+    if (location.rfind("//", 0) == 0) {
+      resolved = scheme + ":" + location;
+      return true;
+    }
+    const auto originEnd = baseUrl.find('/', schemePos + 3);
+    const std::string origin = originEnd == std::string::npos ? baseUrl : baseUrl.substr(0, originEnd);
+    if (location[0] == '/') {
+      resolved = origin + location;
+      return true;
+    }
+    const std::string dir = originEnd == std::string::npos ? origin + "/"
+                                                           : baseUrl.substr(0, baseUrl.rfind('/') + 1);
+    resolved = dir + location;
+    return true;
+  }""",
+        present="callbackAborted",
+    )
+    patch(
+        os.path.join(src, "ResumableFetch.h"),
+        "namespace freeink {",
+        """// MARK: origin (scheme://host[:port]) helper the firmware's session uses.
+inline std::string fetchOrigin(const std::string &url) {
+  const auto schemeEnd = url.find("://");
+  if (schemeEnd == std::string::npos) return {};
+  const auto hostEnd = url.find('/', schemeEnd + 3);
+  return hostEnd == std::string::npos ? url : url.substr(0, hostEnd);
+}""",
+    )
+    replace_all(
+        os.path.join(src, "ResumableFetch.h"),
+        "const String body = http.getString();",
+        "const std::string& body = http.getString();",
+    )
+    # Targeted, idempotent member rewrites (a bare "body.s" -> "body" rewrite is
+    # not: "body.size()" also starts with "body.s" and turns into "bodyize()").
+    for old, new in (
+        ("bodyize()", "body.size()"),
+        ("body.s.size()", "body.size()"),
+        ("body.s.data()", "body.data()"),
+        ("body.s.empty()", "body.empty()"),
+    ):
+        replace_all(os.path.join(src, "ResumableFetch.h"), old, new)
     patch(
         os.path.join(src, "WString.h"),
         "  size_t length() const { return s.length(); }",
@@ -215,6 +371,18 @@ def run(project, env_name):
         "  // MARK: firmware-only diagnostics.\n"
         '  const char* debugMutexHolderName() const { return "(sim)"; }',
     )
+    # Layout allocations go through the aligned caps entry point; the host's
+    # malloc already satisfies the alignments the firmware asks for.
+    replace_once(
+        os.path.join(src, "esp_heap_caps.h"),
+        "inline void* heap_caps_malloc(const size_t size, unsigned /*caps*/) { return std::malloc(size); }",
+        "inline void* heap_caps_malloc(const size_t size, unsigned /*caps*/) { return std::malloc(size); }\n"
+        "inline void* heap_caps_calloc(const size_t n, const size_t m, unsigned /*caps*/) { return std::calloc(n, m); }\n"
+        "inline void* heap_caps_aligned_alloc(const size_t alignment, const size_t size, unsigned /*caps*/) {\n"
+        "  void* ptr = nullptr;\n"
+        "  return posix_memalign(&ptr, alignment, size) == 0 ? ptr : nullptr;\n"
+        "}",
+    )
 
 
 def replace_once(path, old, new):
@@ -229,6 +397,17 @@ def replace_once(path, old, new):
         return
     open(path, "w", encoding="utf-8").write(text.replace(old, new, 1))
     print(f"[sim-shim] replaced in {path}")
+
+
+def replace_all(path, old, new):
+    if not os.path.isfile(path):
+        print(f"[sim-shim] skip missing {path}")
+        return
+    text = open(path, encoding="utf-8").read()
+    if old not in text:
+        return
+    open(path, "w", encoding="utf-8").write(text.replace(old, new))
+    print(f"[sim-shim] replaced all '{old}' in {path}")
 
 
 def ensure_epdiy_header(src):

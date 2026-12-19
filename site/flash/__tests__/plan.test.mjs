@@ -67,6 +67,21 @@ test('one image at two slots is the published shape; a shared address is not', (
   assert.throws(() => validatePlan(overlapped), /重叠/);
 });
 
+test('release descriptor must agree with the plan and be a factory install', () => {
+  const withDescriptor = (overrides = {}) => {
+    const base = plan();
+    base.releaseDescriptor = {
+      schemaVersion: 1, product: 'cpyos', boardId: base.device, chipId: base.chipId,
+      layoutKey: base.layoutKey, artifactKind: 'factory', sha256: 'a'.repeat(64), ...overrides,
+    };
+    return base;
+  };
+  assert.doesNotThrow(() => validatePlan(withDescriptor()));
+  assert.throws(() => validatePlan(withDescriptor({ artifactKind: 'ota-app' })), /artifactKind/);
+  assert.throws(() => validatePlan(withDescriptor({ boardId: 'plus' })), /boardId/);
+  assert.throws(() => validatePlan(withDescriptor({ layoutKey: 'b'.repeat(64) })), /layoutKey/);
+});
+
 test('same layout and identical bytes is an upgrade that only rewrites the app slots', () => {
   const decision = decide(good(), matchingState());
   assert.equal(decision.action, 'upgrade');

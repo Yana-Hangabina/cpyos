@@ -17,7 +17,6 @@
 namespace fui = freeink::ui;
 
 namespace {
-constexpr int SUMMARY_CARD_HEIGHT = 70;
 constexpr int SUMMARY_GAP = 8;
 
 std::string getBookTitle(const ReadingBookStats& book) { return book.title.empty() ? book.path : book.title; }
@@ -55,7 +54,6 @@ void ReadingDayDetailActivity::refreshEntries() {
     rowItems.push_back(item);
   }
 
-  dateLabel = ReadingStatsAnalytics::formatDayOrdinalLabel(dayOrdinal);
   const auto timeline = ReadingStatsAnalytics::buildTimelineDayEntry(dayOrdinal);
   totalReadingText = ReadingStatsAnalytics::formatDurationHm(entries.empty() ? 0 : timeline.totalReadingMs);
   bookCountText = std::to_string(entries.size());
@@ -94,15 +92,16 @@ void ReadingDayDetailActivity::drawChrome() {
   const int sidePadding = metrics.contentSidePadding;
   const int contentTop = metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing;
   const int cardWidth = (pageWidth - sidePadding * 2 - SUMMARY_GAP) / 2;
+  const int cardHeight = AppMetricCard::cardHeight(renderer);
 
-  HeaderDateUtils::drawHeaderWithDate(renderer, tr(STR_READING_DAY), dateLabel.c_str());
+  HeaderDateUtils::drawHeaderWithDate(renderer, tr(STR_READING_DAY));
 
-  drawMetricCard(renderer, Rect{sidePadding, contentTop, cardWidth, SUMMARY_CARD_HEIGHT}, tr(STR_TOTAL_TIME),
+  drawMetricCard(renderer, Rect{sidePadding, contentTop, cardWidth, cardHeight}, tr(STR_TOTAL_TIME),
                  totalReadingText);
-  drawMetricCard(renderer, Rect{sidePadding + cardWidth + SUMMARY_GAP, contentTop, cardWidth, SUMMARY_CARD_HEIGHT},
+  drawMetricCard(renderer, Rect{sidePadding + cardWidth + SUMMARY_GAP, contentTop, cardWidth, cardHeight},
                  tr(STR_BOOKS_READ), bookCountText);
 
-  const int listTop = contentTop + SUMMARY_CARD_HEIGHT + metrics.verticalSpacing;
+  const int listTop = contentTop + cardHeight + metrics.verticalSpacing;
   GUI.drawSubHeader(renderer, Rect{0, listTop, pageWidth, 34}, tr(STR_TOP_BOOK), topBookTitle.c_str());
 }
 
@@ -110,7 +109,7 @@ void ReadingDayDetailActivity::buildScreen(UiScreen& screen) {
   const auto& metrics = UITheme::getInstance().getMetrics();
   const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
   const int contentTop = metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing;
-  const int listTop = contentTop + SUMMARY_CARD_HEIGHT + metrics.verticalSpacing;
+  const int listTop = contentTop + AppMetricCard::cardHeight(renderer) + metrics.verticalSpacing;
   const int listContentTop = listTop + 34 + 10;
   screen.setContentMargin(fui::Insets{
       static_cast<int16_t>(listContentTop), static_cast<int16_t>(renderer.getScreenWidth() - (safe.x + safe.width)),
@@ -127,7 +126,7 @@ void ReadingDayDetailActivity::buildScreen(UiScreen& screen) {
   props.action = ACTION_ROW;
   props.inputMask = fui::InputTouch;
   props.valueInset = 8;
-  syncListViewport(screen, props, /*hasSubtitle=*/true);
+  syncListViewport(screen, props);
   screen.list(props);
 }
 

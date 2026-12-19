@@ -32,6 +32,7 @@ class TextSettingsActivity final : public UiTabListActivity {
   void onExit() override;
   void render(RenderLock&&) override;
   bool preventAutoSleep() override { return fontLoadState_.load() != FontLoadState::Idle; }
+  bool usesCpyListCard() const override { return false; }
   // 16-bit preview needs the 16-level canvas (that is where the anti-aliasing
   // exists), and a gray commit always drives the whole panel -- fine, because that
   // mode is the "look at the glyph edges" mode. The 1-bit preview is the opposite

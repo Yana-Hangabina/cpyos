@@ -126,6 +126,9 @@ class AirPageActivity final : public Activity, private UiAppHost {
   OptionPopup imageMenu_;
   ButtonNavigator buttonNavigator_;
 
+  freeink::ui::Rect airCardBand_{};
+  int16_t airCardHeight_ = 0;
+  uint8_t airCardFlags_ = 0;
   freeink::ui::ListNav settingsNav_;
   freeink::ui::ListNav historyNav_;
   freeink::ui::ListItem settingsRows_[kSettingsRows]{};

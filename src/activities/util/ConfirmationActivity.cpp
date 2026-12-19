@@ -31,7 +31,7 @@ void ConfirmationActivity::onEnter() {
     res.isCancelled = (idx != 1);
     setResult(std::move(res));
     finish();
-  });
+  }, true);
 
   requestUpdate(true);
 }

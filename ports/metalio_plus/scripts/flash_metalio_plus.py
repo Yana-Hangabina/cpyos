@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import re
 import struct
 import subprocess
@@ -232,6 +233,8 @@ def build_plan(args) -> tuple[list[tuple[int, Path]], str]:
     if layout == VENDOR_LAYOUT:
         if getattr(args, "full_install", False):
             raise SystemExit("--full-install is only valid with --layout port")
+        if getattr(args, "with_data", False):
+            raise SystemExit("--with-data is only valid with --layout port-ota")
         if not getattr(args, "no_data", False) and any(
                 getattr(args, name, None) for name in ("pinyin", "hyphen", "i18n", "emoji", "core")):
             raise SystemExit("--layout vendor writes only an application image; data packs are "
@@ -256,9 +259,10 @@ def build_plan(args) -> tuple[list[tuple[int, Path]], str]:
         # CPYOS dual-OTA layout (same table as Read Pico). app0 and app1 are
         # written with the same image so the bootloader can select either one;
         # the data packs go into spiffs with the offsets the firmware reads.
-        # Without --full-install this is the app-only update path (the same
-        # regions an OTA writes): both slots, never the table or the packs.
+        # Without --full-install/--with-data this is the app-only update path
+        # (the same regions an OTA writes): both slots, never the table or packs.
         full = getattr(args, "full_install", False)
+        with_data = getattr(args, "with_data", False) or full
         parts = parse_partitions(PORT_OTA_PARTITIONS_CSV)
         for name in ("app0", "app1", "spiffs"):
             if name not in parts:
@@ -290,7 +294,7 @@ def build_plan(args) -> tuple[list[tuple[int, Path]], str]:
         if full:
             segments.append((PARTITION_TABLE_OFFSET, table))
         segments += [(app0_off, firmware), (app1_off, firmware)]
-        if full and not getattr(args, "no_data", False):
+        if with_data and not getattr(args, "no_data", False):
             spiffs_base, spiffs_size = parts["spiffs"]
             pinyin = getattr(args, "pinyin", None) or REPO / "build" / "pinyin.dat"
             web = getattr(args, "web", None) or REPO / "build" / "web_pack.dat"
@@ -657,6 +661,9 @@ def main() -> int:
     parser.add_argument("--allow-versioned", action="store_true",
                         help="accept a versioned (published) test build; the project check still applies")
     parser.add_argument("--no-data", action="store_true")
+    parser.add_argument("--with-data", action="store_true",
+                        help="port-ota: also write the data packs; the app slots are unchanged "
+                             "and the partition table is still not written")
     parser.add_argument("--baud", default="921600")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--force-layout", action="store_true",
@@ -698,6 +705,11 @@ def main() -> int:
         print(f"reusing backup {args.reuse_backup} ({IMAGE_SIZE} B) sha256 {digest}")
 
     port = args.port or detect_port()
+    if importlib.util.find_spec("esptool") is None:
+        # probe instead of `import esptool`: a local import would shadow the
+        # esptool() helper below and turn the write into "module is not callable".
+        raise SystemExit(f"{sys.executable} has no esptool module; run under the IDF "
+                         f"Python env (source $IDF_PATH/export.sh) or pip install esptool")
     establish_link(port, args.baud)
     preflight(port, args.baud, args.layout, force_layout=args.force_layout,
               skip_efuse_check=args.skip_efuse_check)
@@ -748,7 +760,13 @@ def main() -> int:
         print("verified the application slot(s); the stock partition table, NVS, model, "
               "resources and font_data were not touched")
     else:
-        print("verified the partition table, app and data packs")
+        wrote_table = bool(getattr(args, "full_install", False))
+        wrote_data = (wrote_table or getattr(args, "with_data", False)) \
+            and not getattr(args, "no_data", False)
+        print(f"verified the app slot(s){', data packs' if wrote_data else ''}"
+              f"{', partition table' if wrote_table else ''}"
+              f"{'' if wrote_data else '; the data packs were not written'}"
+              f"{'' if wrote_table else '; the partition table was not written'}")
     print("power-cycle to boot the new image")
     return 0
 

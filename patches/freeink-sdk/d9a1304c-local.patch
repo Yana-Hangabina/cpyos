@@ -4064,3 +4064,157 @@ index 8e6af43..6bbee14 100644
  
    // Some TLS 1.2-only servers are intolerant of a TLS 1.3-capable ClientHello
    // and abort with a fatal handshake_failure alert. Retry with an explicit
+diff --git a/libs/ui/FreeInkUI/include/components/lists/list.h b/libs/ui/FreeInkUI/include/components/lists/list.h
+index f3f887f..1fdf53e 100644
+--- a/libs/ui/FreeInkUI/include/components/lists/list.h
++++ b/libs/ui/FreeInkUI/include/components/lists/list.h
+@@ -26,6 +26,9 @@ struct ListItem {
+   // value string is ignored when set. Activation stays row-level via action.
+   bool toggle = false;
+   bool toggleChecked = false;
++  // Inline numeric stepper row: the value slot becomes [- value +] and the
++  // two boxes dispatch ListProps::stepDownAction / stepUpAction.
++  bool stepper = false;
+   // Optional section heading drawn immediately before this selectable row.
+   // It shares the row's logical index and interaction value.
+   const char *sectionHeading = nullptr;
+@@ -89,6 +92,8 @@ struct ListProps {
+   uint16_t topIndex = 0;
+   int16_t selectedIndex = -1;
+   ActionId action = NO_ACTION;
++  ActionId stepDownAction = NO_ACTION;
++  ActionId stepUpAction = NO_ACTION;
+   uint16_t inputMask = InputDefault | InputPrev | InputNext;
+   // Optional trailing action exposed for one row after a completed swipe.
+   const ListRevealAction *reveal = nullptr;
+@@ -107,6 +112,9 @@ struct ListProps {
+   // A 1px rule between visible rows, inset to the content edges. None
+   // inherits Screen's theme; raw list() draws no separators by default.
+   Paint separatorPaint = Paint::none();
++  // Extra horizontal inset applied to the painted separator rule, on top of
++  // sidePadding. Lets card-style lists keep the hairline inside their ring.
++  int16_t separatorInset = 0;
+   int16_t sidePadding = -1;
+   int16_t textGap = 10;
+   int16_t iconSize = 0;
+@@ -182,6 +190,10 @@ struct ListProps {
+   int16_t headerRowHeight = 0; // 0 = headerText line height + underline gap
+   int16_t sectionGap = 16;     // extra padding above a non-first header
+   bool headerUnderline = true;
++  // Horizontal inset of section header labels within the row area. -1 keeps
++  // the row sidePadding; 0 lets a card theme align group labels to the card
++  // edge.
++  int16_t headerSidePadding = -1;
+   // Optional viewport-feedback channel: when set, list() reports the laid-out
+   // viewport back to the nav (effective top, indexes that actually fit,
+   // whether the selected row was drawn). Variable-height rows (wrapped
+@@ -477,6 +489,8 @@ inline ListRowLayout measureListRow(const DrawTarget &target, AssetResolver *ass
+     result.valueWidth = target.measureText(props.valueText.font, item.value, props.valueText).width;
+     if (props.valueMaxWidth > 0 && result.valueWidth > props.valueMaxWidth)
+       result.valueWidth = props.valueMaxWidth;
++    if (item.stepper)
++      result.valueWidth = static_cast<int16_t>(result.valueWidth + 2 * (36 + 6));
+   }
+   if (item.toggle || item.value)
+     result.labelWidth = static_cast<int16_t>(result.labelWidth - result.valueWidth -
+@@ -654,8 +668,10 @@ void list(Frame<MaxInteractions> &frame, Rect rect, const ListProps &props) {
+         break;
+       ++consumedIndexes;
+       cursorY = static_cast<int16_t>(cursorY + pad);
+-      Rect headerRow{static_cast<int16_t>(rowArea.x + sidePad), cursorY,
+-                     static_cast<int16_t>(rowArea.width - sidePad * 2),
++      const int16_t headerPad =
++          props.headerSidePadding >= 0 ? props.headerSidePadding : sidePad;
++      Rect headerRow{static_cast<int16_t>(rowArea.x + headerPad), cursorY,
++                     static_cast<int16_t>(rowArea.width - headerPad * 2),
+                      headerLh};
+       frame.target().text(headerRow, item.label, props.headerText);
+       if (props.headerUnderline) {
+@@ -696,8 +712,10 @@ void list(Frame<MaxInteractions> &frame, Rect rect, const ListProps &props) {
+     }
+     if (hasSectionHeading) {
+       cursorY = static_cast<int16_t>(cursorY + sectionPad);
+-      Rect headerRow{static_cast<int16_t>(rowArea.x + sidePad), cursorY,
+-                     static_cast<int16_t>(rowArea.width - sidePad * 2),
++      const int16_t headerPad =
++          props.headerSidePadding >= 0 ? props.headerSidePadding : sidePad;
++      Rect headerRow{static_cast<int16_t>(rowArea.x + headerPad), cursorY,
++                     static_cast<int16_t>(rowArea.width - headerPad * 2),
+                      headerLh};
+       frame.target().text(headerRow, item.sectionHeading, props.headerText);
+       if (props.headerUnderline) {
+@@ -714,11 +732,13 @@ void list(Frame<MaxInteractions> &frame, Rect rect, const ListProps &props) {
+         selectedDrawn = true;
+     }
+     Rect row{rowArea.x, cursorY, rowArea.width, itemH};
++    const int16_t sepInset = props.separatorInset > 0 ? props.separatorInset : 0;
+     if (previousWasRow && !hasSectionHeading && props.separatorPaint.kind != PaintKind::None &&
+-        rowArea.width > sidePad * 2) {
++        rowArea.width > (sidePad + sepInset) * 2) {
+       frame.target().fill(
+-          Rect{static_cast<int16_t>(rowArea.x + sidePad), static_cast<int16_t>(row.y - (rowGap > 1 ? rowGap / 2 : 1)),
+-               static_cast<int16_t>(rowArea.width - sidePad * 2), 1},
++          Rect{static_cast<int16_t>(rowArea.x + sidePad + sepInset),
++               static_cast<int16_t>(row.y - (rowGap > 1 ? rowGap / 2 : 1)),
++               static_cast<int16_t>(rowArea.width - (sidePad + sepInset) * 2), 1},
+           props.separatorPaint);
+     }
+     previousWasRow = true;
+@@ -910,13 +930,37 @@ void list(Frame<MaxInteractions> &frame, Rect rect, const ListProps &props) {
+       if (props.rtl) labelX = static_cast<int16_t>(band.x + band.width - availW);
+     } else if (item.value) {
+       TextStyle valueStyle = textStyleWithForeground(props.valueText, style.foreground);
+-      valueStyle.align = props.rtl ? TextAlign::Left : TextAlign::Right;
+       const int16_t valueW = layout.valueWidth;
+       const int16_t valueX = props.rtl
+           ? static_cast<int16_t>(band.x + props.valueInset)
+           : static_cast<int16_t>(band.x + availW - valueW - props.valueInset);
+-      Rect valueRect{valueX, band.y, valueW, band.height};
+-      frame.target().text(valueRect, item.value, valueStyle);
++      if (item.stepper) {
++        constexpr int16_t kCell = 36;
++        constexpr int16_t kGap = 6;
++        const int16_t textW = static_cast<int16_t>(valueW - 2 * (kCell + kGap));
++        const int16_t cellH = band.height < 36 ? band.height : static_cast<int16_t>(36);
++        const int16_t cellY = static_cast<int16_t>(band.y + (band.height - cellH) / 2);
++        const Rect downRect{valueX, cellY, kCell, cellH};
++        const Rect textRect{static_cast<int16_t>(valueX + kCell + kGap), band.y, textW, band.height};
++        const Rect upRect{static_cast<int16_t>(textRect.right() + kGap), cellY, kCell, cellH};
++        TextStyle glyphStyle = valueStyle;
++        glyphStyle.align = TextAlign::Center;
++        frame.target().stroke(downRect, style.foreground, 1, 6);
++        frame.target().stroke(upRect, style.foreground, 1, 6);
++        frame.target().text(downRect, "-", glyphStyle);
++        frame.target().text(textRect, item.value, glyphStyle);
++        frame.target().text(upRect, "+", glyphStyle);
++        if (!partial) {
++          if (props.stepDownAction != NO_ACTION)
++            frame.hit(downRect, props.stepDownAction, item.actionValue, InputTouch, StateNormal);
++          if (props.stepUpAction != NO_ACTION)
++            frame.hit(upRect, props.stepUpAction, item.actionValue, InputTouch, StateNormal);
++        }
++      } else {
++        valueStyle.align = props.rtl ? TextAlign::Left : TextAlign::Right;
++        Rect valueRect{valueX, band.y, valueW, band.height};
++        frame.target().text(valueRect, item.value, valueStyle);
++      }
+       availW = static_cast<int16_t>(availW - valueW - props.valueInset -
+                                     props.textGap);
+       if (props.rtl)
+diff --git a/libs/book/ContentProtection/include/ContentProtection.h b/libs/book/ContentProtection/include/ContentProtection.h
+index 0413e3f..25c6df5 100644
+--- a/libs/book/ContentProtection/include/ContentProtection.h
++++ b/libs/book/ContentProtection/include/ContentProtection.h
+@@ -19,7 +19,12 @@ using ContentChunkSink = bool (*)(void* context, const uint8_t* data, size_t siz
+ // Provides streamed access to protected items of an opened container.
+ class ContentDecryptor {
+  public:
++  // Classification of the most recent protected read failure, so the reader
++  // can tell a stale content key (user can re-cache) from storage or format.
++  enum class Failure : uint8_t { None, Io, Content, Memory, Format };
++
+   virtual ~ContentDecryptor() = default;
++  virtual Failure lastFailure() const { return Failure::None; }
+   // Is this container-relative item stored encrypted?
+   virtual bool isEncrypted(const std::string& itemPath) const = 0;
+   virtual size_t decryptedSize(const std::string& itemPath) const = 0;

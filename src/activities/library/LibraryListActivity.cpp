@@ -1,4 +1,5 @@
 #include "LibraryListActivity.h"
+#include "components/PaperCover.h"
 #include "components/StatusCards.h"
 
 #include <Bitmap.h>
@@ -45,68 +46,53 @@ namespace fui = freeink::ui;
 namespace {
 constexpr int SIDE_PADDING = 12;
 constexpr unsigned long LONG_PRESS_MS = 1000;
-// CPY (Pond v5 frame 02): under the shared mast sit a 92px headline row (48px
-// serif page title on the left, shelf count + quiet search/sync actions on the
-// right) and an 80px source tab strip with real counts and a 4px underline
-// under the active tab, closed by the design's 2px rule.
-constexpr int16_t kCpyHeadlineHeight = UiHighDpiProfile::enabled ? 92 : 64;
-constexpr int16_t kCpyTabsHeight = UiHighDpiProfile::enabled ? 80 : 60;
-constexpr int16_t kCpyTabsRule = 2;
-constexpr int16_t kCpyHeaderBandHeight = kCpyHeadlineHeight + kCpyTabsHeight + kCpyTabsRule;
-constexpr int16_t kCpyTabGap = 24;
-constexpr int16_t kCpyTabUnderline = 4;
-constexpr int16_t kCpyTouchTarget = 64;  // quiet header actions keep a 64px hit
+// CPY shelf header (mock 02 renderShelfPage): under the shared mast, a
+// rounded search capsule with the list/grid toggle beside it, then a chip row
+// — source filters on the left, sort entry, rebuild and the filtered count on
+// the right — closed by the design's hairline. Pill heights follow the UI
+// line height so the larger font scales cannot clip them.
+constexpr int16_t kCpyShelfPadTop = UiHighDpiProfile::enabled ? 18 : 12;
+constexpr int16_t kCpyShelfRowGap = UiHighDpiProfile::enabled ? 14 : 10;
+constexpr int16_t kCpyShelfPadBottom = UiHighDpiProfile::enabled ? 14 : 10;
+constexpr int16_t kCpyShelfSearchMin = UiHighDpiProfile::enabled ? 54 : 38;
+constexpr int16_t kCpyShelfChipMin = UiHighDpiProfile::enabled ? 30 : 22;
+constexpr int16_t kCpyTabsRule = 2;                                  // hairline closing the band
+constexpr int16_t kCpyTabGap = UiHighDpiProfile::enabled ? 12 : 8;   // mock gap-1.5 between chips
+constexpr int16_t kCpyChipPadX = UiHighDpiProfile::enabled ? 14 : 10;
+
+inline int16_t cpyShelfSearchH(const GfxRenderer& renderer) {
+  return std::max<int16_t>(kCpyShelfSearchMin, renderer.getLineHeight(UI_10_FONT_ID) + 16);
+}
+inline int16_t cpyShelfChipH(const GfxRenderer& renderer) {
+  // The chips use the SMALL face (mock text-[10.5px]); sizing from UI_10 made
+  // the pills ~8 px taller than the design.
+  return std::max<int16_t>(kCpyShelfChipMin, renderer.getLineHeight(SMALL_FONT_ID) + 6);
+}
+inline int16_t cpyShelfChipsTop(const GfxRenderer& renderer) {
+  return static_cast<int16_t>(kCpyShelfPadTop + cpyShelfSearchH(renderer) + kCpyShelfRowGap);
+}
+inline int16_t cpyShelfBandHeight(const GfxRenderer& renderer) {
+  return static_cast<int16_t>(cpyShelfChipsTop(renderer) + cpyShelfChipH(renderer) + kCpyShelfPadBottom +
+                              kCpyTabsRule);
+}
 // Empty-shelf path rows (frame 15): 112px each, hairline separated.
 constexpr int16_t kCpyEmptyPathHeight = UiHighDpiProfile::enabled ? 112 : 84;
 
-// CPY cover grid (Pond v5 frame 02): 32px side padding, four columns, the
-// covers at the mockup's 188:250 ratio, a single-line title under each cover
-// and 22px of air before the next row.
+// CPY cover grid (Editorial Paper & Ink 02): 32px side padding, three columns,
+// the design's 5:7 cover, a single-line title and a 2px progress rail with the
+// percentage under each cover, then air before the next row.
 constexpr int16_t kGridSidePad = 32;
 constexpr int16_t kGridCellGap = 20;
-constexpr int kGridCoverAspectW = 188;
-constexpr int kGridCoverAspectH = 250;
+constexpr int kGridCoverAspectW = 5;
+constexpr int kGridCoverAspectH = 7;
 constexpr int16_t kGridCoverRadius = 4;
-constexpr int16_t kGridTitleGapTop = 8;
-constexpr int16_t kGridRowGapBottom = 22;
+constexpr int16_t kGridTitleGapTop = 11;   // mock mt-1.5 (6 css ≈ 11 device)
+constexpr int16_t kGridProgressGap = 7;  // title line -> rail (mock mt-1 ≈ 7)
+constexpr int16_t kGridRailH = 4;
+constexpr int16_t kGridRowGapBottom = 26;  // mock gap-y-3.5 (14 css ≈ 26 device)
 
-// CJK-aware greedy wrap for the coverless placeholder. GfxRenderer's
-// wrappedText only breaks on spaces, and a title like "CPYOS用户手册" is a
-// single word to it — it truncated to "CrossM…" in the grid (sim review,
-// 2026-10-16). Breaks per grapheme, trimming trailing spaces; when the line
-// budget runs out the remainder gets the usual ellipsis.
-std::vector<std::string> wrapCoverTitle(const GfxRenderer& renderer, const int fontId, const char* text,
-                                        const int maxWidth, const int maxLines) {
-  std::vector<std::string> lines;
-  if (text == nullptr || maxWidth <= 0 || maxLines <= 0) return lines;
-  std::string line;
-  for (const char* p = text; *p != '\0';) {
-    const auto c = static_cast<unsigned char>(*p);
-    const int len = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1;
-    std::string next = line;
-    next.append(p, static_cast<size_t>(len));
-    if (!line.empty() && renderer.getTextWidth(fontId, next.c_str()) > maxWidth) {
-      while (!line.empty() && line.back() == ' ') line.pop_back();
-      lines.push_back(line);
-      line.assign(p, static_cast<size_t>(len));
-    } else {
-      line.swap(next);
-    }
-    p += len;
-  }
-  if (!line.empty()) lines.push_back(line);
-  if (static_cast<int>(lines.size()) > maxLines) {
-    std::string rest;
-    for (size_t i = static_cast<size_t>(maxLines) - 1; i < lines.size(); ++i) {
-      if (!rest.empty()) rest += ' ';
-      rest += lines[i];
-    }
-    lines.resize(static_cast<size_t>(maxLines) - 1);
-    lines.push_back(renderer.truncatedText(fontId, rest.c_str(), maxWidth));
-  }
-  return lines;
-}
-constexpr int16_t kGridTopInset = 10;
+// Mock: the scroll area takes py-3 (12 css ≈ 22 device) under the band rule.
+constexpr int16_t kGridTopInset = 22;
 
 // The serif page title: the mockups' ~48px Song face on high-density builds
 // (the same font the mast uses); C3 keeps the legacy 18px face because the
@@ -136,8 +122,10 @@ constexpr int gridTitleFontId() {
 // Icon convention. The SDK's fui bitmaps cannot be drawn outside the fui
 // renderer, and the theme's own copy is file-local, so the two quiet header
 // actions carry this eight-line blitter.
-void drawMaskIcon(const GfxRenderer& renderer, const freeink::Icon& icon, const int x, const int y) {
-  renderer.drawMaskAA(icon.bits, icon.w, icon.h, x, y, icon.w, icon.h, true, true);
+void drawMaskIcon(const GfxRenderer& renderer, const freeink::Icon& icon, const int x, const int y,
+                  const int size = 0) {
+  const int s = size > 0 ? size : icon.w;
+  renderer.drawMaskAA(icon.bits, icon.w, icon.h, x, y, s, s, true, true);
 }
 
 // Design's .seal: a white disc with a 2px black ring and one glyph. White fill
@@ -149,6 +137,23 @@ void drawSourceSeal(const GfxRenderer& renderer, const int x, const int y, const
   const int lineH = renderer.getLineHeight(SMALL_FONT_ID);
   const int glyphW = renderer.getTextWidth(SMALL_FONT_ID, glyph, EpdFontFamily::BOLD);
   renderer.drawText(SMALL_FONT_ID, x + (size - glyphW) / 2, y + (size - lineH) / 2, glyph, true,
+                    EpdFontFamily::BOLD);
+}
+
+// Design 02's cover tag: a paper chip with a hairline border and one glyph,
+// flush to the artwork's bottom-left corner. The mock draws it as a plain
+// bordered span; the old disc read as a second icon beside the format badge.
+// bottomY anchors the chip's lower edge so the covers' inset stays uniform.
+void drawSourceChip(const GfxRenderer& renderer, const int x, const int bottomY, const char* glyph) {
+  if (glyph == nullptr || *glyph == '\0') return;
+  const int lineH = renderer.getLineHeight(SMALL_FONT_ID);
+  const int glyphW = renderer.getTextWidth(SMALL_FONT_ID, glyph, EpdFontFamily::BOLD);
+  const int w = glyphW + 8;
+  const int h = lineH + 4;
+  const int y = bottomY - h;
+  renderer.fillRect(x, y, w, h, false);  // paper fill so no artwork shows through
+  renderer.drawRect(x, y, w, h, true);
+  renderer.drawText(SMALL_FONT_ID, x + (w - glyphW) / 2, y + (h - lineH) / 2, glyph, true,
                     EpdFontFamily::BOLD);
 }
 
@@ -256,6 +261,7 @@ void LibraryListActivity::onEnter() {
     app.on(ACTION_BACK, &LibraryListActivity::backActionTrampoline, this);
     app.on(ACTION_CHIP, &LibraryListActivity::chipActionTrampoline, this);
     app.on(ACTION_SORT, &LibraryListActivity::sortActionTrampoline, this);
+    app.on(ACTION_LAYOUT, &LibraryListActivity::layoutActionTrampoline, this);
 
     // Recent is backed by the resident store. Prune before opening the index so
     // its persistence write never overlaps the long-lived index reader.
@@ -1195,6 +1201,20 @@ void LibraryListActivity::sortActionTrampoline(const fui::ActionEvent&, void* us
   static_cast<LibraryListActivity*>(user)->promptSortMenu();
 }
 
+// The mock's 列表/网格 toggle: flips the persisted shelf layout. The grid is
+// the CPY cover wall; the list is the classic rows, same setting the settings
+// page writes, so the two screens never disagree.
+void LibraryListActivity::layoutActionTrampoline(const fui::ActionEvent&, void* user) {
+  auto* self = static_cast<LibraryListActivity*>(user);
+  const bool grid = InxGridGeometry::layoutFrom(SETTINGS.inxLibraryLayout) == InxItemLayout::Icons;
+  SETTINGS.inxLibraryLayout = static_cast<uint8_t>(grid ? InxItemLayout::List : InxItemLayout::Icons);
+  SETTINGS.saveToFile();
+  auto& nav = self->activeNav();
+  nav.selected = 0;
+  nav.top = 0;
+  self->requestUpdate();
+}
+
 void LibraryListActivity::promptSortMenu() {
   const char* options[] = {tr(STR_LIBRARY_TAB_RECENT), tr(STR_LIBRARY_TAB_TITLE), tr(STR_LIBRARY_TAB_AUTHOR),
                            tr(STR_SORT_REVERSE)};
@@ -1478,8 +1498,31 @@ void LibraryListActivity::buildRows(UiScreen& screen) {
   props.count = static_cast<uint16_t>(count);
   props.action = ACTION_ROW;
   props.inputMask = fui::InputTouch | fui::InputLongPress;
+  // Mock list rows: a bold title over a gray meta line, with the reading
+  // percent in the value slot (the file-type icon already carries the format,
+  // so the old right-hand "EPUB" tag would duplicate it). The mock's serif is
+  // its 13.5 px display face; the only serif on the device is the ~48 px
+  // band-title font, whose subset also falls back whole-run to UI_12 for
+  // strings it does not cover (shelf capture 54: ASCII-only filenames drew at
+  // display size, CJK titles fell back to sans). The bold UI body face is the
+  // one row-title size that is the same for every string.
   props.labelText = screen.theme().bodyText;
   props.labelText.maxLines = 1;
+  props.labelText.bold = true;
+  props.subtitleText = screen.theme().smallText;
+  props.subtitleText.maxLines = 1;
+  props.subtitleText.color = fui::Color::DarkGray;
+  props.valueText = screen.theme().bodyText;
+  // The mock's eink-selected-row: dot-dither fill inside a 2 px ink border.
+  // The 4 px left edge bar is per-side and the row box cannot express it; the
+  // heavier border reads as the same "this row is live" mark on paper.
+  props.rowStyles.explicitlySet = true;
+  props.rowStyles.normal.foreground = fui::Paint::solid(fui::Color::Black);
+  props.rowStyles.selected.foreground = fui::Paint::solid(fui::Color::Black);
+  props.rowStyles.selected.background = fui::Paint::dither(fui::Color::LightGray);
+  props.rowStyles.selected.border = fui::Paint::solid(fui::Color::Black);
+  props.rowStyles.selected.borderWidth = 2;
+  props.rowStyles.selected.radius = 9;
   // Breathing room between rows; the dense theme default packs the two-line
   // rows edge-to-edge.
   props.rowGap = std::max<int16_t>(screen.theme().listRowGap, 6);
@@ -1490,6 +1533,7 @@ void LibraryListActivity::buildRows(UiScreen& screen) {
   const size_t cap = static_cast<size_t>(nav.visibleRows > 0 ? nav.visibleRows : 1) + 1;
   if (winTitles.size() < cap) winTitles.resize(cap);
   if (winAuthors.size() < cap) winAuthors.resize(cap);
+  if (winValues.size() < cap) winValues.resize(cap);
   if (!groupsCollapsed && winHeaders.size() < cap) winHeaders.resize(cap);
   winItems.clear();
   if (winItems.capacity() < cap) winItems.reserve(cap);
@@ -1548,14 +1592,19 @@ void LibraryListActivity::buildRows(UiScreen& screen) {
     }
 
     item.label = title.c_str();
-    // Group headings stay bare; every book row gets its file-type icon.
+    // Group headings stay bare; every book row gets its file-type icon and,
+    // when the stats store has the book, its reading percent in the value
+    // slot. No record draws nothing -- "0 %" would be a claim we cannot make.
     if (!groupsCollapsed && !rowFile.empty()) {
       item.icon = listIconFor(UITheme::getFileIcon(rowFile), 32);
-      // Right-aligned format tag for card-local books. The WeRead and JJWXC
-      // shelves are read through their apps, so their rows keep the bare icon.
-      if (const char* format = book_format::badgeFor(rowFile)) {
-        std::string path;
-        if (!slotBookPath(entry, path) || !book_format::isStorePath(path)) item.value = format;
+      std::string path;
+      if (slotBookPath(entry, path)) {
+        const ReadingBookStats* stats = READING_STATS.findBook(path);
+        if (stats != nullptr) {
+          std::string& value = winValues[static_cast<size_t>(rows)];
+          value = std::to_string(static_cast<unsigned>(stats->lastProgressPercent)) + "%";
+          item.value = value.c_str();
+        }
       }
     }
     item.actionValue = static_cast<int16_t>(entry);
@@ -1607,12 +1656,12 @@ void LibraryListActivity::buildHeader(UiScreen& screen) {
   const bool cpyChrome = UITheme::getInstance().usesCpyLayout();
   if (cpyChrome) {
     // Pond v5 frame 02: the shared mast (drawn by drawChrome) carries the page
-    // label, duck, clock and battery. Below it this screen owns a headline row
-    // (48px serif title, shelf count, quiet search/sync) and the source tab
-    // strip. The fui header is not drawn at all: its bordered action buttons
-    // are the pre-v5 idiom and the design's header actions are quiet glyphs.
-    drawHeadline(screen);
-    drawSourceTabs(screen);
+    // label, duck, clock and battery. Below it this screen owns the mock's
+    // search capsule + view toggle and the source chip row. The fui header is
+    // not drawn at all: its bordered action buttons are the pre-v5 idiom and
+    // the design's header actions are quiet glyphs.
+    drawShelfBar(screen);
+    drawShelfChips(screen);
     return;
   }
 
@@ -1655,196 +1704,163 @@ void LibraryListActivity::buildHeader(UiScreen& screen) {
   fui::header(screen.frame(), fui::Rect{frameRect.x, headerTop, frameRect.width, headerHeight}, header);
 }
 
-// Frame 02's headline row: the page title in the mockups' 48px Song face, and
-// on the right the shelf count plus the two actions the fui header used to
-// carry (search, and the rebuild/JJWWXC-update sync). Quiet glyphs in a 64px
-// hit box: no bordered buttons, no second copy of the clock/battery band.
-void LibraryListActivity::drawHeadline(UiScreen& screen) {
+// Mock 02's search row: a rounded capsule (magnifier + placeholder, or the
+// live query) and the list/grid toggle beside it. The mock labels the toggle
+// 列表/网格, but no string key exists for either word and new keys are parked,
+// so the button carries the same meaning as a glyph: bars while the shelf is a
+// grid, squares while it is a list.
+void LibraryListActivity::drawShelfBar(UiScreen& screen) {
   const Rect page = pageContentRect();
-  // Screen-relative margins, the same origin the cover grid and the invitation
-  // pill use, so the whole CPY shelf shares one left edge.
   const int left = kGridSidePad;
   const int right = renderer.getScreenWidth() - kGridSidePad;
-  const int height = kCpyHeadlineHeight;
-  const int y = page.y;
-
-  const bool showActions = !degraded;
-  constexpr int kIconSize = 32;
-  // Right-aligned action cluster, laid out from the right edge inwards.
-  int cursor = right;
-  Rect syncHit{};
-  Rect searchHit{};
-  if (showActions) {
-    if (mappedInput.hasTouch()) {
-      syncHit = Rect{cursor - kCpyTouchTarget, y + (height - kCpyTouchTarget) / 2, kCpyTouchTarget, kCpyTouchTarget};
-      cursor -= kCpyTouchTarget;
-    }
-    searchHit = Rect{cursor - kCpyTouchTarget, y + (height - kCpyTouchTarget) / 2, kCpyTouchTarget, kCpyTouchTarget};
-    cursor -= kCpyTouchTarget;
-  }
-
-  // Shelf count ("全部 128 本" / "All 128"): the index's own book count, so it
-  // is a fact even before the per-source pass has run. High-density builds put
-  // it at the right, before the actions, under the serif page title; the
-  // low-density mast already prints the page name, so the row leads with it
-  // instead of saying the title twice.
-  ensureShelfCounts();
-  const int countTotal = shelfCounts_.valid ? static_cast<int>(shelfCounts_.total)
-                                            : static_cast<int>(index.isOpen() ? index.bookCount() : 0);
-  char countText[48] = {};
-  snprintf(countText, sizeof(countText), I18N.get(StrId::STR_ALL_BOOKS_FMT),
-           static_cast<unsigned>(countTotal));
-  const int countY = y + (height - renderer.getLineHeight(UI_10_FONT_ID)) / 2;
-  const int countRight = (showActions ? cursor : right) - 22;
-  const int countW = renderer.getTextWidth(UI_10_FONT_ID, countText);
-  const int countX = UiHighDpiProfile::enabled ? countRight - countW : left;
-  if (countX >= left && countX + countW <= countRight) {
-    renderer.drawText(UI_10_FONT_ID, countX, countY, countText);
-  } else {
-    // No room beside a long query title: the title wins, the count yields.
-    countText[0] = '\0';
-  }
-
-  if (showActions) {
-    const int iconY = y + (height - kIconSize) / 2;
-    drawMaskIcon(renderer, icon_search_32, searchHit.x + (searchHit.width - kIconSize) / 2, iconY);
-    screen.frame().hit(fui::Rect{static_cast<int16_t>(searchHit.x), static_cast<int16_t>(searchHit.y),
-                                 static_cast<int16_t>(searchHit.width), static_cast<int16_t>(searchHit.height)},
-                       ACTION_SEARCH, 0, fui::InputTouch);
-    if (syncHit.width > 0) {
-      drawMaskIcon(renderer, icon_refresh_cw_32, syncHit.x + (syncHit.width - kIconSize) / 2, iconY);
-      screen.frame().hit(fui::Rect{static_cast<int16_t>(syncHit.x), static_cast<int16_t>(syncHit.y),
-                                   static_cast<int16_t>(syncHit.width), static_cast<int16_t>(syncHit.height)},
-                         ACTION_REBUILD, 0, fui::InputTouch);
-    }
-  }
-
-  // Page title (the search query while one is active, exactly as the mast
-  // showed it). High-density only: the low-density mast already carries the
-  // page label in this exact face.
-  if constexpr (UiHighDpiProfile::enabled) {
-    const char* title = headerTitle();
-    if (title != nullptr && *title != '\0') {
-      constexpr int titleFont = serifTitleFontId();
-      const int lineH = renderer.getLineHeight(titleFont);
-      const int titleRight = countText[0] != '\0' ? countX - 16 : right;
-      const std::string shown =
-          renderer.truncatedText(titleFont, title, std::max(1, titleRight - left), EpdFontFamily::BOLD);
-      renderer.drawText(titleFont, left, y + (height - lineH) / 2, shown.c_str(), true, EpdFontFamily::BOLD);
-    }
-  }
-}
-
-// Frame 02's source tab strip: label + real count per source, 4px underline
-// under the active one, the design's 1px hairline on top and 2px rule below.
-// The sort order keeps a quiet text+triangle entry at the row's right end (it
-// used to be a bordered capsule) so it does not vanish from the screen.
-void LibraryListActivity::drawSourceTabs(UiScreen& screen) {
-  const Rect page = pageContentRect();
-  const int left = page.x + kGridSidePad;
-  const int right = page.x + page.width - kGridSidePad;
-  const int top = page.y + kCpyHeadlineHeight;
-  const int height = kCpyTabsHeight;
+  const int top = page.y + kCpyShelfPadTop;
+  const int height = cpyShelfSearchH(renderer);
   constexpr int font = UI_10_FONT_ID;
   const int lineH = renderer.getLineHeight(font);
-  const int textY = top + (height - lineH) / 2 - 6;
-  // The design hangs the 4px bar under the label with ~10px of air.
-  const int underlineY = textY + lineH + 8;
+  constexpr int kIconSize = 26;
 
-  renderer.drawLine(left, top, right - 1, top, true);
+  const int toggleW = degraded ? 0 : height;  // square round button
+  const int pillRight = degraded ? right : right - toggleW - 14;
+  const int pillW = std::max(1, pillRight - left);
+
+  renderer.drawRoundedRect(left, top, pillW, height, 2, height / 2, true);
+  drawMaskIcon(renderer, icon_search_32, left + 18, top + (height - kIconSize) / 2, kIconSize);
+  const char* text = headerSearchTitle.empty() ? tr(STR_SEARCH_HINT) : headerSearchTitle.c_str();
+  const int textX = left + 18 + kIconSize + 11;
+  const int textRight = left + pillW - 16;
+  if (textRight > textX) {
+    const std::string shown = renderer.truncatedText(font, text, textRight - textX);
+    renderer.drawText(font, textX, top + (height - lineH) / 2, shown.c_str(), true,
+                      headerSearchTitle.empty() ? EpdFontFamily::REGULAR : EpdFontFamily::BOLD);
+  }
+  screen.frame().hit(fui::Rect{static_cast<int16_t>(left), static_cast<int16_t>(top),
+                               static_cast<int16_t>(pillW), static_cast<int16_t>(height)},
+                     ACTION_SEARCH, 0, fui::InputTouch);
+
+  if (toggleW == 0) return;
+  // The toggle shows the view the tap switches TO, as the mock's label does.
+  const int tx = right - toggleW;
+  renderer.drawRoundedRect(tx, top, toggleW, height, 2, height / 2, true);
+  const bool grid = InxGridGeometry::layoutFrom(SETTINGS.inxLibraryLayout) == InxItemLayout::Icons;
+  const int gx = tx + (toggleW - kIconSize) / 2;
+  const int gy = top + (height - kIconSize) / 2;
+  if (grid) {
+    // Three bars: switch to the list.
+    const int barH = std::max(2, kIconSize / 8);
+    for (int i = 0; i < 3; ++i) {
+      renderer.fillRect(gx, gy + i * kIconSize / 3 + (kIconSize / 3 - barH) / 2, kIconSize, barH, true);
+    }
+  } else {
+    // Four squares: switch to the grid.
+    const int half = (kIconSize - 4) / 2;
+    const int quad[4][2] = {{0, 0}, {half + 4, 0}, {0, half + 4}, {half + 4, half + 4}};
+    for (const auto& q : quad) renderer.fillRect(gx + q[0], gy + q[1], half, half, true);
+  }
+  screen.frame().hit(fui::Rect{static_cast<int16_t>(tx), static_cast<int16_t>(top), static_cast<int16_t>(toggleW),
+                               static_cast<int16_t>(height)},
+                     ACTION_LAYOUT, 0, fui::InputTouch);
+}
+
+// Mock 02's chip row: the four source filters as rounded pills (the active one
+// inverted, as in the mock), and on the right the existing quiet entries in
+// the same idiom — the sort order, the rebuild trigger and the filtered book
+// count. The mock drew only the count; sort and rebuild are features it left
+// out, kept here until the design gains them. Right-hand items yield in order
+// (sort label, count, whole sort entry) before a filter chip would ever leave.
+void LibraryListActivity::drawShelfChips(UiScreen& screen) {
+  const Rect page = pageContentRect();
+  const int left = kGridSidePad;
+  const int right = renderer.getScreenWidth() - kGridSidePad;
+  const int top = page.y + cpyShelfChipsTop(renderer);
+  const int height = cpyShelfChipH(renderer);
+  // Mock chip text is 10.5 px ≈ the SMALL face; UI_10 made the row taller and
+  // wider than the design's snug pills.
+  constexpr int font = SMALL_FONT_ID;
+  const int lineH = renderer.getLineHeight(font);
+  const int textY = top + (height - lineH) / 2;
 
   ensureShelfCounts();
-  const bool countsKnown = shelfCounts_.valid;
-
-  // Sort entry (quiet): current order + a drawn triangle so no glyph is needed.
-  const char* sortLabel = tabLabelFor(activeTabIndex);
-  constexpr int kArrow = 18;
-  const int sortW = renderer.getTextWidth(font, sortLabel) + kArrow + 8;
-  const int sortX = right - sortW;
-  renderer.drawText(font, sortX, textY, sortLabel, true, EpdFontFamily::BOLD);
-  {
-    const int triX = sortX + sortW - kArrow + 4;
-    const int triY = textY + lineH / 2;
-    const int xs[3] = {triX, triX + 12, triX + 6};
-    const int ys[3] = {triY - 4, triY - 4, triY + 5};
-    renderer.fillPolygon(xs, ys, 3);
-  }
-  screen.frame().hit(fui::Rect{static_cast<int16_t>(sortX - 8), static_cast<int16_t>(top),
-                               static_cast<int16_t>(sortW + 8), static_cast<int16_t>(height)},
-                     ACTION_SORT, 0, fui::InputTouch);
 
   struct TabDef {
     StrId id;
     SourceChip value;
-    uint16_t count;
   };
+  // The mock's order: 全部 晋江 微信 本地.
   const TabDef tabs[] = {
-      {StrId::STR_SHELF_FILTER_ALL, SourceChip::All, shelfCounts_.total},
-      {StrId::STR_SHELF_FILTER_LOCAL, SourceChip::Local, shelfCounts_.local},
+      {StrId::STR_SHELF_FILTER_ALL, SourceChip::All},
+      {StrId::STR_SHELF_FILTER_JJWXC, SourceChip::Jjwxc},
       // Reuses the app's own title string — no new i18n key for a label that
       // already exists in all 35 languages.
-      {StrId::STR_WEREAD_TITLE, SourceChip::WeRead, shelfCounts_.weread},
-      {StrId::STR_SHELF_FILTER_JJWXC, SourceChip::Jjwxc, shelfCounts_.jjwxc},
+      {StrId::STR_WEREAD_TITLE, SourceChip::WeRead},
+      {StrId::STR_SHELF_FILTER_LOCAL, SourceChip::Local},
   };
-
-  const int tabsRight = sortX - 16;
   constexpr int kTabCount = static_cast<int>(sizeof(tabs) / sizeof(tabs[0]));
-  // Measure first so the four tabs always fit between the margin and the sort
-  // entry. Two fallbacks, cheapest first: the gap tightens, then the counts are
-  // dropped. A tab is never dropped — that would take a filter away.
-  int labelW[kTabCount] = {};
-  int countW[kTabCount] = {};
-  int totalW = 0;
-  bool showCounts = countsKnown;
+
+  // Mock: only the selected chip is semibold; the idle ones are plain, so
+  // "selected" reads through both the black fill and the weight.
+  int pillW[kTabCount] = {};
+  int chipsTotal = 0;
   for (int i = 0; i < kTabCount; i++) {
-    labelW[i] = renderer.getTextWidth(font, I18N.get(tabs[i].id));
-    totalW += labelW[i];
+    const auto style = chipFilter == tabs[i].value ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR;
+    pillW[i] = renderer.getTextWidth(font, I18N.get(tabs[i].id), style) + kCpyChipPadX * 2;
+    chipsTotal += pillW[i] + (i + 1 < kTabCount ? kCpyTabGap : 0);
   }
-  const int labelsOnlyW = totalW;
-  if (showCounts) {
-    for (int i = 0; i < kTabCount; i++) {
-      char count[8];
-      snprintf(count, sizeof(count), "%u", static_cast<unsigned>(tabs[i].count));
-      countW[i] = 12 + renderer.getTextWidth(font, count);
-      totalW += countW[i];
+
+  // Mock: the chip row closes on the filtered count alone; the sort and
+  // rebuild entries live on the footer strip, which already needed a band
+  // under the grid. A second sort menu in the head duplicated the control and
+  // widened the row past the design's snug rhythm.
+  char countText[8] = {};
+  int countW = 0;
+  if (shelfCounts_.valid) {
+    uint16_t filtered = shelfCounts_.total;
+    switch (chipFilter) {
+      case SourceChip::Local:
+        filtered = shelfCounts_.local;
+        break;
+      case SourceChip::WeRead:
+        filtered = shelfCounts_.weread;
+        break;
+      case SourceChip::Jjwxc:
+        filtered = shelfCounts_.jjwxc;
+        break;
+      default:
+        break;
     }
+    snprintf(countText, sizeof(countText), "%u", static_cast<unsigned>(filtered));
+    countW = renderer.getTextWidth(font, countText);
   }
-  constexpr int kMinGap = 12;
-  const int room = tabsRight - left;
-  if (totalW + (kTabCount - 1) * kMinGap > room && showCounts) {
-    showCounts = false;
-    totalW = labelsOnlyW;
-    for (int i = 0; i < kTabCount; i++) countW[i] = 0;
-  }
-  int gap = kCpyTabGap;
-  if (kTabCount > 1) {
-    gap = std::clamp((room - totalW) / (kTabCount - 1), kMinGap, static_cast<int>(kCpyTabGap));
-  }
+  // The count parks at the right edge, opposite the chips, exactly as in the
+  // mock; it yields to the chips if a narrow panel would make them collide.
+  const int countX = right - countW;
+  const bool showCount = countW > 0 && countX - 12 > left + chipsTotal;
 
   int x = left;
   for (int i = 0; i < kTabCount; i++) {
     const TabDef& tab = tabs[i];
     const char* label = I18N.get(tab.id);
-    const int tabW = labelW[i] + countW[i];
-    if (x + tabW > tabsRight) break;  // never run under the sort entry
-    const bool selected = chipFilter == tab.value;
-    renderer.drawText(font, x, textY, label, true, selected ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
-    if (countW[i] > 0) {
-      char count[8];
-      snprintf(count, sizeof(count), "%u", static_cast<unsigned>(tab.count));
-      renderer.drawText(font, x + labelW[i] + 12, textY, count);
+    if (x + pillW[i] > right) break;  // the row never runs under the cluster
+    const bool active = chipFilter == tab.value;
+    if (active) {
+      renderer.fillRoundedRect(x, top, pillW[i], height, height / 2, Color::Black);
+    } else {
+      // The mock's 45 % border would vanish at 1 bpp; a full hairline reads as
+      // the same quiet outline on paper.
+      renderer.drawRoundedRect(x, top, pillW[i], height, 2, height / 2, true);
     }
-    if (selected) {
-      renderer.fillRect(x, underlineY, tabW, kCpyTabUnderline, true);
-    }
-    screen.frame().hit(fui::Rect{static_cast<int16_t>(x - 6), static_cast<int16_t>(top),
-                                 static_cast<int16_t>(tabW + 12), static_cast<int16_t>(height)},
+    const auto labelStyle = active ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR;
+    const int labelW = renderer.getTextWidth(font, label, labelStyle);
+    const GfxRenderer::ClipScope clip(renderer, x, top, pillW[i], height);
+    renderer.drawText(font, x + (pillW[i] - labelW) / 2, textY, label, !active, labelStyle);
+    screen.frame().hit(fui::Rect{static_cast<int16_t>(x), static_cast<int16_t>(top), static_cast<int16_t>(pillW[i]),
+                                 static_cast<int16_t>(height)},
                        ACTION_CHIP, static_cast<int16_t>(tab.value), fui::InputTouch);
-    x += tabW + gap;
+    x += pillW[i] + kCpyTabGap;
   }
+  if (showCount) renderer.drawText(font, countX, textY, countText);
 
-  // The 2px rule the design closes the strip with.
-  renderer.fillRect(left, top + height, right - left, kCpyTabsRule, true);
+  // The band's closing hairline spans the page, as the mock's border does.
+  renderer.fillRect(page.x, top + height + kCpyShelfPadBottom, page.width, kCpyTabsRule, true);
 }
 
 // One pass over the index per generation. Counts are facts about the card:
@@ -1902,6 +1918,19 @@ memory::ByteBuffer g_libSnapshot;
 size_t g_libSnapshotSize = 0;
 bool g_libSnapshotRequested = false;
 }  // namespace
+
+void LibraryListActivity::debugScroll(const int delta) {
+  const int count = listCount();
+  if (count <= 0 || !usesCoverGrid()) return;
+  const int rows = (count + kGridCols - 1) / kGridCols;
+  const int pageRows = std::max(1, gridPageRows_);
+  const int maxTop = std::max(0, rows - pageRows);
+  const int next = std::clamp(gridTopRow + delta * pageRows, 0, maxTop);
+  if (next == gridTopRow) return;
+  gridTopRow = next;
+  moveRingTo(std::min(next * kGridCols, count - 1) + 1);
+  requestUpdate();
+}
 
 void LibraryListActivity::debugRequestSnapshot() {
   g_libSnapshotRequested = true;
@@ -1962,49 +1991,24 @@ bool LibraryListActivity::usesCoverGrid() const {
 // drawn only when the data behind it is known.
 void LibraryListActivity::drawGridBadges(const int slot, const Rect& cover) const {
   if (slot < 0 || slot >= kGridCoverSlots) return;
-  constexpr int font = SMALL_FONT_ID;
-  const int lineH = renderer.getLineHeight(font);
   const int badgeGap = 6;
 
-  // Top-left: the file format of a local book. Store shelves (WeRead/JJWXC)
-  // never carry one — their rows are the app's own library, not a card file.
-  if (const char* format = gridSlotFormat[slot]) {
-    const int w = renderer.getTextWidth(font, format, EpdFontFamily::BOLD) + 12;
-    const int h = lineH + 6;
-    const int x = cover.x + badgeGap;
-    const int y = cover.y + badgeGap;
-    renderer.fillRoundedRect(x, y, w, h, 4, Color::White);
-    renderer.drawRoundedRect(x, y, w, h, 1, 4, true);
-    renderer.drawText(font, x + 6, y + 3, format, true, EpdFontFamily::BOLD);
-  }
-
-  // Bottom-left: which shelf this book came from, as a 28px seal.
+  // Bottom-left: which shelf this book came from, as the mock's bordered chip.
   const uint8_t source = gridSlotSource[slot];
   if (source != 0) {
-    constexpr int sealSize = 28;
     const std::string glyph = sealGlyphFor(source);
-    drawSourceSeal(renderer, cover.x + badgeGap, cover.y + cover.height - sealSize - badgeGap, sealSize,
-                   glyph.c_str());
+    drawSourceChip(renderer, cover.x + badgeGap, cover.y + cover.height - badgeGap, glyph.c_str());
   }
 
-  // Bottom-right: reading progress. 0xFF means the stats store has no record
-  // for this path, which draws NOTHING — "0 %" would be a claim we cannot make.
-  if (gridSlotProgress[slot] != 0xFF) {
-    char pct[12];
-    snprintf(pct, sizeof(pct), "%u%%", static_cast<unsigned>(gridSlotProgress[slot]));
-    const int w = renderer.getTextWidth(font, pct) + 12;
-    const int h = lineH + 6;
-    const int x = cover.x + cover.width - w - badgeGap;
-    const int y = cover.y + cover.height - h - badgeGap;
-    renderer.fillRoundedRect(x, y, w, h, 4, Color::White);
-    renderer.drawRoundedRect(x, y, w, h, 1, 4, true);
-    renderer.drawText(font, x + 6, y + 3, pct);
-  }
+  // Progress moved out of the cover to the rail under the title (design 02 --
+  // a percentage tag on the artwork read as a second badge).
 
   // Top-right: how many chapters the card is behind, as the design's "+N 章".
   // Only when the snapshot says so; an unknown state draws nothing (never a
   // misleading "0"). The label is ellipsised so it cannot leave the cover.
   if (gridSlotNew[slot] > 0) {
+    constexpr int font = SMALL_FONT_ID;
+    const int lineH = renderer.getLineHeight(font);
     char chapters[40];
     snprintf(chapters, sizeof(chapters), I18N.get(StrId::STR_JJWXC_CHAPTERS_COUNT),
              static_cast<unsigned long>(gridSlotNew[slot]));
@@ -2026,13 +2030,17 @@ void LibraryListActivity::buildCoverGrid(UiScreen& screen) {
   const int screenWidth = renderer.getScreenWidth();
   const int cellWidth = (screenWidth - 2 * kGridSidePad - (kGridCols - 1) * kGridCellGap) / kGridCols;
   const int coverWidth = cellWidth;
-  // The mockup's 188:250 cover, scaled to the four-column cell. Runtime (not a
+  // The design's 5:7 cover, scaled to the three-column cell. Runtime (not a
   // constant) because the panel width differs between boards; the thumbnail
   // cache is keyed by height, so each profile keeps its own set.
   const int coverHeight = std::max(1, cellWidth * kGridCoverAspectH / kGridCoverAspectW);
   constexpr int titleFont = gridTitleFontId();
+  // Mock: the percentage is a 9 px mono caption, smaller than the title line.
+  constexpr int pctFont = SMALL_FONT_ID;
   const int titleLineH = renderer.getLineHeight(titleFont);
-  const int rowPitch = coverHeight + kGridTitleGapTop + titleLineH + kGridRowGapBottom;
+  const int pctLineH = renderer.getLineHeight(pctFont);
+  const int railRowH = std::max<int>(kGridRailH, pctLineH);
+  const int rowPitch = coverHeight + kGridTitleGapTop + titleLineH + kGridProgressGap + railRowH + kGridRowGapBottom;
 
   const fui::Rect body = screen.body();
   const GfxRenderer::ClipScope gridClip(renderer, body.x, body.y, body.width, body.height);
@@ -2101,7 +2109,6 @@ void LibraryListActivity::buildCoverGrid(UiScreen& screen) {
           gridSlotSource[slot] = 0;
           gridSlotNew[slot] = 0;
           gridSlotProgress[slot] = 0xFF;
-          gridSlotFormat[slot] = nullptr;
           std::string badgePath;
           if (slotBookPath(entry, badgePath)) {
             if (badgePath.rfind("/WeRead/", 0) == 0) {
@@ -2114,7 +2121,6 @@ void LibraryListActivity::buildCoverGrid(UiScreen& screen) {
 #endif
             } else {
               gridSlotSource[slot] = 1;  // local
-              gridSlotFormat[slot] = book_format::badgeFor(badgePath);
             }
             const ReadingBookStats* stats = READING_STATS.findBook(badgePath);
             if (stats != nullptr) gridSlotProgress[slot] = stats->lastProgressPercent;
@@ -2167,39 +2173,46 @@ void LibraryListActivity::buildCoverGrid(UiScreen& screen) {
         }
       }
       if (!drewCover) {
-        // No cover yet: the framed placeholder naming the book horizontally.
-        // The vertical spine + inner title reading is retired (user feedback,
-        // 2026-10-16): it duplicated the title line below, and on the one real
-        // coverless book (the bundled guide's EPUB ships no cover image) it
-        // read as a stuck artifact rather than a placeholder.
-        renderer.drawRoundedRect(cover.x, cover.y, cover.width, cover.height, 1, kGridCoverRadius, true);
-        const auto lines = wrapCoverTitle(renderer, SMALL_FONT_ID, rowTitles[col].c_str(),
-                                          std::max(1, cover.width - 28), 4);
-        const int lineH = renderer.getLineHeight(SMALL_FONT_ID);
-        int ty = cover.y + (cover.height - static_cast<int>(lines.size()) * lineH) / 2;
-        for (const auto& line : lines) {
-          const int w = renderer.getTextWidth(SMALL_FONT_ID, line.c_str(), EpdFontFamily::BOLD);
-          renderer.drawText(SMALL_FONT_ID, cover.x + (cover.width - w) / 2, ty, line.c_str(), true,
-                            EpdFontFamily::BOLD);
-          ty += lineH;
-        }
+        // No cover yet: the mock's generative paper cover (per-book style),
+        // framed by the same .book-cover-frame used by real thumbnails.
+        papercover::drawArt(renderer, cover, rowTitles[col], author,
+                            papercover::styleFor(rowTitles[col] + author, rowTitles[col]));
       }
+      papercover::drawFrame(renderer, cover);
       if (slot < kGridCoverSlots) drawGridBadges(slot, cover);
       if (showSelection && entry == selected) {
         renderer.drawRoundedRect(cover.x - 3, cover.y - 3, cover.width + 6, cover.height + 6, 3,
                                  kGridCoverRadius + 3, true);
       }
 
-      // Title: one line, left-aligned under the cover (frame 02), ellipsised.
+      // Title: one line, left-aligned under the cover, ellipsised. The mock's
+      // mt-1.5 line is semibold; the truncation measures in the same weight so
+      // the ellipsis lands inside the column.
       const int titleY = rowY + coverHeight + kGridTitleGapTop;
-      const std::string shown =
-          renderer.truncatedText(titleFont, rowTitles[col].c_str(), std::max(1, cellWidth - 4));
-      renderer.drawText(titleFont, cellX, titleY, shown.c_str());
+      const std::string shown = renderer.truncatedText(titleFont, rowTitles[col].c_str(),
+                                                       std::max(1, cellWidth - 4), EpdFontFamily::BOLD);
+      renderer.drawText(titleFont, cellX, titleY, shown.c_str(), true, EpdFontFamily::BOLD);
+
+      // Progress rail: 2 px light track, ink fill, mono percentage right —
+      // only when the stats store has a record for this path (0xFF draws
+      // nothing; "0 %" would be a claim we cannot make).
+      const uint8_t pct = slot < kGridCoverSlots ? gridSlotProgress[slot] : 0xFF;
+      if (pct != 0xFF) {
+        char pctText[12];
+        snprintf(pctText, sizeof(pctText), "%u%%", static_cast<unsigned>(pct));
+        const int pctW = renderer.getTextWidth(pctFont, pctText);
+        const int railY = titleY + titleLineH + kGridProgressGap + (railRowH - kGridRailH) / 2;
+        const int railW = std::max(1, cellWidth - pctW - 8);
+        renderer.fillRoundedRect(cellX, railY, railW, kGridRailH, kGridRailH / 2, Color::LightGray);
+        const int fillW = railW * std::clamp<int>(pct, 0, 100) / 100;
+        if (fillW > 0) renderer.fillRoundedRect(cellX, railY, fillW, kGridRailH, kGridRailH / 2, Color::Black);
+        renderer.drawText(pctFont, cellX + cellWidth - pctW, railY + (kGridRailH - pctLineH) / 2, pctText);
+      }
 
       // Cover and title are one cell: both open the book, both take the hold.
       screen.frame().hit(
           fui::Rect{static_cast<int16_t>(cellX), static_cast<int16_t>(rowY), static_cast<int16_t>(cellWidth),
-                    static_cast<int16_t>(coverHeight + kGridTitleGapTop + titleLineH)},
+                    static_cast<int16_t>(coverHeight + kGridTitleGapTop + titleLineH + kGridProgressGap + railRowH)},
           ACTION_ROW, static_cast<int16_t>(entry), fui::InputTouch | fui::InputLongPress);
     }
   }
@@ -2283,7 +2296,7 @@ bool LibraryListActivity::prepareNextGridCover() {
   // cause, so it stays warm ahead of scrolling without monopolising the panel.
   bool visibleReady = false;
   // Thumbnails are cached per requested height, so the prewarm must ask for the
-  // same cover height the grid draws (four-column geometry, screen width).
+  // same cover height the grid draws (three-column geometry, screen width).
   const int coverHeight = std::max(
       1, ((renderer.getScreenWidth() - 2 * kGridSidePad - (kGridCols - 1) * kGridCellGap) / kGridCols) *
              kGridCoverAspectH / kGridCoverAspectW);
@@ -2363,8 +2376,8 @@ void LibraryListActivity::buildScreen(UiScreen& screen) {
   const int16_t readoutReserved = static_cast<int16_t>(renderer.getLineHeight(SMALL_FONT_ID) + metrics.verticalSpacing);
   buildHeader(screen);
   if (UITheme::getInstance().usesCpyLayout()) {
-    // CPY: the mast, the headline row and the source tabs take the top band
-    // (drawn by drawChrome and drawHeadline/drawSourceTabs). The list stops
+    // CPY: the mast, the search row and the source chips take the top band
+    // (drawn by drawChrome and drawShelfBar/drawShelfChips). The list stops
     // above the position readout, which sits in the last line above the tab
     // bar. Button hints only exist on boards without touch, where they still
     // occupy the bottom slot.
@@ -2374,7 +2387,7 @@ void LibraryListActivity::buildScreen(UiScreen& screen) {
     // the last grid row and the footer rule. Reserving one line let the readout
     // sit inside the content band, so "1/8 本" printed on top of a book title.
     screen.setContentMarginFromScreen(
-        fui::Insets{static_cast<int16_t>(page.y + kCpyHeaderBandHeight),
+        fui::Insets{static_cast<int16_t>(page.y + cpyShelfBandHeight(renderer)),
                     static_cast<int16_t>(renderer.getScreenWidth() - page.x - page.width),
                     static_cast<int16_t>(renderer.getScreenHeight() - page.y - page.height + readoutReserved * 2 +
                                          (hintsVisible ? metrics.buttonHintsHeight : 0)),
@@ -2682,10 +2695,10 @@ void LibraryListActivity::render(RenderLock&& lock) {
     const auto& metrics = UITheme::getInstance().getMetrics();
     Rect band = pageContentRect();
     if (UITheme::getInstance().usesCpyLayout()) {
-      // Same band the fui content margins carve out: below the headline and
-      // the source tabs, above the position readout line over the tab bar.
-      band.y += kCpyHeaderBandHeight;
-      band.height = std::max(0, band.height - kCpyHeaderBandHeight -
+      // Same band the fui content margins carve out: below the search row and
+      // the source chips, above the position readout line over the tab bar.
+      band.y += cpyShelfBandHeight(renderer);
+      band.height = std::max(0, band.height - cpyShelfBandHeight(renderer) -
                                     renderer.getLineHeight(SMALL_FONT_ID) - metrics.verticalSpacing);
     } else {
       band.y += metrics.topPadding + metrics.headerHeight;

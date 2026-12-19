@@ -155,13 +155,10 @@ constexpr int kChromeNumericFont = BaseTheme::STATUS_NUMERIC_FONT_ID;
 constexpr int kChromeTextFont = SMALL_FONT_ID;
 constexpr int kChromeNumericFont = UI_10_FONT_ID;
 #endif
-// The 28x72 bookmark ribbon hangs 16 px from the right edge; the header's
-// right cluster stops clear of it instead of running underneath.
-constexpr int kChromeRibbonReserve = 16 + 28 + 12;
-// 28 px band around a 16 px bar: the band is tall enough for the book
-// percentage that now sits at the end of the wave.
-constexpr int kChromeWaveHeight = 28;
-constexpr int kChromeWaveBarH = 16;
+// Reader footer wave band: the mock's 280x18 strip is 18 css ≈ 33 device px
+// at 684/372, floating in a 20 css (≈37 px) row beside the percentage.
+constexpr int kChromeWaveHeight = 40;
+constexpr int kChromeWaveBarH = 33;
 constexpr int kChromeHeaderGap = 8;   // air between the header rule and the body
 constexpr int kChromeFooterGap = 8;   // air between the body and the wave
 constexpr int kChromeWaveToPages = 10;  // air between the wave and its page numbers
@@ -879,6 +876,8 @@ EpubReaderActivity::FaultKind EpubReaderActivity::faultKindForBuildError(const S
       return FaultKind::StorageIo;
     case Section::BuildError::OutOfMemory:
       return FaultKind::OutOfMemory;
+    case Section::BuildError::ProtectedContent:
+      return FaultKind::StaleCache;
     case Section::BuildError::InvalidData:
     case Section::BuildError::None:
     default:
@@ -908,7 +907,8 @@ bool EpubReaderActivity::faultActive() const {
 
 bool EpubReaderActivity::faultRetryable() const {
   // A storage card can recover and an allocation can succeed on the next pass; a
-  // package the parser rejected will not change by retrying it.
+  // package the parser rejected will not change by retrying it, and neither will
+  // a cache sealed with a key this device no longer holds -- only a re-cache does.
   return faultKind_ == FaultKind::StorageIo || faultKind_ == FaultKind::OutOfMemory;
 }
 
@@ -930,6 +930,13 @@ void EpubReaderActivity::paintFaultCard() {
       break;
     case FaultKind::OutOfMemory:
       status_card::showMessage(renderer, tr(STR_DICT_LOW_MEMORY), nullptr);
+      break;
+    case FaultKind::StaleCache:
+      // Keeping this off the card-error card is the whole point: the bytes were
+      // read fine, they just no longer decrypt, so "reinsert the card" sends the
+      // user after the wrong thing. Only a re-cache replaces the sealed entries;
+      // the same words the open-time key refusal uses say exactly that.
+      status_card::showMessage(renderer, tr(STR_WEREAD_RECACHE_BOOK), tr(STR_BOOK_KEY_LOST));
       break;
     case FaultKind::InvalidBook:
     case FaultKind::None:
@@ -1376,17 +1383,21 @@ void EpubReaderActivity::drawAnnotationCard() {
   annotationCardW = static_cast<int16_t>(cardW);
   annotationCardH = static_cast<int16_t>(cardH);
 
-  // Same rounded card language as the rest of the UI (radius 14, 2 px ring).
-  renderer.fillRoundedRect(cardX, cardY, cardW, cardH, 14, Color::White);
-  renderer.drawRoundedRect(cardX, cardY, cardW, cardH, 2, 14, true);
+  // Editorial v2 modal card: paper, 2 px ink ring, 20 px radius and the
+  // hard 7 px down-right offset shadow.
+  constexpr int kCardRadius = 20;
+  constexpr int kCardShadow = 7;
+  renderer.fillRoundedRect(cardX + kCardShadow, cardY + kCardShadow, cardW, cardH, kCardRadius, Color::Black);
+  renderer.fillRoundedRect(cardX, cardY, cardW, cardH, kCardRadius, Color::White);
+  renderer.drawRoundedRect(cardX, cardY, cardW, cardH, 2, kCardRadius, true);
   int y = cardY + padding;
   for (const auto& line : lines) {
     renderer.drawText(fontId, cardX + padding, y, line.c_str(), true);
     y += lineHeight;
   }
 
-  // Two actions side by side: edit and delete. Filled plate, same capsule
-  // language as the reader's other primary buttons.
+  // Two actions side by side: secondary edit as an ink-outline capsule and
+  // destructive delete as the primary black capsule.
   const int gap = 12;
   const int btnW = (cardW - padding * 2 - gap) / 2;
   const int btnY = cardY + cardH - kAnnotationCardButtonH - padding;
@@ -1401,10 +1412,11 @@ void EpubReaderActivity::drawAnnotationCard() {
   const char* delLabel = tr(STR_DELETE);
   const int labelY = btnY + (kAnnotationCardButtonH - lineHeight) / 2;
   const uint8_t btnRadius = static_cast<uint8_t>(kAnnotationCardButtonH / 2);
-  renderer.fillRoundedRect(editX, btnY, btnW, kAnnotationCardButtonH, btnRadius, Color::Black);
+  renderer.fillRoundedRect(editX, btnY, btnW, kAnnotationCardButtonH, btnRadius, Color::White);
+  renderer.drawRoundedRect(editX, btnY, btnW, kAnnotationCardButtonH, 2, btnRadius, true);
   renderer.fillRoundedRect(delX, btnY, btnW, kAnnotationCardButtonH, btnRadius, Color::Black);
   renderer.drawText(fontId, editX + (btnW - renderer.getTextAdvanceX(fontId, editLabel, EpdFontFamily::BOLD)) / 2,
-                    labelY, editLabel, false, EpdFontFamily::BOLD);
+                    labelY, editLabel, true, EpdFontFamily::BOLD);
   renderer.drawText(fontId, delX + (btnW - renderer.getTextAdvanceX(fontId, delLabel, EpdFontFamily::BOLD)) / 2,
                     labelY, delLabel, false, EpdFontFamily::BOLD);
 }
@@ -1764,9 +1776,8 @@ void EpubReaderActivity::drawSelection(const Page& page, const int fontId, const
     lastY = w.y;
     lastW = w.w;
     lastH = w.h;
-    // Inverse video is the only selection an e-ink panel shows unambiguously in
-    // every refresh mode: paint the block, then redraw the glyphs in white.
-    renderer.fillRect(w.x, w.y, w.w, w.h, true);
+    // Editorial v2 selection wash: dither the block and keep the ink glyphs black.
+    renderer.fillRectDither(w.x, w.y, w.w, w.h, Color::LightGray);
     if (vertical) {
       int gy = w.y;
       for (const char* p = w.text; p && *p;) {
@@ -1774,12 +1785,12 @@ void EpubReaderActivity::drawSelection(const Page& page, const int fontId, const
         const int len = c < 0x80 ? 1 : (c >> 5) == 0x6 ? 2 : (c >> 4) == 0xE ? 3 : 1;
         char glyph[5] = {0, 0, 0, 0, 0};
         for (int k = 0; k < len; ++k) glyph[k] = p[k];
-        renderer.drawText(fontId, w.x, gy, glyph, false);
+        renderer.drawText(fontId, w.x, gy, glyph, true);
         p += len;
         gy += lineHeight;
       }
     } else {
-      renderer.drawText(fontId, w.x, w.y, w.text, false);
+      renderer.drawText(fontId, w.x, w.y, w.text, true);
     }
   }
   if (firstX < 0) return;
@@ -2404,8 +2415,11 @@ void EpubReaderActivity::drawFootnoteCard() {
   footnoteCardH = static_cast<int16_t>(cardH);
   footnoteCardButtonY = static_cast<int16_t>(cardY + cardH - footerHeight);
 
-  renderer.fillRoundedRect(cardX, cardY, cardW, cardH, 14, Color::White);
-  renderer.drawRoundedRect(cardX, cardY, cardW, cardH, 2, 14, true);
+  constexpr int kCardRadius = 20;
+  constexpr int kCardShadow = 7;
+  renderer.fillRoundedRect(cardX + kCardShadow, cardY + kCardShadow, cardW, cardH, kCardRadius, Color::Black);
+  renderer.fillRoundedRect(cardX, cardY, cardW, cardH, kCardRadius, Color::White);
+  renderer.drawRoundedRect(cardX, cardY, cardW, cardH, 2, kCardRadius, true);
   int y = cardY + padding;
   for (const auto& line : lines) {
     renderer.drawText(fontId, cardX + padding, y, line.c_str(), true);
@@ -3758,7 +3772,12 @@ bool EpubReaderActivity::handleLoadFailure() {
                                    // key and repack it. The reader stays behind and
                                    // retries the open when the app returns, so a
                                    // successful re-cache lands straight in the book.
+                                   // The member is PSRAM-only (the source app
+                                   // needs it), and offerRecache is only set in
+                                   // a build that carries that app.
+#ifdef BOARD_HAS_PSRAM
                                    openJjwxcBookDetail();
+#endif
                                    return;
                                  }
                                  finish();
@@ -4843,7 +4862,7 @@ void EpubReaderActivity::drawGestureHint() {
     const int sh = lh10 + 12;
     const int sx = w - margin - sw;
     const int sy = y - 2;
-    renderer.drawRoundedRect(sx, sy, sw, sh, 1, sh / 2, true);
+    renderer.drawRoundedRect(sx, sy, sw, sh, 2, sh / 2, true);
     renderer.drawText(UI_10_FONT_ID, sx + 10, sy + (sh - lh10) / 2, label.c_str(), true);
     gestureHintSettingsRect_ = Rect{sx, sy, sw, sh};
   }
@@ -5771,9 +5790,9 @@ void EpubReaderActivity::drawReaderHeader() const {
   const GfxRenderer::ScopedCoordSpace uiSpace(renderer, GfxRenderer::CoordSpace::Ui);
   const auto m = readerChromeMetrics();
   const auto sb = SETTINGS.statusBarSpec();
-  const int screenW = renderer.getScreenWidth();
-  const int headerRight = std::min(m.right, screenW - kChromeRibbonReserve);
-  int clusterRight = headerRight;
+  // The bookmark ribbon hangs below the header rule (design), so the
+  // clock/battery cluster uses the header's full width.
+  int clusterRight = m.right;
 
   const auto& metrics = UITheme::getInstance().getMetrics();
   if (sb.showBattery) {
@@ -5822,7 +5841,16 @@ void EpubReaderActivity::drawReaderHeader() const {
   // (drawReaderFooter) and the font size is a setting, not status chrome. This
   // returns one full text line to the page.
   const int ruleW = m.right - m.left;
-  if (ruleW > 0) renderer.fillRect(m.left, m.ruleY, ruleW, 1, true);
+  // Mock hairline: 1 px at 20 % ink (rgba(20,20,20,.20)). On the 16-level
+  // canvas draw it as a continuous light tone (level 11 ≈ 27 % ink); on 1-bit
+  // fall back to a 1-in-4 dot run.
+  if (ruleW > 0) {
+    if (renderer.isGrayscale16Active()) {
+      for (int x = m.left; x < m.left + ruleW; ++x) renderer.drawGrayscale16Pixel(x, m.ruleY, 136);
+    } else {
+      for (int x = m.left; x < m.left + ruleW; x += 4) renderer.drawPixel(x, m.ruleY, true);
+    }
+  }
 }
 
 // Foot: one full-width shallow wave whose filled part is the read portion,
@@ -5834,13 +5862,13 @@ void EpubReaderActivity::drawReaderFooter() const {
   const int width = m.right - m.left;
   if (width <= 0) return;
 
-  int percent = 0;
+  int permille = 0;
   if (epub && section) {
     const int pageCount = section->estimatedTotalPages();
     const float chapterProgress =
         pageCount > 0 ? static_cast<float>(section->currentPage + 1) / static_cast<float>(pageCount) : 0.0f;
-    percent =
-        clampPercent(static_cast<int>(epub->calculateProgress(currentSpineIndex, chapterProgress) * 100.0f + 0.5f));
+    const float bookProgress = epub->calculateProgress(currentSpineIndex, chapterProgress);
+    permille = std::clamp(static_cast<int>(bookProgress * 1000.0f + 0.5f), 0, 1000);
   }
   // The book percentage is the wave's own value, so it belongs on the bar: keep
   // a small right-hand gap for the label instead of printing it in the header.
@@ -5848,33 +5876,77 @@ void EpubReaderActivity::drawReaderFooter() const {
   int pctW = 0;
   const bool showPct = sb.showBookProgressPercent && epub && section;
   if (showPct) {
-    snprintf(pctText, sizeof(pctText), "%d%%", percent);
+    // Design prints one decimal ("42.8%"); the wave split uses the same finer
+    // value so the buoy sits exactly on the printed number.
+    snprintf(pctText, sizeof(pctText), "%d.%d%%", permille / 10, permille % 10);
     pctW = renderer.getTextWidth(kChromeNumericFont, pctText);
   }
-  const int waveRight = showPct ? std::max(m.left + 24, m.right - pctW - 10) : m.right;
-  const int fillW = (waveRight - m.left) * percent / 100;
-  // Filled read portion first, then the wave rides on top of it so the line
-  // stays crisp instead of dissolving into the dither.
+  const int waveRight = showPct ? std::max(m.left + 24, m.right - pctW - 18) : m.right;
+  const int fillW = (waveRight - m.left) * permille / 1000;
+  const int stripW = waveRight - m.left;
+  // Design readerWaveFooter (280x18 viewBox): the sine rides the upper half
+  // (42 % of the bar height), a faint water floor sits at 86 %, and the read
+  // band is the dithered water *between the wave and the floor* — not a
+  // rectangle under the whole bar. The mock's 20-unit period over 280 units is
+  // 14 cycles, so the period scales with the strip instead of staying fixed.
   const int barY = m.waveY + (m.waveH - kChromeWaveBarH) / 2;
-  const int waveCenter = barY + kChromeWaveBarH / 2;
-  if (fillW > 0) {
-    renderer.fillRectDither(m.left, barY + 2, fillW, kChromeWaveBarH - 2, Color::LightGray);
+  const int waveCenter = barY + 14;
+  const int floorY = barY + 28;
+  constexpr int kAmplitude = 5;
+  const int period = std::max(20, stripW / 14);
+  const auto waveYAt = [&](const int x) {
+    const double phase = static_cast<double>(x - m.left) * 2.0 * 3.141592653589793 / period;
+    return waveCenter + static_cast<int>(std::lround(std::sin(phase) * kAmplitude));
+  };
+
+  // Faint water floor (0.6 px at 22 %): a sparse dot rule.
+  for (int x = m.left; x < waveRight; x += 3) renderer.fillRect(x, floorY, 1, 1, true);
+  // Seven chapter micro-ticks crossing the floor at the design's fractions,
+  // inked once the read band has passed them.
+  constexpr int kTickPct[] = {12, 25, 38, 52, 66, 80, 91};
+  for (const int pct : kTickPct) {
+    const int tx = m.left + stripW * pct / 100;
+    if (tx <= m.left + fillW) {
+      renderer.drawLine(tx, floorY - 4, tx, floorY + 2, 2, true);
+    } else {
+      for (int y = floorY - 4; y <= floorY + 2; y += 2) renderer.fillRect(tx, y, 1, 1, true);
+    }
   }
-  constexpr int kAmplitude = 3;
-  constexpr int kPeriod = 28;
+  // Read side: dither water from the wave down to the floor. The mock's
+  // 25 %-geometry pattern at fill-opacity .72 is ~11 % ink, so two 2x2 dots per
+  // 8 px cell.
+  for (int x = m.left; x < m.left + fillW; ++x) {
+    const int top = waveYAt(x) + 2;
+    for (int y = top; y < floorY; ++y) {
+      if (((x - m.left) % 8 == 1 && (y - barY) % 8 == 1) ||
+          ((x - m.left) % 8 == 5 && (y - barY) % 8 == 5)) {
+        renderer.fillRect(x, y, 2, 2, true);
+      }
+    }
+  }
+  // Unread part: the mock's stroke-dasharray 2 2.2 in an 18-unit box ≈ 4 on /
+  // 4 off device px at 1.8 px (round to 2); read part: the solid main wave.
   int prevX = m.left;
-  int prevY = waveCenter;
+  int prevY = waveYAt(prevX);
   for (int x = m.left + 2; x <= waveRight; x += 2) {
-    const double phase = static_cast<double>(x - m.left) * 2.0 * 3.141592653589793 / kPeriod;
-    const int y = waveCenter + static_cast<int>(std::lround(std::sin(phase) * kAmplitude));
-    renderer.drawLine(prevX, prevY, x, y, 2, true);
+    const int y = waveYAt(x);
+    if (x <= m.left + fillW) {
+      renderer.drawLine(prevX, prevY, x, y, 3, true);
+    } else if (((x - m.left) % 8) < 4) {
+      renderer.drawLine(prevX, prevY, x, y, 2, true);
+    }
     prevX = x;
     prevY = y;
   }
   if (fillW > 0) {
-    const int knob = 10;
-    const int knobX = std::min(waveRight - knob, m.left + fillW - knob / 2);
-    renderer.fillRoundedRect(knobX, waveCenter - knob / 2, knob, knob, knob / 2, Color::Black);
+    // Double-ring buoy handle: r=4.6 of the 18-unit box (≈8 px), 1.9 ring,
+    // 1.6 ink centre — the mock's "float" on the split.
+    constexpr int kBuoyR = 8;
+    const int buoyX = std::clamp(m.left + fillW, m.left + kBuoyR, waveRight - kBuoyR);
+    const int buoyY = waveYAt(buoyX);
+    renderer.fillRoundedRect(buoyX - kBuoyR, buoyY - kBuoyR, kBuoyR * 2, kBuoyR * 2, kBuoyR, Color::White);
+    renderer.drawRoundedRect(buoyX - kBuoyR, buoyY - kBuoyR, kBuoyR * 2, kBuoyR * 2, 3, kBuoyR, true);
+    renderer.fillRoundedRect(buoyX - 3, buoyY - 3, 6, 6, 3, Color::Black);
   }
   if (showPct) {
     const int pctLineH = renderer.getLineHeight(kChromeNumericFont);
@@ -5890,22 +5962,36 @@ void EpubReaderActivity::drawReaderFooter() const {
   }
   if (!sb.showChapterPageCount) return;
   const int pageCount = section ? section->estimatedTotalPages() : 1;
+  const int totalPages = pageCount > 0 ? pageCount : 1;
   const int page = section ? section->currentPage + 1 : 1;
   char pageText[32];
-  snprintf(pageText, sizeof(pageText), "%d/%d", page, pageCount > 0 ? pageCount : 1);
+  snprintf(pageText, sizeof(pageText), "%d/%d", page, totalPages);
   const int pageW = renderer.getTextWidth(kChromeNumericFont, pageText);
-  renderer.drawText(kChromeNumericFont, m.right - pageW, m.pageY, pageText, true);
 
+  // Design footer line: 「第 n/m 章 · p/q 页」 on the left, 「本章约 X 分钟」 on
+  // the right. Nominal 15 s per page is the only per-page figure the firmware
+  // has for a chapter it has not measured; the wording says 约.
   const int tocIndex = currentTocIndex();
   if (autoText.empty() && tocIndex >= 0 && epub) {
-    char chapterText[48];
-    snprintf(chapterText, sizeof(chapterText), "%s %d/%d", tr(STR_CHAPTER), tocIndex + 1,
-             epub->getTocItemsCount());
-    const int available = m.right - m.left - pageW - 12;
-    if (available > 0) {
-      const std::string shown = renderer.truncatedText(kChromeTextFont, chapterText, available);
-      renderer.drawText(kChromeTextFont, m.left, m.pageY, shown.c_str(), true);
+    const int chapterMinutes = std::max(1, (totalPages * 15 + 59) / 60);
+    char timeText[48];
+    snprintf(timeText, sizeof(timeText), tr(STR_READER_CHAPTER_TIME), static_cast<unsigned>(chapterMinutes));
+    const int timeW = renderer.getTextWidth(kChromeTextFont, timeText);
+    char counterText[64];
+    snprintf(counterText, sizeof(counterText), tr(STR_READER_FOOTER_COUNTER), tocIndex + 1,
+             static_cast<int>(epub->getTocItemsCount()), page, totalPages);
+    const int counterW = renderer.getTextWidth(kChromeTextFont, counterText);
+    if (counterW + timeW + 12 <= m.right - m.left) {
+      renderer.drawText(kChromeTextFont, m.right - timeW, m.pageY, timeText, true);
+      renderer.drawText(kChromeTextFont, m.left, m.pageY, counterText, true);
+    } else {
+      // At 125 % with the XL face the two halves collide and the counter would
+      // shrink to "Cha…". The chapter/page position is the reading anchor, so
+      // the minute estimate yields the line first.
+      renderer.drawText(kChromeTextFont, m.left, m.pageY, counterText, true);
     }
+  } else {
+    renderer.drawText(kChromeNumericFont, m.right - pageW, m.pageY, pageText, true);
   }
 }
 
@@ -5967,11 +6053,15 @@ void EpubReaderActivity::refreshStatusBarClockIfDue() {
   HalPowerManager::Lock powerLock;
   renderer.setRenderMode(GfxRenderer::BW);
   // The clock lives in the top header band now. Repaint that band and the
-  // bookmark ribbon (the ribbon hangs inside it) and leave the body alone:
-  // the page layout reserved the band, so no glyph can sit there.
+  // bookmark ribbon (the ribbon hangs just below the header rule) and leave
+  // the body alone: the page layout reserved the band, so no glyph can sit
+  // there. The clear has to reach the ribbon's notch or a toggled state would
+  // leave stale ink under it.
   const auto chromeUi = readerChromeMetricsUi();
   const int headerBottomNative = renderer.uiViewport().lengthToNative(chromeUi.headerBottom);
-  const int clearBottom = std::min(renderer.getNativeHeight(), headerBottomNative + 2);
+  const int ribbonBottomNative = renderer.uiViewport().lengthToNative(chromeUi.ruleY + 1 + 40 + 2);
+  const int clearBottom =
+      std::min(renderer.getNativeHeight(), std::max(headerBottomNative + 2, ribbonBottomNative));
   renderer.fillRect(0, 0, renderer.getScreenWidth(), clearBottom, false);
   drawReaderHeader();
   drawBookmarkCorner(0, 0);
@@ -6696,8 +6786,10 @@ void EpubReaderActivity::renderOverlay() {
   // Strings the model points at live here until render() returns.
   std::string chapterTitle, pageInfo;
 
-  if (overlay == Overlay::Toolbar) {
-    chapterTitle = currentChapterTitle();
+  // The scrub row heads both states (toolbar and every panel), so the chapter
+  // title, the page/percent readout and the book progress are always set.
+  chapterTitle = currentChapterTitle();
+  {
     const int pageCount = section->estimatedTotalPages();
     const float chapterProgress =
         pageCount > 0 ? static_cast<float>(section->currentPage + 1) / static_cast<float>(pageCount) : 0.0f;
@@ -6707,6 +6799,9 @@ void EpubReaderActivity::renderOverlay() {
     model.chapterTitle = chapterTitle.c_str();
     model.pageInfo = pageInfo.c_str();
     model.progressPermille = static_cast<int>(bookProgress * 1000.0f + 0.5f);
+  }
+
+  if (overlay == Overlay::Toolbar) {
     toolbarUi->setModel(model);
     toolbarUi->render();
     return;
@@ -7419,7 +7514,8 @@ void EpubReaderActivity::finishFontPreview() {
                         [this](int index) {
                           RenderLock lock;
                           if (index == 0) fontPromptState = FontPromptState::Accepted;
-                        });
+                        },
+                        true);
     } else {
       constexpr StrId options[] = {StrId::STR_OK_BUTTON};
       overlayPopup.show(fontpreload::failureMessage(check), options, static_cast<int>(std::size(options)), 0, {});
@@ -7866,35 +7962,32 @@ int EpubReaderActivity::currentBookmarkIndex() const {
 void EpubReaderActivity::drawBookmarkCorner(const int top, const int rightMargin) {
   (void)top;
   (void)rightMargin;
-  // v5 ribbon: 28x72, 16 px in from the right edge, hanging from the top edge.
-  // Unmarked = 2 px outline; marked = solid black with the page showing through
-  // the V notch at the bottom. The hit target stays 88x104 (the design's
-  // comfort target) anchored to the right edge, so it covers the ribbon without
-  // spilling off screen.
+  // Design ribbon: 28x40 hanging from the header rule, right-aligned with the
+  // header's battery. Unmarked = 2 px outline; marked = solid ink with the
+  // paper stitch line showing through (design 15x22 css, fill + 1 px stitch).
+  const auto m = readerChromeMetricsUi();
   constexpr int kW = 28;
-  constexpr int kH = 72;
-  constexpr int kNotch = 12;
-  // The old 88x104 target was anchored to the screen edge and covered the
-  // battery capsule (which ends at x ~= screenW - 52), so a tap on the battery
-  // toggled the bookmark. Keep a 44x86 target around the visible flag instead.
-  constexpr int kHitW = kW + 16;
-  constexpr int kHitH = kH + 14;
-  const int screenW = renderer.getScreenWidth();
-  const int x = screenW - 16 - kW;
-  bookmarkCornerRect_ = Rect{std::max(0, x - 8), 0, kHitW, kHitH};
+  constexpr int kH = 40;
+  constexpr int kNotch = 9;
+  constexpr int kHitPadX = 8;
+  constexpr int kHitH = kH + 12;
+  const int x = m.right - kW;
+  const int y = m.ruleY + 1;
+  bookmarkCornerRect_ = Rect{std::max(0, x - kHitPadX), std::max(0, y - 4), kW + kHitPadX * 2, kHitH};
 
   if (currentPageBookmarked) {
-    renderer.fillRect(x, 0, kW, kH - kNotch, true);
+    renderer.fillRect(x, y, kW, kH - kNotch, true);
     for (int row = kH - kNotch; row < kH; ++row) {
       const int d = (row - (kH - kNotch)) * (kW / 2) / kNotch;
-      renderer.fillRect(x + d, row, kW - d * 2, 1, true);
+      renderer.fillRect(x + d, y + row, kW - d * 2, 1, true);
     }
+    renderer.fillRect(x + 7, y + 8, kW - 14, 1, false);
   } else {
-    renderer.drawLine(x, 0, x, kH - kNotch, 2, true);
-    renderer.drawLine(x + kW, 0, x + kW, kH - kNotch, 2, true);
-    renderer.drawLine(x, 0, x + kW, 0, 2, true);
-    renderer.drawLine(x, kH - kNotch, x + kW / 2, kH, 2, true);
-    renderer.drawLine(x + kW / 2, kH, x + kW, kH - kNotch, 2, true);
+    renderer.drawLine(x, y, x, y + kH - kNotch, 2, true);
+    renderer.drawLine(x + kW, y, x + kW, y + kH - kNotch, 2, true);
+    renderer.drawLine(x, y, x + kW, y, 2, true);
+    renderer.drawLine(x, y + kH - kNotch, x + kW / 2, y + kH, 2, true);
+    renderer.drawLine(x + kW / 2, y + kH, x + kW, y + kH - kNotch, 2, true);
   }
 }
 

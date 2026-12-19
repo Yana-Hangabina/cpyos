@@ -1,7 +1,5 @@
 #include "FindBooksActivity.h"
 
-#include "FindBooksPlan.h"
-
 #include <GfxRenderer.h>
 #include <I18n.h>
 #include <WeReadStore.h>
@@ -48,36 +46,33 @@ constexpr Entry kEntries[] = {
 
 constexpr int kEntryCount = static_cast<int>(sizeof(kEntries) / sizeof(kEntries[0]));
 
-// Frame 08's geometry at 684 px: 32 px margins, a 88 px arrival row, then
-// 172 px source cards with 16 px between them.
+// 03's geometry at 684 px: 32 px page margins, an arrival card with the
+// design's dotted header, hairline and two outline buttons, then one outlined
+// card whose source rows are separated by hairlines.
 constexpr int16_t kSidePad = 32;
 constexpr int16_t kTopMargin = 16;
-constexpr int16_t kRowGap = 16;
-constexpr int16_t kArrivalRowHeight = UiHighDpiProfile::enabled ? 88 : 64;
-constexpr int16_t kCardHeight = UiHighDpiProfile::enabled ? 184 : 124;
-constexpr int16_t kSealSize = UiHighDpiProfile::enabled ? 64 : 40;
+constexpr int16_t kCardGap = 16;
 constexpr int16_t kPillHeight = UiHighDpiProfile::enabled ? 56 : 40;
 constexpr int16_t kPillPadX = UiHighDpiProfile::enabled ? 22 : 16;
-constexpr int16_t kPillGap = 10;
-constexpr int16_t kPadY = UiHighDpiProfile::enabled ? 18 : 12;  // card top/bottom inset
-// Gap between a card's header block (seal / title / status) and its pill row.
-constexpr int16_t kCardInnerGap = 8;
+constexpr int16_t kPillGap = 12;
+constexpr int16_t kPadY = UiHighDpiProfile::enabled ? 18 : 12;
+constexpr int16_t kPadX = UiHighDpiProfile::enabled ? 20 : 14;
+constexpr int16_t kDot = UiHighDpiProfile::enabled ? 12 : 8;  // design's 1.5 = 6 px dot
 
-// The same white disc + 2 px ring the shelf's cover seals use, so a source is
-// one visual thing across both tabs.
-void drawChevron(const GfxRenderer& renderer, const int x, const int centerY) {
-  renderer.drawLine(x, centerY - 7, x + 7, centerY, true);
-  renderer.drawLine(x + 7, centerY, x, centerY + 7, true);
-}
-
-// Outlined capsule, the design's .pill.
-void drawPill(const GfxRenderer& renderer, const Rect& rect, const char* label) {
-  renderer.fillRoundedRect(rect.x, rect.y, rect.width, rect.height, rect.height / 2, Color::White);
-  renderer.drawRoundedRect(rect.x, rect.y, rect.width, rect.height, 2, rect.height / 2, true);
+// Capsule button: the design's .btn-ink-outline (paper fill, 1.25 px stroke)
+// and .btn-ink-primary (ink fill, paper label).
+void drawPill(const GfxRenderer& renderer, const Rect& rect, const char* label, const bool filled) {
+  if (filled) {
+    renderer.fillRoundedRect(rect.x, rect.y, rect.width, rect.height, rect.height / 2, Color::Black);
+  } else {
+    renderer.fillRoundedRect(rect.x, rect.y, rect.width, rect.height, rect.height / 2, Color::White);
+    renderer.drawRoundedRect(rect.x, rect.y, rect.width, rect.height, 2, rect.height / 2, true);
+  }
   const int font = UI_10_FONT_ID;
-  const int textW = renderer.getTextWidth(font, label);
-  renderer.drawText(font, rect.x + (rect.width - textW) / 2, rect.y + (rect.height - renderer.getLineHeight(font)) / 2,
-                    label);
+  const int textW = renderer.getTextWidth(font, label, filled ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
+  renderer.drawText(font, rect.x + (rect.width - textW) / 2,
+                    rect.y + (rect.height - renderer.getLineHeight(font)) / 2, label, !filled,
+                    filled ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
 }
 
 }  // namespace
@@ -90,8 +85,8 @@ FindBooksActivity::Action FindBooksActivity::primaryFor(const int row) {
   if (index < 0 || index >= kEntryCount) return Action::None;
   switch (kEntries[index].id) {
     case Source::Jjwxc:
-      // The card is the app's door. Landing straight on the online shelf made
-      // the source card skip the app's own menu (发现/搜索/账号), which is what
+      // The row is the app's door. Landing straight on the online shelf made
+      // the source row skip the app's own menu (发现/搜索/账号), which is what
       // "打开晋江" is expected to show.
       return Action::JjwxcApp;
     case Source::WeRead:
@@ -101,29 +96,6 @@ FindBooksActivity::Action FindBooksActivity::primaryFor(const int row) {
     case Source::Opds:
       return Action::Opds;
   }
-  return Action::None;
-}
-
-FindBooksActivity::Action FindBooksActivity::secondaryFor(const int row) {
-  const int index = row - 1;
-  if (index < 0 || index >= kEntryCount) return Action::None;
-  if (kEntries[index].id == Source::Local) return Action::LocalTransfer;
-  if (kEntries[index].id == Source::Jjwxc) return Action::JjwxcShelf;
-  if (kEntries[index].id == Source::WeRead) return Action::WeReadAccount;
-  return Action::None;
-}
-
-FindBooksActivity::Action FindBooksActivity::tertiaryFor(const int row) {
-  const int index = row - 1;
-  if (index < 0 || index >= kEntryCount) return Action::None;
-  if (kEntries[index].id == Source::Jjwxc) return Action::JjwxcDiscover;
-  return Action::None;
-}
-
-FindBooksActivity::Action FindBooksActivity::quaternaryFor(const int row) {
-  const int index = row - 1;
-  if (index < 0 || index >= kEntryCount) return Action::None;
-  if (kEntries[index].id == Source::Jjwxc) return Action::JjwxcSearch;
   return Action::None;
 }
 
@@ -161,24 +133,19 @@ void FindBooksActivity::onExit() {
 
 StrId FindBooksActivity::labelFor(const Action action) const {
   switch (action) {
-    case Action::JjwxcApp:
-      // The primary pill is the app itself; the app menu owns shelf/search/…
+    case Action::Transfer:
       return StrId::STR_OPEN;
-    case Action::JjwxcShelf:
+    case Action::Hotspot:
+      return StrId::STR_CREATE_HOTSPOT;
+    case Action::UsbDrive:
+      return StrId::STR_USB_DRIVE;
+    case Action::JjwxcApp:
+      // The pill is the app itself; the app menu owns shelf/search/…
+      return StrId::STR_OPEN;
     case Action::WeRead:
       return StrId::STR_LIBRARY;
-    case Action::JjwxcDiscover:
-      return StrId::STR_JJWXC_DISCOVER;
-    case Action::JjwxcSearch:
-      return StrId::STR_JJWXC_SEARCH;
-    case Action::JjwxcAccount:
-      return jjwxcSession_ ? StrId::STR_JJWXC_ACCOUNT : StrId::STR_JJWXC_LOGIN;
-    case Action::WeReadAccount:
-      return wereadSession_ ? StrId::STR_WEREAD_TAB_MANAGE : StrId::STR_WEREAD_SCAN_LOGIN;
     case Action::LocalBrowser:
       return StrId::STR_BROWSE_FILES;
-    case Action::LocalTransfer:
-      return StrId::STR_FILE_TRANSFER;
     case Action::Opds:
       return StrId::STR_OPDS_SERVERS;
     default:
@@ -187,26 +154,19 @@ StrId FindBooksActivity::labelFor(const Action action) const {
 }
 
 void FindBooksActivity::openJjwxc(const Action action) {
+  (void)action;
 #ifdef ENABLE_CHINESE_VERSION
 #ifdef BOARD_HAS_PSRAM
   booksource::ISource* source = booksource::active();
   if (source == nullptr) return;
-  // 0 shelf, 1 discover, 2 search, 3 account; 0xFF clears a pending shortcut so
-  // the app opens on its own menu.
-  uint8_t shortcut = 0xFF;
-  if (action == Action::JjwxcShelf) shortcut = 0;
-  if (action == Action::JjwxcDiscover) shortcut = 1;
-  if (action == Action::JjwxcSearch) shortcut = 2;
-  if (action == Action::JjwxcAccount) shortcut = 3;
-  source->requestShortcut(shortcut);
+  // 0xFF clears a pending shortcut so the app opens on its own menu, which owns
+  // shelf / discovery / search / account.
+  source->requestShortcut(0xFF);
   auto activity = source->newAppActivity(renderer, mappedInput);
-  if (!activity) {
-    source->requestShortcut(0xFF);
-    return;
-  }
-  // Push, not replace: Back in the app must return to Find (the source card
-  // the user came from). replaceActivityWith dropped Find, so its root Back
-  // fell through to the app grid.
+  if (!activity) return;
+  // Push, not replace: Back in the app must return to Find (the row the user
+  // came from). replaceActivityWith dropped Find, so its root Back fell through
+  // to the app grid.
   activityManager.pushActivity(std::move(activity));
 #endif
 #endif
@@ -215,34 +175,16 @@ void FindBooksActivity::openJjwxc(const Action action) {
 void FindBooksActivity::openAction(const Action action) {
   switch (action) {
     case Action::Transfer:
-    case Action::LocalTransfer:
       activityManager.goToFileTransfer();
       return;
+    case Action::Hotspot:
+      activityManager.goToTransferHotspot();
+      return;
+    case Action::UsbDrive:
+      activityManager.goToUsbDrive();
+      return;
     case Action::JjwxcApp:
-    case Action::JjwxcShelf:
-    case Action::JjwxcDiscover:
-    case Action::JjwxcSearch:
-    case Action::JjwxcAccount:
       openJjwxc(action);
-      return;
-    case Action::WeRead:
-#ifdef ENABLE_CHINESE_VERSION
-      WeReadActivity::requestShortcut(WeReadActivity::Shortcut::None);
-      activityManager.pushActivity(makeUniqueNoThrow<WeReadActivity>(renderer, mappedInput));
-#endif
-      return;
-    case Action::WeReadAccount:
-#ifdef ENABLE_CHINESE_VERSION
-      WeReadActivity::requestShortcut(WeReadActivity::Shortcut::Manage);
-      {
-        auto activity = makeUniqueNoThrow<WeReadActivity>(renderer, mappedInput);
-        if (!activity) {
-          WeReadActivity::requestShortcut(WeReadActivity::Shortcut::None);
-          return;
-        }
-        activityManager.pushActivity(std::move(activity));
-      }
-#endif
       return;
     case Action::LocalBrowser:
       activityManager.goToFileBrowser();
@@ -330,93 +272,117 @@ void FindBooksActivity::render(RenderLock&&) {
   const Rect content = pageContentRect();
   const int left = content.x + kSidePad;
   const int width = std::max(1, content.width - 2 * kSidePad);
-  const int n = kEntryCount;
+  const bool cpy = UITheme::getInstance().usesCpyLayout();
+  const int radius = cpy ? 22 : 16;
 
   constexpr int titleFont = UI_12_FONT_ID;
   constexpr int detailFont = UI_10_FONT_ID;
   const int titleLine = renderer.getLineHeight(titleFont);
   const int detailLine = renderer.getLineHeight(detailFont);
-  // Cards share what the band can give them; with four sources that is the
-  // design's 184 px, and above 100% the plan compresses the flexible blocks so
-  // the stack still ends inside the body (see FindBooksPlan.h).
-  constexpr find_books_plan::Design kCardDesign{kTopMargin, kArrivalRowHeight, kRowGap, kCardHeight, kSealSize,
-                                                kPillHeight,     kPadY,             kCardInnerGap};
-  const find_books_plan::Plan plan = find_books_plan::planFor(kCardDesign, content.height, n, titleLine, detailLine);
+  const int textBlock = titleLine + 3 + detailLine;
+  const int noteLine = renderer.getLineHeight(SMALL_FONT_ID);
 
-  // Top row: the way books arrive on the card. There is no inbox on this
-  // firmware (uploads land straight in their target folder), so the row is the
-  // upload page itself and carries no "N waiting" count or timestamp.
-  {
-    const Rect row{left, content.y + plan.topPad, width, plan.arrivalH};
-    renderer.fillRoundedRect(row.x, row.y, row.width, row.height, 16, Color::White);
-    renderer.drawRoundedRect(row.x, row.y, row.width, row.height, 2, 16, true);
-    if (selected_ == 0) renderer.drawRoundedRect(row.x - 2, row.y - 2, row.width + 4, row.height + 4, 2, 18, true);
-    const int iconSize = 32;
-    InxAppIcons::drawModern(renderer, UIIcon::Transfer, row.x + 20, row.y + (row.height - iconSize) / 2, iconSize,
-                            false);
-    const int textX = row.x + 20 + iconSize + 16;
-    const int chevX = row.x + row.width - 22;
-    drawChevron(renderer, chevX, row.y + row.height / 2);
-    const int textRight = chevX - 16;
-    const int blockH = titleLine + 2 + detailLine;
-    const int textY = row.y + (row.height - blockH) / 2;
-    renderer.drawText(titleFont, textX, textY, tr(STR_WEB_TRANSFER), true, EpdFontFamily::BOLD);
-    const std::string detail = renderer.truncatedText(detailFont, tr(STR_WEB_TRANSFER_DESC),
-                                                      std::max(1, textRight - textX));
-    renderer.drawText(detailFont, textX, textY + titleLine + 2, detail.c_str());
-    rowRects_[0] = row;
-    rowActions_[0] = Action::Transfer;
+  // Vertical plan. The design is one outlined arrival card (status header,
+  // hairline, two outline buttons) and one outlined card of divided source
+  // rows. Above 100% the UI font grows while the band shrinks, so the
+  // flexible insets give way first; a pill and the type block never shrink.
+  int padY = kPadY;
+  int gap = kCardGap;
+  int rowH = 0;
+  int arrivalH = 0;
+  const int headerRowH = std::max<int>(kPillHeight, textBlock);
+  const int band = content.height - 2 * kTopMargin - noteLine - 12;
+  auto measure = [&] {
+    rowH = std::max<int>(kPillHeight + 2 * padY, textBlock + 2 * padY);
+    arrivalH = headerRowH + kPillHeight + 4 * padY;
+  };
+  measure();
+  while (arrivalH + gap + kEntryCount * rowH > band && (padY > 8 || gap > 8)) {
+    if (padY > 8) --padY;
+    if (padY == 8 && gap > 8) gap = std::max(8, gap - 2);
+    measure();
   }
 
-  int rowY = content.y + plan.topPad + plan.arrivalH + plan.gap;
-  for (int i = 0; i < n; i++) {
+  // ---- Arrival card: the LAN web transfer -------------------------------
+  const Rect arrival{left, content.y + kTopMargin, width, arrivalH};
+  renderer.fillRoundedRect(arrival.x, arrival.y, arrival.width, arrival.height, radius, Color::White);
+  renderer.drawRoundedRect(arrival.x, arrival.y, arrival.width, arrival.height, 2, radius, true);
+  if (selected_ == 0) renderer.drawRoundedRect(arrival.x - 2, arrival.y - 2, arrival.width + 4, arrival.height + 4, 2, radius + 2, true);
+  {
+    const char* title = tr(STR_WEB_TRANSFER);
+    const char* detail = tr(STR_WEB_TRANSFER_DESC);
+    const char* openLabel = tr(STR_OPEN);
+    const int openW = renderer.getTextWidth(detailFont, openLabel, EpdFontFamily::BOLD) + 2 * kPillPadX;
+    const Rect openPill{arrival.x + arrival.width - kPadX - openW,
+                        arrival.y + padY + (headerRowH - kPillHeight) / 2, openW, kPillHeight};
+    const int dotX = arrival.x + kPadX;
+    const int dotY = arrival.y + padY + (titleLine - kDot) / 2;
+    renderer.fillRoundedRect(dotX, dotY, kDot, kDot, kDot / 2, Color::Black);
+    const int textX = dotX + kDot + 12;
+    const int textRight = openPill.x - 12;
+    renderer.drawText(titleFont, textX, arrival.y + padY,
+                      renderer.truncatedText(titleFont, title, std::max(1, textRight - textX), EpdFontFamily::BOLD).c_str(),
+                      true, EpdFontFamily::BOLD);
+    renderer.drawText(detailFont, textX, arrival.y + padY + titleLine + 3,
+                      renderer.truncatedText(detailFont, detail, std::max(1, textRight - textX)).c_str());
+    drawPill(renderer, openPill, openLabel, true);
+
+    // Hairline, then the two transport buttons as one equal pair.
+    const int lineY = arrival.y + padY + headerRowH + padY;
+    renderer.drawLine(arrival.x + kPadX, lineY, arrival.x + arrival.width - kPadX - 1, lineY, true);
+    const int innerW = arrival.width - 2 * kPadX;
+    const int btnW = (innerW - kPillGap) / 2;
+    const int btnY = lineY + padY;
+    const Rect hotspot{arrival.x + kPadX, btnY, btnW, kPillHeight};
+    const Rect usb{arrival.x + kPadX + btnW + kPillGap, btnY, btnW, kPillHeight};
+    drawPill(renderer, hotspot, tr(STR_CREATE_HOTSPOT), false);
+    drawPill(renderer, usb, tr(STR_USB_DRIVE), false);
+
+    rowRects_[0] = arrival;
+    rowActions_[0] = Action::Transfer;
+    pillRects_[0][0] = openPill;
+    pillActions_[0][0] = Action::Transfer;
+    pillRects_[0][1] = hotspot;
+    pillActions_[0][1] = Action::Hotspot;
+    pillRects_[0][2] = usb;
+    pillActions_[0][2] = Action::UsbDrive;
+  }
+
+  // ---- Sources: one outlined card, divided rows --------------------------
+  const Rect list{left, arrival.y + arrivalH + gap, width, kEntryCount * rowH};
+  renderer.fillRoundedRect(list.x, list.y, list.width, list.height, radius, Color::White);
+  renderer.drawRoundedRect(list.x, list.y, list.width, list.height, 2, radius, true);
+
+  for (int i = 0; i < kEntryCount; i++) {
     const Entry& entry = kEntries[i];
     const int row = i + 1;
-    const Rect card{left, rowY, width, plan.cardH};
-    renderer.fillRoundedRect(card.x, card.y, card.width, card.height, 16, Color::White);
-    renderer.drawRoundedRect(card.x, card.y, card.width, card.height, 2, 16, true);
-    if (selected_ == row) renderer.drawRoundedRect(card.x - 2, card.y - 2, card.width + 4, card.height + 4, 2, 18, true);
-
-    // Header: seal (or the local/OPDS glyph), name, honest status line.
-    const int sealX = card.x + 20;
-    const int sealY = card.y + plan.padY;
-    const int textX = sealX + plan.seal + 16;
-    const int chevX = card.x + card.width - 22;
-    drawChevron(renderer, chevX, sealY + plan.seal / 2);
-    const int textRight = chevX - 16;
+    const Rect rect{list.x, static_cast<int16_t>(list.y + i * rowH), list.width, static_cast<int16_t>(rowH)};
+    if (i > 0) {
+      const int lineY = rect.y;
+      renderer.drawLine(list.x + kPadX, lineY, list.x + list.width - kPadX - 1, lineY, true);
+    }
+    if (selected_ == row) {
+      if (cpy) {
+        constexpr int kRowRadius = 16;
+        const Rect sel{rect.x + 4, rect.y + 3, rect.width - 8, rect.height - 6};
+        {
+          const GfxRenderer::RoundedClipScope clip(renderer, sel.x, sel.y, sel.width, sel.height, kRowRadius);
+          renderer.fillRectDither(sel.x, sel.y, sel.width, sel.height, Color::LightGray);
+          renderer.fillRect(sel.x, sel.y + 2, 7, std::max(0, sel.height - 4), true);
+        }
+        renderer.drawRoundedRect(sel.x, sel.y, sel.width, sel.height, 2, kRowRadius, true);
+      } else {
+        renderer.drawRoundedRect(rect.x + 2, rect.y + 3, rect.width - 4, rect.height - 6, 2, 8, true);
+      }
+    }
 
     const char* title = I18N.get(entry.title);
-    // Full seal: the painted source logos carry fine strokes and looked muddy
-    // when drawn as a 48 px inner square.
-    switch (entry.id) {
-      case Source::Jjwxc:
-        InxAppIcons::drawModern(renderer, UIIcon::Jjwxc, sealX, sealY, plan.seal, false);
-        break;
-      case Source::WeRead:
-        InxAppIcons::drawModern(renderer, UIIcon::WeRead, sealX, sealY, plan.seal, false);
-        break;
-      case Source::Local:
-        InxAppIcons::drawModern(renderer, UIIcon::File, sealX, sealY, plan.seal, false);
-        break;
-      case Source::Opds:
-        InxAppIcons::drawModern(renderer, UIIcon::Opds, sealX, sealY, plan.seal, false);
-        break;
-    }
-    const std::string titleShown =
-        renderer.truncatedText(titleFont, title, std::max(1, textRight - textX), EpdFontFamily::BOLD);
-    renderer.drawText(titleFont, textX, sealY, titleShown.c_str(), true, EpdFontFamily::BOLD);
-
-    // Status: only what the firmware can verify locally. The lamp is filled
-    // for "a session file is on the card", hollow for "none" — never a claim
-    // about the server.
     const char* status = nullptr;
-    bool hasLamp = false;
     bool lampOn = false;
     switch (entry.id) {
       case Source::Jjwxc:
 #ifdef BOARD_HAS_PSRAM
         status = jjwxcSession_ ? tr(STR_SESSION_SAVED) : tr(STR_JJWXC_NOT_LOGGED_IN);
-        hasLamp = true;
         lampOn = jjwxcSession_;
 #else
         status = I18N.get(entry.detail);
@@ -424,69 +390,61 @@ void FindBooksActivity::render(RenderLock&&) {
         break;
       case Source::WeRead:
 #ifdef ENABLE_CHINESE_VERSION
-        status = wereadSession_ ? tr(STR_SESSION_SAVED) : tr(STR_WEREAD_SCAN_LOGIN);
-        hasLamp = true;
+        // The pill already says 书架; the status stays the same signed-in
+        // wording the 晋江 row uses.
+        status = wereadSession_ ? tr(STR_SESSION_SAVED) : tr(STR_JJWXC_NOT_LOGGED_IN);
         lampOn = wereadSession_;
 #else
         status = I18N.get(entry.detail);
 #endif
         break;
-      default:
+      case Source::Local:
+        // The SD root is always available on this firmware.
         status = I18N.get(entry.detail);
+        lampOn = true;
+        break;
+      default:
+        // OPDS is configured by the user; without servers there is no lamp, the
+        // design's hollow dot.
+        status = I18N.get(entry.detail);
+        lampOn = false;
         break;
     }
 
-    const int statusY = sealY + titleLine + 3;
-    int statusX = textX;
-    if (hasLamp) {
-      constexpr int lamp = 16;
-      const int lampX = statusX;
-      const int lampY = statusY + (detailLine - lamp) / 2;
-      if (lampOn) {
-        renderer.fillRoundedRect(lampX, lampY, lamp, lamp, lamp / 2, Color::Black);
-      } else {
-        renderer.fillRoundedRect(lampX, lampY, lamp, lamp, lamp / 2, Color::White);
-        renderer.drawRoundedRect(lampX, lampY, lamp, lamp, 2, lamp / 2, true);
-      }
-      statusX += lamp + 8;
+    const Action primary = primaryFor(row);
+    const char* pillLabel = I18N.get(labelFor(primary));
+    const int pillW = renderer.getTextWidth(detailFont, pillLabel) + 2 * kPillPadX;
+    const Rect pill{rect.x + rect.width - kPadX - pillW, static_cast<int16_t>(rect.y + (rowH - kPillHeight) / 2),
+                    static_cast<int16_t>(pillW), kPillHeight};
+    const int dotX = rect.x + kPadX;
+    const int dotY = rect.y + (rowH - textBlock) / 2 + (titleLine - kDot) / 2;
+    if (lampOn) {
+      renderer.fillRoundedRect(dotX, dotY, kDot, kDot, kDot / 2, Color::Black);
+    } else {
+      renderer.fillRoundedRect(dotX, dotY, kDot, kDot, kDot / 2, Color::White);
+      renderer.drawRoundedRect(dotX, dotY, kDot, kDot, 2, kDot / 2, true);
     }
-    const std::string statusShown =
-        renderer.truncatedText(detailFont, status, std::max(1, textRight - statusX));
-    renderer.drawText(detailFont, statusX, statusY, statusShown.c_str());
+    const int textX = dotX + kDot + 12;
+    const int textRight = pill.x - 12;
+    const int textTop = rect.y + (rowH - textBlock) / 2;
+    renderer.drawText(titleFont, textX, textTop,
+                      renderer.truncatedText(titleFont, title, std::max(1, textRight - textX), EpdFontFamily::BOLD).c_str(),
+                      true, EpdFontFamily::BOLD);
+    renderer.drawText(detailFont, textX, textTop + titleLine + 3,
+                      renderer.truncatedText(detailFont, status, std::max(1, textRight - textX)).c_str());
+    drawPill(renderer, pill, pillLabel, false);
 
-    // Pills: the card's real entry points. The JJWXC card opens the app (its
-    // menu) first, then exposes shelf, discovery and search; account is one tap
-    // inside the app menu, which keeps the four-slot row balanced. Two to four
-    // pills share the card's text column.
-    const int pillY = card.y + card.height - plan.pillH - plan.padY;
-    int pillX = textX;
-    const Action actions[kMaxPills] = {primaryFor(row), secondaryFor(row), tertiaryFor(row),
-                                       quaternaryFor(row)};
-    for (int slot = 0; slot < kMaxPills; ++slot) {
-      if (actions[slot] == Action::None) continue;
-      const char* label = I18N.get(labelFor(actions[slot]));
-      const int pillW = renderer.getTextWidth(detailFont, label) + 2 * kPillPadX;
-      if (pillX + pillW > card.x + card.width - 20) break;
-      const Rect pill{pillX, pillY, pillW, plan.pillH};
-      drawPill(renderer, pill, label);
-      pillRects_[row][slot] = Rect{pill.x - 2, static_cast<int16_t>(pill.y - plan.padY),
-                                   static_cast<int16_t>(pill.width + 4),
-                                   static_cast<int16_t>(plan.pillH + 2 * plan.padY)};
-      pillActions_[row][slot] = actions[slot];
-      pillX += pillW + kPillGap;
-    }
-
-    rowRects_[row] = card;
-    // The card's body opens the same place as its primary pill; a tap on a
-    // pill is handled before this by loop().
-    rowActions_[row] = actions[0];
-    rowY += plan.cardH + plan.gap;
+    rowRects_[row] = rect;
+    rowActions_[row] = primary;
+    pillRects_[row][0] = pill;
+    pillActions_[row][0] = primary;
   }
 
-  // The source cards stop well above the tab bar; the design closes the page
-  // with a quiet footnote instead of letting the stack float in white space.
-  const int noteY = content.y + content.height - 44;
-  if (UITheme::getInstance().usesCpyLayout() && noteY > rowY + 8) {
+  // The design closes the page with a quiet footnote. Keep it above the dock's
+  // 30 px duck overhang and wave or the text gets sliced by the chrome.
+  const int noteY = content.y + content.height - 30 - 6 - noteLine;
+  const int stackBottom = list.y + list.height;
+  if (cpy && noteY > stackBottom + 8) {
     const std::string note =
         renderer.truncatedText(SMALL_FONT_ID, tr(STR_FIND_FOOTNOTE), std::max(1, width));
     renderer.drawText(SMALL_FONT_ID, left, noteY, note.c_str());

@@ -10,6 +10,7 @@ class AppVisibilitySettingsActivity final : public UiListActivity {
 
   void onEnter() override;
   void onExit() override;
+  bool usesCpyListCard() const override { return false; }
 
  private:
   int listCount() const override;

@@ -409,6 +409,7 @@ void AirPageActivity::touchScreen(UiScreen& screen, void* user) {
 }
 
 void AirPageActivity::buildTouchScreen(UiScreen& screen) {
+  airCardFlags_ = 0;
   if (phase_ != Phase::Idle || wallpaperResult_ != WallpaperResult::None) return;
 
   switch (screen_) {
@@ -464,8 +465,19 @@ void AirPageActivity::buildTouchScreen(UiScreen& screen) {
         rowHeight = static_cast<int16_t>(UITheme::getInstance().getMetrics().listRowHeight);
         props.rowHeight = rowHeight;
       }
+      const bool cpyCard = UITheme::getInstance().usesCpyLayout();
+      if (cpyCard) CpyListCard::applyProps(props);
+      const int rowGap = cpyCard ? props.rowGap : screen.theme().listRowGap;
       settingsNav_.selected = settingsSelection_;
-      settingsNav_.syncToProps(screen.body(), rowHeight, screen.theme().listRowGap, kSettingsRows, props);
+      settingsNav_.syncToProps(screen.body(), rowHeight, rowGap, kSettingsRows, props);
+      if (cpyCard) {
+        const auto frame = CpyListCard::measure(screen, props, settingsNav_.top);
+        airCardBand_ = frame.band;
+        airCardHeight_ = frame.height;
+        airCardFlags_ = frame.flags;
+      } else {
+        airCardFlags_ = 0;
+      }
       screen.list(props);
       return;
     }
@@ -490,8 +502,19 @@ void AirPageActivity::buildTouchScreen(UiScreen& screen) {
         rowHeight = static_cast<int16_t>(UITheme::getInstance().getMetrics().listWithSubtitleRowHeight);
         props.rowHeight = rowHeight;
       }
+      const bool cpyCard = UITheme::getInstance().usesCpyLayout();
+      if (cpyCard) CpyListCard::applyProps(props);
+      const int rowGap = cpyCard ? props.rowGap : screen.theme().listRowGap;
       historyNav_.selected = historySelection_;
-      historyNav_.syncToProps(screen.body(), rowHeight, screen.theme().listRowGap, count, props);
+      historyNav_.syncToProps(screen.body(), rowHeight, rowGap, count, props);
+      if (cpyCard) {
+        const auto frame = CpyListCard::measure(screen, props, historyNav_.top);
+        airCardBand_ = frame.band;
+        airCardHeight_ = frame.height;
+        airCardFlags_ = frame.flags;
+      } else {
+        airCardFlags_ = 0;
+      }
       screen.list(props);
       return;
     }
@@ -903,6 +926,17 @@ void AirPageActivity::render(RenderLock&&) {
   }
 
   const Rect fullScreen{0, 0, renderer.getScreenWidth(), renderer.getScreenHeight()};
+  const auto runUi = [this]() {
+    airCardFlags_ = 0;
+    renderUi();
+    if (UITheme::getInstance().usesCpyLayout() && airCardFlags_ != 0) {
+      CpyListCard::Frame frame;
+      frame.band = airCardBand_;
+      frame.height = airCardHeight_;
+      frame.flags = airCardFlags_;
+      CpyListCard::draw(renderer, frame);
+    }
+  };
 
   if (phase_ == Phase::WallpaperNotice) {
     renderer.setRenderMode(GfxRenderer::BW);
@@ -941,7 +975,7 @@ void AirPageActivity::render(RenderLock&&) {
           renderer.displayBuffer(HalDisplay::FAST_REFRESH);
         }
         imageDisplayResult_.store(ImageDisplayResult::Success, std::memory_order_release);
-        if (mappedInput.hasTouch()) renderUi();
+        if (mappedInput.hasTouch()) runUi();
       } else {
         imageDisplayResult_.store(rendered == airpage::AirPageImageRenderer::Result::OutOfMemory
                                       ? ImageDisplayResult::OutOfMemory
@@ -957,7 +991,7 @@ void AirPageActivity::render(RenderLock&&) {
       status_card::paintMessage(renderer, message, nullptr);
       renderer.displayBuffer(HalDisplay::FAST_REFRESH);
     }
-    if (mappedInput.hasTouch()) renderUi();
+    if (mappedInput.hasTouch()) runUi();
     return;
   }
 
@@ -1011,7 +1045,7 @@ void AirPageActivity::render(RenderLock&&) {
       break;
   }
 
-  if (mappedInput.hasTouch() || screen_ == Screen::Settings || screen_ == Screen::History) renderUi();
+  if (mappedInput.hasTouch() || screen_ == Screen::Settings || screen_ == Screen::History) runUi();
 
   if (screen_ == Screen::History && (notice_ == Notice::ImageOutOfMemory || notice_ == Notice::ImageDisplayFailed)) {
     status_card::paintMessage(renderer, noticeText(), nullptr);
@@ -1124,15 +1158,25 @@ AirPageActivity::CpyMainLayout AirPageActivity::cpyMainLayout() const {
 void AirPageActivity::drawCpyMainRows(const CpyMainLayout& layout) const {
   const int labelLine = renderer.getLineHeight(UI_10_FONT_ID);
   const auto rowTextY = [&](const Rect& row) { return row.y + (row.height - labelLine) / 2; };
+  constexpr int kPad = 24;
+
+  const Rect& first = layout.rows[0];
+  const Rect& last = layout.rows[2];
+  const Rect card{first.x, first.y, first.width, last.y + last.height - first.y};
+  renderer.fillRoundedRect(card.x, card.y, card.width, card.height, 20, Color::White);
+  renderer.drawRoundedRect(card.x, card.y, card.width, card.height, 2, 20, true);
+  const int sepX = card.x + 22;
+  const int sepW = std::max(0, card.width - 44);
+  renderer.drawLine(sepX, layout.rows[1].y, sepX + sepW - 1, layout.rows[1].y, true);
+  renderer.drawLine(sepX, layout.rows[2].y, sepX + sepW - 1, layout.rows[2].y, true);
 
   // Mode row: label + current value + chevron.
   {
     const Rect& row = layout.rows[0];
-    renderer.drawLine(row.x, row.y, row.x + row.width - 1, row.y, true);
-    renderer.drawText(UI_10_FONT_ID, row.x, rowTextY(row), tr(STR_AIRPAGE_MODE_SETTING));
+    renderer.drawText(UI_10_FONT_ID, row.x + kPad, rowTextY(row), tr(STR_AIRPAGE_MODE_SETTING));
     const char* value = connection_.realtime() ? tr(STR_AIRPAGE_MODE_REALTIME) : tr(STR_AIRPAGE_MODE_MANUAL);
     const int valueWidth = renderer.getTextWidth(UI_10_FONT_ID, value);
-    const int valueX = row.x + row.width - valueWidth - 18;
+    const int valueX = row.x + row.width - kPad - valueWidth - 18;
     renderer.drawText(UI_10_FONT_ID, valueX, rowTextY(row), value);
     const int cy = row.y + row.height / 2;
     renderer.drawLine(valueX + valueWidth + 6, cy - 7, valueX + valueWidth + 12, cy, 2, true);
@@ -1142,27 +1186,28 @@ void AirPageActivity::drawCpyMainRows(const CpyMainLayout& layout) const {
   // Auto-wallpaper row: label + switch.
   {
     const Rect& row = layout.rows[1];
-    renderer.drawLine(row.x, row.y, row.x + row.width - 1, row.y, true);
-    renderer.drawText(UI_10_FONT_ID, row.x, rowTextY(row), tr(STR_AIRPAGE_AUTO_WALLPAPER));
-    constexpr int kSwW = 56;
-    constexpr int kSwH = 32;
-    const Rect sw{row.x + row.width - kSwW, row.y + (row.height - kSwH) / 2, kSwW, kSwH};
-    renderer.drawRoundedRect(sw.x, sw.y, sw.width, sw.height, 1, kSwH / 2, true);
-    constexpr int kKnob = 24;
-    const int knobX = autoSleepWallpaper_ ? sw.x + sw.width - 4 - kKnob : sw.x + 4;
-    renderer.fillRoundedRect(knobX, sw.y + 4, kKnob, kKnob, kKnob / 2,
-                             autoSleepWallpaper_ ? Color::Black : Color::White);
-    if (!autoSleepWallpaper_) renderer.drawRoundedRect(knobX, sw.y + 4, kKnob, kKnob, 1, kKnob / 2, true);
+    renderer.drawText(UI_10_FONT_ID, row.x + kPad, rowTextY(row), tr(STR_AIRPAGE_AUTO_WALLPAPER));
+    constexpr int kSwW = 68;
+    constexpr int kSwH = 38;
+    const Rect sw{row.x + row.width - kPad - kSwW, row.y + (row.height - kSwH) / 2, kSwW, kSwH};
+    constexpr int kKnob = 30;
+    constexpr int kInset = 4;
+    const int knobX = autoSleepWallpaper_ ? sw.x + sw.width - kInset - kKnob : sw.x + kInset;
+    renderer.fillRoundedRect(sw.x, sw.y, sw.width, sw.height, 19, autoSleepWallpaper_ ? Color::Black : Color::White);
+    renderer.drawRoundedRect(sw.x, sw.y, sw.width, sw.height, 2, 19, true);
+    renderer.fillRoundedRect(knobX, sw.y + kInset, kKnob, kKnob, kKnob / 2, Color::White);
+    if (!autoSleepWallpaper_) {
+      renderer.drawRoundedRect(knobX, sw.y + kInset, kKnob, kKnob, 2, kKnob / 2, true);
+    }
   }
 
   // History row: label + chevron (the count lives on the history screen's
   // own paging; the store only counts the loaded page).
   {
     const Rect& row = layout.rows[2];
-    renderer.drawLine(row.x, row.y, row.x + row.width - 1, row.y, true);
-    renderer.drawText(UI_10_FONT_ID, row.x, rowTextY(row), tr(STR_AIRPAGE_HISTORY_TITLE));
+    renderer.drawText(UI_10_FONT_ID, row.x + kPad, rowTextY(row), tr(STR_AIRPAGE_HISTORY_TITLE));
     const int cy = row.y + row.height / 2;
-    const int chevX = row.x + row.width - 12;
+    const int chevX = row.x + row.width - kPad;
     renderer.drawLine(chevX - 6, cy - 7, chevX, cy, 2, true);
     renderer.drawLine(chevX, cy, chevX - 6, cy + 7, 2, true);
   }

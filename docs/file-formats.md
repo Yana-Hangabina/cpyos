@@ -959,6 +959,20 @@ update this section.
   readable) but matches what the older firmware displayed; the next `saveNovel()` —
   which every cache run and every catalogue refresh does — replaces both with the
   real split. The record size and magic are unchanged, so no version bump was needed.
+- `<novelId>/novelmeta.bin` is `JXM1` (`0x314D584A`), the same 12-byte header plus
+  one 928-byte `NovelMetaRecord`: the full detail-page metadata from
+  `novelbasicinfo` that is not in `JXN1` — title, author, category, tags, size,
+  latest chapter, update date, short intro, status, score, favorites, review score,
+  comment count, viewpoint, protagonist/costar/other roles, series, ranking,
+  chapter count, VIP chapter id, raw favorite count and `isVip`/`isPackage`/
+  `isVipMonth` flags (all fixed-size `char[]` fields plus `uint32_t`/`uint8_t`,
+  matching `JjwxcStore::NovelMetaRecord`). Written atomically on a successful
+  metadata fetch so an offline reopen still has the complete detail page; kept
+  separate from `novel.bin` so the strict `JXN1` size/version check stays intact.
+- `<novelId>/intro.txt` holds the decoded `novelIntro` prose (bounded to 8 KiB on
+  a code-point boundary, same text the detail page renders). Written via
+  `intro.txt.part` + atomic replace after a successful metadata fetch and read
+  back offline.
 - `updates.bin` is `JXU1` (`0x3155584A`), the same 12-byte header plus one 32-byte
   record per book on the **account's online shelf**, written by the app after a
   successful, unfiltered walk of `GET /my/fav` and never written by anything else:
@@ -1009,9 +1023,9 @@ update this section.
   which is what lets `drawBitmap()` blit it 1:1 instead of rescaling it a second
   time.
 - Transient siblings, all removed before a job writes and after it finishes:
-  `toc.bin.part`, `novel.bin.part`, `content.part`, `nav.part`, `central.part`,
-  `book.epub.part`, `cover.source.jpg.part`, `cover.thumb.bmp.part`,
-  `chapters/*.xhtml.part` and any
+  `toc.bin.part`, `novel.bin.part`, `novelmeta.bin.part`, `intro.txt.part`,
+  `content.part`, `nav.part`, `central.part`, `book.epub.part`,
+  `cover.source.jpg.part`, `cover.thumb.bmp.part`, `chapters/*.xhtml.part` and any
   `.bak` left by an interrupted atomic replace. `central.part` holds the ZIP
   central directory while the store-only archive is assembled, which is what keeps
   the packager's RAM cost at its 4 KiB copy buffer.

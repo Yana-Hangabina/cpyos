@@ -25,6 +25,7 @@
 #include "activities/network/WifiSelectionActivity.h"
 #include "activities/settings/TextSettingsActivity.h"
 #include "activities/util/ConfirmationActivity.h"
+#include "components/StatusCards.h"
 #include "components/SubpageLayout.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
@@ -1159,7 +1160,7 @@ void FontDownloadActivity::buildScreen(UiScreen& screen) {
   props.action = ACTION_ROW;
   props.inputMask = fui::InputTouch;  // physical buttons stay in loop()
   props.valueInset = 8;               // air between the status and the row edge
-  syncListViewport(screen, props, /*hasSubtitle=*/UITheme::getInstance().hasMainTabs() && state_ == FAMILY_LIST);
+  syncListViewport(screen, props);
   screen.list(props);
 }
 
@@ -1364,13 +1365,17 @@ void FontDownloadActivity::render(RenderLock&&) {
     const auto centerY = (pageHeight - lineHeight) / 2;
 
     if (state_ == LOADING_MANIFEST) {
-      renderer.drawCenteredText(UI_10_FONT_ID, centerY, tr(STR_LOADING_FONT_LIST));
+      status_card::paintWait(renderer, tr(STR_LOADING_FONT_LIST), nullptr, nullptr, -1, false, millis());
     } else if (state_ == GROUP_LIST) {
+      resetCpyListCard();
       renderUi();
+      paintCpyListCard();
       const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_OPEN), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
       GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
     } else if (state_ == FAMILY_LIST) {
+      resetCpyListCard();
       renderUi();
+      paintCpyListCard();
 
       const bool hasVisibleFamilies = !filteredIndices_.empty();
       const char* confirmLabel = !hasVisibleFamilies            ? ""
@@ -1440,13 +1445,17 @@ void FontDownloadActivity::render(RenderLock&&) {
   const auto centerY = (pageHeight - lineHeight) / 2;
 
   if (state_ == LOADING_MANIFEST) {
-    renderer.drawCenteredText(UI_10_FONT_ID, centerY, tr(STR_LOADING_FONT_LIST));
+    status_card::paintWait(renderer, tr(STR_LOADING_FONT_LIST), nullptr, nullptr, -1, false, millis());
   } else if (state_ == GROUP_LIST) {
+    resetCpyListCard();
     renderUi();
+    paintCpyListCard();
     const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_OPEN), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   } else if (state_ == FAMILY_LIST) {
+    resetCpyListCard();
     renderUi();
+    paintCpyListCard();
 
     const bool hasVisibleFamilies = !filteredIndices_.empty();
     const char* confirmLabel = !hasVisibleFamilies            ? ""

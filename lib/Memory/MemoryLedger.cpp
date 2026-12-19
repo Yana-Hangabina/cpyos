@@ -1,7 +1,11 @@
 #include "MemoryLedger.h"
 
 #include <esp_heap_caps.h>
+#if defined(__has_include)
+#if __has_include(<esp_memory_utils.h>)
 #include <esp_memory_utils.h>
+#endif
+#endif
 
 #include <atomic>
 #include <cstdlib>

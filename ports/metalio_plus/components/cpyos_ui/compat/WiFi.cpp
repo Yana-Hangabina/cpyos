@@ -9,6 +9,8 @@
 
 #include "WiFi.h"
 
+#include <DeviceRadioAdapter.h>
+
 #include <atomic>
 
 #include "CrossPointSettings.h"
@@ -122,6 +124,27 @@ esp_err_t s_lastError = ESP_OK;
 std::atomic<uint8_t> s_lastReason{0};
 std::atomic<uint32_t> s_disconnectEvents{0};
 
+// Station attempt/event semantics come from the shared contract so the Plus
+// adapter cannot drift from Read Pico (LostIp before association is ignored,
+// association and IP stay distinct phases).  The event task and the caller of
+// begin() both touch the latch, so it is guarded by a short critical section.
+portMUX_TYPE s_latchMux = portMUX_INITIALIZER_UNLOCKED;
+contracts::StationEventLatch s_stationLatch;
+uint32_t s_stationGeneration = 0;
+
+void beginStationAttempt() {
+    portENTER_CRITICAL(&s_latchMux);
+    s_stationGeneration = s_stationLatch.begin();
+    portEXIT_CRITICAL(&s_latchMux);
+}
+
+bool noteStationEvent(contracts::StationEvent event, uint8_t reason = 0) {
+    portENTER_CRITICAL(&s_latchMux);
+    const bool accepted = s_stationLatch.onEvent(s_stationGeneration, event, reason);
+    portEXIT_CRITICAL(&s_latchMux);
+    return accepted;
+}
+
 esp_err_t ensureInit() {
     if (s_initialised) return s_lastError;
     esp_err_t err = esp_netif_init();
@@ -140,16 +163,19 @@ esp_err_t ensureInit() {
             // "wrong password" from "the AP is not there" on this port, and it used
             // to be dropped right here.
             const uint8_t reason = d != nullptr ? static_cast<uint8_t>(d->reason) : 0;
-            s_lastReason.store(reason, std::memory_order_relaxed);
-            s_disconnectEvents.fetch_add(1, std::memory_order_relaxed);
-            ESP_LOGW(TAG, "station disconnected reason=%d events=%u", static_cast<int>(d != nullptr ? d->reason : -1),
-                     static_cast<unsigned>(s_disconnectEvents.load(std::memory_order_relaxed)));
-            s_connected = false;
-            if (s_events) xEventGroupSetBits(s_events, kFailedBit);
+            if (noteStationEvent(contracts::StationEvent::Disconnected, reason)) {
+                s_lastReason.store(reason, std::memory_order_relaxed);
+                s_disconnectEvents.fetch_add(1, std::memory_order_relaxed);
+                ESP_LOGW(TAG, "station disconnected reason=%d events=%u",
+                         static_cast<int>(d != nullptr ? d->reason : -1),
+                         static_cast<unsigned>(s_disconnectEvents.load(std::memory_order_relaxed)));
+                s_connected = false;
+                if (s_events) xEventGroupSetBits(s_events, kFailedBit);
+            }
         } else if (id == WIFI_EVENT_STA_START) {
             if (s_events) xEventGroupSetBits(s_events, kStartedBit);
         } else if (id == WIFI_EVENT_STA_CONNECTED) {
-            ESP_LOGI(TAG, "station associated");
+            if (noteStationEvent(contracts::StationEvent::Associated)) ESP_LOGI(TAG, "station associated");
         } else if (id == WIFI_EVENT_SCAN_DONE) {
             const auto* done = static_cast<const wifi_event_sta_scan_done_t*>(data);
             s_scanPending = false;
@@ -160,6 +186,7 @@ esp_err_t ensureInit() {
         }
     }, nullptr, &anyId);
     esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, [](void*, esp_event_base_t, int32_t, void*) {
+        if (!noteStationEvent(contracts::StationEvent::GotIp)) return;
         s_connected = true;
         if (s_events) {
             xEventGroupClearBits(s_events, kFailedBit);
@@ -171,7 +198,7 @@ esp_err_t ensureInit() {
         // means "no lease right now", not "this connect attempt failed"; treating
         // it as a failure made the first saved-network attempt bail out in <1 s
         // and left the Wi-Fi sheet up until the scan-based retry (~40 s later).
-        if (s_connected) {
+        if (noteStationEvent(contracts::StationEvent::LostIp)) {
             s_connected = false;
             if (s_events) xEventGroupSetBits(s_events, kFailedBit);
         }
@@ -298,6 +325,7 @@ int WiFiClass::begin(const char* ssid, const char* passphrase, int32_t, const ui
     esp_wifi_set_config(WIFI_IF_STA, &config);
     s_connected = false;
     if (!connect) {
+        beginStationAttempt();
         if (s_events) xEventGroupClearBits(s_events, kConnectedBit | kFailedBit);
         ESP_LOGI(TAG, "connecting to '%s'", ssid);
         esp_wifi_connect();
@@ -312,6 +340,7 @@ int WiFiClass::begin(const char* ssid, const char* passphrase, int32_t, const ui
     // attempt, not to whatever disconnected the station before it.
     s_lastReason.store(0, std::memory_order_relaxed);
     for (int attempt = 0; attempt < 2; ++attempt) {
+        beginStationAttempt();
         if (s_events) xEventGroupClearBits(s_events, kConnectedBit | kFailedBit);
         ESP_LOGI(TAG, "connecting to '%s'%s", ssid, attempt == 0 ? "" : " (retry)");
         esp_wifi_connect();

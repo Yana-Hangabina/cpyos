@@ -239,10 +239,18 @@ void ReadingStatsMenuActivity::drawCard(const Rect& rect, const int index, const
       break;
     }
   }
-  const int valueY = rect.y + rect.height / 2 - 20;
+  // Centre the value/label pair in the band between the title row and the foot,
+  // instead of a fixed half-card offset that left one large void above and a
+  // cramped one below. The foot keeps real padding above the bottom stroke.
+  const int titleBottom = titleY + renderer.getLineHeight(UI_12_FONT_ID);
+  const int footY = rect.y + rect.height - 52;
+  const int blockTop = titleBottom + 8;
+  const int blockBottom = foot.empty() ? rect.y + rect.height - 24 : footY - 10;
+  const int blockH = renderer.getLineHeight(UI_12_FONT_ID) + 42;
+  const int valueY = blockTop + std::max(0, (blockBottom - blockTop - blockH) / 2);
   if (!value.empty()) renderer.drawText(UI_12_FONT_ID, rect.x + 20, valueY, value.c_str(), true, EpdFontFamily::BOLD);
   if (!label.empty()) renderer.drawText(UI_10_FONT_ID, rect.x + 20, valueY + 42, label.c_str());
-  if (!foot.empty()) renderer.drawText(UI_10_FONT_ID, rect.x + 20, rect.y + rect.height - 44, foot.c_str());
+  if (!foot.empty()) renderer.drawText(UI_10_FONT_ID, rect.x + 20, footY, foot.c_str());
 }
 
 void ReadingStatsMenuActivity::render(RenderLock&&) {

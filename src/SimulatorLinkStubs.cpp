@@ -15,6 +15,9 @@ bool FontExtrasActivity::wasPromptShownThisBoot() { return false; }
 
 namespace system_font_pack {
 bool ensurePointSize(GfxRenderer&, uint8_t) { return false; }
+// The host build has no system font pack (no vector fonts); callers treat it as
+// absent so the built-in faces stay selected.
+bool ready() { return false; }
 }  // namespace system_font_pack
 
 #endif  // SIMULATOR

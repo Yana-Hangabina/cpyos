@@ -32,12 +32,10 @@ namespace {
 constexpr int COVER_WIDTH = 96;
 constexpr int COVER_HEIGHT = 140;
 constexpr int PROGRESS_BLOCK_HEIGHT = 38;
-constexpr int METRIC_CARD_HEIGHT = 78;
 constexpr int METRIC_CARD_GAP = 8;
 constexpr int DETAIL_FOCUS_ITEM_COUNT = 2;
 constexpr int DETAIL_ADJUST_FOCUS_INDEX = 1;
 constexpr int ADJUST_BUTTON_SIZE = 54;
-constexpr int SUMMARY_BANNER_HEIGHT = 46;
 constexpr int SUMMARY_BANNER_GAP = 8;
 constexpr int DETAIL_SCROLL_STEP = 128;
 constexpr size_t MAX_RESOLVED_COVERS = 16;
@@ -258,15 +256,12 @@ void drawMetricCard(const GfxRenderer& renderer, const Rect& rect, const char* l
 }
 
 void drawAdjustTimeButton(const GfxRenderer& renderer, const Rect& rect, const bool selected) {
-  const bool foregroundBlack = AppMetricCard::drawSelectablePanel(renderer, rect, selected);
+  AppMetricCard::drawSelectablePanel(renderer, rect, selected);
 
   constexpr int iconSize = 32;
   const int iconX = rect.x + (rect.width - iconSize) / 2;
   const int iconY = rect.y + (rect.height - iconSize) / 2;
-  if (foregroundBlack)
-    renderer.drawIcon(Settings2Icon, iconX, iconY, iconSize);
-  else
-    renderer.drawIconInverted(Settings2Icon, iconX, iconY, iconSize);
+  renderer.drawIcon(Settings2Icon, iconX, iconY, iconSize);
 }
 
 Rect offsetRect(Rect rect, const int dy) {
@@ -290,17 +285,25 @@ DetailHeroLayout detailHeroLayout(const ThemeMetrics& metrics, const int content
   return {coverBase, adjustBase, offsetRect(coverBase, -scrollOffset), offsetRect(adjustBase, -scrollOffset)};
 }
 
+int summaryBannerHeight(const GfxRenderer& renderer, const std::string& summary, const int width) {
+  const int lineHeight = renderer.getLineHeight(UI_10_FONT_ID);
+  const auto summaryLines = renderer.wrappedText(UI_10_FONT_ID, summary.c_str(), width - 38, 2, EpdFontFamily::REGULAR);
+  const int lines = std::max(1, static_cast<int>(summaryLines.size()));
+  return 8 + lineHeight + 2 + lines * lineHeight + 8;
+}
+
 void drawSummaryBanner(const GfxRenderer& renderer, const Rect& rect, const char* title, const std::string& summary,
                        const bool inverted = false) {
-  const bool foregroundBlack = AppMetricCard::drawSelectablePanel(renderer, rect, inverted, true, true);
+  AppMetricCard::drawSelectablePanel(renderer, rect, inverted, true, true);
 
-  renderer.drawText(UI_10_FONT_ID, rect.x + 10, rect.y + 6, title, foregroundBlack, EpdFontFamily::BOLD);
+  const int lineHeight = renderer.getLineHeight(UI_10_FONT_ID);
+  renderer.drawText(UI_10_FONT_ID, rect.x + 22, rect.y + 8, title, true, EpdFontFamily::BOLD);
   const auto summaryLines =
-      renderer.wrappedText(UI_10_FONT_ID, summary.c_str(), rect.width - 20, 2, EpdFontFamily::REGULAR);
-  int summaryY = rect.y + 23;
+      renderer.wrappedText(UI_10_FONT_ID, summary.c_str(), rect.width - 38, 2, EpdFontFamily::REGULAR);
+  int summaryY = rect.y + 8 + lineHeight + 2;
   for (const auto& line : summaryLines) {
-    renderer.drawText(UI_10_FONT_ID, rect.x + 10, summaryY, line.c_str(), foregroundBlack, EpdFontFamily::REGULAR);
-    summaryY += renderer.getLineHeight(UI_10_FONT_ID);
+    renderer.drawText(UI_10_FONT_ID, rect.x + 22, summaryY, line.c_str(), true, EpdFontFamily::REGULAR);
+    summaryY += lineHeight;
   }
 }
 
@@ -319,29 +322,45 @@ void drawProgressBlock(const GfxRenderer& renderer, const Rect& rect, const char
 }
 
 void drawCover(const GfxRenderer& renderer, const Rect& rect, const std::string& coverPath) {
-  const auto drawFallback = [&renderer, &rect]() {
+  const bool cpy = UITheme::getInstance().hasMainTabs();
+  constexpr int kCoverRadius = 14;
+  const auto drawFallback = [&renderer, &rect, cpy]() {
+    if (cpy) {
+      renderer.fillRoundedRect(rect.x + 2, rect.y + 2, rect.width - 4, rect.height - 4, kCoverRadius - 2,
+                               Color::LightGray);
+    }
     const char* label = tr(STR_BOOK);
     const int textWidth = renderer.getTextWidth(UI_10_FONT_ID, label, EpdFontFamily::BOLD);
     const int textX = rect.x + (rect.width - textWidth) / 2;
     const int textY = rect.y + rect.height / 2;
     renderer.drawText(UI_10_FONT_ID, textX, textY, label, true, EpdFontFamily::BOLD);
   };
+  const auto drawFrame = [&renderer, &rect, cpy]() {
+    if (cpy) {
+      renderer.drawRoundedRect(rect.x, rect.y, rect.width, rect.height, 2, kCoverRadius, true);
+    } else {
+      renderer.drawRect(rect.x, rect.y, rect.width, rect.height);
+    }
+  };
 
-  renderer.drawRect(rect.x, rect.y, rect.width, rect.height);
   if (coverPath.empty()) {
     drawFallback();
+    drawFrame();
     return;
   }
 
   HalFile file;
   if (!Storage.openFileForRead("RSD", coverPath, file)) {
     drawFallback();
+    drawFrame();
     return;
   }
 
   Bitmap bitmap(file);
   if (bitmap.parseHeaders() == BmpReaderError::Ok) {
-    if (UITheme::getInstance().hasMainTabs()) {
+    if (cpy) {
+      const GfxRenderer::RoundedClipScope clip(renderer, rect.x + 2, rect.y + 2, rect.width - 4, rect.height - 4,
+                                               kCoverRadius - 2);
       if (!renderer.drawBitmapCropToFill(bitmap, rect.x + 2, rect.y + 2, rect.width - 4, rect.height - 4)) {
         drawFallback();
       }
@@ -352,6 +371,7 @@ void drawCover(const GfxRenderer& renderer, const Rect& rect, const std::string&
     drawFallback();
   }
   file.close();
+  drawFrame();
 }
 }  // namespace
 
@@ -640,15 +660,18 @@ void ReadingStatsDetailActivity::render(RenderLock&&) {
       renderer.wrappedText(UI_10_FONT_ID, currentChapter.c_str(), textWidth, 2, EpdFontFamily::BOLD);
   currentY += static_cast<int>(chapterLines.size()) * renderer.getLineHeight(UI_10_FONT_ID);
 
+  const int metricCardHeight = AppMetricCard::cardHeight(renderer);
+  const int summaryBannerHeight_ =
+      summaryBannerHeight(renderer, tr(STR_COMPLETED_THIS_SESSION), pageWidth - metrics.contentSidePadding * 2);
   int cardsTop =
       std::max(adjustButtonBaseRect.y + adjustButtonBaseRect.height, currentY) + metrics.verticalSpacing + 10;
   const int summaryBannerTop = cardsTop;
   if (showCompletionBanner) {
-    cardsTop += SUMMARY_BANNER_HEIGHT + SUMMARY_BANNER_GAP;
+    cardsTop += summaryBannerHeight_ + SUMMARY_BANNER_GAP;
   }
 
-  const int estimateCardTop = cardsTop + (METRIC_CARD_HEIGHT + METRIC_CARD_GAP) * 4;
-  const int contentBottom = estimateCardTop + METRIC_CARD_HEIGHT + metrics.verticalSpacing;
+  const int estimateCardTop = cardsTop + (metricCardHeight + METRIC_CARD_GAP) * 4;
+  const int contentBottom = estimateCardTop + metricCardHeight + metrics.verticalSpacing;
   maxScrollOffset = std::max(0, contentBottom - viewportBottom);
   scrollOffset = std::clamp(scrollOffset, 0, maxScrollOffset);
   const int scrollDy = -scrollOffset;
@@ -696,37 +719,37 @@ void ReadingStatsDetailActivity::render(RenderLock&&) {
       if (showCompletionBanner) {
         drawSummaryBanner(renderer,
                           Rect{metrics.contentSidePadding, summaryBannerTop + scrollDy,
-                               pageWidth - metrics.contentSidePadding * 2, SUMMARY_BANNER_HEIGHT},
+                               pageWidth - metrics.contentSidePadding * 2, summaryBannerHeight_},
                           tr(STR_BOOK_FINISHED), tr(STR_COMPLETED_THIS_SESSION), true);
       }
 
       const int cardWidth = (pageWidth - metrics.contentSidePadding * 2 - METRIC_CARD_GAP) / 2;
 
-      drawMetricCard(renderer, Rect{metrics.contentSidePadding, drawCardsTop, cardWidth, METRIC_CARD_HEIGHT},
+      drawMetricCard(renderer, Rect{metrics.contentSidePadding, drawCardsTop, cardWidth, metricCardHeight},
                      tr(STR_LAST_SESSION), ReadingStatsAnalytics::formatDurationHm(book->lastSessionMs));
       drawMetricCard(
           renderer,
-          Rect{metrics.contentSidePadding + cardWidth + METRIC_CARD_GAP, drawCardsTop, cardWidth, METRIC_CARD_HEIGHT},
+          Rect{metrics.contentSidePadding + cardWidth + METRIC_CARD_GAP, drawCardsTop, cardWidth, metricCardHeight},
           tr(STR_TOTAL_TIME), ReadingStatsAnalytics::formatDurationHm(book->totalReadingMs));
       drawMetricCard(renderer,
-                     Rect{metrics.contentSidePadding, drawCardsTop + METRIC_CARD_HEIGHT + METRIC_CARD_GAP, cardWidth,
-                          METRIC_CARD_HEIGHT},
+                     Rect{metrics.contentSidePadding, drawCardsTop + metricCardHeight + METRIC_CARD_GAP, cardWidth,
+                          metricCardHeight},
                      tr(STR_SESSIONS), std::to_string(book->sessions));
       drawMetricCard(renderer,
                      Rect{metrics.contentSidePadding + cardWidth + METRIC_CARD_GAP,
-                          drawCardsTop + METRIC_CARD_HEIGHT + METRIC_CARD_GAP, cardWidth, METRIC_CARD_HEIGHT},
+                          drawCardsTop + metricCardHeight + METRIC_CARD_GAP, cardWidth, metricCardHeight},
                      tr(STR_STATUS), book->completed ? std::string(tr(STR_DONE)) : std::string(tr(STR_IN_PROGRESS)));
       drawMetricCard(renderer,
-                     Rect{metrics.contentSidePadding, drawCardsTop + (METRIC_CARD_HEIGHT + METRIC_CARD_GAP) * 2,
-                          pageWidth - metrics.contentSidePadding * 2, METRIC_CARD_HEIGHT},
+                     Rect{metrics.contentSidePadding, drawCardsTop + (metricCardHeight + METRIC_CARD_GAP) * 2,
+                          pageWidth - metrics.contentSidePadding * 2, metricCardHeight},
                      tr(STR_LAST_READ_DATE), formatDate(book->lastReadAt));
       drawMetricCard(renderer,
-                     Rect{metrics.contentSidePadding, drawCardsTop + (METRIC_CARD_HEIGHT + METRIC_CARD_GAP) * 3,
-                          pageWidth - metrics.contentSidePadding * 2, METRIC_CARD_HEIGHT},
+                     Rect{metrics.contentSidePadding, drawCardsTop + (metricCardHeight + METRIC_CARD_GAP) * 3,
+                          pageWidth - metrics.contentSidePadding * 2, metricCardHeight},
                      tr(STR_START_END_DATE), formatDateRange(book->firstReadAt, getCompletionDateForDisplay(*book)));
       drawMetricCard(renderer,
-                     Rect{metrics.contentSidePadding, drawCardsTop + (METRIC_CARD_HEIGHT + METRIC_CARD_GAP) * 4,
-                          pageWidth - metrics.contentSidePadding * 2, METRIC_CARD_HEIGHT},
+                     Rect{metrics.contentSidePadding, drawCardsTop + (metricCardHeight + METRIC_CARD_GAP) * 4,
+                          pageWidth - metrics.contentSidePadding * 2, metricCardHeight},
                      tr(STR_ESTIMATED_TIME_LEFT), buildEstimatedTimeLeftText(*book));
     }
 

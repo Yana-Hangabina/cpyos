@@ -270,10 +270,21 @@ void SettingsSearchActivity::render(RenderLock&&) {
     const int index = scroll_ + i;
     if (index >= static_cast<int>(hits_.size())) break;
     const Rect row{x, y + i * kRowH, w, kRowH};
-    // Each hit is its own card, the same language as My/Settings. The old
-    // selected-only ring left the category text sitting on the frame line.
-    renderer.drawRoundedRect(row.x - 2, row.y + 2, row.width + 4, row.height - 4,
-                             i == selected_ ? 3 : 2, 12, true);
+    // Each hit is its own card, the same language as My/Settings; the focused
+    // result uses the editorial selected row (dither wash, ink ring and bar).
+    const Rect card{row.x - 2, row.y + 2, row.width + 4, row.height - 4};
+    if (i == selected_) {
+      constexpr int kRadius = 20;
+      {
+        const GfxRenderer::RoundedClipScope clip(renderer, card.x, card.y, card.width, card.height, kRadius);
+        renderer.fillRectDither(card.x, card.y, card.width, card.height, Color::LightGray);
+        renderer.fillRect(card.x, card.y + 2, 7, std::max(0, card.height - 4), true);
+      }
+      renderer.drawRoundedRect(card.x, card.y, card.width, card.height, 2, kRadius, true);
+    } else {
+      renderer.fillRoundedRect(card.x, card.y, card.width, card.height, 20, Color::White);
+      renderer.drawRoundedRect(card.x, card.y, card.width, card.height, 2, 20, true);
+    }
     const auto& hit = hits_[static_cast<size_t>(index)];
     renderer.drawText(UI_12_FONT_ID, row.x + 18, row.y + 18, I18N.get(hit.label), true, EpdFontFamily::BOLD);
     // Hub hits name the page they open ("字体与词典" / "更新") so the result

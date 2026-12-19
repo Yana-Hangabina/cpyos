@@ -46,14 +46,14 @@ constexpr uint32_t kPdfModuleRodataVaddr = 0x53A00000;
 constexpr uint32_t kPdfModuleDataVaddr = 0x53B00000;
 #else
 // The allocator's first free instruction slot for THIS app image, measured on
-// device (2026-11-28: 0x42DB0000 after the app grew ~100 KB past the previous
-// 0x42DA0000).  This value is an INPUT to the engine build, not a constant of
-// nature: whenever the app image grows across a 64 KiB boundary the window moves
-// and the engine must be rebuilt against the new value (the layout key below
-// changes with it, so a stale engine is refused as "incompatible" instead of
-// failing as a memory error).  CI builds app and engine together; a local
+// device (2026-12-20: 0x42DC0000 after the system-refactor app crossed the next
+// 64 KiB boundary).  This value is an INPUT to the engine build, not a constant
+// of nature: whenever the app image grows across a 64 KiB boundary the window
+// moves and the engine must be rebuilt against the new value (the layout key
+// below changes with it, so a stale engine is refused as "incompatible" instead
+// of failing as a memory error).  CI builds app and engine together; a local
 // app-only flash is the case that must re-run scripts/build_pdf_module.py.
-constexpr uint32_t kPdfModuleCodeVaddr = 0x42DB0000;
+constexpr uint32_t kPdfModuleCodeVaddr = 0x42DC0000;
 constexpr uint32_t kPdfModuleRodataVaddr = 0x3DF00000;
 // The mutable window lives high in the external-RAM VA space.  The allocator
 // behind esp_mmu_map hands out the first free page range, and that range moved
@@ -137,7 +137,7 @@ constexpr uint32_t compute() {
 #if defined(CROSSPOINT_PDF_XIP_SD)
 constexpr uint32_t kPdfModuleLayoutKey = 0xEE4B634Fu;
 #else
-constexpr uint32_t kPdfModuleLayoutKey = 0x6832634Fu;
+constexpr uint32_t kPdfModuleLayoutKey = 0x2D47634Fu;
 #endif
 static_assert(pdf_module_layout::compute() == kPdfModuleLayoutKey,
               "update kPdfModuleLayoutKey when the module layout constants change");

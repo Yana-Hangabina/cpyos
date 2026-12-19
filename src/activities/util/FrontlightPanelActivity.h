@@ -6,13 +6,12 @@
 #include "util/ButtonNavigator.h"
 
 // Top-anchored control center opened by a top-edge down-swipe, a status-bar tap,
-// or a button bound to "Control Center" (iOS Control Center style): a grabber,
-// the frontlight brightness/warmth sliders (on boards with a light), and a grid
-// of quick-setting tiles — night mode, ghost-cleanup refresh, reading
-// orientation, and reader touch controls on/off. The
-// frontlight controls are always there: they are what the panel is for. Pure
-// 1-bit: no dithered fills, selection reads as a filled tile. The grabber sits
-// along the panel's bottom edge, the edge the sheet is dragged from.
+// or a button bound to "Control Center": a v2 sheet with a dithered grabber,
+// the frontlight brightness/warmth sliders (on boards with a light), and one
+// ringed card of quick-setting rows — night mode, ghost-cleanup refresh,
+// reading orientation, and reader touch controls on/off. The frontlight
+// controls are always there: they are what the panel is for. The grabber sits
+// along the sheet's free edge, the edge the sheet is dragged from.
 class FrontlightPanelActivity final : public Activity, private UiAppHost {
   ButtonNavigator buttonNavigator;
 
@@ -34,18 +33,21 @@ class FrontlightPanelActivity final : public Activity, private UiAppHost {
   // rather than the Tap default. Seeded from the setting in onEnter().
   uint8_t touchModeRestore = CrossPointSettings::TOUCH_READER_ON;
   int panelBottom = 0;
+  // The quick-setting list band, captured during the build so render() can
+  // draw the v2 card ring over the list pass.
+  freeink::ui::Rect quickListRect{};
 
   // Quick-setting rows, in list order: night mode, refresh, orientation,
   // touch. Fixed set — shown on touch boards, absent elsewhere.
   static constexpr int kTileCount = 4;
 
-  // fui::SliderRowProps and fui::ListProps embed a 324-byte fui::StyleSet,
-  // so the props the render path fills in live here instead of on the stack
+  // fui::ButtonProps and fui::ListProps embed a 324-byte fui::StyleSet, so
+  // the props the render path fills in live here instead of on the stack
   // (AGENTS.md: locals stay under 256 bytes). The components take them by
   // const reference and draw immediately, so one instance per call site is
   // enough — every field either is reassigned on each use or keeps its
   // constructed default.
-  freeink::ui::SliderRowProps rowProps;
+  freeink::ui::ButtonProps stepButtonProps;
   freeink::ui::ListProps listProps;
   freeink::ui::ListItem listItems[kTileCount];
 

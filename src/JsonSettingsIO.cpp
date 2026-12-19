@@ -17,6 +17,8 @@ namespace {
 
 // Stream into "<path>.tmp" and reject incomplete output before replacing the
 // target. Streaming avoids a second buffer for large analytics documents.
+// The previous file is moved to "<path>.bak" before the swap so a failed
+// rename can restore it instead of leaving the caller with neither copy.
 bool saveJsonDocumentToFile(const char* moduleName, const char* path, const JsonDocument& doc) {
   if (!path || *path == '\0') {
     LOG_ERR(moduleName, "Missing JSON path for write");
@@ -28,15 +30,18 @@ bool saveJsonDocumentToFile(const char* moduleName, const char* path, const Json
   }
 
   const size_t pathLength = strlen(path);
-  const size_t tempPathSize = pathLength + sizeof(".tmp");
+  const size_t sidecarPathSize = pathLength + sizeof(".tmp");
   // Export paths are variable-length, so use one fallible exact-size buffer instead of fixed stack storage.
-  auto tempPath = makeUniqueNoThrow<char[]>(tempPathSize);
-  if (!tempPath) {
-    LOG_ERR(moduleName, "OOM allocating JSON temp path (%zu bytes)", tempPathSize);
+  auto tempPath = makeUniqueNoThrow<char[]>(sidecarPathSize);
+  auto backupPath = makeUniqueNoThrow<char[]>(sidecarPathSize);
+  if (!tempPath || !backupPath) {
+    LOG_ERR(moduleName, "OOM allocating JSON temp path (%zu bytes)", sidecarPathSize);
     return false;
   }
   memcpy(tempPath.get(), path, pathLength);
   memcpy(tempPath.get() + pathLength, ".tmp", sizeof(".tmp"));
+  memcpy(backupPath.get(), path, pathLength);
+  memcpy(backupPath.get() + pathLength, ".bak", sizeof(".bak"));
 
   if (Storage.exists(tempPath.get())) {
     Storage.remove(tempPath.get());
@@ -59,19 +64,42 @@ bool saveJsonDocumentToFile(const char* moduleName, const char* path, const Json
     return false;
   }
 
-  if (Storage.exists(path) && !Storage.remove(path)) {
-    Storage.remove(tempPath.get());
-    LOG_ERR(moduleName, "Could not remove JSON file before replace: %s", path);
-    return false;
+  bool movedToBackup = false;
+  if (Storage.exists(path)) {
+    if (Storage.exists(backupPath.get())) Storage.remove(backupPath.get());
+    if (!Storage.rename(path, backupPath.get())) {
+      Storage.remove(tempPath.get());
+      LOG_ERR(moduleName, "Could not back up JSON file before replace: %s", path);
+      return false;
+    }
+    movedToBackup = true;
   }
 
   if (!Storage.rename(tempPath.get(), path)) {
+    if (movedToBackup && !Storage.rename(backupPath.get(), path)) {
+      LOG_ERR(moduleName, "JSON replace failed and backup restore failed: %s", backupPath.get());
+    }
     Storage.remove(tempPath.get());
     LOG_ERR(moduleName, "Could not rename JSON temp file to final path: %s", path);
     return false;
   }
 
+  if (movedToBackup) Storage.remove(backupPath.get());
   return true;
+}
+
+bool readJsonDocumentFile(const char* path, String& json) {
+  if (!path || *path == '\0') return false;
+  const char* readPath = path;
+  std::string backupPath;
+  if (!Storage.exists(path)) {
+    backupPath = std::string(path) + ".bak";
+    if (!Storage.exists(backupPath.c_str())) return false;
+    LOG_ERR("JSON", "Primary %s missing; reading backup", path);
+    readPath = backupPath.c_str();
+  }
+  json = Storage.readFile(readPath);
+  return !json.isEmpty();
 }
 
 }  // namespace
@@ -241,11 +269,8 @@ bool JsonSettingsIO::loadReadingStats(ReadingStatsStore& store, const char* json
 }
 
 bool JsonSettingsIO::loadReadingStatsFromFile(ReadingStatsStore& store, const char* path) {
-  if (!Storage.exists(path)) {
-    return false;
-  }
-  const String json = Storage.readFile(path);
-  if (json.isEmpty()) {
+  String json;
+  if (!readJsonDocumentFile(path, json)) {
     return false;
   }
   return loadReadingStats(store, json.c_str());
@@ -361,11 +386,8 @@ bool JsonSettingsIO::loadAchievements(AchievementsStore& store, const char* json
 }
 
 bool JsonSettingsIO::loadAchievementsFromFile(AchievementsStore& store, const char* path) {
-  if (!Storage.exists(path)) {
-    return false;
-  }
-  const String json = Storage.readFile(path);
-  if (json.isEmpty()) {
+  String json;
+  if (!readJsonDocumentFile(path, json)) {
     return false;
   }
   return loadAchievements(store, json.c_str());

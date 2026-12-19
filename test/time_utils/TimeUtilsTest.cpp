@@ -260,13 +260,8 @@ TEST(StandbyTime, UsesTickingFallbackUntilClockBecomesValid) {
   EXPECT_EQ(minute, 4u);
 }
 
-TEST(StandbyTime, LightSleepRequiresIdleAndInactivePeripherals) {
-  EXPECT_FALSE(standby_time::shouldLightSleep(34999u, false, false, false, true));
-  EXPECT_TRUE(standby_time::shouldLightSleep(35000u, false, false, false, true));
-  EXPECT_FALSE(standby_time::shouldLightSleep(35000u, true, false, false, true));
-  EXPECT_FALSE(standby_time::shouldLightSleep(35000u, false, true, false, true));
-  EXPECT_FALSE(standby_time::shouldLightSleep(35000u, false, false, true, true));
-  EXPECT_FALSE(standby_time::shouldLightSleep(35000u, false, false, false, false));
+TEST(StandbyTime, DeepSleepStageWaits45Seconds) {
+  EXPECT_EQ(standby_time::kDeepSleepIdleMs, 45000u);
 }
 
 TEST(StandbyTime, DetectsTenMinuteDisplayBucketChanges) {

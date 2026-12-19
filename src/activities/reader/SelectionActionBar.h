@@ -34,10 +34,15 @@ inline void draw(GfxRenderer& renderer, const int fontId, const char* const labe
   }
   const uint8_t radius = static_cast<uint8_t>(chipH / 2);
   const auto drawChip = [&](const int x, const int y, const int w, const char* label, const int idx) {
-    renderer.fillRoundedRect(x, y, w, chipH, radius, Color::White);
-    renderer.drawRoundedRect(x, y, w, chipH, idx == active ? 3 : 2, radius, true);
+    const bool selected = idx == active;
+    if (selected) {
+      renderer.fillRoundedRect(x, y, w, chipH, radius, Color::Black);
+    } else {
+      renderer.fillRoundedRect(x, y, w, chipH, radius, Color::White);
+      renderer.drawRoundedRect(x, y, w, chipH, 2, radius, true);
+    }
     const int textW = renderer.getTextAdvanceX(fontId, label, EpdFontFamily::BOLD);
-    renderer.drawText(fontId, x + (w - textW) / 2, y + (chipH - lineHeight) / 2, label, true,
+    renderer.drawText(fontId, x + (w - textW) / 2, y + (chipH - lineHeight) / 2, label, !selected,
                       EpdFontFamily::BOLD);
     hits.x[idx] = static_cast<int16_t>(x);
     hits.y[idx] = static_cast<int16_t>(y);

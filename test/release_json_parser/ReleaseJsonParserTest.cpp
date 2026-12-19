@@ -739,3 +739,51 @@ TEST(ReleaseJsonParser, ChunkedRealisticEveryBoundary) {
     EXPECT_EQ(p.getFirmwareSize(), 9999u) << "split=" << split;
   }
 }
+
+TEST(ReleaseJsonParser, ReleaseDescriptor) {
+  const char* json =
+      R"({"tag_name":"0.8.12","release_notes":["One","Two"],"assets":[{"name":"firmware.bin","size":4096,"browser_download_url":"https://example.com/firmware.bin"}],"descriptor":{"schemaVersion":1,"product":"cpyos","boardId":"readpico","hardwareRevision":"rev0.2","chipId":9,"layoutKey":"abc123","appVersion":"0.8.12","minPreviousVersion":"0.8.0","artifactKind":"ota-app","packSchema":1,"pluginAbi":1,"engineAbi":4,"hostApi":1,"capabilities":["jjwxc","web"],"sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","size":4096,"dependencies":[],"primaryArtifact":"cpyos-0.8.12-firmware.bin","channel":"stable"}})";
+  ReleaseJsonParser p;
+  feedChunked(p, json, 7);
+
+  EXPECT_TRUE(p.foundTag());
+  EXPECT_TRUE(p.foundFirmware());
+  ASSERT_TRUE(p.foundDescriptor());
+  EXPECT_FALSE(p.descriptorInvalid());
+  EXPECT_EQ(p.getDescriptorSchemaVersion(), 1u);
+  EXPECT_STREQ(p.getDescriptorProduct(), "cpyos");
+  EXPECT_STREQ(p.getDescriptorBoardId(), "readpico");
+  EXPECT_EQ(p.getDescriptorChipId(), 9u);
+  EXPECT_STREQ(p.getDescriptorArtifactKind(), "ota-app");
+  EXPECT_STREQ(p.getDescriptorAppVersion(), "0.8.12");
+  EXPECT_STREQ(p.getDescriptorSha256(),
+               "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+  EXPECT_EQ(p.getDescriptorSize(), 4096u);
+  EXPECT_STREQ(p.getTagName(), "0.8.12");
+  EXPECT_EQ(p.getFirmwareSize(), 4096u);
+}
+
+TEST(ReleaseJsonParser, ReleaseDescriptorInvalidShapes) {
+  const char* badSchema =
+      R"({"tag_name":"1.0","assets":[{"name":"firmware.bin","size":1,"browser_download_url":"u"}],"descriptor":{"schemaVersion":"1"}})";
+  const char* badSha =
+      R"({"tag_name":"1.0","assets":[{"name":"firmware.bin","size":1,"browser_download_url":"u"}],"descriptor":{"schemaVersion":1,"sha256":123}})";
+  const char* badSize =
+      R"({"tag_name":"1.0","assets":[{"name":"firmware.bin","size":1,"browser_download_url":"u"}],"descriptor":{"schemaVersion":1,"size":-1}})";
+  const char* nestedArray =
+      R"({"tag_name":"1.0","assets":[{"name":"firmware.bin","size":1,"browser_download_url":"u"}],"descriptor":{"schemaVersion":[1]}})";
+  const char* duplicate =
+      R"({"tag_name":"1.0","assets":[{"name":"firmware.bin","size":1,"browser_download_url":"u"}],"descriptor":{"schemaVersion":1},"descriptor":{"schemaVersion":1}})";
+  const char* truncated =
+      R"({"tag_name":"1.0","assets":[{"name":"firmware.bin","size":1,"browser_download_url":"u"}],"descriptor":{"schemaVersion":1,"product":"cpyos")";
+  for (const char* json : {badSchema, badSha, badSize, nestedArray, duplicate, truncated}) {
+    ReleaseJsonParser p;
+    p.feed(json, strlen(json));
+    EXPECT_FALSE(p.foundDescriptor()) << json;
+  }
+  ReleaseJsonParser invalid;
+  invalid.feed(badSchema, strlen(badSchema));
+  EXPECT_TRUE(invalid.descriptorInvalid());
+  EXPECT_TRUE(invalid.foundTag());
+  EXPECT_TRUE(invalid.foundFirmware());
+}

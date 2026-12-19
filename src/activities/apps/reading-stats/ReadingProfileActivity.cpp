@@ -23,7 +23,6 @@ constexpr int CONTENT_TOP_GAP = 18;
 constexpr int RADAR_TOP_GAP = 34;
 constexpr int RADAR_SECTION_HEIGHT = 252;
 constexpr int SCORE_TOP_GAP = 20;
-constexpr int SECTION_TITLE_HEIGHT = 20;
 constexpr int SECTION_DESCRIPTION_TOP_GAP = 8;
 constexpr int SECTION_DESCRIPTION_BOTTOM_GAP = 12;
 constexpr int SECTION_CARD_GAP = 16;
@@ -490,7 +489,7 @@ void ReadingProfileActivity::rebuildProfileCache() {
     const int cardHeight = getSectionCardHeight(renderer, cachedMetricCardLines[index],
                                                 section.summary->tertiaryLabelId != StrId::STR_NONE_OPT);
     const int cardsTop =
-        sectionTop + SECTION_TITLE_HEIGHT + SECTION_DESCRIPTION_TOP_GAP +
+        sectionTop + renderer.getLineHeight(UI_10_FONT_ID) + SECTION_DESCRIPTION_TOP_GAP +
         static_cast<int>(cachedSectionDescriptionLines[index].size()) * renderer.getLineHeight(UI_10_FONT_ID) +
         SECTION_DESCRIPTION_BOTTOM_GAP;
 
@@ -667,11 +666,12 @@ void ReadingProfileActivity::render(RenderLock&&) {
 
       const int cardHeight = getSectionCardHeight(renderer, cachedMetricCardLines[sectionIndex],
                                                   axis.tertiaryLabelId != StrId::STR_NONE_OPT);
-      if (intersectsVertical(sectionTop, SECTION_TITLE_HEIGHT, viewportTop, viewportBottom)) {
+      const int titleHeight = renderer.getLineHeight(UI_10_FONT_ID);
+      if (intersectsVertical(sectionTop, titleHeight, viewportTop, viewportBottom)) {
         renderer.drawText(UI_10_FONT_ID, sidePadding, sectionTop, I18N.get(axis.labelId), true, EpdFontFamily::BOLD);
       }
 
-      const int descriptionTop = sectionTop + SECTION_TITLE_HEIGHT + SECTION_DESCRIPTION_TOP_GAP;
+      const int descriptionTop = sectionTop + titleHeight + SECTION_DESCRIPTION_TOP_GAP;
       const auto& descriptionLines = cachedSectionDescriptionLines[sectionIndex];
       int descriptionY = descriptionTop;
       for (const auto& line : descriptionLines) {

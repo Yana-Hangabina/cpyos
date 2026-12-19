@@ -19,7 +19,11 @@ class BlockFontProvider;
 
 class Section {
  public:
-  enum class BuildError { None, OutOfMemory, InvalidData, Io };
+  // ProtectedContent: the entry is encrypted and its plaintext did not decode,
+  // i.e. the cache was sealed with a key this device no longer holds (or the
+  // bytes rotted). Retrying or remounting cannot fix that; re-fetching the book
+  // can. Kept apart from Io so the reader does not report it as a card fault.
+  enum class BuildError { None, OutOfMemory, InvalidData, Io, ProtectedContent };
   BuildError buildError() const { return buildError_; }
 
  private:

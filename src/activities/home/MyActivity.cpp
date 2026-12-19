@@ -1,41 +1,38 @@
 #include "MyActivity.h"
 
 #include <GfxRenderer.h>
-#include <HalStorage.h>
 #include <I18n.h>
-#include <WiFi.h>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <ctime>
 #include <memory>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "AchievementsStore.h"
 #include "AppCatalog.h"
 #include "CrossPointSettings.h"
 #include "OpdsServerStore.h"
 #include "MappedInputManager.h"
 #include "ReadingStatsStore.h"
 #include "activities/ActivityManager.h"
+#include "activities/apps/reading-stats/AchievementsActivity.h"
 #include "activities/apps/reading-stats/ReadingDayDetailActivity.h"
-#include "activities/apps/reading-stats/ReadingHeatmapActivity.h"
-#include "activities/network/WifiSelectionActivity.h"
-#include "activities/settings/AboutActivity.h"
-#if !defined(SIMULATOR)
-#include "activities/settings/BluetoothSettingsActivity.h"
-#endif
-#include "activities/settings/ScreenRepairActivity.h"
-#include "activities/settings/SettingsSearchActivity.h"
 #include "activities/settings/SettingsActivity.h"
 #include "components/UITheme.h"
 #include "components/UiHighDpiProfile.h"
 #include "components/icons/inx_apps.h"
 #include "components/icons/listIcons48.h"
 #include "components/icons/search32.h"
+#include "components/themes/cpy/CpyDuckDraw.h"
+#ifdef BOARD_HAS_PSRAM
+#include "booksource/BookSource.h"
+#endif
 #include "fontIds.h"
 #include "util/ReadingStatsAnalytics.h"
 #include "util/TimeUtils.h"
@@ -43,13 +40,6 @@
 namespace {
 constexpr int kMargin = 40;
 constexpr int kTabH = 80;
-constexpr int kQuickH = 64;
-constexpr int kCardW = 292;
-constexpr int kCardH = 296;
-constexpr int kCardGapX = 20;
-constexpr int kCardGapY = 20;
-constexpr int kCardHeader = 56;
-constexpr int kToolW = 139;
 constexpr int kToolH = 120;
 constexpr int kToolGap = 16;
 
@@ -60,74 +50,6 @@ void drawMaskIcon(const GfxRenderer& renderer, const freeink::Icon& icon, const 
 void drawChevron(const GfxRenderer& renderer, const int x, const int y) {
   renderer.drawLine(x, y, x + 6, y + 6, true);
   renderer.drawLine(x + 6, y + 6, x, y + 12, true);
-}
-
-std::string gigabytes(const uint64_t bytes) {
-  char buf[24];
-  std::snprintf(buf, sizeof(buf), "%.1f GB", static_cast<double>(bytes) / 1e9);
-  return buf;
-}
-
-std::string compactDuration(const uint64_t ms) {
-  const uint64_t minutes = ms / 60000;
-  char buf[24];
-  if (minutes >= 60) {
-    std::snprintf(buf, sizeof(buf), "%lluh%02llu", static_cast<unsigned long long>(minutes / 60),
-                  static_cast<unsigned long long>(minutes % 60));
-  } else {
-    std::snprintf(buf, sizeof(buf), "%llum", static_cast<unsigned long long>(minutes));
-  }
-  return buf;
-}
-
-const char* gestureLabel() {
-  const uint8_t g = SETTINGS.pageTurnGesture;
-  if (g == CrossPointSettings::SWIPE_ONLY) return tr(STR_SWIPE_ONLY);
-  if (g == CrossPointSettings::TAP_ONLY) return tr(STR_TAP_ONLY);
-  return tr(STR_TAP_AND_SWIPE);
-}
-
-const char* densityLabel() {
-  return SETTINGS.uiDensity == 0 ? tr(STR_DENSITY_COMFORTABLE) : tr(STR_DENSITY_COMPACT);
-}
-
-const char* motionLabel() {
-  switch (SETTINGS.motionPageTurn) {
-    case CrossPointSettings::MOTION_TILT:
-      return tr(STR_MOTION_TILT);
-    case CrossPointSettings::MOTION_TILT_REVERSED:
-      return tr(STR_MOTION_TILT_REVERSED);
-    case CrossPointSettings::MOTION_SHAKE:
-      return tr(STR_MOTION_SHAKE);
-    case CrossPointSettings::MOTION_SHAKE_REVERSED:
-      return tr(STR_MOTION_SHAKE_REVERSED);
-    default:
-      return tr(STR_STATE_OFF);
-  }
-}
-
-std::string wifiValue() {
-#if defined(CROSSPOINT_PLUS_PORT)
-  // 4G: the compat layer reports the modem link as a connected station and
-  // SSID() as "4G", which would read like a Wi-Fi join. Show the transport the
-  // user selected instead, plus the modem's own lease when there is one.
-  if (SETTINGS.networkType == CrossPointSettings::NETWORK_CELLULAR) {
-    const String ip = WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : String();
-    char buf[64];
-    if (ip.length() > 0) {
-      std::snprintf(buf, sizeof(buf), "%s %s", tr(STR_NETWORK_4G), ip.c_str());
-    } else {
-      std::snprintf(buf, sizeof(buf), "%s", tr(STR_NETWORK_4G));
-    }
-    return buf;
-  }
-#endif
-  if (WiFi.status() == WL_CONNECTED) {
-    char buf[64];
-    std::snprintf(buf, sizeof(buf), I18N.get(StrId::STR_WIFI_CONNECTED_FMT), WiFi.SSID().c_str());
-    return buf;
-  }
-  return tr(STR_WIFI_OFF);
 }
 
 uint32_t dayOrdinalFor(const time_t now) { return TimeUtils::getLocalDayOrdinal(static_cast<uint32_t>(now)); }
@@ -148,6 +70,58 @@ uint32_t ordinalDaysInMonth(const uint32_t firstOrdinal) {
   return static_cast<uint32_t>(days);
 }
 
+struct MonthGrid {
+  uint32_t firstOrdinal = 0;
+  int days = 30;
+  int firstSlot = 0;  // Monday-first column of day 1
+};
+
+MonthGrid monthGridFor(const uint32_t todayOrdinal) {
+  MonthGrid grid;
+  int year = 0;
+  unsigned month = 0;
+  unsigned dom = 0;
+  if (!TimeUtils::getDateFromDayOrdinal(todayOrdinal, year, month, dom) || dom == 0) return grid;
+  grid.firstOrdinal = todayOrdinal - (dom - 1U);
+  grid.days = static_cast<int>(ordinalDaysInMonth(grid.firstOrdinal));
+  grid.firstSlot = (weekdayOf(grid.firstOrdinal) + 6) % 7;
+  return grid;
+}
+
+constexpr StrId kWeekdayMondayFirst[7] = {
+    StrId::STR_CAL_WEEKDAY_MON, StrId::STR_CAL_WEEKDAY_TUE, StrId::STR_CAL_WEEKDAY_WED,
+    StrId::STR_CAL_WEEKDAY_THU, StrId::STR_CAL_WEEKDAY_FRI, StrId::STR_CAL_WEEKDAY_SAT,
+    StrId::STR_CAL_WEEKDAY_SUN};
+
+// The calendar header needs one glyph per column. CJK locales spell the day as
+// "星期一"; other locales already carry a short form ("Mon"), so they pass
+// through unchanged.
+const char* shortWeekdayMondayFirst(const int index) {
+  const char* full = I18N.get(kWeekdayMondayFirst[std::clamp(index, 0, 6)]);
+  if (std::strncmp(full, "星期", 6) == 0) return full + 6;
+  return full;
+}
+
+std::string relativeDayLabel(const uint32_t timestamp) {
+  if (timestamp == 0) return {};
+  const time_t now = time(nullptr);
+  if (now <= 1700000000 || timestamp <= 1700000000 || timestamp > static_cast<uint32_t>(now)) return {};
+  const uint32_t days = (static_cast<uint32_t>(now) - timestamp) / 86400U;
+  if (days == 0) return tr(STR_DASH_TODAY);
+  if (days == 1) return tr(STR_YESTERDAY);
+  char buf[32];
+  std::snprintf(buf, sizeof(buf), I18N.get(StrId::STR_DAYS_AGO_FMT), static_cast<unsigned>(days));
+  return buf;
+}
+
+const char* sourceLabelForPath(const std::string& path) {
+#ifdef BOARD_HAS_PSRAM
+  if (booksource::badgeForPath(path.c_str()) != nullptr) return I18N.get(StrId::STR_SOURCE_JJWXC);
+#endif
+  if (path.rfind("/WeRead/", 0) == 0 || path.rfind("/WEREAD/", 0) == 0) return I18N.get(StrId::STR_SOURCE_WEREAD);
+  return I18N.get(StrId::STR_SOURCE_LOCAL);
+}
+
 }  // namespace
 
 void MyActivity::onEnter() {
@@ -159,7 +133,6 @@ void MyActivity::onEnter() {
   // Installed native plugins are part of the tool drawer, not a second launcher.
   app_catalog::refreshPlugins();
 #endif
-  storageKnown_ = HalStorage::getInstance().getSpace(storageTotalBytes_, storageFreeBytes_);
 #if defined(CROSSPOINT_BOOKSOURCE_JJWXC)
   signInReminder_.maybeShow(renderer, mappedInput);
 #endif
@@ -178,14 +151,20 @@ Rect MyActivity::tabRect(const int index) const {
   // Slot widths follow the measured label (bold when active) instead of a
   // fixed 120 px pitch. The pitch was tuned for 2-3 glyph CJK labels; a
   // proportional script ("Records") is wider and ran into the next tab.
-  const char* labels[kTabCount] = {I18N.get(StrId::STR_MY_TAB_RECORDS), I18N.get(StrId::STR_MY_TAB_TOOLS),
-                                   I18N.get(StrId::STR_SETTINGS_TITLE)};
+  const char* labels[kChipCount] = {I18N.get(StrId::STR_MY_TAB_RECORDS), I18N.get(StrId::STR_MY_TAB_TOOLS),
+                                    I18N.get(StrId::STR_SETTINGS_TITLE)};
+  const auto slotWidth = [&](const int i) {
+    return renderer.getTextWidth(UI_12_FONT_ID, labels[i], EpdFontFamily::BOLD) + 56;
+  };
+  // Design 09: the two page chips sit left, and 设置 is pushed to the right
+  // edge as its own quiet chip with a trailing chevron.
+  if (index == 2) {
+    const int slot = slotWidth(2) + 16;
+    return Rect{content.x + content.width - kMargin - slot, content.y, slot, kTabH};
+  }
   int x = content.x + kMargin;
   for (int i = 0; i < kTabCount; ++i) {
-    const bool on = static_cast<int>(tab_) == i;
-    const int w = renderer.getTextWidth(UI_12_FONT_ID, labels[i],
-                                        on ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
-    const int slot = w + 56;  // trailing air keeps the old 120 px CJK rhythm
+    const int slot = slotWidth(i);
     if (i == index) return Rect{x, content.y, slot, kTabH};
     x += slot;
   }
@@ -194,99 +173,137 @@ Rect MyActivity::tabRect(const int index) const {
 
 Rect MyActivity::bodyRect() const {
   const Rect content = pageContentRect();
-  return Rect{content.x, content.y + kTabH, content.width, std::max(0, content.height - kTabH)};
+  // The active tab's standing duck straddles the bar's top edge (rect.y - 32)
+  // and the wave oscillates above it. Stop the scroll body above that ink so
+  // the Records footer cannot paint through the tab bar decoration.
+  constexpr int kTabBarOverhang = 34;
+  return Rect{content.x, content.y + kTabH, content.width,
+              std::max(0, content.height - kTabH - kTabBarOverhang)};
 }
 
 MyActivity::RecordsLayout MyActivity::recordsLayout() const {
   const Rect body = bodyRect();
   const uint16_t uiPermille = renderer.uiViewport().scalePermille;
   const auto scaled = [uiPermille](const int value) { return value * uiPermille / 1000; };
-  RecordsLayout l;
-  // Header block stacked by real line heights: the serif "9h34" is taller than
-  // the fixed 52/82 offsets assumed, so the delta line and the wave used to be
-  // painted through the digits whenever there was weekly reading time.
+  const int lineS = renderer.getLineHeight(SMALL_FONT_ID);
   const int line10 = renderer.getLineHeight(UI_10_FONT_ID);
+  const int line12 = renderer.getLineHeight(UI_12_FONT_ID);
+  const int line14 = renderer.getLineHeight(NOTOSERIF_14_FONT_ID);
   const int bigLine = renderer.getLineHeight(NOTOSERIF_TITLE_FONT_ID);
-  l.titleY = body.y + scaled(28);
-  l.bigY = l.titleY + line10 + 4;
-  l.deltaY = l.bigY + bigLine - 2;
-  l.waveY = l.deltaY + line10 + 8;
-  l.barsTop = std::max(body.y + scaled(150), l.waveY + 16);
-  const int bottomLimit = body.y + body.height - 52 - 8;  // session line + air
-  // The absolute stack (baseline 104, 24 px heat cells, three book rows and the
-  // achievements row) needs 872 px plus the 52 px session line. Keep it
-  // byte-identical when the logical viewport is at least that tall.
-  constexpr int kBaseNeed = 872 + 52 + 8;
-  // The header stack can push the bars below the authored 150 px; everything
-  // below moves with it so the month title never lands on the weekday labels.
-  const int headerPush = l.barsTop - (body.y + scaled(150));
-  if (body.height >= kBaseNeed) {
-    l.heatTop = body.y + scaled(300) + headerPush;
-    l.listTop = body.y + scaled(508) + headerPush;
-    l.moreY = body.y + scaled(816) + headerPush;
-    return l;
+  const int vPad = 16;
+  const int cardPad = scaled(18);
+
+  RecordsLayout l;
+  l.x = body.x + kMargin;
+  l.w = body.width - kMargin * 2;
+  // The mock screen is 372 css wide against this 684 px panel (~1.84x), so its
+  // 26 px date cell is ~48 px here. Both grow with the UI font: the extra-large
+  // faces make a fixed cell put the number on top of the today dot.
+  l.cellSize = std::max(48, line10 + 22);
+  l.cellPitch = l.cellSize + l.cellGap;
+  // Cover-driven row (~42 css cover + padding), floored so a wrapped XL text
+  // stack keeps its two lines apart.
+  l.bookRowH = std::max(112, line12 + lineS + 44);
+  l.achH = line10 + line14 + 40;
+
+  const time_t now = time(nullptr);
+  const bool clock = validClock();
+  const uint32_t today = clock ? dayOrdinalFor(now) : 0;
+  MonthGrid grid;
+  if (clock) {
+    grid = monthGridFor(today);
+  } else {
+    // Without a valid clock the calendar still gets a deterministic month so
+    // the page keeps its shape; the day cells simply carry no entries.
+    grid.firstSlot = (weekdayOf(0) + 6) % 7;
   }
-  const int deficit = kBaseNeed - body.height;
-  l.barMaxH = std::clamp(96 - deficit / 3, 36, 96);
-  l.cellPitch = std::clamp(24 - deficit / 24, 16, 24);
-  l.heatTop = l.barsTop + l.barMaxH + 8 + 46;
-  l.listTop = l.heatTop + 34 + 7 * l.cellPitch + 6;
-  l.moreY = std::min(body.y + scaled(816) + headerPush, bottomLimit - 56);
-  const int rowsTop = l.listTop + 32;
-  if (l.moreY <= rowsTop + 44) l.moreY = 0;
-  const int rowsBottom = l.moreY > 0 ? l.moreY - 12 : bottomLimit;
-  l.rows = std::clamp((rowsBottom - rowsTop) / 88, 0, 3);
+  l.monthFirstOrdinal = grid.firstOrdinal;
+  l.monthDays = grid.days;
+  l.firstSlot = grid.firstSlot;
+
+  int y = 0;
+
+  // 1. Weekly overview card.
+  l.ovBarMaxH = 88;
+  l.ovLabelY = y + vPad;
+  l.ovBigY = l.ovLabelY + lineS + 2;
+  l.ovBarsTop = l.ovBigY + bigLine + 6;
+  l.ovBaseline = l.ovBarsTop + lineS + 6 + l.ovBarMaxH;
+  l.ovWeekLabelY = l.ovBaseline + 4;
+  l.overviewY = y;
+  l.overviewH = l.ovWeekLabelY + lineS + vPad - y;
+  y += l.overviewH + scaled(10);
+
+  // 2. Month density: heading row, card (weekday header, grid, detail bar).
+  l.densityTitleY = y;
+  {
+    int year = 0;
+    unsigned month = 0;
+    unsigned dom = 0;
+    const int titleW =
+        renderer.getTextWidth(NOTOSERIF_14_FONT_ID, I18N.get(StrId::STR_READING_HEATMAP), EpdFontFamily::BOLD);
+    int monthW = 0;
+    if (clock && TimeUtils::getDateFromDayOrdinal(today, year, month, dom)) {
+      const std::string monthText = ReadingStatsAnalytics::formatMonthLabel(year, month);
+      monthW = renderer.getTextWidth(UI_10_FONT_ID, monthText.c_str()) + 12;
+    }
+    int legendW = 0;
+    int index = 0;
+    for (const char* label : {"0", "<30", "30-60", ">60"}) {
+      legendW += 16 + 6 + renderer.getTextWidth(UI_10_FONT_ID, label) + (index == 3 ? 0 : 10);
+      ++index;
+    }
+    l.legendInline = l.x + titleW + monthW + 16 + legendW <= l.x + l.w;
+  }
+  y += line10 + 4;
+  l.legendY = l.densityTitleY;
+  if (!l.legendInline) {
+    l.legendY = y;
+    y += line10 + 6;
+  }
+  l.densityCardY = y;
+  l.calHeaderY = l.densityCardY + cardPad;
+  l.gridY = l.calHeaderY + line10 + 8;
+  const int gridRows = (l.firstSlot + l.monthDays + 6) / 7;
+  const int gridBottom = l.gridY + gridRows * l.cellPitch;
+  l.detailY = gridBottom + 6;
+  l.densityCardH = l.detailY + line10 + cardPad - l.densityCardY;
+  y += l.densityCardH + scaled(16);
+
+  // 3. Wave ornament between the month and the book card.
+  l.waveY = y;
+  y += 10 + scaled(16);
+
+  // 4. Book breakdown: the same month filter the rows read from.
+  l.booksTitleY = y;
+  y += line10 + 8;
+  l.booksCardY = y;
+  const int count = static_cast<int>(monthBooks().size());
+  l.rows = std::clamp(count, 0, 4);
+  const int drawnRows = std::max(1, l.rows);
+  y += drawnRows * l.bookRowH + scaled(14);
+
+  // 5. Reading profile and achievements.
+  l.achY = y;
+  l.contentH = l.achY + l.achH + scaled(12);
   return l;
 }
 
-Rect MyActivity::cardRect(const int index) const {
-  const Rect body = bodyRect();
-  // Quick pills (14), search row (52), then 18 px of air before the cards.
-  // The old top left only 4 px between the search field and the cards.
-  const int top = body.y + kQuickH + 20 + 52 + 18;
-  // Two cards fill the content axis exactly. The fixed 292 pair was 604 wide
-  // inside a 594 content band, so the grid ended 9-10 px past the right margin
-  // (left 45 / right 36 on a 684 px screen).
-  const int w = (body.width - kMargin * 2 - kCardGapX) / 2;
-  // A UI scale above 100% shrinks the logical viewport, so the 296 px tiles
-  // plus the about row no longer fit. Keep 296 whenever it does, and shrink the
-  // tiles (their rows follow) instead of drawing under the tab bar.
-  constexpr int kAboutBlock = 16 + 64;
-  const int avail = body.y + body.height - 8 - top - kAboutBlock - kCardGapY;
-  const int h = std::clamp(avail / 2, kCardHeader + 3 * 48, kCardH);
-  return Rect{body.x + kMargin + (index % 2) * (w + kCardGapX),
-              top + (index / 2) * (h + kCardGapY), w, h};
-}
-
-Rect MyActivity::cardRowRect(const int card, const int row) const {
-  const Rect r = cardRect(card);
-  const int rowH = std::max(48, (r.height - kCardHeader) / 3);
-  return Rect{r.x, r.y + kCardHeader + row * rowH, r.width, rowH};
-}
-
-Rect MyActivity::quickPillRect(const int index) const {
-  const Rect body = bodyRect();
-  // Fill the card axis: the old fixed 220/120/220 row stopped 24 px short of
-  // the card grid's right edge. The middle pill keeps a fixed width (it only
-  // holds "Bluetooth"); the two status pills share the remainder.
-  constexpr int kGap = 10;
-  constexpr int kMidW = 120;
-  const int available = body.width - kMargin * 2;
-  const int sideW = std::max(80, (available - kGap * 2 - kMidW) / 2);
-  int x = body.x + kMargin;
-  for (int i = 0; i < index; ++i) x += (i == 1 ? kMidW : sideW) + kGap;
-  return Rect{x, body.y + 14, index == 1 ? kMidW : sideW, 44};
-}
-
-Rect MyActivity::searchRowRect() const {
-  const Rect body = bodyRect();
-  return Rect{body.x + kMargin, body.y + kQuickH + 20, body.width - kMargin * 2, 52};
-}
-
-Rect MyActivity::aboutRect() const {
-  const Rect body = bodyRect();
-  const Rect last = cardRect(3);
-  return Rect{body.x + kMargin, last.y + last.height + 16, body.width - kMargin * 2, 64};
+std::vector<std::pair<uint64_t, const ReadingBookStats*>> MyActivity::monthBooks() const {
+  std::vector<std::pair<uint64_t, const ReadingBookStats*>> books;
+  if (!validClock()) return books;
+  const MonthGrid grid = monthGridFor(dayOrdinalFor(time(nullptr)));
+  const uint32_t last = grid.firstOrdinal + static_cast<uint32_t>(grid.days) - 1U;
+  for (const auto& book : READING_STATS.getBooks()) {
+    uint64_t ms = 0;
+    for (const auto& day : book.readingDays) {
+      if (day.dayOrdinal >= grid.firstOrdinal && day.dayOrdinal <= last) ms += day.readingMs;
+    }
+    if (ms > 0) books.push_back({ms, &book});
+  }
+  std::sort(books.begin(), books.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+  if (books.size() > 4) books.resize(4);
+  return books;
 }
 
 Rect MyActivity::toolCellRect(const int index) const {
@@ -325,24 +342,28 @@ int MyActivity::toolCount() const {
 
 void MyActivity::drawTabs() {
   const Rect content = pageContentRect();
-  renderer.drawLine(content.x + kMargin, content.y + kTabH - 1, content.x + content.width - kMargin,
-                    content.y + kTabH - 1, true);
-  const char* labels[kTabCount] = {I18N.get(StrId::STR_MY_TAB_RECORDS), I18N.get(StrId::STR_MY_TAB_TOOLS),
-                                   I18N.get(StrId::STR_SETTINGS_TITLE)};
-  for (int i = 0; i < kTabCount; ++i) {
-    const Rect r = tabRect(i);
+  const char* labels[kChipCount] = {I18N.get(StrId::STR_MY_TAB_RECORDS), I18N.get(StrId::STR_MY_TAB_TOOLS),
+                                    I18N.get(StrId::STR_SETTINGS_TITLE)};
+  // Design 09's chip row: 记录/工具 are page chips (the active one inverts),
+  // 设置 sits at the right edge as a quiet outlined chip with a chevron.
+  constexpr int16_t chipH = 52;
+  const int16_t chipY = static_cast<int16_t>(content.y + (kTabH - chipH) / 2);
+  for (int i = 0; i < kChipCount; ++i) {
+    const Rect slot = tabRect(i);
     const bool on = static_cast<int>(tab_) == i;
-    renderer.drawText(UI_12_FONT_ID, r.x, r.y + 26, labels[i], true,
-                      on ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
-    if (on) {
-      const int w = renderer.getTextWidth(UI_12_FONT_ID, labels[i], EpdFontFamily::BOLD);
-      // Derive the bar from the glyph bottom. The fixed `kTabH - 18` was drawn
-      // for the 12 pt font; the UI_12 role is 16 pt now and the bar covered the
-      // bottom 5 px of the characters (device feedback 2026-11-04).
-      const int textY = r.y + 26;
-      const int underlineY = textY + renderer.getFontAscenderSize(UI_12_FONT_ID) + 6;
-      renderer.fillRoundedRect(r.x, underlineY, w, 3, 1, Color::Black);
+    const bool isPageChip = i < 2;
+    const char* label = labels[i];
+    const EpdFontFamily::Style style = on ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR;
+    const int textW = renderer.getTextWidth(UI_12_FONT_ID, label, style);
+    const int16_t chipW = static_cast<int16_t>(textW + 40 + (isPageChip ? 0 : 16));
+    if (on && isPageChip) {
+      renderer.fillRoundedRect(slot.x, chipY, chipW, chipH, chipH / 2, Color::Black);
+    } else {
+      renderer.drawRoundedRect(slot.x, chipY, chipW, chipH, 2, chipH / 2, true);
     }
+    const int textY = chipY + (chipH - renderer.getLineHeight(UI_12_FONT_ID)) / 2;
+    renderer.drawText(UI_12_FONT_ID, slot.x + 20, textY, label, !(on && isPageChip), style);
+    if (!isPageChip) drawChevron(renderer, slot.x + chipW - 22, chipY + chipH / 2 - 6);
   }
 }
 
@@ -356,216 +377,346 @@ void MyActivity::drawWaveLine(const int x, const int y, const int width) {
   }
 }
 
-void MyActivity::drawRipples(const int x, const int y, const int maxRadius) {
-  for (int radius = maxRadius / 3; radius <= maxRadius; radius += maxRadius / 3) {
-    renderer.drawArc(radius, x, y, -1, -1, 1, true);
-  }
-}
-
 // ---------------------------------------------------------------- Records --
 void MyActivity::drawRecords() {
   const Rect body = bodyRect();
-  const int x = body.x + kMargin;
-  const int w = body.x + body.width - kMargin - x;
-  const uint64_t weekMs = READING_STATS.getRecentReadingMs(7);
-  const uint64_t prevMs = READING_STATS.getRecentReadingMs(14) - weekMs;
-  const time_t now = time(nullptr);
-  const bool clock = validClock();
-  const uint32_t today = clock ? dayOrdinalFor(now) : 0;
-
   const RecordsLayout layout = recordsLayout();
-  renderer.drawText(UI_10_FONT_ID, x, layout.titleY, tr(STR_READING_WEEKLY), true, EpdFontFamily::BOLD);
-  if (clock) {
-    struct tm local {};
-    localtime_r(&now, &local);
-    const int mondayOffset = (weekdayOf(today) + 6) % 7;
-    const uint32_t monday = today - static_cast<uint32_t>(mondayOffset);
-    int y1 = 0, y2 = 0;
-    unsigned m1 = 0, m2 = 0, d1 = 0, d2 = 0;
-    char range[32] = {};
-    if (TimeUtils::getDateFromDayOrdinal(monday, y1, m1, d1) &&
-        TimeUtils::getDateFromDayOrdinal(today, y2, m2, d2)) {
-      std::snprintf(range, sizeof(range), "%u.%u – %u.%u", m1, d1, m2, d2);
-      const int rw = renderer.getTextWidth(UI_10_FONT_ID, range);
-      renderer.drawText(UI_10_FONT_ID, x + w - rw, layout.titleY, range);
-    }
-  }
+  const int maxScroll = std::max(0, layout.contentH - body.height);
+  recordsScroll_ = std::clamp(recordsScroll_, 0, maxScroll);
+  const int top = body.y - recordsScroll_;
+  const int x = layout.x;
+  const int w = layout.w;
+  const int pad = 24;
+  const uint16_t uiPermille = renderer.uiViewport().scalePermille;
+  const int cardPad = 18 * uiPermille / 1000;
+  const int lineS = renderer.getLineHeight(SMALL_FONT_ID);
+  const int line10 = renderer.getLineHeight(UI_10_FONT_ID);
+  const int line12 = renderer.getLineHeight(UI_12_FONT_ID);
+  const int line14 = renderer.getLineHeight(NOTOSERIF_14_FONT_ID);
 
-  const std::string big = compactDuration(weekMs);
-  renderer.drawText(NOTOSERIF_TITLE_FONT_ID, x, layout.bigY, big.c_str(), true, EpdFontFamily::BOLD);
-  const int bigW = renderer.getTextWidth(NOTOSERIF_TITLE_FONT_ID, big.c_str(), EpdFontFamily::BOLD);
-  if (prevMs > 0) {
-    const int delta = static_cast<int>(static_cast<int64_t>(weekMs - prevMs) * 100 / static_cast<int64_t>(prevMs));
-    char deltaText[32];
-    std::snprintf(deltaText, sizeof(deltaText), "%+d%%", delta);
-    char vs[64];
-    std::snprintf(vs, sizeof(vs), I18N.get(StrId::STR_VS_LAST_WEEK_FMT), deltaText);
-    renderer.drawText(UI_10_FONT_ID, x + bigW + 18, layout.deltaY, vs);
-  }
-  drawWaveLine(x, layout.waveY, w);
+  GfxRenderer::ClipScope clip(renderer, body.x, body.y, body.width, body.height);
 
-  // Seven day columns.
-  const int barsTop = layout.barsTop;
-  const int baseline = barsTop + layout.barMaxH + 8;
-  const int colW = w / 7;
-  std::array<uint64_t, 7> weekMsDays{};
-  uint64_t maxMs = 1;
+  const bool clock = validClock();
+  const uint32_t today = clock ? dayOrdinalFor(time(nullptr)) : 0;
+  const uint32_t monday = clock ? today - static_cast<uint32_t>((weekdayOf(today) + 6) % 7) : 0;
+  std::array<uint64_t, 7> weekMs{};
   if (clock) {
     for (const auto& day : READING_STATS.getReadingDays()) {
-      if (day.dayOrdinal <= today && today - day.dayOrdinal < 7) {
-        weekMsDays[today - day.dayOrdinal] += day.readingMs;
-      }
+      if (day.dayOrdinal >= monday && day.dayOrdinal <= today) weekMs[day.dayOrdinal - monday] += day.readingMs;
     }
-    for (const uint64_t ms : weekMsDays) maxMs = std::max(maxMs, ms);
   }
+  uint64_t weekTotal = 0;
+  uint64_t weekMax = 1;
+  for (const uint64_t ms : weekMs) {
+    weekTotal += ms;
+    weekMax = std::max(weekMax, ms);
+  }
+  const uint64_t recent14 = READING_STATS.getRecentReadingMs(14);
+  const uint64_t prevTotal = recent14 > weekTotal ? recent14 - weekTotal : 0;
+
+  // 1. Weekly overview card: serif duration, delta pill, daily average and the
+  // streak on the right, then seven value-labelled bars.
+  const Rect overview{x, top + layout.overviewY, w, layout.overviewH};
+  GUI.drawCardFrame(renderer, overview, false);
+  renderer.drawText(UI_10_FONT_ID, x + pad, top + layout.ovLabelY, I18N.get(StrId::STR_READING_WEEKLY));
+  const std::string weekText = ReadingStatsAnalytics::formatDurationHm(weekTotal);
+  renderer.drawText(NOTOSERIF_TITLE_FONT_ID, x + pad, top + layout.ovBigY, weekText.c_str(), true,
+                    EpdFontFamily::BOLD);
+
+  const std::string avgText =
+      std::string(I18N.get(StrId::STR_DASH_AVG)) + " " + ReadingStatsAnalytics::formatDurationHm(weekTotal / 7);
+  char streakText[48];
+  std::snprintf(streakText, sizeof(streakText), I18N.get(StrId::STR_JJWXC_STREAK_FMT),
+                static_cast<int>(READING_STATS.getCurrentStreakDays()));
+  const int avgW = renderer.getTextWidth(UI_10_FONT_ID, avgText.c_str());
+  const int streakW = renderer.getTextWidth(UI_10_FONT_ID, streakText);
+  const int rightColW = std::max(avgW, streakW);
+  renderer.drawText(UI_10_FONT_ID, x + w - pad - avgW, top + layout.ovLabelY, avgText.c_str());
+  renderer.drawText(UI_10_FONT_ID, x + w - pad - streakW, top + layout.ovLabelY + line10 + 2, streakText);
+
+  if (prevTotal > 0) {
+    const int delta = static_cast<int>((static_cast<int64_t>(weekTotal) - static_cast<int64_t>(prevTotal)) * 100 /
+                                       static_cast<int64_t>(prevTotal));
+    char deltaText[16];
+    std::snprintf(deltaText, sizeof(deltaText), "%+d%%", delta);
+    const int deltaW = renderer.getTextWidth(UI_10_FONT_ID, deltaText);
+    const int pillW = deltaW + 20;
+    const int pillH = line10 + 8;
+    const int weekW = renderer.getTextWidth(NOTOSERIF_TITLE_FONT_ID, weekText.c_str(), EpdFontFamily::BOLD);
+    const int pillX = x + pad + weekW + 14;
+    if (pillX + pillW <= x + w - pad - rightColW - 8) {
+      const int pillY = top + layout.ovBigY + (renderer.getLineHeight(NOTOSERIF_TITLE_FONT_ID) - pillH) / 2;
+      renderer.drawRoundedRect(pillX, pillY, pillW, pillH, 2, pillH / 2, true);
+      renderer.drawText(UI_10_FONT_ID, pillX + 10, pillY + (pillH - line10) / 2, deltaText);
+    }
+  }
+
+  const int colW = (w - pad * 2) / 7;
+  const int barW = std::max(10, std::min(33, colW - 14));
+  const int trackTop = top + layout.ovBarsTop + lineS + 6;
+  const int baseline = trackTop + layout.ovBarMaxH;
   for (int i = 0; i < 7; ++i) {
-    const size_t daysAgo = 6 - static_cast<size_t>(i);
-    const uint64_t ms = clock ? weekMsDays[daysAgo] : 0;
-    const int h = ms == 0 ? 4 : 4 + static_cast<int>(ms * layout.barMaxH / maxMs);
-    const int bx = x + i * colW + (colW - 44) / 2;
-    if (i == 6) {
-      renderer.fillRoundedRect(bx, baseline - h, 44, h, 4, Color::Black);
+    const int cx = x + pad + i * colW + colW / 2;
+    const uint64_t ms = clock ? weekMs[i] : 0;
+    const bool isToday = clock && (monday + static_cast<uint32_t>(i) == today);
+    char mins[8];
+    std::snprintf(mins, sizeof(mins), "%llu", static_cast<unsigned long long>(ms / 60000));
+    const int mw = renderer.getTextWidth(UI_10_FONT_ID, mins);
+    renderer.drawText(UI_10_FONT_ID, cx - mw / 2, top + layout.ovBarsTop, mins);
+    const int h = ms == 0 ? 6 : std::clamp(static_cast<int>(ms * layout.ovBarMaxH / weekMax), 10, layout.ovBarMaxH);
+    const int bx = cx - barW / 2;
+    // Mock bars stand on the baseline: only the top corners round (rounded-t),
+    // the foot stays square where it meets the day label.
+    if (isToday) {
+      renderer.fillRoundedRect(bx, baseline - h, barW, h, 3, true, true, false, false, Color::Black);
     } else {
-      renderer.fillRoundedRect(bx, baseline - h, 44, h, 4, Color::LightGray);
+      renderer.fillRoundedRect(bx, baseline - h, barW, h, 3, true, true, false, false, Color::LightGray);
+      renderer.drawRoundedRect(bx, baseline - h, barW, h, 2, 3, true, true, false, false, true);
     }
-    if (clock) {
-      const uint32_t ordinal = today - static_cast<uint32_t>(daysAgo);
-      int year = 0;
-      unsigned month = 0;
-      unsigned dom = 0;
-      if (TimeUtils::getDateFromDayOrdinal(ordinal, year, month, dom)) {
-        char label[8];
-        std::snprintf(label, sizeof(label), "%u", dom);
-        const int lw = renderer.getTextWidth(UI_10_FONT_ID, label);
-        renderer.drawText(UI_10_FONT_ID, bx + 22 - lw / 2, baseline + 8, label);
-      }
-    }
+    const char* weekday = shortWeekdayMondayFirst(i);
+    const auto style = isToday ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR;
+    const int ww = renderer.getTextWidth(UI_10_FONT_ID, weekday, style);
+    renderer.drawText(UI_10_FONT_ID, cx - ww / 2, top + layout.ovWeekLabelY, weekday, true, style);
   }
 
-  // Month heatmap: 7 rows (Sun..Sat) x week columns.
-  const int hmTop = layout.heatTop;
-  const int cellPitch = layout.cellPitch;
-  const int cellSize = cellPitch - 4;
-  renderer.drawText(UI_10_FONT_ID, x, hmTop, tr(STR_HEATMAP_MONTH), true, EpdFontFamily::BOLD);
+  // 2. Month density: serif heading + month label, four-step legend, then the
+  // full calendar (weekday header, every date cell, today dot, selection ring)
+  // and the interactive day bar.
+  const int densityTitleY = top + layout.densityTitleY;
+  const char* densityTitle = I18N.get(StrId::STR_READING_HEATMAP);
+  renderer.drawText(NOTOSERIF_14_FONT_ID, x, densityTitleY, densityTitle, true, EpdFontFamily::BOLD);
+  const int densityTitleW = renderer.getTextWidth(NOTOSERIF_14_FONT_ID, densityTitle, EpdFontFamily::BOLD);
+  int year = 0;
+  unsigned month = 0;
+  unsigned dom = 0;
+  if (clock && TimeUtils::getDateFromDayOrdinal(today, year, month, dom)) {
+    const std::string monthText = ReadingStatsAnalytics::formatMonthLabel(year, month);
+    renderer.drawText(UI_10_FONT_ID, x + densityTitleW + 12, densityTitleY + (line14 - line10) - 2, monthText.c_str());
+  }
+
+  const char* legendLabels[4] = {"0", "<30", "30-60", ">60"};
+  int legendTextW[4] = {};
+  int legendW = 0;
+  for (int i = 0; i < 4; ++i) {
+    legendTextW[i] = renderer.getTextWidth(UI_10_FONT_ID, legendLabels[i]);
+    legendW += 16 + 6 + legendTextW[i] + (i == 3 ? 0 : 10);
+  }
+  // The heading row holds the legend at 100%; at a larger scale it takes its
+  // own line (reserved by recordsLayout) instead of being dropped.
   {
-    const char* less = tr(STR_LESS);
-    const char* more = tr(STR_MORE);
-    const int moreW = renderer.getTextWidth(UI_10_FONT_ID, more);
-    const int lessW = renderer.getTextWidth(UI_10_FONT_ID, less);
-    const int legendW = lessW + 8 + 3 * 16 + 2 * 6 + 8 + moreW;
     int lx = x + w - legendW;
-    renderer.drawText(UI_10_FONT_ID, lx, hmTop, less);
-    lx += lessW + 8;
-    for (int i = 0; i < 3; ++i) {
-      renderer.fillRect(lx, hmTop + 2, 16, 16, i == 1 ? true : false);
-      if (i == 1) renderer.fillRect(lx, hmTop + 2, 16, 16, true);
-      if (i == 0) renderer.fillRect(lx + 2, hmTop + 4, 12, 12, false);
-      lx += 22;
-    }
-    renderer.drawText(UI_10_FONT_ID, lx + 2, hmTop, more);
-  }
-
-  if (clock) {
-    int year = 0;
-    unsigned month = 0, dom = 0;
-    TimeUtils::getDateFromDayOrdinal(today, year, month, dom);
-    const uint32_t first = today - (dom - 1U);
-    const uint32_t days = ordinalDaysInMonth(first);
-    const int firstWeekday = weekdayOf(first);
-    const int columns = (firstWeekday + static_cast<int>(days) + 6) / 7;
-    const int gridW = columns * cellSize + (columns - 1) * 4;
-    const int gx = x + (w - gridW) / 2;
-    const int gy = hmTop + 34;
-    for (uint32_t d = 0; d < days; ++d) {
-      const uint32_t ordinal = first + d;
-      const int slot = firstWeekday + static_cast<int>(d);
-      const int col = slot / 7;
-      const int row = slot % 7;
-      int year2 = 0;
-      unsigned month2 = 0, dom2 = 0;
-      TimeUtils::getDateFromDayOrdinal(ordinal, year2, month2, dom2);
-      uint64_t minutes = 0;
-      for (const auto& day : READING_STATS.getReadingDays()) {
-        if (day.dayOrdinal == ordinal) {
-          minutes = day.readingMs / 60000;
-          break;
-        }
+    const int swatchY = top + layout.legendY + (layout.legendInline ? (line14 - 16) / 2 : (line10 - 16) / 2);
+    for (int i = 0; i < 4; ++i) {
+      switch (i) {
+        case 1: renderer.fillRoundedRect(lx, swatchY, 16, 16, 2, Color::LightGray); break;
+        case 2: renderer.fillRoundedRect(lx, swatchY, 16, 16, 2, Color::DarkGray); break;
+        case 3: renderer.fillRoundedRect(lx, swatchY, 16, 16, 2, Color::Black); break;
+        default: break;
       }
-      const int cx = gx + col * cellPitch;
-      const int cy = gy + row * cellPitch;
-      if (minutes == 0) {
-        renderer.drawRoundedRect(cx, cy, cellSize, cellSize, 2, 2, true);
-      } else if (minutes < 15) {
-        renderer.fillRoundedRect(cx, cy, cellSize, cellSize, 2, Color::LightGray);
-      } else if (minutes < 45) {
-        renderer.fillRoundedRect(cx, cy, cellSize, cellSize, 2, Color::DarkGray);
-      } else {
-        renderer.fillRoundedRect(cx, cy, cellSize, cellSize, 2, Color::Black);
-      }
+      renderer.drawRoundedRect(lx, swatchY, 16, 16, 2, 2, true);
+      renderer.drawText(UI_10_FONT_ID, lx + 22, swatchY + (16 - line10) / 2, legendLabels[i]);
+      lx += 16 + 6 + legendTextW[i] + 10;
     }
   }
 
-  // Books with reading time this week.
-  const int listTop = layout.listTop;
-  renderer.drawText(UI_10_FONT_ID, x, listTop, tr(STR_BOOK_BREAKDOWN), true, EpdFontFamily::BOLD);
-  std::vector<std::pair<uint64_t, const ReadingBookStats*>> weekly;
-  const uint32_t weekStart = clock ? today - 6 : 0;
-  for (const auto& book : READING_STATS.getBooks()) {
-    uint64_t ms = 0;
-    for (const auto& day : book.readingDays) {
-      if (!clock || (day.dayOrdinal >= weekStart && day.dayOrdinal <= today)) ms += day.readingMs;
-    }
-    if (ms > 0) weekly.push_back({ms, &book});
-  }
-  std::sort(weekly.begin(), weekly.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
-  const size_t maxRows = static_cast<size_t>(std::max(0, layout.rows));
-  if (weekly.size() > maxRows) weekly.resize(maxRows);
-  const int listHeaderY = listTop;
-  {
-    char count[32];
-    std::snprintf(count, sizeof(count), I18N.get(StrId::STR_BOOKS_THIS_WEEK_FMT),
-                  static_cast<unsigned>(weekly.size()));
-    const int cw = renderer.getTextWidth(UI_10_FONT_ID, count);
-    renderer.drawText(UI_10_FONT_ID, x + w - cw, listHeaderY, count);
-  }
-  int rowY = listTop + 32;
-  for (const auto& entry : weekly) {
-    const ReadingBookStats* book = entry.second;
-    renderer.drawRect(x, rowY + 10, 44, 62, 2, true);
-    drawMaskIcon(renderer, icon_book_48, x + 8, rowY + 26, 28);
-    const std::string title = renderer.truncatedText(UI_12_FONT_ID, book->title.c_str(), w - 44 - 60 - 72,
-                                                     EpdFontFamily::BOLD);
-    renderer.drawText(UI_12_FONT_ID, x + 60, rowY + 16, title.c_str(), true, EpdFontFamily::BOLD);
-    char meta[64];
-    std::snprintf(meta, sizeof(meta), "%u%%", static_cast<unsigned>(book->lastProgressPercent));
-    renderer.drawText(UI_10_FONT_ID, x + 60, rowY + 48, meta);
-    const std::string time = compactDuration(entry.first);
-    const int tw = renderer.getTextWidth(UI_10_FONT_ID, time.c_str());
-    renderer.drawText(UI_10_FONT_ID, x + w - tw, rowY + 30, time.c_str());
-    renderer.drawLine(x, rowY + 84, x + w, rowY + 84, true);
-    rowY += 88;
-  }
-
-  // Achievements and the reading profile live behind their own page; this
-  // quiet row keeps them reachable from the chart without another card.
-  const int moreY = layout.moreY;
-  if (moreY > 0 && moreY + 56 <= body.y + body.height - 52) {
-    renderer.drawLine(x, moreY, x + w, moreY, true);
-    drawMaskIcon(renderer, icon_trophy_48, x, moreY + 12, 24);
-    renderer.drawText(UI_10_FONT_ID, x + 36, moreY + 14, tr(STR_ACHIEVEMENTS_PROFILE), true,
+  const Rect density{x, top + layout.densityCardY, w, layout.densityCardH};
+  GUI.drawCardFrame(renderer, density, false);
+  const int gridX = x + cardPad;
+  const int cellW = (w - cardPad * 2 - layout.cellGap * 6) / 7;
+  const int gridWidth = cellW * 7 + layout.cellGap * 6;
+  const int headerY = top + layout.calHeaderY;
+  for (int i = 0; i < 7; ++i) {
+    const char* weekday = shortWeekdayMondayFirst(i);
+    const int ww = renderer.getTextWidth(UI_10_FONT_ID, weekday, EpdFontFamily::BOLD);
+    renderer.drawText(UI_10_FONT_ID, gridX + i * (cellW + layout.cellGap) + (cellW - ww) / 2, headerY, weekday, true,
                       EpdFontFamily::BOLD);
-    drawChevron(renderer, x + w - 10, moreY + 18);
+  }
+  const int gridTop = top + layout.gridY;
+  renderer.drawLine(gridX, gridTop - 5, gridX + gridWidth, gridTop - 5, true);
+
+  std::vector<uint16_t> dayMinutes(static_cast<size_t>(layout.monthDays), 0);
+  if (clock) {
+    const uint32_t last = layout.monthFirstOrdinal + static_cast<uint32_t>(layout.monthDays) - 1U;
+    for (const auto& day : READING_STATS.getReadingDays()) {
+      if (day.dayOrdinal >= layout.monthFirstOrdinal && day.dayOrdinal <= last) {
+        const uint64_t minutes = day.readingMs / 60000;
+        dayMinutes[day.dayOrdinal - layout.monthFirstOrdinal] =
+            static_cast<uint16_t>(std::min<uint64_t>(minutes, 60000));
+      }
+    }
+  }
+  uint32_t selected = selectedDayOrdinal_;
+  if (selected < layout.monthFirstOrdinal ||
+      selected >= layout.monthFirstOrdinal + static_cast<uint32_t>(layout.monthDays)) {
+    const bool todayInside = clock && today >= layout.monthFirstOrdinal &&
+                             today < layout.monthFirstOrdinal + static_cast<uint32_t>(layout.monthDays);
+    selected = todayInside ? today : layout.monthFirstOrdinal;
+    selectedDayOrdinal_ = selected;
+  }
+  for (int d = 0; d < layout.monthDays; ++d) {
+    const int slot = layout.firstSlot + d;
+    const int cx = gridX + (slot % 7) * (cellW + layout.cellGap);
+    const int cy = gridTop + (slot / 7) * layout.cellPitch;
+    const uint32_t ordinal = layout.monthFirstOrdinal + static_cast<uint32_t>(d);
+    const int minutes = dayMinutes[static_cast<size_t>(d)];
+    const bool dense = minutes > 60;
+    if (minutes > 0) {
+      renderer.fillRoundedRect(cx, cy, cellW, layout.cellSize, 9,
+                               minutes < 30 ? Color::LightGray : minutes <= 60 ? Color::DarkGray : Color::Black);
+    }
+    renderer.drawRoundedRect(cx, cy, cellW, layout.cellSize, dense ? 3 : 2, 9, true);
+    char cellText[4];
+    std::snprintf(cellText, sizeof(cellText), "%d", d + 1);
+    const int cw = renderer.getTextWidth(UI_10_FONT_ID, cellText);
+    renderer.drawText(UI_10_FONT_ID, cx + (cellW - cw) / 2, cy + (layout.cellSize - line10) / 2, cellText, !dense);
+    if (clock && ordinal == today) {
+      // The mock's 4 css dot sits at the cell's bottom edge; sized and inset in
+      // px it clears the number's ink instead of melting into the last digit
+      // (device capture 2026-12-16: the dot cut through the 6 of "16").
+      constexpr int kDot = 8;
+      renderer.fillRoundedRect(cx + cellW / 2 - kDot / 2, cy + layout.cellSize - kDot - 3, kDot, kDot, kDot / 2,
+                               dense ? Color::White : Color::Black);
+    }
+    if (ordinal == selected) {
+      renderer.drawRoundedRect(cx - 2, cy - 2, cellW + 4, layout.cellSize + 4, 2, 11, true);
+    }
   }
 
-  // Session line at the foot. A compressed viewport puts it right against the
-  // tab bar's duck/ripple art, so lift it by the ornament's overhang.
-  const int sessionY = body.y + body.height - 52 - (body.height < 932 ? 20 : 0);
-  drawMaskIcon(renderer, icon_clock_48, x, sessionY + 2, 20);
-  renderer.drawText(UI_10_FONT_ID, x + 28, sessionY + 4, tr(STR_SESSION_READING));
-  const auto& session = READING_STATS.getLastSessionSnapshot();
-  const std::string sessionText = session.valid ? compactDuration(session.sessionMs) : std::string("--");
-  const int sw = renderer.getTextWidth(UI_10_FONT_ID, sessionText.c_str());
-  renderer.drawText(UI_10_FONT_ID, x + w - sw, sessionY + 4, sessionText.c_str());
+  const int detailTop = top + layout.detailY;
+  renderer.drawLine(gridX, detailTop, x + w - cardPad, detailTop, true);
+  std::string dayText = ReadingStatsAnalytics::formatDayOrdinalLabel(selected);
+  if (!dayText.empty()) dayText += " ";
+  dayText += I18N.get(kWeekdayMondayFirst[(weekdayOf(selected) + 6) % 7]);
+  renderer.drawText(UI_10_FONT_ID, gridX, detailTop + 6, dayText.c_str(), true, EpdFontFamily::BOLD);
+  const int dayTextW = renderer.getTextWidth(UI_10_FONT_ID, dayText.c_str(), EpdFontFamily::BOLD);
+  const auto dayEntry = ReadingStatsAnalytics::buildTimelineDayEntry(selected);
+  std::string dayValue;
+  if (dayEntry.totalReadingMs > 0) {
+    char buf[96];
+    std::snprintf(buf, sizeof(buf), "%s %s · %s %u", I18N.get(StrId::STR_TOTAL_TIME),
+                  ReadingStatsAnalytics::formatDurationHm(dayEntry.totalReadingMs).c_str(),
+                  I18N.get(StrId::STR_BOOKS_READ), static_cast<unsigned>(dayEntry.booksReadCount));
+    dayValue = buf;
+  } else {
+    dayValue = tr(STR_NO_READING_DAY);
+  }
+  const int valueRoom = (x + w - cardPad) - (gridX + dayTextW + 12);
+  if (valueRoom > 24) {
+    const std::string shown = renderer.truncatedText(UI_10_FONT_ID, dayValue.c_str(), valueRoom);
+    const int vw = renderer.getTextWidth(UI_10_FONT_ID, shown.c_str());
+    renderer.drawText(UI_10_FONT_ID, x + w - cardPad - vw, detailTop + 6, shown.c_str());
+  }
+
+  // 3. Wave ornament.
+  drawWaveLine(x, top + layout.waveY + 5, w);
+
+  // 4. Book breakdown for the current month.
+  const int booksTitleY = top + layout.booksTitleY;
+  const char* booksTitle = I18N.get(StrId::STR_BOOK_BREAKDOWN);
+  renderer.drawText(NOTOSERIF_14_FONT_ID, x, booksTitleY, booksTitle, true, EpdFontFamily::BOLD);
+  const auto books = monthBooks();
+  const std::string monthCount =
+      std::string(" · ") + I18N.get(StrId::STR_HEATMAP_MONTH) + " " + std::to_string(books.size());
+  const int booksTitleW = renderer.getTextWidth(NOTOSERIF_14_FONT_ID, booksTitle, EpdFontFamily::BOLD);
+  renderer.drawText(UI_10_FONT_ID, x + booksTitleW + 4, booksTitleY + (line14 - line10) - 2, monthCount.c_str());
+
+  const int drawnRows = std::max(1, layout.rows);
+  const int cardTop = top + layout.booksCardY;
+  const Rect booksCard{x, cardTop, w, drawnRows * layout.bookRowH};
+  GUI.drawCardFrame(renderer, booksCard, false);
+  if (books.empty()) {
+    renderer.drawText(UI_10_FONT_ID, x + 20, cardTop + (layout.bookRowH - line10) / 2,
+                      I18N.get(StrId::STR_NO_READING_STATS));
+  }
+  constexpr int kRowPad = 18;
+  constexpr int kCoverW = 56;
+  constexpr int kCoverH = 78;
+  // The mock stacks a title line and a rail line inside the cover's height and
+  // centers that pair; a fixed top offset put the rail under the title's
+  // descenders at XL.
+  const int textBlock = line12 + 8 + line10;
+  int rowY = cardTop;
+  for (size_t i = 0; i < books.size(); ++i) {
+    const ReadingBookStats* book = books[i].second;
+    const int coverY = rowY + (layout.bookRowH - kCoverH) / 2;
+    renderer.drawRect(x + kRowPad, coverY, kCoverW, kCoverH, 2, true);
+    drawMaskIcon(renderer, icon_book_48, x + kRowPad + (kCoverW - 28) / 2, coverY + (kCoverH - 28) / 2, 28);
+
+    const int textX = x + kRowPad + kCoverW + 16;
+    const int rowRight = x + w - kRowPad;
+    const int titleY = rowY + (layout.bookRowH - textBlock) / 2;
+    const std::string duration = ReadingStatsAnalytics::formatDurationHm(books[i].first);
+    const int durationW = renderer.getTextWidth(UI_12_FONT_ID, duration.c_str(), EpdFontFamily::BOLD);
+    renderer.drawText(UI_12_FONT_ID, rowRight - durationW, titleY, duration.c_str(), true, EpdFontFamily::BOLD);
+
+    const char* source = sourceLabelForPath(book->path);
+    const int tagTextW = renderer.getTextWidth(UI_10_FONT_ID, source);
+    const int tagW = tagTextW + 12;
+    const int tagH = line10 + 4;
+    int titleMax = rowRight - durationW - 12 - textX;
+    const bool hasTag = tagW + 8 <= titleMax - 48;
+    if (hasTag) titleMax -= tagW + 8;
+    const std::string title =
+        renderer.truncatedText(UI_12_FONT_ID, book->title.c_str(), titleMax, EpdFontFamily::BOLD);
+    renderer.drawText(UI_12_FONT_ID, textX, titleY, title.c_str(), true, EpdFontFamily::BOLD);
+    if (hasTag) {
+      const int titleW = renderer.getTextWidth(UI_12_FONT_ID, title.c_str(), EpdFontFamily::BOLD);
+      const int tagX = textX + titleW + 8;
+      const int tagY = titleY + (line12 - tagH) / 2;
+      renderer.drawRoundedRect(tagX, tagY, tagW, tagH, 2, 2, true);
+      renderer.drawText(UI_10_FONT_ID, tagX + 6, tagY + (tagH - line10) / 2, source);
+    }
+
+    const int barY = titleY + line12 + 8;
+    const std::string meta = std::to_string(book->lastProgressPercent) + "% · " + relativeDayLabel(book->lastReadAt);
+    const int metaW = renderer.getTextWidth(UI_10_FONT_ID, meta.c_str());
+    const int barRight = rowRight - 18 - metaW - 10;
+    const int barW = std::max(40, barRight - textX);
+    constexpr int kRailH = 5;
+    renderer.fillRoundedRect(textX, barY, barW, kRailH, 2, Color::LightGray);
+    const int fillW = barW * std::min<int>(book->lastProgressPercent, 100) / 100;
+    if (fillW > 0) renderer.fillRoundedRect(textX, barY, fillW, kRailH, 2, Color::Black);
+    renderer.drawText(UI_10_FONT_ID, textX + barW + 10, barY + kRailH / 2 - line10 / 2, meta.c_str());
+    drawChevron(renderer, rowRight - 10, barY + kRailH / 2 - 6);
+
+    if (i + 1 < books.size()) {
+      renderer.drawLine(x + kRowPad, rowY + layout.bookRowH, x + w - kRowPad, rowY + layout.bookRowH, true);
+    }
+    rowY += layout.bookRowH;
+  }
+
+  // 5. Reading profile and achievements: a dithered outer card holding a
+  // paper panel, per the design's "画像与成就" footer.
+  const int achTop = top + layout.achY;
+  renderer.fillRoundedRect(x, achTop, w, layout.achH, 22, Color::LightGray);
+  constexpr int kInset = 10;
+  const int innerX = x + kInset;
+  const int innerY = achTop + kInset;
+  const int innerW = w - kInset * 2;
+  const int innerH = layout.achH - kInset * 2;
+  renderer.fillRoundedRect(innerX, innerY, innerW, innerH, 10, Color::White);
+  renderer.drawRoundedRect(innerX, innerY, innerW, innerH, 2, 10, true);
+  renderer.drawText(UI_10_FONT_ID, innerX + 16, innerY + 8, I18N.get(StrId::STR_READING_PROFILE));
+  int unlocked = 0;
+  constexpr size_t kAchievementCount = static_cast<size_t>(AchievementId::_COUNT);
+  for (size_t i = 0; i < kAchievementCount; ++i) {
+    if (ACHIEVEMENTS.getState(static_cast<AchievementId>(i)).unlocked) ++unlocked;
+  }
+  char badge[64];
+  std::snprintf(badge, sizeof(badge), "%s %d/%d", I18N.get(StrId::STR_ACHIEVEMENT_UNLOCKED), unlocked,
+                static_cast<int>(kAchievementCount));
+  renderer.drawText(NOTOSERIF_14_FONT_ID, innerX + 16, innerY + 8 + line10 + 4, badge, true, EpdFontFamily::BOLD);
+  drawChevron(renderer, innerX + innerW - 28, innerY + innerH / 2 - 6);
+
+  if (maxScroll > 0) {
+    const int railX = body.x + body.width - 6;
+    const int railTop = body.y + 8;
+    const int railH = body.height - 16;
+    renderer.fillRoundedRect(railX, railTop, 2, railH, 1, Color::LightGray);
+    const int thumbH = std::max(28, railH * body.height / layout.contentH);
+    const int thumbY = railTop + (recordsScroll_ * (railH - thumbH)) / maxScroll;
+    renderer.fillRoundedRect(railX - 2, thumbY, 6, thumbH, 3, Color::Black);
+  }
 }
 
 // ------------------------------------------------------------------ Tools --
@@ -613,19 +764,31 @@ void MyActivity::drawTools() {
 #endif
     }
 
-    if (i == toolSelected_) {
-      renderer.drawRoundedRect(cell.x - 2, cell.y - 2, cell.width + 4, cell.height + 4, 2, 16, true);
+    const bool selected = i == toolSelected_;
+    constexpr int tileRadius = 20;
+    if (selected) {
+      // Design 04: the selected tile is the eink-selected wash with a 2 px
+      // ink ring and leading ink bar; every other tile is a quiet outlined
+      // card on the paper.
+      {
+        const GfxRenderer::RoundedClipScope tileClip(renderer, cell.x, cell.y, cell.width, cell.height, tileRadius);
+        renderer.fillRectDither(cell.x, cell.y, cell.width, cell.height, Color::LightGray);
+        renderer.fillRect(cell.x, cell.y + 2, 7, std::max(0, cell.height - 4), true);
+      }
+      renderer.drawRoundedRect(cell.x, cell.y, cell.width, cell.height, 2, tileRadius, true);
+    } else {
+      renderer.fillRoundedRect(cell.x, cell.y, cell.width, cell.height, tileRadius, Color::White);
+      renderer.drawRoundedRect(cell.x, cell.y, cell.width, cell.height, 1, tileRadius, true);
     }
-    // The tile reserves 48 px (the layout was drawn around that box); draw at
-    // exactly 48. InxAppIcons::draw(scale=2) renders 64 px and pushed the label
-    // out of the tile.
-    constexpr int kIconPx = 48;
+    // The design's 20 px stroke glyph; at this panel's scale 36 keeps the same
+    // proportion to the 11 px label without crowding it.
+    constexpr int kIconPx = 36;
     const int ascender = renderer.getFontAscenderSize(UI_10_FONT_ID);
     // Bottom padding is measured from the glyph bottom, not from a fixed y: the
     // UI font is scalable (Compact..XL), so only an ink-relative anchor keeps
     // the label inside the tile.
     const int labelY = cell.y + cell.height - 14 - ascender;
-    const int iconY = cell.y + std::max(4, (labelY - cell.y - kIconPx) / 2);
+    const int iconY = cell.y + std::max(6, (labelY - cell.y - kIconPx) / 2);
     if (maskIcon != nullptr) {
       drawMaskIcon(renderer, *maskIcon, cell.x + (cell.width - kIconPx) / 2, iconY, kIconPx);
     } else {
@@ -633,174 +796,9 @@ void MyActivity::drawTools() {
     }
     const std::string label = renderer.truncatedText(UI_10_FONT_ID, title, cell.width - 8);
     const int labelW = renderer.getTextWidth(UI_10_FONT_ID, label.c_str());
-    renderer.drawText(UI_10_FONT_ID, cell.x + (cell.width - labelW) / 2, labelY, label.c_str());
+    renderer.drawText(UI_10_FONT_ID, cell.x + (cell.width - labelW) / 2, labelY, label.c_str(), true,
+                      selected ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
   }
-}
-
-// --------------------------------------------------------------- Settings --
-void MyActivity::drawQuickPills() {
-  const std::string wifi = wifiValue();
-  const char* labels[3] = {wifi.c_str(), tr(STR_BLUETOOTH), nullptr};
-  char sleep[48];
-  if (SETTINGS.sleepTimeoutMinutes >= CrossPointSettings::SLEEP_TIMEOUT_NEVER_MINUTES) {
-    // "Never" is the top of the value range, not a number of minutes; printing
-    // the raw value showed "31 min" instead of the never label the settings row
-    // already uses. The moon icon already says what the pill is about.
-    std::snprintf(sleep, sizeof(sleep), "%s", tr(STR_SLEEP_NEVER));
-  } else {
-    std::snprintf(sleep, sizeof(sleep), I18N.get(StrId::STR_SLEEP_MINUTES_FMT),
-                  static_cast<unsigned>(SETTINGS.sleepTimeoutMinutes));
-  }
-  labels[2] = sleep;
-  const freeink::Icon* icons[3] = {&icon_wifi_48, &icon_bluetooth_48, &icon_moon_48};
-  for (int i = 0; i < 3; ++i) {
-    const Rect r = quickPillRect(i);
-    renderer.drawRoundedRect(r.x, r.y, r.width, r.height, 2, r.height / 2, true);
-    drawMaskIcon(renderer, *icons[i], r.x + 14, r.y + (r.height - 18) / 2, 18);
-    const std::string shown = renderer.truncatedText(SMALL_FONT_ID, labels[i], r.width - 46);
-    renderer.drawText(SMALL_FONT_ID, r.x + 38, r.y + (r.height - renderer.getLineHeight(SMALL_FONT_ID)) / 2,
-                      shown.c_str());
-  }
-}
-
-void MyActivity::drawSearchRow() {
-  const Rect r = searchRowRect();
-  renderer.drawRoundedRect(r.x, r.y, r.width, r.height, 2, 12, true);
-  drawMaskIcon(renderer, icon_search_32, r.x + 16, r.y + (r.height - 20) / 2, 20);
-  renderer.drawText(UI_10_FONT_ID, r.x + 48, r.y + (r.height - renderer.getLineHeight(UI_10_FONT_ID)) / 2,
-                    tr(STR_SEARCH_SETTINGS));
-  drawChevron(renderer, r.x + r.width - 18, r.y + r.height / 2 - 6);
-}
-
-void MyActivity::drawSettingsCard(const int index) {
-  const Rect card = cardRect(index);
-  renderer.fillRoundedRect(card.x, card.y, card.width, card.height, 16, Color::White);
-  renderer.drawRoundedRect(card.x, card.y, card.width, card.height, 2, 16, true);
-
-  const freeink::Icon* headerIcon = nullptr;
-  StrId title = StrId::STR_CAT_READER;
-  switch (index) {
-    case 0: headerIcon = &icon_book_48; title = StrId::STR_CAT_READER; break;
-    case 1: headerIcon = &icon_sun_48; title = StrId::STR_CAT_DISPLAY; break;
-    case 2: headerIcon = &icon_hand_48; title = StrId::STR_CAT_CONTROLS; break;
-    case 3: headerIcon = &icon_sliders_horizontal_48; title = StrId::STR_CAT_SYSTEM; break;
-  }
-  drawMaskIcon(renderer, *headerIcon, card.x + 18, card.y + (kCardHeader - 28) / 2, 28);
-  // Same label and chevron axis as the three rows below (52 / width - 18);
-  // the old 58 / width - 26 put the header 6 px off the row column.
-  renderer.drawText(UI_12_FONT_ID, card.x + 52, card.y + (kCardHeader - renderer.getLineHeight(UI_12_FONT_ID)) / 2,
-                    I18N.get(title), true, EpdFontFamily::BOLD);
-  drawChevron(renderer, card.x + card.width - 18, card.y + kCardHeader / 2 - 6);
-
-  const char* labels[3] = {};
-  std::string values[3];
-  const freeink::Icon* rowIcons[3] = {};
-  bool chevron[3] = {true, true, true};
-  switch (index) {
-    case 0:
-      labels[0] = tr(STR_TEXT_SETTINGS);
-      values[0] = std::to_string(SETTINGS.fontPointSize) + " pt";
-      rowIcons[0] = &icon_type_48;
-      labels[1] = tr(STR_PAGE_TURN);
-      values[1] = gestureLabel();
-      rowIcons[1] = &icon_hand_48;
-      labels[2] = tr(STR_DAILY_GOAL);
-      values[2] = compactDuration(getDailyReadingGoalMs());
-      rowIcons[2] = &icon_target_48;
-      break;
-    case 1:
-      labels[0] = tr(STR_UI_DENSITY);
-      values[0] = densityLabel();
-      rowIcons[0] = &icon_layout_grid_48;
-      labels[1] = tr(STR_THEME);
-      values[1] = tr(STR_THEME_CPY);
-      rowIcons[1] = &icon_palette_48;
-      labels[2] = tr(STR_STANDBY_SCREEN);
-      values[2] = tr(STR_CLOCK);
-      rowIcons[2] = &icon_moon_48;
-      break;
-    case 2:
-      labels[0] = tr(STR_SIDE_BTN_LAYOUT);
-      values[0] = "";
-      rowIcons[0] = &icon_sliders_horizontal_48;
-      labels[1] = tr(STR_TOUCH_READER_CONTROLS);
-      values[1] = SETTINGS.touchReaderControls ? tr(STR_ON) : tr(STR_OFF);
-      rowIcons[1] = &icon_hand_48;
-      labels[2] = tr(STR_MOTION_PAGE_TURN);
-      values[2] = motionLabel();
-      rowIcons[2] = &icon_rotate_cw_48;
-      break;
-    case 3:
-      labels[0] = "Wi-Fi";
-      values[0] = WiFi.status() == WL_CONNECTED ? std::string(WiFi.SSID().c_str()) : std::string(tr(STR_CLOSED));
-      rowIcons[0] = &icon_wifi_48;
-      labels[1] = tr(STR_BLUETOOTH);
-      values[1] = SETTINGS.bluetoothEnabled ? tr(STR_ON) : tr(STR_OFF);
-      rowIcons[1] = &icon_bluetooth_48;
-      labels[2] = tr(STR_STORAGE);
-      values[2] = storageKnown_ ? gigabytes(storageFreeBytes_) : std::string("--");
-      rowIcons[2] = &icon_folder_48;
-      break;
-  }
-
-  for (int row = 0; row < 3; ++row) {
-    const Rect r = cardRowRect(index, row);
-    renderer.drawLine(r.x, r.y, r.x + r.width, r.y, true);
-    drawMaskIcon(renderer, *rowIcons[row], r.x + 18, r.y + (r.height - 24) / 2, 24);
-    const int labelX = r.x + 52;
-    // Long translations ("Texteinstellungen", "Touch-Steuerung") used to run
-    // under the right-aligned value: truncate the label to the space actually
-    // left of it instead of drawing both and hoping they fit.
-    int labelMax = r.x + r.width - 26;
-    std::string shown;
-    int valueWidth = 0;
-    if (!values[row].empty()) {
-      shown = renderer.truncatedText(SMALL_FONT_ID, values[row].c_str(), 118);
-      valueWidth = renderer.getTextWidth(SMALL_FONT_ID, shown.c_str());
-      labelMax = r.x + r.width - 26 - valueWidth - 10;
-    }
-    const std::string label = renderer.truncatedText(UI_10_FONT_ID, labels[row], std::max(40, labelMax - labelX));
-    renderer.drawText(UI_10_FONT_ID, labelX, r.y + (r.height - renderer.getLineHeight(UI_10_FONT_ID)) / 2,
-                      label.c_str());
-    if (!shown.empty()) {
-      renderer.drawText(SMALL_FONT_ID, r.x + r.width - 26 - valueWidth,
-                        r.y + (r.height - renderer.getLineHeight(SMALL_FONT_ID)) / 2, shown.c_str());
-    }
-    if (chevron[row]) drawChevron(renderer, r.x + r.width - 18, r.y + r.height / 2 - 6);
-  }
-}
-
-void MyActivity::drawAboutRow() {
-  const Rect r = aboutRect();
-  const Rect body = bodyRect();
-  renderer.drawLine(body.x + kMargin, r.y, body.x + body.width - kMargin, r.y, true);
-  drawMaskIcon(renderer, icon_info_48, r.x, r.y + (r.height - 24) / 2, 24);
-  renderer.drawText(UI_12_FONT_ID, r.x + 36, r.y + (r.height - renderer.getLineHeight(UI_12_FONT_ID)) / 2,
-                    tr(STR_ABOUT_DEVICE_ROW), true, EpdFontFamily::BOLD);
-  std::string version = CROSSPOINT_VERSION;
-  const size_t dash = version.find('-');
-  if (dash != std::string::npos) version.resize(dash);
-  const int vw = renderer.getTextWidth(UI_10_FONT_ID, version.c_str());
-  renderer.drawText(UI_10_FONT_ID, r.x + r.width - 26 - vw,
-                    r.y + (r.height - renderer.getLineHeight(UI_10_FONT_ID)) / 2, version.c_str());
-  drawChevron(renderer, r.x + r.width - 18, r.y + r.height / 2 - 6);
-
-  const int noteY = r.y + r.height + 8;
-  const bool noteVisible = noteY + 24 < body.y + body.height;
-  if (noteVisible) {
-    renderer.drawText(SMALL_FONT_ID, r.x, noteY, tr(STR_SETTINGS_EFFECT_NOTE));
-  }
-  // The ripples are a footer ornament: when the compressed layout pushes the
-  // about row down to the body edge they would paint over its version label,
-  // so they only appear when the note row still leaves room for them.
-  if (noteVisible) drawRipples(body.x + body.width - 100, body.y + body.height - 60, 62);
-}
-
-void MyActivity::drawSettings() {
-  drawQuickPills();
-  drawSearchRow();
-  for (int i = 0; i < 4; ++i) drawSettingsCard(i);
-  drawAboutRow();
 }
 
 // ------------------------------------------------------------------- Loop --
@@ -812,9 +810,10 @@ void MyActivity::activateTab(const Tab tab) {
   requestUpdate();
 }
 
-void MyActivity::openSettingsCategory(const int category) {
-  // Child of My: back header + pop, not the main-tab root.
-  activityManager.pushActivityWith<SettingsActivity>(renderer, mappedInput, category, true);
+void MyActivity::openSettingsPage() {
+  // Design 09: 设置 is a link at the chip row's right edge, not a third tab.
+  // Opened as a child so the page keeps its back circle and returns here.
+  activityManager.pushActivityWith<SettingsActivity>(renderer, mappedInput, 0, true);
 }
 
 void MyActivity::openTool(const int index) {
@@ -837,10 +836,14 @@ void MyActivity::openTool(const int index) {
 void MyActivity::openBookList() { activityManager.goToReadingStatsMenu(); }
 
 bool MyActivity::handleTabTouch(const int x, const int y) {
-  for (int i = 0; i < kTabCount; ++i) {
+  for (int i = 0; i < kChipCount; ++i) {
     const Rect r = tabRect(i);
     if (x >= r.x - 10 && x < r.x + r.width + 10 && y >= r.y && y < r.y + r.height) {
-      activateTab(static_cast<Tab>(i));
+      if (i >= kTabCount) {
+        openSettingsPage();
+      } else {
+        activateTab(static_cast<Tab>(i));
+      }
       return true;
     }
   }
@@ -850,31 +853,67 @@ bool MyActivity::handleTabTouch(const int x, const int y) {
 bool MyActivity::handleRecordTouch(const int x, const int y) {
   const Rect body = bodyRect();
   const RecordsLayout layout = recordsLayout();
-  const int contentX = body.x + kMargin;
-  const int contentW = body.width - kMargin * 2;
-  const int baseline = layout.barsTop + layout.barMaxH + 8;
-  const int rowsTop = layout.listTop + 32;
-  if (y >= layout.heatTop - 6 && y <= layout.heatTop + 34 + 7 * layout.cellPitch + 6) {
-    activityManager.pushActivityWith<ReadingHeatmapActivity>(renderer, mappedInput);
-    return true;
-  }
-  if (layout.rows > 0 && y >= rowsTop && y <= rowsTop + layout.rows * 88) {
-    openBookList();
-    return true;
-  }
-  if (layout.moreY > 0 && y >= layout.moreY && y <= layout.moreY + 56) {
-    openBookList();
-    return true;
-  }
-  if (y >= layout.barsTop - 20 && y <= baseline + 30) {
-    const time_t now = time(nullptr);
+  // The page scrolls, so every hit test moves the tap back into content space.
+  const int cy = y + recordsScroll_ - body.y;
+  const int contentX = layout.x;
+  const int contentW = layout.w;
+  const int pad = 24;
+  const uint16_t uiPermille = renderer.uiViewport().scalePermille;
+  const int cardPad = 18 * uiPermille / 1000;
+  const int line10 = renderer.getLineHeight(UI_10_FONT_ID);
+
+  // Weekly overview: a bar column opens that day's detail page.
+  if (cy >= layout.overviewY && cy <= layout.overviewY + layout.overviewH && x >= contentX &&
+      x <= contentX + contentW) {
     if (validClock()) {
-      const uint32_t today = dayOrdinalFor(now);
-      const int col = std::clamp((x - contentX) * 7 / std::max(1, contentW), 0, 6);
-      const uint32_t ordinal = today - static_cast<uint32_t>(6 - col);
-      activityManager.pushActivity(
-          std::make_unique<ReadingDayDetailActivity>(renderer, mappedInput, ordinal));
+      const uint32_t today = dayOrdinalFor(time(nullptr));
+      const uint32_t monday = today - static_cast<uint32_t>((weekdayOf(today) + 6) % 7);
+      const int colW = (contentW - pad * 2) / 7;
+      const int col = std::clamp((x - (contentX + pad)) / std::max(1, colW), 0, 6);
+      const uint32_t ordinal = monday + static_cast<uint32_t>(col);
+      if (ordinal <= today) {
+        activityManager.pushActivity(std::make_unique<ReadingDayDetailActivity>(renderer, mappedInput, ordinal));
+      }
     }
+    return true;
+  }
+
+  // Calendar matrix: a date cell becomes the selected day (the detail bar below
+  // then shows it); the bar itself opens the day page.
+  const int cellW = (contentW - cardPad * 2 - layout.cellGap * 6) / 7;
+  const int gridX = contentX + cardPad;
+  const int gridWidth = cellW * 7 + layout.cellGap * 6;
+  const int gridRows = (layout.firstSlot + layout.monthDays + 6) / 7;
+  if (cy >= layout.gridY - 4 && cy <= layout.gridY + gridRows * layout.cellPitch && x >= gridX &&
+      x < gridX + gridWidth) {
+    const int col = (x - gridX) / std::max(1, cellW + layout.cellGap);
+    const int row = (cy - layout.gridY) / std::max(1, layout.cellPitch);
+    const int day = row * 7 + col - layout.firstSlot;
+    if (day >= 0 && day < layout.monthDays) {
+      selectedDayOrdinal_ = layout.monthFirstOrdinal + static_cast<uint32_t>(day);
+      requestUpdate();
+    }
+    return true;
+  }
+  if (cy >= layout.detailY && cy <= layout.detailY + line10 + cardPad && x >= contentX &&
+      x <= contentX + contentW) {
+    uint32_t selected = selectedDayOrdinal_;
+    if (selected < layout.monthFirstOrdinal ||
+        selected >= layout.monthFirstOrdinal + static_cast<uint32_t>(layout.monthDays)) {
+      selected = layout.monthFirstOrdinal;
+    }
+    activityManager.pushActivity(std::make_unique<ReadingDayDetailActivity>(renderer, mappedInput, selected));
+    return true;
+  }
+
+  // Book rows open the stats hub; the profile card opens the badge page.
+  const int drawnRows = std::max(1, layout.rows);
+  if (cy >= layout.booksCardY && cy <= layout.booksCardY + drawnRows * layout.bookRowH) {
+    openBookList();
+    return true;
+  }
+  if (cy >= layout.achY && cy <= layout.achY + layout.achH) {
+    activityManager.pushActivityWith<AchievementsActivity>(renderer, mappedInput);
     return true;
   }
   return false;
@@ -893,61 +932,19 @@ bool MyActivity::handleToolTouch(const int x, const int y) {
   return false;
 }
 
-bool MyActivity::handleSettingsTouch(const int x, const int y) {
-  const Rect search = searchRowRect();
-  if (x >= search.x && x < search.x + search.width && y >= search.y && y < search.y + search.height) {
-    activityManager.pushActivityWith<SettingsSearchActivity>(renderer, mappedInput);
-    return true;
-  }
-  for (int i = 0; i < 3; ++i) {
-    const Rect pill = quickPillRect(i);
-    if (x >= pill.x && x < pill.x + pill.width && y >= pill.y && y < pill.y + pill.height) {
-      // A status chip acts on its own subject: Wi-Fi opens the network chooser,
-      // Bluetooth opens its settings, and the sleep chip opens the display
-      // category that owns the timeout.
-      if (i == 0) {
-        activityManager.pushActivity(
-            std::make_unique<WifiSelectionActivity>(renderer, mappedInput, /*autoConnect=*/false,
-                                                    /*keepRadioOnExit=*/true));
-      } else if (i == 1) {
-#if !defined(SIMULATOR)
-#if !defined(SIMULATOR)
-        activityManager.pushActivityWith<BluetoothSettingsActivity>(renderer, mappedInput);
-#else
-        openSettingsCategory(2);
-#endif
-#else
-        openSettingsCategory(2);
-#endif
-      } else {
-        openSettingsCategory(0);
-      }
-      return true;
-    }
-  }
-  for (int card = 0; card < 4; ++card) {
-    const Rect r = cardRect(card);
-    if (x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height) {
-      // The dashboard card is a summary of ONE settings category; every tap
-      // (header or preview row) opens that category as a child page. The old
-      // per-row mapping sent "Wi-Fi" and "登录与账号" to different parents and
-      // left two visual models for the same four groups.
-      openSettingsCategory(card == 0 ? 1 : card == 1 ? 0 : card == 2 ? 2 : 3);
-      return true;
-    }
-  }
-  const Rect about = aboutRect();
-  if (x >= about.x && x < about.x + about.width && y >= about.y && y < about.y + about.height) {
-    activityManager.pushActivityWith<AboutActivity>(renderer, mappedInput);
-    return true;
-  }
-  return false;
-}
-
 void MyActivity::debugSelect(const int index) {
   tab_ = Tab::Tools;
   const int count = toolCount();
   if (count > 0) toolSelected_ = std::clamp(index, 0, count - 1);
+  requestUpdate();
+}
+
+void MyActivity::debugScroll(const int delta) {
+  if (tab_ != Tab::Records || delta == 0) return;
+  const Rect body = bodyRect();
+  const RecordsLayout layout = recordsLayout();
+  const int maxScroll = std::max(0, layout.contentH - body.height);
+  recordsScroll_ = std::clamp(recordsScroll_ + delta, 0, maxScroll);
   requestUpdate();
 }
 
@@ -971,9 +968,6 @@ void MyActivity::debugConfirm() {
       // The chart's "achievements and profile" row opens the reading-stats hub.
       openBookList();
       break;
-    case Tab::Settings:
-      openSettingsCategory(0);
-      break;
   }
 }
 
@@ -996,7 +990,6 @@ void MyActivity::loop() {
     if (handleTabTouch(x, y)) return;
     if (tab_ == Tab::Records && handleRecordTouch(x, y)) return;
     if (tab_ == Tab::Tools && handleToolTouch(x, y)) return;
-    if (tab_ == Tab::Settings && handleSettingsTouch(x, y)) return;
     return;
   }
   if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
@@ -1014,6 +1007,27 @@ void MyActivity::loop() {
   if (mappedInput.wasReleased(MappedInputManager::Button::Right)) {
     activateTab(static_cast<Tab>((static_cast<int>(tab_) + 1) % kTabCount));
     return;
+  }
+  if (tab_ == Tab::Records) {
+    // The records page is a document taller than the body: side buttons and
+    // vertical swipes page it instead of switching tabs.
+    const Rect body = bodyRect();
+    const RecordsLayout layout = recordsLayout();
+    const int maxScroll = std::max(0, layout.contentH - body.height);
+    if (maxScroll > 0) {
+      const int pageStep = std::max(120, body.height * 2 / 3);
+      int delta = 0;
+      if (mappedInput.wasReleased(MappedInputManager::Button::Down)) delta = pageStep;
+      if (mappedInput.wasReleased(MappedInputManager::Button::Up)) delta = -pageStep;
+      const auto swipe = mappedInput.wasSwipe();
+      if (swipe == MappedInputManager::SwipeDir::Up) delta = pageStep;
+      if (swipe == MappedInputManager::SwipeDir::Down) delta = -pageStep;
+      if (delta != 0) {
+        recordsScroll_ = std::clamp(recordsScroll_ + delta, 0, maxScroll);
+        requestUpdate();
+        return;
+      }
+    }
   }
   if (tab_ == Tab::Tools) {
     if (mappedInput.wasReleased(MappedInputManager::Button::NavNext)) {
@@ -1057,7 +1071,6 @@ void MyActivity::render(RenderLock&&) {
   switch (tab_) {
     case Tab::Records: drawRecords(); break;
     case Tab::Tools: drawTools(); break;
-    case Tab::Settings: drawSettings(); break;
   }
   if (gray) {
     renderer.commitGrayscale16(false);

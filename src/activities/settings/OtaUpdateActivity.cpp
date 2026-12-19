@@ -251,7 +251,7 @@ void OtaUpdateActivity::showUpdateConfirmation() {
       return;
     }
     runUpdateInstall();
-  });
+  }, true);
   {
     RenderLock lock(*this);
     state = State::ConfirmingUpdate;
@@ -351,7 +351,8 @@ void OtaUpdateActivity::renderUpdateAvailable(const Rect& safeArea) {
     GfxRenderer::ClipScope clip(renderer, body.x, body.y, body.width, body.height);
     for (uint8_t i = start; i < end; ++i) {
       const int noteHeight = fui::measureWrappedText(target, notes[i].data(), style, textWidth).height;
-      renderer.fillRect(body.x, y + std::max(0, (lineHeight - bulletSize) / 2), bulletSize, bulletSize, true);
+      renderer.fillRoundedRect(body.x, y + std::max(0, (lineHeight - bulletSize) / 2), bulletSize, bulletSize,
+                               bulletSize / 2, Color::Black);
       fui::layoutText(target,
                       fui::Rect{static_cast<int16_t>(body.x + bulletIndent), static_cast<int16_t>(y),
                                 static_cast<int16_t>(textWidth), static_cast<int16_t>(noteHeight)},

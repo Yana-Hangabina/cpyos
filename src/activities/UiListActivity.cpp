@@ -10,6 +10,7 @@
 #include "MappedInputManager.h"
 #include "components/UITheme.h"
 #include "components/UIThemeTokens.h"
+#include "components/UiAppHelpers.h"
 #include "components/icons/listIcons.h"
 #include "fontIds.h"
 
@@ -225,20 +226,22 @@ void UiListActivity::navigateButtons() {
 }
 
 void UiListActivity::syncListViewport(UiScreen& screen, fui::ListProps& props, const int selectionOffset) {
-  // Design §3.3 defines one switch: a 56x32 capsule with a 24 px knob. Sub-pages
-  // used a 28x28 square checkbox while the settings home drew the capsule, so
-  // the same on/off concept changed shape one level down. A caller that asked
-  // for a checkbox on purpose (KeyboardLayouts' single-choice list) keeps the
+  // Design §3.3 defines one switch: a capsule proportioned like the 38x21
+  // control scaled to the panel (68x38, 30px knob). Sub-pages used a 28x28
+  // square checkbox while the settings home drew the capsule, so the same
+  // on/off concept changed shape one level down. A caller that asked for a
+  // checkbox on purpose (KeyboardLayouts' single-choice list) keeps the
   // 28x28 square; every real boolean row gets the capsule.
   if (props.toggleCheckbox) {
     props.toggleWidth = 28;
     props.toggleHeight = 28;
   } else {
-    props.toggleWidth = 56;
-    props.toggleHeight = 32;
-    props.toggleRadius = 16;
-    props.toggleKnobRadius = 12;
+    props.toggleWidth = 68;
+    props.toggleHeight = 38;
+    props.toggleRadius = 19;
+    props.toggleKnobRadius = 15;
     props.toggleKnobInset = 4;
+    props.toggleBorderWidth = 2;
   }
   props.partialTrailingRow = true;
   auto& n = activeNav();
@@ -246,7 +249,13 @@ void UiListActivity::syncListViewport(UiScreen& screen, fui::ListProps& props, c
   const bool trusted = n.trusts(listCount());
   const int drawn = n.drawnRows;
 
+  if (usesCpyListCard() && UITheme::getInstance().usesCpyLayout()) CpyListCard::applyProps(props);
   screen.syncListViewport(n, props, listCount(), selectionOffset);
+  if (usesCpyListCard() && UITheme::getInstance().usesCpyLayout()) {
+    measureCpyListCard(screen, props);
+  } else {
+    resetCpyListCard();
+  }
 
   // When the selection is already visible in the current viewport (based on
   // the measured drawnRows rather than the unweighted visibleRows estimate),
@@ -259,6 +268,32 @@ void UiListActivity::syncListViewport(UiScreen& screen, fui::ListProps& props, c
       props.topIndex = static_cast<uint16_t>(prevTop);
     }
   }
+}
+
+void UiListActivity::resetCpyListCard() {
+  cpyCardFlags_ = 0;
+  cpyCardHeight_ = 0;
+  cpyCardBand_ = {};
+}
+
+void UiListActivity::measureCpyListCard(UiScreen& screen, const freeink::ui::ListProps& props) {
+  if (!usesCpyListCard() || !UITheme::getInstance().usesCpyLayout()) {
+    resetCpyListCard();
+    return;
+  }
+  const auto frame = CpyListCard::measure(screen, props, activeNav().top);
+  cpyCardBand_ = frame.band;
+  cpyCardHeight_ = frame.height;
+  cpyCardFlags_ = frame.flags;
+}
+
+void UiListActivity::paintCpyListCard() {
+  if (!usesCpyListCard() || !UITheme::getInstance().usesCpyLayout()) return;
+  CpyListCard::Frame frame;
+  frame.band = cpyCardBand_;
+  frame.height = cpyCardHeight_;
+  frame.flags = cpyCardFlags_;
+  CpyListCard::draw(renderer, frame);
 }
 
 void UiListActivity::drawChrome() {
@@ -284,6 +319,7 @@ void UiListActivity::render(RenderLock&&) {
   const bool gray = presentsGrayscale() && renderer.beginGrayscale16();
   if (!gray) renderer.clearScreen();
   drawChrome();
+  resetCpyListCard();
   renderUi();
   // Wrapped labels grow rows, so fewer rows can fit than the fixed-height
   // estimate ListNav plans with. list() reports the real layout back
@@ -302,8 +338,10 @@ void UiListActivity::render(RenderLock&&) {
       renderer.clearScreen();
     }
     drawChrome();
+    resetCpyListCard();
     renderUi();
   }
+  paintCpyListCard();
   drawFooter();
   beforeDisplayHook();
   paintOverlayBeforePresent();

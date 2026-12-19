@@ -4,6 +4,7 @@
 #include <FreeInkUIIcon.h>
 #include <I18n.h>
 
+#include <algorithm>
 #include <atomic>
 
 #include "MappedInputManager.h"
@@ -195,6 +196,44 @@ inline freeink::ui::BitmapRef listIconFor(const UIIcon icon, const int size = 24
   }
 }
 
+// Design slider atom (reader sheet / dialogs / control center): a thin light
+// dither track, a thin ink read fill, and a paper knob with a 2 px ink ring.
+// Unlike the SDK's full-height capsule this never lays a large solid-ink slab
+// over the panel -- sliders repaint on every drag, and a solid dark band turns
+// that into visible ghosting. The hit rect stays the full caller band so drag
+// routing (InputTouch | InputDrag -> ActionEvent::dragPermille) is unchanged.
+namespace CpySlider {
+template <typename Screen>
+inline freeink::ui::Rect draw(Screen& screen, const freeink::ui::Rect band, const int value,
+                              const int max, const freeink::ui::ActionId action,
+                              const uint16_t inputMask =
+                                  freeink::ui::InputTouch | freeink::ui::InputDrag) {
+  namespace fui = freeink::ui;
+  const fui::Paint ink = fui::Paint::solid(fui::Color::Black);
+  const fui::Paint paper = fui::Paint::solid(fui::Color::White);
+  const bool large = band.height >= 48;
+  const int16_t trackH = large ? 6 : 3;
+  const int16_t knobD = large ? 22 : 14;
+  const int16_t midY = static_cast<int16_t>(band.y + band.height / 2);
+  const int16_t trackY = static_cast<int16_t>(midY - trackH / 2);
+  const uint8_t trackR = static_cast<uint8_t>(trackH / 2);
+  screen.target().fill(fui::Rect{band.x, trackY, band.width, trackH},
+                       fui::Paint::dither(fui::Color::LightGray), trackR);
+  const int span = std::max(1, max);
+  const int clamped = std::clamp(value, 0, span);
+  const int16_t fillW = static_cast<int16_t>((static_cast<int32_t>(band.width) * clamped) / span);
+  if (fillW > 0) screen.target().fill(fui::Rect{band.x, trackY, fillW, trackH}, ink, trackR);
+  const int16_t knobX = std::clamp<int16_t>(static_cast<int16_t>(band.x + fillW - knobD / 2),
+                                            static_cast<int16_t>(band.x - knobD / 2),
+                                            static_cast<int16_t>(band.x + band.width - knobD / 2));
+  const fui::Rect knob{knobX, static_cast<int16_t>(midY - knobD / 2), knobD, knobD};
+  screen.target().fill(knob, paper, static_cast<uint8_t>(knobD / 2));
+  screen.target().stroke(knob, ink, 2, static_cast<uint8_t>(knobD / 2));
+  if (action != fui::NO_ACTION) screen.frame().hit(band, action, 0, inputMask);
+  return knob;
+}
+}  // namespace CpySlider
+
 // Bottom-anchored Cancel / OK pair for slider dialogs on touch devices, where
 // the physical Back/Confirm buttons (and their auto-hidden hints) may not
 // exist. Callers gate on hasTouch(): button boards keep the hint chrome and
@@ -204,8 +243,10 @@ inline void addDialogCancelOk(Screen& screen, const freeink::ui::ActionId cancel
                               const freeink::ui::ActionId okAction) {
   const auto& theme = screen.theme();
   const int16_t sideInset = static_cast<int16_t>(theme.spaceLg * 2);
+  const int16_t buttonHeight =
+      UITheme::getInstance().usesCpyLayout() ? static_cast<int16_t>(56) : theme.rowHeight;
   const freeink::ui::Rect band =
-      screen.takeBottom(theme.rowHeight, theme.spaceLg).inset(freeink::ui::Insets{0, sideInset, 0, sideInset});
+      screen.takeBottom(buttonHeight, theme.spaceLg).inset(freeink::ui::Insets{0, sideInset, 0, sideInset});
   const int16_t gap = theme.spaceLg;
   const int16_t buttonWidth = static_cast<int16_t>((band.width - gap) / 2);
 
@@ -268,3 +309,113 @@ inline freeink::ui::InputSnapshot touchSnapshotFrom(const MappedInputManager& ma
   }
   return snap;
 }
+
+// Editorial Paper & Ink v2 list cards (design frames 06/07): one rounded ink
+// card frames each list band, rows inset inside it, hairlines between rows.
+// Generic list hosts apply the shared props and paint the ring after the list
+// pass (row backgrounds would otherwise cover the side strokes).
+namespace CpyListCard {
+constexpr int16_t kSideMargin = 32;
+constexpr int16_t kRadius = 20;
+constexpr int16_t kBorder = 2;
+constexpr int16_t kRowInset = 34;
+
+inline void applyProps(freeink::ui::ListProps& props) {
+  props.rowInset = kRowInset;
+  props.sidePadding = 24;
+  props.valueInset = 0;
+  props.iconSize = 40;
+  props.textGap = 18;
+  props.rowGap = 0;
+  props.separator = freeink::ui::SeparatorStyle::None;
+  props.separatorPaint = freeink::ui::Paint::solid(freeink::ui::Color::Black);
+  props.separatorInset = 2;
+  props.selectionCoversScrollReservation = 0;
+  props.scrollIndicatorInset = 6;
+  props.partialTrailingRow = true;
+  props.partialTrailingMinHeight = 24;
+}
+
+struct Frame {
+  freeink::ui::Rect band{};
+  int16_t height = 0;
+  uint8_t flags = 0;  // 1 = active, 2 = roundTop, 4 = roundBottom
+  bool active() const { return (flags & 1) != 0; }
+  bool roundTop() const { return (flags & 2) != 0; }
+  bool roundBottom() const { return (flags & 4) != 0; }
+};
+
+template <typename Screen>
+inline Frame measure(Screen& screen, const freeink::ui::ListProps& props, const int topIndex) {
+  Frame frame;
+  frame.band = screen.body();
+  if (frame.band.width <= 0 || frame.band.height <= 0 || props.count == 0) return frame;
+
+  freeink::ui::ListProps resolved = screen.resolveListProps(props);
+  const int offset = std::max(0, topIndex);
+  if (offset >= resolved.count) return frame;
+
+  struct OffsetCtx {
+    void (*fn)(void*, uint16_t, freeink::ui::ListItem&);
+    void* original;
+    uint16_t offset;
+  };
+  OffsetCtx ctx{resolved.rowProvider, resolved.rowProviderCtx, static_cast<uint16_t>(offset)};
+
+  if (resolved.rowProvider) {
+    if (offset > 0) {
+      resolved.rowProvider = [](void* c, uint16_t index, freeink::ui::ListItem& item) {
+        auto* o = static_cast<OffsetCtx*>(c);
+        o->fn(o->original, static_cast<uint16_t>(index + o->offset), item);
+      };
+      resolved.rowProviderCtx = &ctx;
+    }
+    resolved.count = static_cast<uint16_t>(resolved.count - offset);
+  } else if (resolved.items) {
+    if (resolved.itemsWindowCount > 0) {
+      const int rel = offset - resolved.itemsWindowFirst;
+      if (rel < 0 || rel >= resolved.itemsWindowCount) return frame;
+      resolved.items += rel;
+      resolved.itemsWindowFirst = 0;
+      resolved.itemsWindowCount = static_cast<uint16_t>(resolved.itemsWindowCount - rel);
+    } else {
+      resolved.items += offset;
+    }
+    resolved.count = static_cast<uint16_t>(resolved.count - offset);
+  } else {
+    return frame;
+  }
+
+  const int contentHeight =
+      freeink::ui::listContentHeight(screen.target(), screen.frame().assets(), frame.band, resolved);
+  frame.height = static_cast<int16_t>(std::min(contentHeight, static_cast<int>(frame.band.height)));
+  frame.flags = 1 | (offset == 0 ? 2 : 0) | (contentHeight < frame.band.height ? 4 : 0);
+  return frame;
+}
+
+inline void draw(const GfxRenderer& renderer, const Frame& frame) {
+  if (!frame.active() || !UITheme::getInstance().usesCpyLayout()) return;
+  const freeink::ui::Rect& band = frame.band;
+  const int rx = band.x + kSideMargin;
+  const int rw = band.width - kSideMargin * 2;
+  const int clipTop = band.y;
+  const int clipBottom = band.y + band.height;
+  if (rw <= kBorder || clipBottom - clipTop < 4) return;
+
+  const int y0 = clipTop;
+  int y1 = frame.roundBottom() ? std::min(clipTop + frame.height, clipBottom - kBorder) : clipBottom;
+  if (y1 - y0 < 4) return;
+
+  const GfxRenderer::ClipScope clip(renderer, band.x, clipTop, band.width, clipBottom - clipTop);
+  constexpr int kEndExtend = 24;
+  const int drawTop = frame.roundTop() ? y0 : y0 - kEndExtend;
+  const int drawBottom = frame.roundBottom() ? y1 : y1 + kEndExtend;
+  renderer.drawRoundedRect(rx, drawTop, rw, drawBottom - drawTop, kBorder, kRadius, true);
+  const int sideTop = y0 + (frame.roundTop() ? 18 : 0);
+  const int sideBottom = y1 - (frame.roundBottom() ? 18 : 0);
+  if (sideBottom > sideTop) {
+    renderer.fillRect(rx, sideTop, kBorder, sideBottom - sideTop, true);
+    renderer.fillRect(rx + rw - kBorder, sideTop, kBorder, sideBottom - sideTop, true);
+  }
+}
+}  // namespace CpyListCard

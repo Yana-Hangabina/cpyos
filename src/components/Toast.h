@@ -23,16 +23,22 @@ class Toast : public ToastQueue {
   // hosts with a key-hint strip pass enough to clear it.
   void paint(const GfxRenderer& renderer, const int fontId, const int bottomInset) const {
     if (text().empty()) return;
-    const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, true);
-    const int maxWidth = safe.width - 96;
+    auto& uiTheme = UITheme::getInstance();
+    const Rect safe = uiTheme.getScreenSafeArea(renderer, true, true);
+    // Editorial v2 caps the toast at 310 CSS px (~570 device px) and anchors it
+    // bottom-16 (64 CSS = ~118 device px) above the free edge, clear of the
+    // bottom tab bar.
+    const int maxPillW = uiTheme.usesCpyLayout() ? std::min(safe.width - 48, 570) : safe.width - 48;
+    const int maxTextW = std::max(1, maxPillW - 56);
     // Truncate to what the capsule can hold: a long path or plugin message must
     // not draw past the black pill (it used to).
-    const std::string shown = renderer.truncatedText(fontId, text().c_str(), maxWidth);
+    const std::string shown = renderer.truncatedText(fontId, text().c_str(), maxTextW);
     const int textW = renderer.getTextWidth(fontId, shown.c_str());
     const int textH = renderer.getLineHeight(fontId);
     constexpr int kPillH = 56;
-    const int pillW = std::min(safe.width - 48, textW + 56);
-    const int pillY = safe.y + safe.height - kPillH - bottomInset;
+    const int pillW = std::min(maxPillW, textW + 56);
+    const int inset = uiTheme.usesCpyLayout() ? std::max(bottomInset, 118) : bottomInset;
+    const int pillY = safe.y + safe.height - kPillH - inset;
     // The capsule's bottom edge is the row that can reach the panel's rounded
     // corners; keep its ends out of that arc. A centred pill of at most
     // safe.width - 48 already clears a 24 px cut, and radius 0 gives cut 0, so

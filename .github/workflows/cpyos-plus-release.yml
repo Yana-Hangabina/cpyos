@@ -323,6 +323,10 @@ jobs:
           # Both device jobs publish into one release. The readpico job keeps the
           # plain SHA256SUMS; this one is named so neither overwrites the other
           # and a Plus user can verify the assets it actually downloads.
+          python3 scripts/release_descriptor.py \
+            --release-dir "dist/cpyos-plus/$BASE" \
+            --device plus --version "$APP_VERSION" --artifact-kind factory \
+            --out "dist/cpyos-plus/$BASE/release-descriptor-plus.json"
           (cd "dist/cpyos-plus/$BASE" && sha256sum * > plus-SHA256SUMS)
 
       - name: Create or update the GitHub release
@@ -385,6 +389,7 @@ jobs:
           for attempt in 1 2 3; do
             if python3 ports/metalio_plus/scripts/publish_cloudzao_plus.py \
                  --firmware "dist/cpyos-plus/$BASE/cpyos-plus-$APP_VERSION-factory.bin" \
+                 --descriptor "dist/cpyos-plus/$BASE/release-descriptor-plus.json" \
                  --version "$APP_VERSION" \
                  --status "$STATUS" \
                  --flash-start-address 0x0 \

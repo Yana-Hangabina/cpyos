@@ -83,7 +83,7 @@ class FlashPlanTest(unittest.TestCase):
     def args(self, **kwargs):
         values = dict(firmware=self.fw, pinyin=self.pinyin, hyphen=self.hyphen,
                       i18n=self.i18n, emoji=self.emoji, web=self.web, core=self.core, no_data=False,
-                      layout="port", full_install=True, slot="both",
+                      layout="port", full_install=True, with_data=False, slot="both",
                       partition_table=self.table)
         values.update(kwargs)
         return argparse.Namespace(**values)
@@ -199,6 +199,22 @@ class FlashPlanTest(unittest.TestCase):
         parts = flash.parse_partitions(flash.PORT_OTA_PARTITIONS_CSV)
         segments, _ = flash.build_plan(self.args(layout="port-ota", full_install=False))
         self.assertEqual(segments, [(parts["app0"][0], self.fw), (parts["app1"][0], self.fw)])
+
+    def test_port_ota_with_data_appends_the_packs(self):
+        parts = flash.parse_partitions(flash.PORT_OTA_PARTITIONS_CSV)
+        segments, _ = flash.build_plan(
+            self.args(layout="port-ota", full_install=False, with_data=True))
+        self.assertEqual(segments[:2], [(parts["app0"][0], self.fw), (parts["app1"][0], self.fw)])
+        self.assertNotIn(flash.PARTITION_TABLE_OFFSET, [offset for offset, _ in segments])
+        self.assert_pack_layout(segments[2:], parts, flash.PORT_OTA_PACKS)
+        self.assertEqual([path for _, path in segments[2:]],
+                         [self.pinyin, self.web, self.hyphen, self.i18n, self.emoji, self.core])
+
+    def test_with_data_is_port_ota_only(self):
+        with self.assertRaises(SystemExit) as ctx:
+            flash.build_plan(self.args(layout="vendor", full_install=False, no_data=True,
+                                       with_data=True))
+        self.assertIn("--with-data", str(ctx.exception))
 
     def test_port_ota_refuses_an_oversized_image(self):
         slot = flash.parse_partitions(flash.PORT_OTA_PARTITIONS_CSV)["app0"][1]

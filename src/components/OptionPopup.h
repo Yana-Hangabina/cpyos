@@ -36,7 +36,7 @@ class OptionPopup {
   explicit OptionPopup(bool /*upstreamStyle*/ = false) {}
 
   void show(StrId titleId, const StrId* optionIds, int optionCount, int currentIndex,
-            std::function<void(int)> onSelect) {
+            std::function<void(int)> onSelect, bool confirmStyle = false) {
     title = I18N.get(titleId);
     headline.clear();
     ownedStrings.resize(optionCount);
@@ -44,10 +44,11 @@ class OptionPopup {
       ownedStrings[i] = I18N.get(optionIds[i]);
     }
     finishShow(currentIndex, std::move(onSelect));
+    confirmStyle_ = confirmStyle;
   }
 
   void show(const char* titleStr, const char* const* options, int optionCount, int currentIndex,
-            std::function<void(int)> onSelect) {
+            std::function<void(int)> onSelect, bool confirmStyle = false) {
     title = titleStr;
     headline.clear();
     ownedStrings.resize(optionCount);
@@ -55,30 +56,40 @@ class OptionPopup {
       ownedStrings[i] = options[i];
     }
     finishShow(currentIndex, std::move(onSelect));
+    confirmStyle_ = confirmStyle;
   }
 
   // As above, plus a subject line inside the dialog (a book or event title).
   // It wraps to several lines under the caption; the dialog grows to fit.
   void show(const char* titleStr, const char* headlineStr, const char* const* options, int optionCount,
-            int currentIndex, std::function<void(int)> onSelect) {
-    show(titleStr, options, optionCount, currentIndex, std::move(onSelect));
+            int currentIndex, std::function<void(int)> onSelect, bool confirmStyle = false) {
+    show(titleStr, options, optionCount, currentIndex, std::move(onSelect), confirmStyle);
     headline = headlineStr ? headlineStr : "";
   }
 
   // Message dialog: a wrapped body under the (optional) title, like the
   // Wi-Fi forget-network prompt. Pass an empty title for a message-only look.
   void showMessage(const char* titleStr, const char* messageStr, const char* const* options, int optionCount,
-                   int currentIndex, std::function<void(int)> onSelect) {
-    show(titleStr, options, optionCount, currentIndex, std::move(onSelect));
+                   int currentIndex, std::function<void(int)> onSelect, bool confirmStyle = false) {
+    show(titleStr, options, optionCount, currentIndex, std::move(onSelect), confirmStyle);
     message = messageStr ? messageStr : "";
   }
 
   void show(StrId titleId, const std::vector<std::string>& options, int currentIndex,
-            std::function<void(int)> onSelect) {
+            std::function<void(int)> onSelect, bool confirmStyle = false) {
     title = I18N.get(titleId);
     headline.clear();
     ownedStrings = options;
     finishShow(currentIndex, std::move(onSelect));
+    confirmStyle_ = confirmStyle;
+  }
+
+  // Optional checkbox presentation for specific option rows. Bit i in
+  // checkMask marks option i as a checkbox; bit i in checkedMask marks it
+  // checked. Call after show(); reset automatically on the next show().
+  void setOptionChecks(const uint32_t checkMask, const uint32_t checkedMask) {
+    optionCheckMask = checkMask;
+    optionCheckedMask = checkedMask;
   }
 
   bool handleInput(MappedInputManager& input, const std::function<void()>& requestUpdate) {
@@ -294,7 +305,8 @@ class OptionPopup {
                             static_cast<int16_t>(row.height)},
                   ACTION_OPTION, static_cast<int16_t>(layout.first + slot), fui::InputTouch);
       }
-      GUI.drawOptionPopup(renderer, title.c_str(), headlineStr, headlineBand, ownedStrings, selectedIndex);
+      GUI.drawOptionPopup(renderer, title.c_str(), headlineStr, headlineBand, ownedStrings, selectedIndex,
+                          confirmStyle_, optionCheckMask, optionCheckedMask);
       interactions.publish();
       uiReady = true;
       return;
@@ -325,6 +337,9 @@ class OptionPopup {
       return;
     }
     selectedIndex = std::clamp(currentIndex, 0, count - 1);
+    confirmStyle_ = false;
+    optionCheckMask = 0;
+    optionCheckedMask = 0;
     onSelectCallback = std::move(onSelect);
     // Deferred, not armed: handleInput() decides from the first input pass
     // whether Confirm was inherited from the opening gesture or freshly
@@ -348,6 +363,7 @@ class OptionPopup {
     const int count = std::min<int>(ownedStrings.size(), MAX_OPTIONS);
     selectedIndex = currentIndex >= 0 && currentIndex < count ? currentIndex : 0;
     onSelectCallback = std::move(onSelect);
+    confirmStyle_ = false;
     message.clear();
     uiReady = false;
     active = count > 0;
@@ -360,6 +376,9 @@ class OptionPopup {
   std::vector<std::string> ownedStrings;
   int selectedIndex = 0;
   std::function<void(int)> onSelectCallback;
+  bool confirmStyle_ = false;
+  uint32_t optionCheckMask = 0;
+  uint32_t optionCheckedMask = 0;
   bool ignoreInitialConfirmRelease = false;
   // Set by finishShow() and cleared by the first input pass that reaches the
   // Confirm decision; see handleInput().

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Flash the development Plus image the complete way: app to both OTA slots and
-# the data partition (language pack, emoji, reading core). An app-only flash
-# leaves the old data layout behind, so the device shows missing-glyph prompts
-# and an English-only UI until the data partition is rewritten.
+# Flash the development Plus image: app to both OTA slots plus the data
+# partition (language pack, emoji, reading core), leaving the partition table
+# alone. The packs are force-written because an app-only flash leaves the old
+# data behind, and a stale language pack is rejected at boot -> English-only UI.
+# Pass --app-only to skip the packs (daily iteration, unchanged data layout).
 #
 #   bash ports/metalio_plus/scripts/flash_dev.sh [--port /dev/cu.usbmodemXXXX]
 #                                                [--allow-repo-packs]
@@ -22,12 +23,14 @@ if [ ! -f "$image" ]; then
 fi
 port=""
 allow_repo_packs=""
+with_data="--with-data"
 while [ $# -gt 0 ]; do
   case "$1" in
     --port) port="${2:?--port needs a device node}"; shift 2 ;;
     --allow-repo-packs) allow_repo_packs="--allow-repo-packs"; shift ;;
+    --app-only) with_data=""; shift ;;
     *)
-      echo "error: unknown argument $1 (use --port <node> / --allow-repo-packs)" >&2
+      echo "error: unknown argument $1 (use --port <node> / --allow-repo-packs / --app-only)" >&2
       exit 2
       ;;
   esac
@@ -50,6 +53,7 @@ python3 "$repo/scripts/generate_data_manifest.py" \
   --out build/data_manifest_plus.txt
 cmd=(python3 "$here/scripts/flash_metalio_plus.py" --layout port-ota --slot both --allow-versioned
      --firmware "$image" --i18n "$pack")
+if [ -n "$with_data" ]; then cmd+=("$with_data"); fi
 if [ -n "$port" ]; then cmd+=(--port "$port"); fi
 # One 16 MiB backup is the restore point for the whole chip; reuse it on later
 # flashes so daily iteration does not pay a full read every time.

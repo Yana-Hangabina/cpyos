@@ -238,7 +238,7 @@ void EndOfBookOptions::buildCpyRows(UiScreen& screen) {
 
     const Rect pill{screenWidth - kSide - pillWidth, y + (kRowHeight - kPillHeight) / 2, pillWidth, kPillHeight};
     renderer.fillRoundedRect(pill.x, pill.y, pill.width, pill.height, kPillHeight / 2, Color::White);
-    renderer.drawRoundedRect(pill.x, pill.y, pill.width, pill.height, 1, kPillHeight / 2, true);
+    renderer.drawRoundedRect(pill.x, pill.y, pill.width, pill.height, 2, kPillHeight / 2, true);
     const int labelWidth = renderer.getTextWidth(UI_10_FONT_ID, tr(STR_OPEN));
     renderer.drawText(UI_10_FONT_ID, pill.x + (pill.width - labelWidth) / 2,
                       pill.y + (pill.height - renderer.getLineHeight(UI_10_FONT_ID)) / 2, tr(STR_OPEN));
@@ -247,7 +247,7 @@ void EndOfBookOptions::buildCpyRows(UiScreen& screen) {
     // draws, and black ink on an inverted row disappears (the shelf grid uses
     // the same ring so the two shelves agree).
     if (selectedRow) {
-      renderer.drawRoundedRect(4, y + 3, screenWidth - 8, kRowHeight - 6, 3, 12, true);
+      renderer.drawRoundedRect(4, y + 3, screenWidth - 8, kRowHeight - 6, 2, 12, true);
     }
 
     screen.frame().hit(fui::Rect{0, static_cast<int16_t>(y), static_cast<int16_t>(screenWidth), kRowHeight},

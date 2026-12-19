@@ -91,17 +91,44 @@ class ProtectedBookDecryptor : public ContentDecryptor {
   bool decryptToSink(const std::string& itemPath, ContentChunkSink sink, void* context) override {
     // Reuse one open SD handle for the whole reader session rather than
     // reconstructing and reopening it per encrypted entry.
-    if (!source_.ensureOpen()) return false;
+    if (!source_.ensureOpen()) {
+      failure_ = Failure::Io;
+      return false;
+    }
     reclaimContentCaches();
     if (!book_->decryptEntryToSink(source_, crypto(), itemPath, sink, context)) {
+      failure_ = classify(book_->lastError());
       LOG_ERR("CPRO", "Decrypt failed: %s (%s), free=%u max_block=%u", itemPath.c_str(), book_->lastError().c_str(),
               static_cast<unsigned>(ESP.getFreeHeap()), static_cast<unsigned>(ESP.getMaxAllocHeap()));
       return false;
     }
+    failure_ = Failure::None;
     return true;
   }
 
+  Failure lastFailure() const override { return failure_; }
+
  private:
+  // The strings are ProtectedBook's own lastError() values. A stale content key
+  // is the only failure the user can fix (re-cache), so it gets its own class;
+  // reporting it as storage I/O is what sent the last report after the card.
+  static Failure classify(const std::string& why) {
+    if (why == "inflate failed" || why == "no content key" || why == "entry size not AES-shaped") {
+      return Failure::Content;
+    }
+    if (why == "inflate setup failed" || why == "insufficient memory for content stream" ||
+        why == "inflate out of memory" || why == "manifest inflate out of memory" ||
+        why == "manifest inflate init failed" || why == "manifest scratch out of memory") {
+      return Failure::Memory;
+    }
+    if (why == "entry read failed" || why == "content read failed" || why == "content sink failed" ||
+        why == "entry IV read failed" || why == "entry offset unavailable") {
+      return Failure::Io;
+    }
+    return Failure::Format;
+  }
+
+  Failure failure_ = Failure::None;
   SdByteSource source_;
   std::unique_ptr<ProtectedBook> book_;
 };

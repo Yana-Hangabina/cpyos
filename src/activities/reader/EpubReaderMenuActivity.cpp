@@ -22,7 +22,7 @@ EpubReaderMenuActivity::EpubReaderMenuActivity(GfxRenderer& renderer, MappedInpu
                                                const int bookProgressPercent, const uint8_t currentOrientation,
                                                const bool hasFootnotes, const bool hasBookmarks, const bool isJjwxc,
                                                MenuAction& rememberedAction, const bool isPdf)
-    : UiListActivity("EpubReaderMenu", renderer, mappedInput, false, true),
+    : UiListActivity("EpubReaderMenu", renderer, mappedInput),
       rememberedAction(rememberedAction),
       title(title),
       pendingOrientation(currentOrientation),
@@ -260,7 +260,7 @@ void EpubReaderMenuActivity::debugConfirm() {
 }
 
 void EpubReaderMenuActivity::buildScreen(UiScreen& screen) {
-  const auto& metrics = uiThemeMetrics(true);
+  const auto& metrics = uiThemeMetrics(false);
   const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
   // Content: the safe area minus the header band GUI.drawHeader paints.
   screen.setContentMarginFromScreen(fui::Insets{
@@ -300,7 +300,6 @@ void EpubReaderMenuActivity::buildScreen(UiScreen& screen) {
   props.count = static_cast<uint16_t>(menuItems.size());
   props.action = ACTION_ROW;
   props.inputMask = fui::InputTouch;  // physical buttons stay in loop()
-  props.valueInset = 8;               // air between the value and the row edge
   // Label at the value's font size: both sides of the row read as one unit.
   // maxLines=2 also marks the style caller-owned (see textStyleUnset).
   props.labelText = screen.theme().smallText;
@@ -310,13 +309,13 @@ void EpubReaderMenuActivity::buildScreen(UiScreen& screen) {
 }
 
 void EpubReaderMenuActivity::drawChrome() {
-  const auto& metrics = uiThemeMetrics(true);
+  const auto& metrics = uiThemeMetrics(false);
   const Rect screen = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
 
   // Header via GUI.drawHeader (already FreeInkUI-themed) for the battery
   // indicator; the rest of the screen renders through the app.
   const Rect header{screen.x, screen.y + metrics.topPadding, screen.width, metrics.headerHeight};
-  GUI.drawHeaderWithStyle(renderer, header, title.c_str(), nullptr, true, true);
+  GUI.drawHeader(renderer, header, title.c_str(), nullptr, true);
 }
 
 void EpubReaderMenuActivity::render(RenderLock&&) {
@@ -325,7 +324,9 @@ void EpubReaderMenuActivity::render(RenderLock&&) {
   renderer.clearScreen();
   drawChrome();
 
+  resetCpyListCard();
   renderUi();
+  paintCpyListCard();
 
   drawFooter();
   renderer.displayBuffer();

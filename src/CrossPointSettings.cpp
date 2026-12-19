@@ -358,6 +358,9 @@ void CrossPointSettings::toJson(JsonDocument& doc) const {
   // Hardware variant probes are persisted through SettingsList; the revision
   // that produced them is not a row, so save it here.
   doc["frontlightProbeRev"] = frontlightProbeRev;
+#if defined(CROSSPOINT_PLUS_PORT)
+  doc["shortPwrBtnDefaultRev"] = 2;
+#endif
   // Home-button gestures are added dynamically to getSettingsList() (not the
   // base list), so they must be persisted manually here.
   if (BoardConfig::hasHomeKey()) {
@@ -572,11 +575,22 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc) {
   // Existing Read Pico saves predate the standby overlay. Treat the old
   // "Ignore" default as the new standby default; an explicit user choice of
   // Ignore can be restored in Settings afterwards.
-  if (doc["standbyStyle"].isNull() && FREEINK_DEVICE_READPICO &&
-      shortPwrBtn == static_cast<uint8_t>(SHORT_PWRBTN::IGNORE)) {
+#if FREEINK_DEVICE_READPICO && !defined(CROSSPOINT_PLUS_PORT)
+  if (doc["standbyStyle"].isNull() && shortPwrBtn == static_cast<uint8_t>(SHORT_PWRBTN::IGNORE)) {
     shortPwrBtn = static_cast<uint8_t>(SHORT_PWRBTN::STANDBY);
     needsResave = true;
   }
+#elif defined(CROSSPOINT_PLUS_PORT)
+  // A build that treated the Plus as non-ReadPico migrated saved Ignore
+  // defaults to STANDBY and then reset them back to Ignore under revision 1,
+  // leaving short power presses inert. Restore the shared Read Pico default
+  // for those saves; later explicit choices are stamped with revision 2.
+  const uint8_t shortPwrBtnRev = doc["shortPwrBtnDefaultRev"] | static_cast<uint8_t>(0);
+  if (shortPwrBtnRev == 1 && shortPwrBtn == static_cast<uint8_t>(SHORT_PWRBTN::IGNORE)) {
+    shortPwrBtn = static_cast<uint8_t>(SHORT_PWRBTN::STANDBY);
+    needsResave = true;
+  }
+#endif
 
   if ((doc["fakeBoldVersion"] | static_cast<uint8_t>(0)) < FAKE_BOLD_VERSION) {
     if (doc["fakeBold"].is<uint8_t>()) {

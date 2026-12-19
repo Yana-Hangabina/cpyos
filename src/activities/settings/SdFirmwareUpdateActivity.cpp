@@ -3,10 +3,10 @@
 
 #include <Arduino.h>
 #include <GfxRenderer.h>
+#include <HalOtaSlot.h>
 #include <HalStorage.h>
 #include <I18n.h>
 #include <Logging.h>
-#include <esp_ota_ops.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -87,13 +87,13 @@ bool SdFirmwareUpdateActivity::validateFirmware() {
   // probed via Update.begin(firmwareSize)/Update.abort() to learn the partition
   // size, which had the side effect of erasing partition state and was wasted
   // work since we only need the size bound for validation here.
-  const esp_partition_t* dest = esp_ota_get_next_update_partition(nullptr);
-  if (!dest) {
+  const HalOtaSlot dest = HalOtaSlot::inactive();
+  if (!dest.valid()) {
     LOG_ERR("FW", "no next-update partition available");
     errorMessage = tr(STR_INVALID_FIRMWARE);
     return false;
   }
-  const size_t partitionLimit = dest->size;
+  const size_t partitionLimit = dest.size();
   if (firmwareSize > partitionLimit) {
     LOG_ERR("FW", "firmware (%u bytes) exceeds partition (%u bytes)", static_cast<unsigned>(firmwareSize),
             static_cast<unsigned>(partitionLimit));

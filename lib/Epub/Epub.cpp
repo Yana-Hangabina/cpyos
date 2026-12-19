@@ -1194,6 +1194,7 @@ uint8_t* Epub::readItemContentsToBytes(const std::string& itemHref, size_t* size
       return true;
     };
     if (!decryptor->decryptToSink(path, append, &state) || state.written != plainSize) {
+      lastDecryptFailure = decryptor->lastFailure();
       free(content);
       LOG_ERR("EBP", "content read failed for %s", path.c_str());
       return nullptr;
@@ -1215,6 +1216,7 @@ uint8_t* Epub::readItemContentsToBytes(const std::string& itemHref, size_t* size
 bool Epub::readItemContentsToStream(const std::string& itemHref, Print& out, const size_t chunkSize,
                                     const bool allowEarlyStop, const size_t psramChunkSize,
                                     CancelCheck cancellation) const {
+  lastDecryptFailure = freeink::content::ContentDecryptor::Failure::None;
   if (cancellation.isCancelled()) return false;
   if (itemHref.empty()) {
     LOG_DBG("EBP", "Failed to read item, empty href");
@@ -1244,6 +1246,7 @@ bool Epub::readItemContentsToStream(const std::string& itemHref, Print& out, con
       return !sink.cancellation.isCancelled();
     };
     if (!decryptor->decryptToSink(path, append, &sink)) {
+      lastDecryptFailure = decryptor->lastFailure();
       LOG_ERR("EBP", "content read failed for %s", path.c_str());
       return false;
     }

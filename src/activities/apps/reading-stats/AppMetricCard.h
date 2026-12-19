@@ -33,6 +33,9 @@ struct Options {
 void draw(const GfxRenderer& renderer, const Rect& rect, const char* label, const std::string& value,
           const Options& options = Options{});
 
+// Height for a card holding one value line plus one label line, from live font metrics.
+int cardHeight(const GfxRenderer& renderer);
+
 // Shared Statistics chrome. Theme selection stays here so leaf Activities only
 // describe their content and interaction.
 bool drawSelectablePanel(const GfxRenderer& renderer, const Rect& rect, bool selected, bool darkSelected = false,

@@ -53,7 +53,7 @@ namespace {
 constexpr uint32_t kWifiTimeoutMs = 15000u;  // Same as WifiSelectionActivity
 constexpr uint32_t kNtpTimeoutMs = 12000u;
 constexpr uint32_t kSyncDelayMs = 1500u;
-// A refused sleep attempt is retried on this cadence (not the 35 s user-idle
+// A refused sleep attempt is retried on this cadence (not the 45 s deep-stage
 // threshold): a cache worker or a cable unplugging should restore light sleep
 // soon after the blocker clears, without turning a broken park into a tight loop.
 constexpr uint32_t kLightSleepRetryMs = 10000u;
@@ -92,7 +92,7 @@ void logStandbyWake(const char* reason) {
 }  // namespace
 
 StandbyFace* StandbyActivity::activeFace() const {
-  if (phase_ == Phase::LightSleep && lightFace_) return lightFace_.get();
+  if (phase_ == Phase::DeepSleep && deepFace_) return deepFace_.get();
   return standbyFace_.get();
 }
 
@@ -129,11 +129,11 @@ bool StandbyActivity::buildStandbyFace() {
   return true;
 }
 
-bool StandbyActivity::buildLightFace() {
-  lightFace_.reset();
+bool StandbyActivity::buildDeepFace() {
+  deepFace_.reset();
   if (SETTINGS.lightSleepStyle == CrossPointSettings::LIGHT_SLEEP_FOLLOW_STANDBY) {
     // Reuse the standby face (including its minute clock). activeFace() falls
-    // back to standbyFace_ when lightFace_ is null.
+    // back to standbyFace_ when deepFace_ is null.
     return standbyFace_ != nullptr;
   }
   std::unique_ptr<StandbyFace> face;
@@ -144,7 +144,7 @@ bool StandbyActivity::buildLightFace() {
   if (!face) face = makeUniqueNoThrow<DuckSleepFace>(/*showClock=*/false);
   if (!face) return false;
   face->onEnter();
-  lightFace_ = std::move(face);
+  deepFace_ = std::move(face);
   return true;
 }
 
@@ -157,7 +157,7 @@ void StandbyActivity::onEnter() {
   booksource::onStandby();
   logStandbyWake("enter");
   LOG_DBG("STANDBY", "onEnter free heap=%u", static_cast<unsigned>(ESP.getFreeHeap()));
-  phase_ = Phase::Standby;
+  phase_ = Phase::LightSleep;
   if (!buildStandbyFace()) {
     LOG_ERR("STANDBY", "OOM allocating face");
     activityManager.goToApps();
@@ -191,9 +191,9 @@ void StandbyActivity::onExit() {
   silentCandidateIndex_ = 0;
   syncState_ = SyncState::Idle;
   releaseSilentStation();
-  if (lightFace_) {
-    lightFace_->onExit();
-    lightFace_.reset();
+  if (deepFace_) {
+    deepFace_->onExit();
+    deepFace_.reset();
   }
   if (standbyFace_) {
     standbyFace_->onExit();
@@ -524,9 +524,14 @@ void StandbyActivity::processFaceTick(const bool waitForUpdate) {
     requestUpdate();
 }
 
-bool StandbyActivity::canEnterLightSleep() const {
+bool StandbyActivity::canEnterDeepSleep() const {
 #if CROSSPOINT_EMULATED == 0
-  return phase_ == Phase::Standby && lightSleepBlockers() == 0;
+  if (phase_ != Phase::LightSleep) return false;
+  // The visible 浅睡 -> 深睡 transition is gated by work that genuinely needs
+  // the device awake (background queue, clock sync). USB power or a missing
+  // hardware sleep path must not keep the shallow face on screen forever; the
+  // hardware sleep attempt below still honours every blocker.
+  return (lightSleepBlockers() & (kBlockBackground | kBlockSync)) == 0;
 #else
   return false;
 #endif
@@ -536,6 +541,10 @@ bool StandbyActivity::canEnterLightSleep() const {
 // light-sleep phase and the log line all read this, so a blocker can never be
 // true in one place and false in another.
 uint8_t StandbyActivity::lightSleepBlockers() const {
+#if CROSSPOINT_EMULATED
+  // The desktop simulator has no PMU; its HAL headers are not included above.
+  return 0;
+#else
   uint8_t blockers = 0;
   if (background_work::active()) blockers |= kBlockBackground;
   if (syncState_ == SyncState::WifiConnecting || syncState_ == SyncState::ClockSyncing) blockers |= kBlockSync;
@@ -552,13 +561,14 @@ uint8_t StandbyActivity::lightSleepBlockers() const {
 #endif
   if (!powerManager.canStandbyLightSleep(gpio)) blockers |= kBlockHardware;
   return blockers;
+#endif
 }
 
-void StandbyActivity::restoreStandbyPhase() {
-  phase_ = Phase::Standby;
-  if (lightFace_) {
-    lightFace_->onExit();
-    lightFace_.reset();
+void StandbyActivity::restoreLightSleepPhase() {
+  phase_ = Phase::LightSleep;
+  if (deepFace_) {
+    deepFace_->onExit();
+    deepFace_.reset();
   }
   // lastInputMs_ is deliberately NOT reset: it also drives the idle-shutdown
   // deadline, and a refused sleep attempt is not user activity. Retries are
@@ -582,18 +592,18 @@ void StandbyActivity::maybeShutdownForIdle() {
 #endif
 }
 
-void StandbyActivity::enterLightSleep() {
-  if (!buildLightFace()) return;
-  phase_ = Phase::LightSleep;
-  // Paint the light-sleep face before the CPU stops; a custom image is a full
+void StandbyActivity::enterDeepSleepStage() {
+  if (!buildDeepFace()) return;
+  phase_ = Phase::DeepSleep;
+  // Paint the deep-sleep face before the CPU stops; a custom image is a full
   // frame, while "follow standby" only adds the badge on the next tick.
   requestUpdateAndWait();
 }
 
 bool StandbyActivity::tryLightSleep(const uint32_t idleMs) {
 #if CROSSPOINT_EMULATED == 0
-  if (phase_ != Phase::LightSleep) return false;
-  if (idleMs < standby_time::kLightSleepIdleMs) return false;
+  if (phase_ != Phase::DeepSleep) return false;
+  if (idleMs < standby_time::kDeepSleepIdleMs) return false;
   const uint8_t blockers = lightSleepBlockers();
   if (blockers != 0) {
     LOG_DBG("STBY", "light sleep deferred: blockers=0x%02x", static_cast<unsigned>(blockers));
@@ -640,9 +650,9 @@ bool StandbyActivity::tryLightSleep(const uint32_t idleMs) {
                                static_cast<int>(HalPowerManager::lastLightSleepError()));
         if (n > 0) logStandbyWake(reason);
       }
-      // Light sleep refused (USB/WiFi/hardware): return to the standby face
-      // rather than leaving the light-sleep image on screen.
-      restoreStandbyPhase();
+      // Sleep refused (USB/WiFi/hardware): return to the light-sleep stage
+      // rather than leaving the deep-sleep image on screen.
+      restoreLightSleepPhase();
       return true;
     }
   }
@@ -697,36 +707,45 @@ void StandbyActivity::loop() {
   const uint32_t idle = millis() - lastInputMs_;
   maybeShutdownForIdle();
 
-  if (phase_ == Phase::Standby) {
+  if (phase_ == Phase::LightSleep) {
     // A refused attempt is paced separately from user input: lastInputMs_ also
     // drives the idle-shutdown deadline, so a failed park/hardware check must
     // not postpone power-off by another full idle period.
     const uint32_t sinceAttempt = millis() - lastLightSleepAttemptMs_;
-    const bool idleEnough = idle >= standby_time::kLightSleepIdleMs && sinceAttempt >= kLightSleepRetryMs;
+    const bool idleEnough = idle >= standby_time::kDeepSleepIdleMs && sinceAttempt >= kLightSleepRetryMs;
     if (idleEnough) {
       // Field diagnosis without slpdiag: say once which gate is holding sleep.
       const uint8_t blockers = lightSleepBlockers();
       if (blockers != lastLoggedBlockers_) {
         lastLoggedBlockers_ = blockers;
-        if (blockers != 0) LOG_INF("STBY", "light sleep blocked by 0x%02x", static_cast<unsigned>(blockers));
+        if (blockers != 0) LOG_INF("STBY", "deep sleep stage blocked by 0x%02x", static_cast<unsigned>(blockers));
       }
     }
-    if (idleEnough && canEnterLightSleep()) {
+    if (idleEnough && canEnterDeepSleep()) {
       lastLightSleepAttemptMs_ = millis();
-      enterLightSleep();
-      if (tryLightSleep(idle)) return;
-      restoreStandbyPhase();
+      enterDeepSleepStage();
+      if (phase_ == Phase::DeepSleep) {
+        if (lightSleepBlockers() == 0 && tryLightSleep(idle)) return;
+        processFaceTick(false);
+        return;
+      }
+      restoreLightSleepPhase();
       return;
     }
     processFaceTick(false);
     return;
   }
 
-  // LightSleep phase: re-check every tick so a background job, a USB cable or a
-  // newly started radio goes back to the clock face instead of sleeping through
-  // it. When the blocker clears the normal entry path above runs again.
-  if (tryLightSleep(idle)) return;
-  restoreStandbyPhase();
+  // DeepSleep phase: background work or an in-flight clock sync brings the
+  // shallow face back; other blockers (USB, hardware limits) simply keep the
+  // CPU awake on the deep face until the normal sleep cycle can run.
+  const bool syncBusy = syncState_ == SyncState::WifiConnecting || syncState_ == SyncState::ClockSyncing;
+  if (background_work::active() || syncBusy) {
+    restoreLightSleepPhase();
+    return;
+  }
+  if (lightSleepBlockers() == 0 && tryLightSleep(idle)) return;
+  processFaceTick(false);
 }
 
 void StandbyActivity::render(RenderLock&&) {
@@ -751,8 +770,9 @@ void StandbyActivity::render(RenderLock&&) {
     face->render(renderer, faceViewport);
   }
 
+  const bool lightPhase = phase_ == Phase::LightSleep;
   const bool clockValid = TimeUtils::isClockValid();
-  if (!clockValid && phase_ == Phase::Standby) {
+  if (!clockValid && lightPhase) {
     const bool syncing = syncState_ == SyncState::Delayed || syncState_ == SyncState::WifiConnecting ||
                          syncState_ == SyncState::ClockSyncing;
     const char* syncText =
@@ -761,9 +781,10 @@ void StandbyActivity::render(RenderLock&&) {
   }
 
   const bool debugBadge = standby_debug::sleepBadgeShown();
-  if (debugBadge ||
-      (phase_ == Phase::LightSleep && SETTINGS.sleepStateBadge != CrossPointSettings::SLEEP_BADGE_OFF)) {
-    drawSleepStateBadge(renderer, tr(STR_LIGHT_SLEEP));
+  if ((debugBadge || SETTINGS.sleepStateBadge != CrossPointSettings::SLEEP_BADGE_OFF) &&
+      !face->hasBottomLeftFooterPill()) {
+    drawSleepStateBadge(renderer, I18N.get(lightPhase ? StrId::STR_LIGHT_SLEEP : StrId::STR_DEEP_SLEEP),
+                        /*topLeft=*/false, /*bottomLeft=*/true);
   }
   if (background_work::active()) {
     // A background cache is why light sleep is not being entered; say so with a
@@ -772,9 +793,10 @@ void StandbyActivity::render(RenderLock&&) {
                         &icon_download_24);
   }
 
-  if (phase_ == Phase::Standby) {
-    // The battery capsule is standby chrome. Light sleep and a background job
-    // keep it out of the face: the state badge is the only extra mark there.
+  if (lightPhase) {
+    // The battery capsule is chrome on the shallow-sleep (lock) face. The
+    // deep-sleep stage and a background job keep it out of the face: the state
+    // badge is the only extra mark there.
     GUI.drawStatusBarBattery(renderer, sw - viewRight - metrics.batteryWidth - metrics.contentSidePadding,
                              overlayTop, /*showPercent=*/false);
   }

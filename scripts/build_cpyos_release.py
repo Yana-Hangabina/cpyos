@@ -533,12 +533,18 @@ def build(version: str, root: Path, build_dir: Path, output: Path, notes: dict,
         write_json(output / 'manifest-upgrade.json', build_manifest('upgrade', version, update_parts))
         write_json(output / 'manifest-app.json', build_manifest('app', version, app_only))
 
+    from release_descriptor import build_descriptor
+    descriptor = build_descriptor(output, 'readpico', version,
+                                  'factory' if full_install_only else 'ota-app')
+    write_json(output / 'release-descriptor-readpico.json', descriptor)
+
     download_base = f'{pages_base.rstrip("/")}/downloads/{version}'
     github_asset = f'{GITHUB_RELEASES}/cpyos-{version}/{firmware_asset["name"]}'
     ota = {
         'tag_name': version,
         'name': f'{PRODUCT} {version}',
         'release_notes': notes['zh'],
+        'descriptor': descriptor,
         'assets': [{
             'name': 'firmware.bin',
             'browser_download_url': f'{OTA_MIRROR_PREFIX}{github_asset}',
@@ -556,6 +562,7 @@ def build(version: str, root: Path, build_dir: Path, output: Path, notes: dict,
     latest = {
         'product': PRODUCT,
         'version': version,
+        'releaseDescriptor': descriptor,
         'tag': version,
         'publishedAt': datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace('+00:00', 'Z'),
         'downloads': {

@@ -6,6 +6,7 @@
 
 #include "MappedInputManager.h"
 #include "components/UITheme.h"
+#include "components/UiAppHelpers.h"
 
 namespace fui = freeink::ui;
 
@@ -144,7 +145,13 @@ void UiTabListActivity::syncTabListViewport(UiScreen& screen, fui::ListProps& pr
     // measures visibleRows against the real body, keeps the follow-on-build anchoring for a
     // tab switch (ring 0 -> top), and wires props.nav so list() reports its drawn page size
     // back through onListRendered.
+    if (usesCpyListCard() && UITheme::getInstance().usesCpyLayout()) CpyListCard::applyProps(props);
     screen.syncListViewport(n, props, count, 1);
+    if (usesCpyListCard() && UITheme::getInstance().usesCpyLayout()) {
+      measureCpyListCard(screen, props);
+    } else {
+      resetCpyListCard();
+    }
     return;
   }
 

@@ -159,9 +159,12 @@ class ActivityManager {
   // goTo... functions are convenient wrapper for replaceActivity()
   void goToFileTransfer();
   void goToJoinNetwork();  // File Transfer straight into Join Network (post heap-defrag reboot)
+  void goToTransferHotspot();  // File Transfer straight into Create Hotspot (Find's button)
   void goToUsbDrive();
   void goToSettings();
-  void goToMy();
+  // `initialTab` opens 我的 on a specific chip (0 = 记录); the default keeps
+  // the activity's own landing tab.
+  void goToMy(int initialTab = -1);
   void goToUglyAvatar();
   void goToReadingStatsMenu();
   void goToReadingStats();

@@ -1529,6 +1529,10 @@ void PdfReaderActivity::renderToolbarOverlay() {
     model.pageInfo = pageInfo.c_str();
     model.progressPermille = pdf->pageCount() > 0 ? (currentPage + 1) * 1000 / pdf->pageCount() : 0;
   } else {
+    // The scrub row heads every panel, so it needs the same strings there.
+    model.chapterTitle = title.c_str();
+    model.pageInfo = pageInfo.c_str();
+    model.progressPermille = pdf->pageCount() > 0 ? (currentPage + 1) * 1000 / pdf->pageCount() : 0;
     model.panel = true;
     model.denseRows = !mappedInput.hasTouch();
     model.selectedIndex = mappedInput.hasTouch() ? -1 : toolbarUi->nav().selected.load();
@@ -3420,8 +3424,8 @@ bool PdfReaderActivity::renderReflow(const int usableWidth, const int pageTop, c
 }
 
 void PdfReaderActivity::drawReflowSelection(const int lineFont, const int lineHeight) {
-  // Selection highlight: inverse video over the covered words, exactly like the
-  // EPUB reader (paint the block, redraw the glyphs in white).
+  // Selection highlight: editorial v2 dither wash over the covered words,
+  // matching the EPUB reader; glyphs stay ink-black.
   selection_geom::Ends ends;
   // `selectionRange_` is {0,0..0,0} when nothing is selected, and covers() is
   // inclusive -- drawing that range inverted the first word of every page and
@@ -3442,15 +3446,14 @@ void PdfReaderActivity::drawReflowSelection(const int lineFont, const int lineHe
     ends.lastY = w.y;
     ends.lastW = w.w;
     ends.lastH = w.h;
-    // Fill the inter-word space too: inverted glyph boxes alone left white gaps
-    // between every word, so a multi-word selection looked like dashes.
+    // Fill the inter-word space too so a multi-word selection reads as one wash.
     if (prevLine == static_cast<int>(w.line) && w.x > prevEnd) {
-      renderer.fillRect(prevEnd, w.y, w.x - prevEnd, w.h, true);
+      renderer.fillRectDither(prevEnd, w.y, w.x - prevEnd, w.h, Color::LightGray);
     }
-    renderer.fillRect(w.x, w.y, w.w, w.h, true);
+    renderer.fillRectDither(w.x, w.y, w.w, w.h, Color::LightGray);
     const std::string& text = reflowLines_[static_cast<size_t>(w.line)];
     const int drawFont = w.line < static_cast<int>(reflowLineFont_.size()) ? reflowLineFont_[w.line] : lineFont;
-    renderer.drawText(drawFont, w.x, w.y, text.substr(w.start, w.end - w.start).c_str(), false);
+    renderer.drawText(drawFont, w.x, w.y, text.substr(w.start, w.end - w.start).c_str(), true);
     prevLine = w.line;
     prevEnd = w.x + w.w;
     }

@@ -20,9 +20,11 @@ void ClearCacheActivity::onEnter() {
   // The warning lives inside the dialog rather than on a page of its own: the
   // dialog is the only thing the user can act on, and Cancel already returns.
   warningMessage = std::string(tr(STR_CLEAR_CACHE_WARNING_1)) + " " + tr(STR_CLEAR_CACHE_WARNING_2);
-  confirmPopup.showMessage(tr(STR_CLEAR_READING_CACHE), warningMessage.c_str(), options, 2, 0, [this](int idx) {
-    if (idx == 1) beginClear();
-  });
+  confirmPopup.showMessage(tr(STR_CLEAR_READING_CACHE), warningMessage.c_str(), options, 2, 0,
+                           [this](int idx) {
+                             if (idx == 1) beginClear();
+                           },
+                           true);
   requestUpdate();
 }
 

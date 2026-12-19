@@ -233,6 +233,9 @@ class WifiSelectionActivity final : public Activity, private UiAppHost {
   // Viewport memory (top/visibleRows) for the network list; `selected` is
   // mirrored from selectedNetworkIndex at build/move time.
   freeink::ui::ListNav listNav;
+  freeink::ui::Rect listCardBand_{};
+  int16_t listCardHeight_ = 0;
+  uint8_t listCardFlags_ = 0;
 
   static void listScreen(UiScreen& screen, void* user);
   static void onRowEvent(const freeink::ui::ActionEvent& event, void* user);

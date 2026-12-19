@@ -28,15 +28,19 @@ int main() {
   // BASE must stay unbanded: only CPY reserves a main-tab title band.
   static_assert(BaseMetrics::values.mainTabTitleHeight == 0);
 
-  // CPY signature values the frozen design depends on.
-  static_assert(CpyMetrics::values.mainTabTitleHeight == (UiHighDpiProfile::enabled ? 88 : 64));
+  // CPY signature values the Editorial v2 design depends on.
+  static_assert(CpyMetrics::values.mainTabTitleHeight == (UiHighDpiProfile::enabled ? 82 : 64));
   // The high-DPI pill must fit the three-digit worst case in its cavity
   // (measured: "100" = 46px in UI_10, cavity = width - 6).
-  static_assert(CpyMetrics::values.batteryWidth == (UiHighDpiProfile::enabled ? 64 : 46));
-  static_assert(CpyMetrics::values.batteryHeight == 26);
+  static_assert(CpyMetrics::values.batteryWidth == (UiHighDpiProfile::enabled ? 60 : 46));
+  static_assert(CpyMetrics::values.batteryHeight == (UiHighDpiProfile::enabled ? 28 : 26));
+  static_assert(CpyMetrics::values.listRowHeight == (UiHighDpiProfile::enabled ? 92 : 64));
   static_assert(CpyMetrics::values.listRowGap == 0);
   static_assert(CpyMetrics::values.listRowRadius == 0);
-  static_assert(CpyMetrics::values.listSelectionStyle == 0);  // InvertFill
+  // Editorial v2 never inverts a whole row (InvertFill = 0); selection is the
+  // LightPill dither wash plus a hairline outline and an ink bar.
+  static_assert(CpyMetrics::values.listSelectionStyle == 1);
+  static_assert(CpyMetrics::values.scrollBarWidth == 11);
   static_assert(CpyMetrics::values.capsuleRadius == 255);
   static_assert(CpyMetrics::values.mainTabTitleHeight > 0);
 
@@ -48,5 +52,7 @@ with tempfile.TemporaryDirectory(prefix='cpyconsts-') as tmp:
     src = Path(tmp) / 'check.cpp'
     src.write_text(program)
     binary = Path(tmp) / 'check'
-    subprocess.run(['c++', '-std=c++20', '-I', str(ROOT / 'src'), str(src), '-o', str(binary)], check=True)
+    subprocess.run(
+        ['c++', '-std=c++20', '-I', str(ROOT / 'src'), '-I', str(ROOT / 'lib' / 'GfxRenderer'), str(src), '-o', str(binary)],
+        check=True)
     subprocess.run([str(binary)], check=True)

@@ -10,8 +10,9 @@
 // with the upstream clock face, which remains available as another face.
 class DuckSleepFace final : public StandbyFace {
  public:
-  // showClock=false is the static light-sleep variant: same duck and water,
-  // no minute repaint (the state badge is added by StandbyActivity).
+  // showClock=true is the shallow-sleep lock face; showClock=false is the
+  // static clock-less deep-sleep variant. The 浅睡/深睡 state badge is owned by
+  // StandbyActivity so the two stages stay labelled and visually distinct.
   explicit DuckSleepFace(bool showClock = true) : showClock_(showClock) {}
   void onEnter() override;
   void onExit() override;

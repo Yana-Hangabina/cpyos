@@ -147,7 +147,8 @@ class ReaderToolbarUi : public UiAppHost {
   // grabber band. The reader uses these to tell a grabber swipe (collapse /
   // expand) from an ordinary list scroll.
   int sheetTop() const { return sheetTop_; }
-  int grabberZoneBottom() const { return sheetTop_ + 64; }
+  // Bottom of the grabber band (the 26+7+22 px strip above the scrub row).
+  int grabberZoneBottom() const { return sheetTop_ + 56; }
 
  private:
   GfxRenderer& renderer_;
@@ -155,10 +156,12 @@ class ReaderToolbarUi : public UiAppHost {
   static void onAction(const freeink::ui::ActionEvent& event, void* user);
   void buildToolbar(UiScreen& screen);
   void buildPanel(UiScreen& screen);
-  // One tab strip for both states: the toolbar shows it idle above the scrub
-  // row, a panel shows the active tab filled. Same geometry, same labels, so
-  // opening a panel reads as the sheet (and its header) growing upward.
-  void buildToolTabs(UiScreen& screen, freeink::ui::Rect row, int activeTool);
+  // Shared sheet elements: the chapter scrub row (circle < > buttons, title +
+  // position above the rounded track) and the bottom tool pills. Panels put
+  // their content between the two, so every state reads as one sheet.
+  void buildScrubRow(UiScreen& screen, freeink::ui::Rect band);
+  void buildToolPills(UiScreen& screen);
+  void setSheetContentMargins(UiScreen& screen, freeink::ui::Rect safe);
 
   Model model_;
   Routed pending_;

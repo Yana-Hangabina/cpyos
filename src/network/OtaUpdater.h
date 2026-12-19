@@ -50,6 +50,8 @@ class OtaUpdater {
   size_t otaSize = 0;
   size_t processedSize = 0;
   size_t totalSize = 0;
+  uint8_t otaSha256[32] = {};
+  bool otaSha256Valid = false;
   std::array<ReleaseNote, ReleaseJsonParser::RELEASE_NOTE_COUNT_MAX> releaseNotes{};
   size_t releaseNoteCount = 0;
 

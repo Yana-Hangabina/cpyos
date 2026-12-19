@@ -35,6 +35,7 @@
 #include "WifiCredentialStore.h"
 #include "activities/util/KeyboardEntryActivity.h"
 #include "components/UITheme.h"
+#include "components/UiAppHelpers.h"
 #include "fontIds.h"
 #include "util/PluginEvents.h"
 
@@ -69,20 +70,21 @@ constexpr fui::ActionId ACTION_PROMPT = 3;
 constexpr fui::ActionId ACTION_CANCEL = 4;
 constexpr fui::ActionId ACTION_RETURN = 5;
 
-// --- Pond v5 Wi-Fi sheet (design frame 17 + wifi-sheet/index.html) ----------
-// Units are device px on the 684-wide UI frame: 20 top radius, 2 px border,
-// 48x4 grabber, 54 header, 88 rows, 90 footer. The heights are state
-// properties, not animations: each change is one FULL paint.
-constexpr int kSheetRadius = 20;
-constexpr int kSheetSidePad = 40;
-constexpr int kSheetGrabberBand = 36;
-constexpr int kSheetGrabberW = 48;
-constexpr int kSheetGrabberH = 4;
-constexpr int kSheetGrabberTop = 12;
+// --- Editorial v2 Wi-Fi sheet -------------------------------------------------
+// Units are device px on the 684-wide UI frame: 26 top radius, 2 px free-edge
+// rule, 66x7 dithered grabber, 54 header, 88 rows, 90 footer. The heights are
+// state properties, not animations: each change is one FULL paint.
+constexpr int kSheetRadius = 26;
+constexpr int kSheetSidePad = 26;
+constexpr int kSheetGrabberBand = 55;
+constexpr int kSheetGrabberW = 66;
+constexpr int kSheetGrabberH = 7;
+constexpr int kSheetGrabberTop = 26;
 constexpr int kSheetHeaderH = 54;
 constexpr int kSheetLegendH = 24;
 constexpr int kSheetRowH = 88;
 constexpr int kSheetFooterH = 90;
+constexpr int kSheetButtonH = 56;
 // The list sheet is sized by the rows it actually shows, capped here. Reserving
 // a fixed five rows for a four-entry list left a phantom empty row above the
 // footer and pushed the whole sheet past the body on a 125% viewport.
@@ -247,20 +249,21 @@ void drawSheetCheckBadge(const GfxRenderer& renderer, const int cx, const int cy
 
 void drawSheetButton(const GfxRenderer& renderer, const Rect& rect, const char* label, const bool primary) {
   if (label == nullptr || *label == '\0' || rect.width <= 0) return;
-  constexpr int kRadius = 12;
+  const int radius = rect.height / 2;
   if (primary) {
-    renderer.fillRoundedRect(rect.x, rect.y, rect.width, rect.height, kRadius, Color::Black);
+    renderer.fillRoundedRect(rect.x, rect.y, rect.width, rect.height, radius, Color::Black);
   } else {
-    renderer.drawRoundedRect(rect.x, rect.y, rect.width, rect.height, 2, kRadius, true);
+    renderer.fillRoundedRect(rect.x, rect.y, rect.width, rect.height, radius, Color::White);
+    renderer.drawRoundedRect(rect.x, rect.y, rect.width, rect.height, 2, radius, true);
   }
   int font = UI_10_FONT_ID;
   int width = renderer.getTextWidth(font, label);
-  if (width > rect.width - 16) {
+  if (width > rect.width - 24) {
     font = SMALL_FONT_ID;
     width = renderer.getTextWidth(font, label);
   }
   const std::string clipped =
-      width > rect.width - 16 ? renderer.truncatedText(font, label, rect.width - 16) : std::string(label);
+      width > rect.width - 24 ? renderer.truncatedText(font, label, rect.width - 24) : std::string(label);
   width = renderer.getTextWidth(font, clipped.c_str());
   const int textY = rect.y + (rect.height - renderer.getLineHeight(font)) / 2;
   renderer.drawText(font, rect.x + (rect.width - width) / 2, textY, clipped.c_str(), !primary, EpdFontFamily::BOLD);
@@ -1756,6 +1759,7 @@ void WifiSelectionActivity::render(RenderLock&&) {
   }
 
   renderer.clearScreen();
+  listCardFlags_ = 0;
 
   auto& theme = UITheme::getInstance();
   auto metrics = theme.getMetrics();
@@ -1869,6 +1873,7 @@ int WifiSelectionActivity::subtitleHeight() const {
 }
 
 void WifiSelectionActivity::buildListScreen(UiScreen& screen) {
+  listCardFlags_ = 0;
   const auto& metrics = UITheme::getInstance().getMetrics();
   const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
   {
@@ -1960,7 +1965,15 @@ void WifiSelectionActivity::buildListScreen(UiScreen& screen) {
   props.balanceWrappedLabelWithValue = false;
   listNav.selected = static_cast<int>(selectedNetworkIndex);
   props.partialTrailingRow = true;
+  const bool cpyCard = UITheme::getInstance().usesCpyLayout();
+  if (cpyCard) CpyListCard::applyProps(props);
   screen.syncListViewport(listNav, props, static_cast<int>(networks.size()));
+  if (cpyCard) {
+    const auto frame = CpyListCard::measure(screen, props, listNav.top);
+    listCardBand_ = frame.band;
+    listCardHeight_ = frame.height;
+    listCardFlags_ = frame.flags;
+  }
   screen.list(props);
 }
 
@@ -2037,11 +2050,35 @@ void WifiSelectionActivity::buildPromptDialog(UiScreen& screen) {
   props.styles.active = props.styles.normal;
   props.styles.disabled = props.styles.normal;
 
+  // Editorial v2 dialog rows: paper outline rows, focused row gets the
+  // selected-row dither wash (kept in ink text), 9 CSS px = 16 px corners.
+  props.buttonStyles = fui::defaultButtonStyles();
+  const uint8_t rowRadius = static_cast<uint8_t>(metrics.optionPopupSelectionRadius);
+  props.buttonStyles.normal.background = fui::Paint::solid(fui::Color::White);
+  props.buttonStyles.normal.foreground = fui::Paint::solid(fui::Color::Black);
+  props.buttonStyles.normal.border = fui::Paint::solid(fui::Color::Black);
+  props.buttonStyles.normal.borderWidth = 2;
+  props.buttonStyles.normal.radius = rowRadius;
+  props.buttonStyles.focused = props.buttonStyles.normal;
+  props.buttonStyles.focused.background = fui::Paint::dither(fui::Color::LightGray);
+  props.buttonStyles.selected = props.buttonStyles.focused;
+  props.buttonStyles.active = props.buttonStyles.focused;
+  props.buttonStyles.disabled = props.buttonStyles.normal;
+  props.buttonStyles.disabled.foreground = fui::Paint::dither(fui::Color::LightGray);
+
   const fui::Rect body = screen.body();
   int16_t width = static_cast<int16_t>(renderer.getScreenWidth() * 3 / 4);
   if (width > body.width) width = body.width;
   const int16_t height = fui::optionDialogHeight(screen.target(), props, width);
-  fui::optionDialog(screen.frame(), fui::centeredRect(body, fui::Size{width, height}), props);
+  const fui::Rect dialog = fui::centeredRect(body, fui::Size{width, height});
+  if (UITheme::getInstance().usesCpyLayout()) {
+    constexpr int kShadowOffset = 7;
+    screen.target().fill(
+        fui::Rect{static_cast<int16_t>(dialog.x + kShadowOffset), static_cast<int16_t>(dialog.y + kShadowOffset),
+                  dialog.width, dialog.height},
+        fui::Paint::solid(fui::Color::Black), props.styles.normal.radius);
+  }
+  fui::optionDialog(screen.frame(), dialog, props);
 }
 
 bool WifiSelectionActivity::isSheetState() const {
@@ -2121,22 +2158,25 @@ WifiSelectionActivity::SheetGeom WifiSelectionActivity::sheetGeom() const {
   const int innerLeft = kSheetSidePad;
   const int innerWidth = width - 2 * kSheetSidePad;
   constexpr int kBtnGap = 12;
-  const int btnH = 88;
+  const int btnH = kSheetButtonH;
+  const int top = g.footer.y + (kSheetFooterH - btnH) / 2;
 
   switch (state) {
     case WifiSelectionState::NETWORK_LIST: {
-      // Refresh / hidden network / cancel, full-bleed thirds like the design's
-      // lfoot (one 2 px rule on top, 1 px between the cells).
-      const int cell = width / 3;
-      const int top = g.footer.y + 2;
-      g.btn1 = Rect{0, static_cast<int16_t>(top), static_cast<int16_t>(cell), btnH};
-      g.btn2 = Rect{static_cast<int16_t>(cell), static_cast<int16_t>(top), static_cast<int16_t>(cell), btnH};
-      g.btn3 = Rect{static_cast<int16_t>(cell * 2), static_cast<int16_t>(top),
-                    static_cast<int16_t>(width - cell * 2), btnH};
+      // Refresh / hidden network / cancel: outline capsules inset from the
+      // sheet edges, with the long middle label getting half the width.
+      const int avail = innerWidth - 2 * kBtnGap;
+      const int w1 = avail * 25 / 100;
+      const int w2 = avail * 50 / 100;
+      const int w3 = avail - w1 - w2;
+      g.btn1 = Rect{static_cast<int16_t>(innerLeft), static_cast<int16_t>(top), static_cast<int16_t>(w1), btnH};
+      g.btn2 = Rect{static_cast<int16_t>(innerLeft + w1 + kBtnGap), static_cast<int16_t>(top),
+                    static_cast<int16_t>(w2), btnH};
+      g.btn3 = Rect{static_cast<int16_t>(innerLeft + w1 + w2 + 2 * kBtnGap), static_cast<int16_t>(top),
+                    static_cast<int16_t>(w3), btnH};
       break;
     }
     case WifiSelectionState::CONNECTION_FAILED: {
-      const int top = g.footer.y + 1;
 #if defined(CROSSPOINT_PLUS_PORT)
       // 4G has no network list to fall back to, so the failure sheet keeps the
       // NETWORK_ERROR pair (Retry / Cancel) instead of offering a dead button.
@@ -2148,18 +2188,18 @@ WifiSelectionActivity::SheetGeom WifiSelectionActivity::sheetGeom() const {
         break;
       }
 #endif
-      const int w1 = innerWidth * 32 / 100;
-      const int w2 = innerWidth * 32 / 100;
-      const int w3 = std::max(80, innerWidth - w1 - w2 - 2 * kBtnGap);
+      const int avail = innerWidth - 2 * kBtnGap;
+      const int w1 = avail * 25 / 100;
+      const int w2 = avail * 50 / 100;
+      const int w3 = avail - w1 - w2;
       g.btn1 = Rect{static_cast<int16_t>(innerLeft), static_cast<int16_t>(top), static_cast<int16_t>(w1), btnH};
-      g.btn2 = Rect{static_cast<int16_t>(innerLeft + w1 + kBtnGap), static_cast<int16_t>(top), static_cast<int16_t>(w2),
-                    btnH};
+      g.btn2 = Rect{static_cast<int16_t>(innerLeft + w1 + kBtnGap), static_cast<int16_t>(top),
+                    static_cast<int16_t>(w2), btnH};
       g.btn3 = Rect{static_cast<int16_t>(innerLeft + w1 + w2 + 2 * kBtnGap), static_cast<int16_t>(top),
                     static_cast<int16_t>(w3), btnH};
       break;
     }
     case WifiSelectionState::NETWORK_ERROR: {
-      const int top = g.footer.y + 1;
       const int half = (innerWidth - kBtnGap) / 2;
       g.btn1 = Rect{static_cast<int16_t>(innerLeft), static_cast<int16_t>(top), static_cast<int16_t>(half), btnH};
       g.btn3 = Rect{static_cast<int16_t>(innerLeft + half + kBtnGap), static_cast<int16_t>(top),
@@ -2173,7 +2213,6 @@ WifiSelectionActivity::SheetGeom WifiSelectionActivity::sheetGeom() const {
       // The acknowledgement keeps the connecting frame's footer, so the band
       // diff does not include the bottom of the sheet.
       const bool autoLike = state == WifiSelectionState::CONNECTED ? ackAutoConnecting_ : autoConnecting;
-      const int top = (g.sheet.y + g.sheet.height) - 16 - 88;
       if (autoLike) {
         const int half = (innerWidth - kBtnGap) / 2;
         g.btn1 = Rect{kSheetSidePad, static_cast<int16_t>(top), static_cast<int16_t>(half), btnH};
@@ -2300,7 +2339,7 @@ void WifiSelectionActivity::renderSheet() {
                            false, Color::White);
   renderer.fillRect(g.sheet.x, g.sheet.y, g.sheet.width, 2, true);
   renderer.fillRoundedRect(g.sheet.x + g.sheet.width / 2 - kSheetGrabberW / 2, g.sheet.y + kSheetGrabberTop,
-                           kSheetGrabberW, kSheetGrabberH, 2, Color::Black);
+                           kSheetGrabberW, kSheetGrabberH, kSheetGrabberH / 2, Color::LightGray);
 
   switch (state) {
     case WifiSelectionState::NETWORK_LIST: {
@@ -2320,32 +2359,41 @@ void WifiSelectionActivity::renderSheet() {
       const int countRows = static_cast<int>(networks.size());
       int top = std::clamp(listNav.top, 0, std::max(0, countRows - g.visibleRows));
       if (static_cast<int>(selectedNetworkIndex) < top) top = static_cast<int>(selectedNetworkIndex);
-      const int rowX = 0;
-      const int rowW = g.sheet.width;
-      constexpr int kPad = 40;
+      const int rowX = kSheetSidePad;
+      const int rowW = g.sheet.width - 2 * kSheetSidePad;
+      constexpr int kPad = 16;
       for (int i = 0; i < g.visibleRows; ++i) {
         const int index = top + i;
         if (index >= countRows) break;
         const int rowY = g.rows.y + i * kSheetRowH;
-        if (index == static_cast<int>(selectedNetworkIndex)) {
-          renderer.fillRect(rowX, rowY + 14, 5, kSheetRowH - 28, true);
-        }
         renderer.drawLine(rowX + kPad, rowY + kSheetRowH - 1, rowX + rowW - kPad, rowY + kSheetRowH - 1, 1, true);
+        if (index == static_cast<int>(selectedNetworkIndex)) {
+          const int selY = rowY + 4;
+          const int selH = kSheetRowH - 8;
+          constexpr int kSelRadius = 16;
+          {
+            const GfxRenderer::RoundedClipScope clip(renderer, rowX, selY, rowW, selH, kSelRadius);
+            renderer.fillRectDither(rowX, selY, rowW, selH, Color::LightGray);
+            renderer.fillRect(rowX, selY + 2, 7, std::max(0, selH - 4), true);
+          }
+          renderer.drawRoundedRect(rowX, selY, rowW, selH, 2, kSelRadius, true);
+        }
 
         const WifiNetworkInfo& network = networks[index];
         if (network.isHiddenPlaceholder) {
           const int plusY = rowY + (kSheetRowH - renderer.getLineHeight(UI_12_FONT_ID)) / 2;
-          renderer.drawText(UI_12_FONT_ID, kPad, plusY, "+", true, EpdFontFamily::BOLD);
-          renderer.drawText(UI_12_FONT_ID, kPad + 48, plusY, tr(STR_ADD_HIDDEN_NETWORK), true, EpdFontFamily::BOLD);
+          renderer.drawText(UI_12_FONT_ID, rowX + kPad, plusY, "+", true, EpdFontFamily::BOLD);
+          renderer.drawText(UI_12_FONT_ID, rowX + kPad + 48, plusY, tr(STR_ADD_HIDDEN_NETWORK), true,
+                            EpdFontFamily::BOLD);
           continue;
         }
 
         const int signalY = rowY + (kSheetRowH - 26) / 2;
-        drawSheetSignalBars(renderer, kPad, signalY, signalBarsForRssi(network.rssi));
+        drawSheetSignalBars(renderer, rowX + kPad, signalY, signalBarsForRssi(network.rssi));
 
         // Right cluster: save tag, lock, chevron. Everything stays inside the
-        // 40 px side margin; text keeps clear of it.
-        int right = rowW - kPad;
+        // row's side padding; text keeps clear of it.
+        int right = rowX + rowW - kPad;
         constexpr int kChevronW = 14;
         drawSheetChevron(renderer, right - kChevronW, rowY + (kSheetRowH - 26) / 2);
         right -= kChevronW + 14;
@@ -2364,27 +2412,17 @@ void WifiSelectionActivity::renderSheet() {
           right -= tagW + 12;
         }
 
-        const int textX = kPad + 48;
+        const int textX = rowX + kPad + 48;
         const int maxTextW = std::max(1, right - textX);
         const std::string ssid = renderer.truncatedText(UI_12_FONT_ID, network.ssid.c_str(), maxTextW);
         renderer.drawText(UI_12_FONT_ID, textX, rowY + (kSheetRowH - renderer.getLineHeight(UI_12_FONT_ID)) / 2,
                           ssid.c_str(), true, EpdFontFamily::BOLD);
       }
 
-      // Footer: one 2 px rule, then the three cells with hairline separators
-      // (design lfoot: text only, no individual rounded frames).
-      renderer.fillRect(g.footer.x, g.footer.y, g.footer.width, 2, true);
-      const Rect cells[3] = {g.btn1, g.btn2, g.btn3};
-      const char* cellLabels[3] = {tr(STR_RETRY), tr(STR_ADD_HIDDEN_NETWORK), tr(STR_CANCEL)};
-      for (int i = 0; i < 3; ++i) {
-        if (i > 0) renderer.drawLine(cells[i].x, g.footer.y + 2, cells[i].x, (g.footer.y + g.footer.height) - 1, 1, true);
-        const std::string label =
-            renderer.truncatedText(SMALL_FONT_ID, cellLabels[i], std::max(1, cells[i].width - 12));
-        renderer.drawText(SMALL_FONT_ID,
-                          cells[i].x + (cells[i].width - renderer.getTextWidth(SMALL_FONT_ID, label.c_str())) / 2,
-                          cells[i].y + (cells[i].height - renderer.getLineHeight(SMALL_FONT_ID)) / 2, label.c_str(),
-                          true, EpdFontFamily::BOLD);
-      }
+      // Footer actions are the same outline capsules as every other sheet.
+      drawSheetButton(renderer, g.btn1, tr(STR_RETRY), false);
+      drawSheetButton(renderer, g.btn2, tr(STR_ADD_HIDDEN_NETWORK), false);
+      drawSheetButton(renderer, g.btn3, tr(STR_CANCEL), false);
       break;
     }
     case WifiSelectionState::SCANNING:
@@ -2663,7 +2701,15 @@ void WifiSelectionActivity::handleSheetInput() {
 }
 
 void WifiSelectionActivity::renderNetworkList(const Rect* screen, const ThemeMetrics* metrics) {
+  listCardFlags_ = 0;
   renderUi();
+  if (UITheme::getInstance().usesCpyLayout() && listCardFlags_ != 0) {
+    CpyListCard::Frame frame;
+    frame.band = listCardBand_;
+    frame.height = listCardHeight_;
+    frame.flags = listCardFlags_;
+    CpyListCard::draw(renderer, frame);
+  }
 
   if (networks.empty() && !mappedInput.hasTouch()) {
     // Below the centered "no networks" line the app drew. Touch boards get an

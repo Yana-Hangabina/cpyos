@@ -261,18 +261,39 @@ void CalculatorActivity::render(RenderLock&&) {
       metrics.optionPopupOptionFontBold ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR;
   for (int index = 0; index < kKeyCount; ++index) {
     const Rect key = keyRect(layout, index);
-    const int radius = std::min(metrics.optionPopupSelectionRadius, std::min(key.width, key.height) / 2);
+    const int radius = cpy ? std::min(18, std::min(key.width, key.height) / 2)
+                           : std::min(metrics.optionPopupSelectionRadius, std::min(key.width, key.height) / 2);
+    const bool isEquals = kKeys[index] == calculator::Key::Equals;
     bool foregroundBlack = true;
-    if (index == selected_) {
-      foregroundBlack = GUI.drawSelectionBackground(renderer, key);
-    } else if (kKeys[index] == calculator::Key::Equals && cpy) {
-      // Design: the equals key is the accent -- filled black like a primary
-      // pill. Selection on it is marked with an inset white ring below.
-      renderer.fillRoundedRect(key.x, key.y, key.width, key.height, radius, Color::Black);
-      foregroundBlack = false;
+    if (cpy) {
+      if (isEquals) {
+        // Design: the equals key is the accent -- filled black like a primary
+        // pill. Selection on it is marked with an inset white ring below.
+        renderer.fillRoundedRect(key.x, key.y, key.width, key.height, radius, Color::Black);
+        foregroundBlack = false;
+        if (index != selected_) {
+          renderer.drawRoundedRect(key.x, key.y, key.width, key.height, 2, radius, true);
+        }
+      } else if (index == selected_) {
+        renderer.fillRoundedRect(key.x, key.y, key.width, key.height, radius, Color::White);
+        {
+          const GfxRenderer::RoundedClipScope clip(renderer, key.x, key.y, key.width, key.height, radius);
+          renderer.fillRectDither(key.x, key.y, key.width, key.height, Color::LightGray);
+          renderer.fillRect(key.x, key.y + 2, 6, std::max(0, key.height - 4), true);
+        }
+        renderer.drawRoundedRect(key.x, key.y, key.width, key.height, 2, radius, true);
+        foregroundBlack = true;
+      } else {
+        renderer.fillRoundedRect(key.x, key.y, key.width, key.height, radius, Color::White);
+        renderer.drawRoundedRect(key.x, key.y, key.width, key.height, 2, radius, true);
+      }
+    } else {
+      if (index == selected_) {
+        foregroundBlack = GUI.drawSelectionBackground(renderer, key);
+      }
+      renderer.drawRoundedRect(key.x, key.y, key.width, key.height, 1, radius, true);
     }
-    renderer.drawRoundedRect(key.x, key.y, key.width, key.height, 1, radius, true);
-    if (index == selected_ && kKeys[index] == calculator::Key::Equals && cpy) {
+    if (index == selected_ && isEquals && cpy) {
       renderer.drawRoundedRect(key.x + 4, key.y + 4, key.width - 8, key.height - 8, 2, radius, false);
     }
 

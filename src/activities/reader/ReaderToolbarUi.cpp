@@ -94,12 +94,36 @@ constexpr int16_t kContentsRowH = UiHighDpiProfile::enabled ? 88 : 56;
 // every dummy pixel (and anything else the list painted in that slot).
 constexpr char kTailPlaceholder[] =
     "MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM";  // 32 real-advance glyphs
-constexpr int16_t kPanelTabH = UiHighDpiProfile::enabled ? 64 : 44;
-// Type panel (refreshed UI frame 05): a 546 px card, a 48x4 grabber, four tabs and
-// a strict 2x4 grid of 96 px cells. Every control is 56 px high and every step
-// button 56x56, so the two columns line up on one baseline.
-constexpr int16_t kTextSheetH = UiHighDpiProfile::enabled ? 546 : 414;
-constexpr int16_t kTextCellH = UiHighDpiProfile::enabled ? 96 : 72;
+// Refreshed UI reader sheet (design .eink-sheet): 26 px top corners, a 66x7
+// grabber 26 px below the free edge, 22 px of air, the chapter scrub row, the
+// panel content and the four tool pills behind a hairline -- the design's
+// p-3.5 / space-y-3 / w-9 h-1 rhythm.
+constexpr int16_t kSheetRadius = UiHighDpiProfile::enabled ? 26 : 12;
+constexpr int16_t kSheetGrabberW = UiHighDpiProfile::enabled ? 66 : 48;
+constexpr int16_t kSheetGrabberH = UiHighDpiProfile::enabled ? 7 : 4;
+constexpr int16_t kSheetGrabberInset = UiHighDpiProfile::enabled ? 26 : 12;
+constexpr int16_t kSheetGrabberMargin = UiHighDpiProfile::enabled ? 22 : 10;
+constexpr int16_t kSheetSide = UiHighDpiProfile::enabled ? 26 : 12;
+constexpr int16_t kSheetBottomPad = UiHighDpiProfile::enabled ? 26 : 12;
+constexpr int16_t kSheetBlockGap = UiHighDpiProfile::enabled ? 22 : 12;
+constexpr int16_t kSheetBand = kSheetGrabberInset + kSheetGrabberH + kSheetGrabberMargin;
+// Scrub row: 28 px circle chapter buttons flanking a 3 px track whose knob is
+// a 12 px paper disc with a 2 px ink ring; the chapter title and the position
+// print above the track (design's bold title + mono percent line).
+constexpr int16_t kScrubRowH = UiHighDpiProfile::enabled ? 52 : 36;
+constexpr int16_t kScrubGap = UiHighDpiProfile::enabled ? 14 : 10;
+constexpr int16_t kScrubTrackH = UiHighDpiProfile::enabled ? 6 : 3;
+constexpr int16_t kScrubKnob = UiHighDpiProfile::enabled ? 22 : 14;
+// Bottom tool pills (目录 / 文字 / 书签 / 更多): rounded-full, the open tool
+// inverted. They close the sheet, so every state keeps the same footer.
+constexpr int16_t kPillH = UiHighDpiProfile::enabled ? 48 : 32;
+constexpr int16_t kPillGap = UiHighDpiProfile::enabled ? 8 : 6;
+constexpr int16_t kPillRowGap = UiHighDpiProfile::enabled ? 11 : 6;
+constexpr int16_t kPillsBlock = kPillRowGap + 1 + kPillH;  // hairline + pills
+// Type panel: its 2x4 grid keeps the reader's full type controls inside the
+// design sheet; the fixed height leaves four 96 px rows between the scrub row
+// and the pills.
+constexpr int16_t kTextSheetH = UiHighDpiProfile::enabled ? 664 : 492;
 constexpr int16_t kTextControlH = UiHighDpiProfile::enabled ? 56 : 32;
 constexpr int16_t kTextStepW = UiHighDpiProfile::enabled ? 56 : 32;
 constexpr int16_t kTextCellPad = UiHighDpiProfile::enabled ? 16 : 8;
@@ -130,13 +154,6 @@ std::string stepValueText(const char* raw) {
 // Both the cursor and the current row use this leading bar (see buildPanel),
 // so the list itself is drawn with its normal row styles.
 
-// Scrub row: two small round-cornered chapter buttons flanking a thin progress
-// track with a round knob -- the reading page's chrome is light, so the
-// controls stay slim rather than control-center sized.
-constexpr int16_t kScrubButton =
-    UiHighDpiProfile::enabled ? UiHighDpiProfile::buttonHeight : 36;  // chapter step buttons (square)
-constexpr int16_t kScrubKnob = UiHighDpiProfile::enabled ? 28 : 16;   // round knob on the 2px progress track
-constexpr int16_t kScrubGap = 12;                                     // air between the buttons and the track
 // Bottom sheet height for the panels. ListNav fits whole rows in the remaining
 // list area; any spare pixels stay between the list and the switcher.
 constexpr int kPanelHeightPercent = 62;
@@ -238,172 +255,151 @@ void ReaderToolbarUi::screenFn(UiScreen& screen, void* user) {
   }
 }
 
-// The Contents / Text / Bookmarks / More strip. The toolbar draws it idle
-// above the scrub row; a panel draws the same strip at its top edge with the
-// open tool filled. Keeping one builder (and one geometry) is what makes the
-// sheet read as one surface growing upward rather than an icon page swapping
-// to an unrelated text page.
-void ReaderToolbarUi::buildToolTabs(UiScreen& screen, const fui::Rect row, const int activeTool) {
+// The chapter scrub row (design frame 04): two circle < > chapter buttons
+// flanking a bold title + right-aligned position line above a rounded track.
+// Shared by the toolbar and every panel, so the sheet keeps one anchor
+// whichever tool is open.
+void ReaderToolbarUi::buildScrubRow(UiScreen& screen, const fui::Rect band) {
   const auto& tokens = screen.theme();
-  static constexpr StrId kTabLabels[kToolTabs] = {StrId::STR_TOOL_CONTENTS, StrId::STR_TOOL_TYPESETTING,
-                                                  StrId::STR_BOOKMARKS, StrId::STR_TOOL_MORE};
-  const freeink::Icon* const kIcons[kToolTabs] = {&icon_reader_contents_24, &icon_reader_text_24,
-                                                  &icon_reader_bookmark_24, &icon_reader_more_24};
   const fui::Paint ink = fui::Paint::solid(fui::Color::Black);
-  const int16_t tabW = static_cast<int16_t>(row.width / kToolTabs);
-  const int16_t iconSize = 24;
-  const int16_t iconGap = 8;
+  const fui::Paint paper = fui::Paint::solid(fui::Color::White);
+  const int16_t midY = static_cast<int16_t>(band.y + band.height / 2);
+  const int16_t d = std::min<int16_t>(kScrubRowH, band.height);
+  const int16_t top = static_cast<int16_t>(midY - d / 2);
+  const uint8_t ring = static_cast<uint8_t>(d / 2);
+
+  // Circle chapter buttons. The chevron is two strokes: the CJK subset has no
+  // U+2039/U+203A and the old square-button artwork was sized for a frame.
+  const int16_t leftX = band.x;
+  const int16_t rightX = static_cast<int16_t>(band.right() - d);
+  const int16_t armX = static_cast<int16_t>(d / 5);
+  const int16_t armY = static_cast<int16_t>(d / 6);
+  for (int side = 0; side < 2; ++side) {
+    const int16_t cx = side == 0 ? leftX : rightX;
+    const fui::Rect circle{cx, top, d, d};
+    screen.target().stroke(circle, ink, 2, ring);
+    const int16_t c = static_cast<int16_t>(cx + d / 2);
+    const int16_t tip = side == 0 ? static_cast<int16_t>(c - armX) : static_cast<int16_t>(c + armX);
+    const int16_t tail = side == 0 ? static_cast<int16_t>(c + armY) : static_cast<int16_t>(c - armY);
+    screen.target().line(fui::Point{tail, static_cast<int16_t>(midY - armY)}, fui::Point{tip, midY}, 2, ink);
+    screen.target().line(fui::Point{tip, midY}, fui::Point{tail, static_cast<int16_t>(midY + armY)}, 2, ink);
+    screen.frame().hit(circle, side == 0 ? ACTION_PREV : ACTION_NEXT, 0, fui::InputTouch);
+  }
+
+  // Title (left, bold) and the page/percent readout (right) above the track.
+  const int16_t colX = static_cast<int16_t>(band.x + d + kScrubGap);
+  const int16_t colW = static_cast<int16_t>(band.width - 2 * (d + kScrubGap));
+  const int16_t lineH = screen.target().lineHeight(tokens.smallText.font);
+  const int16_t blockH = static_cast<int16_t>(lineH + 8 + kScrubTrackH);
+  const int16_t lineY = static_cast<int16_t>(midY - blockH / 2);
+  fui::TextStyle titleStyle = tokens.smallText;
+  titleStyle.bold = true;
+  fui::TextStyle infoStyle = tokens.smallText;
+  infoStyle.align = fui::TextAlign::Right;
+  const int16_t infoW =
+      model_.pageInfo ? screen.target().measureText(infoStyle.font, model_.pageInfo, infoStyle).width : 0;
+  const fui::Rect titleRect{colX, lineY, static_cast<int16_t>(colW - infoW - tokens.spaceMd), lineH};
+  if (model_.chapterTitle) screen.target().text(titleRect, model_.chapterTitle, titleStyle);
+  if (model_.pageInfo) screen.target().text(fui::Rect{colX, lineY, colW, lineH}, model_.pageInfo, infoStyle);
+
+  // Track: the unread part is a light dither, the read part solid ink, and the
+  // knob a paper disc with a 2 px ink ring (design h-[3px] track, w-3 h-3 knob).
+  const int16_t trackY = static_cast<int16_t>(lineY + lineH + 8);
+  const int16_t trackCenter = static_cast<int16_t>(trackY + kScrubTrackH / 2);
+  const uint8_t trackR = static_cast<uint8_t>(kScrubTrackH / 2);
+  screen.target().fill(fui::Rect{colX, trackY, colW, kScrubTrackH}, fui::Paint::dither(fui::Color::LightGray),
+                       trackR);
+  const int permille = std::clamp(model_.progressPermille, 0, 1000);
+  const int16_t fillW = static_cast<int16_t>((static_cast<int32_t>(colW) * permille) / 1000);
+  if (fillW > 0) screen.target().fill(fui::Rect{colX, trackY, fillW, kScrubTrackH}, ink, trackR);
+  const int16_t knobX = std::clamp<int16_t>(static_cast<int16_t>(colX + fillW - kScrubKnob / 2),
+                                            static_cast<int16_t>(colX - kScrubKnob / 2),
+                                            static_cast<int16_t>(colX + colW - kScrubKnob / 2));
+  const fui::Rect knob{knobX, static_cast<int16_t>(trackCenter - kScrubKnob / 2), kScrubKnob, kScrubKnob};
+  screen.target().fill(knob, paper, static_cast<uint8_t>(kScrubKnob / 2));
+  screen.target().stroke(knob, ink, 2, static_cast<uint8_t>(kScrubKnob / 2));
+  screen.frame().hit(fui::Rect{colX, band.y, colW, band.height}, ACTION_SCRUB, 0, fui::InputTouch | fui::InputDrag);
+}
+
+// The four tool pills that close the sheet (design 目录 / 文字 / 书签 / 更多):
+// rounded-full, the open tool inverted, a hairline separating them from the
+// content. Drawn at the sheet's bottom in both states.
+void ReaderToolbarUi::buildToolPills(UiScreen& screen) {
+  const auto& tokens = screen.theme();
+  const fui::Rect safe = screen.frame().safeRect();
+  const fui::Paint ink = fui::Paint::solid(fui::Color::Black);
+  static constexpr StrId kPillLabels[kToolTabs] = {StrId::STR_TOOL_CONTENTS, StrId::STR_TOOL_TEXT,
+                                                   StrId::STR_BOOKMARKS, StrId::STR_TOOL_MORE};
+  const int16_t x = static_cast<int16_t>(safe.x + kSheetSide);
+  const int16_t w = static_cast<int16_t>(safe.width - 2 * kSheetSide);
+  const int16_t pillY = static_cast<int16_t>(safe.bottom() - kSheetBottomPad - kPillH);
+  screen.target().fill(fui::Rect{x, static_cast<int16_t>(pillY - kPillRowGap - 1), w, 1}, ink);
+  const int16_t pillW = static_cast<int16_t>((w - kPillGap * (kToolTabs - 1)) / kToolTabs);
+  const uint8_t radius = static_cast<uint8_t>(kPillH / 2);
   for (int i = 0; i < kToolTabs; ++i) {
-    const fui::Rect tab{static_cast<int16_t>(row.x + i * tabW), row.y, tabW, row.height};
-    const bool active = i == activeTool;
-    fui::TextStyle style = tokens.bodyText;
+    const fui::Rect pill{static_cast<int16_t>(x + i * (pillW + kPillGap)), pillY, pillW, kPillH};
+    const bool active = i == model_.activeTool;
+    fui::TextStyle style = tokens.smallText;
     style.align = fui::TextAlign::Center;
     style.bold = active;
-    const char* label = I18N.get(kTabLabels[i]);
-    const int16_t textW = screen.target().measureText(style.font, label, style).width;
-    const int16_t groupW = static_cast<int16_t>(iconSize + iconGap + textW);
-    const int16_t groupX = static_cast<int16_t>(tab.x + (tab.width - groupW) / 2);
-    const int16_t iconY = static_cast<int16_t>(tab.y + (tab.height - iconSize) / 2);
-    screen.target().bitmap(fui::Rect{groupX, iconY, iconSize, iconSize}, fui::bitmapFromIcon(*kIcons[i]),
-                           fui::BitmapMode::Contain, ink);
-    screen.target().text(
-        fui::Rect{static_cast<int16_t>(groupX + iconSize + iconGap), tab.y,
-                  static_cast<int16_t>(textW + 2), tab.height},
-        label, style);
-    if (active) {
-      // Underline under the label, 6 px above the strip rule. The old fixed
-      // 28 px dash sat at tab.bottom() - 4 and overlapped the 2 px rule by 2 px,
-      // so the indicator read as one thick line.
-      const int16_t labelX = static_cast<int16_t>(groupX + iconSize + iconGap);
-      screen.target().fill(fui::Rect{labelX, static_cast<int16_t>(tab.bottom() - 10), textW, 3}, ink, 2);
-    }
-    screen.frame().hit(tab, ACTION_TOOL, static_cast<int16_t>(i), fui::InputTouch);
+    style.color = active ? fui::Color::White : fui::Color::Black;
+    if (active) screen.target().fill(pill, ink, radius);
+    screen.target().text(pill, I18N.get(kPillLabels[i]), style);
+    screen.frame().hit(pill, ACTION_TOOL, static_cast<int16_t>(i), fui::InputTouch);
   }
-  // 2 px rule under the strip (design .tabs border-bottom).
-  screen.target().fill(
-      fui::Rect{row.x, static_cast<int16_t>(row.bottom() - 2), row.width, 2}, ink);
+}
+
+// The sheet's content column: the design's 26 px side padding, the grabber
+// band at the free edge and the pill block reserved at the bottom. body()
+// then spans exactly the area a panel may fill.
+void ReaderToolbarUi::setSheetContentMargins(UiScreen& screen, const fui::Rect safe) {
+  const int16_t topMargin = static_cast<int16_t>(sheetTop_ + kSheetBand - safe.y);
+  const int16_t sideInset = std::max<int16_t>(0, static_cast<int16_t>(kSheetSide - safe.x));
+  const int16_t bottomMargin = static_cast<int16_t>(kSheetBottomPad + kPillsBlock + kSheetBlockGap);
+  screen.setContentMargin(fui::Insets{topMargin, sideInset, bottomMargin, sideInset});
 }
 
 void ReaderToolbarUi::buildToolbar(UiScreen& screen) {
-  const auto& tokens = screen.theme();
   const fui::Rect safe = screen.frame().safeRect();
 
-  // Sheet height from its content: tab strip, scrub row, meta line, and the
-  // air between them. The tab strip is the same one the expanded panels use,
-  // so the two states share their top edge element.
-  const int16_t metaH = screen.target().lineHeight(tokens.smallText.font);
-  const int16_t contentH = static_cast<int16_t>(tokens.spaceSm + kPanelTabH + tokens.spaceMd + kScrubButton +
-                                                tokens.spaceLg + metaH + tokens.spaceSm);
+  // Sheet height from its content: the grabber band, the scrub row, the pills
+  // and the design's paddings. No panel content: tapping a pill opens one.
+  const int16_t sheetH =
+      static_cast<int16_t>(kSheetBand + kScrubRowH + kSheetBlockGap + kPillsBlock + kSheetBottomPad);
   fui::SheetProps sheetProps;
   sheetProps.anchor = fui::SheetEdge::Bottom;
   sheetProps.dismissAction = ACTION_DISMISS;
-  // Grabber air matches the frontlight panel's card language (spaceLg around
-  // the grabber, spaceMd more toward the free edge) so the two sheets read as
-  // the same family.
-  sheetProps.grabberMargin = tokens.spaceLg;
-  sheetProps.grabberInset = static_cast<int16_t>(tokens.spaceLg + tokens.spaceMd);
-  const int16_t grabberBand =
-      static_cast<int16_t>(sheetProps.grabberMargin + sheetProps.grabberHeight + sheetProps.grabberInset);
-  const int16_t sheetH = static_cast<int16_t>(contentH + grabberBand);
-  sheetTop_ = static_cast<int16_t>(safe.y + safe.height - sheetH);
+  sheetProps.radius = static_cast<uint8_t>(kSheetRadius);
+  sheetProps.grabber = fui::Paint::dither(fui::Color::LightGray);
+  sheetProps.grabberWidth = kSheetGrabberW;
+  sheetProps.grabberHeight = kSheetGrabberH;
+  sheetProps.grabberInset = kSheetGrabberInset;
+  sheetProps.grabberMargin = kSheetGrabberMargin;
+  sheetTop_ = static_cast<int16_t>(safe.bottom() - sheetH);
   screen.sheet(sheetProps, sheetH);
-#ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
-  // The design's sheet body is the 604 px column at 40 px margins. The device
-  // safe rect is 674 px wide at x=5, so inset 35 px per side (not expand): the
-  // old negative margin produced a 746 px canvas at x=-31 and clipped the tail.
-  const int16_t topMargin = static_cast<int16_t>(sheetTop_ + grabberBand - safe.y);
-  screen.setContentMargin(fui::Insets{topMargin, 35, 0, 35});
-#endif
+  setSheetContentMargins(screen, safe);
 
-  screen.insetContent(fui::Insets{0, tokens.spaceLg, 0, tokens.spaceLg});
-  screen.spacer(tokens.spaceSm);
-
-  buildToolTabs(screen, screen.takeTop(kPanelTabH, tokens.spaceMd), model_.activeTool);
-
-  // Scrub row: < [progress track + knob: tap/drag to jump] >
-  {
-    const fui::Rect band = screen.takeTop(kScrubButton, tokens.spaceLg);
-    stepProps_.label = nullptr;
-#ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
-    stepProps_.icon = fui::bitmapFromIcon(icon_reader_back_48);
-#else
-    stepProps_.icon = fui::bitmapFromIcon(icon_reader_back_24);
-#endif
-    stepProps_.action = ACTION_PREV;
-    stepProps_.inputMask = fui::InputTouch;
-    stepProps_.styles.explicitlySet = true;
-    stepProps_.styles.normal.background = fui::Paint::solid(fui::Color::White);
-    stepProps_.styles.normal.foreground = fui::Paint::solid(fui::Color::Black);
-    stepProps_.styles.normal.border = fui::Paint::solid(fui::Color::Black);
-    stepProps_.styles.normal.borderWidth = 1;
-    stepProps_.styles.normal.radius = tokens.controlRadius;
-    stepProps_.styles.selected = stepProps_.styles.normal;
-    stepProps_.styles.focused = stepProps_.styles.normal;
-    stepProps_.styles.disabled = stepProps_.styles.normal;
-    stepProps_.styles.active = stepProps_.styles.normal;
-    stepProps_.styles.active.background = fui::Paint::solid(fui::Color::Black);
-    stepProps_.styles.active.foreground = fui::Paint::solid(fui::Color::White);
-    screen.button(stepProps_, fui::Rect{band.x, band.y, kScrubButton, kScrubButton});
-#ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
-    stepProps_.icon = fui::bitmapFromIcon(icon_reader_next_48);
-#else
-    stepProps_.icon = fui::bitmapFromIcon(icon_reader_next_24);
-#endif
-    stepProps_.action = ACTION_NEXT;
-    screen.button(stepProps_,
-                  fui::Rect{static_cast<int16_t>(band.right() - kScrubButton), band.y, kScrubButton, kScrubButton});
-
-    // Progress: a 2px track with a solid round knob at the book position (the
-    // fill edge IS the handle, so nothing else is drawn), the scrub hit rect
-    // spanning the whole band height so a finger a little off the line still
-    // scrubs. Tap-to-jump / drag arrive as dragPermille along this rect.
-    const int16_t trackX = static_cast<int16_t>(band.x + kScrubButton + kScrubGap);
-    const int16_t trackW = static_cast<int16_t>(band.width - 2 * (kScrubButton + kScrubGap));
-    const int16_t trackY = static_cast<int16_t>(band.y + band.height / 2);
-    const fui::Paint ink = fui::Paint::solid(fui::Color::Black);
-    screen.target().fill(fui::Rect{trackX, static_cast<int16_t>(trackY - 1), trackW, 2}, ink);
-    const int permille = std::clamp(model_.progressPermille, 0, 1000);
-    const int16_t knobX = static_cast<int16_t>(trackX + (static_cast<int32_t>(trackW - 1) * permille) / 1000);
-    screen.target().fill(fui::Rect{static_cast<int16_t>(knobX - kScrubKnob / 2),
-                                   static_cast<int16_t>(trackY - kScrubKnob / 2), kScrubKnob, kScrubKnob},
-                         ink, static_cast<uint8_t>(kScrubKnob / 2));
-    screen.frame().hit(fui::Rect{trackX, band.y, trackW, band.height}, ACTION_SCRUB, 0,
-                       fui::InputTouch | fui::InputDrag);
-  }
-
-  // Meta line: chapter title (left), chapter page / book percent (right).
-  {
-    const fui::Rect line = screen.takeTop(metaH, tokens.spaceSm);
-    fui::TextStyle titleStyle = tokens.smallText;
-    titleStyle.bold = true;
-    fui::TextStyle infoStyle = tokens.smallText;
-    infoStyle.align = fui::TextAlign::Right;
-    const int16_t infoW =
-        model_.pageInfo ? screen.target().measureText(infoStyle.font, model_.pageInfo, infoStyle).width : 0;
-    const fui::Rect titleRect{line.x, line.y, static_cast<int16_t>(line.width - infoW - tokens.spaceMd), line.height};
-    if (model_.chapterTitle) screen.target().text(titleRect, model_.chapterTitle, titleStyle);
-    if (model_.pageInfo) screen.target().text(line, model_.pageInfo, infoStyle);
-  }
+  buildScrubRow(screen, screen.takeTop(kScrubRowH, kSheetBlockGap));
+  buildToolPills(screen);
 }
 
 void ReaderToolbarUi::buildPanel(UiScreen& screen) {
   const auto& tokens = screen.theme();
   const fui::Rect safe = screen.frame().safeRect();
-  const int16_t side = tokens.spaceLg;
   const bool textPanel = model_.activeTool == kTextTool && model_.textGrid;
   const bool contents = model_.panel && model_.activeTool == 0;
 
-  // refreshed UI frame 05: 20 px top corners, a 48x4 grabber 9 px below the free
-  // edge, and 9 px of air before the tab strip (22 px band in total).
+  // Refreshed UI reader sheet: the same grabber / corner language as the
+  // toolbar state, so opening a panel reads as the same sheet growing upward.
   fui::SheetProps sheetProps;
   sheetProps.anchor = fui::SheetEdge::Bottom;
   sheetProps.dismissAction = ACTION_DISMISS;  // tap the page above the sheet = back to the toolbar
-  sheetProps.grabberWidth = 48;
-  sheetProps.grabberHeight = 4;
-  sheetProps.grabberInset = 9;
-  sheetProps.grabberMargin = 9;
-  sheetProps.radius = 20;
-  const int16_t grabberBand = 22;
+  sheetProps.radius = static_cast<uint8_t>(kSheetRadius);
+  sheetProps.grabber = fui::Paint::dither(fui::Color::LightGray);
+  sheetProps.grabberWidth = kSheetGrabberW;
+  sheetProps.grabberHeight = kSheetGrabberH;
+  sheetProps.grabberInset = kSheetGrabberInset;
+  sheetProps.grabberMargin = kSheetGrabberMargin;
 
   const bool landscape = safe.width > safe.height;
   const int16_t listRowGap =
@@ -420,18 +416,31 @@ void ReaderToolbarUi::buildPanel(UiScreen& screen) {
   const int16_t contentsIconFit =
       std::max<int16_t>(16, std::min<int16_t>(24, static_cast<int16_t>(contentsButtonFit - 16)));
 
+  // The scrub row and the pill block bracket every panel's content.
+  const int16_t head = static_cast<int16_t>(kSheetBand + kScrubRowH + kSheetBlockGap);
+  const int16_t tail = static_cast<int16_t>(kSheetBlockGap + kPillsBlock + kSheetBottomPad);
+
   int16_t sheetH;
   if (textPanel) {
-    sheetH = std::min<int16_t>(static_cast<int16_t>(safe.height - 16), kTextSheetH);
+    // The grid labels scale with the reader's font setting, so the sheet has
+    // to grow with them: 6 px top inset, one label line, a 2 px gap, the
+    // control and 4 px under it make one cell; four cells plus the grid's
+    // foot line is the body the sheet must enclose.
+    const int16_t labelLineH = screen.target().lineHeight(tokens.smallText.font);
+    const int16_t cellNeed = static_cast<int16_t>(kTextControlH + labelLineH + 22);
+    const int16_t needed = static_cast<int16_t>(head + cellNeed * 4 + 16 + tail);
+    sheetH = std::min<int16_t>(static_cast<int16_t>(safe.height - 16),
+                               std::max<int16_t>(kTextSheetH, needed));
   } else {
     const int16_t chipsH = model_.bookmarkChips ? static_cast<int16_t>(kBookmarkChipsH + tokens.spaceSm) : 0;
     const int16_t filterH =
         (contents && model_.contentsFilters) ? static_cast<int16_t>(kBookmarkChipsH + tokens.spaceSm) : 0;
     const int16_t chrome = static_cast<int16_t>(
-        grabberBand + kPanelTabH + tokens.spaceMd + tokens.spaceSm + chipsH + filterH +
+        head + chipsH + filterH +
         ((contents && model_.contentsUpdateAction) || model_.bookmarkAction || model_.annotationExportAction
              ? kContentsUpdateH + tokens.spaceSm
-             : 0));
+             : 0) +
+        tail);
     const int16_t target = static_cast<int16_t>((safe.height * (landscape ? 88 : 62)) / 100);
     const int16_t cap = static_cast<int16_t>((safe.height * (landscape ? 94 : 72)) / 100);
     int sheetRows = (target - chrome + listRowGap) / listStride;
@@ -440,31 +449,19 @@ void ReaderToolbarUi::buildPanel(UiScreen& screen) {
     if (sheetRows < 1) sheetRows = 1;
     sheetH = static_cast<int16_t>(chrome + sheetRows * listStride - listRowGap);
   }
-  sheetTop_ = static_cast<int16_t>(safe.y + safe.height - sheetH);
+  sheetTop_ = static_cast<int16_t>(safe.bottom() - sheetH);
   screen.sheet(sheetProps, sheetH);
-#ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
-  // The design's sheet body is the 604 px column at 40 px margins. The device
-  // safe rect is 674 px wide at x=5, so inset 35 px per side (not expand): the
-  // old negative margin produced a 746 px canvas at x=-31 and clipped the tail.
-  const int16_t topMargin = static_cast<int16_t>(sheetTop_ + grabberBand - safe.y);
-  screen.setContentMargin(fui::Insets{topMargin, 35, 0, 35});
-#endif
+  setSheetContentMargins(screen, safe);
 
+  // The chapter scrub row heads every tab (the design keeps it visible in
+  // 目录 / 文字 / 书签 / 更多 alike).
+  buildScrubRow(screen, screen.takeTop(kScrubRowH, kSheetBlockGap));
 
-  // Design frames 09/10: the sheet carries its own tab strip. It replaces both
-  // the old panel title and the bottom icon switcher, so every tab is visible
-  // whichever panel is open.
-  buildToolTabs(screen, screen.takeTop(kPanelTabH, textPanel ? 0 : tokens.spaceMd).inset(fui::Insets{0, side, 0, side}),
-                model_.activeTool);
-
-  // Design padding for the chrome bands: 40 px each side on the 684 px panel
-  // (the 604 px content column), tighter on the low-density boards.
-  const int16_t chromePad = UiHighDpiProfile::enabled ? 40 : 12;
   if (contents && model_.contentsFilters) {
     // The filter strip doubles as the state legend (refreshed UI frame 06): plain
     // words in a row, the active one bold with a 4 px rule under it. The three
     // filters the reader actually implements are the three words.
-    const fui::Rect band = screen.takeTop(kBookmarkChipsH, tokens.spaceSm).inset(fui::Insets{0, chromePad, 0, chromePad});
+    const fui::Rect band = screen.takeTop(kBookmarkChipsH, tokens.spaceSm);
     static constexpr StrId kLabels[3] = {StrId::STR_FILTER_ALL, StrId::STR_FILTER_CACHED,
                                          StrId::STR_FILTER_UNCACHED};
     const fui::Paint ink = fui::Paint::solid(fui::Color::Black);
@@ -491,7 +488,7 @@ void ReaderToolbarUi::buildPanel(UiScreen& screen) {
     // Two chips, same capsule language as the rest of the sheet: the active one
     // is inverted so the current list is obvious at a glance, and the counts
     // ride on the labels so an empty view still says how much the other holds.
-    const fui::Rect band = screen.takeTop(kBookmarkChipsH, tokens.spaceSm).inset(fui::Insets{0, side, 0, side});
+    const fui::Rect band = screen.takeTop(kBookmarkChipsH, tokens.spaceSm);
     const int16_t chipGap = tokens.spaceSm;
     const int16_t chipW = static_cast<int16_t>((band.width - chipGap) / 2);
     const fui::Paint ink = fui::Paint::solid(fui::Color::Black);
@@ -523,7 +520,7 @@ void ReaderToolbarUi::buildPanel(UiScreen& screen) {
     // row above the chapters. It used to be the list's first row, which made a
     // catalogue-wide command look like chapter 0 and let it scroll away.
     const fui::Rect band =
-        screen.takeTop(kContentsUpdateH, tokens.spaceSm).inset(fui::Insets{0, chromePad, 0, chromePad});
+        screen.takeTop(kContentsUpdateH, tokens.spaceSm);
     fui::TextStyle labelStyle = tokens.bodyText;
     labelStyle.bold = true;
     const char* label = tr(STR_JJWXC_UPDATE_LIST);
@@ -554,7 +551,7 @@ void ReaderToolbarUi::buildPanel(UiScreen& screen) {
     // same strip is the export command.
     const bool exporting = model_.annotationExportAction;
     const fui::Rect band =
-        screen.takeTop(kContentsUpdateH, tokens.spaceSm).inset(fui::Insets{0, side, 0, side});
+        screen.takeTop(kContentsUpdateH, tokens.spaceSm);
     fui::TextStyle labelStyle = tokens.bodyText;
     labelStyle.bold = true;
     const char* label = exporting ? tr(STR_EXPORT_ANNOTATIONS)
@@ -591,7 +588,7 @@ void ReaderToolbarUi::buildPanel(UiScreen& screen) {
     // grabber / Back close it, so the grid gets the whole band minus a bottom
     // margin so the last row never touches the panel edge.
     const int16_t gridH = static_cast<int16_t>(body.height - 16);
-    const int16_t cellH = std::max<int16_t>(48, std::min<int16_t>(kTextCellH, static_cast<int16_t>(gridH / 4)));
+    const int16_t cellH = std::max<int16_t>(48, static_cast<int16_t>(gridH / 4));
     const int16_t cellW = static_cast<int16_t>(body.width / 2);
     const uint8_t ctrlRadius = 10;
 
@@ -618,9 +615,12 @@ void ReaderToolbarUi::buildPanel(UiScreen& screen) {
       // above it. Clamping the label to that gap is what removed the old
       // half-line collision between "行距" and "段距".
       const int16_t ctrlY = static_cast<int16_t>(rect.y + rect.height - 4 - kTextControlH);
-      const int16_t labelH = screen.target().lineHeight(labelStyle.font);
-      const int16_t labelY =
-          static_cast<int16_t>(std::max<int16_t>(rect.y + 8, static_cast<int16_t>(ctrlY - labelH - 2)));
+      // CJK glyphs fill more than lineHeight(); a one-line rect let the control
+      // box (drawn after) cover their bottom strokes. The label owns the whole
+      // gap above the control instead.
+      const int16_t labelY = static_cast<int16_t>(rect.y + 6);
+      const int16_t labelH = std::max<int16_t>(screen.target().lineHeight(labelStyle.font),
+                                               static_cast<int16_t>(ctrlY - labelY - 1));
       screen.target().text(fui::Rect{inner.x, labelY, inner.width, labelH}, label.c_str(), labelStyle);
       const int16_t ctrlW = inner.width;
       const std::string value = model_.rowValue ? model_.rowValue(cell) : std::string();
@@ -691,15 +691,19 @@ void ReaderToolbarUi::buildPanel(UiScreen& screen) {
                              value.c_str(), stateStyle);
         const bool on = value == tr(STR_YES);
         const fui::Rect track{static_cast<int16_t>(inner.x + trackW + 6), trackY, trackW, trackH};
+        const uint8_t trackR = static_cast<uint8_t>(trackH / 2);
         if (on) {
-          screen.target().fill(track, ink, static_cast<uint8_t>(trackH / 2));
+          screen.target().fill(track, ink, trackR);
         } else {
-          screen.target().stroke(track, ink, 2, static_cast<uint8_t>(trackH / 2));
+          screen.target().fill(track, paper, trackR);
+          screen.target().stroke(track, ink, 2, trackR);
         }
         const int16_t knob = static_cast<int16_t>(trackH - 8);
         const int16_t knobX = on ? static_cast<int16_t>(track.right() - 4 - knob) : static_cast<int16_t>(track.x + 4);
-        screen.target().fill(fui::Rect{knobX, static_cast<int16_t>(track.y + 4), knob, knob},
-                             on ? paper : ink, static_cast<uint8_t>(knob / 2));
+        const fui::Rect knobRect{knobX, static_cast<int16_t>(track.y + 4), knob, knob};
+        const uint8_t knobR = static_cast<uint8_t>(knob / 2);
+        screen.target().fill(knobRect, paper, knobR);
+        if (!on) screen.target().stroke(knobRect, ink, 2, knobR);
         screen.frame().hit(track, ACTION_ROW, static_cast<int16_t>(cell), fui::InputTouch);
       } else {
         // Restore defaults: the same outlined button language as the pickers.
@@ -712,6 +716,7 @@ void ReaderToolbarUi::buildPanel(UiScreen& screen) {
       }
     }
 
+    buildToolPills(screen);
     return;
   }
 
@@ -738,13 +743,13 @@ void ReaderToolbarUi::buildPanel(UiScreen& screen) {
   listProps_.rowHeight = listRowH;
   listProps_.rowGap = listRowGap;
   listProps_.toggleCheckbox = false;
-  // Same switch as Settings (56x32 / 16 / 12); the reader panel had its own
-  // smaller 48x28 variant.
-  listProps_.toggleWidth = UiHighDpiProfile::enabled ? 56 : 28;
-  listProps_.toggleHeight = UiHighDpiProfile::enabled ? 32 : 18;
-  listProps_.toggleRadius = UiHighDpiProfile::enabled ? 16 : 9;
-  listProps_.toggleKnobRadius = UiHighDpiProfile::enabled ? 12 : 6;
-  listProps_.toggleKnobInset = 3;
+  // Same switch as Settings (68x38 / 19 / 15 in the high-DPI profile); the
+  // reader panel had its own smaller 48x28 variant.
+  listProps_.toggleWidth = UiHighDpiProfile::enabled ? 68 : 28;
+  listProps_.toggleHeight = UiHighDpiProfile::enabled ? 38 : 18;
+  listProps_.toggleRadius = UiHighDpiProfile::enabled ? 19 : 9;
+  listProps_.toggleKnobRadius = UiHighDpiProfile::enabled ? 15 : 6;
+  listProps_.toggleKnobInset = 4;
   listProps_.toggleBorderWidth = 2;
   listProps_.labelText = tokens.bodyText;
   listProps_.sidePadding = 0;
@@ -774,12 +779,13 @@ void ReaderToolbarUi::buildPanel(UiScreen& screen) {
     const RowTail tail = model_.rowTail ? model_.rowTail(index) : RowTail{};
     // The tail slot has to be reserved in the list's value column or a long
     // title would run underneath the chip. Full-width spaces are invisible and
-    // give the list an exact width to subtract.
-    windowValues_[i] = tail.badge != TailBadge::None
+    // give the list an exact width to subtract. Delete rows (bookmarks,
+    // annotations) need the same reservation: their percent/kind column and ×
+    // button are painted by the tail, and without a value here the list hands
+    // the label the whole row so a long title collided with both.
+    windowValues_[i] = tail.badge != TailBadge::None || tail.action == TailAction::Delete
                            ? std::string(kTailPlaceholder)
-                           : (tail.action == TailAction::Delete
-                                  ? std::string()
-                                  : (model_.rowValue ? model_.rowValue(index) : ""));
+                           : (model_.rowValue ? model_.rowValue(index) : "");
     fui::ListItem item;
     item.label = windowLabels_[i].c_str();
     item.value = windowValues_[i].empty() ? nullptr : windowValues_[i].c_str();
@@ -795,6 +801,7 @@ void ReaderToolbarUi::buildPanel(UiScreen& screen) {
   if (count > 0) {
     screen.list(listProps_);
   }
+  buildToolPills(screen);
 
   // The leading cursor bar is a decoration like the tail buttons, so a panel
   // without any tail/current-row decoration still has to reach the loop when a
@@ -811,14 +818,13 @@ void ReaderToolbarUi::buildPanel(UiScreen& screen) {
   // geometrically centered in the row: no optical shift, which is what made
   // the download glyph read higher than FREE.
   const int16_t rowH = listProps_.rowHeight;
-  // Decoration columns use the panel's full content width (604 px at 40 px
-  // margins), not the list's title column: the current-row frame and the tail
+  // Decoration columns use the panel's content column (the design's 26 px side
+  // padding), not the list's title column: the current-row frame and the tail
   // buttons belong to the whole row, including the badge slot.
   // The 684 px device width is the authority for the row's full extent: the
   // FreeInkUI list is handed a narrower title column, and its safe rect is
-  // inset again by the sheet. The design's content column is 604 px at 40 px
-  // margins, and the current-row frame + tail belong to that whole column.
-  constexpr int16_t kRowMargin = 40;
+  // inset again by the sheet.
+  constexpr int16_t kRowMargin = kSheetSide;
   // ReadPico's design column is 604 px at 40 px margins. The sheet's content
   // canvas reports a narrower width through FreeInkUI, but the target still
   // accepts the full device width; use the renderer-provided width for the
@@ -885,7 +891,12 @@ void ReaderToolbarUi::buildPanel(UiScreen& screen) {
       const fui::Paint ink = rowStyle.foreground.kind == fui::PaintKind::None
                                  ? fui::Paint::solid(selected ? fui::Color::White : fui::Color::Black)
                                  : rowStyle.foreground;
-      screen.target().fill(fui::Rect{slotX, rowY, buttonSize, rowH}, bg, rowStyle.radius);
+      // Erase the 'M' reservation (and anything the list drew in the slot)
+      // across the whole tail strip, then paint the progress column and the
+      // button over it. The strip starts at tailStart, which is at or left of
+      // both the progress column and the button.
+      screen.target().fill(
+          fui::Rect{tailStart, rowY, static_cast<int16_t>(panelWidth - tailStart), rowH}, bg, rowStyle.radius);
       // Progress keeps the column just left of the delete button. The list no
       // longer draws this row's value (it would sit under the button), so the
       // tail owns both the text and the button.
@@ -897,7 +908,10 @@ void ReaderToolbarUi::buildPanel(UiScreen& screen) {
         fui::TextStyle progressStyle = percent ? tokens.bodyText : tokens.smallText;
         progressStyle.bold = true;
         progressStyle.align = fui::TextAlign::Right;
-        progressStyle.color = selected ? fui::Color::White : fui::Color::Black;
+        // Follow the row's own foreground: CPY rows stay paper-white when the
+        // cursor lands on them (the cursor is a leading bar), so a hard-coded
+        // white here made the percent vanish on the selected row only.
+        progressStyle.color = ink.kind == fui::PaintKind::Solid ? ink.color : fui::Color::Black;
         // Size the column to the text, not to a constant: "45%" and a CJK kind
         // label have very different advances, and a fixed width ellipsized one
         // of them. Clamp so a very long kind never runs into the title.
@@ -915,6 +929,7 @@ void ReaderToolbarUi::buildPanel(UiScreen& screen) {
       fui::TextStyle xStyle = tokens.bodyText;
       xStyle.bold = true;
       xStyle.align = fui::TextAlign::Center;
+      xStyle.color = ink.kind == fui::PaintKind::Solid ? ink.color : fui::Color::Black;
       screen.target().text(fui::Rect{slotX, buttonY, buttonSize, buttonSize}, "×", xStyle);
       screen.frame().hit(fui::Rect{slotX, rowY, buttonSize, rowH}, ACTION_ROW,
                          static_cast<int16_t>(kChipActionFlag | index), fui::InputTouch);

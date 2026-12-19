@@ -602,6 +602,8 @@ void PlusAudioPlayerActivity::renderPlayer() {
 
   /* Cover card. The art is inset so the rounded frame stays visible around it;
    * no art means the system music note, never a blank box. */
+  renderer.fillRoundedRect(layout.card.x, layout.card.y, layout.card.width, layout.card.height, kCardRadius,
+                           Color::White);
   bool drewCover = false;
   if (kShowCover && coverReady_) {
     HalFile file;
@@ -638,6 +640,8 @@ void PlusAudioPlayerActivity::renderPlayer() {
   const uint32_t total = plus_media::durationSeconds();
   if (total > 0 && position > total) position = total;
 
+  renderer.fillRoundedRect(layout.bar.x, layout.bar.y, layout.bar.width, layout.bar.height, layout.bar.height / 2,
+                           Color::White);
   renderer.drawRoundedRect(layout.bar.x, layout.bar.y, layout.bar.width, layout.bar.height, 2,
                            layout.bar.height / 2, true);
   if (total > 0 && layout.bar.width > 8) {
@@ -670,6 +674,7 @@ void PlusAudioPlayerActivity::renderPlayer() {
   const bool canSkip = !external_ && count_ > 0;
 
   const Rect& previous = layout.transport[0];
+  renderer.fillRoundedRect(previous.x, previous.y, previous.width, previous.height, kButtonRadius, Color::White);
   renderer.drawRoundedRect(previous.x, previous.y, previous.width, previous.height, 2, kButtonRadius, true);
   if (canSkip) drawSkipGlyph(renderer, previous, /*toNext=*/false, /*ink=*/true);
 
@@ -678,11 +683,13 @@ void PlusAudioPlayerActivity::renderPlayer() {
     renderer.fillRoundedRect(middle.x, middle.y, middle.width, middle.height, kButtonRadius, Color::Black);
     drawPauseGlyph(renderer, middle, /*ink=*/false);
   } else {
+    renderer.fillRoundedRect(middle.x, middle.y, middle.width, middle.height, kButtonRadius, Color::White);
     renderer.drawRoundedRect(middle.x, middle.y, middle.width, middle.height, 2, kButtonRadius, true);
     drawPlayGlyph(renderer, middle, /*ink=*/true);
   }
 
   const Rect& next = layout.transport[2];
+  renderer.fillRoundedRect(next.x, next.y, next.width, next.height, kButtonRadius, Color::White);
   renderer.drawRoundedRect(next.x, next.y, next.width, next.height, 2, kButtonRadius, true);
   if (canSkip) drawSkipGlyph(renderer, next, /*toNext=*/true, /*ink=*/true);
 }
@@ -697,6 +704,7 @@ void PlusAudioPlayerActivity::renderFailure() {
 
   const int cardHeight = std::min(std::max(band - 32, 240), 460);
   const Rect card{pad, top + (band - cardHeight) / 2, width - pad * 2, cardHeight};
+  renderer.fillRoundedRect(card.x, card.y, card.width, card.height, kCardRadius, Color::White);
   renderer.drawRoundedRect(card.x, card.y, card.width, card.height, 2, kCardRadius, true);
 
   constexpr int kInner = 32;

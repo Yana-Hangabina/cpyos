@@ -181,6 +181,10 @@ void DateTimeSettingsActivity::buildManualScreen(UiScreen& screen) {
     props.increment = ACTION_STEP;
     props.decrementValue = static_cast<int16_t>(-(index + 1));
     props.incrementValue = static_cast<int16_t>(index + 1);
+    props.buttonStyles = screen.theme().button;
+    props.buttonRadius = 10;
+    props.buttonWidth = 44;
+    props.buttonHeight = 44;
     screen.stepperRow(props);
   }
 }

@@ -18,14 +18,16 @@ void ReaderRecoveryActivity::onEnter() {
   // Skip on the left, retry on the right and selected by default: the user was
   // reading this book, so the likely intent is to get back into it.
   const char* options[] = {I18N.get(StrId::STR_READER_RECOVERY_SKIP), I18N.get(StrId::STR_RETRY)};
-  popup.show(I18N.get(StrId::STR_READER_RECOVERY_TITLE), APP_STATE.openEpubPath.c_str(), options, 2, 1,
-             [this](int index) {
-               if (index == 1) {
-                 retryBook();
-               } else {
-                 skipBook();
-               }
-             });
+  popup.show(
+      I18N.get(StrId::STR_READER_RECOVERY_TITLE), APP_STATE.openEpubPath.c_str(), options, 2, 1,
+      [this](int index) {
+        if (index == 1) {
+          retryBook();
+        } else {
+          skipBook();
+        }
+      },
+      true);
   requestUpdate(true);
 }
 

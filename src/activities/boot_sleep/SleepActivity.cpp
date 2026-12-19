@@ -26,8 +26,6 @@
 
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
-#include "ReadingStatsStore.h"
-#include "RecentBooksStore.h"
 #include "activities/reader/ReaderUtils.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
@@ -611,12 +609,13 @@ bool selectRandomSleepFile(const char* firstDirPath, const char* secondDirPath, 
 }
 
 bool drawSleepPopupPreservingFrame(GfxRenderer& renderer) {
-  const auto& metrics = UITheme::getInstance().getMetrics();
-  const int frameThickness = metrics.popupFrameThickness;
-  const int popupY = static_cast<int>(renderer.getScreenHeight() * metrics.popupTopOffsetRatio);
-  const int popupHeight = renderer.getLineHeight(UI_12_FONT_ID) + metrics.popupMarginY * 2;
-  const int bandTop = std::max(0, popupY - frameThickness);
-  const int bandBottom = std::min(renderer.getScreenHeight(), popupY + popupHeight + frameThickness);
+  // CpyTheme::drawPopup paints the v2 bottom capsule (56 px tall, 28 px above
+  // the safe bottom). Save/restore that band so transparent/quick-resume pages
+  // do not keep the notice in the retained frame.
+  constexpr int kPopupHeight = 56;
+  constexpr int kPopupBottomInset = 28;
+  const int bandBottom = renderer.getScreenHeight();
+  const int bandTop = std::max(0, bandBottom - kPopupHeight - kPopupBottomInset - 2);
   const int bandHeight = bandBottom - bandTop;
   const size_t bandBytes = renderer.getRegionByteSize(0, bandTop, renderer.getScreenWidth(), bandHeight);
 
@@ -858,22 +857,9 @@ void SleepActivity::renderCustomSleepScreen() const {
 // device review flagged immediately (user feedback, 2026-10-16). The bitmap
 // sleep screens below keep their own HALF/parity choices.
 void SleepActivity::renderDefaultSleepScreen() const {
-  // "正在读" line for the CPY sleep face: the same sources the home dashboard's
-  // continue card uses; absent gracefully when nothing is known (fresh card,
-  // or sleeping from the reader before home ever loaded).
-  const char* bookTitle = nullptr;
-  int readPercent = 0;
-  {
-    const auto& books = RECENT_BOOKS.getBooks();
-    if (!books.empty()) {
-      const RecentBook& book = books.front();
-      bookTitle = book.title.empty() ? book.path.c_str() : book.title.c_str();
-      if (const ReadingBookStats* stats = READING_STATS.findMatchingBookForPath(book.path, book.title, book.author)) {
-        readPercent = static_cast<int>(stats->lastProgressPercent);
-      }
-    }
-  }
-  GUI.drawSleepScreen(renderer, tr(STR_SLEEPING), bookTitle, readPercent);
+  // The CPY sleep face is a night scene only: no current book and no reading
+  // percentage are passed, so deep sleep never shows reading progress.
+  GUI.drawSleepScreen(renderer, tr(STR_SLEEPING));
 
   // The night scene is a built-in style: its polarity follows the global dark
   // mode, exactly like every other screen. DARK/LIGHT are no longer values.

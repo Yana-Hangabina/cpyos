@@ -1049,8 +1049,10 @@ class GfxRenderer {
   // is never promoted to GC16 (see displayBuffer's TransientUi rule).
   void presentOverlay() const;
   void drawGrayscale16Pixel(int x, int y, uint8_t gray) const;
+  // fillBounds: rescale/crop so the destination rectangle is always painted
+  // edge-to-edge (crop-fill covers); otherwise fit inside and never upscale.
   bool drawBitmapGrayscale16(const Bitmap& bitmap, int x, int y, int maxWidth, int maxHeight, float cropX = 0,
-                             float cropY = 0) const;
+                             float cropY = 0, bool fillBounds = false) const;
   uint16_t getDisplayWidthBytes() const { return panelWidthBytes; }
 
   // Region cache: take a logical (orientation-aware) rect, hit the framebuffer

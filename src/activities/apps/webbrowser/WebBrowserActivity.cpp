@@ -1990,25 +1990,38 @@ void WebBrowserActivity::renderList() {
     const auto& place = list[static_cast<size_t>(i)];
     const int y = top + (i - listScroll_) * kRowH;
     const bool selected = i == listIndex_;
-    if (selected) renderer.fillRect(x - 10, y + kRowH / 2 - 24, 5, 48, true);
+    const Rect row{x, y, width, kRowH};
+    const Rect card{x, y + 2, width, kRowH - 6};
+    constexpr int kCardRadius = 20;
+    if (selected) {
+      {
+        const GfxRenderer::RoundedClipScope clip(renderer, card.x, card.y, card.width, card.height, kCardRadius);
+        renderer.fillRectDither(card.x, card.y, card.width, card.height, Color::LightGray);
+        renderer.fillRect(card.x, card.y + 2, 7, std::max(0, card.height - 4), true);
+      }
+      renderer.drawRoundedRect(card.x, card.y, card.width, card.height, 2, kCardRadius, true);
+    } else {
+      GUI.drawCardFrame(renderer, card, false);
+    }
 
+    const int textX = x + 20;
     const std::string title = place.title.empty() ? std::string(place.url.c_str()) : std::string(place.title.c_str());
-    const std::string clipped = renderer.truncatedText(kUi, title.c_str(), width - 150);
-    renderer.drawText(kUi, x, y + 18, clipped.c_str(), true,
+    const std::string clipped = renderer.truncatedText(kUi, title.c_str(), width - 110);
+    renderer.drawText(kUi, textX, y + 16, clipped.c_str(), true,
                       selected ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
     char subtitle[160];
     snprintf(subtitle, sizeof(subtitle), "%s  ·  %s %u  ·  %s",
              webbrowser::hostOf(std::string(place.url.c_str())).c_str(), tr(STR_BROWSER_PAGE_WORD),
              static_cast<unsigned>(place.page) + 1, formatVisitedAt(place.visitedAt).c_str());
-    renderer.drawText(kSmallFont, x, y + 18 + lineHeight + 6, subtitle, true);
+    const std::string clippedSubtitle = renderer.truncatedText(kSmallFont, subtitle, width - 110);
+    renderer.drawText(kSmallFont, textX, y + 16 + lineHeight + 6, clippedSubtitle.c_str(), true);
 
-    const Rect row{x, y, width, kRowH};
     listRowRects_.push_back(row);
     const Rect trash{x + width - 64, y + (kRowH - 56) / 2, 56, 56};
     listTrashRects_.push_back(trash);
+    renderer.fillRoundedRect(trash.x, trash.y, trash.width, trash.height, 16, Color::White);
     renderer.drawRoundedRect(trash.x, trash.y, trash.width, trash.height, 2, 16, true);
     renderer.drawIcon(icon_trash_2_24_bits, trash.x + 16, trash.y + 16, 24);
-    renderer.drawLine(x, y + kRowH - 1, x + width, y + kRowH - 1, true);
   }
 
   drawListMenuPill(safe);

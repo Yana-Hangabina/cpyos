@@ -507,6 +507,15 @@ inline const std::vector<SettingInfo>& getBaseSettingsList() {
         SettingInfo::Enum(StrId::STR_PAGE_TURN_EFFECT, &CrossPointSettings::pageTurnEffect,
                           {StrId::STR_TURN_EFFECT_DIRECT, StrId::STR_TURN_EFFECT_WATER}, "pageTurnEffect",
                           StrId::STR_CAT_READER),
+    });
+#endif
+#if defined(CROSSMUX_UI_PROFILE_HIGH_DPI)
+    // Fast page turn is the reader's canvas policy switch: on, the page is
+    // drawn 1-bit and pushed with the single-phase DU waveform; off, text and
+    // images use the 16-level canvas. Both high-DPI panels have grayscale, so
+    // the entry is shared (it used to sit behind Read Pico's water-turn gate,
+    // which kept the Metalio Plus on the slow path with no way to change it).
+    v.insert(v.end(), {
         SettingInfo::Toggle(StrId::STR_FAST_PAGE_TURN, &CrossPointSettings::fastPageTurn, "fastPageTurn",
                             StrId::STR_CAT_READER),
     });

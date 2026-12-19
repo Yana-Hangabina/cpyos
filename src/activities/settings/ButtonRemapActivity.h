@@ -28,6 +28,9 @@ class ButtonRemapActivity final : public Activity, private UiAppHost {
   unsigned long errorUntil = 0;
   std::string errorMessage;
   freeink::ui::ListItem rowItems[4]{};
+  freeink::ui::Rect cardBand_{};
+  int16_t cardHeight_ = 0;
+  uint8_t cardFlags_ = 0;
 
   static void screenTrampoline(UiScreen& screen, void* user);
   void buildScreen(UiScreen& screen);

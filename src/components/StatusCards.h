@@ -112,18 +112,18 @@ inline Layout paintWait(const GfxRenderer& renderer, const char* title, const ch
 
   Layout out{};
   if (!withCancel) return out;
-  constexpr int kPillW = 200;
-  const int pillX = cardX + (cardW - kPillW) / 2;
-  const int pillY = cardY + cardH - kPillBottom - kPillH;
-  // Cancel is a secondary action: an outlined capsule, not the black primary
-  // style (the purchase drawer and the Wi-Fi sheet already treat it that way).
-  renderer.fillRoundedRect(pillX, pillY, kPillW, kPillH, kPillH / 2, Color::White);
-  renderer.drawRoundedRect(pillX, pillY, kPillW, kPillH, 2, kPillH / 2, true);
   const char* cancel = tr(STR_CANCEL);
   const int cancelW = renderer.getTextWidth(UI_10_FONT_ID, cancel);
-  renderer.drawText(UI_10_FONT_ID, pillX + (kPillW - cancelW) / 2,
+  const int pillW = std::max(120, cancelW + 72);
+  // Design wait card: Cancel is a secondary outline capsule anchored to the
+  // card's bottom-right corner.
+  const int pillX = cardX + cardW - kPad - pillW;
+  const int pillY = cardY + cardH - kPillBottom - kPillH;
+  renderer.fillRoundedRect(pillX, pillY, pillW, kPillH, kPillH / 2, Color::White);
+  renderer.drawRoundedRect(pillX, pillY, pillW, kPillH, 2, kPillH / 2, true);
+  renderer.drawText(UI_10_FONT_ID, pillX + (pillW - cancelW) / 2,
                     pillY + (kPillH - renderer.getLineHeight(UI_10_FONT_ID)) / 2, cancel, true);
-  out.cancel = Rect{pillX, pillY, kPillW, kPillH};
+  out.cancel = Rect{pillX, pillY, pillW, kPillH};
   out.card = Rect{cardX, cardY, cardW, cardH};
   return out;
 }
